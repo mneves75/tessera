@@ -25,7 +25,9 @@ use gpui::{App, AppContext as _, Entity, EntityId, Global, Task};
 use language::Buffer;
 use npp_core::{
     doc,
-    formats::session::{self, BeforeWrite, FileEntry, FileTime, Session, SessionFile},
+    formats::session::{
+        self, BeforeWrite, FileEntry, FileTime, PayloadFormat, Session, SessionFile,
+    },
     snapshot::{LocalTime, payload_name},
 };
 use safe_save::{
@@ -49,19 +51,40 @@ const SESSION_LIMIT: usize = 64 << 20;
 /// `Buffer.cpp:1290`), so 4 GiB is far past any.
 const PAYLOAD_LIMIT: usize = 1 << 32;
 
-/// One document's payload: its name in `backup/` and the text it holds.
+/// One document's payload: its name in `backup/`, the text it holds and the document's format
+/// it was written in, which `session.xml` records (CFG-DEV-12).
+#[derive(Clone)]
 struct Payload {
     name: String,
     written: BufferSnapshot,
+    format: doc::Format,
+}
+
+impl Payload {
+    /// Whether it holds `buffer`'s text now, in its format now.
+    fn holds(&self, buffer: &Entity<Buffer>, documents: &Documents, cx: &App) -> bool {
+        self.written.version() == &buffer.read(cx).version()
+            && documents
+                .format_of(buffer, cx)
+                .and_then(|(format, _)| format)
+                .is_some_and(|format| format == self.format)
+    }
 }
 
 struct Lifecycle {
     /// Notepad++'s settings folder, through the settings door (03-editing.md): `session.xml` and
     /// `backup/` are read, written, narrowed and removed only through it, never by path.
     root: Root,
+    /// `backup/`, opened through `root` the first time a payload is read or written and held
+    /// for the run: every payload write, removal and listing is relative to its descriptor, so a
+    /// folder put at `backup` later receives nothing.
+    backup: Mutex<Option<Arc<Root>>>,
     payloads: Mutex<HashMap<EntityId, Payload>>,
     /// A snapshot is writing: a moment meanwhile is skipped, so no document gets two payloads.
     busy: AtomicBool,
+    /// Quit is checking and writing the session: no snapshot but quit's own registers a payload,
+    /// so the session it commits names exactly the payloads it read back.
+    quitting: AtomicBool,
     /// The command-line flag `-nosession`: no session is restored or written, and no snapshot
     /// taken. A later launch that hands files over sets it to its own (`set_no_session`).
     no_session: AtomicBool,
@@ -81,6 +104,18 @@ impl Lifecycle {
     fn skips_sessions(&self) -> bool {
         self.no_session.load(Ordering::SeqCst) || self.dont_reopen.load(Ordering::SeqCst)
     }
+
+    /// The run's `backup/` door, opened (and made, `0700`) once; a refusal is not kept, so a
+    /// later snapshot tries again.
+    fn backup(&self) -> Result<Arc<Root>> {
+        let mut held = lock(&self.backup);
+        if let Some(backup) = held.as_ref() {
+            return Ok(backup.clone());
+        }
+        let backup = Arc::new(self.root.open_private_dir(Path::new(BACKUP))?);
+        *held = Some(backup.clone());
+        Ok(backup)
+    }
 }
 
 struct GlobalLifecycle(Arc<Lifecycle>);
@@ -99,10 +134,12 @@ pub fn init(settings: PathBuf, no_session: bool, cx: &mut App) {
     };
     cx.set_global(GlobalLifecycle(Arc::new(Lifecycle {
         root,
+        backup: Mutex::default(),
         no_session: AtomicBool::new(no_session),
         dont_reopen: AtomicBool::new(false),
         payloads: Mutex::default(),
         busy: AtomicBool::new(false),
+        quitting: AtomicBool::new(false),
     })));
 }
 
@@ -125,7 +162,7 @@ pub fn no_session(cx: &App) -> bool {
 /// `snapshotBackupTiming` ms while snapshot mode is on. The setting is read at each turn, so a
 /// change in the Preferences dialog takes effect without a restart.
 pub fn start_timer(cx: &mut App) {
-    cx.spawn(async move |cx| {
+    let timer = cx.spawn(async move |cx| {
         loop {
             let period = cx.update(|cx| mode(cx).period);
             cx.background_executor().timer(period).await;
@@ -133,8 +170,20 @@ pub fn start_timer(cx: &mut App) {
                 log::error!("snapshot: {error:#}");
             }
         }
-    })
-    .detach();
+    });
+    cx.set_global(SnapshotTimer(Some(timer)));
+}
+
+/// The running timer of [`start_timer`]; dropping its task stops it.
+struct SnapshotTimer(Option<Task<()>>);
+
+impl Global for SnapshotTimer {}
+
+/// Stops the timer; whether one was running.
+fn stop_timer(cx: &mut App) -> bool {
+    cx.try_global::<SnapshotTimer>()
+        .is_some_and(|timer| timer.0.is_some())
+        && cx.global_mut::<SnapshotTimer>().0.take().is_some()
 }
 
 /// The timer moment of VIEW-SNAP-1: a snapshot, in snapshot mode only.
@@ -176,24 +225,34 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
         .map(|global| global.0.clone());
     cx.spawn(async move |cx| {
         let mut then = Some(then);
+        let mut timer_was_running = false;
         if mode.snapshot
             && let Some(lifecycle) = &lifecycle
         {
+            // Snapshots freeze: the timer stops and no other snapshot registers a payload until
+            // quit is cancelled.
+            timer_was_running = cx.update(stop_timer);
+            lifecycle.quitting.store(true, Ordering::SeqCst);
             for _ in 0..QUIT_ROUNDS {
                 while lifecycle.busy.load(Ordering::SeqCst) {
                     cx.background_executor()
                         .timer(Duration::from_millis(10))
                         .await;
                 }
-                if let Err(error) = cx.update(snapshot).await {
+                if let Err(error) = cx.update(|cx| take_snapshot(true, cx)).await {
                     log::error!("snapshot at quit: {error:#}");
                 }
-                if !cx.update(payloads_hold_every_text).await {
+                // The exact payloads the session below names: checked, read back and written.
+                let frozen = lock(&lifecycle.payloads).clone();
+                if !cx
+                    .update(|cx| payloads_hold_every_text(lifecycle, &frozen, cx))
+                    .await
+                {
                     break;
                 }
                 #[cfg(test)]
                 cx.update(tests::after_readback);
-                let session = cx.update(|cx| current_session(Some(lifecycle), cx));
+                let session = cx.update(|cx| current_session(Some((lifecycle, &frozen)), cx));
                 let disk = lifecycle.clone();
                 if let Err(error) = cx
                     .background_spawn(async move { write_session(&disk.root, session) })
@@ -203,7 +262,7 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                     break;
                 }
                 let held = cx.update(|cx| {
-                    let held = payloads_are_current(lifecycle, cx);
+                    let held = payloads_are_current(&frozen, cx);
                     if held && let Some(then) = then.take() {
                         then(cx);
                     }
@@ -224,6 +283,13 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 .collect()
         });
         if !workspace::prepare_windows_to_quit(&windows, cx).await {
+            // Cancelled: snapshots go on.
+            if let Some(lifecycle) = &lifecycle {
+                lifecycle.quitting.store(false, Ordering::SeqCst);
+            }
+            if timer_was_running {
+                cx.update(start_timer);
+            }
             return false;
         }
         if let (Some(session), Some(lifecycle)) = (session, &lifecycle) {
@@ -242,54 +308,55 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
     })
 }
 
-/// Whether every dirty document has a payload of its current version, as the session written
-/// names it.
-fn payloads_are_current(lifecycle: &Lifecycle, cx: &App) -> bool {
-    let payloads = lock(&lifecycle.payloads);
+/// Whether every dirty document has a payload in `payloads` of its current version and format,
+/// as the session written from them names it.
+fn payloads_are_current(payloads: &HashMap<EntityId, Payload>, cx: &App) -> bool {
+    let Some(documents) = crate::documents::global(cx) else {
+        return false;
+    };
     open_buffers(cx).into_iter().all(|buffer| {
-        let read = buffer.read(cx);
-        !read.has_unsaved_edits()
+        !buffer.read(cx).has_unsaved_edits()
             || payloads
                 .get(&buffer.entity_id())
-                .is_some_and(|payload| payload.written.version() == &read.version())
+                .is_some_and(|payload| payload.holds(&buffer, &documents, cx))
     })
 }
 
-/// Whether every dirty document has a payload of its current text whose bytes read back.
-fn payloads_hold_every_text(cx: &mut App) -> Task<bool> {
-    let (Some(lifecycle), Some(documents)) = (
-        cx.try_global::<GlobalLifecycle>()
-            .map(|global| global.0.clone()),
-        crate::documents::global(cx),
-    ) else {
+/// Whether every dirty document has a payload in `payloads` of its current text whose bytes
+/// read back.
+fn payloads_hold_every_text(
+    lifecycle: &Arc<Lifecycle>,
+    payloads: &HashMap<EntityId, Payload>,
+    cx: &mut App,
+) -> Task<bool> {
+    let Some(documents) = crate::documents::global(cx) else {
         return Task::ready(false);
     };
+    let lifecycle = lifecycle.clone();
     let mut expected = Vec::new();
     for buffer in open_buffers(cx) {
         let read = buffer.read(cx);
         if !read.has_unsaved_edits() {
             continue;
         }
-        let payloads = lock(&lifecycle.payloads);
         let Some(payload) = payloads
             .get(&buffer.entity_id())
-            .filter(|payload| payload.written.version() == &read.version())
+            .filter(|payload| payload.holds(&buffer, &documents, cx))
         else {
             return Task::ready(false);
         };
-        let Some((Some(format), _)) = documents.format_of(&buffer, cx) else {
+        let Ok(bytes) = payload_bytes(&payload.written.text(), &payload.format) else {
             return Task::ready(false);
         };
-        let Ok(bytes) = payload_bytes(&payload.written.text(), &format) else {
-            return Task::ready(false);
-        };
-        expected.push((Path::new(BACKUP).join(&payload.name), bytes));
+        expected.push((payload.name.clone(), bytes));
     }
     cx.background_spawn(async move {
-        expected.iter().all(|(rel, bytes)| {
-            lifecycle
-                .root
-                .read(rel, PAYLOAD_LIMIT)
+        let Ok(backup) = lifecycle.backup() else {
+            return false;
+        };
+        expected.iter().all(|(name, bytes)| {
+            backup
+                .read(Path::new(name), PAYLOAD_LIMIT)
                 .is_ok_and(|read| &read == bytes)
         })
     })
@@ -365,7 +432,11 @@ pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<(
         {
             log::error!("the launch marker: {error}");
         }
-        restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await;
+        if !restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await {
+            // The next launch asks again.
+            log::error!("the last session did not load cleanly; the launch marker stays");
+            return;
+        }
         let disk = lifecycle.clone();
         if let Err(error) = cx
             .background_spawn(async move { disk.root.remove(Path::new(LAUNCHING)) })
@@ -376,14 +447,15 @@ pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<(
     })
 }
 
-/// The last session, read and opened in `window`.
+/// The last session, read and opened in `window`; whether every document of it loaded without
+/// an error (no session at all is a clean load).
 async fn restore_session(
     lifecycle: &Arc<Lifecycle>,
     window: gpui::WindowHandle<MultiWorkspace>,
     snapshot: bool,
     keep_active: bool,
     cx: &mut gpui::AsyncApp,
-) {
+) -> bool {
     {
         let disk = lifecycle.clone();
         let loaded = cx
@@ -395,10 +467,10 @@ async fn restore_session(
             .await;
         let session = match loaded {
             Ok(Some(loaded)) => loaded.file.session,
-            Ok(None) => return,
+            Ok(None) => return true,
             Err(error) => {
                 log::error!("session.xml: {error}");
-                return;
+                return false;
             }
         };
         let restore = Restore {
@@ -411,10 +483,14 @@ async fn restore_session(
                 open_session(session, workspace, restore, cx).await
             })
         }) else {
-            return;
+            return false;
         };
-        if let Err(error) = opening.await {
-            log::error!("restoring the last session: {error:#}");
+        match opening.await {
+            Ok(clean) => clean,
+            Err(error) => {
+                log::error!("restoring the last session: {error:#}");
+                false
+            }
         }
     }
 }
@@ -471,13 +547,21 @@ struct Job {
     existing: Option<String>,
     bytes: Vec<u8>,
     written: BufferSnapshot,
+    format: doc::Format,
+    /// The session records a new format for it: a new mode, EOL mode or code page.
+    reformatted: bool,
 }
 
 /// One snapshot moment: every dirty document changed since its payload gets its payload written,
 /// and every clean one loses its payload (`FileManager::backupCurrentBuffer`, `Buffer.cpp:1287-1434`,
 /// for every document per SES-EX-3). `session.xml` is rewritten when a payload was created or
-/// deleted, once the payloads it names are on disk.
+/// deleted, once the payloads it names are on disk. While quit runs, none is taken.
 pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
+    take_snapshot(false, cx)
+}
+
+/// [`snapshot`]; `for_quit` is quit's own, the only one taken while quit runs.
+fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
     let (Some(lifecycle), Some(documents)) = (
         cx.try_global::<GlobalLifecycle>()
             .map(|global| global.0.clone()),
@@ -485,6 +569,9 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
     ) else {
         return Task::ready(Ok(()));
     };
+    if !for_quit && lifecycle.quitting.load(Ordering::SeqCst) {
+        return Task::ready(Ok(()));
+    }
     if lifecycle.busy.swap(true, Ordering::SeqCst) {
         return Task::ready(Ok(()));
     }
@@ -493,23 +580,24 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
     let mut failed = None;
     for buffer in open_buffers(cx) {
         let id = buffer.entity_id();
-        let known = lock(&lifecycle.payloads)
-            .get(&id)
-            .map(|payload| (payload.name.clone(), payload.written.version().clone()));
+        let known = lock(&lifecycle.payloads).get(&id).map(|payload| {
+            (
+                payload.name.clone(),
+                payload.holds(&buffer, &documents, cx),
+                payload.format.clone(),
+            )
+        });
         let read = buffer.read(cx);
         if !read.has_unsaved_edits() {
             // Its entry leaves the map now, so the session written below never names it.
-            if let Some((name, _)) = known {
+            if let Some((name, ..)) = known {
                 lock(&lifecycle.payloads).remove(&id);
                 deleted.push(name);
             }
             continue;
         }
         let written = read.text_snapshot();
-        if known
-            .as_ref()
-            .is_some_and(|(_, version)| written.version() == version)
-        {
+        if known.as_ref().is_some_and(|(_, holds, _)| *holds) {
             continue;
         }
         // An undecodable document has no format; it is read-only and never edited.
@@ -519,15 +607,21 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
         ) else {
             continue;
         };
+        let recorded = |format: &doc::Format| (format.mode, format.eol, format.code_page);
+        let reformatted = known
+            .as_ref()
+            .is_some_and(|(_, _, before)| recorded(before) != recorded(&format));
         match payload_bytes(&written.text(), &format) {
             Ok(bytes) => jobs.push(Job {
                 buffer: id,
                 file_name: Path::new(&name)
                     .file_name()
                     .map_or_else(|| name.clone(), |file| file.to_string_lossy().into_owned()),
-                existing: known.map(|(name, _)| name),
+                existing: known.map(|(name, ..)| name),
                 bytes,
                 written,
+                format,
+                reformatted,
             }),
             Err(error) => failed = Some(anyhow::anyhow!("snapshot of {name}: {error}")),
         }
@@ -536,16 +630,25 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
     let disk = lifecycle.clone();
     let writing = cx.background_spawn(async move {
         let mut errors = Vec::new();
+        let backup = disk.backup();
         for name in &deleted {
-            if let Err(error) = disk.root.remove(&Path::new(BACKUP).join(name)) {
-                errors.push(anyhow::Error::new(error).context(format!("deleting payload {name}")));
+            let removed = match &backup {
+                Ok(backup) => backup.remove(Path::new(name)).map_err(anyhow::Error::new),
+                Err(error) => Err(anyhow::anyhow!("{error:#}")),
+            };
+            if let Err(error) = removed {
+                errors.push(error.context(format!("deleting payload {name}")));
             }
         }
         let done: Vec<(Job, Result<String>)> = jobs
             .into_iter()
             .map(|job| {
-                let written =
-                    write_payload(&disk.root, job.existing.clone(), &job.file_name, &job.bytes);
+                let written = match &backup {
+                    Ok(backup) => {
+                        write_payload(backup, job.existing.clone(), &job.file_name, &job.bytes)
+                    }
+                    Err(error) => Err(anyhow::anyhow!("{error:#}")),
+                };
                 (job, written)
             })
             .collect();
@@ -557,12 +660,13 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
         for (job, written) in done {
             match written {
                 Ok(name) => {
-                    changed |= job.existing.is_none();
+                    changed |= job.existing.is_none() || job.reformatted;
                     lock(&lifecycle.payloads).insert(
                         job.buffer,
                         Payload {
                             name,
                             written: job.written,
+                            format: job.format,
                         },
                     );
                 }
@@ -570,7 +674,10 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
             }
         }
         let result = if changed {
-            let session = cx.update(|cx| current_session(Some(&lifecycle), cx));
+            let session = cx.update(|cx| {
+                let payloads = lock(&lifecycle.payloads).clone();
+                current_session(Some((&lifecycle, &payloads)), cx)
+            });
             let disk = lifecycle.clone();
             cx.background_spawn(async move { write_session(&disk.root, session) })
                 .await
@@ -646,14 +753,17 @@ fn views(cx: &App) -> Views {
 /// The current session (`getCurrentOpenedFiles`, `Notepad_plus.cpp:6588-6666`): the first pane of
 /// each window is the main view, any other the sub view, and an empty clean untitled document is
 /// left out. With more than one window every window's tabs are in it, so no payload is orphaned.
-fn current_session(lifecycle: Option<&Lifecycle>, cx: &mut App) -> Session {
+fn current_session(
+    payloads: Option<(&Lifecycle, &HashMap<EntityId, Payload>)>,
+    cx: &mut App,
+) -> Session {
     let mut session = Session::default();
     let Some(documents) = crate::documents::global(cx) else {
         return session;
     };
-    let none = Mutex::default();
-    let payloads = lock(lifecycle.map_or(&none, |lifecycle| &lifecycle.payloads));
-    let backup = lifecycle.map(|lifecycle| lifecycle.root.path().join(BACKUP));
+    let none = HashMap::new();
+    let backup = payloads.map(|(lifecycle, _)| lifecycle.root.path().join(BACKUP));
+    let payloads = payloads.map_or(&none, |(_, payloads)| payloads);
     for (panes, active_view) in views(cx) {
         for (index, (editors, active)) in panes.into_iter().enumerate() {
             let view = if index == 0 {
@@ -696,6 +806,10 @@ fn current_session(lifecycle: Option<&Lifecycle>, cx: &mut App) -> Session {
                 {
                     entry.backup_file_path =
                         backup.join(&payload.name).to_string_lossy().into_owned();
+                    entry.payload_format = Some(PayloadFormat {
+                        mode: payload.format.mode,
+                        eol: payload.format.eol,
+                    });
                 }
                 if let Some(page) = documents
                     .format_of(&buffer, cx)
@@ -767,7 +881,15 @@ pub fn save_session(
     let lifecycle = cx
         .try_global::<GlobalLifecycle>()
         .map(|global| global.0.clone());
-    let mut session = current_session(lifecycle.as_deref(), cx);
+    let payloads = lifecycle
+        .as_deref()
+        .map(|lifecycle| (lifecycle, lock(&lifecycle.payloads).clone()));
+    let mut session = current_session(
+        payloads
+            .as_ref()
+            .map(|(lifecycle, payloads)| (*lifecycle, payloads)),
+        cx,
+    );
     session.file_browser = file_browser;
     match SessionFile::from(session).to_bytes() {
         Ok(bytes) => crate::fs::write_chosen(path, bytes, approved, cx),
@@ -809,13 +931,16 @@ pub fn load_session(
 /// code page and selection. In snapshot mode an entry with a payload in `backup/` loads the
 /// payload's text over its file, dirty, the file on disk untouched; a missing file or an untitled
 /// tab with a payload opens untitled under its name (`:2570-2620`). Anything else with no file is
-/// left out (*KeepSessionAbsentFileEntries* off).
+/// left out (*KeepSessionAbsentFileEntries* off). Resolves to whether every entry loaded without
+/// an error: a file that would not open, or a payload of `backup/` that would not read or decode,
+/// is logged and skipped, and makes it false (MAC-LAUNCH-1 then keeps the launch marker).
 async fn open_session(
     session: Session,
     workspace: gpui::WeakEntity<workspace::Workspace>,
     restore: Restore,
     cx: &mut gpui::AsyncWindowContext,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut clean = true;
     let (before, active_before) = workspace.read_with(cx, |workspace, cx| {
         (
             workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>(),
@@ -827,9 +952,11 @@ async fn open_session(
     // Each view's editors in the session's order: the main view is the first pane, the sub view
     // the second, made when the first sub view entry opens.
     let mut placed: [Vec<Entity<Editor>>; 2] = [Vec::new(), Vec::new()];
-    // The payload each file's document took, and how many other drafts of it came back
-    // untitled: two windows on one file leave two payloads, and neither goes over the other.
-    let mut drafted: HashMap<PathBuf, String> = HashMap::new();
+    // The payload each file's document took, its name and bytes, and how many other drafts of it
+    // came back untitled: two windows on one file leave two payloads, and neither goes over the
+    // other. Drafts are told apart by payload, never by pane or by whether another view of the
+    // file was clean.
+    let mut drafted: HashMap<PathBuf, (String, Vec<u8>)> = HashMap::new();
     let mut recovered: HashMap<PathBuf, usize> = HashMap::new();
     let entries = session
         .main_view
@@ -838,38 +965,59 @@ async fn open_session(
         .map(|entry| (0, entry))
         .chain(session.sub_view.files.iter().map(|entry| (1, entry)));
     for (view, entry) in entries {
-        let payload = backup
+        let payload = match backup
             .as_deref()
-            .and_then(|lifecycle| payload_of(&lifecycle.root, &entry.backup_file_path));
+            .and_then(|lifecycle| payload_of(lifecycle, &entry.backup_file_path))
+        {
+            Some(Ok(payload)) => Some(payload),
+            Some(Err(error)) => {
+                log::error!("{}: {error:#}", entry.backup_file_path);
+                clean = false;
+                None
+            }
+            None => None,
+        };
         let file = PathBuf::from(&entry.file_name);
         let exists = file.is_absolute() && file.is_file();
-        // A second payload of a file whose document already took another is a second draft. The
-        // same payload again is that document shown in both views, cloned below.
-        let draft = match &payload {
-            Some((name, _)) if exists => match drafted.get(&file) {
-                Some(first) if first != name => {
+        // The first payload of a file goes into its document, whichever view shows it and
+        // whether or not an entry before showed the file clean. Another payload with other
+        // bytes is a second draft, untitled; the same payload again (its name or its bytes) is
+        // the draft the document holds already, shown in another view.
+        let (draft, takes) = match &payload {
+            Some((name, bytes)) if exists => match drafted.get(&file) {
+                Some((first, held)) if first != name && held != bytes => {
                     let count = recovered.entry(file.clone()).or_default();
                     *count += 1;
                     let base = file.file_name().map_or_else(
                         || entry.file_name.clone(),
                         |name| name.to_string_lossy().into_owned(),
                     );
-                    Some(format!("{base} (recovered {count})"))
+                    (Some(format!("{base} (recovered {count})")), true)
                 }
-                Some(_) => None,
+                Some(_) => (None, false),
                 None => {
-                    drafted.insert(file.clone(), name.clone());
-                    None
+                    drafted.insert(file.clone(), (name.clone(), bytes.clone()));
+                    (None, true)
                 }
             },
-            _ => None,
+            Some(_) => (None, true),
+            None => (None, false),
         };
+        let payload = payload.filter(|_| takes);
         let editor = if exists && draft.is_none() {
             let opening = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(file.clone(), Default::default(), window, cx)
             })?;
-            let Ok(item) = opening.await else { continue };
+            let item = match opening.await {
+                Ok(item) => item,
+                Err(error) => {
+                    log::error!("{}: {error:#}", file.display());
+                    clean = false;
+                    continue;
+                }
+            };
             let Some(editor) = cx.update(|_, cx| item.act_as::<Editor>(cx))? else {
+                clean = false;
                 continue;
             };
             editor
@@ -924,7 +1072,9 @@ async fn open_session(
         cx.update(|_, cx| {
             crate::commands::tab_colours::set_colour(editor.entity_id(), colour, cx)
         })?;
-        if cloned {
+        // A clone shows a document that has its text and language; one whose draft comes with
+        // this entry takes it below.
+        if cloned && payload.is_none() {
             restore_position(&editor, &buffer, entry, cx)?;
             continue;
         }
@@ -976,23 +1126,31 @@ async fn open_session(
                     .timer(Duration::from_millis(10))
                     .await;
             }
-            // CFG-DEV-10: a code page document's payload is UTF-8; its text goes in unsaved, and
-            // the document keeps the code page the reload gave it.
+            // CFG-DEV-10: a code page document's payload is UTF-8; its text goes in unsaved, in
+            // the code page. CFG-DEV-12: the document takes the mode and EOL mode the session
+            // recorded, the payload's own when it recorded none.
             match doc::decode(&bytes, payload_encoding(page)) {
-                Ok((text, _)) => cx.update(|_, cx| {
-                    buffer.update(cx, |buffer, cx| {
-                        let end = buffer.len();
-                        buffer.edit([(0..end, text)], None, cx);
-                    });
-                    lock(&lifecycle.payloads).insert(
-                        buffer.entity_id(),
-                        Payload {
-                            name,
-                            written: buffer.read(cx).text_snapshot(),
-                        },
-                    );
+                Ok((text, decoded)) => cx.update(|_, cx| {
+                    let format = restored_format(&text, decoded, page, entry.payload_format);
+                    let Some(documents) = crate::documents::global(cx) else {
+                        return;
+                    };
+                    documents.restore_draft(&buffer, text, format, cx);
+                    if let Some((Some(format), _)) = documents.format_of(&buffer, cx) {
+                        lock(&lifecycle.payloads).insert(
+                            buffer.entity_id(),
+                            Payload {
+                                name,
+                                written: buffer.read(cx).text_snapshot(),
+                                format,
+                            },
+                        );
+                    }
                 })?,
-                Err(error) => log::error!("payload {name}: {error:?}"),
+                Err(error) => {
+                    log::error!("payload {name}: {error:?}");
+                    clean = false;
+                }
             }
         }
         // Bookmarks (`SCI_MARKERADD`, NppIO.cpp:2632-2635) join any the document has; Zed keeps
@@ -1069,7 +1227,7 @@ async fn open_session(
             }
         })?;
     }
-    Ok(())
+    Ok(clean)
 }
 
 /// Puts `editor` in `view`'s pane, the sub view's made by a split the first time: moved there, or,
@@ -1236,6 +1394,44 @@ fn payload_bytes(text: &str, format: &doc::Format) -> Result<Vec<u8>> {
     }
 }
 
+/// The format a restored draft takes: the code page `page` of `session.xml`'s `encoding` (its
+/// payload is UTF-8, CFG-DEV-10), the mode and EOL mode `recorded` (`tesseraFormat`,
+/// CFG-DEV-12) or else the payload's own, `decoded`, and each break of `text` that is not the
+/// EOL mode as an exception, its ending the payload's.
+fn restored_format(
+    text: &str,
+    decoded: doc::Format,
+    page: Option<npp_core::codepage::CodePage>,
+    recorded: Option<PayloadFormat>,
+) -> doc::Format {
+    let mode = match (page, recorded) {
+        (Some(_), _) => doc::UniMode::Utf8NoBom,
+        (None, Some(recorded)) => recorded.mode,
+        (None, None) => decoded.mode,
+    };
+    let eol = recorded.and_then(|recorded| recorded.eol).or(decoded.eol);
+    let mut exceptions = decoded.exceptions.iter().peekable();
+    let breaks: Vec<(usize, doc::Eol)> = text
+        .match_indices('\n')
+        .map(|(at, _)| {
+            let ending = match exceptions.next_if(|&&(offset, _)| offset == at) {
+                Some(&(_, ending)) => ending,
+                None => decoded.eol.unwrap_or(doc::Eol::Unix),
+            };
+            (at, ending)
+        })
+        .collect();
+    doc::Format {
+        mode,
+        code_page: page,
+        eol,
+        exceptions: breaks
+            .into_iter()
+            .filter(|&(_, ending)| Some(ending) != eol)
+            .collect(),
+    }
+}
+
 /// How restore reads a payload of a document whose `session.xml` entry names code page `page`.
 fn payload_encoding(page: Option<npp_core::codepage::CodePage>) -> doc::Encoding {
     match page {
@@ -1246,17 +1442,20 @@ fn payload_encoding(page: Option<npp_core::codepage::CodePage>) -> doc::Encoding
 
 /// A payload's name and bytes, when `written` names a file right inside the settings folder's
 /// `backup` (session.md, payload loader: `Parameters.cpp:3575-3617` confines it there), read
-/// through the door.
-fn payload_of(root: &Root, written: &str) -> Option<(String, Vec<u8>)> {
+/// through the run's `backup/` door. None when `written` names no payload of `backup/`; an error
+/// when it does and the payload cannot be read.
+fn payload_of(lifecycle: &Lifecycle, written: &str) -> Option<Result<(String, Vec<u8>)>> {
     let path = Path::new(written);
-    if path.parent() != Some(root.path().join(BACKUP).as_path()) {
+    if path.parent() != Some(lifecycle.root.path().join(BACKUP).as_path()) {
         return None;
     }
     let name = path.file_name()?.to_str()?.to_owned();
-    let bytes = root
-        .read(&Path::new(BACKUP).join(&name), PAYLOAD_LIMIT)
-        .ok()?;
-    Some((name, bytes))
+    Some(
+        lifecycle
+            .backup()
+            .and_then(|backup| Ok(backup.read(Path::new(&name), PAYLOAD_LIMIT)?))
+            .map(|bytes| (name, bytes)),
+    )
 }
 
 /// `session.xml`'s backup (SES-EX-2).
@@ -1275,15 +1474,17 @@ fn write_session(root: &Root, session: Session) -> Result<()> {
     match session::before_write(primary.as_deref(), kept.as_deref()) {
         BeforeWrite::Nothing | BeforeWrite::OverwriteCorruptPrimary => {}
         BeforeWrite::BackUpPrimary => {
-            root.write(&backup, primary.as_deref().unwrap_or_default())?
+            root.write_private(&backup, primary.as_deref().unwrap_or_default())?
         }
         BeforeWrite::QuarantinePrimaryAndRestoreBackup => {
             let failed = PathBuf::from(format!("{SESSION}{}", session::FAILED_SUFFIX));
             root.rename(path, &failed)
                 .context("quarantining session.xml")?;
-            root.write(path, kept.as_deref().unwrap_or_default())?;
+            root.write_private(path, kept.as_deref().unwrap_or_default())?;
         }
-        BeforeWrite::RestoreBackup => root.write(path, kept.as_deref().unwrap_or_default())?,
+        BeforeWrite::RestoreBackup => {
+            root.write_private(path, kept.as_deref().unwrap_or_default())?
+        }
     }
     let mut file = session::load(
         root.read(path, SESSION_LIMIT).ok().as_deref(),
@@ -1297,26 +1498,25 @@ fn write_session(root: &Root, session: Session) -> Result<()> {
     );
     file.session = session;
     let bytes = file.to_bytes().context("writing session.xml")?;
-    root.write(path, &bytes)?;
+    root.write_private(path, &bytes)?;
     Ok(())
 }
 
-/// Writes a payload into `backup` (0700, MAC-REST-1) at 0600 and returns its name: over its own
-/// payload, or the first time under a new name taken exclusively, so no other document's payload
-/// is replaced (SES-EX-1). Every step goes through the settings door.
+/// Writes a payload into `backup`, the run's held door (0700, MAC-REST-1), at 0600 and returns
+/// its name: over its own payload, or the first time under a new name taken exclusively, so no
+/// other document's payload is replaced (SES-EX-1).
 fn write_payload(
-    root: &Root,
+    backup: &Root,
     existing: Option<String>,
     file_name: &str,
     bytes: &[u8],
 ) -> Result<String> {
-    root.create_private_dir(Path::new(BACKUP))?;
     if let Some(name) = existing {
-        root.write_private(&Path::new(BACKUP).join(&name), bytes)?;
+        backup.write_private(Path::new(&name), bytes)?;
         return Ok(name);
     }
     let now = local_time()?;
-    let listing = root.list(Path::new(BACKUP))?;
+    let listing = backup.list_own()?;
     let mut taken: HashSet<String> = listing
         .files
         .iter()
@@ -1325,7 +1525,7 @@ fn write_payload(
         .collect();
     loop {
         let name = payload_name(file_name, now, |name| taken.contains(name));
-        match root.seed_private(&Path::new(BACKUP).join(&name), bytes)? {
+        match backup.seed_private(Path::new(&name), bytes)? {
             Seeded::Written => return Ok(name),
             // Something took the name meanwhile (a folder, another program's file): the next.
             Seeded::Kept => {
@@ -1626,6 +1826,33 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    /// The backup folder is opened once a run and held: a folder put at `backup` mid-run, in
+    /// place of the one the run opened, receives no payload; every later write, removal and
+    /// listing stays in the folder the run holds.
+    #[gpui::test]
+    async fn a_backup_folder_swapped_mid_run_receives_nothing(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n"), ("b.txt", b"b\n")], cx).await;
+        append(&rig.buffer(0, cx), "two\n", cx);
+        snap(cx).await;
+        let held = rig.backup().with_file_name("backup.held");
+        std::fs::rename(rig.backup(), &held).expect("moved");
+        std::fs::create_dir(rig.backup()).expect("replacement");
+        append(&rig.buffer(0, cx), "three\n", cx);
+        append(&rig.buffer(1, cx), "c\n", cx);
+        snap(cx).await;
+        assert!(
+            rig.payloads().is_empty(),
+            "the replacement got {:?}",
+            rig.payloads()
+        );
+        let mut texts: Vec<Vec<u8>> = std::fs::read_dir(&held)
+            .expect("held")
+            .map(|entry| std::fs::read(entry.expect("entry").path()).expect("payload"))
+            .collect();
+        texts.sort();
+        assert_eq!(texts, [b"b\nc\n".to_vec(), b"one\ntwo\nthree\n".to_vec()]);
     }
 
     /// `session.xml` and `backup/` are reached only through the settings door: the module makes
@@ -2799,5 +3026,229 @@ mod tests {
         prefer("RememberLastSession", None, "no", cx);
         unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
         assert_eq!(rig.text_of(&a, cx), None);
+    }
+
+    /// Whether `path`'s own extended ACL, not followed, has an entry (`ls -led`).
+    fn has_acl(path: &Path) -> bool {
+        let listed = std::process::Command::new("/bin/ls")
+            .arg("-led")
+            .arg(path)
+            .output()
+            .expect("ls runs");
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .skip(1)
+            .any(|line| line.trim_start().starts_with("0:"))
+    }
+
+    /// MAC-REST-1: under a settings folder whose inheritable ACL lets everyone read, `backup/`
+    /// is 0700 and every payload, `session.xml` and its backup 0600, each with no ACL entry, so
+    /// nobody else reads a draft or the list of open files.
+    #[gpui::test]
+    async fn snapshots_and_the_session_drop_inherited_acls(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        let settings = rig.settings.path().canonicalize().expect("canonical");
+        let status = std::process::Command::new("/bin/chmod")
+            .arg("+a")
+            .arg("everyone allow read,list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit")
+            .arg(&settings)
+            .status()
+            .expect("chmod runs");
+        assert!(status.success(), "chmod +a");
+        append(&rig.buffer(0, cx), "two\n", cx);
+        snap(cx).await;
+        append(&rig.buffer(0, cx), "three\n", cx);
+        snap(cx).await;
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+        let payloads = rig.payloads();
+        assert_eq!(payloads.len(), 1);
+        let mut private = vec![(rig.backup(), 0o700), (payloads[0].clone(), 0o600)];
+        private.push((rig.session_file().canonicalize().expect("session"), 0o600));
+        for (path, expected) in private {
+            assert_eq!(mode(&path), expected, "{path:?}");
+            assert!(!has_acl(&path), "{path:?} kept an inherited ACL");
+        }
+    }
+
+    /// The format of the document showing `path`.
+    fn format_of(path: &Path, cx: &mut TestAppContext) -> Option<doc::Format> {
+        cx.update(|cx| {
+            let documents = crate::documents::global(cx)?;
+            let buffer = open_buffers(cx).into_iter().find(|buffer| {
+                buffer
+                    .read(cx)
+                    .file()
+                    .and_then(|file| file.as_local())
+                    .is_some_and(|file| file.abs_path(cx) == path)
+            })?;
+            documents.format_of(&buffer, cx)?.0
+        })
+    }
+
+    /// Restore keeps each document's format: an unsaved CRLF→LF conversion comes back LF, an
+    /// unsaved conversion of a document without a break comes back as its EOL mode, and a
+    /// UTF-8 document with BOM keeps its BOM; every one unsaved.
+    #[gpui::test]
+    async fn restore_keeps_every_unsaved_format(cx: &mut TestAppContext) {
+        let rig = rig(
+            &[
+                ("a.txt", b"one\r\ntwo\r\n"),
+                ("b.txt", b"x"),
+                ("c.txt", b"\xEF\xBB\xBFc\r\n"),
+            ],
+            cx,
+        )
+        .await;
+        snapshots_on(cx);
+        let (a, b, c) = (rig.buffer(0, cx), rig.buffer(1, cx), rig.buffer(2, cx));
+        cx.update(|cx| crate::documents::convert_eol(&a, doc::Eol::Unix, cx));
+        cx.update(|cx| crate::documents::convert_eol(&b, doc::Eol::Windows, cx));
+        append(&b, "y", cx);
+        append(&c, "d", cx);
+        assert!(unasked(cx.update(quit), cx), "the app may quit");
+
+        rig.relaunch(cx).await;
+        let [a, b, c] = [0, 1, 2].map(|index| rig.paths[index].clone());
+        assert_eq!(rig.text_of(&a, cx), Some(("one\ntwo\n".into(), true)));
+        let format = format_of(&a, cx).expect("a format");
+        assert_eq!(format.eol, Some(doc::Eol::Unix), "the conversion came back");
+        assert!(format.exceptions.is_empty(), "{:?}", format.exceptions);
+        assert_eq!(rig.text_of(&b, cx), Some(("xy".into(), true)));
+        assert_eq!(
+            format_of(&b, cx).and_then(|format| format.eol),
+            Some(doc::Eol::Windows),
+            "the EOL mode of a document without a break"
+        );
+        assert_eq!(rig.text_of(&c, cx), Some(("c\nd".into(), true)));
+        let format = format_of(&c, cx).expect("c format");
+        assert_eq!(
+            (format.mode, format.eol),
+            (doc::UniMode::Utf8, Some(doc::Eol::Windows))
+        );
+        assert_eq!(std::fs::read(&a).expect("a"), b"one\r\ntwo\r\n");
+    }
+
+    /// Drafts are matched by payload, not pane: a file clean in the main view and dirty in the
+    /// sub view comes back with the sub view's draft in the file's document, and another
+    /// distinct draft of it as "a.txt (recovered 1)".
+    #[gpui::test]
+    async fn a_clean_main_view_keeps_the_sub_views_draft(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        let a = rig.seed("a.txt", b"one\n");
+        std::fs::create_dir(rig.backup()).expect("backup");
+        let first = rig.backup().join("a.txt@2026-11-20_101010");
+        std::fs::write(&first, b"one\nfirst\n").expect("payload");
+        let second = rig.backup().join("a.txt@2026-11-20_101011");
+        std::fs::write(&second, b"one\nsecond\n").expect("payload");
+        let entry = |payload: Option<&Path>| {
+            let mut entry = FileEntry::new(a.to_string_lossy());
+            if let Some(payload) = payload {
+                entry.backup_file_path = payload.to_string_lossy().into_owned();
+            }
+            entry
+        };
+        let mut session = Session::default();
+        session.main_view.files = vec![entry(None)];
+        session.sub_view.files = vec![entry(Some(&first)), entry(Some(&second))];
+        std::fs::write(
+            rig.session_file(),
+            SessionFile::from(session).to_bytes().expect("bytes"),
+        )
+        .expect("session");
+
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
+        assert_eq!(rig.text_of(&a, cx), Some(("one\nfirst\n".into(), true)));
+        let untitled = untitled_documents(cx);
+        assert_eq!(
+            untitled,
+            [(
+                "a.txt (recovered 1)".to_owned(),
+                "one\nsecond\n".to_owned(),
+                true
+            )]
+        );
+        assert_eq!(std::fs::read(&a).expect("a"), b"one\n");
+    }
+
+    /// Quit freezes snapshots: a timer snapshot that would register between quit's readback
+    /// and its session write is refused, so the session quit agrees on names a read-back
+    /// payload of every dirty document, the one edited at that moment included. The race
+    /// depends on the scheduler, so every seed of 64 runs (seed 4 failed before the freeze).
+    #[gpui::test(iterations = 64)]
+    async fn a_timer_snapshot_during_the_quit_is_refused(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n"), ("b.txt", b"b\n")], cx).await;
+        snapshots_on(cx);
+        append(&rig.buffer(0, cx), "two\n", cx);
+        let late = rig.buffer(1, cx);
+        AFTER_READBACK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |cx: &mut App| {
+                late.update(cx, |buffer, cx| {
+                    let end = buffer.len();
+                    buffer.edit([(end..end, "late\n")], None, cx);
+                });
+                moment(cx).detach();
+                false
+            }))
+        });
+        let session_file = rig.session_file();
+        let committed = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = committed.clone();
+        let quitting = cx.update(|cx| {
+            quit_then(
+                move |_| *into.borrow_mut() = Some(std::fs::read(&session_file).expect("session")),
+                cx,
+            )
+        });
+        assert!(unasked(quitting, cx), "the app may quit");
+        let bytes = committed.borrow_mut().take().expect("quit ran");
+        let session = SessionFile::parse(&bytes).expect("parses").session;
+        let b = rig.paths[1].to_string_lossy();
+        let entry = session
+            .main_view
+            .files
+            .iter()
+            .find(|entry| entry.file_name == b)
+            .expect("b in the session");
+        assert_eq!(
+            std::fs::read(&entry.backup_file_path).expect("b's payload"),
+            b"b\nlate\n"
+        );
+    }
+
+    /// A cancelled quit takes snapshots again: the moment after it writes a payload.
+    #[gpui::test]
+    async fn a_cancelled_quit_snapshots_again(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"x\n"), ("b.txt", b"b\n")], cx).await;
+        snapshots_on(cx);
+        // A leading U+FEFF has no payload that reads back, so quit asks.
+        rig.buffer(0, cx).update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "\u{FEFF}")], None, cx);
+        });
+        answering(cx.update(quit), "Cancel", cx);
+        append(&rig.buffer(1, cx), "c\n", cx);
+        cx.update(moment).await.ok();
+        let payloads = rig.payloads();
+        assert_eq!(payloads.len(), 1, "{payloads:?}");
+        assert_eq!(std::fs::read(&payloads[0]).expect("payload"), b"b\nc\n");
+    }
+
+    /// MAC-LAUNCH-1: a launch whose session did not load cleanly keeps the `launching` marker,
+    /// so the next launch asks: here a payload the session names is missing.
+    #[gpui::test]
+    async fn a_restore_error_keeps_the_launch_marker(cx: &mut TestAppContext) {
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        last_session_with_a_payload(&rig);
+        for payload in rig.payloads() {
+            std::fs::remove_file(payload).expect("gone");
+        }
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
+        assert!(
+            rig.settings.path().join(LAUNCHING).exists(),
+            "the marker stays for the next launch"
+        );
     }
 }

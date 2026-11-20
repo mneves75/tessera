@@ -1730,19 +1730,7 @@ fn clear_inherited_acl(
     path: &Path,
     set_acl: &dyn Fn(c_int, sys::Acl) -> c_int,
 ) -> Result<(), SaveError> {
-    // SAFETY: `acl_init` allocates an empty ACL or returns NULL.
-    let empty = unsafe { sys::acl_init(0) };
-    if empty.is_null() {
-        return Err(write_failed(path, errno()));
-    }
-    let code = set_acl(descriptor, empty);
-    // SAFETY: `empty` was allocated by `acl_init` and is freed once.
-    unsafe { sys::acl_free(empty) };
-    if code == 0 || code == libc::ENOTSUP {
-        Ok(())
-    } else {
-        Err(write_failed(path, code))
-    }
+    sys::clear_acl(descriptor, set_acl).map_err(|code| write_failed(path, code))
 }
 
 /// Writes every byte to `descriptor`, retrying interrupted writes. A zero result is a failure.

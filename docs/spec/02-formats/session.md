@@ -265,12 +265,16 @@ suffix; `crates/tessera/src/lifecycle.rs` runs the moments, in snapshot mode onl
 and at quit, it takes, on the main thread, the text
 and format of every document an editor shows in any window (`has_unsaved_edits()`, so a
 read-only buffer's edits count), and writes on a background thread: a new name is reserved with
-an exclusive rename at 0600 (SES-EX-1), and `backup/` is set to 0700 each time (MAC-REST-1).
+an exclusive rename at 0600 (SES-EX-1). `backup/` is opened once a run, made or set to 0700
+then (MAC-REST-1), and its descriptor is held: every payload write, removal and listing is
+relative to it, so a folder put at `backup` mid-run receives nothing.
 Every read, write, removal and permission change of `backup/` and `session.xml` goes through
 the settings door (`safe_save::settings::Root`, 03-editing.md), never by path, so a link there
 is refused and never written through. A moment that finds the previous one still writing is skipped.
 A payload is the document's own bytes (SES-SNAP-1), except a code page
-document's, which is its text as UTF-8 (config.md CFG-DEV-10); a payload that would not read back
+document's, which is its text as UTF-8 (config.md CFG-DEV-10), and its entry records the
+document's mode and EOL mode in `tesseraFormat` (config.md CFG-DEV-12): a format change alone
+writes the payload again and the session, and restore gives the format back; a payload that would not read back
 as the document's text is not written, and quit then asks about that document
 (`a_code_page_document_snapshots_and_restores_every_character`,
 `quit_asks_about_a_document_its_payload_would_not_give_back`). When a payload was created or deleted, `session.xml` is rewritten after the payloads are on

@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::FormatError;
 use super::xml::{Limits, MAX_ELEMENT_ATTRIBUTES, Tree, pugi_int, pugi_llong, pugi_ullong};
+use crate::doc::{Eol, UniMode};
 
 /// `SESSION_BACKUP_EXT` (`Parameters.cpp:654`): `session.xml` is copied to this name before each
 /// write.
@@ -83,6 +84,10 @@ pub struct FileEntry {
     pub marks: Vec<u64>,
     /// Folded header lines (`<Fold line>`).
     pub folds: Vec<u64>,
+    /// Tessera's `tesseraFormat` (config.md CFG-DEV-12): the Unicode mode and EOL mode of the
+    /// document a payload holds, so restore gives them back. Written only when set; Notepad++
+    /// ignores it, and a session without it restores the payload's own format.
+    pub payload_format: Option<PayloadFormat>,
     /// The `<File>` this entry was read from; the writer carries its unknown content.
     /// [`Origin::NONE`] for a new tab. A caller that rebuilds the session passes it through.
     pub origin: Origin,
@@ -130,8 +135,59 @@ impl FileEntry {
             map: MapPosition::default(),
             marks: Vec::new(),
             folds: Vec::new(),
+            payload_format: None,
             origin: Origin::NONE,
         }
+    }
+}
+
+/// A payload's document format in `tesseraFormat` (CFG-DEV-12): its Unicode mode, and its EOL
+/// mode, none for a document whose breaks never set one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayloadFormat {
+    pub mode: UniMode,
+    pub eol: Option<Eol>,
+}
+
+/// `tesseraFormat`'s names, a mode then an EOL, one space apart.
+const PAYLOAD_MODES: &[(UniMode, &str)] = &[
+    (UniMode::Uni8Bit, "ansi"),
+    (UniMode::Uni7Bit, "ascii"),
+    (UniMode::Utf8, "utf8-bom"),
+    (UniMode::Utf16Be, "utf16be-bom"),
+    (UniMode::Utf16Le, "utf16le-bom"),
+    (UniMode::Utf8NoBom, "utf8"),
+    (UniMode::Utf16BeNoBom, "utf16be"),
+    (UniMode::Utf16LeNoBom, "utf16le"),
+];
+const PAYLOAD_EOLS: &[(Option<Eol>, &str)] = &[
+    (Some(Eol::Windows), "crlf"),
+    (Some(Eol::Mac), "cr"),
+    (Some(Eol::Unix), "lf"),
+    (None, "none"),
+];
+
+impl PayloadFormat {
+    /// The attribute's value.
+    pub fn to_attribute(self) -> String {
+        let mode = PAYLOAD_MODES
+            .iter()
+            .find(|(mode, _)| *mode == self.mode)
+            .map_or("", |(_, name)| name);
+        let eol = PAYLOAD_EOLS
+            .iter()
+            .find(|(eol, _)| *eol == self.eol)
+            .map_or("", |(_, name)| name);
+        format!("{mode} {eol}")
+    }
+
+    /// The format an attribute names; None for anything else, which restore then ignores.
+    pub fn parse(value: &str) -> Option<PayloadFormat> {
+        let (mode, eol) = value.split_once(' ')?;
+        Some(PayloadFormat {
+            mode: PAYLOAD_MODES.iter().find(|(_, name)| *name == mode)?.0,
+            eol: PAYLOAD_EOLS.iter().find(|(_, name)| *name == eol)?.0,
+        })
     }
 }
 
@@ -495,6 +551,9 @@ fn read(tree: &Tree, id: u64) -> Result<Session, FormatError> {
                 },
                 marks: lines(tree, file, "Mark"),
                 folds: lines(tree, file, "Fold"),
+                payload_format: tree
+                    .attribute(file, "tesseraFormat")
+                    .and_then(PayloadFormat::parse),
                 origin: Origin(Some((id, file))),
             });
         }
@@ -595,6 +654,7 @@ const FILE_ATTRIBUTES: &[&str] = &[
     "RTL",
     "tabPinned",
     "untitleTabRenamed",
+    "tesseraFormat",
     "mapFirstVisibleDisplayLine",
     "mapFirstVisibleDocLine",
     "mapLastVisibleDocLine",
@@ -1064,6 +1124,9 @@ fn write_file(
     ];
     if entry.untitled_tab_renamed {
         attributes.push(("untitleTabRenamed", "yes".into()));
+    }
+    if let Some(format) = entry.payload_format {
+        attributes.push(("tesseraFormat", format.to_attribute()));
     }
     attributes.extend([
         (

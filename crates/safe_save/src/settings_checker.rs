@@ -1007,19 +1007,20 @@ fn private_files_removal_and_rename_never_follow_a_link() {
     std::fs::set_permissions(&outside_file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
 
     // A private folder: made at 0700, a wider one narrowed, a link refused and its target kept.
-    root.create_private_dir(Path::new("backup")).expect("made");
+    root.open_private_dir(Path::new("backup")).expect("made");
     assert_eq!(mode(&settings.join("backup")), 0o700);
     std::fs::set_permissions(
         settings.join("backup"),
         std::fs::Permissions::from_mode(0o755),
     )
     .expect("chmod");
-    root.create_private_dir(Path::new("backup"))
+    let backup = root
+        .open_private_dir(Path::new("backup"))
         .expect("narrowed");
     assert_eq!(mode(&settings.join("backup")), 0o700);
     std::os::unix::fs::symlink(&outside, settings.join("linked")).expect("link");
     assert!(matches!(
-        root.create_private_dir(Path::new("linked")),
+        root.open_private_dir(Path::new("linked")),
         Err(settings::Error::Link(_))
     ));
     assert_eq!(mode(&outside), 0o755);
@@ -1054,6 +1055,20 @@ fn private_files_removal_and_rename_never_follow_a_link() {
     ));
     assert_eq!(std::fs::read(&outside_file).expect("outside"), OUTSIDE);
 
+    // The private folder's door holds its folder: one put at the name later receives nothing.
+    std::fs::rename(settings.join("backup"), settings.join("held")).expect("moved");
+    std::fs::create_dir(settings.join("backup")).expect("replacement");
+    backup.write_private(Path::new("c"), NEW).expect("written");
+    assert_eq!(
+        backup.list_own().expect("listed").files,
+        ["a.txt@1", "c"].map(std::ffi::OsString::from)
+    );
+    assert!(!settings.join("backup/c").exists());
+    assert_eq!(std::fs::read(settings.join("held/c")).expect("held"), NEW);
+    assert!(backup.remove(Path::new("c")).expect("removed"));
+    std::fs::remove_dir(settings.join("backup")).expect("replacement gone");
+    std::fs::rename(settings.join("held"), settings.join("backup")).expect("back");
+
     // A rename refuses a link at its source; a regular file moves.
     assert!(matches!(
         root.rename(link, Path::new("moved")),
@@ -1076,4 +1091,99 @@ fn private_files_removal_and_rename_never_follow_a_link() {
         root.remove(Path::new("backup")),
         Err(settings::Error::NotAFile(_))
     ));
+}
+
+/// The ACL entries `ls -led` lists for `path`, not followed.
+fn acl_entries(path: &Path) -> usize {
+    let listed = std::process::Command::new("/bin/ls")
+        .arg("-led")
+        .arg(path)
+        .output()
+        .expect("ls runs");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .skip(1)
+        .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        .count()
+}
+
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::symlink_metadata(path)
+        .expect("stat")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// MAC-REST-1: under a folder whose inheritable ACL lets everyone read, the private folder and
+/// every private file, seeded or written, carry no ACL entry and only the owner's mode, and a
+/// private file's staged copy has neither from before its first byte (the `Staged` seam).
+#[test]
+fn private_folders_and_files_drop_inherited_acls() {
+    let entries = acl_entries;
+    let mode = mode_of;
+    let dir = tempfile::tempdir().expect("temp");
+    let settings = dir.path().canonicalize().expect("real").join("settings");
+    let root = Root::open(&settings).expect("root");
+    let status = std::process::Command::new("/bin/chmod")
+        .arg("+a")
+        .arg("everyone allow read,list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit")
+        .arg(&settings)
+        .status()
+        .expect("chmod runs");
+    assert!(status.success(), "chmod +a");
+    let backup = root.open_private_dir(Path::new("backup")).expect("made");
+    // At each staged file's creation, before a byte: what every staged file there shows.
+    // Each staged file: its path, mode, ACL entries and size.
+    type Seen = Vec<(PathBuf, u32, usize, u64)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let into = seen.clone();
+    let folders = [settings.clone(), settings.join("backup")];
+    settings::set_hook(Some(Box::new(move |step: Step, _: &Path| {
+        if step != Step::Staged {
+            return;
+        }
+        for folder in &folders {
+            for entry in std::fs::read_dir(folder).expect("list") {
+                let path = entry.expect("entry").path();
+                if path.extension().is_some_and(|extension| extension == "tmp") {
+                    let size = std::fs::symlink_metadata(&path).expect("stat").len();
+                    let found = (path.clone(), mode_of(&path), acl_entries(&path), size);
+                    into.lock().expect("seen").push(found);
+                }
+            }
+        }
+    })));
+    backup
+        .seed_private(Path::new("seeded"), SEED)
+        .expect("seeded");
+    backup
+        .write_private(Path::new("written"), NEW)
+        .expect("written");
+    backup
+        .write_private(Path::new("seeded"), NEW)
+        .expect("rewritten");
+    root.write_private(Path::new("session.xml"), NEW)
+        .expect("session");
+    settings::set_hook(None);
+    let seen = seen.lock().expect("seen");
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    for (path, mode, acl, size) in seen.iter() {
+        assert_eq!(
+            (*mode, *acl, *size),
+            (0o600, 0, 0),
+            "{path:?} before its first byte"
+        );
+    }
+    assert!(entries(&settings) > 0, "the inheritable entry is there");
+    for (path, expected) in [
+        (settings.join("backup"), 0o700),
+        (settings.join("backup/seeded"), 0o600),
+        (settings.join("backup/written"), 0o600),
+        (settings.join("session.xml"), 0o600),
+    ] {
+        assert_eq!(mode(&path), expected, "{path:?}");
+        assert_eq!(entries(&path), 0, "{path:?} kept an inherited ACL entry");
+    }
 }

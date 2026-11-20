@@ -313,6 +313,39 @@ pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<(), c_int> {
     if result == 0 { Ok(()) } else { Err(code) }
 }
 
+/// An empty ACL put on `descriptor` through `set_acl` (the real one is [`set_acl_fd`]), which
+/// drops every entry it inherited or was given (`chmod -N`). A volume without ACLs (ENOTSUP) has
+/// none to drop; any other failure is the errno.
+pub(crate) fn clear_acl(
+    descriptor: c_int,
+    set_acl: &dyn Fn(c_int, Acl) -> c_int,
+) -> Result<(), c_int> {
+    // SAFETY: `acl_init` takes no pointer; it returns a newly allocated empty ACL that this
+    // function owns, or NULL, checked next.
+    let empty = unsafe { acl_init(0) };
+    if empty.is_null() {
+        return Err(errno());
+    }
+    let code = set_acl(descriptor, empty);
+    // SAFETY: `empty` is the non-null ACL `acl_init` returned above; `set_acl` only borrowed
+    // it, and it is freed once here and not used after.
+    unsafe { acl_free(empty) };
+    if code == 0 || code == libc::ENOTSUP {
+        Ok(())
+    } else {
+        Err(code)
+    }
+}
+
+/// `fchmod` of `descriptor` to `mode`, then [`clear_acl`]: only the owner reads it, whatever the
+/// umask or an inheritable ACL above.
+pub(crate) fn make_private(descriptor: c_int, mode: libc::mode_t) -> Result<(), c_int> {
+    // SAFETY: `fchmod` takes no pointer; `descriptor` is the caller's open descriptor, borrowed
+    // for the call, and a stale one fails with EBADF, which `check` returns.
+    check(unsafe { libc::fchmod(descriptor, mode) })?;
+    clear_acl(descriptor, &set_acl_fd)
+}
+
 // MARK: Volume capacity (CoreFoundation, CFURL.h)
 
 #[link(name = "CoreFoundation", kind = "framework")]

@@ -151,6 +151,16 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   `Notepad_plus.cpp:2139`; `Buffer.cpp:1623-1638`). This follows Tessera's rule that no save
   writes a substitute unasked (05-encodings.md ENC-SAVE-1, MAC-SAVE-1); a closed file has no
   one to ask. Main-session decision, 2026-11-20.
+- **CFG-DEV-12.** Each `<File>` of `session.xml` with a payload carries `tesseraFormat`, the
+  document's Unicode mode and EOL mode as two words (`utf8-bom crlf`, `utf8 lf`, `ansi none`;
+  `npp_core::formats::session::PayloadFormat`), and launch restore gives the document that mode,
+  that EOL mode, the code page of `encoding`, and each break's own ending from the payload, all
+  unsaved. Notepad++ keeps no format in the session: it reads the payload's BOM and detects its
+  line endings again (`loadSession`, `NppIO.cpp:2570-2620`), so an unsaved CRLF→LF conversion
+  came back CRLF, and a BOM-less mode or the EOL mode of a document without a break was lost.
+  Notepad++ ignores the attribute; a session without it restores the payload's own format.
+  Main-session decision, 2026-11-20 (`restore_keeps_every_unsaved_format`,
+  `tessera_format_round_trips`).
 - `DockingManager` is kept as written, except Folder as Workspace's `PluginDlg`
   (`pluginName="Notepad++::InternalFunction"`, `id="44085"`): a run that launched the panel sets
   its `isVisible` at exit, or adds the entry before `ActiveTabs` (or the whole element, with

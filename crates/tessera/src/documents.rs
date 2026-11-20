@@ -1815,6 +1815,47 @@ impl Documents {
         }
     }
 
+    /// A snapshot's draft put back at launch (VIEW-LAUNCH-1): `text` replaces the buffer's and
+    /// the document takes `format`, its exceptions anchored at their breaks and no EOL
+    /// conversion left, unsaved, so the next save writes what the snapshot held. A read-only
+    /// document or a buffer that is no document only takes the text.
+    pub(crate) fn restore_draft(
+        &self,
+        buffer: &Entity<Buffer>,
+        text: String,
+        format: Format,
+        cx: &mut App,
+    ) {
+        buffer.update(cx, |buffer, cx| {
+            let end = buffer.len();
+            buffer.edit([(0..end, text)], None, cx);
+        });
+        let snapshot = buffer.read(cx).text_snapshot();
+        let mut state = self.lock();
+        let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
+            return;
+        };
+        if document.read_only.is_some() {
+            return;
+        }
+        document.exceptions = format
+            .exceptions
+            .iter()
+            .map(|&(at, eol)| (snapshot.anchor_after(at), eol))
+            .collect();
+        document.conversions.clear();
+        document.format = Some(Format {
+            exceptions: Vec::new(),
+            ..format
+        });
+        drop(state);
+        // The same text in another format is still a change to save.
+        if !buffer.read(cx).has_unsaved_edits() {
+            self.mark_unsaved(buffer, cx);
+        }
+        buffer.update(cx, |_, cx| cx.notify());
+    }
+
     /// An encoding command's reload of the document is pending.
     pub(crate) fn reinterpreting(&self, buffer: EntityId) -> bool {
         self.lock().reinterpreting.contains(&buffer)

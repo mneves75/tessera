@@ -184,11 +184,19 @@ impl Root {
     /// The regular files of the folder `rel`, by name; links in it are skipped and named in
     /// `links`, anything else (folders, FIFOs) skipped.
     pub fn list(&self, rel: &Path) -> Result<Listing> {
+        self.list_folder(&plain(rel)?, rel)
+    }
+
+    /// [`Root::list`] of the door's own folder, through its descriptor.
+    pub fn list_own(&self) -> Result<Listing> {
+        self.list_folder(c".", Path::new(""))
+    }
+
+    fn list_folder(&self, c_rel: &CStr, rel: &Path) -> Result<Listing> {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
-        let c_rel = plain(rel)?;
         at(Step::Open, rel);
-        let folder = Fd::open_at(self.fd.raw(), &c_rel, FOLDER, 0).map_err(refused)?;
+        let folder = Fd::open_at(self.fd.raw(), c_rel, FOLDER, 0).map_err(refused)?;
         let listing = Fd::open_at(folder.raw(), c".", FOLDER, 0).map_err(refused)?;
         // SAFETY: `listing` is an open directory descriptor; on success the stream owns it.
         let stream = unsafe { libc::fdopendir(listing.raw()) };
@@ -239,8 +247,9 @@ impl Root {
         self.write_mode(rel, bytes, false)
     }
 
-    /// [`Root::write`] for a file only its owner may read (a snapshot's payload, MAC-REST-1):
-    /// the new file is `0600` with no ACL entry of the old one's, whatever was there.
+    /// [`Root::write`] for a file only its owner may read (a snapshot's payload, `session.xml`,
+    /// MAC-REST-1): the new file is set to `0600` with an empty ACL on its descriptor, whatever
+    /// was there, the umask or an inheritable ACL above.
     pub fn write_private(&self, rel: &Path, bytes: &[u8]) -> Result<()> {
         self.write_mode(rel, bytes, true)
     }
@@ -249,14 +258,14 @@ impl Root {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
         let (folder, name) = self.folder_of(rel)?;
-        let staged = Staged::new(&folder, bytes, &path, rel)?;
+        let staged = Staged::new(&folder, bytes, &path, rel, private)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
+            // The staged file was made private before its first byte.
             Err(libc::ENOENT) if private => Ok(()),
             Err(libc::ENOENT) => staged.chmod(create_mode(&folder).map_err(refused)?),
             Err(code) => return Err(refused(code)),
             Ok(info) => match info.st_mode & libc::S_IFMT {
-                // The staged file is already `0600` and has no ACL entry.
                 libc::S_IFREG if private => Ok(()),
                 libc::S_IFREG => {
                     // The destination's explicit ACL, from its own descriptor, never followed.
@@ -285,7 +294,8 @@ impl Root {
         self.seed_mode(rel, bytes, Mode::Plain)
     }
 
-    /// [`Root::seed`] for a file only its owner may read: it goes in at `0600`.
+    /// [`Root::seed`] for a file only its owner may read: it goes in at `0600` with an empty
+    /// ACL, as [`Root::write_private`] writes.
     pub fn seed_private(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
         self.seed_mode(rel, bytes, Mode::Private)
     }
@@ -299,9 +309,10 @@ impl Root {
     fn seed_mode(&self, rel: &Path, bytes: &[u8], kind: Mode) -> Result<Seeded> {
         let path = self.path.join(rel);
         let (folder, name) = self.folder_of(rel)?;
-        let staged = Staged::new(&folder, bytes, &path, rel)?;
-        // A private file keeps the staged file's `0600`.
-        if kind != Mode::Private {
+        let private = kind == Mode::Private;
+        let staged = Staged::new(&folder, bytes, &path, rel, private)?;
+        // A private file was made private before its first byte.
+        if !private {
             let mut mode = create_mode(&folder).map_err(|code| Error::code(&path, code))?;
             if kind == Mode::Executable {
                 mode |= (mode & 0o444) >> 2;
@@ -335,19 +346,29 @@ impl Root {
         }
     }
 
-    /// [`Root::create_dir`], then the folder, opened without following, set to `0700`: an
-    /// earlier run may have left it wider (MAC-REST-1). A link there is refused and its target
-    /// keeps its mode.
-    pub fn create_private_dir(&self, rel: &Path) -> Result<()> {
+    /// The folder `rel`, made when missing, as a door of its own for only its owner
+    /// (MAC-REST-1): opened once without following, then `0700` with an empty ACL set on that
+    /// descriptor, whatever the umask, an earlier run or an inheritable ACL above gave it. Every
+    /// operation of the returned door is relative to that descriptor, so a folder put at `rel`
+    /// later receives nothing. A link there is refused and its target keeps its mode.
+    pub fn open_private_dir(&self, rel: &Path) -> Result<Root> {
         let path = self.path.join(rel);
-        self.create_dir(rel)?;
-        let opened = Fd::open_at(self.fd.raw(), &plain(rel)?, FOLDER, 0)
-            .map_err(|code| Error::code(&path, code))?;
+        let refused = |code| Error::code(&path, code);
+        let (folder, name) = self.folder_of(rel)?;
+        // SAFETY: `folder` is the descriptor `folder_of` opened, owned until the end of this
+        // function, and `name` is a NUL-terminated `CString` that outlives the call; `mkdirat`
+        // only reads it.
+        match sys::check(unsafe { libc::mkdirat(folder.raw(), name.as_ptr(), 0o700) }) {
+            Ok(()) | Err(libc::EEXIST) => {}
+            Err(code) => return Err(refused(code)),
+        }
+        let opened = match Fd::open_at(folder.raw(), &name, FOLDER, 0) {
+            Err(libc::ENOTDIR) => return Err(Error::NotAFile(path)),
+            opened => opened.map_err(refused)?,
+        };
         at(Step::Check, rel);
-        // SAFETY: `opened` is the folder descriptor opened above, owned until it drops at the
-        // end of this function; `fchmod` takes no pointer.
-        sys::check(unsafe { libc::fchmod(opened.raw(), 0o700) })
-            .map_err(|code| Error::code(&path, code))
+        sys::make_private(opened.raw(), 0o700).map_err(refused)?;
+        Ok(Root { path, fd: opened })
     }
 
     /// Removes the entry `rel` when it is a file or a link, never following it: a link goes and
@@ -489,7 +510,16 @@ struct Staged<'f> {
 }
 
 impl<'f> Staged<'f> {
-    fn new(folder: &'f Fd, bytes: &[u8], path: &Path, rel: &Path) -> Result<Staged<'f>> {
+    /// A new staged file holding `bytes`. A `private` one is set to `0600` with an empty ACL
+    /// right after its exclusive create, before its first byte, so an ACL it inherited never
+    /// lets anyone read what goes in.
+    fn new(
+        folder: &'f Fd,
+        bytes: &[u8],
+        path: &Path,
+        rel: &Path,
+        private: bool,
+    ) -> Result<Staged<'f>> {
         let refused = |code| Error::code(path, code);
         let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())
             .map_err(refused)?;
@@ -507,6 +537,9 @@ impl<'f> Staged<'f> {
             fd,
             renamed: false,
         };
+        if private {
+            sys::make_private(staged.fd.raw(), 0o600).map_err(refused)?;
+        }
         at(Step::Staged, rel);
         let failed = |error| Error::io(path, error);
         // A `File` over the staged descriptor, never closed by it: the `Fd` owns it.
