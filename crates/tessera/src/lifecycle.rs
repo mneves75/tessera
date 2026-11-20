@@ -884,9 +884,11 @@ async fn open_session(
     // Each view's editors in the session's order: the main view is the first pane, the sub view
     // the second, made when the first sub view entry opens.
     let mut placed: [Vec<Entity<Editor>>; 2] = [Vec::new(), Vec::new()];
-    // The payload each file's document took, and how many other drafts of it came back
-    // untitled: two windows on one file leave two payloads, and neither goes over the other.
-    let mut drafted: HashMap<PathBuf, String> = HashMap::new();
+    // The payload each file's document took, its name and bytes, and how many other drafts of it
+    // came back untitled: two windows on one file leave two payloads, and neither goes over the
+    // other. Drafts are told apart by payload, never by pane or by whether another view of the
+    // file was clean.
+    let mut drafted: HashMap<PathBuf, (String, Vec<u8>)> = HashMap::new();
     let mut recovered: HashMap<PathBuf, usize> = HashMap::new();
     let entries = session
         .main_view
@@ -900,27 +902,31 @@ async fn open_session(
             .and_then(|lifecycle| payload_of(lifecycle, &entry.backup_file_path));
         let file = PathBuf::from(&entry.file_name);
         let exists = file.is_absolute() && file.is_file();
-        // A second payload of a file whose document already took another is a second draft. The
-        // same payload again is that document shown in both views, cloned below.
-        let draft = match &payload {
-            Some((name, _)) if exists => match drafted.get(&file) {
-                Some(first) if first != name => {
+        // The first payload of a file goes into its document, whichever view shows it and
+        // whether or not an entry before showed the file clean. Another payload with other
+        // bytes is a second draft, untitled; the same payload again (its name or its bytes) is
+        // the draft the document holds already, shown in another view.
+        let (draft, takes) = match &payload {
+            Some((name, bytes)) if exists => match drafted.get(&file) {
+                Some((first, held)) if first != name && held != bytes => {
                     let count = recovered.entry(file.clone()).or_default();
                     *count += 1;
                     let base = file.file_name().map_or_else(
                         || entry.file_name.clone(),
                         |name| name.to_string_lossy().into_owned(),
                     );
-                    Some(format!("{base} (recovered {count})"))
+                    (Some(format!("{base} (recovered {count})")), true)
                 }
-                Some(_) => None,
+                Some(_) => (None, false),
                 None => {
-                    drafted.insert(file.clone(), name.clone());
-                    None
+                    drafted.insert(file.clone(), (name.clone(), bytes.clone()));
+                    (None, true)
                 }
             },
-            _ => None,
+            Some(_) => (None, true),
+            None => (None, false),
         };
+        let payload = payload.filter(|_| takes);
         let editor = if exists && draft.is_none() {
             let opening = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(file.clone(), Default::default(), window, cx)
@@ -981,7 +987,9 @@ async fn open_session(
         cx.update(|_, cx| {
             crate::commands::tab_colours::set_colour(editor.entity_id(), colour, cx)
         })?;
-        if cloned {
+        // A clone shows a document that has its text and language; one whose draft comes with
+        // this entry takes it below.
+        if cloned && payload.is_none() {
             restore_position(&editor, &buffer, entry, cx)?;
             continue;
         }
@@ -3030,5 +3038,49 @@ mod tests {
             (doc::UniMode::Utf8, Some(doc::Eol::Windows))
         );
         assert_eq!(std::fs::read(&a).expect("a"), b"one\r\ntwo\r\n");
+    }
+
+    /// Drafts are matched by payload, not pane: a file clean in the main view and dirty in the
+    /// sub view comes back with the sub view's draft in the file's document, and another
+    /// distinct draft of it as "a.txt (recovered 1)".
+    #[gpui::test]
+    async fn a_clean_main_view_keeps_the_sub_views_draft(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        let a = rig.seed("a.txt", b"one\n");
+        std::fs::create_dir(rig.backup()).expect("backup");
+        let first = rig.backup().join("a.txt@2026-11-20_101010");
+        std::fs::write(&first, b"one\nfirst\n").expect("payload");
+        let second = rig.backup().join("a.txt@2026-11-20_101011");
+        std::fs::write(&second, b"one\nsecond\n").expect("payload");
+        let entry = |payload: Option<&Path>| {
+            let mut entry = FileEntry::new(a.to_string_lossy());
+            if let Some(payload) = payload {
+                entry.backup_file_path = payload.to_string_lossy().into_owned();
+            }
+            entry
+        };
+        let mut session = Session::default();
+        session.main_view.files = vec![entry(None)];
+        session.sub_view.files = vec![entry(Some(&first)), entry(Some(&second))];
+        std::fs::write(
+            rig.session_file(),
+            SessionFile::from(session).to_bytes().expect("bytes"),
+        )
+        .expect("session");
+
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
+        assert_eq!(rig.text_of(&a, cx), Some(("one\nfirst\n".into(), true)));
+        let untitled = untitled_documents(cx);
+        assert_eq!(
+            untitled,
+            [(
+                "a.txt (recovered 1)".to_owned(),
+                "one\nsecond\n".to_owned(),
+                true
+            )]
+        );
+        assert_eq!(std::fs::read(&a).expect("a"), b"one\n");
     }
 }

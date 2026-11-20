@@ -639,8 +639,10 @@ opens untitled and keeps its `new N` when no other tab holds it. Two windows on 
 payloads (SES-EX-1): the first restored goes into the file's document, and each other one opens as
 its own untitled, unsaved document named `<file name> (recovered N)`, so no draft goes over
 another (main-session decision, 2026-11-20; Notepad++ has one window, so one document per file;
-`two_drafts_of_one_file_both_come_back`). The same payload named twice is one document in both
-views. The clean, empty untitled tab a
+`two_drafts_of_one_file_both_come_back`). Drafts are told apart by payload, never by pane: the
+first payload of a file goes into its document even when an entry before showed the file clean,
+and the same payload again, by name or by bytes, is one document in both views
+(`a_clean_main_view_keeps_the_sub_views_draft`). The clean, empty untitled tab a
 new window starts with closes once something was restored. Deviations: a missing file with a
 payload opens untitled, named after the file, where Notepad++ keeps the full path (Save then asks
 where); the dirty reload question for a file changed since the snapshot is not asked, which keeps
