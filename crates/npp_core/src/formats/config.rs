@@ -2080,7 +2080,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "DarkMode",
-        "kept, no effect yet: the theme follows the system appearance",
+        "kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons",
     ),
     (
         "ColorPickerCustomColors",
@@ -2100,6 +2100,26 @@ const EFFECTS: &[(&str, &str)] = &[
 /// Effects of single fields, before their entry's: the fields Tessera applies, and how
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "DarkMode",
+        Some("enable"),
+        "applied: the dark styles and Zed's dark mode when `yes`, the light when `no` (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`)",
+    ),
+    (
+        "DarkMode",
+        Some("enableWindowsMode"),
+        "applied: the styles and Zed's mode follow the system's light or dark mode (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`)",
+    ),
+    (
+        "DarkMode",
+        Some("darkThemeName"),
+        "applied: the dark styles are read from and saved to `themes/` under this name (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`)",
+    ),
+    (
+        "DarkMode",
+        Some("lightThemeName"),
+        "applied: the light styles are read from and saved to `themes/` under this name, `stylers.xml` when empty (STYLE-APPEAR-1, `npp_core::theme::tests::the_dark_mode_fields_choose_the_appearance_and_files`)",
+    ),
     (
         "TagsMatchHighLight",
         Some("HighLightNonHtmlZone"),

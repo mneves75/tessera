@@ -343,7 +343,7 @@ pub fn init(
     cx.set_global(Highlighter {
         documents,
         defaults: Arc::new(defaults),
-        dark: theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark,
+        dark: crate::themes::is_dark(cx),
         mirrors: HashMap::new(),
         editors: HashMap::new(),
         painted: HashMap::new(),
@@ -360,7 +360,7 @@ pub fn init(
     // Zed's workspace reloads the theme when the system appearance changes
     // (`workspace.rs:2060-2066`).
     cx.observe_global::<theme::GlobalTheme>(|cx| {
-        let dark = theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark;
+        let dark = crate::themes::is_dark(cx);
         if cx.global::<Highlighter>().dark == dark {
             return;
         }
@@ -799,6 +799,14 @@ pub(crate) fn default_colours(cx: &App) -> (u32, u32) {
         rgb(style.as_ref().map(|style| style.fg), 0x00_0000),
         rgb(style.as_ref().map(|style| style.bg), 0xFF_FFFF),
     )
+}
+
+/// STYLE-APPEAR-1: the dark or light styles, as `themes::is_dark` says now; `set_styles` paints.
+pub(crate) fn set_dark(cx: &mut App) {
+    let dark = crate::themes::is_dark(cx);
+    if cx.has_global::<Highlighter>() {
+        cx.global_mut::<Highlighter>().dark = dark;
+    }
 }
 
 /// STYLE-OVR-1: `config.xml`'s `globalOverride` flags, every view restyled when they change.
@@ -1591,7 +1599,9 @@ pub(crate) mod tests {
             .remove(0)
     }
 
+    /// The system's mode, which the styles follow with `DarkMode`'s `enableWindowsMode` on.
     fn appearance(dark: bool, cx: &mut TestAppContext) {
+        follow_system(cx);
         cx.update(|cx| {
             *theme::SystemAppearance::global_mut(cx) = theme::SystemAppearance(if dark {
                 theme::Appearance::Dark
@@ -1599,6 +1609,16 @@ pub(crate) mod tests {
                 theme::Appearance::Light
             });
             theme_settings::reload_theme(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// `config.xml`'s `DarkMode` `enableWindowsMode` on (STYLE-APPEAR-1).
+    pub(crate) fn follow_system(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            preferences.change("DarkMode", Some("enableWindowsMode"), "yes");
+            crate::preferences::apply(cx);
         });
         cx.run_until_parked();
     }
@@ -2299,14 +2319,16 @@ pub(crate) mod tests {
         });
     }
 
-    /// STYLE-APPEAR-1: the light appearance paints `stylers.model.xml`, the dark one
-    /// `DarkModeDefault.xml`, and a change of appearance repaints every editor.
+    /// STYLE-APPEAR-1: following the system's mode (`enableWindowsMode`), the light appearance
+    /// paints `stylers.model.xml`, the dark one `DarkModeDefault.xml`, and a change of
+    /// appearance repaints every editor.
     #[gpui::test]
     async fn colours_follow_appearance(cx: &mut TestAppContext) {
         let text = "int x; // one\n";
         let (_folder, path) = file("look.txt", text);
         let (_window, _workspace, editor) = window_with(path, cx).await;
         let buffer = buffer_of(&editor, cx);
+        follow_system(cx);
         let appear = |appearance: theme::Appearance, cx: &mut TestAppContext| {
             cx.update(|cx| {
                 *theme::SystemAppearance::global_mut(cx) = theme::SystemAppearance(appearance);

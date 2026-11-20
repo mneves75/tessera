@@ -295,5 +295,76 @@ pub fn import(themes: &mut Vec<Theme>, copied: &Path) -> bool {
     true
 }
 
+/// Which styles the app paints: light, dark, or the system's (STYLE-APPEAR-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Appearance {
+    Light,
+    Dark,
+    /// `enableWindowsMode`: follow the system's light or dark mode (`NppDarkMode.cpp:482-497`).
+    System,
+}
+
+/// `config.xml`'s `DarkMode` choice of appearance and theme files (`Parameters.cpp:7040-7100`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub appearance: Appearance,
+    /// `lightThemeName`: a file of the `themes` folder, or `None` for `stylers.xml` (empty or
+    /// `stylers.xml`, `NppDarkMode::getThemeName`, `NppDarkMode.cpp:576-580`).
+    pub light: Option<String>,
+    /// `darkThemeName`: a file of the `themes` folder, `DarkModeDefault.xml` when empty
+    /// (`Parameters.cpp:7082-7084`).
+    pub dark: String,
+}
+
+impl Default for Choice {
+    /// `config.xml`'s defaults: dark mode and the system's mode off (`Parameters.h:686-690`).
+    fn default() -> Choice {
+        Choice {
+            appearance: Appearance::Light,
+            light: None,
+            dark: DARK_THEME.to_owned(),
+        }
+    }
+}
+
+/// `Parameters.h:687`.
+pub const DARK_THEME: &str = "DarkModeDefault.xml";
+
+impl Choice {
+    /// `enableWindowsMode` on follows the system; otherwise `enable` picks dark or light. A theme
+    /// name that is not one plain file name (a path, `..`) is the default, as no file of the
+    /// `themes` folder has it.
+    pub fn from_config(config: &crate::formats::config::Config) -> Choice {
+        let value = |attr| config.value("DarkMode", Some(attr)).unwrap_or_default();
+        let plain = |name: &str| {
+            let name = name.trim();
+            (!name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']))
+                .then(|| name.to_owned())
+        };
+        let appearance = if value("enableWindowsMode") == "yes" {
+            Appearance::System
+        } else if value("enable") == "yes" {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        };
+        Choice {
+            appearance,
+            light: plain(value("lightThemeName"))
+                .filter(|name| !name.eq_ignore_ascii_case("stylers.xml")),
+            dark: plain(value("darkThemeName")).unwrap_or_else(|| DARK_THEME.to_owned()),
+        }
+    }
+
+    /// Whether the dark styles paint, given the system's mode.
+    pub fn is_dark(&self, system_dark: bool) -> bool {
+        match self.appearance {
+            Appearance::Light => false,
+            Appearance::Dark => true,
+            Appearance::System => system_dark,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

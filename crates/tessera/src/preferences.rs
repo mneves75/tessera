@@ -146,6 +146,7 @@ pub fn apply(cx: &mut App) {
     });
     crate::recent::apply(cx);
     current_line_frame(&config, cx);
+    crate::themes::choose(&config, cx);
     crate::highlight::set_global_override(
         npp_core::lexer_setup::GlobalOverride::from_config(&config),
         cx,

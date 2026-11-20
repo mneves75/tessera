@@ -247,3 +247,41 @@ fn a_saturated_tab_colour_and_the_default_hues() {
             .all(|c| c.abs_diff(0x80) <= 1)
     );
 }
+
+/// STYLE-APPEAR-1 (`Parameters.cpp:7040-7100`, `NppDarkMode.cpp:576-580`): the system's mode
+/// wins over `enable`; the theme names pick `themes` files, with their defaults for blanks, a
+/// path or `stylers.xml`.
+#[test]
+fn the_dark_mode_fields_choose_the_appearance_and_files() {
+    use crate::formats::config::Config;
+    let mut config = Config::default();
+    assert_eq!(Choice::from_config(&config), Choice::default());
+    assert!(config.set("DarkMode", Some("enable"), "yes"));
+    assert_eq!(Choice::from_config(&config).appearance, Appearance::Dark);
+    assert!(config.set("DarkMode", Some("enableWindowsMode"), "yes"));
+    let choice = Choice::from_config(&config);
+    assert_eq!(choice.appearance, Appearance::System);
+    assert!(choice.is_dark(true) && !choice.is_dark(false));
+    for (raw, light) in [
+        ("Solarized.xml", Some("Solarized.xml")),
+        ("", None),
+        ("stylers.xml", None),
+        ("../x.xml", None),
+        ("..", None),
+    ] {
+        assert!(config.set("DarkMode", Some("lightThemeName"), raw), "{raw}");
+        assert_eq!(
+            Choice::from_config(&config).light.as_deref(),
+            light,
+            "{raw:?}"
+        );
+    }
+    for (raw, dark) in [
+        ("Obsidian.xml", "Obsidian.xml"),
+        ("", DARK_THEME),
+        ("a/b.xml", DARK_THEME),
+    ] {
+        assert!(config.set("DarkMode", Some("darkThemeName"), raw), "{raw}");
+        assert_eq!(Choice::from_config(&config).dark, dark, "{raw:?}");
+    }
+}

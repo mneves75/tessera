@@ -455,11 +455,22 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
 
 ## macOS adaptation
 
-- STYLE-APPEAR-1. The light appearance uses `stylers.model.xml`; the dark appearance uses
-  `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`), the user's
-  when there is one (STYLE-USER-1). A change of the system appearance re-applies the language
-  to every view and sets the buffer font from that appearance's styles. The theme picker is
-  the Style Configurator's, not built yet (STYLE-CONF-7).
+- STYLE-APPEAR-1. `config.xml`'s `DarkMode` chooses the appearance (`Parameters.cpp:
+  7040-7100`, `npp_core::theme::Choice`): `enableWindowsMode` follows the system's light or dark
+  mode (`NppDarkMode.cpp:482-497`); otherwise `enable` paints the dark styles and `no`, the
+  default, the light ones, whatever the system's mode. Zed's own mode follows the same choice.
+  The light styles are `stylers.xml`, or `themes/<lightThemeName>` when it names a file other
+  than `stylers.xml` (`NppDarkMode::getThemeName`, `NppDarkMode.cpp:576-580`), `stylers.xml`
+  again when that file is missing; the dark styles are `themes/<darkThemeName>`
+  (`DarkModeDefault.xml` when empty, `Parameters.cpp:7082-7084`, `Parameters.h:687`), the
+  shipped theme when the user has no such file (STYLE-USER-1). A name that is a path or `..` is
+  the default. The Style Configurator saves each appearance to the file it was read from
+  (`Notepad_plus.cpp:8795-8835`). Tessera reads `DarkMode` when the preferences apply, so a
+  change re-reads the files, re-applies the language to every view and sets the buffer font
+  from that appearance's styles, as does a change of the system's mode while followed. The
+  theme picker is the Style Configurator's, not built yet (STYLE-CONF-7). Tests:
+  `themes::tests::the_dark_mode_fields_choose_the_styles`,
+  `npp_core::theme::tests::the_dark_mode_fields_choose_the_appearance_and_files`.
 - STYLE-FONT-1. Upstream replaces a face that is not installed with `DEFAULT_FONT_NAME`
   (`ScintillaEditView.cpp:872–883`). The installed-font question goes to the host. The host maps
   `Courier New` (the model's default face) and any face that is not installed to `Menlo`, and

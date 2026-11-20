@@ -13,7 +13,7 @@ use npp_core::{
         stylers::{Stylers, StylersFile},
     },
     lexer_setup,
-    theme::global_colours,
+    theme::{Appearance, Choice, global_colours},
     view_style::{STYLE_DEFAULT, ViewStyles},
 };
 use safe_save::settings::{self as door, Root};
@@ -80,14 +80,15 @@ impl Notices {
 }
 
 /// The styles Tessera paints with, read from the settings folder `root` (STYLE-USER-1). The light
-/// styles are `stylers.xml`, seeded from the model when missing (`Parameters.cpp:1525-1530`); the
-/// dark are the user's `themes/DarkModeDefault.xml` when there is one (STYLE-APPEAR-1). A file
+/// styles are `stylers.xml`, seeded from the model when missing (`Parameters.cpp:1525-1530`), or
+/// `choice`'s light theme in `themes`; the dark are `choice`'s dark theme in `themes`, the
+/// shipped `DarkModeDefault.xml` when the user has none (STYLE-APPEAR-1). A file
 /// that cannot be read or does not parse leaves the shipped styles: upstream says so in a message
 /// box and keeps none of it (`:1539-1557`); Tessera logs it, and keeps a file the settings door
 /// refuses for the first window's notice. The `themes` folder is made too. The files
 /// read come back too, for the Style Configurator's save: the dark one is the shipped theme when
 /// the user has none.
-pub fn load(root: &Root, notices: &mut Notices) -> (Defaults, Files) {
+pub fn load(root: &Root, choice: &Choice, notices: &mut Notices) -> (Defaults, Files) {
     let mut defaults = Defaults::shipped();
     let mut files = Files {
         light: None,
@@ -103,22 +104,101 @@ pub fn load(root: &Root, notices: &mut Notices) -> (Defaults, Files) {
     }
     files.udls = crate::udls::load(root, notices);
     defaults.udls = crate::udls::langs(&files.udls);
-    files.light = read(root, Path::new(STYLERS), notices);
-    if let Some(file) = &files.light {
+    let (light, dark) = styles(root, choice, notices);
+    if let Some(file) = &light {
         defaults.light = file.stylers.clone();
     }
-    match parse(root, &dark_rel()) {
-        Ok(file) => {
-            defaults.dark = file.stylers.clone();
-            files.dark = Some(file);
-        }
-        Err(Refusal::Settings(error)) if error.is_not_found() => {}
-        Err(refusal) => {
-            failed(root, &dark_rel(), &refusal, notices);
-            files.dark = None;
-        }
+    if let Some(Some(file)) = &dark {
+        defaults.dark = file.stylers.clone();
+    }
+    files.light = light;
+    if let Some(dark) = dark {
+        files.dark = dark;
     }
     (defaults, files)
+}
+
+/// `choice`'s light and dark styles files. The light: its theme in `themes`, `stylers.xml` when
+/// it names none or that file is missing. The dark: `Some(None)` when it failed to load, `None`
+/// when the user has no such file, so the shipped theme stays.
+fn styles(
+    root: &Root,
+    choice: &Choice,
+    notices: &mut Notices,
+) -> (Option<StylersFile>, Option<Option<StylersFile>>) {
+    let light_rel = light_rel(choice);
+    let light = match parse(root, &light_rel) {
+        Ok(file) => Some(file),
+        Err(Refusal::Settings(error)) if error.is_not_found() && choice.light.is_some() => {
+            log::error!("the light theme \"{}\" is missing", light_rel.display());
+            read(root, Path::new(STYLERS), notices)
+        }
+        Err(refusal) => {
+            failed(root, &light_rel, &refusal, notices);
+            None
+        }
+    };
+    let dark_rel = dark_rel(choice);
+    let dark = match parse(root, &dark_rel) {
+        Ok(file) => Some(Some(file)),
+        Err(Refusal::Settings(error)) if error.is_not_found() => None,
+        Err(refusal) => {
+            failed(root, &dark_rel, &refusal, notices);
+            Some(None)
+        }
+    };
+    (light, dark)
+}
+
+/// `DarkMode`'s theme choice (STYLE-APPEAR-1), from `config.xml` once the preferences apply: an
+/// appearance or a theme name that changed reloads the styles and restyles every view.
+pub(crate) fn choose(config: &npp_core::formats::config::Config, cx: &mut App) {
+    let choice = Choice::from_config(config);
+    let Some(themes) = cx.try_global::<Themes>() else {
+        return;
+    };
+    if themes.choice == choice {
+        return;
+    }
+    let files_changed = themes.choice.light != choice.light || themes.choice.dark != choice.dark;
+    let (current, _) = crate::highlight::current(cx);
+    let mut defaults = Defaults::clone(&current);
+    let themes = cx.global_mut::<Themes>();
+    themes.choice = choice.clone();
+    if files_changed && let Some(root) = &themes.root {
+        let shipped = Defaults::shipped();
+        let mut notices = Notices::default();
+        let (light, dark) = styles(root, &choice, &mut notices);
+        defaults.light = light
+            .as_ref()
+            .map_or(shipped.light, |file| file.stylers.clone());
+        themes.files.light = light;
+        match dark {
+            Some(Some(file)) => {
+                defaults.dark = file.stylers.clone();
+                themes.files.dark = Some(file);
+            }
+            Some(None) => {
+                defaults.dark = shipped.dark;
+                themes.files.dark = None;
+            }
+            None => {
+                defaults.dark = shipped.dark;
+                themes.files.dark =
+                    Some(StylersFile::parse(crate::highlight::DARK).expect("shipped theme parses"));
+            }
+        }
+        themes.notices.0.extend(notices.0);
+    }
+    crate::highlight::set_dark(cx);
+    crate::highlight::set_styles(defaults, cx);
+}
+
+/// Whether the dark styles paint: `DarkMode`'s choice, the system's mode for `enableWindowsMode`.
+pub(crate) fn is_dark(cx: &App) -> bool {
+    let system = theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark;
+    cx.try_global::<Themes>()
+        .map_or(system, |themes| themes.choice.is_dark(system))
 }
 
 /// The styles files as read, light and dark; `None` for one that failed to load, which the Style
@@ -133,25 +213,33 @@ pub struct Files {
 /// The light styles file, `stylers.xml`.
 const STYLERS: &str = "stylers.xml";
 
-/// Where the dark styles are read and saved: the user's `themes/DarkModeDefault.xml`. An
-/// installed theme saves to the user's themes folder under its own file name
+/// Where the dark styles are read and saved: the user's `themes/<darkThemeName>`. An installed
+/// theme saves to the user's themes folder under its own file name
 /// (`Notepad_plus_Window.cpp:261-273`, `Parameters.cpp:8932-8937`).
-fn dark_rel() -> PathBuf {
-    Path::new(THEMES).join("DarkModeDefault.xml")
+fn dark_rel(choice: &Choice) -> PathBuf {
+    Path::new(THEMES).join(&choice.dark)
+}
+
+/// Where the light styles are read and saved: `themes/<lightThemeName>`, or `stylers.xml`.
+fn light_rel(choice: &Choice) -> PathBuf {
+    choice.light.as_ref().map_or_else(
+        || PathBuf::from(STYLERS),
+        |name| Path::new(THEMES).join(name),
+    )
 }
 
 /// Where an appearance's styles are saved in the settings folder (STYLE-CONF-6).
-fn save_rel(dark: bool) -> PathBuf {
+fn save_rel(choice: &Choice, dark: bool) -> PathBuf {
     if dark {
-        dark_rel()
+        dark_rel(choice)
     } else {
-        PathBuf::from(STYLERS)
+        light_rel(choice)
     }
 }
 
 /// Where an appearance's styles are saved, as a path for messages (STYLE-CONF-6).
-pub fn save_path(folder: &Path, dark: bool) -> PathBuf {
-    folder.join(save_rel(dark))
+pub fn save_path(themes: &Themes, dark: bool) -> PathBuf {
+    themes.folder.join(save_rel(&themes.choice, dark))
 }
 
 /// The settings folder's themes, `themes/` as Notepad++ names it.
@@ -213,9 +301,14 @@ pub fn import(root: &Root, source: &Path) -> Result<PathBuf, Refusal> {
 
 /// The Style Configurator's save (STYLE-CONF-6): `bytes` written through the settings door to
 /// the appearance's styles file ([`save_path`]).
-pub fn save_styles(root: &Root, dark: bool, bytes: &[u8]) -> Result<PathBuf, Refusal> {
-    let rel = save_rel(dark);
-    if dark {
+pub fn save_styles(
+    root: &Root,
+    choice: &Choice,
+    dark: bool,
+    bytes: &[u8],
+) -> Result<PathBuf, Refusal> {
+    let rel = save_rel(choice, dark);
+    if rel.starts_with(THEMES) {
         root.create_dir(Path::new(THEMES))?;
     }
     root.write(&rel, bytes)?;
@@ -236,6 +329,8 @@ pub struct Themes {
     pub root: Option<Root>,
     pub list: Vec<npp_core::theme::Theme>,
     pub files: Files,
+    /// `config.xml`'s `DarkMode` choice the styles were read for.
+    pub choice: Choice,
     /// What start-up refused, until the first window shows it ([`show_notices`]).
     pub notices: Notices,
 }
@@ -257,7 +352,7 @@ pub fn init(folder: &Path, cx: &mut App) -> Defaults {
     };
     let (defaults, read, files) = match &root {
         Some(root) => {
-            let (defaults, read) = load(root, &mut notices);
+            let (defaults, read) = load(root, &Choice::default(), &mut notices);
             (defaults, read, theme_files(root, &mut notices))
         }
         None => (
@@ -277,6 +372,7 @@ pub fn init(folder: &Path, cx: &mut App) -> Defaults {
         root,
         list,
         files: read,
+        choice: Choice::default(),
         notices,
     });
     defaults
@@ -506,10 +602,19 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
         &defaults.light
     };
     let (face, size) = buffer_font(stylers, &defaults.langs, defaults.global_override, cx);
+    // STYLE-APPEAR-1: Zed's own chrome follows the same choice.
+    let mode = match cx
+        .try_global::<Themes>()
+        .map(|themes| themes.choice.appearance)
+    {
+        Some(Appearance::Light) => settings::ThemeAppearanceMode::Light,
+        Some(Appearance::Dark) => settings::ThemeAppearanceMode::Dark,
+        Some(Appearance::System) | None => settings::ThemeAppearanceMode::System,
+    };
     cx.update_global::<settings::SettingsStore, _>(|store, cx| {
         update_user_settings(store, cx, |content| {
             content.theme.theme = Some(settings::ThemeSelection::Dynamic {
-                mode: settings::ThemeAppearanceMode::System,
+                mode,
                 light: settings::ThemeName(LIGHT.into()),
                 dark: settings::ThemeName(DARK.into()),
             });
@@ -710,7 +815,7 @@ pub(crate) mod tests {
         std::fs::write(&dark, b"keep").expect("dark");
         for appearance in [false, true] {
             assert!(matches!(
-                save_styles(&root, appearance, MODEL),
+                save_styles(&root, &Choice::default(), appearance, MODEL),
                 Err(Refusal::Settings(door::Error::Link(_)))
             ));
         }
@@ -718,7 +823,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&dark).expect("dark"), b"keep");
         let (_plain, _, plain) = settings_root();
         for appearance in [false, true] {
-            let path = save_styles(&plain, appearance, MODEL).expect("saved");
+            let path = save_styles(&plain, &Choice::default(), appearance, MODEL).expect("saved");
             assert_eq!(std::fs::read(path).expect("saved"), MODEL);
         }
     }
@@ -733,7 +838,7 @@ pub(crate) mod tests {
         let missing = elsewhere.path().join("created.xml");
         std::os::unix::fs::symlink(&missing, folder.join("stylers.xml")).expect("link");
         let mut notices = Notices::default();
-        let (loaded, _) = load(&root, &mut notices);
+        let (loaded, _) = load(&root, &Choice::default(), &mut notices);
         assert!(!missing.exists(), "the link's target is not created");
         assert!(
             std::fs::symlink_metadata(folder.join("stylers.xml"))
@@ -822,7 +927,7 @@ pub(crate) mod tests {
         let (_dir, folder, root) = settings_root();
         let shipped = Defaults::shipped();
         let mut notices = Notices::default();
-        let (loaded, _) = load(&root, &mut notices);
+        let (loaded, _) = load(&root, &Choice::default(), &mut notices);
         assert_eq!(
             std::fs::read(folder.join("stylers.xml")).expect("seeded"),
             MODEL
@@ -837,7 +942,7 @@ pub(crate) mod tests {
             1,
         );
         std::fs::write(folder.join("stylers.xml"), &own).expect("write");
-        let (loaded, _) = load(&root, &mut notices);
+        let (loaded, _) = load(&root, &Choice::default(), &mut notices);
         assert_ne!(loaded.light, shipped.light, "the user's file is read");
         assert_eq!(
             loaded.light,
@@ -846,7 +951,7 @@ pub(crate) mod tests {
 
         std::fs::write(folder.join("stylers.xml"), b"<NotepadPlus>").expect("write");
         assert_eq!(
-            load(&root, &mut notices).0.light,
+            load(&root, &Choice::default(), &mut notices).0.light,
             shipped.light,
             "malformed falls back"
         );
@@ -940,5 +1045,77 @@ pub(crate) mod tests {
             "nothing made through the link"
         );
         assert!(cx.update(|cx| cx.global::<Themes>().root.is_none()));
+    }
+
+    /// STYLE-APPEAR-1 (`Parameters.cpp:7040-7100`, `Notepad_plus.cpp:8795-8835`): `DarkMode`'s
+    /// `enable` paints the dark styles, read from `themes/<darkThemeName>`, which the Style
+    /// Configurator then saves to; `enableWindowsMode` follows the system's mode; `enable` off
+    /// paints the light styles whatever the system's mode.
+    #[gpui::test]
+    async fn the_dark_mode_fields_choose_the_styles(cx: &mut gpui::TestAppContext) {
+        let (_folder, path) = crate::highlight::tests::file("a.c", "int x;\n");
+        let (_, _, _editor) = crate::highlight::tests::window_with(path, cx).await;
+        cx.run_until_parked();
+        let folder = cx.update(|cx| cx.global::<Themes>().folder.clone());
+        let mut obsidian = StylersFile::parse(crate::highlight::DARK).expect("parses");
+        let marker = npp_core::formats::stylers::Colour::from_attribute("123456");
+        obsidian
+            .stylers
+            .widgets
+            .iter_mut()
+            .filter(|style| style.id == i32::from(STYLE_DEFAULT))
+            .for_each(|style| style.bg = marker);
+        std::fs::create_dir_all(folder.join(THEMES)).expect("themes");
+        std::fs::write(
+            folder.join(THEMES).join("Obsidian.xml"),
+            obsidian.to_bytes(),
+        )
+        .expect("write");
+        let set = |pairs: &[(&str, &str)], cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                for (attr, raw) in pairs {
+                    assert!(preferences.change("DarkMode", Some(attr), raw), "{attr}");
+                }
+                crate::preferences::apply(cx);
+            });
+            cx.run_until_parked();
+        };
+        let system = |dark: bool, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                *theme::SystemAppearance::global_mut(cx) = theme::SystemAppearance(if dark {
+                    theme::Appearance::Dark
+                } else {
+                    theme::Appearance::Light
+                });
+                theme_settings::reload_theme(cx);
+            });
+            cx.run_until_parked();
+        };
+        let dark = |cx: &mut gpui::TestAppContext| cx.update(|cx| crate::highlight::current(cx).1);
+        system(true, cx);
+        assert!(!dark(cx), "dark mode off: light, whatever the system");
+        set(&[("enable", "yes"), ("darkThemeName", "Obsidian.xml")], cx);
+        assert!(dark(cx));
+        let painted_bg = cx.update(|cx| {
+            crate::highlight::current(cx)
+                .0
+                .dark
+                .widgets
+                .iter()
+                .find(|style| style.id == i32::from(STYLE_DEFAULT))
+                .map(|style| style.bg)
+        });
+        assert_eq!(
+            painted_bg,
+            Some(marker),
+            "the dark theme read from themes/Obsidian.xml"
+        );
+        let saved = cx.update(|cx| save_path(cx.global::<Themes>(), true));
+        assert_eq!(saved, folder.join(THEMES).join("Obsidian.xml"));
+        set(&[("enable", "no"), ("enableWindowsMode", "yes")], cx);
+        assert!(dark(cx), "the system's mode, dark");
+        system(false, cx);
+        assert!(!dark(cx), "the system's mode, light");
     }
 }
