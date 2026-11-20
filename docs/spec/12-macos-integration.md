@@ -18,7 +18,9 @@ skips reopening (`Localizable.strings`: `UNCLEAN_START_MAIN`, `STARTUP_BYPASS_MA
 - If that file exists at launch, or Shift is held, ask "Reopen Documents" (default) /
   "Don't Reopen Documents".
 - "Don't Reopen Documents" makes the whole run behave as `-nosession`: no session load, no
-  `session.xml` write at quit, no snapshot writes or deletions. `session.xml` and `backup/` stay
+  `session.xml` write at quit, no snapshot writes or deletions. It holds for the whole run: a
+  later launch's `-nosession`, or its absence, sets the command-line flag (MAC-CLI-1) but does not
+  lift this choice. `session.xml` and `backup/` stay
   byte-identical, so the next normal launch can still recover them.
 - Fixture MAC-01: a marker left behind produces the question; after "Don't Reopen" and a quit,
   `session.xml` and every payload are unchanged.
@@ -91,14 +93,14 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   (`open -g -a <bundle> --args -nosession`, or the binary with the flag), and that run neither
   loads the last session nor writes `session.xml` at quit nor takes snapshots
   (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:997, 3040`; `Parameters.h:871`). With
-  the app already running the flag changes nothing. Deviation: Notepad++ copies the flag of a
-  later launch that hands files to the running instance into that instance
-  (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:941`, sent only with files, `winmain.cpp:902-919`), so a
-  later plain open turns its exit save back on and a later `-nosession` turns it off. Tessera
-  keeps the flag its own launch had: a later open must not undo "Don't Reopen Documents"
-  (MAC-LAUNCH-1), which keeps `session.xml` byte-identical for the next launch
-  (`tessera_cli::Launch`; tests `nosession_is_a_launch_option`,
-  `a_nosession_launch_starts_the_app_with_nosession`). The value is attached as in
+  the app already running, an open request that hands it files carries the flag, and the app
+  takes it as its own, as Notepad++ assigns a later launch's `_isNoSession` to
+  `_isCmdlineNosessionActivated` (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:941`, sent only with
+  files, `winmain.cpp:902-919`): after a later `-nosession` the running app writes no session at
+  quit and takes no snapshots, and a later plain open turns both back on
+  (`lifecycle::set_no_session`; tests `nosession_is_a_launch_option`,
+  `a_nosession_launch_starts_the_app_with_nosession`,
+  `a_later_launch_sets_nosession_in_the_running_app`). The value is attached as in
   Notepad++ (`getParamVal`, `winmain.cpp:229–243`); `-n 12` apart is also taken. `--` ends switches,
   and an unknown flag is ignored, as Notepad++ ignores it.
 - With no app answering, the tool starts the bundle it sits in (`open -g -a`) or the `tessera`

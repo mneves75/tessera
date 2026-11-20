@@ -31,6 +31,8 @@ pub enum Request {
         read_only: bool,
         new_window: bool,
         wait: bool,
+        /// `-nosession`: the running app takes this launch's value (`NppBigSwitch.cpp:941`).
+        no_session: bool,
     },
     /// The open documents, front window first.
     List,
@@ -81,13 +83,12 @@ pub enum Parsed {
     Help,
 }
 
-/// The options for an app this CLI starts; a running app never sees them.
+/// The options for an app this CLI starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     /// `-nosession` (`winmain.cpp:345, 733`): the started app neither loads the last session nor
-    /// saves it at exit (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`). Notepad++
-    /// copies the flag into a running instance it hands files to (`NppBigSwitch.cpp:941`);
-    /// Tessera does not (12-macos-integration, MAC-CLI-1).
+    /// saves it at exit (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`). A running
+    /// app takes it from the open request instead (`Request::Open::no_session`, MAC-CLI-1).
     pub no_session: bool,
 }
 
@@ -214,6 +215,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             read_only,
             new_window,
             wait,
+            no_session: launch.no_session,
         },
         launch,
     ))
@@ -637,6 +639,7 @@ mod tests {
                 read_only: true,
                 new_window: true,
                 wait: false,
+                no_session: true,
             }
         );
     }
@@ -648,8 +651,8 @@ mod tests {
         }
     }
 
-    /// `-nosession` (`winmain.cpp:345, 733`) is for the app the CLI starts; it never reaches a
-    /// running app's request, and after `--` it is a file.
+    /// `-nosession` (`winmain.cpp:345, 733`) is for the app the CLI starts, and an open request
+    /// carries it to a running app (`NppBigSwitch.cpp:941`); after `--` it is a file.
     #[test]
     fn nosession_is_a_launch_option() {
         assert_eq!(
@@ -720,6 +723,7 @@ mod tests {
                 read_only: false,
                 new_window: false,
                 wait: true,
+                no_session: false,
             }
         );
     }

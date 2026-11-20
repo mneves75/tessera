@@ -49,8 +49,9 @@ struct Lifecycle {
     payloads: Mutex<HashMap<EntityId, Payload>>,
     /// A snapshot is writing: a moment meanwhile is skipped, so no document gets two payloads.
     busy: AtomicBool,
-    /// `-nosession`: no session is restored or written, and no snapshot taken.
-    no_session: bool,
+    /// `-nosession`: no session is restored or written, and no snapshot taken. A later launch
+    /// that hands files over sets it to its own (`set_no_session`).
+    no_session: AtomicBool,
 }
 
 struct GlobalLifecycle(Arc<Lifecycle>);
@@ -61,10 +62,18 @@ impl Global for GlobalLifecycle {}
 pub fn init(settings: PathBuf, no_session: bool, cx: &mut App) {
     cx.set_global(GlobalLifecycle(Arc::new(Lifecycle {
         settings,
-        no_session,
+        no_session: AtomicBool::new(no_session),
         payloads: Mutex::default(),
         busy: AtomicBool::new(false),
     })));
+}
+
+/// A later launch's `-nosession`, which the running app takes as its own (`COPYDATA_PARAMS`,
+/// `NppBigSwitch.cpp:941`): it decides whether quit writes the session and snapshots are taken.
+pub fn set_no_session(no_session: bool, cx: &App) {
+    if let Some(global) = cx.try_global::<GlobalLifecycle>() {
+        global.0.no_session.store(no_session, Ordering::SeqCst);
+    }
 }
 
 /// The timer of VIEW-SNAP-1 (`backupDocument`, `Notepad_plus.cpp:8982-9001`): every
@@ -273,7 +282,7 @@ struct Mode {
 fn mode(cx: &App) -> Mode {
     let no_session = cx
         .try_global::<GlobalLifecycle>()
-        .is_none_or(|global| global.0.no_session);
+        .is_none_or(|global| global.0.no_session.load(Ordering::SeqCst));
     let config = cx
         .try_global::<crate::preferences::Preferences>()
         .map(|preferences| &preferences.config);
@@ -1571,6 +1580,56 @@ mod tests {
         prefer("RememberLastSession", None, "no", cx);
         assert!(unasked(cx.update(quit), cx));
         assert!(!rig.session_file().exists());
+    }
+
+    /// MAC-CLI-1 (`NppBigSwitch.cpp:941`, `COPYDATA_PARAMS`, sent only with files,
+    /// `winmain.cpp:902-919`): a later launch that hands files to the running app sets its
+    /// `-nosession` to that launch's value. With `-nosession` quit writes no session; a later
+    /// plain open turns the exit save back on.
+    #[gpui::test]
+    async fn a_later_launch_sets_nosession_in_the_running_app(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n"), ("b.txt", b"two\n")], cx).await;
+        let open = |path: &PathBuf, no_session: bool, cx: &mut TestAppContext| {
+            let request = tessera_cli::Request::Open {
+                paths: vec![path.clone()],
+                line: None,
+                column: None,
+                language: None,
+                read_only: false,
+                new_window: false,
+                wait: false,
+                no_session,
+            };
+            let app_state = cx.update(|cx| {
+                let window = cx.windows()[0]
+                    .downcast::<MultiWorkspace>()
+                    .expect("window");
+                window
+                    .read(cx)
+                    .expect("window")
+                    .workspace()
+                    .read(cx)
+                    .app_state()
+                    .clone()
+            });
+            let task = cx.spawn(async move |mut cx| {
+                crate::cli_server::handle(request, app_state, &mut cx).await
+            });
+            let reply = unasked(task, cx);
+            assert_eq!(reply.error, None);
+        };
+        open(&rig.paths[1], true, cx);
+        assert!(unasked(cx.update(quit), cx));
+        assert!(
+            !rig.session_file().exists(),
+            "-nosession: no session at exit"
+        );
+        open(&rig.paths[1], false, cx);
+        assert!(unasked(cx.update(quit), cx));
+        assert!(
+            rig.session_file().exists(),
+            "a plain open: the session again"
+        );
     }
 
     /// VIEW-LAUNCH-1 (`Notepad_plus_Window.cpp:185-189`, `loadSession`, `NppIO.cpp:2494-2850`):

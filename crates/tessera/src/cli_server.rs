@@ -105,7 +105,13 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             read_only,
             new_window,
             wait,
+            no_session,
         } => {
+            // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files
+            // (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`.
+            if !paths.is_empty() {
+                cx.update(|cx| crate::lifecycle::set_no_session(no_session, cx));
+            }
             let opened = open(paths, new_window, app_state, cx).await;
             let (window, editors, errors) = match opened {
                 Ok(opened) => opened,
@@ -417,6 +423,7 @@ mod tests {
             read_only: false,
             new_window: false,
             wait: false,
+            no_session: false,
         }
     }
 
@@ -467,6 +474,7 @@ mod tests {
                 read_only: true,
                 new_window: false,
                 wait: false,
+                no_session: false,
             },
             cx,
         )
@@ -561,6 +569,7 @@ mod tests {
                 read_only: false,
                 new_window: false,
                 wait: true,
+                no_session: false,
             },
             cx,
         )
