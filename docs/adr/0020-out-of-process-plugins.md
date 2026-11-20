@@ -105,6 +105,17 @@ plugin. A run is one start, with an id never reused.
   between the last check and `sandbox-exec`'s own exec is not caught. `sandbox-exec` takes a
   path, not a descriptor, so the exec cannot be bound to the checked file; such a program can
   already run anything as the user.
+- A buffer is the user's unless a plugin run's `openFile` is opening its path at the moment its
+  project adds it: Tessera cannot tell which of its own open paths made a buffer, so the mark is
+  taken from the pending opens. If the user opens that same path at that same moment, the
+  buffer is the plugin run's: other plugins are refused it, the user is not affected.
+- A script interpreter outside the system roots (Homebrew's, a version manager's) cannot run a
+  plugin: the sandbox cannot read it, so Enable refuses it.
+- The private store and the plugins folder must be reachable with no link anywhere in their
+  paths (`O_NOFOLLOW_ANY`); a data folder or settings folder under a link starts no plugin and
+  writes no record.
+- An open prompt stays on screen after its call fails with "no answer"; answering it then does
+  nothing.
 
 ## Alternatives rejected
 
