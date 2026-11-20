@@ -119,6 +119,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
         path_completion::run,
     ),
     (print::STAYS_IN, print::REACHES_OUT, print::run),
+    (run::STAYS_IN, run::REACHES_OUT, run::run),
     (search::STAYS_IN, search::REACHES_OUT, search::run),
     (settings::STAYS_IN, settings::REACHES_OUT, settings::run),
     (symbols::STAYS_IN, symbols::REACHES_OUT, symbols::run),

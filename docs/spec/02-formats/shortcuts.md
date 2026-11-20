@@ -200,7 +200,23 @@ Tessera: the same flow, with a 32-byte key generated on first use and kept in th
 ([ADR 0019](../../adr/0019-run-processes-and-keychain-key.md)). A Windows HMAC cannot be checked,
 so a `config.xml` imported from Windows leaves macros and Run commands blocked until the user
 validates the file ([windows-mapping.md](../windows-mapping.md)). The HMAC is over the bytes that
-were parsed, read once, so the file cannot change between check and use.
+were parsed, read once, so the file cannot change between check and use
+(`crates/tessera/src/user_shortcuts.rs`; test `validate_trusts_the_file_and_runs_nothing`).
+
+- The key is read on the first trust check, write or Validate, never at launch. So the first-run
+  write does not store an HMAC; instead the file is trusted while its bytes are exactly
+  `SHORTCUT_XML_CONTENT`, Tessera's own constant (deviation: Notepad++ stores the HMAC at that
+  write, `Parameters.cpp:1689-1699`).
+- On a mismatch or a missing value, `shortcuts.xml` opens read-only in a tab and Notepad++'s
+  "Security Warning" text says why nothing ran (`NppCommands.cpp:4337-4370`).
+- **Run › Validate shortcuts.xml** (`NppCommands.cpp:2958-2971`) stores the HMAC of the file on
+  disk and runs nothing. Tessera reads the file again through the settings door and parses it;
+  those bytes become the model (keys and menus rebuilt), so what is trusted is what runs.
+  Notepad++ hashes whatever bytes are there and keeps the model it loaded at start. A file Tessera
+  cannot read or parse is reported in a dialog and not validated (deviation), and a later write is
+  allowed again only after a validation that reads it.
+- Tessera stores the new HMAC in `config.xml` right after its own write or a validation and
+  writes `config.xml` then, where Notepad++ writes it at exit; a trust check waits for that store.
 
 ## Defaults (SHORT-DEF-1, SHORT-DEF-2)
 

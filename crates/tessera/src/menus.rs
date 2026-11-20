@@ -1064,7 +1064,6 @@ mod tests {
     fn missing_reason(name: &str) -> Option<String> {
         // The M5 rows, by the ticket of docs/specs/m5-commands/plan.md that takes them.
         const M5: &[(&str, &str)] = &[
-            ("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", "M5 ticket 7 (trust)"),
             (
                 "IDM_MACRO_SAVECURRENTMACRO",
                 "M5 ticket 8: saving waits on the settings folder's shortcuts.xml write (settings door, M4)",

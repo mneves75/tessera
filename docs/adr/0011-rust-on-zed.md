@@ -38,6 +38,14 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   anything else, and so does the environment it prints for `--printenv`, so the `git` that remains
   never fetches a partial clone's missing objects from its remote. Adding a folder starts Zed's
   worktree scan and file watcher: reads only.
+- **Side effects the user starts (Wave C1, 2026-11-19).** Run › Run... starts a program, or opens
+  a document or URL, only when the user presses Run in its dialog or chooses a saved Run command
+  from the Run menu or its key; nothing runs at launch, while typing in the dialog, on Save..., or
+  on Validate shortcuts.xml. The program starts directly with an argv and no shell, after a
+  login-shell `PATH` capture (ADR 0019). A saved macro or Run command, a `shortcuts.xml` write
+  and Validate read or create one Keychain item; the launch never does. Writing `shortcuts.xml`
+  (Shortcut Mapper, Save Current Recorded Macro, the Run dialog's Save...) and Validate also write
+  `config.xml` with the new HMAC, through the settings door.
 - **Where state lives.** `~/Library/Application Support/Tessera/` keeps the Notepad++ file tree
   (01-architecture). Zed's own state (its settings file, keymap file, SQLite database, logs) goes in
   `~/Library/Application Support/Tessera/zed/` through `paths::set_custom_data_dir`, called before

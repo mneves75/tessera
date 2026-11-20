@@ -17,6 +17,39 @@ use workspace::Workspace;
 /// How much of a child's stdout and stderr, together, reaches Tessera's log (ADR 0019).
 pub(crate) const LOG_CAP: usize = 1 << 20;
 
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[];
+
+/// The commands here whose handler reaches past the editor: another program, `shortcuts.xml` and
+/// `config.xml` (ADR 0021; `tessera-cli run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &["IDM_EXECUTE_VALIDATE_SHORTCUTSXML"];
+
+pub(crate) fn run(
+    name: &str,
+    _: &mut Workspace,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    match name {
+        // `NppCommands.cpp:2958-2971`.
+        "IDM_EXECUTE_VALIDATE_SHORTCUTSXML" => crate::user_shortcuts::validate(window, cx),
+        _ => super::done(),
+    }
+}
+
+/// The [`Host`] Run commands go through: the system's, or a test's recorder.
+pub(crate) struct RunHost(pub std::rc::Rc<dyn Host>);
+
+impl gpui::Global for RunHost {}
+
+pub(crate) fn host(cx: &App) -> std::rc::Rc<dyn Host> {
+    cx.try_global::<RunHost>().map_or_else(
+        || std::rc::Rc::new(System) as std::rc::Rc<dyn Host>,
+        |host| host.0.clone(),
+    )
+}
+
 /// A Run command's process: `program` with `args` as its argv, in `cwd`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Child {
@@ -639,6 +672,84 @@ mod tests {
             1,
             "an untitled tab opens nothing"
         );
+        assert!(host.spawned.borrow().is_empty() && host.opened.borrow().is_empty());
+    }
+
+    /// A file with a Run command added outside Tessera, as `shortcuts.xml` text.
+    fn with_command(command: &str) -> String {
+        npp_core::formats::shortcuts::SHIPPED_FILE.replace(
+            "<UserDefinedCommands>",
+            &format!(
+                "<UserDefinedCommands>\r\n        <Command name=\"Dump\" Ctrl=\"no\" Alt=\"no\" Shift=\"no\" Key=\"0\">{command}</Command>"
+            ),
+        )
+    }
+
+    fn trust(cx: &mut VisualTestContext) -> crate::user_shortcuts::Trust {
+        let check = cx.update(|_, cx| crate::user_shortcuts::check(cx));
+        cx.run_until_parked();
+        cx.foreground_executor().block_on(check)
+    }
+
+    /// SHORT-TRUST-1 and Run › Validate shortcuts.xml (`NppCommands.cpp:2958-2971`, 4330-4375):
+    /// a file read with no HMAC in config.xml is blocked, Validate stores its HMAC and runs
+    /// nothing, an edit outside Tessera blocks it again at the next launch, and a file Tessera
+    /// cannot read is reported and not validated.
+    #[gpui::test]
+    async fn validate_trusts_the_file_and_runs_nothing(cx: &mut TestAppContext) {
+        use crate::user_shortcuts::Trust;
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let host = std::rc::Rc::new(Recorder::default());
+        let key = [7u8; 32];
+        cx.update(|_, cx| {
+            cx.set_global(RunHost(host.clone()));
+            crate::user_shortcuts::set_key(&key, cx);
+        });
+        let file = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join("shortcuts.xml")
+        });
+        // The first launch seeded Notepad++'s own file, trusted as shipped.
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("seeded"),
+            npp_core::formats::shortcuts::SHIPPED_FILE
+        );
+        assert_eq!(trust(cx), Trust::Trusted);
+        let edited = with_command("/usr/bin/true $(FILE_NAME)");
+        std::fs::write(&file, &edited).expect("write");
+        cx.update(|_, cx| crate::user_shortcuts::init(cx));
+        assert_eq!(trust(cx), Trust::Missing);
+
+        super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
+        assert_eq!(trust(cx), Trust::Trusted);
+        let stored = cx.update(|_, cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .value("shortcutsXmlHMAC", Some("value"))
+                .map(str::to_string)
+        });
+        assert_eq!(
+            stored.as_deref(),
+            Some(npp_core::formats::shortcuts::hmac(&key, edited.as_bytes()).as_str())
+        );
+        let commands = cx.update(|_, cx| crate::user_shortcuts::shortcuts(cx).user_commands);
+        assert_eq!(commands[0].command, "/usr/bin/true $(FILE_NAME)");
+        assert!(host.spawned.borrow().is_empty() && host.opened.borrow().is_empty());
+
+        // Edited outside Tessera: the next launch finds the HMAC is not the file's.
+        std::fs::write(&file, with_command("/usr/bin/false")).expect("write");
+        cx.update(|_, cx| crate::user_shortcuts::init(cx));
+        assert_eq!(trust(cx), Trust::Tampered);
+
+        // A file Tessera cannot read is reported, not validated, and the model stays.
+        std::fs::write(&file, "<NotepadPlus>").expect("write");
+        super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
+        let (message, _) = cx.pending_prompt().expect("a report");
+        assert_eq!(message, "Validate shortcuts.xml");
+        cx.simulate_prompt_answer("OK");
+        assert_eq!(trust(cx), Trust::Tampered);
         assert!(host.spawned.borrow().is_empty() && host.opened.borrow().is_empty());
     }
 
