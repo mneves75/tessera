@@ -23,6 +23,7 @@ TAG, REV = vendor_zed.pinned_zed()
 CHECKOUT = vendor_zed.checkout(REV)
 # One committed source file of each vendored crate, for the tests that change one.
 SOURCES = {
+    "editor": "src/hover_links.rs",
     "language": "src/text_diff.rs",
     "paths": "src/paths.rs",
     "project": "src/buffer_store.rs",
@@ -81,9 +82,10 @@ class VendorZedTest(unittest.TestCase):
             with self.subTest(crate=crate):
                 yield crate, SOURCES[crate]
 
-    def test_language_paths_project_and_project_panel_are_vendored(self):
+    def test_editor_language_paths_project_and_project_panel_are_vendored(self):
         self.assertEqual(
-            sorted(vendor_zed.CRATES), ["language", "paths", "project", "project_panel"]
+            sorted(vendor_zed.CRATES),
+            ["editor", "language", "paths", "project", "project_panel"],
         )
 
     def test_the_vendored_tree_matches(self):
@@ -137,6 +139,13 @@ class VendorZedTest(unittest.TestCase):
             clone = self.clone(crate)
             (clone / f"crates/{crate}/src/link.rs").symlink_to(pathlib.Path(source).name)
             self.assertIn("src/link.rs", self.refused(crate, clone, self.committed(clone, "symlink")))
+
+    def test_a_feature_naming_the_workspace_crate_is_kept(self):
+        zed = '[workspace]\n[workspace.package]\nedition = "2024"\n[workspace.dependencies]\n'
+        upstream = '[package]\nedition.workspace = true\n[features]\ntest-support = [\n    "workspace/test-support",\n]\n'
+        text = vendor_zed.manifest("editor", upstream, zed, TAG)
+        self.assertIn('    "workspace/test-support",\n', text)
+        self.assertIn('edition = "2024"\n', text)
 
 
 if __name__ == "__main__":

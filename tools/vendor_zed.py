@@ -32,7 +32,7 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # The Zed crates Tessera vendors, each with a row in docs/spec/portability-ledger.csv.
-CRATES = ("language", "paths", "project", "project_panel")
+CRATES = ("editor", "language", "paths", "project", "project_panel")
 ZED_URL = "https://github.com/zed-industries/zed"
 DROPPED_SECTIONS = {"lints", "dev-dependencies"}
 FILE_MODES = {"100644": 0o644, "100755": 0o755}
@@ -125,7 +125,9 @@ def manifest(crate, upstream_text, zed_manifest, tag):
             section = header.group(1)
         if section in DROPPED_SECTIONS:
             continue
-        if "workspace" in line and not line.lstrip().startswith("#"):
+        # Only a `key = ...` line inherits; a feature list item such as "workspace/test-support"
+        # (editor's) names the workspace crate and stays as written.
+        if "workspace" in line and re.match(r"\s*[A-Za-z0-9_.-]+\s*=", line):
             parsed = tomllib.loads(line)
             ((key, local),) = parsed.items()
             if not (isinstance(local, dict) and local.get("workspace") is True):

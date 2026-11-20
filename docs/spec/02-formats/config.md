@@ -255,8 +255,8 @@ field changes in Tessera.
 | Backup | `snapshotBackupTiming` | 64-bit unsigned | `7000` | `Parameters.cpp:6751` | `:7945` | applied: the snapshot period in ms, at least 1000 (`Notepad_plus.cpp:8988-8990`) |
 | TaskList | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6301` | `:7956` | kept, no effect on macOS: no Ctrl+Tab document switcher |
 | MRU | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6306` | `:7961` | kept, no effect on macOS: no Ctrl+Tab document switcher |
-| URL | (text) | see CFG-READ | `2` | `Parameters.cpp:6311` | `:7967` | kept, no effect yet |
-| uriCustomizedSchemes | (text) | text | `svn:// cvs:// git:// imap:// irc:// irc6:// ircs:// ldap:// ldaps:// news: telnet:// gopher:// ssh:// sftp:// smb:// skype: snmp:// spotify: steam:// sms: slack:// chrome:// bitcoin:` | `Parameters.cpp:6338` | `:7975` | kept, no effect yet |
+| URL | (text) | see CFG-READ | `2` | `Parameters.cpp:6311` | `:7967` | applied: links are marked and a double click opens them unless 0; 2 and 4 underline (03-editing, EDIT-URL-1) |
+| uriCustomizedSchemes | (text) | text | `svn:// cvs:// git:// imap:// irc:// irc6:// ircs:// ldap:// ldaps:// news: telnet:// gopher:// ssh:// sftp:// smb:// skype: snmp:// spotify: steam:// sms: slack:// chrome:// bitcoin:` | `Parameters.cpp:6338` | `:7975` | applied: the link schemes after the built-in five (03-editing, EDIT-URL-1) |
 | globalOverride | `fg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
 | globalOverride | `bg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
 | globalOverride | `font` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |

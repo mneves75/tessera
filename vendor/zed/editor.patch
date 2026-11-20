@@ -1,0 +1,79 @@
+diff --git a/src/element/mouse.rs b/src/element/mouse.rs
+--- a/src/element/mouse.rs
++++ b/src/element/mouse.rs
+@@ -654,6 +654,23 @@ impl EditorElement {
+             }
+         }
+ 
++        // Tessera (EDIT-URL-1): a plain double click in the text goes to the app's hook first.
++        if click_count == 2
++            && !modifiers.modified()
++            && text_hitbox.is_hovered(window)
++            && let Some(hook) = cx
++                .try_global::<crate::hover_links::DoubleClickHook>()
++                .map(|hook| hook.0.clone())
++        {
++            let offset = point_for_position
++                .previous_valid
++                .to_offset(&position_map.snapshot.display_snapshot, Bias::Left);
++            if hook(editor, offset, window, cx) {
++                cx.stop_propagation();
++                return;
++            }
++        }
++
+         if EditorSettings::get_global(cx)
+             .drag_and_drop_selection
+             .enabled
+diff --git a/src/hover_links.rs b/src/hover_links.rs
+--- a/src/hover_links.rs
++++ b/src/hover_links.rs
+@@ -761,12 +761,38 @@ pub fn show_link_definition(
+     editor.hovered_link_state = Some(hovered_link_state);
+ }
+ 
++/// Tessera (03-editing, EDIT-URL-1): while set, [`find_url`] and [`find_url_from_range`] find
++/// nothing, so no hover, click or Open URL takes a link by Zed's rules; the app detects links.
++pub struct NoUrlFinder;
++
++impl gpui::Global for NoUrlFinder {}
++
++/// Tessera (03-editing, EDIT-URL-1): offered every plain double click in an editor's text, with
++/// the buffer offset under the pointer, before Zed selects the word; `true` means it was handled
++/// and Zed does nothing more.
++#[allow(clippy::type_complexity)]
++pub struct DoubleClickHook(
++    pub std::sync::Arc<
++        dyn Fn(
++            &mut Editor,
++            multi_buffer::MultiBufferOffset,
++            &mut gpui::Window,
++            &mut gpui::Context<Editor>,
++        ) -> bool,
++    >,
++);
++
++impl gpui::Global for DoubleClickHook {}
++
+ pub(crate) fn find_url(
+     buffer: &Entity<language::Buffer>,
+     position: text::Anchor,
+     cx: &AsyncWindowContext,
+ ) -> Option<(Range<text::Anchor>, String)> {
+     const LIMIT: usize = 2048;
++    if cx.has_global::<NoUrlFinder>() {
++        return None;
++    }
+ 
+     let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+ 
+@@ -827,6 +853,9 @@ pub(crate) fn find_url_from_range(
+     cx: &AsyncWindowContext,
+ ) -> Option<String> {
+     const LIMIT: usize = 2048;
++    if cx.has_global::<NoUrlFinder>() {
++        return None;
++    }
+ 
+     let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+ 

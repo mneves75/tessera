@@ -20,6 +20,7 @@ mod highlight;
 mod incremental;
 mod keymap;
 mod lifecycle;
+mod links;
 mod localization;
 mod marks;
 mod menus;
@@ -208,6 +209,7 @@ fn main() -> anyhow::Result<()> {
 
         editor::init(cx);
         marks::init(cx);
+        links::init(cx);
         workspace::init(app_state.clone(), cx);
         command_palette::init(cx);
         never_empty(cx);
@@ -960,6 +962,7 @@ mod tests {
             });
             editor::init(cx);
             crate::marks::init(cx);
+            crate::links::init(cx);
             workspace::init(app_state.clone(), cx);
             AppState::set_global(app_state.clone(), cx);
             super::confine_folders(cx);
