@@ -95,9 +95,9 @@ else
 fi
 
 check fmt            "${cargo[@]}" fmt --all --check
-check clippy         "${cargo[@]}" clippy --workspace --all-targets -- -D warnings
-check test           "${cargo[@]}" test --workspace
-check release-build  "${cargo[@]}" build --release -p tessera
+check clippy         "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
+check test           "${cargo[@]}" test --locked --workspace
+check release-build  "${cargo[@]}" build --locked --release -p tessera
 check menu-table     generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
 check shortcut-table generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
 check char-category  generated_table gen_char_category.py "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"

@@ -67,7 +67,7 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 | 02-formats/ | one file per Notepad++ format (written with M2–M5) |
 | 03-editing.md · 04-search.md · 05-encodings.md | behavior chapters (M1–M3) |
 | 06-commands.md · 07-panels.md · 08-preferences.md | UI surface (M5–M7) |
-| 09-macros-run-tools.md · 10-plugins.md · 11-cli-and-launch.md | M5, M8 |
+| 09-macros-run-tools.md · 10-plugins.md · [11-cli-and-launch.md](11-cli-and-launch.md) | M5, M8, M9 |
 | 12-macos-integration.md · 13-a11y-l10n.md | platform chapters |
 | 14-conformance.md · 16-upstream-tracking.md | proof and maintenance |
 | [15-roadmap.md](15-roadmap.md) | milestones and exit criteria |

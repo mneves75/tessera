@@ -1306,10 +1306,17 @@ fn find_text(
     whole_word: bool,
     words: WordChars,
 ) -> Option<(usize, usize)> {
+    // Scintilla's fold (`CaseFolderUnicode::Fold`), npp_core's port of `CaseConvert.cxx`.
+    let push_folded = |c: char, out: &mut String| match npp_core::search::folded(c) {
+        Some(fold) => out.push_str(fold),
+        None => out.push(c),
+    };
     let needle = if match_case {
         needle.to_string()
     } else {
-        super::case_fold::fold(needle)
+        let mut folded = String::with_capacity(needle.len());
+        needle.chars().for_each(|c| push_folded(c, &mut folded));
+        folded
     };
     let mut folded = String::new();
     text[from..to].char_indices().find_map(|(i, _)| {
@@ -1324,7 +1331,7 @@ fn find_text(
             if match_case {
                 folded.push(c);
             } else {
-                super::case_fold::push_folded(c, &mut folded);
+                push_folded(c, &mut folded);
             }
             rest = rest.strip_prefix(folded.as_str())?;
             end = start + at + c.len_utf8();

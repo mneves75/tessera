@@ -29,6 +29,12 @@ pub use extended::convert_extended;
 use plain::Find;
 pub use plain::word_at;
 
+/// Scintilla's Unicode case fold of `c` (`CaseFolderUnicode::Fold`, `CaseConvert.cxx:715`), when
+/// it has one; a character with no entry folds to itself.
+pub fn folded(c: char) -> Option<&'static str> {
+    plain::folded(u32::from(c))
+}
+
 /// The Find dialog's search mode (`FindReplaceDlg.h:79`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -916,6 +922,30 @@ fn flags(options: &Options, operation: Operation) -> FindFlags {
 
 #[cfg(test)]
 mod tests {
+    /// `folded` over the rows of each of Scintilla's tables: a symmetric range (A-Z), a singleton
+    /// (the Kelvin sign), complex rows (ß, ẞ, İ, the ﬀ ligature, Cherokee small letters folding
+    /// to the capitals) and characters without a fold.
+    #[test]
+    fn folded_folds_as_scintilla_does() {
+        let fold = |text: &str| -> String {
+            text.chars()
+                .map(|c| super::folded(c).map_or_else(|| c.to_string(), str::to_string))
+                .collect()
+        };
+        for (text, folded) in [
+            ("AbC", "abc"),
+            ("\u{212a}", "k"),
+            ("Straße", "strasse"),
+            ("\u{1e9e}", "ss"),
+            ("\u{130}", "i\u{307}"),
+            ("\u{fb00}", "ff"),
+            ("\u{ab70}\u{13a0}", "\u{13a0}\u{13a0}"),
+            ("1 + 1", "1 + 1"),
+        ] {
+            assert_eq!(fold(text), folded, "{text}");
+        }
+    }
+
     use super::{Composed, Stall};
     use std::time::{Duration, Instant};
 

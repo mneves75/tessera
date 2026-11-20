@@ -184,11 +184,10 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   - Tessera's own commands return a task that resolves when the effect is done, prompts
     answered included (`commands::Done`): Reload waits for its question and the reload
     (`dirty_reload_then_text_keeps_the_text`), Set and Find for the match.
-  - Save, Close, New, Save All and Clone to Other View run through calls that return their
-    tasks. The menu's Save All (`menus::save_all`) and Zed's Clone action
-    (`workspace/src/workspace.rs:12597-12620`) detach theirs, so the steps after them would save
-    later edits or act on the old view (`clone_then_next_tab_then_text_stays_in_the_clone`,
-    `save_all_then_text_saves_only_what_came_before`).
+  - Save, Close, New and Save All run through calls that return their tasks. The menu's Save
+    All (`menus::save_all`) detaches its own, so the steps after it would save later edits
+    (`save_all_then_text_saves_only_what_came_before`). Clone to Other View is Tessera's own
+    command and returns the clone's task (`clone_then_next_tab_then_text_stays_in_the_clone`).
   - The other Zed actions are immediate: their handlers finish before they return
     (`commands::macros::IMMEDIATE`).
   - Refused, and named in the refusal: Close All and the other `IDM_FILE_CLOSEALL*` commands,

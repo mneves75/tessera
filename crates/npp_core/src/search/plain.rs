@@ -398,7 +398,7 @@ fn fold_bytes(mixed: &[u8]) -> Vec<u8> {
 }
 
 /// The fold table's entry for `character` (`CaseConverter::Find`, `:625-632`).
-fn folded(character: u32) -> Option<&'static str> {
+pub(super) fn folded(character: u32) -> Option<&'static str> {
     FOLD.binary_search_by_key(&character, |&(c, _)| c)
         .ok()
         .map(|index| FOLD[index].1)

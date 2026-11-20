@@ -19,6 +19,7 @@ use gpui::{
     Window, prelude::*, px,
 };
 use npp_core::function_list::{self as fl, Item};
+use safe_save::settings::Root;
 use ui::{Button, Color, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::{
     Workspace,
@@ -176,7 +177,11 @@ impl FunctionListPanel {
         };
         let lang = fl::lang_from_extension(&ext)
             .or_else(|| zed_language.as_deref().and_then(lang_from_zed));
-        let user_dir = super::settings_root().map(|root| root.join("functionList"));
+        // The settings folder's own door, for the parse's thread (the themes keep theirs).
+        let root = cx
+            .try_global::<crate::themes::Themes>()
+            .and_then(|themes| themes.root.as_ref())
+            .and_then(|root| Root::open(root.path()).ok());
         let (search, sorted) = self.states.get(&key).cloned().unwrap_or_default();
         self.key = key;
         self.sorted = sorted;
@@ -189,7 +194,7 @@ impl FunctionListPanel {
             let parsed = cx
                 .background_spawn(async move {
                     let text = snapshot.text();
-                    parse_document(user_dir.as_deref(), lang, &name, &text, &cancel)
+                    parse_document(root.as_ref(), lang, &name, &text, &cancel)
                 })
                 .await;
             panel
@@ -384,13 +389,20 @@ fn lang_from_zed(name: &str) -> Option<usize> {
     fl::LANG_NAMES.iter().position(|lang| *lang == npp)
 }
 
-/// A rule file from the user's `functionList/` folder, else the one Notepad++ ships
-/// (`FunctionParsersManager::init` and `getParser`, functionParser.cpp:35-48, :334-338). A user
-/// file that does not load falls back too.
-fn load<T>(user_dir: Option<&Path>, name: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
-    let user = user_dir
-        .map(|dir| dir.join(name))
-        .and_then(|path| std::fs::read_to_string(path).ok())
+/// A rule file from the settings folder's `functionList/`, read through its door, else the one
+/// Notepad++ ships (`FunctionParsersManager::init` and `getParser`, functionParser.cpp:35-48,
+/// :334-338). A user file that the door refuses (a link, more than `MAX_FILE_BYTES`) or that does
+/// not load falls back too.
+fn load<T>(root: Option<&Root>, name: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    let user = root
+        .and_then(|root| {
+            root.read(
+                &Path::new("functionList").join(name),
+                npp_core::api::MAX_FILE_BYTES,
+            )
+            .ok()
+        })
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|xml| parse(&xml));
     user.or_else(|| {
         fl::SHIPPED
@@ -402,7 +414,7 @@ fn load<T>(user_dir: Option<&Path>, name: &str, parse: impl Fn(&str) -> Option<T
 
 /// The tree for `text`, or `None` when `cancel` was set: a newer parse replaces this one.
 fn parse_document(
-    user_dir: Option<&Path>,
+    root: Option<&Root>,
     lang: Option<usize>,
     name: &str,
     text: &str,
@@ -412,8 +424,8 @@ fn parse_document(
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
     let rules = lang.and_then(|lang| {
-        let map = load(user_dir, "overrideMap.xml", fl::parse_override_map).unwrap_or_default();
-        load(user_dir, &map.rule_file(lang, None)?, fl::parse_rules)
+        let map = load(root, "overrideMap.xml", fl::parse_override_map).unwrap_or_default();
+        load(root, &map.rule_file(lang, None)?, fl::parse_rules)
     });
     let Some(rules) = rules else {
         return Some(Parsed {
@@ -969,5 +981,40 @@ mod tests {
         assert!(parsed.tree.is_empty());
         let parsed = parse_document(None, None, "a", "x\n", &go).expect("not cancelled");
         assert!(parsed.root.is_none());
+    }
+
+    /// A user rule file is read through the settings door, bound like every settings read: one
+    /// over the limit, or a link in its place, is refused and the shipped file is used.
+    #[test]
+    fn a_user_rule_file_too_big_or_linked_falls_back_to_the_shipped_one() {
+        let folder = tempfile::tempdir().expect("temp");
+        let settings = folder.path().canonicalize().expect("real");
+        let user = settings.join("functionList");
+        std::fs::create_dir(&user).expect("functionList");
+        let shipped = fl::SHIPPED
+            .iter()
+            .find(|(file, _)| *file == "overrideMap.xml")
+            .map(|(_, xml)| xml.to_string());
+        let root = safe_save::settings::Root::open(&settings).expect("door");
+        let read = || super::load(Some(&root), "overrideMap.xml", |xml| Some(xml.to_owned()));
+
+        let outside = settings.join("elsewhere.xml");
+        std::fs::write(&outside, "<NotepadPlus/>").expect("write");
+        std::os::unix::fs::symlink(&outside, user.join("overrideMap.xml")).expect("link");
+        assert_eq!(read(), shipped, "a link is refused");
+
+        std::fs::remove_file(user.join("overrideMap.xml")).expect("remove");
+        let mut big = "<NotepadPlus/>".to_string();
+        big.push_str(&" ".repeat(npp_core::api::MAX_FILE_BYTES));
+        std::fs::write(user.join("overrideMap.xml"), &big).expect("write");
+        assert!(read() == shipped, "an oversized file is refused");
+
+        std::fs::remove_file(user.join("overrideMap.xml")).expect("remove");
+        std::fs::write(user.join("overrideMap.xml"), "<NotepadPlus/>").expect("write");
+        assert_eq!(
+            read().as_deref(),
+            Some("<NotepadPlus/>"),
+            "a plain file is read"
+        );
     }
 }

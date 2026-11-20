@@ -5,7 +5,6 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 mod binary;
-mod case_fold;
 mod change_history;
 mod column;
 mod comment;

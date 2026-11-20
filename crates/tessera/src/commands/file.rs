@@ -704,6 +704,58 @@ pub(super) mod tests {
         cx.run_until_parked();
     }
 
+    /// Runs `name` through the funnel (CMD-FUNNEL-1), as the menu sends it.
+    pub(in crate::commands) fn funnel(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &gpui::Entity<workspace::Workspace>,
+        name: &str,
+    ) {
+        let (_, _, id) = npp_core::menu::commands()
+            .into_iter()
+            .find(|(_, _, id)| id.name == name)
+            .expect("a menu command");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    /// Each pane's tab titles, and which pane is active.
+    pub(in crate::commands) fn views(
+        cx: &mut TestAppContext,
+        workspace: &gpui::Entity<workspace::Workspace>,
+    ) -> (Vec<Vec<String>>, usize) {
+        workspace.read_with(cx, |workspace, cx| {
+            let panes = workspace.panes();
+            let titles = panes
+                .iter()
+                .map(|pane| {
+                    pane.read(cx)
+                        .items()
+                        .map(|item| item.tab_content_text(0, cx).to_string())
+                        .collect()
+                })
+                .collect();
+            let active = panes
+                .iter()
+                .position(|pane| pane == workspace.active_pane())
+                .expect("the active pane");
+            (titles, active)
+        })
+    }
+
+    pub(in crate::commands) fn strings(views: &[&[&str]]) -> Vec<Vec<String>> {
+        views
+            .iter()
+            .map(|view| view.iter().map(|title| title.to_string()).collect())
+            .collect()
+    }
+
     /// The tab titles of the active pane, in order.
     pub(in crate::commands) fn tabs(
         cx: &mut TestAppContext,
@@ -1726,5 +1778,48 @@ pub(super) mod tests {
         );
         let second = editor_of(cx, &c);
         until(cx, |cx| text(cx, &second) == "cé");
+    }
+
+    /// Close All but Pinned closes every unpinned document in both views
+    /// (`Notepad_plus::fileCloseAllButPinned`, `NppIO.cpp:1512-1544`), and an unsaved one in the
+    /// view that is not active is asked about through the close sequence first: Cancel keeps it.
+    #[gpui::test]
+    async fn close_all_but_pinned_closes_in_both_views_and_asks(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")]).await;
+        let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        main.update(cx, |pane, _| pane.set_pinned_count(1));
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        let moved = active_editor(cx, &workspace);
+        type_text(cx, window, &moved, "x");
+        let focus_main = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    window.focus(&gpui::Focusable::focus_handle(main.read(cx), cx), cx)
+                })
+                .expect("window");
+            cx.run_until_parked();
+        };
+        focus_main(cx);
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["a.txt", "b.txt"], &["c.txt"]]), 0)
+        );
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL_BUT_PINNED");
+        assert!(
+            cx.has_pending_prompt(),
+            "the sub view's unsaved document is asked about"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(text(cx, &moved), "xc", "Cancel keeps it");
+        assert_eq!(views(cx, &workspace).0[1], ["c.txt"]);
+
+        focus_main(cx);
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL_BUT_PINNED");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert_eq!(views(cx, &workspace).0, strings(&[&["a.txt"]]));
     }
 }
