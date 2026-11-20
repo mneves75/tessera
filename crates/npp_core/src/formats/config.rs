@@ -2040,7 +2040,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "openSaveDir",
-        "applied: the folder the open and save panels start in (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`)",
+        "applied: the folder every open and save panel starts in, Open, Save, sessions, Run, the hash tools, the imports, Folder as Workspace and Projects 1–3 included (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`, `every_panel_starts_in_the_open_save_dir_folder`, `the_project_panels_start_in_the_open_save_dir_folder`)",
     ),
     ("titleBar", "kept, no effect yet: the window title is Zed's"),
     (

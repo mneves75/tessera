@@ -560,8 +560,32 @@ save panel goes through `documents::register`'s seam; the open panels of File �
 seam) and Load Session go through `commands::file::open_panel`, an application-modal
 NSOpenPanel with `directoryURL` set (GPUI's open panel takes no folder). File › Open's menu path
 (`menus.rs` `open_files`) joins it when its `cx.prompt_for_paths(` becomes
-`crate::commands::file::open_panel(` (menus.rs is another track's). Departure: the panels of Run,
-the hash tools and the Project and Folder panels still start where macOS left them. Tests `panels_start_in_the_open_save_dir_folder`,
+`crate::commands::file::open_panel(` (menus.rs is another track's).
+
+Every other panel Notepad++ opens through a `CustomFileDialog` with no folder of its own starts
+there too, since its constructor takes the folder (`CustomFileDialog.cpp:984-991`) and `show`
+falls back to it when no `setFolder` folder exists (`:744-748`); each one's folder is remembered
+under `value` 1 as well:
+
+- File › Open Folder as Workspace (`NppCommands.cpp:325-330`, `folderBrowser`,
+  `Common.cpp:224-240`, no default);
+- Settings › Import › Import style theme(s) and Import plugin(s) (`addNppComponents`,
+  `addNppPlugins`, `Notepad_plus.cpp:7261-7300`);
+- Run's browse button (`RunDlg.cpp:461-465`) and the hash tools' file chooser
+  (`md5Dlgs.cpp:124-127`);
+- Define your language's Import and Export (`UserDefineDialog.cpp:1410-1412`, `:1467-1470`);
+- Projects 1–3: Open Workspace (`ProjectPanel.cpp:1097-1099`) and Add Files (`:1290-1293`);
+  Save As starts in the workspace file's folder, the open and save folder for a workspace with no
+  file (`:1252-1257`); Add Files from Directory in the folder it last added, else the workspace
+  file's folder, else the open and save folder (`:1370-1388`).
+
+Tessera: `commands::file::open_panel_in` (a workspace) and `open_panel_on` (a dialog's window)
+take an optional `setFolder` folder. Panels Notepad++ starts elsewhere keep their folder: Find in
+Files' directory picker (the field's folder, `FindReplaceDlg.cpp:2932`) and the Preferences
+folder pickers (their field's folder). Tests `panels_start_in_the_open_save_dir_folder`,
+`every_panel_starts_in_the_open_save_dir_folder`,
+`the_project_panels_start_in_the_open_save_dir_folder`,
+`import_and_export_start_in_the_open_save_dir_folder`,
 `open_save_folder_follows_open_save_dir`.
 
 ## Session and workspace files opened as files (FILE-OPEN-EXT-1)

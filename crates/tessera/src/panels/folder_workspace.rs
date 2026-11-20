@@ -528,14 +528,18 @@ pub(crate) fn before_quit(cx: &mut App) {
 }
 
 /// File > Open Folder as Workspace (`IDM_FILE_OPENFOLDERASWORKSPACE`, NppCommands.cpp:325-359):
-/// asks for a folder, shows the panel and adds the folder.
+/// asks for a folder, shows the panel and adds the folder. The panel starts in the open and save
+/// folder (FILE-DIR-1; `folderBrowser`, `Common.cpp:224-240`, sets no folder of its own).
 pub(crate) fn open_folder(window: &mut Window, cx: &mut Context<Workspace>) {
-    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Select a folder to add in Folder as Workspace panel".into()),
-    });
+    let paths = crate::commands::file::open_panel(
+        gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select a folder to add in Folder as Workspace panel".into()),
+        },
+        cx,
+    );
     cx.spawn_in(window, async move |workspace, cx| {
         let Some(folder) = paths
             .await

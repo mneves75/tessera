@@ -458,9 +458,72 @@ pub(crate) fn open_panel(
     options: gpui::PathPromptOptions,
     cx: &mut Context,
 ) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+    open_panel_in(cx.entity().downgrade(), None, options, cx)
+}
+
+/// What the test build's open panel was started in, for the tests of FILE-DIR-1's callers.
+#[cfg(test)]
+pub(crate) struct PanelFolder(pub(crate) PathBuf);
+
+#[cfg(test)]
+impl gpui::Global for PanelFolder {}
+
+/// [`open_panel`] for `workspace` from any context: every panel Notepad++ opens through
+/// `CustomFileDialog` (`CustomFileDialog.cpp:984-991`, `:744-748`) starts in `initial` when that
+/// folder exists (its `setFolder`), else in [`starting_folder`].
+pub(crate) fn open_panel_in(
+    workspace: gpui::WeakEntity<Workspace>,
+    initial: Option<PathBuf>,
+    options: gpui::PathPromptOptions,
+    cx: &mut App,
+) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+    let start = move |cx: &App| {
+        let workspace = workspace.upgrade()?;
+        Some(starting_folder(workspace.read(cx), cx))
+    };
+    panel(start, initial, options, cx)
+}
+
+/// [`open_panel_in`] for the workspace of `window`, for a dialog drawn there; a window with no
+/// workspace starts in the home folder.
+pub(crate) fn open_panel_on(
+    window: &Window,
+    initial: Option<PathBuf>,
+    options: gpui::PathPromptOptions,
+    cx: &mut App,
+) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+    let multi = window
+        .root::<workspace::MultiWorkspace>()
+        .flatten()
+        .map(|multi| multi.downgrade());
+    let start = move |cx: &App| Some(starting_folder_of(multi, cx));
+    panel(start, initial, options, cx)
+}
+
+/// [`starting_folder`] for the workspace `multi` shows; the home folder when it has none.
+pub(crate) fn starting_folder_of(
+    multi: Option<gpui::WeakEntity<workspace::MultiWorkspace>>,
+    cx: &App,
+) -> PathBuf {
+    multi
+        .and_then(|multi| multi.upgrade())
+        .map(|multi| starting_folder(multi.read(cx).workspace().read(cx), cx))
+        .or_else(std::env::home_dir)
+        .unwrap_or_default()
+}
+
+/// The open panel in `initial`, else in the folder `start` gives once the caller's update has
+/// returned; nothing when `start` gives none (its workspace is gone).
+fn panel(
+    start: impl FnOnce(&App) -> Option<PathBuf> + 'static,
+    initial: Option<PathBuf>,
+    options: gpui::PathPromptOptions,
+    cx: &mut App,
+) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
     let (answer, answered) = futures::channel::oneshot::channel();
-    cx.spawn(async move |workspace, cx| {
-        let Ok(folder) = workspace.read_with(cx, starting_folder) else {
+    cx.spawn(async move |cx| {
+        let initial = initial.filter(|folder| folder.is_dir());
+        let Some(folder) = initial.or_else(|| cx.update(|cx| start(cx))) else {
             answer.send(Ok(None)).ok();
             return;
         };
@@ -468,8 +531,10 @@ pub(crate) fn open_panel(
         let chosen = Ok(open_panel::run(&options, &folder));
         #[cfg(test)]
         let chosen = {
-            drop(folder);
-            let chosen = cx.update(|cx| cx.prompt_for_paths(options));
+            let chosen = cx.update(|cx| {
+                cx.set_global(PanelFolder(folder));
+                cx.prompt_for_paths(options)
+            });
             chosen.await.unwrap_or_else(|_| Ok(None))
         };
         if let Ok(Some(paths)) = &chosen
@@ -1210,6 +1275,92 @@ pub(super) mod tests {
         cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
         cx.run_until_parked();
         assert_eq!(start(cx, None), opened, "1: the folder Load Session chose");
+    }
+
+    /// FILE-DIR-1 beyond Open and Save: every panel Notepad++ opens through a `CustomFileDialog`
+    /// with no folder of its own starts in the open and save folder (`CustomFileDialog.cpp:
+    /// 984-991`, `:744-748`): File > Open Folder as Workspace (`Common.cpp:224-240`), the style
+    /// theme and plugin imports (`Notepad_plus.cpp:7261-7300`), Run's browse button
+    /// (`RunDlg.cpp:461-465`) and the hash tools' file chooser (`md5Dlgs.cpp:124-127`).
+    #[gpui::test]
+    async fn every_panel_starts_in_the_open_save_dir_folder(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "a\n").expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let (_default, default) = user_folder();
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            preferences.change("openSaveDir", Some("value"), "2");
+            preferences.change(
+                "openSaveDir",
+                Some("defaultDirPath"),
+                &default.to_string_lossy(),
+            );
+        });
+        let started = |cx: &mut TestAppContext, what: &str| {
+            cx.run_until_parked();
+            assert!(cx.did_prompt_for_paths(), "{what} shows the open panel");
+            let folder = cx.update(|cx| {
+                let folder = cx
+                    .try_global::<super::PanelFolder>()
+                    .map(|folder| folder.0.clone());
+                if folder.is_some() {
+                    cx.remove_global::<super::PanelFolder>();
+                }
+                folder
+            });
+            cx.simulate_path_prompt_response(|_| None);
+            cx.run_until_parked();
+            assert_eq!(folder.as_ref(), Some(&default), "{what}");
+        };
+        let dispatch = |cx: &mut TestAppContext, name: &str| {
+            let (_, _, id) = npp_core::menu::commands()
+                .into_iter()
+                .find(|(_, _, id)| id.name == name)
+                .expect("a menu command");
+            window
+                .update(cx, |_, window, cx| {
+                    window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+                })
+                .expect("window");
+        };
+        for name in [
+            "IDM_FILE_OPENFOLDERASWORKSPACE",
+            "IDM_SETTING_IMPORTSTYLETHEMES",
+            "IDM_SETTING_IMPORTPLUGIN",
+        ] {
+            dispatch(cx, name);
+            started(cx, name);
+        }
+
+        dispatch(cx, "IDM_EXECUTE");
+        cx.run_until_parked();
+        let run_dialog = workspace
+            .read_with(cx, |w, cx| {
+                w.active_modal::<super::super::run::RunDialog>(cx)
+            })
+            .expect("the Run dialog");
+        // As a click does: the window's root is not being updated.
+        gpui::AppContext::update_window(cx, window.into(), |_, window, cx| {
+            run_dialog.update(cx, |dialog, cx| dialog.browse(window, cx))
+        })
+        .expect("window");
+        started(cx, "Run's browse button");
+
+        dispatch(cx, "IDM_TOOL_MD5_GENERATEFROMFILE");
+        cx.run_until_parked();
+        let hash = workspace
+            .read_with(cx, |w, cx| {
+                w.active_modal::<super::super::hash::HashFiles>(cx)
+            })
+            .expect("the hash dialog");
+        // As a click does: the window's root is not being updated.
+        gpui::AppContext::update_window(cx, window.into(), |_, window, cx| {
+            hash.update(cx, |dialog, cx| dialog.choose(window, cx))
+        })
+        .expect("window");
+        started(cx, "the hash tools' file chooser");
     }
 
     /// NppIO.cpp:1994 with isSaveCopy: the copy has the document's encoding, byte order mark and
