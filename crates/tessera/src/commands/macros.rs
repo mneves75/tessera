@@ -15,6 +15,8 @@ use gpui::{
 };
 use npp_core::macros::{SCI_REPLACESEL, Step, record_command, record_message};
 use npp_core::menu::CommandId;
+
+use crate::dialog;
 use workspace::{MultiWorkspace, Workspace};
 
 /// The `IDM_*` names this module performs that act only on the editor and its open documents
@@ -27,7 +29,11 @@ pub(crate) const STAYS_IN: &[&str] = &[
 
 /// The commands here whose handler reaches past the editor: whatever the recorded commands touch (ADR 0021; `tessera-cli
 /// run` refuses them).
-pub(crate) const REACHES_OUT: &[&str] = &["IDM_MACRO_PLAYBACKRECORDEDMACRO"];
+pub(crate) const REACHES_OUT: &[&str] = &[
+    "IDM_MACRO_PLAYBACKRECORDEDMACRO",
+    "IDM_MACRO_SAVECURRENTMACRO",
+    "IDM_MACRO_RUNMULTIMACRODLG",
+];
 
 /// Notepad++'s `_recordingMacro` and `_macro`: one current macro for the app.
 #[derive(Default)]
@@ -36,6 +42,8 @@ struct Recorder {
     steps: Vec<Step>,
     /// Why the current recording cannot be played back, when it cannot.
     refused: Option<&'static str>,
+    /// `_recordingSaved`: the current recording is in `shortcuts.xml` (`NppCommands.cpp:1500-1509`).
+    saved: bool,
     /// Playbacks started and not yet ended, so tests wait for the end instead of a fixed time.
     #[cfg(test)]
     playing: usize,
@@ -55,41 +63,58 @@ pub(crate) fn recording(cx: &App) -> bool {
         .is_some_and(|recorder| recorder.recording)
 }
 
+/// Whether the current recording was saved; Save Current Recorded Macro is greyed then.
+pub(crate) fn macro_saved(cx: &App) -> bool {
+    cx.try_global::<Recorder>()
+        .is_some_and(|recorder| recorder.saved)
+}
+
 /// The current macro's steps.
 pub(crate) fn recorded(cx: &App) -> Vec<Step> {
     cx.try_global::<Recorder>()
         .map(|recorder| recorder.steps.clone())
         .unwrap_or_default()
 }
-/// Performs `name`; every command here is done when it returns.
+/// Performs `name`; Playback is done when its steps are, the others when they return.
 pub(crate) fn run(
     name: &str,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
-    perform(name, workspace, window, cx);
-    super::done()
+    match name {
+        "IDM_MACRO_PLAYBACKRECORDEDMACRO" => play(workspace, window, cx),
+        "IDM_MACRO_SAVECURRENTMACRO" => {
+            save_current(workspace, window, cx);
+            super::done()
+        }
+        "IDM_MACRO_RUNMULTIMACRODLG" => {
+            // Nothing while recording (`NppCommands.cpp:1483-1498`).
+            if !recording(cx) {
+                let weak = cx.entity().downgrade();
+                dialog::open(workspace, window, cx, move |window, cx| {
+                    RunMacroDialog::new(weak, window, cx)
+                });
+            }
+            super::done()
+        }
+        _ => {
+            perform(name, cx);
+            super::done()
+        }
+    }
 }
 
 /// The three commands are one case: each stops a recording, or clears the macro and starts one
 /// (`NppCommands.cpp:1444-1474`).
-fn perform(
-    name: &str,
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    if name == "IDM_MACRO_PLAYBACKRECORDEDMACRO" {
-        play(workspace, window, cx);
-        return;
-    }
+fn perform(_name: &str, cx: &mut Context<Workspace>) {
     let recorder = cx.default_global::<Recorder>();
     if recorder.recording {
         recorder.recording = false;
     } else {
         recorder.steps.clear();
         recorder.refused = None;
+        recorder.saved = false;
         recorder.recording = true;
     }
     crate::menus::refresh(cx);
@@ -575,14 +600,60 @@ fn command_id(value: u32) -> Option<CommandId> {
 
 /// Playback: nothing while recording (`NppCommands.cpp:1476-1481`). A refused macro says why,
 /// and no step runs.
-fn play(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+fn play(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
     if recording(cx) {
-        return;
+        return super::done();
     }
     let refused = cx
         .try_global::<Recorder>()
         .and_then(|recorder| recorder.refused);
     let steps = recorded(cx);
+    play_steps(steps, refused, Times::Count(1), workspace, window, cx)
+}
+
+/// How often Run a Macro Multiple Times plays (`RunMacroDlg::isMulti`, `getTimes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Times {
+    Count(usize),
+    /// "Run until the end of file" (MACRO-MULTI-1).
+    UntilEof,
+}
+
+/// The active editor's line count and caret line, as Scintilla counts them
+/// (`SCI_GETLINECOUNT`, `getCurrentLineNumber`).
+fn lines_and_caret(workspace: &Workspace, cx: &mut App) -> Option<(usize, usize)> {
+    let editor = workspace.active_item_as::<Editor>(cx)?;
+    Some(editor.update(cx, |editor, cx| {
+        let display = editor.display_snapshot(cx);
+        let caret = editor
+            .selections
+            .newest::<editor::MultiBufferOffset>(&display)
+            .head()
+            .0;
+        let text = editor.text(cx);
+        let caret = caret.min(text.len());
+        (
+            text.matches('\n').count() + 1,
+            text[..caret].matches('\n').count(),
+        )
+    }))
+}
+
+/// Plays `steps` `times` (`macroPlayback`, `NppCommands.cpp:83-153`; `WM_MACRODLGRUNMACRO`,
+/// `NppBigSwitch.cpp:1683-1818`), every run inside one undo step per document, refused whole
+/// before any step when it holds a step Tessera cannot play. Done when the last run is.
+fn play_steps(
+    steps: Vec<Step>,
+    refused: Option<&'static str>,
+    times: Times,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
     let playable = refused
         .map_or_else(|| playable(&steps), |reason| Err(reason.to_string()))
         .and_then(|playable| {
@@ -600,7 +671,7 @@ fn play(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
             }
             Ok(playable)
         });
-    match playable {
+    let first = match playable {
         Err(reason) => {
             let detail = format!("This macro cannot be played. {reason}.");
             let answer = window.prompt(
@@ -611,21 +682,113 @@ fn play(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
                 cx,
             );
             cx.background_executor().spawn(answer).detach();
+            return super::done();
         }
-        Ok(steps) => {
-            #[cfg(test)]
-            {
-                cx.default_global::<Recorder>().playing += 1;
-            }
-            cx.spawn_in(window, async move |workspace, cx| {
-                let played = crate::playback::play(steps, workspace, cx).await;
-                #[cfg(test)]
-                cx.update(|_, cx| cx.default_global::<Recorder>().playing -= 1)?;
-                played
-            })
-            .detach_and_log_err(cx)
-        }
+        Ok(first) => first,
+    };
+    #[cfg(test)]
+    {
+        cx.default_global::<Recorder>().playing += 1;
     }
+    let mut first = Some(first);
+    let mut runs = 0usize;
+    let mut eof: Option<npp_core::macros::UntilEof> = None;
+    let played = cx.spawn_in(window, async move |weak, cx| {
+        let workspace = weak.clone();
+        let played = crate::playback::play_runs(
+            |cx| {
+                let state =
+                    workspace.update_in(cx, |workspace, _, cx| lines_and_caret(workspace, cx))?;
+                let again = match times {
+                    Times::Count(count) => runs < count,
+                    Times::UntilEof => match (&mut eof, state) {
+                        (_, None) => runs == 0,
+                        (None, Some((count, line))) => {
+                            eof = Some(npp_core::macros::UntilEof::new(count, line));
+                            true
+                        }
+                        (Some(eof), Some((count, line))) => eof.again(count, line),
+                    },
+                };
+                if !again {
+                    return Ok(None);
+                }
+                runs += 1;
+                // Each run's steps are built again: a step runs once.
+                match first.take() {
+                    Some(steps) => Ok(Some(steps)),
+                    None => self::playable(&steps).map(Some).map_err(anyhow::Error::msg),
+                }
+            },
+            weak,
+            cx,
+        )
+        .await;
+        #[cfg(test)]
+        cx.update(|_, cx| cx.default_global::<Recorder>().playing -= 1)?;
+        played
+    });
+    played
+}
+
+/// A saved macro (`ID_MACRO + index`, `NppCommands.cpp:4380-4386`), once `shortcuts.xml` is
+/// trusted (SHORT-TRUST-1).
+pub(crate) fn play_saved_macro(
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    crate::user_shortcuts::guarded(window, cx, move |workspace, window, cx| {
+        let Some(saved) = crate::user_shortcuts::shortcuts(cx)
+            .macros
+            .into_iter()
+            .nth(index)
+        else {
+            return super::done();
+        };
+        let steps = saved
+            .steps
+            .iter()
+            .map(npp_core::macros::from_file)
+            .collect();
+        play_steps(steps, None, Times::Count(1), workspace, window, cx)
+    })
+}
+
+/// Macro › Save Current Recorded Macro... (`NppCommands.cpp:1500-1509`; `addCurrentMacro`,
+/// `Notepad_plus.cpp:5952-5991`): a name and a key, then the macro is appended to
+/// `shortcuts.xml`'s macros with id `ID_MACRO + n`, listed in the Macro menu and bound
+/// (MACRO-SAVE-1). Greyed with no macro, while recording, or once saved.
+fn save_current(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let steps = recorded(cx);
+    if steps.is_empty() || recording(cx) || macro_saved(cx) {
+        return;
+    }
+    crate::shortcut_mapper::ShortcutDialog::open(
+        workspace,
+        window,
+        cx,
+        crate::shortcut_mapper::Edit {
+            title: "Save macro".to_string(),
+            name: Some(String::new()),
+            keys: vec![npp_core::shortcut_mapper::NO_KEY],
+            tab: npp_core::keys::Tab::Macros,
+            index: None,
+        },
+        Box::new(move |name, keys, _, _, cx| {
+            crate::user_shortcuts::change(cx, |file| {
+                file.macros.push(npp_core::formats::shortcuts::Macro {
+                    name: name.unwrap_or_default(),
+                    key: keys[0],
+                    folder: String::new(),
+                    steps: steps.iter().map(npp_core::macros::to_file).collect(),
+                })
+            })?;
+            cx.default_global::<Recorder>().saved = true;
+            crate::menus::refresh(cx);
+            Ok(())
+        }),
+    );
 }
 
 /// Replaces the current macro, for tests.
@@ -1016,6 +1179,216 @@ pub(crate) fn init(cx: &mut App) {
         .detach();
     })
     .detach();
+}
+
+/// Macro › Run a Macro Multiple Times... (`RunMacroDlg`, `WinControls/shortcut/RunMacroDlg.cpp`):
+/// the macro to run, "Current recorded macro" first when one is recorded and not being recorded,
+/// then the saved ones (`initMacroList`, 24-41); a count of at most four digits, below 1 read as
+/// 1 (52-55, 168-182), or "Run until the end of file". Run plays it once `shortcuts.xml` is
+/// trusted (`NppBigSwitch.cpp:1683-1730`) and closes the dialog, where Notepad++'s stays open.
+pub(crate) struct RunMacroDialog {
+    choices: Vec<String>,
+    /// Whether the first choice is the current recording.
+    current: bool,
+    selected: usize,
+    count: Entity<Editor>,
+    until_eof: bool,
+    error: Option<gpui::SharedString>,
+    workspace: gpui::WeakEntity<Workspace>,
+}
+
+impl RunMacroDialog {
+    fn new(
+        workspace: gpui::WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let current = !recorded(cx).is_empty() && !recording(cx);
+        let mut choices = Vec::new();
+        if current {
+            choices.push("Current recorded macro".to_string());
+        }
+        choices.extend(
+            crate::user_shortcuts::shortcuts(cx)
+                .macros
+                .into_iter()
+                .map(|m| m.name),
+        );
+        Self {
+            choices,
+            current,
+            selected: 0,
+            count: crate::dialog::field("1", window, cx),
+            until_eof: false,
+            error: None,
+            workspace,
+        }
+    }
+
+    fn times(&self, cx: &App) -> Result<Times, String> {
+        if self.until_eof {
+            return Ok(Times::UntilEof);
+        }
+        let text = crate::dialog::text(&self.count, cx);
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(Times::Count(1));
+        }
+        match text.parse::<usize>() {
+            Ok(count) if count <= 9999 => Ok(Times::Count(count.max(1))),
+            _ => Err("Enter a number of times from 1 to 9999.".to_string()),
+        }
+    }
+
+    pub(crate) fn confirm(
+        &mut self,
+        _: &menu::Confirm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Run does nothing with no macro to pick (RunMacroDlg.cpp:150-156).
+        if self.choices.is_empty() {
+            return;
+        }
+        let times = match self.times(cx) {
+            Ok(times) => times,
+            Err(message) => {
+                self.error = Some(message.into());
+                cx.notify();
+                return;
+            }
+        };
+        let saved = if self.current {
+            self.selected.checked_sub(1)
+        } else {
+            Some(self.selected)
+        };
+        cx.emit(gpui::DismissEvent);
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |_, cx| {
+                crate::user_shortcuts::guarded(window, cx, move |workspace, window, cx| {
+                    if recording(cx) {
+                        return super::done();
+                    }
+                    let (steps, refused) = match saved {
+                        None => (
+                            recorded(cx),
+                            cx.try_global::<Recorder>().and_then(|r| r.refused),
+                        ),
+                        Some(index) => match crate::user_shortcuts::shortcuts(cx).macros.get(index)
+                        {
+                            Some(saved) => (
+                                saved
+                                    .steps
+                                    .iter()
+                                    .map(npp_core::macros::from_file)
+                                    .collect(),
+                                None,
+                            ),
+                            None => return super::done(),
+                        },
+                    };
+                    play_steps(steps, refused, times, workspace, window, cx)
+                })
+                .detach_and_log_err(cx);
+            });
+        });
+    }
+
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(gpui::DismissEvent);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set(
+        &mut self,
+        selected: usize,
+        count: &str,
+        until_eof: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = selected;
+        self.until_eof = until_eof;
+        self.count
+            .update(cx, |field, cx| field.set_text(count, window, cx));
+    }
+}
+
+impl gpui::EventEmitter<gpui::DismissEvent> for RunMacroDialog {}
+
+impl workspace::ModalView for RunMacroDialog {}
+
+impl gpui::Focusable for RunMacroDialog {
+    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        self.count.focus_handle(cx)
+    }
+}
+
+impl gpui::Render for RunMacroDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        use ui::prelude::*;
+        let choices = ui::v_flex()
+            .gap_1()
+            .children(self.choices.iter().enumerate().map(|(index, name)| {
+                crate::dialog::choice(
+                    gpui::SharedString::from(format!("multi-macro-{index}")),
+                    name,
+                    index == self.selected,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = index;
+                    cx.notify();
+                }))
+            }));
+        crate::dialog::frame("RunMacroDialog", "Run a Macro Multiple Times", cx)
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .child(crate::dialog::row("Macro to run:", choices))
+            .child(
+                ui::h_flex()
+                    .gap_2()
+                    .child(
+                        crate::dialog::choice("multi-times", "Run", !self.until_eof).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.until_eof = false;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .w(rems(4.))
+                            .child(crate::dialog::boxed(&self.count, cx)),
+                    )
+                    .child(ui::Label::new("times")),
+            )
+            .child(
+                crate::dialog::choice("multi-eof", "Run until the end of file", self.until_eof)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.until_eof = true;
+                        cx.notify();
+                    })),
+            )
+            .children(crate::dialog::error(self.error.as_ref()))
+            .child(
+                ui::h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        ui::Button::new("multi-cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(gpui::DismissEvent))),
+                    )
+                    .child(
+                        ui::Button::new("multi-run", "Run")
+                            .disabled(self.choices.is_empty())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm(&menu::Confirm, window, cx)
+                            })),
+                    ),
+            )
+    }
 }
 
 #[cfg(test)]
@@ -2851,5 +3224,101 @@ mod tests {
             after,
             "no step ran"
         );
+    }
+
+    fn saved_file(cx: &mut VisualTestContext) -> String {
+        let path = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join(crate::user_shortcuts::SHORTCUTS)
+        });
+        std::fs::read_to_string(path).expect("shortcuts.xml")
+    }
+
+    /// Save Current Recorded Macro... names the macro and gives it a key, appends it to
+    /// `shortcuts.xml`'s macros through the settings door, lists it in the Macro menu, and greys
+    /// itself until the next recording (`Notepad_plus.cpp:5952-5991`, 2843); the saved macro
+    /// plays from its menu item (`NppCommands.cpp:4380-4386`).
+    #[gpui::test]
+    async fn save_current_recorded_macro_lists_and_plays_it(cx: &mut TestAppContext) {
+        let (window, workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            crate::user_shortcuts::set_key(&[5; 32], cx);
+            super::set_macro(vec![typed("x")], cx);
+        });
+        let before = cx.update(|_, cx| crate::user_shortcuts::shortcuts(cx).macros.len());
+        perform("IDM_MACRO_SAVECURRENTMACRO", cx);
+        let dialog = workspace
+            .read_with(cx, |w, cx| {
+                w.active_modal::<crate::shortcut_mapper::ShortcutDialog>(cx)
+            })
+            .expect("the Shortcut dialog");
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.set_fields(Some("Add x"), "Ctrl+Alt+Shift+J", window, cx);
+            dialog.confirm(&menu::Confirm, window, cx);
+        });
+        cx.run_until_parked();
+        let saved = cx.update(|_, cx| crate::user_shortcuts::shortcuts(cx).macros);
+        assert_eq!(saved.len(), before + 1);
+        assert_eq!(saved[before].name, "Add x");
+        assert!(
+            saved_file(cx)
+                .contains(r#"<Macro name="Add x" Ctrl="yes" Alt="yes" Shift="yes" Key="74""#)
+        );
+        assert!(cx.update(|_, cx| super::macro_saved(cx)));
+        let listed = cx.update(|_, cx| crate::menus::shown(cx).map(|state| state.macros.clone()));
+        assert!(
+            listed.is_some_and(|macros| macros.iter().any(|(_, name)| name == "Add x")),
+            "the Macro menu lists it"
+        );
+        // Saved: Save does nothing until the next recording.
+        perform("IDM_MACRO_SAVECURRENTMACRO", cx);
+        assert!(
+            workspace
+                .read_with(cx, |w, cx| w
+                    .active_modal::<crate::shortcut_mapper::ShortcutDialog>(cx))
+                .is_none()
+        );
+        cx.dispatch_action(NppCommand {
+            id: npp_core::shortcuts::macro_command(before),
+        });
+        settle(cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "xone");
+    }
+
+    /// Run a Macro Multiple Times... plays N times or until the end of file
+    /// (`NppBigSwitch.cpp:1683-1818`), and one Undo reverts every run: Notepad++ opens one undo
+    /// action per document before the first run and closes them after the last (MACRO-MULTI-1).
+    #[gpui::test]
+    async fn run_multiple_times_is_one_undo_and_stops_at_eof(cx: &mut TestAppContext) {
+        let (window, workspace, editor) = window("a\nb\nc", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            crate::user_shortcuts::set_key(&[5; 32], cx);
+            super::set_macro(vec![typed("x"), sci("SCI_LINEDOWN"), sci("SCI_HOME")], cx);
+        });
+        let run = |selected: usize, count: &str, eof: bool, cx: &mut VisualTestContext| {
+            perform("IDM_MACRO_RUNMULTIMACRODLG", cx);
+            let dialog = workspace
+                .read_with(cx, |w, cx| w.active_modal::<super::RunMacroDialog>(cx))
+                .expect("the Run a Macro Multiple Times dialog");
+            dialog.update_in(cx, |dialog, window, cx| {
+                dialog.set(selected, count, eof, window, cx);
+                dialog.confirm(&menu::Confirm, window, cx);
+            });
+            settle(cx);
+        };
+        run(0, "2", false, cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "xa\nxb\nc");
+        cx.dispatch_action(editor::actions::Undo);
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "a\nb\nc");
+        select(&editor, 0, 0, cx);
+        run(0, "", true, cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "xa\nxb\nxc");
+        cx.dispatch_action(editor::actions::Undo);
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "a\nb\nc");
     }
 }

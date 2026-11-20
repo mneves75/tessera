@@ -34,6 +34,7 @@ mod scale;
 mod seams;
 #[cfg(test)]
 mod search_seams;
+mod shortcut_mapper;
 mod themes;
 mod udls;
 mod user_shortcuts;

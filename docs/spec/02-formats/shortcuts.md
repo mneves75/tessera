@@ -153,7 +153,9 @@ list together (deviation).
   end up last, in the order InternalCommands, Macros, UserDefinedCommands, PluginCommands,
   ScintillaKeys, after every comment and unknown element the root holds. Those survive; comments
   inside the sections are lost, as in Notepad++. Tessera writes when the model differs from the
-  one it read, which a change undone before saving is not.
+  one it read, which a change undone before saving is not. Notepad++ writes at exit; Tessera
+  writes at each change (Shortcut Mapper, Save Current Recorded Macro, the Run dialog's Save...;
+  CMD-MAP-1), through the settings door, so a crash loses none and the HMAC stays the file's.
 - A file with two sections of one name (two `<Macros>`): only the first is read and only the first
   is deleted, so the second stays in place before the appended sections, as `firstChildElement`
   then `deleteChild` leave it (`Parameters.cpp:5033-5037`, the same for each section).

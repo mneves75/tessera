@@ -87,10 +87,13 @@ impl Step {
     }
 }
 
-/// Runs `steps` in order. On an error the steps after it are skipped; the documents' undo steps
-/// are closed either way.
-pub(crate) async fn play(
-    steps: Vec<Step>,
+/// Runs the steps `next` gives, run after run, until it gives none, each run's steps in order,
+/// inside one undo step per document: Run a Macro Multiple Times passes one list of affected documents to every
+/// `macroPlayback` and closes their undo actions once, after the last run
+/// (`NppBigSwitch.cpp:1755-1818`), so one Undo reverts every run. `next` sees the state the run
+/// before left. An error skips the steps after it and stops the runs; the undo steps are closed either way.
+pub(crate) async fn play_runs(
+    mut next: impl FnMut(&mut AsyncWindowContext) -> Result<Option<Vec<Step>>>,
     workspace: WeakEntity<Workspace>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
@@ -98,7 +101,21 @@ pub(crate) async fn play(
         open: Vec::new(),
         cx: cx.clone(),
     };
-    let result = run(steps, &workspace, &mut undo, cx).await;
+    let mut result = Ok(());
+    loop {
+        let steps = match next(cx) {
+            Ok(Some(steps)) => steps,
+            Ok(None) => break,
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        };
+        if let Err(error) = run(steps, &workspace, &mut undo, cx).await {
+            result = Err(error);
+            break;
+        }
+    }
     cx.update(|_, cx| undo.close_all(cx))?;
     result
 }
@@ -284,7 +301,17 @@ mod tests {
     use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle};
     use workspace::{MultiWorkspace, NewFile, Workspace};
 
-    use super::{Step, play};
+    use super::{Step, play_runs};
+
+    /// One run of `steps`, as Playback plays the recorded macro.
+    async fn play(
+        steps: Vec<Step>,
+        workspace: gpui::WeakEntity<workspace::Workspace>,
+        cx: &mut gpui::AsyncWindowContext,
+    ) -> anyhow::Result<()> {
+        let mut steps = Some(steps);
+        play_runs(|_| Ok(steps.take()), workspace, cx).await
+    }
 
     async fn editor_window(
         cx: &mut TestAppContext,

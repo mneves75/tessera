@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gpui::{App, Context};
+use gpui::{App, Context, TaskExt as _};
 use npp_core::run::{self as rules, Launch};
 use workspace::Workspace;
 
@@ -23,18 +23,279 @@ pub(crate) const STAYS_IN: &[&str] = &[];
 
 /// The commands here whose handler reaches past the editor: another program, `shortcuts.xml` and
 /// `config.xml` (ADR 0021; `tessera-cli run` refuses them).
-pub(crate) const REACHES_OUT: &[&str] = &["IDM_EXECUTE_VALIDATE_SHORTCUTSXML"];
+pub(crate) const REACHES_OUT: &[&str] = &["IDM_EXECUTE", "IDM_EXECUTE_VALIDATE_SHORTCUTSXML"];
 
 pub(crate) fn run(
     name: &str,
-    _: &mut Workspace,
+    workspace: &mut Workspace,
     window: &mut gpui::Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
     match name {
         // `NppCommands.cpp:2958-2971`.
         "IDM_EXECUTE_VALIDATE_SHORTCUTSXML" => crate::user_shortcuts::validate(window, cx),
+        // `NppCommands.cpp:2948-2956`: the Run dialog; nothing runs until its Run.
+        "IDM_EXECUTE" => {
+            let weak = cx.entity().downgrade();
+            crate::dialog::open(workspace, window, cx, move |window, cx| {
+                RunDialog::new(weak, window, cx)
+            });
+            super::done()
+        }
         _ => super::done(),
+    }
+}
+
+/// What a Run command's outcome shows: nothing for one that ran or opened, and Notepad++'s
+/// failure text for a Windows-only program (`RunDlg.cpp:244-257`).
+fn failure(line: &str, outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::WindowsOnly(program) => Some(format!(
+            "{program} is a Windows program, so it was not run.\n----------------------------------------------------------\nCommand: {line}\n----------------------------------------------------------"
+        )),
+        Outcome::Opened(_) | Outcome::Ran => None,
+    }
+}
+
+fn show_failure(message: &str, window: &mut gpui::Window, cx: &mut App) {
+    let answer = window.prompt(
+        gpui::PromptLevel::Info,
+        "Run - ERROR",
+        Some(message),
+        &["OK"],
+        cx,
+    );
+    cx.background_executor().spawn(answer).detach();
+}
+
+/// A saved Run command (`ID_USER_CMD + index`, `NppCommands.cpp:4387-4396`), once
+/// `shortcuts.xml` is trusted (SHORT-TRUST-1). It runs only when the user chooses it.
+pub(crate) fn run_saved_command(
+    index: usize,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    crate::user_shortcuts::guarded(window, cx, move |workspace, window, cx| {
+        let Some(saved) = crate::user_shortcuts::shortcuts(cx)
+            .user_commands
+            .into_iter()
+            .nth(index)
+        else {
+            return super::done();
+        };
+        let host = host(cx);
+        let outcome = run_line(&saved.command, workspace, cx, &*host);
+        if let Some(message) = failure(&saved.command, &outcome) {
+            show_failure(&message, window, cx);
+        }
+        super::done()
+    })
+}
+
+/// Run › Run... (`RunDlg`, `WinControls/StaticDialog/RunDlg/RunDlg.cpp:313-500`): the program and
+/// its arguments, with Notepad++'s `$(NAME)` variables (each button appends one, as
+/// `insertVariable` does, 264-311), "..." to pick a program (quoted when its path has a space,
+/// 459-476), Run, Save... and Cancel. Only Run starts anything (`IDOK`, 394-411): the line is
+/// read as a `MAX_PATH` buffer reads it, at most 259 UTF-16 units, and run by [`run_line`]. A
+/// Windows-only program is reported and the dialog stays; otherwise it closes. Save... names the
+/// line and gives it a key, then appends it to `shortcuts.xml`'s Run commands, listed in the Run
+/// menu (422-457). The combo box's history of earlier lines is not kept.
+pub(crate) struct RunDialog {
+    command: gpui::Entity<editor::Editor>,
+    workspace: gpui::WeakEntity<Workspace>,
+    error: Option<gpui::SharedString>,
+}
+
+impl RunDialog {
+    fn new(
+        workspace: gpui::WeakEntity<Workspace>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            command: crate::dialog::field("", window, cx),
+            workspace,
+            error: None,
+        }
+    }
+
+    /// The box's text as `GetDlgItemText` into `wchar_t[MAX_PATH]` reads it (`RunDlg.cpp:397`).
+    fn line(&self, cx: &App) -> String {
+        let text = crate::dialog::text(&self.command, cx);
+        let mut units = 0;
+        text.chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units < rules::MAX_PATH
+            })
+            .collect()
+    }
+
+    pub(crate) fn confirm(
+        &mut self,
+        _: &menu::Confirm,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = self.line(cx);
+        let host = host(cx);
+        let Ok(outcome) = self
+            .workspace
+            .update(cx, |workspace, cx| run_line(&line, workspace, cx, &*host))
+        else {
+            return;
+        };
+        match failure(&line, &outcome) {
+            Some(message) => {
+                self.error = Some(message.into());
+                cx.notify();
+            }
+            None => cx.emit(gpui::DismissEvent),
+        }
+        let _ = window;
+    }
+
+    /// Save... (`RunDlg.cpp:413-457`).
+    pub(crate) fn save(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let line = self.line(cx);
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                crate::shortcut_mapper::ShortcutDialog::open(
+                    workspace,
+                    window,
+                    cx,
+                    crate::shortcut_mapper::Edit {
+                        title: "Save command".to_string(),
+                        name: Some(String::new()),
+                        keys: vec![npp_core::shortcut_mapper::NO_KEY],
+                        tab: npp_core::keys::Tab::RunCommands,
+                        index: None,
+                    },
+                    Box::new(move |name, keys, _, _, cx| {
+                        crate::user_shortcuts::change(cx, |file| {
+                            file.user_commands
+                                .push(npp_core::formats::shortcuts::UserCommand {
+                                    name: name.unwrap_or_default(),
+                                    key: keys[0],
+                                    folder: String::new(),
+                                    command: line,
+                                })
+                        })
+                    }),
+                );
+            });
+        });
+    }
+
+    fn insert(&mut self, var: rules::Var, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let text = format!("{}$({})", self.line(cx), var.name());
+        self.command
+            .update(cx, |field, cx| field.set_text(text, window, cx));
+    }
+
+    fn browse(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = paths
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|p| p.into_iter().next())
+            else {
+                return anyhow::Ok(());
+            };
+            let path = path.to_string_lossy().into_owned();
+            let text = if path.contains(' ') {
+                format!("\"{path}\"")
+            } else {
+                path
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.command
+                    .update(cx, |field, cx| field.set_text(text, window, cx));
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut gpui::Window, cx: &mut Context<Self>) {
+        cx.emit(gpui::DismissEvent);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_line(&self, text: &str, window: &mut gpui::Window, cx: &mut App) {
+        self.command
+            .update(cx, |field, cx| field.set_text(text, window, cx));
+    }
+}
+
+impl gpui::EventEmitter<gpui::DismissEvent> for RunDialog {}
+
+impl workspace::ModalView for RunDialog {}
+
+impl gpui::Focusable for RunDialog {
+    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        self.command.focus_handle(cx)
+    }
+}
+
+impl gpui::Render for RunDialog {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        use ui::prelude::*;
+        let variables = ui::h_flex()
+            .flex_wrap()
+            .gap_1()
+            .children(rules::Var::ALL.iter().map(|&var| {
+                ui::Button::new(
+                    gpui::SharedString::from(format!("run-var-{}", var.name())),
+                    format!("$({})", var.name()),
+                )
+                .label_size(ui::LabelSize::Small)
+                .on_click(cx.listener(move |this, _, window, cx| this.insert(var, window, cx)))
+            }));
+        crate::dialog::frame("RunDialog", "Run...", cx)
+            .w(rems(36.))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .child(ui::Label::new("The Program to Run"))
+            .child(
+                ui::h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(crate::dialog::boxed(&self.command, cx)),
+                    )
+                    .child(
+                        ui::Button::new("run-browse", "...")
+                            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                    ),
+            )
+            .child(variables)
+            .children(crate::dialog::error(self.error.as_ref()))
+            .child(
+                ui::h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        ui::Button::new("run-cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(gpui::DismissEvent))),
+                    )
+                    .child(
+                        ui::Button::new("run-save", "Save...")
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
+                    .child(ui::Button::new("run-run", "Run").on_click(
+                        cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                    )),
+            )
     }
 }
 
@@ -751,6 +1012,92 @@ mod tests {
         cx.simulate_prompt_answer("OK");
         assert_eq!(trust(cx), Trust::Tampered);
         assert!(host.spawned.borrow().is_empty() && host.opened.borrow().is_empty());
+    }
+
+    /// Run › Run... (`RunDlg.cpp:394-457`): typing and Save... run nothing; Save... appends the
+    /// line to `shortcuts.xml`'s Run commands and the Run menu; only Run, and the saved command
+    /// from its menu item once the file is trusted, start the program. A file edited outside
+    /// Tessera blocks the saved command with Notepad++'s warning (`NppCommands.cpp:4330-4375`).
+    #[gpui::test]
+    async fn run_dialog_runs_only_on_run_and_saves_commands(cx: &mut TestAppContext) {
+        use crate::shortcut_mapper::ShortcutDialog;
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let host = std::rc::Rc::new(Recorder::default());
+        cx.update(|_, cx| {
+            cx.set_global(RunHost(host.clone()));
+            crate::user_shortcuts::set_key(&[9u8; 32], cx);
+        });
+        let line = "/usr/bin/true \"$(FILE_NAME)\"";
+        let dialog = |cx: &mut VisualTestContext| {
+            super::super::edit::tests::send("IDM_EXECUTE", &workspace, cx);
+            workspace
+                .read_with(cx, |w, cx| w.active_modal::<RunDialog>(cx))
+                .expect("the Run dialog")
+        };
+        let run_dialog = dialog(cx);
+        run_dialog.update_in(cx, |dialog, window, cx| dialog.set_line(line, window, cx));
+        run_dialog.update_in(cx, |dialog, window, cx| dialog.save(window, cx));
+        cx.run_until_parked();
+        let save = workspace
+            .read_with(cx, |w, cx| w.active_modal::<ShortcutDialog>(cx))
+            .expect("the Shortcut dialog");
+        save.update_in(cx, |save, window, cx| {
+            save.set_fields(Some("True"), "", window, cx);
+            save.confirm(&menu::Confirm, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            host.spawned.borrow().is_empty(),
+            "typing and Save... run nothing"
+        );
+        let file = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join("shortcuts.xml")
+        });
+        let text = std::fs::read_to_string(&file).expect("shortcuts.xml");
+        assert!(
+            text.contains(r#"<Command name="True" Ctrl="no" Alt="no" Shift="no" Key="0">/usr/bin/true &quot;$(FILE_NAME)&quot;</Command>"#)
+                || text.contains(r#"<Command name="True" Ctrl="no" Alt="no" Shift="no" Key="0">/usr/bin/true "$(FILE_NAME)"</Command>"#),
+            "{text}"
+        );
+        let index = cx.update(|_, cx| crate::user_shortcuts::shortcuts(cx).user_commands.len()) - 1;
+        let listed = cx.update(|_, cx| crate::menus::shown(cx).map(|s| s.run_commands.clone()));
+        assert!(listed.is_some_and(|commands| commands.iter().any(|(_, name)| name == "True")));
+
+        let run_dialog = dialog(cx);
+        run_dialog.update_in(cx, |dialog, window, cx| {
+            dialog.set_line(line, window, cx);
+            dialog.confirm(&menu::Confirm, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(host.spawned.borrow().len(), 1);
+        assert_eq!(host.spawned.borrow()[0].program, "/usr/bin/true");
+        assert!(
+            workspace
+                .read_with(cx, |w, cx| w.active_modal::<RunDialog>(cx))
+                .is_none(),
+            "Run closes the dialog"
+        );
+
+        let saved = crate::menus::NppCommand {
+            id: npp_core::shortcuts::user_command(index),
+        };
+        cx.dispatch_action(saved.clone());
+        cx.run_until_parked();
+        assert_eq!(host.spawned.borrow().len(), 2);
+
+        // Edited outside Tessera: the saved command is blocked and warned about.
+        std::fs::write(&file, text.replace("/usr/bin/true", "/usr/bin/false")).expect("write");
+        cx.update(|_, cx| crate::user_shortcuts::init(cx));
+        cx.dispatch_action(saved);
+        cx.run_until_parked();
+        let (message, _) = cx.pending_prompt().expect("the warning");
+        assert_eq!(message, "Security Warning");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(host.spawned.borrow().len(), 2, "nothing ran");
     }
 
     /// Launch Services finds an installed app by bundle identifier and nothing for an unknown

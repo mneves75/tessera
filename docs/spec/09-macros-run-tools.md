@@ -329,12 +329,42 @@ after each run, in this order:
 
 Test `run_to_eof_stops_as_notepad`.
 
+The dialog (`RunMacroDlg`, `WinControls/shortcut/RunMacroDlg.cpp`) lists "Current recorded
+macro" first when a macro is recorded and recording has stopped, then the saved macros
+(`initMacroList`, 24-41); the count holds at most four digits, starts at 1 and reads below 1 as 1
+(52-55, 168-182); OK does nothing with an empty list (150-156). The command does nothing while
+recording (`NppCommands.cpp:1483-1498`) and is greyed unless a macro is recorded and not being
+recorded or a saved macro exists (`Notepad_plus.cpp:2845`).
+
+**Undo.** Notepad++ collects the documents a run touches in one list (`docs4EndUA`) that every
+`macroPlayback` call shares, and ends their undo actions once, after the last run
+(`NppBigSwitch.cpp:1755-1818`, `NppCommands.cpp:83-153`): one Undo reverts every run. Tessera does
+the same (`playback::play_runs`). The Wave C1 brief asked for "one undo group per run, as
+Notepad++ does"; the source shows one group for all runs, and the source wins.
+
+Tessera: Run closes the dialog, where Notepad++'s stays open; the dialog is a workspace modal
+(`commands::macros::RunMacroDialog`). The caret line and line count come from the active editor's
+text. Test `run_multiple_times_is_one_undo_and_stops_at_eof`.
+
 ## Saving a macro (MACRO-SAVE-1)
 
 Save Current Recorded Macro (`IDM_MACRO_SAVECURRENTMACRO`, `NppCommands.cpp:1500-1509`;
 `Notepad_plus::addCurrentMacro`, `Notepad_plus.cpp:5952-5991`) asks for a name and a key, appends
 the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators and marks
-`shortcuts.xml` for writing (SHORT-WRITE-1). Test `saved_macro_round_trips`.
+`shortcuts.xml` for writing (SHORT-WRITE-1). It is greyed with no macro, while recording, and once
+the current recording is saved (`_recordingSaved`, `Notepad_plus.cpp:2843-2844`), until the next
+recording starts. Test `saved_macro_round_trips`.
+
+Tessera writes `shortcuts.xml` at once through the settings door (`user_shortcuts::change`), with
+the steps in `<Action>` form (`npp_core::macros::to_file`), stores its HMAC (SHORT-TRUST-1) and
+rebinds the keys. The Shortcut dialog checks the key as the Shortcut Mapper does (CMD-MAP-1). A
+saved macro is listed after the Macro menu's own items, between separators, consecutive macros of
+one `FolderName` in a submenu, then "Modify Shortcut/Delete Macro..."
+(`IDM_SETTING_SHORTCUT_MAPPER_MACRO`; `Notepad_plus.cpp:551-570`, `DynamicMenu::createMenu`,
+`Parameters.cpp:976-1040`). Choosing one checks trust, then plays it as Playback does, one run
+(`NppCommands.cpp:4330-4386`); Notepad++ does not check for recording there, and neither does
+Tessera. Tests `save_current_recorded_macro_lists_and_plays_it`,
+`saved_macros_and_commands_are_listed_and_greyed`.
 
 ## Run commands (RUN-EXEC-1)
 
@@ -378,6 +408,12 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
    | `NPP_DIRECTORY`, `NPP_FULL_FILE_PATH` | Notepad++'s own folder and executable (`GetModuleFileName`, `NppBigSwitch.cpp:1211-1232`) |
 
    Notepad++'s path values cannot pass `MAX_PATH`; Tessera passes a macOS path whole.
+
+   macOS mapping (`npp_core::run`, `commands/run.rs`): the path values are the document's POSIX
+   path and its parts, `/` separated (an untitled tab's name is its path, its folder empty);
+   `CURRENT_WORD`, `CURRENT_LINE`, `CURRENT_COLUMN` and `CURRENT_LINESTR` are read from Zed's
+   editor with Scintilla's rules above; `NPP_DIRECTORY` is the folder holding `Tessera.app` and
+   `NPP_FULL_FILE_PATH` is `Tessera.app` itself, the bundle standing for the executable.
 
 4. **Launch**: `ShellExecute(hWnd, "open", program, arguments, cwd, SW_SHOW)` (238): a URL opens
    in the browser, a document in its application, a program runs. A return value ≤ 32 shows an
@@ -428,8 +464,8 @@ Tessera (ADR 0019):
   wait. The login shell's `PATH` is read again for each command (up to `LOGIN_SHELL_LIMIT`,
   10 s). The tests start processes through `System`'s process builder (`command`) but not through
   `System::spawn`, whose login-shell read and log threads were not run by a test or by hand. Deviation: an empty selection reads the word at the caret but does not select it, as
-  `expandWordSelection` does. Nothing calls `run_line` yet: the Run dialog and the saved commands
-  of `shortcuts.xml` (ticket 4) are its callers.
+  `expandWordSelection` does. The Run dialog and the saved commands of `shortcuts.xml` (RUN-DLG-1)
+  are its callers.
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
   ([windows-mapping.md](windows-mapping.md)). Open Containing Folder › cmd and PowerShell open
   Terminal at the folder instead (`NppCommands.cpp:241-272` run `%COMSPEC%` or PowerShell with
@@ -451,6 +487,32 @@ Tessera (ADR 0019):
 - Trust is checked first for saved commands (SHORT-TRUST-1). A command typed in the Run dialog is
   not checked: OK reads the box into a `MAX_PATH` buffer, so at most 259 units, and runs it
   (`RunDlg.cpp:394-411`).
+
+## The Run dialog (RUN-DLG-1)
+
+Run › Run... (`IDM_EXECUTE`, `NppCommands.cpp:2948-2956`; `RunDlg::run_dlgProc`,
+`RunDlg.cpp:314-500`): a box for the program and its arguments, "..." to pick a file (a path with
+a space is quoted, 459-476), a menu of the variables that appends `$(NAME)` to the box
+(`insertVariable`, 264-311), Run, Save... and Cancel.
+
+- **Run** (`IDOK`, 394-411) reads the box as `GetDlgItemText` into `wchar_t[MAX_PATH]` reads it,
+  at most 259 UTF-16 units, runs it as RUN-EXEC-1 does, and closes the dialog. Nothing else runs
+  anything: not opening the dialog, typing, a variable, "...", Save... or Cancel, and nothing runs
+  at launch (ADR 0011).
+- **Save...** (413-457) opens the Shortcut dialog for a name and a key, appends a `UserCommand`
+  to `shortcuts.xml`'s Run commands with id `ID_USER_CMD + n`, and adds it to the Run menu. Tessera
+  writes the file at once through the settings door and rebinds the keys.
+- The saved commands follow the Run menu's own items between separators, folder runs in a
+  submenu, then "Modify Shortcut/Delete Command..." (`IDM_SETTING_SHORTCUT_MAPPER_RUN`;
+  `Notepad_plus.cpp:551-570`). Choosing one checks trust first (`NppCommands.cpp:4330-4375`), then
+  runs it (4387-4396).
+
+Tessera: the variables are buttons under the box rather than a pop-up menu; the combo box's
+history of earlier lines is not kept; a Windows-only program shows its report in the dialog and
+the dialog stays (RUN-EXEC-1). Test `run_dialog_runs_only_on_run_and_saves_commands`, which
+records launches through a `Host` and checks that typing and Save... start nothing, Run and the
+saved command each start the program once, and a file edited outside Tessera blocks the saved
+command with Notepad++'s warning.
 
 ## Hashing tools (HASH-1)
 

@@ -89,6 +89,12 @@ pub struct MenuState {
     pub udls: Vec<String>,
     /// The menus' language, `nativeLang.xml`'s (L10N-MENU-1); a switch rebuilds the menu bar.
     pub localization: &'static str,
+    /// `shortcuts.xml`'s macros and Run commands, each `(folder, name)`, listed in the Macro and
+    /// Run menus (`DynamicMenu`, `Notepad_plus.cpp:551-570`).
+    pub macros: Vec<(String, String)>,
+    pub run_commands: Vec<(String, String)>,
+    /// The current recording was saved (`_recordingSaved`).
+    pub macro_saved: bool,
 }
 
 impl MenuState {
@@ -99,6 +105,11 @@ impl MenuState {
             "IDM_MACRO_STARTRECORDINGMACRO" => self.recording,
             "IDM_MACRO_STOPRECORDINGMACRO" => !self.recording,
             "IDM_MACRO_PLAYBACKRECORDEDMACRO" => self.recording || !self.has_macro,
+            // `Notepad_plus.cpp:2843-2845`.
+            "IDM_MACRO_SAVECURRENTMACRO" => !self.has_macro || self.recording || self.macro_saved,
+            "IDM_MACRO_RUNMULTIMACRODLG" => {
+                !((self.has_macro && !self.recording) || !self.macros.is_empty())
+            }
             _ => false,
         }
     }
@@ -129,6 +140,9 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         language: None,
         udls: Vec::new(),
         localization: "",
+        macros: Vec::new(),
+        run_commands: Vec::new(),
+        macro_saved: false,
     }
 }
 
@@ -179,6 +193,18 @@ pub fn refresh(cx: &mut App) {
         let localization = cx.try_global::<crate::localization::Localization>();
         let mut state = state;
         state.localization = localization.map_or("", |l| l.language());
+        let saved = crate::user_shortcuts::shortcuts(cx);
+        state.macros = saved
+            .macros
+            .iter()
+            .map(|m| (m.folder.clone(), m.name.clone()))
+            .collect();
+        state.run_commands = saved
+            .user_commands
+            .iter()
+            .map(|c| (c.folder.clone(), c.name.clone()))
+            .collect();
+        state.macro_saved = crate::commands::macro_saved(cx);
         if cx
             .try_global::<ShownMenus>()
             .is_some_and(|shown| shown.0 == state)
@@ -508,6 +534,11 @@ pub(crate) fn reach(id: CommandId) -> Option<Reach> {
     if let Some(reach) = crate::commands::reach(id.name) {
         return Some(reach);
     }
+    // A saved macro or Run command does what its steps or program do; the Mapper writes
+    // shortcuts.xml.
+    if SAVED.contains(&id.name) {
+        return Some(Reach::Outside);
+    }
     match id.name {
         "IDM_WINDOW_MRU_FIRST" => return Some(Reach::Editor),
         // File > Open's panel and the theme importer read files the user picks.
@@ -670,6 +701,31 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
                     }),
                 );
             }
+            // The saved macros and Run commands after the menu's own items, between separators,
+            // then the Shortcut Mapper on their tab (`Notepad_plus.cpp:551-570`).
+            let saved = match *name {
+                "Macro" => Some((
+                    &state.macros,
+                    npp_core::shortcuts::macro_command as fn(usize) -> CommandId,
+                    MAPPER_MACRO,
+                    "Modify Shortcut/Delete Macro...",
+                )),
+                "Run" => Some((
+                    &state.run_commands,
+                    npp_core::shortcuts::user_command as fn(usize) -> CommandId,
+                    MAPPER_RUN,
+                    "Modify Shortcut/Delete Command...",
+                )),
+                _ => None,
+            };
+            if let Some((list, command, mapper, label)) = saved
+                && !list.is_empty()
+            {
+                items.push(MenuItem::separator());
+                items.extend(saved_items(list, command));
+                items.push(MenuItem::separator());
+                items.push(item(label, Box::new(NppCommand { id: mapper }), None));
+            }
             if *name == "Plugins" {
                 items.push(MenuItem::separator());
                 items.push(MenuItem::submenu(Menu::new("AI").items([item(
@@ -683,6 +739,46 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
         }
     }
     menus
+}
+
+/// `IDM_SETTING_SHORTCUT_MAPPER_MACRO` and `_RUN` (`menuCmdID.h:617-618`): the Shortcut Mapper
+/// on the Macros or Run commands tab.
+pub(crate) const MAPPER_MACRO: CommandId = CommandId {
+    name: "IDM_SETTING_SHORTCUT_MAPPER_MACRO",
+    value: 48016,
+};
+pub(crate) const MAPPER_RUN: CommandId = CommandId {
+    name: "IDM_SETTING_SHORTCUT_MAPPER_RUN",
+    value: 48017,
+};
+
+/// `DynamicMenu::createMenu` (`Parameters.cpp:976-1040`): each item by name, consecutive items of
+/// one folder in a submenu named for it.
+fn saved_items(list: &[(String, String)], command: fn(usize) -> CommandId) -> Vec<MenuItem> {
+    let action = |index: usize, name: &str| {
+        item(
+            npp_core::shortcut_mapper::plain(name),
+            Box::new(NppCommand { id: command(index) }),
+            None,
+        )
+    };
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < list.len() {
+        let folder = &list[index].0;
+        if folder.is_empty() {
+            items.push(action(index, &list[index].1));
+            index += 1;
+            continue;
+        }
+        let mut sub = Vec::new();
+        while index < list.len() && &list[index].0 == folder {
+            sub.push(action(index, &list[index].1));
+            index += 1;
+        }
+        items.push(MenuItem::submenu(Menu::new(folder.clone()).items(sub)));
+    }
+    items
 }
 
 /// The funnel with no workspace window to reach (File › New or Open with every window closed):
@@ -829,9 +925,19 @@ pub(crate) fn run(
     }
 }
 
+/// Commands outside the menu table: `shortcuts.xml`'s macros and Run commands, and the Mapper
+/// items under them.
+const SAVED: &[&str] = &[
+    "ID_MACRO",
+    "ID_USER_CMD",
+    "IDM_SETTING_SHORTCUT_MAPPER_MACRO",
+    "IDM_SETTING_SHORTCUT_MAPPER_RUN",
+];
+
 /// Whether Tessera's own code performs `name` (no Zed action does).
 pub(crate) fn performs_own(id: CommandId) -> bool {
-    crate::commands::handles(id.name)
+    SAVED.contains(&id.name)
+        || crate::commands::handles(id.name)
         || matches!(
             id.name,
             "IDM_WINDOW_MRU_FIRST" | "IDM_FILE_OPEN" | "IDM_SETTING_IMPORTSTYLETHEMES"
@@ -850,6 +956,26 @@ pub(crate) fn perform_own(
 ) -> crate::commands::Done {
     if let Some(done) = crate::commands::run(id.name, workspace, window, cx) {
         return done;
+    }
+    match id.name {
+        "ID_MACRO" => {
+            let index = (id.value - npp_core::shortcuts::ID_MACRO) as usize;
+            return crate::commands::play_saved_macro(index, window, cx);
+        }
+        "ID_USER_CMD" => {
+            let index = (id.value - npp_core::shortcuts::ID_USER_CMD) as usize;
+            return crate::commands::run_saved_command(index, window, cx);
+        }
+        "IDM_SETTING_SHORTCUT_MAPPER_MACRO" | "IDM_SETTING_SHORTCUT_MAPPER_RUN" => {
+            let tab = if id == MAPPER_MACRO {
+                npp_core::keys::Tab::Macros
+            } else {
+                npp_core::keys::Tab::RunCommands
+            };
+            crate::shortcut_mapper::ShortcutMapper::show(tab, None, workspace, window, cx);
+            return crate::commands::done();
+        }
+        _ => {}
     }
     if id.name == "IDM_WINDOW_MRU_FIRST" {
         activate_document(workspace, 0, window, cx);
@@ -1064,22 +1190,9 @@ mod tests {
     fn missing_reason(name: &str) -> Option<String> {
         // The M5 rows, by the ticket of docs/specs/m5-commands/plan.md that takes them.
         const M5: &[(&str, &str)] = &[
-            (
-                "IDM_MACRO_SAVECURRENTMACRO",
-                "M5 ticket 8: saving waits on the settings folder's shortcuts.xml write (settings door, M4)",
-            ),
-            (
-                "IDM_MACRO_RUNMULTIMACRODLG",
-                "M5 ticket 8: needs its dialog and the saved macros read from the settings folder (settings door, M4)",
-            ),
-            ("IDM_EXECUTE", "M5 ticket 9 (Run dialog)"),
             ("IDM_VIEW_IN_FIREFOX", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_CHROME", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_EDGE", "M5 ticket 9 (Run)"),
-            (
-                "IDM_SETTING_SHORTCUT_MAPPER",
-                "M5 ticket 10 (Shortcut Mapper)",
-            ),
             (
                 "IDM_VIEW_HIDELINES",
                 "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",
@@ -1582,6 +1695,104 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(action(&both, "Playback"), Some("tessera::NppMissing"));
+    }
+
+    /// The saved macros and Run commands follow each menu's own items between separators,
+    /// consecutive items of one folder in a submenu, then the Shortcut Mapper item
+    /// (`Notepad_plus.cpp:551-570`, `Parameters.cpp:976-1040`); Save Current Recorded Macro and
+    /// Run a Macro Multiple Times grey as Notepad++ greys them (`Notepad_plus.cpp:2843-2845`).
+    #[test]
+    fn saved_macros_and_commands_are_listed_and_greyed() {
+        fn tail(state: &MenuState, menu: &str) -> Vec<String> {
+            let menu = app_menus(state, None)
+                .into_iter()
+                .find(|m| m.name.as_ref() == menu)
+                .expect("the menu");
+            let names: Vec<String> = menu
+                .items
+                .iter()
+                .map(|item| match item {
+                    MenuItem::Action { name, .. } => name.to_string(),
+                    MenuItem::Submenu(sub) => format!(
+                        "{} > {}",
+                        sub.name,
+                        sub.items
+                            .iter()
+                            .filter_map(|i| match i {
+                                MenuItem::Action { name, .. } => Some(name.to_string()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    MenuItem::Separator => "-".to_string(),
+                    _ => "?".to_string(),
+                })
+                .collect();
+            names[names.len() - 5..].to_vec()
+        }
+        fn action(state: &MenuState, name: &str) -> Option<&'static str> {
+            fn walk(items: &[MenuItem], name: &str) -> Option<&'static str> {
+                items.iter().find_map(|item| match item {
+                    MenuItem::Action {
+                        name: n, action, ..
+                    } if n.as_ref() == name => Some(action.name()),
+                    MenuItem::Submenu(menu) => walk(&menu.items, name),
+                    _ => None,
+                })
+            }
+            app_menus(state, None)
+                .iter()
+                .find_map(|menu| walk(&menu.items, name))
+        }
+        let state = MenuState {
+            macros: vec![
+                (String::new(), "Trim".into()),
+                ("Tools".into(), "A".into()),
+                ("Tools".into(), "B".into()),
+            ],
+            run_commands: vec![(String::new(), "Make".into())],
+            ..Default::default()
+        };
+        assert_eq!(
+            tail(&state, "Macro"),
+            [
+                "-",
+                "Trim",
+                "Tools > A, B",
+                "-",
+                "Modify Shortcut/Delete Macro..."
+            ]
+        );
+        assert_eq!(
+            tail(&state, "Run")[2..],
+            ["Make", "-", "Modify Shortcut/Delete Command..."]
+        );
+        assert_eq!(action(&state, "Trim"), Some("tessera::NppCommand"));
+        let save = "Save Current Recorded Macro...";
+        let multi = "Run a Macro Multiple Times...";
+        let idle = MenuState::default();
+        assert_eq!(action(&idle, save), Some("tessera::NppMissing"));
+        assert_eq!(action(&idle, multi), Some("tessera::NppMissing"));
+        let recorded = MenuState {
+            has_macro: true,
+            ..Default::default()
+        };
+        assert_eq!(action(&recorded, save), Some("tessera::NppCommand"));
+        assert_eq!(action(&recorded, multi), Some("tessera::NppCommand"));
+        let saved = MenuState {
+            has_macro: true,
+            macro_saved: true,
+            ..Default::default()
+        };
+        assert_eq!(action(&saved, save), Some("tessera::NppMissing"));
+        // Saved macros alone enable Run Multiple, even while recording.
+        let only_saved = MenuState {
+            recording: true,
+            ..state.clone()
+        };
+        assert_eq!(action(&only_saved, multi), Some("tessera::NppCommand"));
+        assert_eq!(action(&only_saved, save), Some("tessera::NppMissing"));
     }
 
     /// Column Mode... shows Notepad++'s tip (NppCommands.cpp:1917).

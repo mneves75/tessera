@@ -14,8 +14,6 @@ mod language;
 mod macros;
 mod path_completion;
 mod print;
-// Run has no menu entry yet: the Run dialog and saved commands (ticket 4) call it.
-#[allow(dead_code)]
 mod run;
 mod search;
 mod settings;
@@ -129,7 +127,8 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
 ];
 
 pub(crate) use edit::begin_select_mode;
-pub(crate) use macros::{after_command, before_command};
+pub(crate) use macros::{after_command, before_command, macro_saved, play_saved_macro};
+pub(crate) use run::run_saved_command;
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use view::always_on_top;
 

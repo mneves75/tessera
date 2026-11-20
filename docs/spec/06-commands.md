@@ -242,6 +242,53 @@ As the Shortcut Mapper finds them (`ShortcutMapper::findKeyConflicts`,
 Tessera reports the same set in the same form, on Notepad++'s keys; it then adds the macOS-side
 conflicts CMD-MAC-1 creates. Test: `conflicts_match_shortcut_mapper`.
 
+## The Shortcut Mapper (CMD-MAP-1)
+
+Settings › Shortcut Mapper... (`IDM_SETTING_SHORTCUT_MAPPER`, `NppCommands.cpp:3498-3508`;
+`WinControls/Grid/ShortcutMapper.cpp`) opens on the Main menu tab; the Macro and Run menus'
+"Modify Shortcut/Delete..." items open it on the Macros or Run commands tab
+(`IDM_SETTING_SHORTCUT_MAPPER_MACRO`, `_RUN`, `menuCmdID.h:617-618`).
+
+- **Tabs and rows** (`fillOutBabyGrid`, 305-535): Main menu (name, key, category), Macros, Run
+  commands, Plugin commands (empty: Tessera loads no plugins), Scintilla commands (every combo,
+  `" / "`-joined). A row with a key conflict is marked (389-513, CMD-CONFLICT-1).
+- **Filter** (`isFilterValid`, 231-303): the text is split at spaces and lowercased; a row shows
+  when every word is in its lowercased name or key text.
+- **Buttons per tab** (305-535):
+
+  | Tab | Modify | Clear | Delete |
+  |---|---|---|---|
+  | Main menu | yes | yes | no |
+  | Macros, Run commands | with rows | with rows | with rows |
+  | Plugin commands | with rows | with rows | no |
+  | Scintilla commands | yes | no | no |
+
+- **Modify** (945-1100) opens the Shortcut dialog (`Shortcut::run_dlgProc`,
+  `shortcut.cpp:534-706`), with a name field for a macro or Run command (`_canModifyName`,
+  `shortcut.h:310`, 320); OK is disabled while the name is empty or the key is not valid
+  (`shortcut.cpp:552`): a letter, digit, Space, CapsLock, Backspace or Enter needs Ctrl or Alt
+  (`Shortcut::isValid`, `shortcut.h:128-138`). The dialog shows the key's conflicts as it changes
+  (`updateConflictState`, `shortcut.cpp:518-532`). **Clear** (822-943) sets the key to none; for a
+  Scintilla command it is not offered. **Delete** (1103-1245) asks "Are you sure you want to delete
+  this shortcut?" / "Are you sure?" (1111-1112), then removes the macro or Run command, which
+  renumbers the ones after it.
+- **Info line** (`BGN_ROWCHANGED`, 1328-1386): the selected row's conflict report, or "No shortcut
+  conflicts for this item.".
+
+Tessera (`crates/tessera/src/shortcut_mapper.rs`, rows and edits in
+`npp_core::shortcut_mapper`): every change is written to `shortcuts.xml` at once through the
+settings door (`user_shortcuts::change`), with its HMAC stored (SHORT-TRUST-1), and the keymap and
+menus are rebuilt; Notepad++ writes the file at exit. The conflict lines are Notepad++'s report
+(CMD-CONFLICT-1), then the macOS side: a key CMD-MAC-1 moves to its ⌃ form or cannot bind, a base
+binding the chord hides (`keymap::hides`, CMD-KEY-2), and, when Notepad++ finds no conflict, a
+menu command that takes the same Mac keystroke after mapping (`keymap::menu_layer`); a conflicting
+key is bound to one command only. Deviation: the key is one text field in Notepad++'s own form
+(`Ctrl+Alt+Shift+F5`, several `" / "`-separated for a Scintilla command; `keys::parse_key_string`)
+instead of three checkboxes and a key list; the Mapper's right-click menu and column sorting are
+not kept. Tests `five_tabs_list_their_commands`, `filter_keeps_rows_matching_every_word`,
+`modify_clear_and_delete_change_the_model`, `key_strings_round_trip`, `letters_need_ctrl_or_alt`
+(`npp_core`), `modify_writes_file_and_rebinds`, `conflict_shown_not_bound`.
+
 ## Modal dialogs (CMD-DIALOG-1)
 
 Notepad++'s `StaticDialog`s with fields are Zed workspace modals (`Workspace::toggle_modal`), built
