@@ -382,7 +382,7 @@ mod tests {
 
         cx.dispatch_action(window.into(), workspace::CloseActiveItem::default());
         assert_eq!(shown(cx), [format!("1: {a_text}")]);
-        assert_eq!(saved(cx), [a_text.clone()]);
+        assert_eq!(saved(cx), std::slice::from_ref(&a_text));
 
         send(window, command("IDM_FILE_RESTORELASTCLOSEDFILE"), cx);
         for _ in 0..200 {

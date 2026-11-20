@@ -228,7 +228,7 @@ mod tests {
         select(window, &editor, 3..3, cx);
         key(window, a::MoveToNextWordEnd, cx);
         assert_eq!(selection(&editor, cx), 4..4, "over the hyphen alone");
-        key(window, a::SelectToPreviousWordStart::default(), cx);
+        key(window, a::SelectToPreviousWordStart, cx);
         assert_eq!(selection(&editor, cx), 3..4);
 
         set("wordCharList", "useDefault", "no", cx);
