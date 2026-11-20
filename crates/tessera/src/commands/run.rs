@@ -956,8 +956,9 @@ mod tests {
         assert_eq!(
             child.args,
             [
-                "-l".to_string(), // The value's own quotes close and reopen the user's: as Notepad++, a value can move
-                // argument boundaries.
+                "-l".to_string(),
+                // The value's own quotes close and reopen the user's: as Notepad++, a value can
+                // move argument boundaries.
                 "/root/path[$(printf INJECTED >&2)0] a;b `id` q 'x'.txt".to_string()
             ]
         );
