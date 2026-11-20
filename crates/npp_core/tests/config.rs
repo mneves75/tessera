@@ -699,3 +699,24 @@ fn new_document_eol_defaults_to_unix() {
     assert_eq!(read(r#"format="0""#).as_deref(), Some("0"));
     assert_eq!(read(r#"format="1""#).as_deref(), Some("1"));
 }
+
+/// CFG-DEV-6: snapshots start off in Tessera, so the quit questions of ADR 0015 stay the default;
+/// Notepad++'s member starts true (`Parameters.h:870`). A file that says `yes` turns them on, and
+/// one without the attribute keeps them off.
+#[test]
+fn snapshots_start_off() {
+    let read = |attr: &str| {
+        let xml = gui(&format!(r#"<GUIConfig name="Backup" {attr} />"#));
+        let config = Config::parse(xml.as_bytes()).expect("parses");
+        config
+            .value("Backup", Some("isSnapshotMode"))
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        Config::default().value("Backup", Some("isSnapshotMode")),
+        Some("no")
+    );
+    assert_eq!(read("").as_deref(), Some("no"));
+    assert_eq!(read(r#"isSnapshotMode="yes""#).as_deref(), Some("yes"));
+    assert_eq!(read(r#"isSnapshotMode="no""#).as_deref(), Some("no"));
+}

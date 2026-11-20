@@ -1,6 +1,7 @@
 # ADR 0015 — Close, quit and external change on Zed (M2)
 
-Status: accepted, 2026-11-16 (M2 ticket 0, [plan](../specs/m2-lifecycle/plan.md)). The mechanisms
+Status: accepted, 2026-11-16 (M2 ticket 0, [plan](../specs/m2-lifecycle/plan.md)); decision 2
+revised 2026-11-19 (snapshots off by default, launch restore). The mechanisms
 marked (R) were read in Zed v1.28.1 (`e8bc16a`), not run; ticket 2's probes test them before any
 ticket builds on them, and a failing probe selects the fallback below.
 
@@ -27,11 +28,15 @@ questions, wording and reloads:
    `Pane::save_item` (`pane.rs:2256`). No goes through `Pane::remove_item` (`pane.rs:2106`), with no
    reload. Cancel stops. Dirty means `Buffer::has_unsaved_edits()` (`buffer.rs:2518`). State rules
    (payload deletion, recent files) hang on `pane::Event::RemovedItem` (`pane.rs:336`).
-2. **Quit.** Snapshot every dirty document changed since its payload (SES-EX-3), collect the
-   session, close with the sequence above, and write `session.xml` (`NppBigSwitch.cpp:2927–3041`).
-   Only then call `workspace::prepare_windows_to_quit` (`workspace/src/workspace.rs:12075`) on a
-   workspace with nothing dirty. Snapshot mode asks nothing only after each payload has been read
-   back. A missing payload asks Notepad++'s question (`NppIO.cpp:1241`).
+2. **Quit** (`NppBigSwitch.cpp:2927–3041`, `crate::lifecycle::quit`). Snapshot mode is off by
+   default (owner decision 2026-11-19, config.md CFG-DEV-6), so quit asks about every unsaved
+   document: the session is collected first, Zed's close sequence asks with Notepad++'s wording,
+   and `session.xml` is written once it agreed, when *Remember current session* is on. With
+   snapshots on (`config.xml`'s `isSnapshotMode="yes"`), quit snapshots every dirty document
+   changed since its payload (SES-EX-3), reads each payload back, writes `session.xml` and asks
+   nothing; launch restores the payloads' text (VIEW-LAUNCH-1). A payload that is missing or does
+   not read back sends quit through the questions, in place of Notepad++'s missing-backup question
+   (`NppIO.cpp:1241`). Closing the last window is Quit.
 3. **Zed's own questions are reworded (R).** `App::set_prompt_builder` (`gpui/src/app.rs:3102`)
    replaces GPUI's platform prompt for every question. Tessera renders each one in the workspace
    window and gives Zed's close question Notepad++'s wording and `new N` names.
@@ -52,7 +57,9 @@ questions, wording and reloads:
   (`gpui_macos/src/window.rs:1804`). The prompt builder has to cover every button layout Zed
   passes.
 - Zed's `session.restore_unsaved_buffers` stays off. Tessera's own session and snapshots are the
-  only restore.
+  only restore, at launch when *Remember current session* is on and `-nosession` was not given.
+- The default keeps every quit question. A user who turns snapshots on trades them for restore at
+  launch, as in Notepad++.
 - The tab close button stays and is reworded (plan open question 7).
 
 ## Rejected

@@ -494,7 +494,8 @@ Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_doc
 4. Write `session.xml` when *Remember current session* is on and `-nosession` was not given.
 
 Snapshot mode is `isSnapshotMode() = _isSnapshotMode && _rememberLastSession && !-nosession`
-(`Parameters.h:871–873`; both settings default on).
+(`Parameters.h:871–873`; both settings default on in Notepad++; Tessera starts `isSnapshotMode` off,
+config.md CFG-DEV-6).
 
 Tessera: Quit and window close (`MultiWorkspace::close_window`, `workspace/src/multi_workspace.rs:555`,
 reached through Tessera's quit event) run the steps above in Tessera's own sequence: snapshot every
@@ -504,7 +505,18 @@ VIEW-CLOSE-1's sequence, write `session.xml`, and only then call `workspace::pre
 snapshot mode a dirty buffer goes unasked only once its payload has been read back; a payload that
 cannot be read back asks the missing-payload question (`NppIO.cpp:1241`). Cancel stops before
 anything is closed. Tessera's settings keep `session.restore_unsaved_buffers` off: Zed's own session
-restore is not used. Tests: plan tickets 6 and 8, `kill_after_each_quit_step_loses_no_text` first.
+restore is not used.
+
+Tessera since Wave A (`crate::lifecycle::quit`): snapshot mode is off by default (config.md
+CFG-DEV-6), so quit asks VIEW-CLOSE-1's questions through Zed's close sequence after collecting
+the session, and writes `session.xml` once they are answered, when *Remember current session* is
+on and `-nosession` was not given. In snapshot mode it snapshots, reads every payload back,
+writes `session.xml` and asks nothing. Deviation: a payload that is missing or does not read
+back sends quit through the ordinary questions (Notepad++'s `Save file "<name>" ?`), not the
+missing-backup wording. Closing the last window is Quit and runs the same sequence. Tests:
+`quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,
+`quit_with_a_payload_it_cannot_write_asks`, `quit_writes_the_session_only_when_remembered`,
+`closing_the_last_window_runs_the_quit_sequence`.
 
 ## Launch (VIEW-LAUNCH-1)
 
@@ -520,6 +532,19 @@ restore is not used. Tests: plan tickets 6 and 8, `kill_after_each_quit_step_los
 - In snapshot mode the launch check (VIEW-EXT-1) compares the stored original timestamp with the
   disk: a file changed since the snapshot asks the dirty-buffer reload question, default No, so the
   restored edits stay in the editor and the disk file is untouched until the user saves.
+
+Tessera (`lifecycle::restore_at_launch`, `open_session`): when *Remember current session* is on
+and `-nosession` was not given, `session.xml` (or its readable backup, SES-READ-1) opens in the
+first window after the command line's files, which stay in front. A file that exists opens with
+its language, code page and selection; in snapshot mode a payload under `backup/` loads over it,
+dirty, and becomes that document's payload for the next snapshot. An untitled entry with a payload
+opens untitled and keeps its `new N` when no other tab holds it. The clean, empty untitled tab a
+new window starts with closes once something was restored. Deviations: a missing file with a
+payload opens untitled, named after the file, where Notepad++ keeps the full path (Save then asks
+where); the dirty reload question for a file changed since the snapshot is not asked, which keeps
+the restored edits and the disk file as its default No does; the original timestamp is not
+compared. Tests: `launch_restores_the_last_session`,
+`launch_restores_nothing_when_not_remembered`.
 
 ## Sort Lines (EDIT-SORT-1, M5)
 

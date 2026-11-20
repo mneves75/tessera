@@ -803,8 +803,9 @@ fn open_files(window: &mut Window, cx: &mut gpui::Context<Workspace>) {
     .detach_and_log_err(cx);
 }
 
-/// Quits after asking about every unsaved document. If a document the user chose to save cannot be
-/// saved, the app stays open and the refusal is named, as Save names it.
+/// Quits through VIEW-QUIT-1's sequence (`crate::lifecycle::quit`): in snapshot mode it asks
+/// nothing, otherwise it asks about every unsaved document. If a document the user chose to save
+/// cannot be saved, the app stays open and the refusal is named, as Save names it.
 pub fn quit(_: &Quit, cx: &mut App) {
     let refused = cx
         .try_global::<crate::fs::RefusedSave>()
@@ -812,13 +813,7 @@ pub fn quit(_: &Quit, cx: &mut App) {
         .unwrap_or_default();
     refused.take();
     cx.spawn(async move |cx| {
-        let windows: Vec<_> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<workspace::MultiWorkspace>())
-                .collect()
-        });
-        if workspace::prepare_windows_to_quit(&windows, cx).await {
+        if cx.update(crate::lifecycle::quit).await {
             cx.update(|cx| cx.quit());
         } else if let Some(message) = refused.take() {
             let front = cx.update(|cx| {

@@ -211,9 +211,10 @@ payloads. Tests (plan ticket 4): `read_only_document_with_edits_is_snapshotted`,
   does not is quarantined to `.fail2Load` and the readable backup restored over it, never copied
   over the backup; with no primary, a readable backup is restored first. Upstream copies whatever
   the primary holds (`Parameters.cpp:4842-4858`).
-- Deferred to the payload loader (ticket 4): confining `backupFilePath` to `<settings>/backup/`
-  (`Parameters.cpp:3575-3617`); the model keeps the path as written. Deferred to launch restore:
-  the network-path questions (SES-READ-1).
+- The payload loader (`lifecycle::open_session`) confines `backupFilePath` to `<settings>/backup/`
+  (`Parameters.cpp:3575-3617`): a path whose real parent is not that folder loads nothing. The
+  model keeps the path as written. Not done at launch restore: the network-path questions
+  (SES-READ-1).
 - SES-05. `FileTime` is the two halves; conversion to `SystemTime` is exact at 100 ns, rounds a
   finer time toward the past, and refuses a time before 1601-01-01. 1970-01-01 is
   `116444736000000000` (`EPOCH_DIFF`, `ScintillaComponent/Buffer.cpp:96`). The halves are stored
@@ -252,21 +253,24 @@ repository; the expected bytes are written by hand from the writer and pugixml's
 ### Snapshots (M2, ticket 4)
 
 `npp_core::snapshot::payload_name` names a payload (`Buffer.cpp:1318-1336`) with SES-EX-1's
-suffix; `crates/tessera/src/lifecycle.rs` runs the moments. Every 7 s (`snapshotBackupTiming`'s
-default, `Parameters.h:873`, until M7 reads `config.xml`) it takes, on the main thread, the text
+suffix; `crates/tessera/src/lifecycle.rs` runs the moments, in snapshot mode only
+(`isSnapshotMode() = _isSnapshotMode && _rememberLastSession && !-nosession`,
+`Parameters.h:871`; Tessera's `isSnapshotMode` starts `no`, config.md CFG-DEV-6). Every
+`snapshotBackupTiming` ms, at least 1000 (`Notepad_plus.cpp:8986-8999`, read again at each turn),
+and at quit, it takes, on the main thread, the text
 and format of every document an editor shows in any window (`has_unsaved_edits()`, so a
 read-only buffer's edits count), and writes on a background thread: a new name is reserved with
 an exclusive create at 0600 (SES-EX-1), the bytes go through `safe_save`, and `backup/` is set to
 0700 each time (MAC-REST-1). A moment that finds the previous one still writing is skipped.
 When a payload was created or deleted, `session.xml` is rewritten after the payloads are on
 disk, through SES-EX-2's step 1 and `safe_save`. The rebuilt session names each window's first
-pane the main view and any other the sub view. Its entries carry no origin yet, so per-entry
-unknown XML is dropped until launch restore (ticket 8) passes origins through. The settings
+pane the main view and any other the sub view. Its entries carry no origin, so per-entry
+unknown XML is dropped (open: launch restore does not pass origins through). The settings
 folder is `~/Library/Application Support/Tessera/`, or the `npp` folder of a throwaway
 `TESSERA_DATA_DIR`. Tests: `crates/npp_core/tests/snapshot.rs` and `lifecycle::tests`
 (`first_payload_rewrites_session`, `clean_again_deletes_payload`,
 `read_only_document_with_edits_is_snapshotted`, `backup_is_0700_files_0600`,
-`ses_06_payload_bytes_per_unimode`).
+`ses_06_payload_bytes_per_unimode`, `snapshots_are_off_by_default`).
 
 ## Fixtures to capture (M2)
 

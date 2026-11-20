@@ -37,9 +37,6 @@ use workspace::MultiWorkspace;
 
 use crate::documents::Documents;
 
-/// `snapshotBackupTiming`'s default (`Parameters.h:873`), until M7 reads config.xml.
-const SNAPSHOT_PERIOD: Duration = Duration::from_millis(7000);
-
 /// One document's payload: where it is and the text it holds.
 struct Payload {
     path: PathBuf,
@@ -52,32 +49,251 @@ struct Lifecycle {
     payloads: Mutex<HashMap<EntityId, Payload>>,
     /// A snapshot is writing: a moment meanwhile is skipped, so no document gets two payloads.
     busy: AtomicBool,
+    /// `-nosession`: no session is restored or written, and no snapshot taken.
+    no_session: bool,
 }
 
 struct GlobalLifecycle(Arc<Lifecycle>);
 
 impl Global for GlobalLifecycle {}
 
-/// Sessions and snapshots are kept in `settings`.
-pub fn init(settings: PathBuf, cx: &mut App) {
+/// Sessions and snapshots are kept in `settings`; `no_session` is `-nosession`.
+pub fn init(settings: PathBuf, no_session: bool, cx: &mut App) {
     cx.set_global(GlobalLifecycle(Arc::new(Lifecycle {
         settings,
+        no_session,
         payloads: Mutex::default(),
         busy: AtomicBool::new(false),
     })));
 }
 
-/// The timer moment of VIEW-SNAP-1 (`Notepad_plus.cpp:8982-9001`).
+/// The timer of VIEW-SNAP-1 (`backupDocument`, `Notepad_plus.cpp:8982-9001`): every
+/// `snapshotBackupTiming` ms while snapshot mode is on. The setting is read at each turn, so a
+/// change in the Preferences dialog takes effect without a restart.
 pub fn start_timer(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor().timer(SNAPSHOT_PERIOD).await;
-            if let Err(error) = cx.update(snapshot).await {
+            let period = cx.update(|cx| mode(cx).period);
+            cx.background_executor().timer(period).await;
+            if let Err(error) = cx.update(moment).await {
                 log::error!("snapshot: {error:#}");
             }
         }
     })
     .detach();
+}
+
+/// The timer moment of VIEW-SNAP-1: a snapshot, in snapshot mode only.
+pub fn moment(cx: &mut App) -> Task<Result<()>> {
+    if mode(cx).snapshot {
+        snapshot(cx)
+    } else {
+        Task::ready(Ok(()))
+    }
+}
+
+/// VIEW-QUIT-1 (`NppBigSwitch.cpp:2927-3041`); resolves to whether the app may quit.
+///
+/// In snapshot mode every dirty document is snapshotted and its payload read back; when all hold
+/// their text the session is written and nothing is asked (`fileCloseAll(false, true)`). A
+/// payload that is missing or does not read back falls through to the questions below, as
+/// Notepad++ asks about a buffer whose backup it cannot find (`NppIO.cpp:1241`). Otherwise the
+/// session is collected before anything closes, Zed's close sequence asks about each unsaved
+/// document with Notepad++'s wording (ADR 0015), and the session is written once it agreed.
+pub fn quit(cx: &mut App) -> Task<bool> {
+    let mode = mode(cx);
+    let lifecycle = cx
+        .try_global::<GlobalLifecycle>()
+        .map(|global| global.0.clone());
+    cx.spawn(async move |cx| {
+        if mode.snapshot
+            && let Some(lifecycle) = &lifecycle
+        {
+            while lifecycle.busy.load(Ordering::SeqCst) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+            }
+            if let Err(error) = cx.update(snapshot).await {
+                log::error!("snapshot at quit: {error:#}");
+            }
+            if cx.update(payloads_hold_every_text).await {
+                let session = cx.update(|cx| current_session(Some(lifecycle), cx));
+                let settings = lifecycle.settings.clone();
+                match cx
+                    .background_spawn(async move { write_session(&settings, session) })
+                    .await
+                {
+                    Ok(()) => return true,
+                    Err(error) => log::error!("session at quit: {error:#}"),
+                }
+            }
+        }
+        let session = mode
+            .remember
+            .then(|| cx.update(|cx| current_session(None, cx)));
+        let windows: Vec<_> = cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|window| window.downcast::<MultiWorkspace>())
+                .collect()
+        });
+        if !workspace::prepare_windows_to_quit(&windows, cx).await {
+            return false;
+        }
+        if let (Some(session), Some(lifecycle)) = (session, &lifecycle) {
+            let settings = lifecycle.settings.clone();
+            if let Err(error) = cx
+                .background_spawn(async move { write_session(&settings, session) })
+                .await
+            {
+                log::error!("session at quit: {error:#}");
+            }
+        }
+        true
+    })
+}
+
+/// Whether every dirty document has a payload of its current text whose bytes read back.
+fn payloads_hold_every_text(cx: &mut App) -> Task<bool> {
+    let (Some(lifecycle), Some(documents)) = (
+        cx.try_global::<GlobalLifecycle>()
+            .map(|global| global.0.clone()),
+        crate::documents::global(cx),
+    ) else {
+        return Task::ready(false);
+    };
+    let mut expected = Vec::new();
+    for buffer in open_buffers(cx) {
+        let read = buffer.read(cx);
+        if !read.has_unsaved_edits() {
+            continue;
+        }
+        let payloads = lock(&lifecycle.payloads);
+        let Some(payload) = payloads
+            .get(&buffer.entity_id())
+            .filter(|payload| payload.written.version() == &read.version())
+        else {
+            return Task::ready(false);
+        };
+        let Some((Some(format), _)) = documents.format_of(&buffer, cx) else {
+            return Task::ready(false);
+        };
+        let Ok(bytes) = doc::encode(&payload.written.text(), &format) else {
+            return Task::ready(false);
+        };
+        expected.push((payload.path.clone(), bytes));
+    }
+    cx.background_spawn(async move {
+        expected
+            .iter()
+            .all(|(path, bytes)| std::fs::read(path).is_ok_and(|read| &read == bytes))
+    })
+}
+
+/// VIEW-LAUNCH-1: with *Remember current session* on and no `-nosession`, the last session opens
+/// in the front window (`Notepad_plus_Window.cpp:185-189`, `loadLastSession`, NppIO.cpp:2483-2491),
+/// with its payloads in snapshot mode. `keep_active` keeps the tab that is active now, the file
+/// the command line named, in front. A clean, empty untitled tab the window opened with closes
+/// once something was restored, as Notepad++ starts without it.
+pub fn restore_at_launch(keep_active: bool, cx: &mut App) -> Task<()> {
+    let mode = mode(cx);
+    let Some(lifecycle) = cx
+        .try_global::<GlobalLifecycle>()
+        .map(|global| global.0.clone())
+    else {
+        return Task::ready(());
+    };
+    if !mode.remember {
+        return Task::ready(());
+    }
+    let Some(window) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<MultiWorkspace>())
+    else {
+        return Task::ready(());
+    };
+    cx.spawn(async move |cx| {
+        let settings = lifecycle.settings.clone();
+        let loaded = cx
+            .background_spawn(async move {
+                let primary = std::fs::read(settings.join("session.xml")).ok();
+                let backup =
+                    std::fs::read(settings.join(format!("session.xml{}", session::BACKUP_SUFFIX)))
+                        .ok();
+                session::load(primary.as_deref(), backup.as_deref())
+            })
+            .await;
+        let session = match loaded {
+            Ok(Some(loaded)) => loaded.file.session,
+            Ok(None) => return,
+            Err(error) => {
+                log::error!("session.xml: {error}");
+                return;
+            }
+        };
+        let restore = Restore {
+            payloads: mode.snapshot.then(|| lifecycle.clone()),
+            keep_active,
+        };
+        let Ok(opening) = window.update(cx, |multi, window, cx| {
+            let workspace = multi.workspace().downgrade();
+            window.spawn(cx, async move |cx| {
+                open_session(session, workspace, restore, cx).await
+            })
+        }) else {
+            return;
+        };
+        if let Err(error) = opening.await {
+            log::error!("restoring the last session: {error:#}");
+        }
+    })
+}
+
+/// How [`open_session`] treats payloads and the active tab.
+#[derive(Default)]
+struct Restore {
+    /// Snapshot mode: a payload's text loads over its file, and the payload is this run's.
+    payloads: Option<Arc<Lifecycle>>,
+    /// The tab active before stays in front.
+    keep_active: bool,
+}
+
+/// Whether sessions are remembered and snapshots taken, and how often: `config.xml`'s
+/// `RememberLastSession` and `Backup` (`isSnapshotMode`, `snapshotBackupTiming`), and
+/// `-nosession` (`Parameters.h:870-873`).
+struct Mode {
+    remember: bool,
+    snapshot: bool,
+    period: Duration,
+}
+
+fn mode(cx: &App) -> Mode {
+    let no_session = cx
+        .try_global::<GlobalLifecycle>()
+        .is_none_or(|global| global.0.no_session);
+    let config = cx
+        .try_global::<crate::preferences::Preferences>()
+        .map(|preferences| &preferences.config);
+    let value = |entry: &str, attr: Option<&str>, default: &'static str| {
+        config
+            .and_then(|config| config.value(entry, attr))
+            .unwrap_or(default)
+            .to_owned()
+    };
+    let remember = !no_session && value("RememberLastSession", None, "yes") == "yes";
+    let snapshot = remember && value("Backup", Some("isSnapshotMode"), "no") == "yes";
+    // `Notepad_plus.cpp:8988-8990`: never under a second.
+    let period = value("Backup", Some("snapshotBackupTiming"), "7000")
+        .parse::<u64>()
+        .unwrap_or(7000)
+        .max(1000);
+    Mode {
+        remember,
+        snapshot,
+        period: Duration::from_millis(period),
+    }
 }
 
 /// What one document's snapshot writes: its bytes, to its payload or a new one.
@@ -381,9 +597,7 @@ pub fn save_session(
 }
 
 /// File › Load Session (`fileLoadSession`, NppIO.cpp:2852-2918; `loadSession` with snapshot mode
-/// off, NppIO.cpp:2494-2850): every listed file that exists opens in this window, with its
-/// language, code page and selection. A file that no longer exists is left out
-/// (*KeepSessionAbsentFileEntries* off); an untitled entry has no file to open.
+/// off, NppIO.cpp:2494-2850): the session file's tabs open in this window.
 pub fn load_session(
     path: PathBuf,
     workspace: gpui::WeakEntity<workspace::Workspace>,
@@ -393,17 +607,43 @@ pub fn load_session(
         let (bytes, _) = safe_save::read_bound(&path)?;
         let file = SessionFile::parse(&bytes)
             .map_err(|error| anyhow::anyhow!("{} is not a session: {error}", path.display()))?;
-        let session = file.session;
-        let entries = session
-            .main_view
-            .files
-            .iter()
-            .chain(&session.sub_view.files);
-        for entry in entries {
-            let file = PathBuf::from(&entry.file_name);
-            if !file.is_absolute() || !file.is_file() {
-                continue;
-            }
+        open_session(file.session, workspace, Restore::default(), cx).await
+    })
+}
+
+/// `loadSession` (NppIO.cpp:2494-2850): every listed file that exists opens, with its language,
+/// code page and selection. In snapshot mode an entry with a payload in `backup/` loads the
+/// payload's text over its file, dirty, the file on disk untouched; a missing file or an untitled
+/// tab with a payload opens untitled under its name (`:2570-2620`). Anything else with no file is
+/// left out (*KeepSessionAbsentFileEntries* off).
+async fn open_session(
+    session: Session,
+    workspace: gpui::WeakEntity<workspace::Workspace>,
+    restore: Restore,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<()> {
+    let (before, active_before) = workspace.read_with(cx, |workspace, cx| {
+        (
+            workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>(),
+            workspace.active_item(cx),
+        )
+    })?;
+    let backup = restore
+        .payloads
+        .as_ref()
+        .and_then(|lifecycle| lifecycle.settings.join("backup").canonicalize().ok());
+    let mut opened = 0;
+    let entries = session
+        .main_view
+        .files
+        .iter()
+        .chain(&session.sub_view.files);
+    for entry in entries {
+        let payload = backup
+            .as_deref()
+            .and_then(|backup| payload_of(backup, &entry.backup_file_path));
+        let file = PathBuf::from(&entry.file_name);
+        let editor = if file.is_absolute() && file.is_file() {
             let opening = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(file.clone(), Default::default(), window, cx)
             })?;
@@ -411,42 +651,143 @@ pub fn load_session(
             let Some(editor) = cx.update(|_, cx| item.act_as::<Editor>(cx))? else {
                 continue;
             };
-            let Some(buffer) =
-                cx.update(|_, cx| editor.read(cx).buffer().read(cx).as_singleton())?
-            else {
-                continue;
+            editor
+        } else if payload.is_some() {
+            let creating = workspace.update_in(cx, |workspace, window, cx| {
+                Editor::new_in_workspace(workspace, window, cx)
+            })?;
+            let editor = creating.await?;
+            let name = if file.is_absolute() {
+                file.file_name().map_or_else(
+                    || entry.file_name.clone(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            } else {
+                entry.file_name.clone()
             };
-            if let Some(lang) = npp_core::lang_menu::from_session_text(&entry.lang) {
-                cx.update(|_, cx| crate::highlight::set_language(&buffer, lang, "", cx))?;
-            }
-            let (start, end) = (entry.position.start_pos, entry.position.end_pos);
-            editor.update_in(cx, |editor, window, cx| {
-                let buffer_entity = buffer.clone();
-                let anchor = from_view(&buffer_entity, usize::try_from(start).unwrap_or(0), cx);
-                let caret = from_view(&buffer_entity, usize::try_from(end).unwrap_or(0), cx);
-                editor.change_selections(Default::default(), window, cx, |selections| {
-                    selections.select_ranges([
-                        editor::MultiBufferOffset(anchor)..editor::MultiBufferOffset(caret)
-                    ])
+            cx.update(|_, cx| {
+                let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+                if let (Some(buffer), Some(documents)) = (buffer, crate::documents::global(cx)) {
+                    documents.restore_untitled(buffer.entity_id(), &name);
+                }
+                editor.update(cx, |editor, cx| {
+                    editor
+                        .buffer()
+                        .update(cx, |multi_buffer, cx| multi_buffer.set_title(name, cx))
                 });
             })?;
-            let page = u32::try_from(entry.encoding)
-                .ok()
-                .and_then(|number| npp_core::codepage::CodePage::new(number).ok());
-            if let Some(page) = page {
-                workspace.update_in(cx, |workspace, window, cx| {
-                    crate::documents::run_encoding(
-                        workspace,
-                        buffer.clone(),
-                        crate::documents::EncodingCommand::CharacterSet(page),
-                        window,
-                        cx,
-                    )
-                })?;
+            editor
+        } else {
+            continue;
+        };
+        let Some(buffer) = cx.update(|_, cx| editor.read(cx).buffer().read(cx).as_singleton())?
+        else {
+            continue;
+        };
+        opened += 1;
+        if let Some(lang) = npp_core::lang_menu::from_session_text(&entry.lang) {
+            cx.update(|_, cx| crate::highlight::set_language(&buffer, lang, "", cx))?;
+        }
+        let page = u32::try_from(entry.encoding)
+            .ok()
+            .and_then(|number| npp_core::codepage::CodePage::new(number).ok());
+        if let Some(page) = page {
+            workspace.update_in(cx, |workspace, window, cx| {
+                crate::documents::run_encoding(
+                    workspace,
+                    buffer.clone(),
+                    crate::documents::EncodingCommand::CharacterSet(page),
+                    window,
+                    cx,
+                )
+            })?;
+        }
+        if let (Some((path, bytes)), Some(lifecycle)) = (payload, &restore.payloads) {
+            // The code page's reload reads the file; the payload's text goes over it after.
+            while cx.update(|_, cx| {
+                crate::documents::global(cx)
+                    .is_some_and(|documents| documents.reinterpreting(buffer.entity_id()))
+            })? {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+            }
+            let encoding = page.map_or(doc::Encoding::Undecided, doc::Encoding::CodePage);
+            match doc::decode(&bytes, encoding) {
+                Ok((text, _)) => cx.update(|_, cx| {
+                    buffer.update(cx, |buffer, cx| {
+                        let end = buffer.len();
+                        buffer.edit([(0..end, text)], None, cx);
+                    });
+                    lock(&lifecycle.payloads).insert(
+                        buffer.entity_id(),
+                        Payload {
+                            path,
+                            written: buffer.read(cx).text_snapshot(),
+                        },
+                    );
+                })?,
+                Err(error) => log::error!("payload {}: {error:?}", path.display()),
             }
         }
-        anyhow::Ok(())
-    })
+        let (start, end) = (entry.position.start_pos, entry.position.end_pos);
+        editor.update_in(cx, |editor, window, cx| {
+            let anchor = from_view(&buffer, usize::try_from(start).unwrap_or(0), cx);
+            let caret = from_view(&buffer, usize::try_from(end).unwrap_or(0), cx);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([
+                    editor::MultiBufferOffset(anchor)..editor::MultiBufferOffset(caret)
+                ])
+            });
+        })?;
+    }
+    if opened > 0 {
+        // The clean, empty untitled tab a new window opens with goes (`Notepad_plus_Window.cpp:349`).
+        workspace.update_in(cx, |workspace, window, cx| {
+            for editor in &before {
+                let empty = editor
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+                    .is_some_and(|buffer| {
+                        let read = buffer.read(cx);
+                        read.file().is_none() && read.is_empty() && !read.has_unsaved_edits()
+                    });
+                if !empty {
+                    continue;
+                }
+                for pane in workspace.panes().to_vec() {
+                    pane.update(cx, |pane, cx| {
+                        pane.remove_item(editor.entity_id(), false, false, window, cx)
+                    });
+                }
+            }
+            if restore.keep_active
+                && let Some(item) = active_before
+                && workspace
+                    .items(cx)
+                    .any(|kept| kept.item_id() == item.item_id())
+            {
+                workspace.activate_item(item.as_ref(), true, true, window, cx);
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// A payload's path and bytes, when the path names a file inside `backup` (session.md, payload
+/// loader: `Parameters.cpp:3575-3617` confines it there).
+fn payload_of(backup: &Path, written: &str) -> Option<(PathBuf, Vec<u8>)> {
+    if written.is_empty() {
+        return None;
+    }
+    let path = Path::new(written).canonicalize().ok()?;
+    if path.parent() != Some(backup) {
+        return None;
+    }
+    let (bytes, _) = safe_save::read_bound(&path).ok()?;
+    Some((path, bytes))
 }
 
 /// SES-WRITE-1 with SES-EX-2's step 1, then an atomic write. Unknown XML of the session on disk
@@ -596,7 +937,7 @@ mod tests {
             .collect();
         let settings = tempfile::tempdir().expect("settings");
         let settings_dir = settings.path().canonicalize().expect("canonical");
-        cx.update(|cx| init(settings_dir, cx));
+        cx.update(|cx| init(settings_dir, false, cx));
         cx.update(|cx| crate::open_in_new_window(paths.clone(), app_state, cx))
             .await
             .expect("window");
@@ -838,5 +1179,260 @@ mod tests {
             let bytes = std::fs::read(&entry.backup_file_path).expect("payload");
             assert_eq!(&bytes, expected, "{name}");
         }
+    }
+
+    /// A preference changed as the Preferences dialog would.
+    fn prefer(entry: &str, attr: Option<&str>, raw: &str, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>()
+                .change(entry, attr, raw)
+        });
+    }
+
+    fn snapshots_on(cx: &mut TestAppContext) {
+        prefer("Backup", Some("isSnapshotMode"), "yes", cx);
+    }
+
+    /// Runs `task` to its end, failing if a question comes up meanwhile.
+    fn unasked<T: 'static>(task: Task<T>, cx: &mut TestAppContext) -> T {
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| *into.borrow_mut() = Some(task.await))
+            .detach();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt(), "a question was asked");
+            if let Some(value) = done.borrow_mut().take() {
+                return value;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never finished");
+    }
+
+    impl Rig {
+        /// A file in the rig's folder that no window opens.
+        fn seed(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.paths[0].parent().expect("folder").join(name);
+            std::fs::write(&path, bytes).expect("seed");
+            path
+        }
+
+        fn session_file(&self) -> PathBuf {
+            self.settings.path().join("session.xml")
+        }
+
+        fn text_of(&self, path: &Path, cx: &mut TestAppContext) -> Option<(String, bool)> {
+            cx.update(|cx| {
+                open_buffers(cx).into_iter().find_map(|buffer| {
+                    let read = buffer.read(cx);
+                    let local = read.file().and_then(|file| file.as_local())?;
+                    (local.abs_path(cx) == path).then(|| (read.text(), read.has_unsaved_edits()))
+                })
+            })
+        }
+    }
+
+    /// CFG-DEV-6: with the default preferences the timer's moment writes nothing; once the
+    /// config turns snapshots on, it writes the payload (`Notepad_plus.cpp:8986-8999`).
+    #[gpui::test]
+    async fn snapshots_are_off_by_default(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        append(&rig.buffer(0, cx), "two\n", cx);
+        cx.update(moment).await.expect("moment");
+        assert!(rig.payloads().is_empty(), "{:?}", rig.payloads());
+        assert!(!rig.session_file().exists());
+        snapshots_on(cx);
+        cx.update(moment).await.expect("moment");
+        assert_eq!(rig.payloads().len(), 1);
+    }
+
+    /// VIEW-QUIT-1 in snapshot mode (`NppBigSwitch.cpp:2946-2953`, `fileCloseAll(false, true)`):
+    /// quit asks nothing, every dirty document's text is in its payload, the session names it, and
+    /// no file on disk changes.
+    #[gpui::test]
+    async fn quit_in_snapshot_mode_asks_nothing_and_keeps_every_text(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n"), ("b.txt", b"b\n")], cx).await;
+        snapshots_on(cx);
+        append(&rig.buffer(0, cx), "two\n", cx);
+        append(&rig.buffer(1, cx), "c\n", cx);
+        let quitting = cx.update(quit);
+        assert!(unasked(quitting, cx), "the app may quit");
+        let session = rig.session();
+        assert_eq!(session.main_view.files.len(), 2);
+        for (index, expected) in [(0, &b"one\ntwo\n"[..]), (1, &b"b\nc\n"[..])] {
+            let path = rig.paths[index].to_string_lossy().into_owned();
+            let entry = session
+                .main_view
+                .files
+                .iter()
+                .find(|entry| entry.file_name == path)
+                .expect("an entry");
+            assert_eq!(
+                std::fs::read(&entry.backup_file_path).expect("payload"),
+                expected
+            );
+        }
+        assert_eq!(std::fs::read(&rig.paths[0]).expect("a"), b"one\n");
+        assert_eq!(std::fs::read(&rig.paths[1]).expect("b"), b"b\n");
+    }
+
+    /// A payload that cannot be written is never trusted: quit asks Notepad++'s question
+    /// (`NppIO.cpp:1241`), and Cancel keeps the app.
+    #[gpui::test]
+    async fn quit_with_a_payload_it_cannot_write_asks(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        snapshots_on(cx);
+        // `backup` is a file, so no payload can be made in it.
+        std::fs::write(rig.backup(), b"not a folder").expect("block");
+        append(&rig.buffer(0, cx), "two\n", cx);
+        let quitting = cx.update(quit);
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| *into.borrow_mut() = Some(quitting.await))
+            .detach();
+        let mut asked = false;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                asked = true;
+                cx.simulate_prompt_answer("Cancel");
+            }
+            if done.borrow().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(asked, "the unsaved document was asked about");
+        assert_eq!(
+            done.borrow_mut().take(),
+            Some(false),
+            "Cancel keeps the app"
+        );
+    }
+
+    /// VIEW-QUIT-1 step 4 (`NppBigSwitch.cpp:3040-3041`): with *Remember current session* on,
+    /// quit writes the session; with it off, none.
+    #[gpui::test]
+    async fn quit_writes_the_session_only_when_remembered(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        assert!(unasked(cx.update(quit), cx));
+        let session = rig.session();
+        assert_eq!(session.main_view.files.len(), 1);
+        assert_eq!(
+            session.main_view.files[0].file_name,
+            rig.paths[0].to_string_lossy()
+        );
+        assert_eq!(session.main_view.files[0].backup_file_path, "");
+        std::fs::remove_file(rig.session_file()).expect("removed");
+        prefer("RememberLastSession", None, "no", cx);
+        assert!(unasked(cx.update(quit), cx));
+        assert!(!rig.session_file().exists());
+    }
+
+    /// VIEW-LAUNCH-1 (`Notepad_plus_Window.cpp:185-189`, `loadSession`, `NppIO.cpp:2494-2850`):
+    /// the last session's files open; in snapshot mode a payload's text loads dirty over its file,
+    /// an untitled payload keeps its "new N", and an entry with nothing to open is dropped.
+    #[gpui::test]
+    async fn launch_restores_the_last_session(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        let a = rig.seed("a.txt", b"one\ntwo\n");
+        let b = rig.seed("b.txt", b"b\n");
+        std::fs::create_dir(rig.backup()).expect("backup");
+        let b_payload = rig.backup().join("b.txt@2026-11-19_101010");
+        std::fs::write(&b_payload, b"b\nedited\n").expect("payload");
+        let untitled_payload = rig.backup().join("new 3@2026-11-19_101010");
+        std::fs::write(&untitled_payload, b"draft").expect("payload");
+        let mut session = Session::default();
+        let mut first = FileEntry::new(a.to_string_lossy());
+        (first.position.start_pos, first.position.end_pos) = (4, 7);
+        let mut second = FileEntry::new(b.to_string_lossy());
+        second.backup_file_path = b_payload.to_string_lossy().into_owned();
+        let mut third = FileEntry::new("new 3");
+        third.backup_file_path = untitled_payload.to_string_lossy().into_owned();
+        let gone = FileEntry::new(a.with_file_name("gone.txt").to_string_lossy());
+        session.main_view.files = vec![first, second, third, gone];
+        std::fs::write(
+            rig.session_file(),
+            SessionFile::from(session).to_bytes().expect("bytes"),
+        )
+        .expect("session");
+
+        unasked(cx.update(|cx| restore_at_launch(false, cx)), cx);
+        assert_eq!(rig.text_of(&a, cx), Some(("one\ntwo\n".into(), false)));
+        assert_eq!(rig.text_of(&b, cx), Some(("b\nedited\n".into(), true)));
+        assert_eq!(
+            std::fs::read(&b).expect("b"),
+            b"b\n",
+            "the file is untouched"
+        );
+        let untitled = cx.update(|cx| {
+            let documents = crate::documents::global(cx).expect("documents");
+            open_buffers(cx).into_iter().find_map(|buffer| {
+                let title = documents.untitled_title(&buffer)?;
+                let read = buffer.read(cx);
+                Some((title, read.text(), read.has_unsaved_edits()))
+            })
+        });
+        assert_eq!(untitled, Some(("new 3".into(), "draft".into(), true)));
+        assert_eq!(
+            cx.update(|cx| open_buffers(cx).len()),
+            4,
+            "x, a, b and new 3"
+        );
+        // The restored payloads are this run's: an unchanged document writes none again, and
+        // the session names them.
+        snap(cx).await;
+        let mut payloads = rig.payloads();
+        payloads.sort();
+        let mut expected = vec![b_payload.clone(), untitled_payload.clone()];
+        expected.sort();
+        assert_eq!(payloads, expected);
+    }
+
+    /// Closing the last window is Quit (VIEW-WIN-1), so it runs VIEW-QUIT-1's sequence: in
+    /// snapshot mode it asks nothing and writes the session with the payload.
+    #[gpui::test]
+    async fn closing_the_last_window_runs_the_quit_sequence(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        snapshots_on(cx);
+        append(&rig.buffer(0, cx), "two\n", cx);
+        let window = cx.update(|cx| cx.windows()[0]);
+        let mut visual = gpui::VisualTestContext::from_window(window, cx);
+        visual.simulate_close();
+        for _ in 0..400 {
+            visual.run_until_parked();
+            assert!(!visual.has_pending_prompt(), "a question was asked");
+            if rig.session_file().exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let session = rig.session();
+        let entry = &session.main_view.files[0];
+        assert_eq!(
+            std::fs::read(&entry.backup_file_path).expect("payload"),
+            b"one\ntwo\n"
+        );
+    }
+
+    /// With *Remember current session* off nothing is restored (`Notepad_plus_Window.cpp:185`).
+    #[gpui::test]
+    async fn launch_restores_nothing_when_not_remembered(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        let a = rig.seed("a.txt", b"a\n");
+        let mut session = Session::default();
+        session.main_view.files = vec![FileEntry::new(a.to_string_lossy())];
+        std::fs::write(
+            rig.session_file(),
+            SessionFile::from(session).to_bytes().expect("bytes"),
+        )
+        .expect("session");
+        prefer("RememberLastSession", None, "no", cx);
+        unasked(cx.update(|cx| restore_at_launch(false, cx)), cx);
+        assert_eq!(rig.text_of(&a, cx), None);
     }
 }

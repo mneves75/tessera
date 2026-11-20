@@ -1762,6 +1762,37 @@ impl Documents {
         }
     }
 
+    /// A restored untitled tab (VIEW-LAUNCH-1) takes its session name: "new N" keeps its number
+    /// when no other document holds it, and any other name is the tab's, as Rename gives it.
+    pub(crate) fn restore_untitled(&self, buffer: EntityId, name: &str) {
+        let mut state = self.lock();
+        let number = name
+            .strip_prefix("new ")
+            .and_then(|number| number.parse::<usize>().ok())
+            .filter(|number| {
+                state
+                    .documents
+                    .iter()
+                    .all(|(id, document)| *id == buffer || document.untitled != Some(*number))
+            });
+        if let Some(document) = state.documents.get_mut(&buffer)
+            && document.path.is_none()
+        {
+            match number {
+                Some(number) => {
+                    document.untitled = Some(number);
+                    document.tab_name = None;
+                }
+                None => document.tab_name = Some(name.to_owned()),
+            }
+        }
+    }
+
+    /// An encoding command's reload of the document is pending.
+    pub(crate) fn reinterpreting(&self, buffer: EntityId) -> bool {
+        self.lock().reinterpreting.contains(&buffer)
+    }
+
     /// Zed gave the buffer a file (`buffer_store.rs:443`): the document's path is the buffer's.
     /// File › Rename calls it too: Zed tells nothing when a single-file worktree's file moves,
     /// since its path within the worktree stays empty (`Buffer::file_updated`).
