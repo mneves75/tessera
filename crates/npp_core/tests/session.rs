@@ -598,6 +598,8 @@ fn ses_04_corrupt_primary_reads_backup() {
 
 /// SES-EX-2: a recovery interrupted after quarantining the corrupt primary leaves only the
 /// backup; a fresh reader still recovers it, and the next rewrite keeps its unknown XML.
+/// The pure functions only; the same recovery on disk, through the app's launch, snapshot and
+/// quit, is `lifecycle::tests::a_corrupt_session_recovers_from_its_backup_through_quit_and_launch`.
 #[test]
 fn ses_ex_2_interrupted_recovery() {
     // The last readable session, with content this build does not know, is the backup.

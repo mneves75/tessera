@@ -664,7 +664,11 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   against the binding of the very file read, so a file changed in between is not overwritten.
   A file that does not load back to its own bytes (`Loaded::lossless`), or whose replacement
   its code page cannot hold, is never rewritten (data safety, an exception: Notepad++ saves
-  what it decoded). Status: `Replace in Files: 1 occurrence was replaced.` or `… <n>
+  what it decoded). A replacement the code page lacks is config.md CFG-DEV-11: the file stays
+  byte-identical and the status line lists it, `Not replaced: <path> (the replacement cannot be
+  written in its encoding)` (`files::a_replacement_the_code_page_cannot_hold_is_not_written`,
+  `find_in_files::tests::a_file_whose_code_page_lacks_the_replacement_is_not_replaced`).
+  Status: `Replace in Files: 1 occurrence was replaced.` or `… <n>
   occurrences were replaced.` (`:2158-2166`).
   Limit, a rewrite in place: the binding a write is checked against is the folder's and the
   file's device and inode, so another program that rewrites a file's bytes in place, keeping

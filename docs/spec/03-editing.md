@@ -305,6 +305,15 @@ whatever the path names at save time): Save stays bound to the file that was ope
     imported plugin's programs (10-plugins.md, PLUG-DIR-1).
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.
+  - Snapshots and `session.xml` (`crate::lifecycle`) use the door too. `write_private` and
+    `seed_private` leave the staged file's `0600` and copy no ACL. `create_private_dir(rel)`
+    makes the folder and sets it to `0700` through its own descriptor, opened without following.
+    `remove(rel)` unlinks a file or a link as an entry, never its target, and refuses a folder.
+    `rename(from, to)` moves a regular file inside the folder (SES-EX-2's quarantine) and refuses
+    a link at `from`. A linked `backup` or `session.xml` is refused, and the snapshot fails, so
+    quit asks instead (`private_files_removal_and_rename_never_follow_a_link`,
+    `a_linked_backup_or_session_is_never_written_through`,
+    `sessions_and_snapshots_reach_disk_only_through_the_door`).
   - `holds(rel, source)` tells whether the entry, not followed and with one name, is the very
     file an import read. A hard-linked destination is no shortcut, as reads refuse one: the
     import copies the bytes in under a name of its own.
@@ -582,7 +591,11 @@ Tessera since Wave A (`crate::lifecycle::quit`): snapshot mode is off by default
 CFG-DEV-6), so quit asks VIEW-CLOSE-1's questions through Zed's close sequence after collecting
 the session, and writes `session.xml` once they are answered, when *Remember current session* is
 on and `-nosession` was not given. In snapshot mode it snapshots, reads every payload back,
-writes `session.xml` and asks nothing. Deviation: a payload that is missing or does not read
+writes `session.xml` and asks nothing. An edit that lands meanwhile is not lost: once the session
+is written, every document's version is checked again, a changed one is snapshotted again (up to
+three rounds, then quit asks), and the app quits in the same turn as that last check
+(`lifecycle::quit_then`; `an_edit_during_the_quit_is_in_its_payload`,
+`edits_that_keep_landing_during_the_quit_are_asked_about`). Deviation: a payload that is missing or does not read
 back sends quit through the ordinary questions (Notepad++'s `Save file "<name>" ?`), not the
 missing-backup wording. Closing the last window is Quit and runs the same sequence. Tests:
 `quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,
@@ -609,7 +622,12 @@ and `-nosession` was not given, `session.xml` (or its readable backup, SES-READ-
 first window after the command line's files, which stay in front. A file that exists opens with
 its language, code page and selection; in snapshot mode a payload under `backup/` loads over it,
 dirty, and becomes that document's payload for the next snapshot. An untitled entry with a payload
-opens untitled and keeps its `new N` when no other tab holds it. The clean, empty untitled tab a
+opens untitled and keeps its `new N` when no other tab holds it. Two windows on one file leave two
+payloads (SES-EX-1): the first restored goes into the file's document, and each other one opens as
+its own untitled, unsaved document named `<file name> (recovered N)`, so no draft goes over
+another (main-session decision, 2026-11-20; Notepad++ has one window, so one document per file;
+`two_drafts_of_one_file_both_come_back`). The same payload named twice is one document in both
+views. The clean, empty untitled tab a
 new window starts with closes once something was restored. Deviations: a missing file with a
 payload opens untitled, named after the file, where Notepad++ keeps the full path (Save then asks
 where); the dirty reload question for a file changed since the snapshot is not asked, which keeps

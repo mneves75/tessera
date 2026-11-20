@@ -136,7 +136,8 @@ as the last readable session; recovery must not consume its only readable copy.
 This deliberately extends fallback to an absent primary with a readable backup. Normal session
 files and their schema are unchanged. The fixture injects a failure between quarantining a corrupt
 primary and restoring a good backup, constructs a fresh reader, and checks both recovery and the
-next rewrite's unknown XML.
+next rewrite's unknown XML. Tests: `npp_core` `ses_ex_2_interrupted_recovery` (the pure functions) and, on disk through
+the real launch, snapshot and quit, `lifecycle::tests::a_corrupt_session_recovers_from_its_backup_through_quit_and_launch`.
 
 ## SES-EX-3 — Every dirty document is snapshotted, not only the active one
 
@@ -264,10 +265,16 @@ suffix; `crates/tessera/src/lifecycle.rs` runs the moments, in snapshot mode onl
 and at quit, it takes, on the main thread, the text
 and format of every document an editor shows in any window (`has_unsaved_edits()`, so a
 read-only buffer's edits count), and writes on a background thread: a new name is reserved with
-an exclusive create at 0600 (SES-EX-1), the bytes go through `safe_save`, and `backup/` is set to
-0700 each time (MAC-REST-1). A moment that finds the previous one still writing is skipped.
-When a payload was created or deleted, `session.xml` is rewritten after the payloads are on
-disk, through SES-EX-2's step 1 and `safe_save`. The rebuilt session names each window's first
+an exclusive rename at 0600 (SES-EX-1), and `backup/` is set to 0700 each time (MAC-REST-1).
+Every read, write, removal and permission change of `backup/` and `session.xml` goes through
+the settings door (`safe_save::settings::Root`, 03-editing.md), never by path, so a link there
+is refused and never written through. A moment that finds the previous one still writing is skipped.
+A payload is the document's own bytes (SES-SNAP-1), except a code page
+document's, which is its text as UTF-8 (config.md CFG-DEV-10); a payload that would not read back
+as the document's text is not written, and quit then asks about that document
+(`a_code_page_document_snapshots_and_restores_every_character`,
+`quit_asks_about_a_document_its_payload_would_not_give_back`). When a payload was created or deleted, `session.xml` is rewritten after the payloads are on
+disk, through SES-EX-2's step 1 and the door. The rebuilt session names each window's first
 pane the main view and any other the sub view. Its entries carry no origin, so per-entry
 unknown XML is dropped (open: launch restore does not pass origins through). The settings
 folder is `~/Library/Application Support/Tessera/`, or the `npp` folder of a throwaway

@@ -57,7 +57,8 @@ pub enum Rewrite {
     /// file is never rewritten, whatever it holds (data safety, an exception to Notepad++,
     /// which saves what it decoded).
     Skipped,
-    /// The replaced text cannot be written in the file's code page: not written.
+    /// The replaced text cannot be written in the file's format, or holds a character its code
+    /// page lacks (CFG-DEV-11): not written.
     Unencodable,
     /// The bytes to write, in the file's own format, and the occurrences replaced.
     Replaced { bytes: Vec<u8>, count: usize },
@@ -115,11 +116,19 @@ pub fn replace(
         Ok(written) if written.text() == searcher.text() => {}
         _ => return Ok(Rewrite::Skipped),
     }
-    match doc::encode(&text, &format) {
-        Ok(bytes) => Ok(Rewrite::Replaced {
-            bytes,
-            count: done.count,
-        }),
-        Err(_) => Ok(Rewrite::Unencodable),
+    let Ok(bytes) = doc::encode(&text, &format) else {
+        return Ok(Rewrite::Unencodable);
+    };
+    // CFG-DEV-11: a character the code page lacks would be written as another (ENC-CP-1's best
+    // fit or default byte); the file is left as it is instead, as no save writes a substitute
+    // unasked (ENC-SAVE-1, MAC-SAVE-1). Breaks are ASCII, so the LF text decides.
+    if let Some(page) = format.code_page
+        && page.decode(&page.encode(&text)) != text
+    {
+        return Ok(Rewrite::Unencodable);
     }
+    Ok(Rewrite::Replaced {
+        bytes,
+        count: done.count,
+    })
 }

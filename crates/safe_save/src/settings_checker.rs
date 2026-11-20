@@ -980,3 +980,99 @@ fn a_picked_source_is_resolved_once() {
         "a link swapped in after the pick is resolved is refused: {read:?}"
     );
 }
+
+/// The private writes, the private folder, removal and rename (snapshots and `session.xml`,
+/// SES-EX-1, SES-EX-2, MAC-REST-1) never follow a link: a link at the name is refused, or, for a
+/// removal, removed as an entry, and whatever it leads to keeps its bytes and its mode.
+#[test]
+fn private_files_removal_and_rename_never_follow_a_link() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let dir = tempfile::tempdir().expect("temp");
+    let base = dir.path().canonicalize().expect("real");
+    let settings = base.join("settings");
+    let root = Root::open(&settings).expect("root");
+    let outside = base.join("outside");
+    std::fs::create_dir(&outside).expect("outside");
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let outside_file = outside.join("file");
+    std::fs::write(&outside_file, OUTSIDE).expect("outside file");
+    std::fs::set_permissions(&outside_file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+
+    // A private folder: made at 0700, a wider one narrowed, a link refused and its target kept.
+    root.create_private_dir(Path::new("backup")).expect("made");
+    assert_eq!(mode(&settings.join("backup")), 0o700);
+    std::fs::set_permissions(
+        settings.join("backup"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod");
+    root.create_private_dir(Path::new("backup"))
+        .expect("narrowed");
+    assert_eq!(mode(&settings.join("backup")), 0o700);
+    std::os::unix::fs::symlink(&outside, settings.join("linked")).expect("link");
+    assert!(matches!(
+        root.create_private_dir(Path::new("linked")),
+        Err(settings::Error::Link(_))
+    ));
+    assert_eq!(mode(&outside), 0o755);
+    assert!(matches!(
+        root.write_private(Path::new("linked/x"), NEW),
+        Err(settings::Error::Link(_))
+    ));
+    assert!(!outside.join("x").exists());
+
+    // A private seed and write: 0600, a wider file narrowed, a link at the name refused.
+    let payload = Path::new("backup/a.txt@1");
+    assert_eq!(
+        root.seed_private(payload, SEED).expect("seeded"),
+        Seeded::Written
+    );
+    assert_eq!(root.seed_private(payload, NEW).expect("kept"), Seeded::Kept);
+    assert_eq!(std::fs::read(settings.join(payload)).expect("read"), SEED);
+    assert_eq!(mode(&settings.join(payload)), 0o600);
+    std::fs::set_permissions(
+        settings.join(payload),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .expect("chmod");
+    root.write_private(payload, NEW).expect("written");
+    assert_eq!(std::fs::read(settings.join(payload)).expect("read"), NEW);
+    assert_eq!(mode(&settings.join(payload)), 0o600);
+    let link = Path::new("backup/link");
+    std::os::unix::fs::symlink(&outside_file, settings.join(link)).expect("link");
+    assert!(matches!(
+        root.write_private(link, NEW),
+        Err(settings::Error::Link(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).expect("outside"), OUTSIDE);
+
+    // A rename refuses a link at its source; a regular file moves.
+    assert!(matches!(
+        root.rename(link, Path::new("moved")),
+        Err(settings::Error::Link(_))
+    ));
+    root.rename(payload, Path::new("backup/b.txt@1"))
+        .expect("renamed");
+    assert_eq!(
+        std::fs::read(settings.join("backup/b.txt@1")).expect("read"),
+        NEW
+    );
+
+    // A removal takes the link away and leaves its target; a missing name is no error.
+    assert!(root.remove(link).expect("removed"));
+    assert!(std::fs::symlink_metadata(settings.join(link)).is_err());
+    assert_eq!(std::fs::read(&outside_file).expect("outside"), OUTSIDE);
+    assert_eq!(mode(&outside_file), 0o644);
+    assert!(!root.remove(link).expect("nothing there"));
+    assert!(matches!(
+        root.remove(Path::new("backup")),
+        Err(settings::Error::NotAFile(_))
+    ));
+}

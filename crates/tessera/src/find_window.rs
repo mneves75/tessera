@@ -1430,6 +1430,7 @@ fn replaced_line(prefix: &str, done: ReplacedIn) -> Line {
             count,
             open,
             skipped,
+            not_replaced,
         } => Line {
             text: {
                 let mut text = crate::find_in_files::replaced_status(prefix, count);
@@ -1441,6 +1442,13 @@ fn replaced_line(prefix: &str, done: ReplacedIn) -> Line {
                             .collect();
                         text.push_str(&format!(" {label}: {}", names.join(", ")));
                     }
+                }
+                if !not_replaced.is_empty() {
+                    let names: Vec<String> = not_replaced
+                        .iter()
+                        .map(|(path, reason)| format!("{} ({reason})", path.display()))
+                        .collect();
+                    text.push_str(&format!(" Not replaced: {}", names.join(", ")));
                 }
                 text
             },
