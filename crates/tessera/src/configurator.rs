@@ -42,6 +42,39 @@ struct Session {
     lexer: usize,
     style: usize,
     dirty: bool,
+    /// `config.xml`'s `globalOverride` values at open (`prepare2Cancel`, `:1405-1410`).
+    override_before: Vec<(&'static str, String)>,
+}
+
+/// The *Global override* style's seven checks (`WordStyleDlg.rc:67-73`) and the
+/// `globalOverride` attribute each sets (`:432-489`).
+pub(crate) const GLOBAL_CHECKS: [(&str, &str); 7] = [
+    ("fg", "Force foreground color for all styles"),
+    ("bg", "Force background color for all styles"),
+    ("font", "Force font choice for all styles"),
+    ("fontSize", "Force font size choice for all styles"),
+    ("bold", "Force bold choice for all styles"),
+    ("italic", "Force italic choice for all styles"),
+    ("underline", "Force underline choice for all styles"),
+];
+
+/// A `globalOverride` attribute's value now.
+fn override_value(attr: &str, cx: &App) -> String {
+    cx.try_global::<crate::preferences::Preferences>()
+        .and_then(|preferences| preferences.config.value("globalOverride", Some(attr)))
+        .unwrap_or("no")
+        .to_owned()
+}
+
+/// Sets `globalOverride`'s `attr` and applies it, every view restyled (STYLE-OVR-1).
+fn set_override(attr: &str, raw: &str, cx: &mut App) {
+    if !cx.has_global::<crate::preferences::Preferences>() {
+        return;
+    }
+    let preferences = cx.global_mut::<crate::preferences::Preferences>();
+    if preferences.change("globalOverride", Some(attr), raw) {
+        crate::preferences::apply(cx);
+    }
 }
 
 impl Session {
@@ -70,6 +103,10 @@ impl Session {
             lexer: 0,
             style: 0,
             dirty: false,
+            override_before: GLOBAL_CHECKS
+                .iter()
+                .map(|(attr, _)| (*attr, override_value(attr, cx)))
+                .collect(),
         }
     }
 
@@ -153,6 +190,7 @@ impl Session {
             light,
             dark,
             udls: current.udls.clone(),
+            global_override: current.global_override,
         }
     }
 
@@ -171,6 +209,10 @@ impl Session {
         self.dirty = false;
         let defaults = self.defaults(&self.before, cx);
         highlight::set_styles(defaults, cx);
+        // `restoreGlobalOverrideValues` (`:363`, `:1419-1423`).
+        for (attr, raw) in self.override_before.clone() {
+            set_override(attr, &raw, cx);
+        }
     }
 
     /// `IDC_SAVECLOSE_BUTTON` (`:382-415`) and `writeStyles` (`Parameters.cpp:8847-8941`): the
@@ -488,6 +530,14 @@ impl StyleConfigurator {
         }
     }
 
+    /// A global override check (`IDC_GLOBAL_FG_CHECK`…`UNDERLINE_CHECK`, `:432-489`): the
+    /// flag changes, the dialog is modified, and every view restyles at once.
+    pub(crate) fn set_global_check(&mut self, attr: &str, checked: bool, cx: &mut Context<Self>) {
+        self.session.dirty = true;
+        set_override(attr, if checked { "yes" } else { "no" }, cx);
+        cx.notify();
+    }
+
     /// A size of the size list (`IDC_FONTSIZE_COMBO`, `:504-508`).
     fn set_size(&mut self, index: usize, cx: &mut Context<Self>) {
         if self
@@ -662,6 +712,18 @@ impl Render for StyleConfigurator {
                         }),
                     ),
                 );
+            if panel.global_override {
+                // `showGlobalOverrideCtrls` (`:1196-1210`): only on the Global override style.
+                controls = controls.child(v_flex().gap_1().children(GLOBAL_CHECKS.map(
+                    |(attr, label)| {
+                        Checkbox::new(attr, toggle(override_value(attr, cx) == "yes"))
+                            .label(label)
+                            .on_click(cx.listener(move |this, state: &ToggleState, _, cx| {
+                                this.set_global_check(attr, state.selected(), cx)
+                            }))
+                    },
+                )));
+            }
             if let Some(keywords) = &panel.keywords {
                 controls = controls
                     .child(
@@ -842,6 +904,45 @@ mod tests {
                 .is_some(),
             "the first stays open"
         );
+    }
+
+    /// STYLE-CONF-7 (`WordStyleDlg.cpp:432-489`, `:1196-1210`): the Global override style
+    /// shows the seven checks; a check sets `config.xml`'s `globalOverride` flag and restyles at
+    /// once; Cancel puts the flags back (`restoreGlobalOverrideValues`, `:1419-1423`).
+    #[gpui::test]
+    async fn the_global_override_checks_set_the_flags(cx: &mut TestAppContext) {
+        let (_folder, path) = file("styled.cpp", "int x;\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        let dialog = open(window, &workspace, cx);
+        let flags = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let config = &cx.global::<crate::preferences::Preferences>().config;
+                (
+                    config
+                        .value("globalOverride", Some("fg"))
+                        .map(str::to_owned),
+                    highlight::current(cx).0.global_override.fg,
+                )
+            })
+        };
+        window
+            .update(cx, |_, window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    let global = dialog
+                        .style_names()
+                        .iter()
+                        .position(|name| name == "Global override")
+                        .expect("a Global override style");
+                    dialog.select_style(global, window, cx);
+                    dialog.set_global_check("fg", true, cx);
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(flags(cx), (Some("yes".to_owned()), true));
+        dialog.update(cx, |_, cx| cx.emit(DismissEvent));
+        cx.run_until_parked();
+        assert_eq!(flags(cx), (Some("no".to_owned()), false), "Cancel restores");
     }
 
     /// STYLE-CONF-6: closing the dialog's window, which removes the window without dismissing

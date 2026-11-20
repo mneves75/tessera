@@ -66,7 +66,13 @@ fn udl() -> UserLang {
 // found; nothing else is sent.
 #[test]
 fn user_without_a_udl_creates_only_the_lexer() {
-    let calls = define_doc_type(LangType::User, &Langs::default(), &Stylers::default(), None);
+    let calls = define_doc_type(
+        LangType::User,
+        &Langs::default(),
+        &Stylers::default(),
+        None,
+        Default::default(),
+    );
     assert_eq!(calls, [Call::ClearAll, Call::Lexer("user")]);
 }
 
@@ -81,6 +87,7 @@ fn a_udl_sends_flags_lists_and_styles_in_order() {
         &Langs::default(),
         &Stylers::default(),
         Some(&lang),
+        Default::default(),
     );
     let style = |id: i32, fg: u32, bg: u32, colour_style, font: Option<&str>, font_style, size| {
         Call::Style(Style {
@@ -182,6 +189,7 @@ fn keyword_lists_lose_their_quotes() {
             &Langs::default(),
             &Stylers::default(),
             Some(&lang),
+            Default::default(),
         );
         let words = calls.iter().find_map(|call| match call {
             Call::Keywords { set: 0, words } => words.clone(),
@@ -204,7 +212,13 @@ fn cpp_folds(calls: &mut Vec<Call>) {
 }
 
 fn blank(lang: LangType) -> Vec<Call> {
-    define_doc_type(lang, &Langs::default(), &Stylers::default(), None)
+    define_doc_type(
+        lang,
+        &Langs::default(),
+        &Stylers::default(),
+        None,
+        Default::default(),
+    )
 }
 
 // getWordList is null with no such language (Parameters.h:1445-1450): concatToBuildKeywordList
@@ -284,7 +298,13 @@ fn javascript_without_its_styler_borrows_the_embedded_styles() {
         .expect("the styles parse")
         .stylers;
     let embedded = &stylers.lexer("javascript").expect("javascript").styles;
-    let calls = define_doc_type(LangType::Javascript, &Langs::default(), &stylers, None);
+    let calls = define_doc_type(
+        LangType::Javascript,
+        &Langs::default(),
+        &stylers,
+        None,
+        Default::default(),
+    );
 
     let mut expected = vec![Call::ClearAll, Call::Lexer("cpp")];
     let cpp_ids = [0, 1, 2, 3, 4, 11, 5, 6, 7, 10, 14, 99];
@@ -304,4 +324,111 @@ fn javascript_without_its_styler_borrows_the_embedded_styles() {
     expected.push(property("lexer.cpp.backquoted.strings", "2"));
     assert_eq!(embedded.len(), 12);
     assert_eq!(calls, expected);
+}
+
+fn plain(id: i32) -> Style {
+    Style {
+        id,
+        name: String::new(),
+        fg: Colour::from_attribute("112233"),
+        bg: Colour::from_attribute("445566"),
+        colour_style: COLORSTYLE_ALL,
+        font_name: Some("Menlo".to_owned()),
+        font_style: 1,
+        font_size: 9,
+        nesting: 0,
+        keyword_class: None,
+        keywords: String::new(),
+    }
+}
+
+/// STYLE-OVR-1 (`setStyle`, `ScintillaEditView.cpp:896-968`): each enabled part of the global
+/// widget replaces the style's; with all seven off nothing changes.
+#[test]
+fn the_global_override_lays_its_enabled_parts() {
+    let mut global = plain(0);
+    global.fg = Colour::from_attribute("FFFF80");
+    global.font_name = Some("Courier New".to_owned());
+    global.font_size = 14;
+    global.font_style = 2;
+    let style = plain(5);
+    assert_eq!(
+        GlobalOverride::default().apply(style.clone(), &global),
+        style
+    );
+    let all = GlobalOverride {
+        fg: true,
+        bg: false,
+        font: true,
+        font_size: true,
+        bold: true,
+        italic: true,
+        underline: false,
+    };
+    let laid = all.apply(style.clone(), &global);
+    assert_eq!(laid.fg, global.fg);
+    assert_eq!(laid.bg, style.bg, "bg is off");
+    assert_eq!(laid.font_name.as_deref(), Some("Courier New"));
+    assert_eq!(laid.font_size, 14);
+    assert_eq!(laid.font_style, 2, "bold cleared, italic set");
+}
+
+/// `:908-917`, `:937-940`, `:942`: a transparent global colour drops the style's own except on
+/// `STYLE_DEFAULT`; an empty face, a size of 0 and an unset font style change nothing.
+#[test]
+fn the_global_override_skips_what_the_widget_lacks() {
+    let mut global = plain(0);
+    global.colour_style = 0;
+    global.font_name = Some(String::new());
+    global.font_size = 0;
+    global.font_style = STYLE_NOT_USED;
+    let all = GlobalOverride {
+        fg: true,
+        bg: true,
+        font: true,
+        font_size: true,
+        bold: true,
+        italic: true,
+        underline: true,
+    };
+    let laid = all.apply(plain(5), &global);
+    assert_eq!(laid.colour_style, 0, "both colours dropped");
+    assert_eq!(laid.font_name.as_deref(), Some("Menlo"));
+    assert_eq!(laid.font_size, 9);
+    assert_eq!(laid.font_style, 1);
+    let default = all.apply(plain(STYLE_DEFAULT), &global);
+    assert_eq!(
+        default.colour_style, COLORSTYLE_ALL,
+        "the default keeps its colours"
+    );
+}
+
+/// The setup sends its styles through `setStyle`, the line number style through
+/// `setSpecialStyle` (`:2169-2173`), past the override.
+#[test]
+fn the_setup_overrides_all_but_the_line_numbers() {
+    let stylers = StylersFile::parse(include_bytes!("../../tests/fixtures/npp/stylers.model.xml"))
+        .expect("parses")
+        .stylers;
+    let fg = GlobalOverride {
+        fg: true,
+        ..GlobalOverride::default()
+    };
+    let calls = define_doc_type(LangType::Cpp, &Langs::default(), &stylers, None, fg);
+    let global = Colour::from_attribute("FFFF80");
+    let styles: Vec<&Style> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Style(style) => Some(style),
+            _ => None,
+        })
+        .collect();
+    assert!(styles.len() > 10);
+    for style in styles {
+        if style.id == i32::from(crate::view_style::STYLE_LINE_NUMBER) {
+            assert_ne!(style.fg, global, "line numbers keep theirs");
+        } else {
+            assert_eq!(style.fg, global, "style {} {}", style.id, style.name);
+        }
+    }
 }

@@ -2012,7 +2012,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "globalOverride",
-        "kept, no effect yet: the Style Configurator's global override checks are not built (STYLE-CONF-7)",
+        "applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`)",
     ),
     ("auto-completion", "kept, no effect yet"),
     (

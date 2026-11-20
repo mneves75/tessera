@@ -398,12 +398,14 @@ fn zed_theme(
     appearance: theme::Appearance,
     stylers: &Stylers,
     langs: &Langs,
+    over: lexer_setup::GlobalOverride,
 ) -> theme::Theme {
     let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
         LangType::Text,
         langs,
         stylers,
         None,
+        over,
     ));
     let global = global_colours(stylers);
     let mut theme = base.clone();
@@ -439,12 +441,18 @@ fn hsla([r, g, b]: [u8; 3]) -> Hsla {
 
 /// STYLE-FONT-1 and -2: Default Style's face, Courier New and a face that is not installed
 /// mapped to Menlo, and its size in Windows points times 96/72.
-fn buffer_font(stylers: &Stylers, langs: &Langs, cx: &App) -> (String, f32) {
+fn buffer_font(
+    stylers: &Stylers,
+    langs: &Langs,
+    over: lexer_setup::GlobalOverride,
+    cx: &App,
+) -> (String, f32) {
     let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
         LangType::Text,
         langs,
         stylers,
         None,
+        over,
     ));
     let default = view.style(STYLE_DEFAULT);
     let face = match default.font.as_deref() {
@@ -481,6 +489,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
             theme::Appearance::Light,
             &defaults.light,
             &defaults.langs,
+            defaults.global_override,
         ),
         zed_theme(
             DARK,
@@ -488,6 +497,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
             theme::Appearance::Dark,
             &defaults.dark,
             &defaults.langs,
+            defaults.global_override,
         ),
     ]);
     let stylers = if dark {
@@ -495,7 +505,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
     } else {
         &defaults.light
     };
-    let (face, size) = buffer_font(stylers, &defaults.langs, cx);
+    let (face, size) = buffer_font(stylers, &defaults.langs, defaults.global_override, cx);
     cx.update_global::<settings::SettingsStore, _>(|store, cx| {
         update_user_settings(store, cx, |content| {
             content.theme.theme = Some(settings::ThemeSelection::Dynamic {

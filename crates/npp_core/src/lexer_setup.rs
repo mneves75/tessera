@@ -15,7 +15,8 @@ use crate::udl::{STYLE_NAMES, UserLang};
 /// One step of the setup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
-    /// `setStyle` or `setSpecialStyle` (the same while the global override is off, STYLE-OVR-1).
+    /// `setSpecialStyle`: a style as sent, after `setStyle`'s global override where the setup
+    /// calls `setStyle` (STYLE-OVR-1).
     Style(Style),
     /// `SCI_STYLECLEARALL`.
     ClearAll,
@@ -124,18 +125,109 @@ const FOLD_CPP: [(&str, &str); 5] = [
     ("fold.preprocessor", "1"),
 ];
 
-/// The calls `defineDocType(lang)` makes with `langs` and `stylers` loaded.
+/// `GlobalOverride` (`Parameters.h:355-366`): which of the *Global override* widget's parts
+/// `setStyle` lays over every style, from `config.xml`'s `globalOverride` (`Parameters.cpp:
+/// 6771-6781`). All off by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlobalOverride {
+    pub fg: bool,
+    pub bg: bool,
+    pub font: bool,
+    pub font_size: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+impl GlobalOverride {
+    pub fn from_config(config: &crate::formats::config::Config) -> GlobalOverride {
+        let on = |attr| config.value("globalOverride", Some(attr)) == Some("yes");
+        GlobalOverride {
+            fg: on("fg"),
+            bg: on("bg"),
+            font: on("font"),
+            font_size: on("fontSize"),
+            bold: on("bold"),
+            italic: on("italic"),
+            underline: on("underline"),
+        }
+    }
+
+    /// `isEnable`.
+    fn is_enable(&self) -> bool {
+        self.fg
+            || self.bg
+            || self.font
+            || self.font_size
+            || self.bold
+            || self.italic
+            || self.underline
+    }
+
+    /// `setStyle` (`ScintillaEditView.cpp:896-968`): `style` with `global`'s enabled parts. A
+    /// colour the global widget leaves transparent drops the style's own, except on
+    /// `STYLE_DEFAULT`, which keeps its colour; the font style bits apply only when the global
+    /// widget has a font style.
+    pub fn apply(&self, mut style: Style, global: &Style) -> Style {
+        const FOREGROUND: i32 = 1;
+        const BACKGROUND: i32 = 2;
+        if !self.is_enable() {
+            return style;
+        }
+        for (enabled, bit) in [(self.fg, FOREGROUND), (self.bg, BACKGROUND)] {
+            if !enabled {
+                continue;
+            }
+            if global.colour_style & bit != 0 {
+                style.colour_style |= bit;
+                if bit == FOREGROUND {
+                    style.fg = global.fg;
+                } else {
+                    style.bg = global.bg;
+                }
+            } else if style.id == STYLE_DEFAULT {
+                style.colour_style |= bit;
+            } else {
+                style.colour_style &= !bit;
+            }
+        }
+        if self.font
+            && let Some(face) = global.font_name.as_deref().filter(|face| !face.is_empty())
+        {
+            style.font_name = Some(face.to_owned());
+        }
+        if self.font_size && global.font_size > 0 {
+            style.font_size = global.font_size;
+        }
+        if global.font_style != STYLE_NOT_USED {
+            for (enabled, bit) in [(self.bold, 1), (self.italic, 2), (self.underline, 4)] {
+                if enabled {
+                    if global.font_style & bit != 0 {
+                        style.font_style |= bit;
+                    } else {
+                        style.font_style &= !bit;
+                    }
+                }
+            }
+        }
+        style
+    }
+}
+
+/// The calls `defineDocType(lang)` makes with `langs` and `stylers` loaded and `over` set.
 /// `user` is the buffer's user-defined language, for [`LangType::User`] only.
 pub fn define_doc_type(
     lang: LangType,
     langs: &Langs,
     stylers: &Stylers,
     user: Option<&UserLang>,
+    over: GlobalOverride,
 ) -> Vec<Call> {
     let mut setup = Setup {
         langs,
         stylers,
         user,
+        over,
         calls: Vec::new(),
     };
     setup.define_doc_type(lang);
@@ -149,17 +241,33 @@ struct Setup<'a> {
     langs: &'a Langs,
     stylers: &'a Stylers,
     user: Option<&'a UserLang>,
+    over: GlobalOverride,
     calls: Vec<Call>,
 }
 
 impl Setup<'_> {
+    /// `setStyle`: the style under the global override (STYLE-OVR-1). `getMiscStylerArray`'s
+    /// *Global override* is the widget of that name.
+    fn set_style(&mut self, style: Style) {
+        let style = match self
+            .stylers
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "Global override")
+        {
+            Some(global) => self.over.apply(style, global),
+            None => style,
+        };
+        self.calls.push(Call::Style(style));
+    }
+
     fn define_doc_type(&mut self, lang: LangType) {
         use LangType as L;
         // :1752-1759
         if let Some(default) = self.widget(STYLE_DEFAULT) {
             let mut default = default.clone();
             default.colour_style = COLORSTYLE_ALL;
-            self.calls.push(Call::Style(default));
+            self.set_style(default);
         }
         self.calls.push(Call::ClearAll);
 
@@ -371,14 +479,19 @@ impl Setup<'_> {
         }
 
         // :2153-2172
+        // `STYLE_LINENUMBER` goes through `setSpecialStyle`, past the override (:2169-2173).
         for id in [
             STYLE_INDENTGUIDE,
             STYLE_BRACELIGHT,
             STYLE_BRACEBAD,
             STYLE_LINENUMBER,
         ] {
-            if let Some(style) = self.widget(id) {
-                self.calls.push(Call::Style(style.clone()));
+            if let Some(style) = self.widget(id).cloned() {
+                if id == STYLE_LINENUMBER {
+                    self.calls.push(Call::Style(style));
+                } else {
+                    self.set_style(style);
+                }
             }
         }
     }
@@ -428,8 +541,8 @@ impl Setup<'_> {
     fn make_style(&mut self, lang: LangType) -> OwnWords {
         let mut own: OwnWords = Default::default();
         if let Some(lexer) = self.stylers.lexer(lang.lang_name()) {
-            for style in &lexer.styles {
-                self.calls.push(Call::Style(style.clone()));
+            for style in lexer.styles.clone() {
+                self.set_style(style.clone());
                 if let Some(class) = style.keyword_class
                     && !style.keywords.is_empty()
                 {
@@ -515,8 +628,8 @@ impl Setup<'_> {
         }
         if let Some(styler) = self.stylers.lexer(L::Javascript.lang_name()) {
             // :1302-1325 The new js styler: its styles once more, then the lists.
-            for style in &styler.styles {
-                self.calls.push(Call::Style(style.clone()));
+            for style in styler.styles.clone() {
+                self.set_style(style);
             }
             for (set, index) in [
                 (0, LANG_INDEX_INSTR),
@@ -537,7 +650,7 @@ impl Setup<'_> {
             // :1326-1362 The embedded styles under C++ IDs. Upstream's second makeStyle shares
             // the first's word table, which is empty here: no `javascript.js` styler.
             if let Some(old) = self.stylers.lexer(L::JsEmbedded.lang_name()) {
-                for style in &old.styles {
+                for style in old.styles.clone().iter() {
                     let mut style = style.clone();
                     style.id = match style.id {
                         SCE_HJ_DEFAULT => SCE_C_DEFAULT,
@@ -553,7 +666,7 @@ impl Setup<'_> {
                         SCE_HJ_REGEX => SCE_C_REGEX,
                         id => id,
                     };
-                    self.calls.push(Call::Style(style));
+                    self.set_style(style);
                 }
             }
             for style in [
@@ -788,7 +901,7 @@ impl Setup<'_> {
                 &format!("userDefine.nesting.{:02}", style.id),
                 &style.nesting.to_string(),
             );
-            self.calls.push(Call::Style(Style {
+            self.set_style(Style {
                 id: i32::from(style.id),
                 name: STYLE_NAMES[usize::from(style.id)].to_owned(),
                 fg: colorref(style.fg),
@@ -800,7 +913,7 @@ impl Setup<'_> {
                 nesting: 0,
                 keyword_class: None,
                 keywords: String::new(),
-            }));
+            });
         }
     }
 

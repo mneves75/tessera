@@ -23,7 +23,7 @@ use npp_core::{
         stylers::{Stylers, StylersFile},
     },
     lang_menu,
-    lexer_setup::{self, Call},
+    lexer_setup::{self, Call, GlobalOverride},
     udl::{self, UserLang},
     view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
 };
@@ -47,12 +47,15 @@ pub(crate) const DARK: &[u8] =
 const UNLAID_ROWS: u32 = 100;
 
 /// The shipped `langs.xml` and the light and dark styles.
+#[derive(Clone)]
 pub struct Defaults {
     pub langs: Langs,
     pub light: Stylers,
     pub dark: Stylers,
     /// The user-defined languages, in load order (UDL-LOC-1).
     pub udls: Vec<UserLang>,
+    /// `config.xml`'s `globalOverride` flags, which `setStyle` applies (STYLE-OVR-1).
+    pub global_override: GlobalOverride,
 }
 
 impl Defaults {
@@ -69,6 +72,7 @@ impl Defaults {
             light: stylers(STYLERS),
             dark: stylers(DARK),
             udls: crate::udls::shipped(),
+            global_override: GlobalOverride::default(),
         }
     }
 }
@@ -89,8 +93,9 @@ impl Lexed {
         langs: &Langs,
         stylers: &Stylers,
         user: Option<&UserLang>,
+        over: GlobalOverride,
     ) -> Result<Lexed, lexilla::Error> {
-        let calls = lexer_setup::define_doc_type(lang, langs, stylers, user);
+        let calls = lexer_setup::define_doc_type(lang, langs, stylers, user, over);
         let view = ViewStyles::from_calls(&calls);
         let mut document = None;
         for call in &calls {
@@ -589,6 +594,7 @@ pub(crate) fn set_udls(udls: Vec<UserLang>, renamed: Option<(&str, &str)>, cx: &
         light: current.light.clone(),
         dark: current.dark.clone(),
         udls,
+        global_override: current.global_override,
     };
     set_styles(defaults, cx);
     let changes = cx.global::<Highlighter>().changes.clone();
@@ -793,6 +799,19 @@ pub(crate) fn default_colours(cx: &App) -> (u32, u32) {
         rgb(style.as_ref().map(|style| style.fg), 0x00_0000),
         rgb(style.as_ref().map(|style| style.bg), 0xFF_FFFF),
     )
+}
+
+/// STYLE-OVR-1: `config.xml`'s `globalOverride` flags, every view restyled when they change.
+pub(crate) fn set_global_override(over: GlobalOverride, cx: &mut App) {
+    let Some(highlighter) = cx.try_global::<Highlighter>() else {
+        return;
+    };
+    if highlighter.defaults.global_override == over {
+        return;
+    }
+    let mut defaults = Defaults::clone(&highlighter.defaults);
+    defaults.global_override = over;
+    set_styles(defaults, cx);
 }
 
 pub fn set_styles(defaults: Defaults, cx: &mut App) {
@@ -1094,6 +1113,7 @@ impl Highlighter {
                 &self.defaults.langs,
                 stylers,
                 user,
+                self.defaults.global_override,
             )?;
             self.mirrors.insert(
                 id,
@@ -1261,6 +1281,7 @@ pub(crate) mod tests {
             &defaults.langs,
             &defaults.light,
             None,
+            GlobalOverride::default(),
         )
         .expect("a lexer");
         lexed
@@ -1404,6 +1425,7 @@ pub(crate) mod tests {
             &defaults.langs,
             &defaults.light,
             None,
+            GlobalOverride::default(),
         )
         .expect("a lexer");
         let built = started.elapsed();
@@ -1628,6 +1650,7 @@ pub(crate) mod tests {
                 &defaults.langs,
                 &defaults.light,
                 Some(udl),
+                GlobalOverride::default(),
             )
             .expect("LexUser");
             let runs = lexed.runs(0..text.len()).expect("runs");
@@ -2309,6 +2332,7 @@ pub(crate) mod tests {
                 &defaults.langs,
                 stylers,
                 None,
+                GlobalOverride::default(),
             )
             .expect("lexer");
             let mut ids: Vec<u8> = lexed
@@ -2427,5 +2451,36 @@ pub(crate) mod tests {
         let expected = whole(LangType::Cpp, &text, 0..text.len());
         assert_eq!(painted(&editor, cx), expected, "the other pane follows");
         assert_eq!(painted(&split, cx), expected);
+    }
+
+    /// STYLE-OVR-1: `config.xml`'s `globalOverride` `fg` lays the *Global override* widget's
+    /// foreground (`FFFF80` in the shipped styles) over a C keyword's, once the preferences
+    /// apply; turning it off gives the keyword its own back.
+    #[gpui::test]
+    async fn the_global_override_restyles_open_documents(cx: &mut TestAppContext) {
+        let (_folder, path) = file("a.c", "int x;\n");
+        let (_, _, editor) = window_with(path, cx).await;
+        cx.run_until_parked();
+        let buffer = buffer_of(&editor, cx);
+        let keyword = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                with_mirror(&buffer, [5], cx, |_, [style]| style.color).expect("a current mirror")
+            })
+        };
+        let global: Option<gpui::Hsla> = Some(gpui::rgb(0xFFFF80).into());
+        let own = keyword(cx);
+        assert_ne!(own, global);
+        let set = |raw: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                assert!(preferences.change("globalOverride", Some("fg"), raw));
+                crate::preferences::apply(cx);
+            });
+            cx.run_until_parked();
+        };
+        set("yes", cx);
+        assert_eq!(keyword(cx), global);
+        set("no", cx);
+        assert_eq!(keyword(cx), own);
     }
 }

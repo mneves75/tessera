@@ -111,8 +111,16 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   Notepad++: the lexilla crate sets one key per document. Tests derived by hand
   (`lexer_setup::tests`).
 - STYLE-OVR-1. `setStyle` (`:896–969`) applies the *Global override* widget over every style
-  according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`). All seven are off by
-  default, so the override does nothing until `config.xml` is read (M7).
+  according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`), read from `config.xml`'s
+  `globalOverride` (`Parameters.cpp:6771–6781`), all off by default. Each enabled colour
+  replaces the style's; a colour the widget leaves transparent drops the style's own, except on
+  `STYLE_DEFAULT`, which keeps its colour (`:908–931`). Font and size apply when the widget has a
+  face or a size above 0; bold, italic and underline only when the widget has a font style
+  (`:934–962`). Every style the setup sends goes through `setStyle` except the line numbers and
+  `L_ASCII`'s default, which go through `setSpecialStyle` (`:1922`, `:2169–2173`)
+  (`lexer_setup::GlobalOverride`). A change to the flags restyles every view
+  (`highlight::set_global_override`). Tests: `lexer_setup::tests::the_global_override_*`,
+  `the_setup_overrides_all_but_the_line_numbers`, `highlight::tests::the_global_override_restyles_open_documents`.
 
 ### The view's styles (`npp_core::view_style`, M4 ticket 3)
 
@@ -378,9 +386,13 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
 - STYLE-CONF-7 (Tessera deviations, controls). A colour well is a six-digit `RRGGBB` box with
   a swatch, standing in for the colour picker: text that is not six hexadecimal digits changes
   nothing, and a colour typed into an unset well turns its check on. The font name is a text
-  box, the size list a row of buttons. Not built yet: the theme picker (`IDC_SWITCH2THEME_COMBO`,
-  which meets Tessera's two appearances, a product decision), the *Global override* checks
-  (`config.xml`, M7), transparency and the Preferences link.
+  box, the size list a row of buttons. The *Global override* style shows its seven checks
+  (`WordStyleDlg.rc:67–73`, `showGlobalOverrideCtrls`, `:1196–1210`): each sets that
+  `globalOverride` flag in `config.xml` and restyles at once (`:432–489`), and Cancel puts the
+  flags at open back (`restoreGlobalOverrideValues`, `:1419–1423`;
+  `configurator::tests::the_global_override_checks_set_the_flags`). Not built yet: the theme
+  picker (`IDC_SWITCH2THEME_COMBO`, which meets Tessera's two appearances, a product decision),
+  transparency and the Preferences link.
 
 ## Writing (M4)
 
