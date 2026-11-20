@@ -77,6 +77,19 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     });
 }
 
+/// Preferences > MISC.'s "Allow symbolic links in Folder as Workspace" (`isFawSymlinkAllowed`,
+/// off by default): off, the panel's next listing leaves every link out (FAW-LINK-1,
+/// `fileBrowser.cpp:1009`, `Parameters.cpp:7032`).
+pub(crate) fn apply_links(config: &npp_core::formats::config::Config, cx: &mut App) {
+    if config.value("MISC", Some("isFawSymlinkAllowed")) == Some("yes") {
+        if cx.has_global::<project_panel::HideLinks>() {
+            cx.remove_global::<project_panel::HideLinks>();
+        }
+    } else {
+        cx.set_global(project_panel::HideLinks);
+    }
+}
+
 /// What a drop from Finder does (`Notepad_plus::dropFiles`, src/Notepad_plus.cpp:4702-4762).
 #[derive(Debug, PartialEq, Eq)]
 enum Dropped {
@@ -1696,5 +1709,97 @@ mod tests {
                 assert!(cx.build_action(name, None).is_ok(), "{name}");
             }
         });
+    }
+
+    /// The rows the panel lists, walked with the keyboard from the root: their paths relative
+    /// to `root`, the root itself as "".
+    fn listed(
+        inner: &Entity<ProjectPanel>,
+        project: &Entity<project::Project>,
+        root: &Path,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        let root_path = project
+            .read_with(cx, |p, cx| p.find_project_path(root, cx))
+            .expect("the root");
+        inner.update_in(cx, |inner, window, cx| {
+            inner.select_path_for_test(root_path, cx);
+            window.focus(&inner.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        let mut rows = Vec::new();
+        loop {
+            let selected = inner.read_with(cx, |inner, cx| {
+                let path = inner.selected_entry_project_path(cx)?;
+                project.read(cx).absolute_path(&path, cx)
+            });
+            let Some(selected) = selected else { break };
+            let row = selected
+                .strip_prefix(root)
+                .expect("inside the root")
+                .to_string_lossy()
+                .into_owned();
+            if rows.contains(&row) {
+                break;
+            }
+            rows.push(row);
+            cx.update(|window, cx| window.dispatch_action(Box::new(menu::SelectNext), cx));
+            cx.run_until_parked();
+        }
+        rows
+    }
+
+    /// FAW-LINK-1: with `isFawSymlinkAllowed="no"`, Notepad++'s default, the panel lists no link
+    /// to a file or a folder (`fileBrowser.cpp:1009`); with `yes` a folder added next lists them.
+    #[gpui::test]
+    async fn links_are_listed_only_when_allowed(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("root");
+        std::fs::create_dir_all(root.join("sub")).expect("mkdir");
+        std::fs::write(root.join("sub").join("in.txt"), "in\n").expect("write");
+        let file = root.join("a.txt");
+        std::fs::write(&file, "a\n").expect("write");
+        std::os::unix::fs::symlink(&file, root.join("file-link.txt")).expect("link");
+        std::os::unix::fs::symlink(root.join("sub"), root.join("folder-link")).expect("link");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &file).await;
+        let cx = &mut cx;
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        let inner = workspace
+            .read_with(cx, |w, cx| w.panel::<FolderPanel>(cx))
+            .expect("the panel is registered")
+            .read_with(cx, |p, _| p.inner().clone());
+        assert_eq!(listed(&inner, &project, &root, cx), ["", "sub", "a.txt"]);
+
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "MISC",
+                Some("isFawSymlinkAllowed"),
+                "yes",
+            );
+            crate::preferences::apply(cx);
+        });
+        // As in Notepad++, the folder added next is listed by the new value.
+        let id = project
+            .read_with(cx, |p, cx| {
+                p.find_worktree(&root, cx).map(|(w, _)| w.read(cx).id())
+            })
+            .expect("the root");
+        project.update(cx, |p, cx| p.remove_worktree(id, cx));
+        workspace.update_in(cx, |w, window, cx| add_folder(w, &root, window, cx));
+        let mut rows = Vec::new();
+        for _ in 0..300 {
+            cx.run_until_parked();
+            rows = listed(&inner, &project, &root, cx);
+            if rows.len() == 5 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(rows, ["", "folder-link", "sub", "a.txt", "file-link.txt"]);
     }
 }

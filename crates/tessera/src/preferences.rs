@@ -150,6 +150,7 @@ pub fn apply(cx: &mut App) {
     crate::menus::refresh(cx);
     current_line_frame(&config, cx);
     multiple_selection(&config, cx);
+    crate::panels::folder_workspace::apply_links(&config, cx);
     crate::themes::choose(&config, cx);
     crate::highlight::set_lexer_params(npp_core::lexer_setup::Params::from_config(&config), cx);
     // `paddingLeft`, `paddingRight` (`Parameters.cpp:7340-7341`, `Notepad_plus.cpp:444-448`).

@@ -15,7 +15,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
  };
  use workspace::{
      DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
-@@ -88,7 +88,7 @@
+@@ -88,10 +88,18 @@
  
  use crate::{
      project_panel_settings::ProjectPanelScrollbarProxy,
@@ -24,7 +24,18 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
  };
  
  const PROJECT_PANEL_KEY: &str = "ProjectPanel";
-@@ -258,12 +258,16 @@
++
++/// Tessera (07-panels, FAW-LINK-1): while set, the panel lists no symbolic link below a root, and
++/// nothing under a linked folder, as Notepad++'s Folder as Workspace does with
++/// `isFawSymlinkAllowed="no"` (`fileBrowser.cpp:1009`).
++pub struct HideLinks;
++
++impl gpui::Global for HideLinks {}
++
+ const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
+ 
+ struct VisibleEntriesForWorktree {
+@@ -258,12 +266,16 @@
  }
  
  #[derive(Clone, Debug)]
@@ -41,7 +52,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
  enum EntryTransferOperation {
      Copy,
      Move,
-@@ -1161,11 +1165,6 @@
+@@ -1161,11 +1173,6 @@
                  !is_dir && MarkdownPreviewView::is_markdown_path(file_name, project.languages());
              let is_svg = !is_dir && SvgPreviewView::is_svg_path(file_name);
  
@@ -53,7 +64,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
              let should_show_compare = !is_dir && self.file_abs_paths_to_diff(cx).is_some();
  
              let (has_git_repo, has_history) = {
-@@ -1184,7 +1183,6 @@
+@@ -1184,7 +1191,6 @@
                  (has_git_repo, has_history)
              };
  
@@ -61,7 +72,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
              let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                  menu.context(self.focus_handle.clone()).map(|menu| {
                      if is_read_only {
-@@ -1198,10 +1196,9 @@
+@@ -1198,10 +1204,9 @@
                              menu.action("Search Inside", Box::new(NewSearchInDirectory))
                          })
                      } else {
@@ -75,7 +86,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
                                  menu.action(
                                      ui::utils::reveal_in_file_manager_label(is_remote),
                                      Box::new(RevealInFileManager),
-@@ -1210,7 +1207,7 @@
+@@ -1210,7 +1215,7 @@
                              .when(is_local, |menu| {
                                  menu.action("Open in Default App", Box::new(OpenWithSystem))
                              })
@@ -84,7 +95,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
                              .when(is_markdown, |menu| {
                                  menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
                              })
-@@ -1231,18 +1228,10 @@
+@@ -1231,18 +1236,10 @@
                                  menu.separator()
                                      .action("Compare Marked Files", Box::new(CompareMarkedFiles))
                              })
@@ -107,7 +118,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
                              .when(is_remote, |menu| {
                                  menu.separator()
                                      .action("Download...", Box::new(DownloadFromRemote))
-@@ -1280,15 +1269,10 @@
+@@ -1280,15 +1277,10 @@
                                          )
                                      })
                              })
@@ -127,7 +138,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
                              .when(!is_collab && is_root, |menu| {
                                  menu.separator()
                                      .action(
-@@ -2449,14 +2433,18 @@
+@@ -2449,14 +2441,18 @@
          });
      }
  
@@ -150,7 +161,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn add_entry(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
          let Some((worktree_id, entry_id)) = self
              .selection
-@@ -2539,6 +2527,8 @@
+@@ -2539,6 +2535,8 @@
          cx.notify();
      }
  
@@ -159,7 +170,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn unflatten_entry_id(&self, leaf_entry_id: ProjectEntryId) -> ProjectEntryId {
          if let Some(ancestors) = self.state.ancestors.get(&leaf_entry_id) {
              ancestors
-@@ -2559,6 +2549,8 @@
+@@ -2559,6 +2557,8 @@
          self.undo_manager.redo().log_err();
      }
  
@@ -168,7 +179,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn rename_impl(
          &mut self,
          selection: Option<Range<usize>>,
-@@ -2624,8 +2616,9 @@
+@@ -2624,8 +2624,9 @@
          }
      }
  
@@ -180,7 +191,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn trash(&mut self, action: &Trash, window: &mut Window, cx: &mut Context<Self>) {
-@@ -3585,24 +3578,18 @@
+@@ -3585,24 +3586,18 @@
          }
      }
  
@@ -213,7 +224,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn create_paste_path(
          &self,
          source: &SelectedEntry,
-@@ -3667,21 +3654,13 @@
+@@ -3667,21 +3662,13 @@
          Some((new_path.as_rel_path().into(), disambiguation_range))
      }
  
@@ -240,7 +251,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn paste_from_internal_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
          let Some(clipboard_entry) = self
              .clipboard
-@@ -3705,6 +3684,8 @@
+@@ -3705,6 +3692,8 @@
          }
      }
  
@@ -249,7 +260,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn transfer_entries(
          &mut self,
          entries: BTreeSet<SelectedEntry>,
-@@ -4010,13 +3991,9 @@
+@@ -4010,13 +3999,9 @@
          .detach();
      }
  
@@ -266,7 +277,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn copy_path(
-@@ -4274,6 +4251,8 @@
+@@ -4274,6 +4259,8 @@
          }
      }
  
@@ -275,7 +286,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn move_worktree_root(
          &mut self,
          entry_to_move: ProjectEntryId,
-@@ -4297,6 +4276,8 @@
+@@ -4297,6 +4284,8 @@
          });
      }
  
@@ -284,7 +295,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn move_worktree_entry(
          &mut self,
          entry_to_move: ProjectEntryId,
-@@ -4458,6 +4439,66 @@
+@@ -4458,6 +4447,66 @@
          Some((worktree.read(cx), entry))
      }
  
@@ -351,7 +362,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      pub fn selected_entry_project_path(&self, cx: &App) -> Option<ProjectPath> {
          let (worktree, entry) = self.selected_sub_entry(cx)?;
          Some(ProjectPath {
-@@ -4495,6 +4536,8 @@
+@@ -4495,6 +4544,8 @@
          Some(worktree.absolutize(&root_entry.path))
      }
  
@@ -360,7 +371,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn write_entries_to_system_clipboard(&self, entries: &BTreeSet<SelectedEntry>, cx: &mut App) {
          let project = self.project.read(cx);
          let paths: Vec<String> = entries
-@@ -4517,6 +4560,8 @@
+@@ -4517,6 +4568,8 @@
          }
      }
  
@@ -369,7 +380,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn external_paths_from_system_clipboard(&self, cx: &App) -> Option<ExternalPaths> {
          let clipboard_item = cx.read_from_clipboard()?;
          for entry in clipboard_item.entries() {
-@@ -4529,6 +4574,8 @@
+@@ -4529,6 +4582,8 @@
          None
      }
  
@@ -378,7 +389,32 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn has_pasteable_content(&self, cx: &App) -> bool {
          if self
              .clipboard
-@@ -5034,129 +5081,9 @@
+@@ -4635,6 +4690,7 @@
+             .collect();
+         let hide_root = settings.hide_root && visible_worktrees.len() == 1;
+         let hide_hidden = settings.hide_hidden;
++        let hide_links = cx.has_global::<HideLinks>();
+ 
+         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
+             let new_state = cx
+@@ -4674,6 +4730,16 @@
+                                 entry_iter.advance();
+                                 continue;
+                             }
++                            // Tessera (FAW-LINK-1): a link, and a linked folder's entries, stay out.
++                            if hide_links
++                                && entry.canonical_path.is_some()
++                                && Some(entry.entry) != worktree_snapshot.root_entry()
++                            {
++                                if !entry_iter.advance_to_sibling() {
++                                    entry_iter.advance();
++                                }
++                                continue;
++                            }
+                             if auto_collapse_dirs && entry.kind.is_dir() {
+                                 auto_folded_ancestors.push(entry.id);
+                                 if !new_state.is_unfolded(&entry.id)
+@@ -5034,129 +5100,9 @@
          });
      }
  
@@ -511,7 +547,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn refresh_drag_cursor_style(
-@@ -5242,289 +5169,9 @@
+@@ -5242,289 +5188,9 @@
          Self::file_drag_paths_for_selections(&self.project, entries, cx)
      }
  
@@ -804,7 +840,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn index_for_entry(
-@@ -8365,6 +8012,8 @@
+@@ -8365,6 +8031,8 @@
          }
      }
  
@@ -813,7 +849,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn into_copy_entry(self) -> Self {
          match self {
              ClipboardEntry::Copied(_) => self,
-@@ -8426,6 +8075,8 @@
+@@ -8426,6 +8094,8 @@
      None
  }
  

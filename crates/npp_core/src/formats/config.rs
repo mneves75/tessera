@@ -2177,7 +2177,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "MISC",
         Some("isFawSymlinkAllowed"),
-        "kept, no effect yet: Folder as Workspace (Zed's project panel) lists links as `yes` does; `no` (`fileBrowser.cpp:1009`) needs a filter in the vendored project panel",
+        "applied: `no` lists no symbolic link in Folder as Workspace, read when a folder is added (FAW-LINK-1, `fileBrowser.cpp:1009`; `links_are_listed_only_when_allowed`)",
     ),
     (
         "MISC",
