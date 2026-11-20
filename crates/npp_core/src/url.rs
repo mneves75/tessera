@@ -206,7 +206,7 @@ fn scan_to_end(text: &[u16], start: usize) -> usize {
 
 /// `removeUnwantedTrailingCharFromEnclosedUrl` (`:3573-3581`).
 fn trim_enclosed(text: &[u16], start: usize, len: &mut usize) {
-    for mark in [b'\'', b'`'] {
+    for &mark in b"'`" {
         let mark = u16::from(mark);
         if start > 0 && text[start - 1] == mark && text[start + *len - 1] == mark {
             *len -= 1;
@@ -331,6 +331,6 @@ mod tests {
         assert_eq!(urls("git://h/p and svn://h"), ["git://h/p", "svn://h"]);
         assert_eq!(urls("ftp://host:abc/x"), Vec::<&str>::new());
         assert_eq!(urls("ftp://host:21/x"), ["ftp://host:21/x"]);
-        assert_eq!(find("myscheme:x", "myscheme:"), [0..10]);
+        assert_eq!(find("myscheme:x", "myscheme:"), vec![0..10]);
     }
 }

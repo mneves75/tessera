@@ -49,7 +49,7 @@ impl Type {
             Type::String => true,
             Type::Integer => integer(trimmed),
             Type::HexBinary => {
-                trimmed.len() % 2 == 0 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+                trimmed.len().is_multiple_of(2) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
             }
             Type::EmptyInt => trimmed.is_empty() || integer(trimmed),
             Type::Enumeration(values) => values.iter().any(|v| v == trimmed),
