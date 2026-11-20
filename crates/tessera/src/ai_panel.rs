@@ -271,13 +271,8 @@ impl AiPanel {
         cx: &mut Context<Self>,
     ) -> Result<pi_rpc::Client, String> {
         let config = pi_config(&dirs, agent.then(pi_rpc::user_login))?;
-        let (events_tx, mut events_rx) = futures::channel::mpsc::unbounded();
-        let client = pi_rpc::Client::spawn(config, move |event| {
-            if events_tx.unbounded_send(event).is_err() {
-                log::debug!("pi event after the panel closed");
-            }
-        })
-        .map_err(|error| error.to_string())?;
+        let (forward, mut events_rx) = event_channel();
+        let client = pi_rpc::Client::spawn(config, forward).map_err(|error| error.to_string())?;
         self._events = Some(cx.spawn(async move |panel, cx| {
             while let Some(event) = events_rx.next().await {
                 if panel
@@ -332,6 +327,12 @@ impl AiPanel {
                 self.status = Some(format!("pi refused {command}: {error}"));
             }
             Event::Malformed(line) => log::debug!("pi sent a line that is not JSON: {line}"),
+            // pi_rpc stopped pi (a record over its cap): the session is over, and says why.
+            Event::Failed(why) => {
+                self.client = None;
+                self.running = false;
+                self.status = Some(format!("pi was stopped: {why}."));
+            }
             Event::Exited(code) => {
                 self.client = None;
                 if self.running {
@@ -446,6 +447,23 @@ impl AiPanel {
 /// pi's command for a request (ADR 0012, 0021): the program, found in `dirs` unless
 /// `TESSERA_PI` names it, its `PATH`, a neutral folder, and, for agent mode (`Some`, with the
 /// user's pi login file if any), its extension and folder.
+/// pi's events, from its reader thread to the panel: at most `pi_rpc::QUEUE_MAX` wait. A full
+/// channel holds the reader thread until the panel takes one, so pi waits on its own output and
+/// no event is dropped; once the panel is gone, the send fails and the event goes.
+fn event_channel() -> (
+    impl FnMut(pi_rpc::Event) + Send + 'static,
+    impl futures::Stream<Item = pi_rpc::Event> + Unpin,
+) {
+    use futures::SinkExt as _;
+    let (mut events_tx, events_rx) = futures::channel::mpsc::channel(pi_rpc::QUEUE_MAX);
+    let forward = move |event| {
+        if futures::executor::block_on(events_tx.send(event)).is_err() {
+            log::debug!("pi event after the panel closed");
+        }
+    };
+    (forward, events_rx)
+}
+
 fn pi_config(dirs: &[PathBuf], agent: Option<Option<PathBuf>>) -> Result<pi_rpc::Config, String> {
     let program = std::env::var_os("TESSERA_PI")
         .map(PathBuf::from)
@@ -740,6 +758,65 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Final review 3 (standards): at most `pi_rpc::QUEUE_MAX` of pi's events wait for the panel.
+    /// While the panel does not take them, pi's reader thread waits, so pi waits on its own
+    /// output, and no event is dropped: when the panel catches up, every one arrives and pi
+    /// finishes.
+    #[test]
+    fn pi_events_wait_for_the_panel_within_a_bound() {
+        use futures::StreamExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        const EVENTS: usize = 20_000;
+        let rig = tempfile::tempdir().expect("temporary folder");
+        let rig = rig.path().canonicalize().expect("real");
+        let done = rig.join("done");
+        let pi = rig.join("pi");
+        std::fs::write(
+            &pi,
+            format!(
+                "#!/bin/sh\nyes '{{\"type\":\"extension_ui_request\",\"id\":\"n\",\"method\":\"notify\",\"message\":\"n\"}}' | head -n {EVENTS}\ntouch '{}'\nexec sleep 30\n",
+                done.display()
+            ),
+        )
+        .expect("stand-in");
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let (forward, mut events) = event_channel();
+        let config = pi_rpc::Config {
+            program: pi,
+            cwd: rig.clone(),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            agent: None,
+        };
+        let client = pi_rpc::Client::spawn(config, forward).expect("spawn");
+        // The panel takes nothing for a while: pi cannot write all its events.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline && !done.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let finished_early = done.exists();
+        let mut got = 0;
+        while got < EVENTS {
+            let next = futures::executor::block_on(events.next());
+            match next {
+                Some(pi_rpc::Event::Status(text)) if text == "n" => got += 1,
+                Some(other) => panic!("unexpected {other:?} after {got} events"),
+                None => panic!("the channel closed after {got} events"),
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline && !done.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let finished = done.exists();
+        client.shutdown(Duration::from_secs(1)).ok();
+        assert!(
+            !finished_early,
+            "pi wrote all {EVENTS} events while the panel took none: the channel is unbounded"
+        );
+        assert!(finished, "pi finished once the panel caught up");
     }
 
     /// Final review, findings 9 and P2, and final review 2 (agent isolation): agent mode's pi

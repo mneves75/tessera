@@ -800,6 +800,342 @@ async fn a_save_ends_the_session_approval(cx: &mut TestAppContext) {
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
 }
 
+/// Writes `text` into the file at `path` in place (the same inode) and reloads `buffer` from it.
+fn reload_in_place(
+    window: gpui::WindowHandle<MultiWorkspace>,
+    buffer: &Entity<Buffer>,
+    path: &Path,
+    text: &str,
+    cx: &mut VisualTestContext,
+) {
+    use std::io::Write as _;
+    let before = std::fs::metadata(path).expect("file");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .expect("open in place");
+    file.write_all(text.as_bytes()).expect("write");
+    drop(file);
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let after = std::fs::metadata(path).expect("file");
+        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    }
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let _reloading = workspace.update(cx, |workspace, cx| {
+        workspace.project().update(cx, |project, cx| {
+            project.reload_buffers([buffer.clone()].into_iter().collect(), false, cx)
+        })
+    });
+    until(cx, "the reload", |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text() == text)
+    });
+}
+
+/// Whether no run holds a grant or a session approval.
+fn nothing_granted(cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, cx| {
+        let plugins = cx.global::<Plugins>();
+        plugins.granted.values().all(|granted| granted.is_empty())
+            && plugins.approved.values().all(|paths| paths.is_empty())
+    })
+}
+
+/// Final review 3, plugins (T2): a reload that lands while an `openFile` is in flight, after
+/// Zed's open and before its answer, ends what that request would grant. The open is refused and
+/// the reloaded document stays out of the plugin's reach.
+#[gpui::test]
+async fn a_reload_while_an_open_lands_grants_nothing(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow for this session");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    // Approved for the session: the second open asks nothing, and is held after Zed's open.
+    let (release, gate) = futures::channel::oneshot::channel();
+    cx.update(|_, cx| {
+        cx.set_global(Gates {
+            landing: Some(gate),
+            ..Gates::default()
+        })
+    });
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open to reach its answer", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().landing.is_none())
+    });
+    reload_in_place(window, &buffer, &secret, "changed in place", cx);
+    release.send(()).expect("the open waits");
+    let refused = answered(cx, asked);
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+    assert_eq!(
+        refused,
+        json!({"error": format!(
+            "{} was saved or reloaded while the plugin was opening it; open it again",
+            secret.display()
+        )}),
+        "{refused}"
+    );
+    assert!(nothing_granted(cx), "the reload ended every claim");
+}
+
+/// Final review 3, plugins (T2): a reload while the request's prompt is open ends the request
+/// too: "Allow for this session" answered after it grants nothing and keeps no approval.
+#[gpui::test]
+async fn a_reload_during_the_prompt_voids_the_session_approval(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    reload_in_place(window, &buffer, &secret, "changed in place", cx);
+    cx.simulate_prompt_answer("Allow for this session");
+    let refused = answered(cx, asked);
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+    assert!(refused["error"].is_string(), "{refused}");
+    assert!(nothing_granted(cx), "no grant or approval after the reload");
+}
+
+/// Holds the next `openFile` that reaches it right before Zed's open; sending releases it.
+fn hold_the_next_open(cx: &mut VisualTestContext) -> futures::channel::oneshot::Sender<()> {
+    let (release, gate) = futures::channel::oneshot::channel();
+    cx.update(|_, cx| {
+        cx.set_global(Gates {
+            open: Some(gate),
+            ..Gates::default()
+        })
+    });
+    release
+}
+
+/// How many tabs of `windows` on `path` are marked the user's.
+fn user_tabs(
+    windows: &[gpui::WindowHandle<MultiWorkspace>],
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> usize {
+    let wanted = path.to_string_lossy().into_owned();
+    let mut tabs = Vec::new();
+    for window in windows {
+        let found = window
+            .read_with(cx, |multi, cx| {
+                let workspace = multi.workspace().read(cx);
+                let mut found = Vec::new();
+                for pane in workspace.panes() {
+                    for item in pane.read(cx).items() {
+                        if let Some(buffer) = item
+                            .act_as::<Editor>(cx)
+                            .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
+                            && path_of(&buffer, cx).as_deref() == Some(wanted.as_str())
+                        {
+                            found.push(buffer.entity_id());
+                        }
+                    }
+                }
+                found
+            })
+            .expect("window");
+        tabs.extend(found);
+    }
+    cx.update(|_, cx| {
+        let marks = &cx.global::<Plugins>().marks;
+        tabs.iter()
+            .filter(|id| marks.get(id) == Some(&Owner::User))
+            .count()
+    })
+}
+
+fn activate(window: gpui::WindowHandle<MultiWorkspace>, cx: &mut VisualTestContext) {
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("window");
+    cx.run_until_parked();
+}
+
+/// Final review 3, plugins (T2): which tab a plugin's `openFile` made is decided for that request
+/// alone. Two runs open the same file at once, each in its own window, so each open makes its
+/// own buffer. The one that finishes first does not take the other's pending record with it:
+/// the buffer the other's open then makes is never marked the user's, and a third plugin never
+/// reads the file. (That second window's buffer of a file already open in the first has no
+/// binding of its own, so upper's open is refused as "not the file the user allowed" and the
+/// tab it made is closed.)
+#[gpui::test]
+async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other", "bystander"], cx).await;
+    let (_second_folder, _, second, _) =
+        crate::tests::one_document("second.txt", b"second window\n", cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let first = booted.window;
+    let cx = &mut booted.cx;
+    activate(first, cx);
+    let release = hold_the_next_open(cx);
+    let held = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    until(cx, "upper's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    activate(second, cx);
+    let asked = relay(cx, "other", "openFile", json!({"path": secret}));
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert!(tab_on(second, &secret, cx), "other's open made its tab");
+    assert_eq!(
+        call(cx, "bystander", "getText", json!({})),
+        json!({"error": NOT_YOURS})
+    );
+    activate(first, cx);
+    release.send(()).expect("upper's open waits");
+    answered(cx, held);
+    let read = call(cx, "bystander", "getText", json!({}));
+    assert_ne!(read, json!({"ok": "the secret"}), "{read}");
+    let users = user_tabs(&[first, second], &secret, cx);
+    assert_eq!(users, 0, "no tab of the file is the user's");
+}
+
+/// Final review 3, security reviews of 65bac90 and c715d23 (T2): an `openFile` record ends with
+/// its request on every path. A window closed between the record and the open's end leaves no
+/// record, grant or approval behind. A run that stops mid-open keeps its record, marked stopped,
+/// until the request ends, and its open never turns into a tab of the user's or a grant.
+#[gpui::test]
+async fn an_open_that_never_answers_leaves_no_record(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let (_second_folder, _, second, _) =
+        crate::tests::one_document("second.txt", b"second window\n", cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let first = booted.window;
+    let cx = &mut booted.cx;
+    let no_record = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.global::<Plugins>().pending.borrow().is_empty())
+    };
+
+    // The window the open runs in closes while it waits before Zed's open.
+    activate(second, cx);
+    let release = hold_the_next_open(cx);
+    let held = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow for this session");
+    until(cx, "upper's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    assert!(!no_record(cx), "the request is recorded");
+    second
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("window");
+    activate(first, cx);
+    release.send(()).ok();
+    let answer = answered(cx, held);
+    assert!(answer["error"].is_string(), "{answer}");
+    assert!(no_record(cx), "the closed window's request left its record");
+    assert!(nothing_granted(cx), "nothing was granted");
+
+    // A run that crashes while its open waits: its record stays, marked stopped, so the open
+    // can never make a tab of the user's, and goes when the request ends.
+    let release = hold_the_next_open(cx);
+    // Its answer never comes: the run is killed below.
+    let _unanswered = running(cx, "other").expect("running").message(
+        json!({"call": "openFile", "params": {"path": secret}}),
+        Duration::from_secs(30),
+    );
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    until(cx, "other's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    assert!(!no_record(cx), "the request is recorded");
+    running(cx, "other").expect("running").kill("test");
+    until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("OK");
+    let alive = cx.update(|_, cx| cx.global::<Gates>().alive.clone());
+    release.send(()).ok();
+    // Only the test's handle and the global's are left: the request's task has ended.
+    until(cx, "the request to end", |_| {
+        std::rc::Rc::strong_count(&alive) == 2
+    });
+    assert!(no_record(cx), "the ended request left its record");
+    assert_eq!(
+        user_tabs(&[first], &secret, cx),
+        0,
+        "the stopped run's open made a tab of the user's"
+    );
+    assert!(
+        nothing_granted(cx),
+        "nothing was granted to the stopped run"
+    );
+}
+
+/// Final review 3, plugins (T2): two runs opening two files at once each get the tab of the file
+/// they were allowed, and a third plugin reads neither.
+#[gpui::test]
+async fn concurrent_opens_of_two_files_keep_each_requests_tab(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other", "bystander"], cx).await;
+    let first = booted.home.join("first.txt");
+    let second = booted.home.join("second.txt");
+    std::fs::write(&first, "first secret").expect("first");
+    std::fs::write(&second, "second secret").expect("second");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let release = hold_the_next_open(cx);
+    let held = relay(cx, "upper", "openFile", json!({"path": first}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    until(cx, "upper's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    let asked = relay(cx, "other", "openFile", json!({"path": second}));
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "bystander", "getText", json!({})),
+        json!({"error": NOT_YOURS})
+    );
+    assert_eq!(
+        call(cx, "other", "getText", json!({})),
+        json!({"ok": "second secret"})
+    );
+    release.send(()).expect("upper's open waits");
+    assert_eq!(answered(cx, held), json!({"ok": true}));
+    assert!(tab_on(window, &first, cx) && tab_on(window, &second, cx));
+    assert_eq!(
+        call(cx, "bystander", "getText", json!({})),
+        json!({"error": NOT_YOURS})
+    );
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "first secret"})
+    );
+}
+
 /// Final review, finding 6 (rule of 2026-11-20, ADR 0020): the user's Save As to another path
 /// ends the plugin's claim on the document, like any save.
 #[gpui::test]
@@ -902,7 +1238,7 @@ async fn a_fifo_swapped_in_after_consent_never_reaches_zed(cx: &mut TestAppConte
         "{refused}"
     );
     assert!(!tab_on(window, &secret, cx), "Zed opened nothing");
-    let pending = cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty());
+    let pending = cx.update(|_, cx| cx.global::<Plugins>().pending.borrow().is_empty());
     assert!(pending, "no open was started");
 }
 
@@ -1002,7 +1338,9 @@ async fn another_plugin_cannot_read_a_document_while_it_opens(cx: &mut TestAppCo
                     let pending = cx
                         .global::<Plugins>()
                         .pending
-                        .contains_key(Path::new(&wanted));
+                        .borrow()
+                        .values()
+                        .any(|opening| opening.path == Path::new(&wanted));
                     watching.borrow_mut().push(("pending", Ok(json!(pending))));
                     for folder in ["other", "upper"] {
                         let read = document_call(workspace, folder, HostCall::GetText, window, cx)
@@ -1806,7 +2144,7 @@ async fn a_consent_answered_after_its_run_stopped_opens_nothing(cx: &mut TestApp
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(
-        cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty()),
+        cx.update(|_, cx| cx.global::<Plugins>().pending.borrow().is_empty()),
         "an open was started for the stopped run"
     );
     let opened = window
@@ -1895,7 +2233,7 @@ async fn an_unanswered_prompt_fails_the_call(cx: &mut TestAppContext) {
         })
         .expect("window");
     assert!(
-        cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty())
+        cx.update(|_, cx| cx.global::<Plugins>().pending.borrow().is_empty())
             && !opened.iter().any(|path| Path::new(path) == secret),
         "a late answer opened it: {opened:?}"
     );

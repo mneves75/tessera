@@ -84,6 +84,18 @@ data folder after that last check and before pi reads the file runs its code in 
 Such a process already has the user's own file access, the threat model ADR 0021 accepts for the
 CLI; the window is the time from the check to pi's read.
 
+Recorded out of scope under the threat model's O1, a process running as the same user (review 3,
+2026-11-20). Nothing in Tessera writes into these folders from document, plugin or model input.
+Plugin host calls are in-memory edits, `openFile` and `showMessage`. The agent tools only list,
+read, find and propose edits. The agent folder's only writer is `pi_rpc`'s setup, with fixed
+content.
+
+- **O1:** an ancestor symlink in Tessera's data folder, or above it, can redirect the agent
+  folder's `settings.json` replacement (`prepare_agent_dir` opens the folder by path) outside
+  Tessera.
+- **O1:** a `models.json` someone put in Tessera's agent folder can make pi run provider shell
+  helpers (pi `core/provider-composer.js:295`). Tessera never writes that file.
+
 ## Rejected
 
 - **Zed's agent panel with ACP and the community `pi-acp` adapter (0.0.34).** It reuses Zed's chat

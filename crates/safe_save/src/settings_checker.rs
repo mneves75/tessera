@@ -1116,9 +1116,11 @@ fn mode_of(path: &Path) -> u32 {
         & 0o777
 }
 
-/// MAC-REST-1: under a folder whose inheritable ACL lets everyone read, the private folder and
-/// every private file, seeded or written, carry no ACL entry and only the owner's mode, and a
-/// private file's staged copy has neither from before its first byte (the `Staged` seam).
+/// MAC-REST-1 (T3): under a folder whose inheritable ACL lets everyone read, the private folder and
+/// every private file, seeded or written, carry no ACL entry and only the owner's mode. At every
+/// point of a private write's staging, from the moment its file or folder exists (the `Created`
+/// step, before anything is done to it) to its rename, no other user can reach it: a staged
+/// entry lies in a staging folder of mode `0700` with no ACL entry, and has none of its own.
 #[test]
 fn private_folders_and_files_drop_inherited_acls() {
     let entries = acl_entries;
@@ -1133,28 +1135,47 @@ fn private_folders_and_files_drop_inherited_acls() {
         .status()
         .expect("chmod runs");
     assert!(status.success(), "chmod +a");
-    let backup = root.open_private_dir(Path::new("backup")).expect("made");
-    // At each staged file's creation, before a byte: what every staged file there shows.
-    // Each staged file: its path, mode, ACL entries and size.
-    type Seen = Vec<(PathBuf, u32, usize, u64)>;
+    // Every staged entry at each step: its path, mode and ACL entries, and those of the staging
+    // folder it is in (`None` when it lies in the settings folder itself).
+    type Entry = (PathBuf, u32, usize, bool);
+    type Seen = Vec<(Step, Entry, Option<Entry>)>;
     let seen: Arc<Mutex<Seen>> = Arc::default();
     let into = seen.clone();
     let folders = [settings.clone(), settings.join("backup")];
+    let of = |path: &Path| {
+        (
+            path.to_owned(),
+            mode_of(path),
+            acl_entries(path),
+            path.is_dir(),
+        )
+    };
     settings::set_hook(Some(Box::new(move |step: Step, _: &Path| {
-        if step != Step::Staged {
+        if step != Step::Created && step != Step::Staged {
             return;
         }
         for folder in &folders {
-            for entry in std::fs::read_dir(folder).expect("list") {
+            let Ok(listed) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in listed {
                 let path = entry.expect("entry").path();
-                if path.extension().is_some_and(|extension| extension == "tmp") {
-                    let size = std::fs::symlink_metadata(&path).expect("stat").len();
-                    let found = (path.clone(), mode_of(&path), acl_entries(&path), size);
-                    into.lock().expect("seen").push(found);
+                if !path.extension().is_some_and(|extension| extension == "tmp") {
+                    continue;
+                }
+                let mut seen = into.lock().expect("seen");
+                if path.is_dir() {
+                    for inner in std::fs::read_dir(&path).expect("staging folder") {
+                        let inner = inner.expect("entry").path();
+                        seen.push((step, of(&inner), Some(of(&path))));
+                    }
+                } else {
+                    seen.push((step, of(&path), None));
                 }
             }
         }
     })));
+    let backup = root.open_private_dir(Path::new("backup")).expect("made");
     backup
         .seed_private(Path::new("seeded"), SEED)
         .expect("seeded");
@@ -1168,14 +1189,30 @@ fn private_folders_and_files_drop_inherited_acls() {
         .expect("session");
     settings::set_hook(None);
     let seen = seen.lock().expect("seen");
-    assert_eq!(seen.len(), 4, "{seen:?}");
-    for (path, mode, acl, size) in seen.iter() {
+    for (step, (path, mode, acl, folder), room) in seen.iter() {
+        let expected = if *folder { 0o700 } else { 0o600 };
         assert_eq!(
-            (*mode, *acl, *size),
-            (0o600, 0, 0),
-            "{path:?} before its first byte"
+            (*mode & !expected, *acl),
+            (0, 0),
+            "{path:?} at {step:?}: mode {mode:o}, {acl} ACL entries"
+        );
+        let Some((room, room_mode, room_acl, _)) = room else {
+            panic!("{path:?} at {step:?} is staged in the settings folder itself");
+        };
+        assert_eq!(
+            (*room_mode, *room_acl),
+            (0o700, 0),
+            "{room:?}, the staging folder of {path:?} at {step:?}"
         );
     }
+    let created = seen
+        .iter()
+        .filter(|(step, ..)| *step == Step::Created)
+        .count();
+    assert_eq!(
+        created, 5,
+        "the folder and four files, each when made: {seen:?}"
+    );
     assert!(entries(&settings) > 0, "the inheritable entry is there");
     for (path, expected) in [
         (settings.join("backup"), 0o700),
@@ -1185,5 +1222,13 @@ fn private_folders_and_files_drop_inherited_acls() {
     ] {
         assert_eq!(mode(&path), expected, "{path:?}");
         assert_eq!(entries(&path), 0, "{path:?} kept an inherited ACL entry");
+    }
+    for folder in [settings.clone(), settings.join("backup")] {
+        let leftovers: Vec<_> = std::fs::read_dir(&folder)
+            .expect("list")
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }

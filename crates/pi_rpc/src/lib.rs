@@ -9,7 +9,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
@@ -63,6 +63,14 @@ pub fn agent_flags(extension: &std::path::Path) -> Vec<String> {
     }
     flags
 }
+
+/// The largest record pi may send, LF excluded: a longer line ends the session with
+/// [`Event::Failed`]. It holds a whole-document prompt pi echoes back (`agent_end` carries every
+/// message of the run), so it is far above `plugin_rpc::MAX_RECORD`.
+pub const MAX_RECORD: usize = 64 * 1024 * 1024;
+/// The most records that may wait for pi's stdin: more, and pi is not reading, so the session
+/// ends with [`Error::Stalled`] (as `plugin_rpc` stops a plugin that stopped reading).
+pub const QUEUE_MAX: usize = 256;
 
 /// Grace used by `Drop` when `shutdown` was not called.
 const DROP_GRACE: Duration = Duration::from_millis(500);
@@ -437,6 +445,9 @@ pub enum Event {
     },
     /// A line that is not a JSON object, as [`redact`] shows it; the client keeps reading.
     Malformed(String),
+    /// Tessera ended the session and stopped pi, saying why (a record over [`MAX_RECORD`]);
+    /// `Exited` follows.
+    Failed(String),
     /// Child stdout closed; the exit code when the child ended normally within a short wait.
     Exited(Option<i32>),
 }
@@ -451,12 +462,16 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error("pi's stdin is closed")]
     Closed,
+    #[error(
+        "pi stopped reading its input ({QUEUE_MAX} records were waiting), so Tessera stopped it"
+    )]
+    Stalled,
 }
 
 /// The way to pi's stdin: records queue here and the writer thread writes them in order, so a
 /// caller never blocks on a pipe pi is not reading yet (a whole document can exceed its buffer).
-/// `None` once stdin is closed.
-type SharedStdin = Arc<Mutex<Option<Sender<Vec<u8>>>>>;
+/// `None` once stdin is closed. At most [`QUEUE_MAX`] records wait.
+type SharedStdin = Arc<Mutex<Option<SyncSender<Vec<u8>>>>>;
 
 pub struct Client {
     stdin: SharedStdin,
@@ -474,13 +489,34 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Queues one record plus LF for the writer thread. `Closed` once stdin is closed or the writer
-/// has stopped because the child is gone.
-fn write_record(stdin: &SharedStdin, record: &Value) -> Result<(), Error> {
+/// has stopped because the child is gone. A full queue means pi stopped reading: stdin closes,
+/// pi is stopped, and the record is refused with `Stalled`.
+fn write_record(stdin: &SharedStdin, child: &Mutex<Child>, record: &Value) -> Result<(), Error> {
     let mut line = serde_json::to_vec(record).map_err(io::Error::other)?;
     line.push(b'\n');
-    let guard = lock(stdin);
+    let mut guard = lock(stdin);
     let queue = guard.as_ref().ok_or(Error::Closed)?;
-    queue.send(line).map_err(|_| Error::Closed)
+    match queue.try_send(line) {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Disconnected(_)) => Err(Error::Closed),
+        Err(TrySendError::Full(_)) => {
+            guard.take();
+            drop(guard);
+            stop_child(child);
+            Err(Error::Stalled)
+        }
+    }
+}
+
+/// Kills the child unless it already ended. Under the lock, right after `try_wait` saw it
+/// running: a reaped pid could be reused.
+fn stop_child(child: &Mutex<Child>) {
+    let mut child = lock(child);
+    if matches!(child.try_wait(), Ok(None))
+        && let Err(e) = child.kill()
+    {
+        log::debug!("pi_rpc: could not stop pi: {e}");
+    }
 }
 
 /// Writes queued records in order, one `write_all` each; stdin closes when the queue does. A
@@ -538,7 +574,7 @@ impl Client {
         let stdout = child.stdout.take().ok_or_else(missing)?;
         let stderr = child.stderr.take().ok_or_else(missing)?;
 
-        let (queue, queued) = mpsc::channel();
+        let (queue, queued) = mpsc::sync_channel(QUEUE_MAX);
         let writer = thread::Builder::new()
             .name("pi-rpc-writer".into())
             .spawn(move || write_stdin(stdin, queued))
@@ -574,6 +610,7 @@ impl Client {
         let id = format!("tessera-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         write_record(
             &self.stdin,
+            &self.child,
             &json!({"id": id, "type": "prompt", "message": message}),
         )
     }
@@ -582,12 +619,13 @@ impl Client {
     pub fn answer_tool(&self, id: &Value, result: &str) -> Result<(), Error> {
         write_record(
             &self.stdin,
+            &self.child,
             &json!({"type": "extension_ui_response", "id": id, "value": result}),
         )
     }
 
     pub fn abort(&self) -> Result<(), Error> {
-        write_record(&self.stdin, &json!({"type": "abort"}))
+        write_record(&self.stdin, &self.child, &json!({"type": "abort"}))
     }
 
     /// Stops pi within `grace` in all: close stdin and wait a third of it, then SIGTERM and wait
@@ -721,7 +759,10 @@ fn read_stdout(
     let mut line = Vec::new();
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line) {
+        match (&mut reader)
+            .take(MAX_RECORD as u64 + 1)
+            .read_until(b'\n', &mut line)
+        {
             Ok(0) => break,
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -731,11 +772,20 @@ fn read_stdout(
             }
         }
         let record = line.strip_suffix(b"\n").unwrap_or(&line);
+        // At most `MAX_RECORD` bytes and its LF were read: more, and no LF yet, is too long.
+        if record.len() > MAX_RECORD {
+            drop(lock(stdin).take());
+            stop_child(child);
+            on_event(Event::Failed(format!(
+                "pi sent a record over {MAX_RECORD} bytes"
+            )));
+            break;
+        }
         let record = record.strip_suffix(b"\r").unwrap_or(record);
         if record.is_empty() {
             continue;
         }
-        for event in handle_record(record, stdin) {
+        for event in handle_record(record, stdin, child) {
             on_event(event);
         }
     }
@@ -764,7 +814,7 @@ fn str_field(value: &Value, key: &str) -> String {
 }
 
 /// Turns one record into events; answers dialog requests with a cancellation.
-fn handle_record(record: &[u8], stdin: &SharedStdin) -> Vec<Event> {
+fn handle_record(record: &[u8], stdin: &SharedStdin, child: &Mutex<Child>) -> Vec<Event> {
     let value = match serde_json::from_slice::<Value>(record) {
         Ok(value) if value.is_object() => value,
         _ => {
@@ -807,13 +857,13 @@ fn handle_record(record: &[u8], stdin: &SharedStdin) -> Vec<Event> {
                 return vec![Event::PromptHandled];
             }
         }
-        "extension_ui_request" => return handle_ui_request(&value, stdin),
+        "extension_ui_request" => return handle_ui_request(&value, stdin, child),
         _ => {}
     }
     Vec::new()
 }
 
-fn handle_ui_request(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
+fn handle_ui_request(request: &Value, stdin: &SharedStdin, child: &Mutex<Child>) -> Vec<Event> {
     match request
         .get("method")
         .and_then(Value::as_str)
@@ -830,11 +880,11 @@ fn handle_ui_request(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
                     name: str_field(&call, "tool"),
                     arguments: call.get("arguments").cloned().unwrap_or(Value::Null),
                 }],
-                _ => cancel(request, stdin),
+                _ => cancel(request, stdin, child),
             }
         }
         // Dialogs block pi until answered (pi `docs/rpc-extension-ui.md`).
-        "select" | "confirm" | "input" | "editor" => cancel(request, stdin),
+        "select" | "confirm" | "input" | "editor" => cancel(request, stdin, child),
         "notify" => vec![Event::Status(str_field(request, "message"))],
         "setStatus" => vec![Event::Status(str_field(request, "statusText"))],
         // setWidget, setTitle, set_editor_text and anything newer: no response.
@@ -842,10 +892,10 @@ fn handle_ui_request(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
     }
 }
 
-fn cancel(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
+fn cancel(request: &Value, stdin: &SharedStdin, child: &Mutex<Child>) -> Vec<Event> {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let response = json!({"type": "extension_ui_response", "id": id, "cancelled": true});
-    if let Err(e) = write_record(stdin, &response) {
+    if let Err(e) = write_record(stdin, child, &response) {
         log::debug!("pi_rpc: could not cancel dialog: {e}");
     }
     Vec::new()
