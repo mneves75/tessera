@@ -2072,7 +2072,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "MarkAll",
-        "kept, no effect yet: Mark All takes the Find window's options",
+        "applied: Style all occurrences of token matches case and whole words as these say (`marks::tests::style_all_token_follows_the_mark_all_options`)",
     ),
     (
         "SmartHighLight",
