@@ -230,7 +230,29 @@ pub const PAGES: &[Page] = &[
             ),
         ],
     ),
-    page("Editing 2", "Scintillas2", &[]),
+    // `preference.rc:157-158` (EDIT-SEL-2, EDIT-COLSEL-1).
+    page(
+        "Editing 2",
+        "Scintillas2",
+        &[
+            check(
+                6522,
+                "Enable Multi-Editing (Ctrl+Mouse click/selection)",
+                "ScintillaPrimaryView",
+                Some("multiSelection"),
+                "yes",
+                "no",
+            ),
+            check(
+                6523,
+                "Enable Column Selection to Multi-Editing",
+                "ScintillaPrimaryView",
+                Some("columnSel2MultiEdit"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     page("Dark Mode", "DarkMode", &[]),
     // `preference.rc:237`: Line Number, Display.
     page(
@@ -752,9 +774,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Scintillas", 6266) => "Not performed: Zed's selection drag stays on.",
         ("Scintillas", 6225 | 6652..=6654) => {
             "Not performed: the theme colours the selection and the current line (STYLE-PAINT)."
-        }
-        ("Scintillas2", 6522 | 6523) => {
-            "Not performed: Zed always allows several carets (⌥-click, ⌥-drag)."
         }
         ("Scintillas2", 6259) => config::effect("ScintillaPrimaryView", Some("npcNoInputC0")),
         ("Scintillas2", 6248..=6258) => {

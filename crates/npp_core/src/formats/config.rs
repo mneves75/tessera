@@ -2382,6 +2382,11 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "ScintillaPrimaryView",
+        Some("columnSel2MultiEdit"),
+        "applied: off, an arrow, Home or End key leaves a column selection as one caret; on, a caret on each of its lines (EDIT-COLSEL-1, `ScintillaEditView.cpp:797-822`; `commands::column::tests::a_column_selection_becomes_carets_as_config_says`)",
+    ),
+    (
+        "ScintillaPrimaryView",
         Some("rightClickKeepsSelection"),
         "applied: a right click in the text keeps the selection (EDIT-SEL-3, `preferences::tests::right_click_keeps_the_selection_when_asked`)",
     ),

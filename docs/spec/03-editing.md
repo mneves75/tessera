@@ -1534,3 +1534,19 @@ Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_light
   positions (`text::Selection<Anchor>`, start and end only) that cannot lie past a line's end, so
   the option would need a new caret type through the `text` crate and every editor path, not one
   contained vendored hook. Column selections stop at each line's end for the same reason.
+
+## EDIT-COLSEL-1 — Column selection to multi-editing
+
+`ScintillaPrimaryView columnSel2MultiEdit` (`Parameters.cpp:7348`; Preferences › Editing 2 ›
+Enable Column Selection to Multi-Editing, `preference.rc:158`). On, its default, Left, Right,
+Up, Down, Home and End in a column selection make a caret of each of its lines
+(`ScintillaEditView.cpp:797-822`), which Zed's column selection already is. Off, the key leaves
+Scintilla's rectangle as one caret: Left, Up and Home from the rectangle's start, Right, Down and
+End from its end; Left and Right stop there, and the others then move
+(`Editor::HorizontalMove`, `scintilla/src/Editor.cxx:3815-3832`; `CursorUpOrDown`, `:3420-3431`).
+The listener is `commands::column::init`. A column selection is several selections that all keep
+a column goal. Departures: Return and Backspace in a column selection with the field off do what
+Zed's carets do, where Scintilla's rectangle has its own rules; Escape with the field on keeps
+Zed's behaviour; Preferences does not grey the box while Multi-Editing is off, though the saved
+value is `no` then (`Parameters.cpp:7618-7619`). Test
+`commands::column::tests::a_column_selection_becomes_carets_as_config_says`.
