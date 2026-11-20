@@ -1287,3 +1287,14 @@ Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_light
   `highlight::refresh_selection_text` sets on each selection change. Deviation: the Style
   Configurator does not grey that style's foreground while the option is off
   (`WordStyleDlg.cpp:214`). Test `preferences::tests::selected_text_takes_one_colour_when_asked`.
+
+## Wrap indent (EDIT-WRAP-1)
+
+- `lineWrapMethod` (`Parameters.cpp:7236-7247`) sets how the rows of a wrapped line start
+  (`setWrapMode`, `ScintillaEditView.h:411-415`; Scintilla's `EditView.cxx:584-605`): `default`,
+  `SC_WRAPINDENT_FIXED`, at the left edge; `aligned`, the default and any unknown value,
+  `SC_WRAPINDENT_SAME`, at the line's own indent; `indent`, `SC_WRAPINDENT_INDENT`, one indent
+  size (Notepad++'s indent size is the tab size) past it. Zed's `soft_wrap_indent` `none`,
+  `same` and `extra_one` do the same, for every language. Deviation: Scintilla falls back to no
+  extra indent when fewer than 15 characters would remain on a row; Zed keeps its own rule.
+  Test `preferences::tests::line_wrap_method_maps_to_zed`.

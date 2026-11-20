@@ -273,6 +273,15 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     } else {
         settings::SoftWrap::None
     };
+    // `lineWrapMethod` (`Parameters.cpp:7236-7247`, `setWrapMode`, `ScintillaEditView.h:411-415`):
+    // `default` is `SC_WRAPINDENT_FIXED`, rows from the left edge; `indent` is
+    // `SC_WRAPINDENT_INDENT`, the line's indent and one level more; anything else `aligned`,
+    // `SC_WRAPINDENT_SAME`, the line's indent (EDIT-WRAP-1).
+    let wrap_indent = match field(config, "ScintillaPrimaryView", Some("lineWrapMethod")) {
+        "default" => settings::SoftWrapIndent::None,
+        "indent" => settings::SoftWrapIndent::ExtraOne,
+        _ => settings::SoftWrapIndent::Same,
+    };
     // `whiteSpaceShow` and `indentGuideLine` (`Parameters.cpp:7310`, `:7214`): off hides
     // whitespace entirely, as `showWSAndTab(false)` sets `SCWS_INVISIBLE` (ScintillaEditView.h:420).
     let view = |attr| field(config, "ScintillaPrimaryView", Some(attr)) == "show";
@@ -298,6 +307,7 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
         language.hard_tabs = Some(!replace);
         language.auto_indent = Some(indent);
         language.soft_wrap = Some(wrap);
+        language.soft_wrap_indent = Some(wrap_indent);
         language.show_whitespaces = Some(whitespace);
         language.indent_guides.get_or_insert_default().enabled = Some(guides);
         language.wrap_guides = Some(columns.clone());
@@ -1053,5 +1063,29 @@ mod tests {
             .unwrap_or([0, 0, 0]);
         let colour: gpui::Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
         assert_eq!(painted(&mut cx), Some((Some(colour), vec![0..4, 10..14])));
+    }
+
+    /// EDIT-WRAP-1: `lineWrapMethod` sets how a wrapped line's rows indent (`setWrapMode`,
+    /// `ScintillaEditView.h:411-415`): `aligned` (the default, and anything unknown) like the
+    /// line, `default` from the left edge, `indent` one level past the line.
+    #[test]
+    fn line_wrap_method_maps_to_zed() {
+        let mut config = Config::default();
+        let indent = |config: &Config| {
+            mapped(config, &shipped_langs())
+                .project
+                .all_languages
+                .defaults
+                .soft_wrap_indent
+        };
+        assert_eq!(indent(&config), Some(settings::SoftWrapIndent::Same));
+        for (raw, expected) in [
+            ("default", settings::SoftWrapIndent::None),
+            ("indent", settings::SoftWrapIndent::ExtraOne),
+            ("aligned", settings::SoftWrapIndent::Same),
+        ] {
+            assert!(config.set("ScintillaPrimaryView", Some("lineWrapMethod"), raw));
+            assert_eq!(indent(&config), Some(expected), "{raw}");
+        }
     }
 }

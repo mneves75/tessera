@@ -2101,6 +2101,11 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "ScintillaPrimaryView",
+        Some("lineWrapMethod"),
+        "applied: wrapped rows start at the edge, at the line's indent or one level past it (EDIT-WRAP-1, `preferences::tests::line_wrap_method_maps_to_zed`)",
+    ),
+    (
         "MISC",
         Some("backSlashIsEscapeCharacterForSql"),
         "applied: the SQL lexer's `sql.backslash.escapes`, every open document restyled (LEX-SQL-1, `highlight::tests::the_sql_backslash_option_restyles_open_documents`)",
