@@ -268,7 +268,11 @@ an exclusive rename at 0600 (SES-EX-1), and `backup/` is set to 0700 each time (
 Every read, write, removal and permission change of `backup/` and `session.xml` goes through
 the settings door (`safe_save::settings::Root`, 03-editing.md), never by path, so a link there
 is refused and never written through. A moment that finds the previous one still writing is skipped.
-When a payload was created or deleted, `session.xml` is rewritten after the payloads are on
+A payload is the document's own bytes (SES-SNAP-1), except a code page
+document's, which is its text as UTF-8 (config.md CFG-DEV-10); a payload that would not read back
+as the document's text is not written, and quit then asks about that document
+(`a_code_page_document_snapshots_and_restores_every_character`,
+`quit_asks_about_a_document_its_payload_would_not_give_back`). When a payload was created or deleted, `session.xml` is rewritten after the payloads are on
 disk, through SES-EX-2's step 1 and the door. The rebuilt session names each window's first
 pane the main view and any other the sub view. Its entries carry no origin, so per-entry
 unknown XML is dropped (open: launch restore does not pass origins through). The settings

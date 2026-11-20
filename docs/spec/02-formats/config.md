@@ -132,6 +132,20 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   always drawn as their abbreviation ("TAG" for a tag), against Trojan Source (CVE-2021-42574);
   a character Tessera gives no label keeps Zed's visible placeholder rather than Scintilla's
   plain glyph (VIEW-NPC-1 in [06-commands.md](../06-commands.md)).
+- **CFG-DEV-10.** A snapshot of a code page document stores its text as UTF-8, in its own line
+  endings, and `session.xml`'s `encoding` names the code page; launch restore reads it as UTF-8
+  into the document, unsaved, in that code page. Notepad++ converts the payload into the code page
+  (`Buffer.cpp:1365-1380`), which turns a character the code page lacks into another, so an
+  unsaved "€✓" in a cp1252 document came back as "€?". Main-session decision, 2026-11-20. A
+  payload that would not read back as its document's text is not written, and quit asks about
+  that document (session.md, Snapshots). Payloads stay Tessera's own: their paths are this Mac's,
+  which Notepad++ never reads.
+- **CFG-DEV-11.** Replace in Files leaves a closed file as it is when its code page lacks a
+  character of the replaced text, and lists it as not replaced with the reason (04-search.md).
+  Notepad++ saves it with the code page's best fit or default character (`saveBuffer`,
+  `Notepad_plus.cpp:2139`; `Buffer.cpp:1623-1638`). This follows Tessera's rule that no save
+  writes a substitute unasked (05-encodings.md ENC-SAVE-1, MAC-SAVE-1); a closed file has no
+  one to ask. Main-session decision, 2026-11-20.
 - `DockingManager` is kept as written: Tessera has no docking panels to write it from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.

@@ -280,6 +280,9 @@ pub(crate) enum ReplacedIn {
         /// The files left alone because they are reached through a link, at their name or as a
         /// folder, their folder changed after the read, or someone claims them.
         skipped: Vec<PathBuf>,
+        /// The files left as they are because the replaced text cannot be written in their
+        /// format, with the reason (CFG-DEV-11).
+        not_replaced: Vec<(PathBuf, String)>,
     },
     Failed(Error),
 }
@@ -322,6 +325,7 @@ pub(crate) fn replace_in_open_documents(
         count: total,
         open: Vec::new(),
         skipped: Vec::new(),
+        not_replaced: Vec::new(),
     }
 }
 
@@ -396,10 +400,16 @@ pub(crate) fn replace_in_files(
             |_, _| {},
         );
         match done {
-            ReplacedIn::Done { count, skipped, .. } => ReplacedIn::Done {
+            ReplacedIn::Done {
+                count,
+                skipped,
+                not_replaced,
+                ..
+            } => ReplacedIn::Done {
                 count,
                 open: replaced_open,
                 skipped,
+                not_replaced,
             },
             failed => failed,
         }
@@ -439,6 +449,7 @@ fn replace_on_disk(
     mut at: impl FnMut(&Path, Moment),
 ) -> ReplacedIn {
     let mut skipped = Vec::new();
+    let mut not_replaced = Vec::new();
     for listed in on_disk {
         let path = listed.path;
         if listed.folder.linked() {
@@ -478,7 +489,11 @@ fn replace_on_disk(
             Ok(Rewrite::Skipped) => {
                 log::info!("Replace in Files: {path:?} does not load losslessly; not rewritten")
             }
-            Ok(Rewrite::Unchanged | Rewrite::Unencodable) => {}
+            Ok(Rewrite::Unencodable) => not_replaced.push((
+                path,
+                "the replacement cannot be written in its encoding".into(),
+            )),
+            Ok(Rewrite::Unchanged) => {}
             Err(error) => return ReplacedIn::Failed(error),
         }
     }
@@ -486,6 +501,7 @@ fn replace_on_disk(
         count: total,
         open: Vec::new(),
         skipped,
+        not_replaced,
     }
 }
 
@@ -879,12 +895,13 @@ mod tests {
     /// playing another program.
     fn replace_folder(root: &Path, at: &mut dyn FnMut(&Path, super::Moment)) -> super::ReplacedIn {
         let documents = std::sync::Arc::new(crate::documents::Documents::default());
-        replace_folder_with(&documents, root, at)
+        replace_folder_with(&documents, root, "zz", at)
     }
 
     fn replace_folder_with(
         documents: &std::sync::Arc<crate::documents::Documents>,
         root: &Path,
+        replacement: &str,
         at: &mut dyn FnMut(&Path, super::Moment),
     ) -> super::ReplacedIn {
         let options = npp_core::search::Options::default();
@@ -902,12 +919,50 @@ mod tests {
             listed,
             &super::Edit {
                 query: "ab",
-                replacement: "zz",
+                replacement,
                 options: &options,
             },
             0,
             |path, moment| at(path, moment),
         )
+    }
+
+    /// CFG-DEV-11: a closed file whose code page cannot hold the replacement is left
+    /// byte-identical and listed as not replaced, with the reason; a UTF-8 file beside it is
+    /// replaced. "é" as 0xE9 makes the file this Mac's ANSI code page, as in
+    /// `replace_writes_through_safe_save`; "✓" is in no single-byte code page.
+    #[test]
+    fn a_file_whose_code_page_lacks_the_replacement_is_not_replaced() {
+        let parent = tempfile::tempdir().expect("folder");
+        let root = parent.path().canonicalize().expect("canonical");
+        write(&root, "ansi.txt", b"caf\xE9 ab\n");
+        write(&root, "utf8.txt", b"ab\n");
+        let documents = std::sync::Arc::new(crate::documents::Documents::default());
+        let done = replace_folder_with(&documents, &root, "✓", &mut |_, _| {});
+        assert_eq!(
+            std::fs::read(root.join("ansi.txt")).expect("read"),
+            b"caf\xE9 ab\n"
+        );
+        assert_eq!(
+            std::fs::read(root.join("utf8.txt")).expect("read"),
+            "✓\n".as_bytes()
+        );
+        let super::ReplacedIn::Done {
+            count,
+            not_replaced,
+            ..
+        } = done
+        else {
+            panic!("the replace failed");
+        };
+        assert_eq!(count, 1);
+        assert_eq!(
+            not_replaced,
+            [(
+                root.join("ansi.txt"),
+                "the replacement cannot be written in its encoding".to_owned()
+            )]
+        );
     }
 
     /// A file Zed starts loading a buffer for after the walk listed it is claimed (ADR 0018,
@@ -922,7 +977,7 @@ mod tests {
         let claimed = root.join("a.txt");
         let documents = std::sync::Arc::new(crate::documents::Documents::default());
         let mut load = None;
-        let done = replace_folder_with(&documents, &root, &mut |path, moment| {
+        let done = replace_folder_with(&documents, &root, "zz", &mut |path, moment| {
             if moment == super::Moment::Read && path == claimed {
                 load = Some(documents.loading(&claimed));
             }

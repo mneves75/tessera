@@ -89,3 +89,24 @@ fn lossy_file_is_not_rewritten() {
         Ok(Rewrite::Skipped)
     );
 }
+
+/// CFG-DEV-11: a replacement the file's code page cannot hold is never written with another
+/// character in its place (ENC-SAVE-1's refuse-don't-substitute rule for saves, MAC-SAVE-1):
+/// the file is `Unencodable` and left as it is. Notepad++ saves it with the code page's best fit
+/// or default character (`Notepad_plus.cpp:2139`, `Buffer.cpp:1623-1638`).
+#[test]
+fn a_replacement_the_code_page_cannot_hold_is_not_written() {
+    let bytes = b"caf\xE9 \x80\r\n";
+    assert_eq!(
+        replace(bytes, &load(), "café", "✓", &Options::default()),
+        Ok(Rewrite::Unencodable)
+    );
+    // One it can hold is written.
+    assert_eq!(
+        replace(bytes, &load(), "café", "thé", &Options::default()),
+        Ok(Rewrite::Replaced {
+            bytes: b"th\xE9 \x80\r\n".to_vec(),
+            count: 1
+        })
+    );
+}

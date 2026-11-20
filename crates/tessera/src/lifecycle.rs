@@ -199,7 +199,7 @@ fn payloads_hold_every_text(cx: &mut App) -> Task<bool> {
         let Some((Some(format), _)) = documents.format_of(&buffer, cx) else {
             return Task::ready(false);
         };
-        let Ok(bytes) = doc::encode(&payload.written.text(), &format) else {
+        let Ok(bytes) = payload_bytes(&payload.written.text(), &format) else {
             return Task::ready(false);
         };
         expected.push((Path::new(BACKUP).join(&payload.name), bytes));
@@ -372,9 +372,7 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
         ) else {
             continue;
         };
-        // SES-SNAP-1: the document's bytes in its own format; `uniUTF8_NoBOM` is written as
-        // `uni8Bit`, a straight copy (`Buffer.cpp:1303-1304`), which `doc::encode` already does.
-        match doc::encode(&written.text(), &format) {
+        match payload_bytes(&written.text(), &format) {
             Ok(bytes) => jobs.push(Job {
                 buffer: id,
                 file_name: Path::new(&name)
@@ -803,8 +801,9 @@ async fn open_session(
                     .timer(Duration::from_millis(10))
                     .await;
             }
-            let encoding = page.map_or(doc::Encoding::Undecided, doc::Encoding::CodePage);
-            match doc::decode(&bytes, encoding) {
+            // CFG-DEV-10: a code page document's payload is UTF-8; its text goes in unsaved, and
+            // the document keeps the code page the reload gave it.
+            match doc::decode(&bytes, payload_encoding(page)) {
                 Ok((text, _)) => cx.update(|_, cx| {
                     buffer.update(cx, |buffer, cx| {
                         let end = buffer.len();
@@ -1034,6 +1033,40 @@ fn scroll_to_line(
     let row = point.to_display_point(&display).row().0;
     let x = editor.scroll_position(cx).x;
     editor.set_scroll_position(gpui::point(x, f64::from(row)), window, cx);
+}
+
+/// SES-SNAP-1's payload bytes for `text` in `format`, only when restore gives `text` back from
+/// them. A Unicode document's are its own bytes; `uniUTF8_NoBOM` is written as `uni8Bit`, a
+/// straight copy (`Buffer.cpp:1303-1304`), which `doc::encode` already does. A code page
+/// document's are its text as UTF-8 in its own line endings, its code page in `session.xml`'s
+/// `encoding` (CFG-DEV-10): Notepad++ converts the payload into the code page
+/// (`Buffer.cpp:1365-1380`), which turns a character the code page lacks into another.
+fn payload_bytes(text: &str, format: &doc::Format) -> Result<Vec<u8>> {
+    let bytes = match format.code_page {
+        Some(_) => doc::encode(
+            text,
+            &doc::Format {
+                mode: doc::UniMode::Utf8NoBom,
+                code_page: None,
+                ..format.clone()
+            },
+        )?,
+        None => doc::encode(text, format)?,
+    };
+    match doc::decode(&bytes, payload_encoding(format.code_page)) {
+        Ok((back, _)) if back == text => Ok(bytes),
+        _ => Err(anyhow::anyhow!(
+            "its payload would not read back as its text"
+        )),
+    }
+}
+
+/// How restore reads a payload of a document whose `session.xml` entry names code page `page`.
+fn payload_encoding(page: Option<npp_core::codepage::CodePage>) -> doc::Encoding {
+    match page {
+        Some(_) => doc::Encoding::Utf8,
+        None => doc::Encoding::Undecided,
+    }
 }
 
 /// A payload's name and bytes, when `written` names a file right inside the settings folder's
@@ -1428,7 +1461,7 @@ mod tests {
         let code = source.split("#[cfg(test)]").next().expect("code");
         for call in [
             "std::fs",
-            "File::",
+            "fs::File",
             "OpenOptions",
             "DirBuilder",
             "set_permissions",
@@ -1538,6 +1571,9 @@ mod tests {
                 return value;
             }
             std::thread::sleep(Duration::from_millis(10));
+            // The test clock moves only when told: a wait on a timer (a reload's end, a
+            // snapshot still writing) needs it.
+            cx.executor().advance_clock(Duration::from_millis(10));
         }
         panic!("never finished");
     }
@@ -1563,6 +1599,144 @@ mod tests {
                 })
             })
         }
+    }
+
+    impl Rig {
+        /// The next launch: a fresh lifecycle over the same settings folder restores the last
+        /// session into a new, empty window, and every window before goes without a question,
+        /// as a crash or an agreed quit leaves them.
+        async fn relaunch(&self, cx: &mut TestAppContext) {
+            let before = cx.update(|cx| cx.windows());
+            let settings = self.settings.path().canonicalize().expect("canonical");
+            cx.update(|cx| init(settings, false, cx));
+            let app_state = cx.update(|cx| workspace::AppState::global(cx));
+            cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+                .await
+                .expect("window");
+            for window in before {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+            cx.run_until_parked();
+            unasked(cx.update(|cx| restore_at_launch(false, cx)), cx);
+        }
+
+        /// Sets document `index` to code page `number`, as Encoding > Character sets does, and
+        /// waits for its reload.
+        fn set_code_page(&self, index: usize, number: u32, cx: &mut TestAppContext) {
+            let buffer = self.buffer(index, cx);
+            let page = npp_core::codepage::CodePage::new(number).expect("a code page");
+            let window = cx
+                .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+                .expect("window");
+            window
+                .update(cx, |multi, window, cx| {
+                    multi.workspace().update(cx, |workspace, cx| {
+                        crate::documents::run_encoding(
+                            workspace,
+                            buffer.clone(),
+                            crate::documents::EncodingCommand::CharacterSet(page),
+                            window,
+                            cx,
+                        )
+                    })
+                })
+                .expect("window");
+            for _ in 0..400 {
+                cx.run_until_parked();
+                let done = cx.update(|cx| {
+                    crate::documents::global(cx)
+                        .is_some_and(|documents| !documents.reinterpreting(buffer.entity_id()))
+                });
+                if done {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the reload never ended");
+        }
+
+        /// The code page of the document showing `path`.
+        fn code_page_of(&self, path: &Path, cx: &mut TestAppContext) -> Option<u32> {
+            cx.update(|cx| {
+                let documents = crate::documents::global(cx)?;
+                let buffer = open_buffers(cx).into_iter().find(|buffer| {
+                    buffer
+                        .read(cx)
+                        .file()
+                        .and_then(|file| file.as_local())
+                        .is_some_and(|file| file.abs_path(cx) == path)
+                })?;
+                let (format, _) = documents.format_of(&buffer, cx)?;
+                Some(format?.code_page?.number())
+            })
+        }
+    }
+
+    /// A document whose payload would not give its text back is never trusted to one: quit asks
+    /// about it (`NppIO.cpp:1241`), and Cancel keeps the app. A leading U+FEFF in a UTF-8
+    /// document without a BOM would read back as a BOM, and the character would be gone.
+    #[gpui::test]
+    async fn quit_asks_about_a_document_its_payload_would_not_give_back(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        rig.buffer(0, cx).update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "\u{FEFF}")], None, cx);
+        });
+        let quitting = cx.update(quit);
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| *into.borrow_mut() = Some(quitting.await))
+            .detach();
+        let mut asked = false;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                asked = true;
+                cx.simulate_prompt_answer("Cancel");
+            }
+            if done.borrow().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(asked, "the document was asked about");
+        assert_eq!(
+            done.borrow_mut().take(),
+            Some(false),
+            "Cancel keeps the app"
+        );
+        assert!(rig.payloads().is_empty(), "{:?}", rig.payloads());
+    }
+
+    /// CFG-DEV-10: a code page document's payload holds its text as UTF-8, its code page in
+    /// `session.xml`'s `encoding`, so "€✓" in a cp1252 document quits unasked with both, and the
+    /// next launch restores both, unsaved, in cp1252. Notepad++ writes the payload in the code
+    /// page (`Buffer.cpp:1365-1380`), where "✓" becomes "?".
+    #[gpui::test]
+    async fn a_code_page_document_snapshots_and_restores_every_character(cx: &mut TestAppContext) {
+        // 0x80 is "€" in cp1252; "✓" is not in it.
+        let rig = rig(&[("a.txt", b"\x80\r\n")], cx).await;
+        snapshots_on(cx);
+        rig.set_code_page(0, 1252, cx);
+        let path = rig.paths[0].clone();
+        assert_eq!(rig.text_of(&path, cx), Some(("€\n".into(), false)));
+        append(&rig.buffer(0, cx), "✓", cx);
+        assert!(unasked(cx.update(quit), cx), "the app may quit");
+        let session = rig.session();
+        let entry = &session.main_view.files[0];
+        assert_eq!(entry.encoding, 1252);
+        assert_eq!(
+            std::fs::read(&entry.backup_file_path).expect("payload"),
+            "€\r\n✓".as_bytes(),
+            "the payload is the text in UTF-8, in its line endings"
+        );
+        assert_eq!(std::fs::read(&path).expect("a"), b"\x80\r\n");
+
+        rig.relaunch(cx).await;
+        assert_eq!(rig.text_of(&path, cx), Some(("€\n✓".into(), true)));
+        assert_eq!(rig.code_page_of(&path, cx), Some(1252));
     }
 
     /// CFG-DEV-6: with the default preferences the timer's moment writes nothing; once the
