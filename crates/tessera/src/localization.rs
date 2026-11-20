@@ -328,6 +328,13 @@ const PROMPTS: &[(&str, &str, Source)] = {
         ),
         (
             "menus.rs",
+            "Save All: the question first",
+            Own(
+                "Notepad++'s DoSaveAllBox dialog (IDD_SAVEALL, Notepad_plus.cpp:2630-2650), not a MessageBox",
+            ),
+        ),
+        (
+            "menus.rs",
             "Quit: a save refused",
             Own(
                 "the refused save's own reason (K1-K10); Notepad++'s FileLockedWarning names another cause",
