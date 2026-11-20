@@ -164,11 +164,16 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   Incremental Search field focused undoes the document), and no app-wide or view setting (Show
   Whitespace, Show End of Line, wrap, zoom) or tab order is reachable. It is not recorded into a
   macro. Anything else is refused with an error naming the command. A command added after M8
-  is off until it is classified here and passes `menu_commands_stay_inside_the_document`.
+  is off until it is classified here and passes `menu_commands_stay_inside_the_document`. Of
+  waves A, B and C1, only Insert Date Time (customized) is on. Comment/Uncomment's five edit in
+  memory but stay off until that test's documents have comment symbols (on plain text they do
+  nothing, so the test would prove nothing); the others write files, reach out, change
+  settings or view state, or act on app-wide state (macros, the Shortcut Mapper).
 
 There is no call that writes a file: a plugin changes a document, which reaches disk through
 `safe_save` when the user saves. Tests: `host_calls_are_answered_and_unknown_ones_refused`,
 `opening_and_reading_a_file_needs_the_user`, `plugins_run_only_in_memory_commands`,
+`a_plugin_inserts_the_customized_date`,
 `the_plugin_command_list_is_in_memory_only`, `a_recreated_slot_is_a_new_run`,
 `another_plugin_cannot_read_a_document_while_it_opens`, `menu_commands_stay_inside_the_document`,
 `allow_once_grants_a_document_another_run_owns`, `a_consent_answered_after_its_run_stopped_opens_nothing`,

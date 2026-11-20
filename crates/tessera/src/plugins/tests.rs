@@ -649,6 +649,37 @@ async fn plugins_run_only_in_memory_commands(cx: &mut TestAppContext) {
     }
 }
 
+/// Edit > Insert > Date Time (customized) is an in-memory edit (wave B, EDIT-DATE-1): a plugin
+/// may run it, and it replaces the selection of the plugin's document with config.xml's format
+/// (`yyyy-MM-dd HH:mm:ss` when none is set).
+#[gpui::test]
+async fn a_plugin_inserts_the_customized_date(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let editor = active_editor(&mut booted);
+    let buffer = booted.buffer.clone();
+    let cx = &mut booted.cx;
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(5)])
+            });
+        })
+    });
+    let answer = call(
+        cx,
+        "upper",
+        "menuCommand",
+        json!({"id": command_value("IDM_EDIT_INSERT_DATETIME_CUSTOMIZED")}),
+    );
+    assert_eq!(answer, json!({"ok": null}));
+    let text = buffer.read_with(cx, |b, _| b.text());
+    let shape: String = text
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect();
+    assert_eq!(shape, "0000-00-00 00:00:00 world\nline two\n");
+}
+
 /// Every command a plugin may run is a menu command that edits or views the active document.
 #[test]
 fn the_plugin_command_list_is_in_memory_only() {
@@ -1068,7 +1099,9 @@ fn menu_comparable(
             lines.join("\n")
         }
         "IDM_EDIT_RANDOMCASE" => text.to_lowercase(),
-        "IDM_EDIT_INSERT_DATETIME_SHORT" | "IDM_EDIT_INSERT_DATETIME_LONG" => text
+        "IDM_EDIT_INSERT_DATETIME_SHORT"
+        | "IDM_EDIT_INSERT_DATETIME_LONG"
+        | "IDM_EDIT_INSERT_DATETIME_CUSTOMIZED" => text
             .chars()
             .map(|c| if c.is_ascii_digit() { '0' } else { c })
             .collect(),
