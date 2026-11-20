@@ -152,7 +152,7 @@ impl DocumentListPanel {
                     item: item.item_id(),
                     row: dl::row(&full),
                     current: pane == active_pane && active == Some(item.item_id()),
-                    colour: crate::commands::tab_colours::tint(item.item_id(), false, cx).0,
+                    colour: crate::commands::tab_colours::individual(item.item_id(), false, cx),
                 });
             }
         }
@@ -670,7 +670,7 @@ mod tests {
 
         for item in [zeta, alpha] {
             cx.update(|_, cx| crate::commands::tab_colours::set_colour(item, Some(2), cx));
-            let fill = cx.update(|_, cx| crate::commands::tab_colours::tint(item, false, cx).0);
+            let fill = cx.update(|_, cx| crate::commands::tab_colours::individual(item, false, cx));
             assert!(fill.is_some());
             let listed = rows(cx);
             let row = listed.iter().find(|row| row.1 == item).expect("listed");

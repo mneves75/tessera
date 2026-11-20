@@ -41,6 +41,11 @@ pub struct Tab {
     tint: (Option<Hsla>, Option<Hsla>),
 }
 
+/// Tessera: tabs and their bar are drawn taller (Notepad++'s `TabBar reduce` off).
+pub struct LargeTabs;
+
+impl gpui::Global for LargeTabs {}
+
 impl Tab {
     pub fn new(id: impl Into<ElementId>) -> Self {
         let id = id.into();
@@ -85,11 +90,18 @@ impl Tab {
     }
 
     pub fn content_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx) - px(1.)
+        Tab::container_height(cx) - px(1.)
     }
 
+    /// Tessera: with [`LargeTabs`] set, taller in Notepad++'s proportion (`g_TabHeightLarge`
+    /// 25 over `g_TabHeight` 22).
     pub fn container_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx)
+        let height = DynamicSpacing::Base32.px(cx);
+        if cx.has_global::<LargeTabs>() {
+            (height * 25. / 22.).round()
+        } else {
+            height
+        }
     }
 }
 

@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use gpui::{App, Context, EntityId, Global, Hsla, Window};
+use npp_core::tab_bar::Look;
 use npp_core::theme::{TAB_COLOURS, tab_colour, tab_hues};
 use theme::ActiveTheme as _;
 use workspace::Workspace;
@@ -31,13 +32,63 @@ struct TabColours(HashMap<EntityId, usize>);
 
 impl Global for TabColours {}
 
-/// Installs the tint every pane asks for when it draws a tab.
+/// Installs the tint every pane asks for when it draws a tab, and the tab bar's behavior from
+/// config.xml's `TabBar` (VIEW-TABBAR-1), again whenever the preferences change.
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(TabColours::default());
-    cx.set_global(workspace::TabTint(Box::new(|item, active, cx| {
-        tint(item.item_id(), active, cx)
+    cx.set_global(workspace::TabTint(Box::new(|item, active, focused, cx| {
+        tint(item.item_id(), active, focused, cx)
     })));
+    apply_look(cx);
+    cx.observe_global::<crate::preferences::Preferences>(apply_look)
+        .detach();
 }
+
+/// config.xml's `TabBar` and `darkTabUseTheme`, Notepad++'s defaults without preferences.
+pub(crate) fn look(cx: &App) -> Look {
+    cx.try_global::<crate::preferences::Preferences>()
+        .map_or_else(
+            || Look::from_config(&Default::default()),
+            |preferences| Look::from_config(&preferences.config),
+        )
+}
+
+/// Gives the panes the tab bar's behavior; `reduce` off draws the taller tabs.
+fn apply_look(cx: &mut App) {
+    let look = look(cx);
+    if cx
+        .try_global::<Applied>()
+        .is_some_and(|applied| applied.0 == look)
+    {
+        return;
+    }
+    let len = look.compact_label_len;
+    cx.set_global(workspace::TabBarLook {
+        drag_and_drop: look.drag_and_drop,
+        pin_button: look.pin_button,
+        show_only_pinned_button: look.show_only_pinned_button,
+        double_click_to_close: look.double_click_to_close,
+        label: (len > 0).then(|| {
+            std::rc::Rc::new(move |title: &str| {
+                npp_core::tab_bar::compact_label(title, len).map(Into::into)
+            }) as std::rc::Rc<dyn Fn(&str) -> Option<gpui::SharedString>>
+        }),
+    });
+    if look.reduce {
+        if cx.has_global::<ui::LargeTabs>() {
+            cx.remove_global::<ui::LargeTabs>();
+        }
+    } else {
+        cx.set_global(ui::LargeTabs);
+    }
+    cx.set_global(Applied(look));
+    cx.refresh_windows();
+}
+
+/// The look last given to the panes.
+struct Applied(Look);
+
+impl Global for Applied {}
 
 /// The colour the tab of `item` holds.
 pub(crate) fn colour(item: EntityId, cx: &App) -> Option<usize> {
@@ -54,14 +105,13 @@ pub(crate) fn set_colour(item: EntityId, colour: Option<usize>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// `TabBar::drawItem` (`TabBar.cpp:1535-1600`): an inactive tab with a colour is filled with its
-/// hue as it is; the active one keeps its background and its top bar takes the saturated hue
-/// (`getIndividualTabColor`, `Parameters.cpp:9440-9466`). Hues come from the appearance's styles
-/// (`initTabCustomColors`, `Parameters.cpp:9361-9426`).
-pub(crate) fn tint(item: EntityId, active: bool, cx: &App) -> (Option<Hsla>, Option<Hsla>) {
-    let Some(index) = colour(item, cx) else {
-        return (None, None);
-    };
+fn rgb([r, g, b]: [u8; 3]) -> Hsla {
+    gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
+/// The hue of the colour the tab of `item` holds, saturated when `focused`.
+pub(crate) fn individual(item: EntityId, focused: bool, cx: &App) -> Option<Hsla> {
+    let index = colour(item, cx)?;
     let dark = matches!(cx.theme().appearance, theme::Appearance::Dark);
     let files = cx
         .try_global::<crate::themes::Themes>()
@@ -69,13 +119,59 @@ pub(crate) fn tint(item: EntityId, active: bool, cx: &App) -> (Option<Hsla>, Opt
     let stylers = files
         .and_then(|files| if dark { &files.dark } else { &files.light }.as_ref())
         .map(|file| &file.stylers);
-    let [r, g, b] = tab_colour(tab_hues(stylers, dark)[index], dark, active);
-    let colour: Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
+    Some(rgb(tab_colour(
+        tab_hues(stylers, dark)[index],
+        dark,
+        focused,
+    )))
+}
+
+/// `TabBar::drawItem` (`TabBar.cpp:1448-1600`) as a background and a top bar.
+///
+/// The active tab keeps its background; with `drawTopBar` its top bar is the tab's colour, the
+/// saturated hue while its view has the focus (`getIndividualTabColor`, `Parameters.cpp:9440-9466`),
+/// or *Active tab focused indicator* / *unfocused indicator* (`Notepad_plus.cpp:6705-6716`).
+/// An inactive tab with a colour is filled with its hue; without one, with `drawInactiveTab`,
+/// with *Inactive tabs*' background, except in dark mode with `darkTabUseTheme` off, where dark
+/// mode's colour is the theme's own (`TabBar.cpp:1459-1464`); without `drawInactiveTab`, with
+/// the active tab's. Hues come from the appearance's styles (`initTabCustomColors`,
+/// `Parameters.cpp:9361-9426`).
+pub(crate) fn tint(
+    item: EntityId,
+    active: bool,
+    focused: bool,
+    cx: &App,
+) -> (Option<Hsla>, Option<Hsla>) {
+    let look = look(cx);
+    let dark = matches!(cx.theme().appearance, theme::Appearance::Dark);
+    let individual = individual(item, active && focused, cx);
+    let widget = |name: &str, background: bool, default: [u8; 3]| {
+        let style = crate::highlight::widget(name, cx);
+        let colour = style.and_then(|style| if background { style.bg } else { style.fg }.rgb());
+        rgb(colour.unwrap_or(default))
+    };
     if active {
-        (None, Some(colour))
-    } else {
-        (Some(colour), None)
+        let bar = look.draw_top_bar.then(|| {
+            individual.unwrap_or_else(|| {
+                if focused {
+                    widget("Active tab focused indicator", false, [0xFA, 0xAA, 0x3C])
+                } else {
+                    widget("Active tab unfocused indicator", false, [0xFA, 0xD2, 0x96])
+                }
+            })
+        });
+        return (None, bar);
     }
+    let fill = if individual.is_some() {
+        individual
+    } else if !look.draw_inactive_tab {
+        Some(cx.theme().colors().tab_active_background)
+    } else if dark && !look.dark_tab_use_theme {
+        None
+    } else {
+        Some(widget("Inactive tabs", true, [0xC0, 0xC0, 0xC0]))
+    };
+    (fill, None)
 }
 
 /// `NppCommands.cpp:1307-1325`: the active tab of the active view takes the colour, or loses it.
@@ -99,7 +195,7 @@ pub(crate) fn run(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use gpui::TestAppContext;
+    use gpui::{BorrowAppContext as _, TestAppContext};
 
     use super::super::file::tests::{run, window_with_files};
     use super::*;
@@ -117,14 +213,16 @@ mod tests {
         let seen: Seen = Arc::default();
         let record = seen.clone();
         cx.update(|cx| {
-            cx.set_global(workspace::TabTint(Box::new(move |item, active, cx| {
-                let tinted = tint(item.item_id(), active, cx);
-                record
-                    .lock()
-                    .expect("lock")
-                    .push((item.item_id(), active, tinted));
-                tinted
-            })))
+            cx.set_global(workspace::TabTint(Box::new(
+                move |item, active, focused, cx| {
+                    let tinted = tint(item.item_id(), active, focused, cx);
+                    record
+                        .lock()
+                        .expect("lock")
+                        .push((item.item_id(), active, tinted));
+                    tinted
+                },
+            )))
         });
         let items: Vec<EntityId> = workspace.read_with(cx, |workspace, cx| {
             workspace
@@ -176,7 +274,14 @@ mod tests {
         let tabs = drawn(0, cx);
         let (dark, fill) = expected(false, cx);
         assert!(tabs.contains(&(b, false, (Some(fill), None))), "{tabs:?}");
-        assert!(tabs.contains(&(a, true, (None, None))), "{tabs:?}");
+        // Uncoloured, the active tab has Notepad++'s indicator as its top bar (drawTopBar).
+        assert!(
+            tabs.iter().any(|(item, active, (fill, bar))| *item == a
+                && *active
+                && fill.is_none()
+                && bar.is_some()),
+            "{tabs:?}"
+        );
         if !dark {
             assert_eq!(
                 Hsla::from(gpui::rgb(0xDBF3CB)).to_rgb(),
@@ -186,17 +291,189 @@ mod tests {
         }
 
         let tabs = drawn(1, cx);
-        let (_, bar) = expected(true, cx);
-        assert!(tabs.contains(&(b, true, (None, Some(bar)))), "{tabs:?}");
-        assert!(tabs.contains(&(a, false, (None, None))), "{tabs:?}");
+        let (_, saturated) = expected(true, cx);
+        let (_, pale) = expected(false, cx);
+        assert!(
+            tabs.contains(&(b, true, (None, Some(saturated))))
+                || tabs.contains(&(b, true, (None, Some(pale)))),
+            "{tabs:?}"
+        );
+        let inactive = cx.update(|cx| tint(a, false, false, cx));
+        assert!(tabs.contains(&(a, false, inactive)), "{tabs:?}");
 
         run(cx, window, &workspace, "IDM_VIEW_TAB_COLOUR_NONE");
         assert_eq!(cx.update(|cx| colour(b, cx)), None);
         let tabs = drawn(1, cx);
-        assert!(tabs.contains(&(b, true, (None, None))), "{tabs:?}");
+        assert!(
+            !tabs
+                .iter()
+                .any(|(item, _, (_, bar))| *item == b
+                    && (*bar == Some(saturated) || *bar == Some(pale))),
+            "{tabs:?}"
+        );
 
         for name in STAYS_IN {
             assert!(!crate::plugins::PLUGIN_COMMANDS.contains(name), "{name}");
         }
+    }
+
+    fn prefer(entry: &str, attr: &str, raw: &str, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+                assert!(preferences.change(entry, Some(attr), raw));
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    /// VIEW-TABBAR-1, the tints: `drawTopBar` gives the active tab Notepad++'s indicator, the
+    /// focused one or the unfocused one; `drawInactiveTab` fills an inactive tab with
+    /// *Inactive tabs*' background (in light mode, or dark with `darkTabUseTheme`), and off with
+    /// the active tab's.
+    #[gpui::test]
+    async fn tab_tints_follow_draw_top_bar_and_draw_inactive_tab(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a\n"), ("b.txt", "b\n")]).await;
+        let item = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item(cx).expect("an item").item_id()
+        });
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let tinted = |active, focused, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| tint(item, active, focused, cx))
+        };
+        let widget = |name: &str, background: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let style = crate::highlight::widget(name, cx).expect("the style");
+                rgb(if background { style.bg } else { style.fg }
+                    .rgb()
+                    .expect("a colour"))
+            })
+        };
+        let focused = widget("Active tab focused indicator", false, cx);
+        let unfocused = widget("Active tab unfocused indicator", false, cx);
+        assert_eq!(tinted(true, true, cx), (None, Some(focused)));
+        assert_eq!(tinted(true, false, cx), (None, Some(unfocused)));
+        let dark = cx.update(|_, cx| matches!(cx.theme().appearance, theme::Appearance::Dark));
+        let inactive = widget("Inactive tabs", true, cx);
+        if dark {
+            assert_eq!(tinted(false, true, cx), (None, None), "dark mode's own");
+            prefer("DarkMode", "darkTabUseTheme", "yes", cx);
+        }
+        assert_eq!(tinted(false, true, cx), (Some(inactive), None));
+        prefer("TabBar", "drawTopBar", "no", cx);
+        assert_eq!(tinted(true, true, cx), (None, None));
+        prefer("TabBar", "drawInactiveTab", "no", cx);
+        let active = cx.update(|_, cx| cx.theme().colors().tab_active_background);
+        assert_eq!(tinted(false, true, cx), (Some(active), None));
+    }
+
+    /// VIEW-TABBAR-1 through the vendored pane: every tab has a pin button that pins it
+    /// (`pinButton`), an unpinned one none with `showOnlyPinnedButton`; `reduce` off draws taller
+    /// tabs; `dragAndDrop` off keeps a dragged tab in place; `doubleClick2Close` closes the tab
+    /// double clicked; `tabCompactLabelLen` compacts the label (`Buffer.cpp:294-305`).
+    #[gpui::test]
+    async fn the_tab_bar_follows_config_xml(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]).await;
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let names = |cx: &mut gpui::VisualTestContext| {
+            pane.read_with(cx, |pane, cx| {
+                pane.items()
+                    .map(|item| item.tab_content_text(0, cx).to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let bounds = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds(selector)
+        };
+        assert!(
+            bounds("TAB-PIN-1", cx).is_some(),
+            "an unpinned tab's pin button"
+        );
+        let pin = bounds("TAB-PIN-0", cx).expect("the pin button");
+        cx.simulate_click(pin.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            pane.read_with(cx, |pane, _| pane.pinned_count() == 1),
+            "pinned"
+        );
+        prefer("TabBar", "showOnlyPinnedButton", "yes", cx);
+        assert!(
+            bounds("TAB-PIN-1", cx).is_none(),
+            "only pinned tabs have one"
+        );
+        assert!(bounds("TAB-PIN-0", cx).is_some());
+        prefer("TabBar", "pinButton", "no", cx);
+        assert!(bounds("TAB-PIN-0", cx).is_none(), "no pin buttons");
+
+        let short = bounds("TAB-1", cx).expect("a tab").size.height;
+        prefer("TabBar", "reduce", "no", cx);
+        let tall = bounds("TAB-1", cx).expect("a tab").size.height;
+        assert!(tall > short, "{tall:?} > {short:?}");
+
+        let drag = |cx: &mut gpui::VisualTestContext| {
+            let from = bounds("TAB-1", cx).expect("a tab").center();
+            let to = bounds("TAB-2", cx).expect("a tab").center();
+            cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+            for step in 1..=10 {
+                let at = from + (to - from) * (step as f32 / 10.);
+                cx.simulate_mouse_move(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+            }
+            cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let before = names(cx);
+        prefer("TabBar", "dragAndDrop", "no", cx);
+        drag(cx);
+        assert_eq!(names(cx), before, "no drag");
+        prefer("TabBar", "dragAndDrop", "yes", cx);
+        drag(cx);
+        assert_ne!(names(cx), before, "dragged");
+
+        prefer("TabBar", "doubleClick2Close", "yes", cx);
+        let count = names(cx).len();
+        let tab = bounds("TAB-2", cx).expect("a tab").center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: tab,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: tab,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+        });
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: tab,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: tab,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+        });
+        cx.run_until_parked();
+        assert_eq!(names(cx).len(), count - 1, "the double click closed it");
+
+        prefer("TabBar", "tabCompactLabelLen", "4", cx);
+        let label = cx.update(|_, cx| {
+            cx.global::<workspace::TabBarLook>()
+                .label
+                .as_ref()
+                .and_then(|label| label("abcdef.txt"))
+        });
+        assert_eq!(label.as_deref(), Some("a..."));
     }
 }

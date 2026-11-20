@@ -218,20 +218,20 @@ field changes in Tessera.
 | ToolBar | `fluentMono` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
 | ToolBar | (text) | one of `small` `large` `small2` `large2` `standard`, else `standard` | `standard` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
 | StatusBar | (text) | `show`/`hide`, else kept | `show` | `Parameters.cpp:6097` | `:7720` | applied: Zed's `status_bar.show`, hidden too while a window is in Post-It (test `tab_and_status_bar_fields_set_zeds_settings`) |
-| TabBar | `dragAndDrop` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `drawTopBar` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `drawInactiveTab` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `reduce` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `dragAndDrop` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | applied: `no` stops a tab being dragged (VIEW-TABBAR-1, `TabBar.cpp:883-888`; `the_tab_bar_follows_config_xml`) |
+| TabBar | `drawTopBar` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | applied: the active tab's top bar, the focused or unfocused indicator (VIEW-TABBAR-1, `TabBar.cpp:1545-1572`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`) |
+| TabBar | `drawInactiveTab` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | applied: inactive tabs take *Inactive tabs*' background, else the active tab's (VIEW-TABBAR-1, `TabBar.cpp:1575-1590`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`) |
+| TabBar | `reduce` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | applied: `no` draws taller tabs, 25 to 22 (VIEW-TABBAR-1, `Notepad_plus.cpp:466`; `the_tab_bar_follows_config_xml`) |
 | TabBar | `closeButton` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | applied: `no` is Zed's `show_close_button` `hidden` (test `tab_and_status_bar_fields_set_zeds_settings`) |
-| TabBar | `pinButton` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `showOnlyPinnedButton` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `pinButton` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | applied: every tab has a pin button beside its close button (VIEW-TABBAR-1, `TabBar.cpp:1632-1700`; `the_tab_bar_follows_config_xml`) |
+| TabBar | `showOnlyPinnedButton` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | applied: only pinned tabs have a pin button (VIEW-TABBAR-1, `TabBar.cpp:1679-1683`; `the_tab_bar_follows_config_xml`) |
 | TabBar | `buttonsOninactiveTabs` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | applied: `yes` shows the close button on every tab (`always`), `no` on the active and the hovered tab (`TabBar.cpp:520-570`; test `tab_and_status_bar_fields_set_zeds_settings`) |
-| TabBar | `doubleClick2Close` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `vertical` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `multiLine` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `doubleClick2Close` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | applied: a double click on a tab closes it (VIEW-TABBAR-1, `TabBar.cpp:1215-1229`; `the_tab_bar_follows_config_xml`) |
+| TabBar | `vertical` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | per field (VIEW-TABBAR-1); `vertical` and `multiLine` are not applied: Zed's pane draws one row of tabs |
+| TabBar | `multiLine` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | per field (VIEW-TABBAR-1); `vertical` and `multiLine` are not applied: Zed's pane draws one row of tabs |
 | TabBar | `hide` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | applied: Zed's `tab_bar.show` (`Notepad_plus_Window.cpp:165-172`; test `tab_and_status_bar_fields_set_zeds_settings`) |
-| TabBar | `quitOnEmpty` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `tabCompactLabelLen` | clamped 0–257 | `0` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `quitOnEmpty` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | applied: closing the last document sends File > Exit through the quit sequence (VIEW-TABBAR-1, `NppIO.cpp:957-964`; `closing_the_last_document_quits_when_config_says`) |
+| TabBar | `tabCompactLabelLen` | clamped 0–257 | `0` | `Parameters.cpp:6115` | `:7729` | applied: a longer file name shows its first characters and `...` (VIEW-TABBAR-1, `Buffer.cpp:294-305`; `the_tab_bar_follows_config_xml`, `a_long_name_is_compacted`) |
 | ScintillaViewsSplitter | (text) | one of `vertical` `horizontal` | `vertical` | `Parameters.cpp:6354` | `:7751` | applied: Move and Clone open the sub view beside the main view (`vertical`) or below it (`horizontal`); Zed's split cannot be rotated, so the value is written back as read (test `the_sub_view_opens_where_the_splitter_says`) |
 | UserDefineDlg | `position` | `docked`/`undocked`, else kept; all or none | `docked` | `Parameters.cpp:6370` | `:7758` | kept, no effect on macOS: the UDL editor is a window, not a docked panel |
 | UserDefineDlg | (text) | `show`/`hide`, else kept; all or none | `hide` | `Parameters.cpp:6370` | `:7758` | kept, no effect on macOS: the UDL editor is a window, not a docked panel |
@@ -429,14 +429,14 @@ field changes in Tessera.
 | DarkMode | `darkTbFluentCustomColor` | int | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
 | DarkMode | `darkTbFluentMono` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
 | DarkMode | `darkTabIconSet` | 0–2, else kept | `2` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
-| DarkMode | `darkTabUseTheme` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `darkTabUseTheme` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | applied: in dark mode inactive tabs take *Inactive tabs*' background only when `yes` (VIEW-TABBAR-1, `TabBar.cpp:1459-1464`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`) |
 | DarkMode | `lightThemeName` | string, absent `` | "" | `Parameters.cpp:7040` | `:8224` | applied: the light styles are read from and saved to `themes/` under this name, `stylers.xml` when empty (STYLE-APPEAR-1, `npp_core::theme::tests::the_dark_mode_fields_choose_the_appearance_and_files`) |
 | DarkMode | `lightToolBarIconSet` | 0–4, else kept | `4` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
 | DarkMode | `lightTbFluentColor` | 0–9, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
 | DarkMode | `lightTbFluentCustomColor` | int | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
 | DarkMode | `lightTbFluentMono` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
 | DarkMode | `lightTabIconSet` | 0–2, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
-| DarkMode | `lightTabUseTheme` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `lightTabUseTheme` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7040` | `:8224` | kept: Notepad++ reads it only in dark mode (`NppDarkMode::useTabTheme`, `NppDarkMode.cpp:663-666`), so it changes nothing there either (VIEW-TABBAR-1) |
 | ColorPickerCustomColors | `color0` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
 | ColorPickerCustomColors | `color1` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
 | ColorPickerCustomColors | `color2` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |

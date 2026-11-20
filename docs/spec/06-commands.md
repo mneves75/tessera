@@ -416,6 +416,40 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   off takes no custom colour; the wrap mark is ↵,
   where Scintilla draws its own bent arrow.
 
+## The tab bar's settings (VIEW-TABBAR-1)
+
+config.xml's `TabBar` (`Parameters.cpp:6115-6167`; Preferences › Tab Bar) and `DarkMode
+darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
+`commands::tab_colours` through two hooks in the vendored `workspace` pane (`TabBarLook`,
+`TabTint`) and one in the vendored `ui` tab (`LargeTabs`); every change applies at once.
+
+- `dragAndDrop`: off, a tab cannot be dragged (`TabBar.cpp:883-888`).
+- `drawTopBar`: the active tab has a bar along its top, *Active tab focused indicator* while its
+  view has the focus and *Active tab unfocused indicator* otherwise (`TabBar.cpp:1545-1572`,
+  `Notepad_plus.cpp:6705-6716`), or its tab colour's hue; off, none, coloured or not.
+- `drawInactiveTab`: inactive tabs take *Inactive tabs*' background; off, the active tab's
+  (`TabBar.cpp:1575-1590`). A tab colour fills an inactive tab either way.
+- `darkTabUseTheme`: in dark mode the inactive tabs take *Inactive tabs*' background only when it
+  is on; off, dark mode's colour, which is Zed's dark theme's (`TabBar.cpp:1459-1464`).
+  `lightTabUseTheme` is read only in dark mode (`NppDarkMode::useTabTheme`, `NppDarkMode.cpp:663-666`),
+  so it changes nothing in Notepad++ or here.
+- `reduce`: off, tabs and their bar are taller in Notepad++'s proportion, 25 to 22
+  (`g_TabHeightLarge`, `Notepad_plus.cpp:466`).
+- `pinButton`: every tab has a pin button that pins or unpins it, next to its close button,
+  and a pinned tab can still be closed (`TabBar.cpp:1632-1700`); off, no tab has one.
+  `showOnlyPinnedButton`: an unpinned tab has none (`:1679-1683`, `:849-866`).
+- `doubleClick2Close`: a double click on a tab closes it, as its close button does
+  (`TCN_TABDELETE`, `TabBar.cpp:1215-1229`).
+- `quitOnEmpty`: closing the last document of the window sends File › Exit, Tessera's quit
+  sequence (`NppIO.cpp:957-964`; VIEW-QUIT-1), after the new document takes its place.
+- `tabCompactLabelLen`: a file name longer than it shows its first characters and `...`
+  (`_compactFileName`, `Buffer.cpp:294-305`, `PathCompactPathExW` on a bare name).
+- Departures: Notepad++ also draws the tab's text in *Active tab text* and *Inactive tabs*' colour,
+  and `reduce` changes the tab font too; Tessera keeps Zed's text colours and font. Shift+wheel
+  moving a tab (`TabBar.cpp:726-760`) has no Zed counterpart. Tests
+  `the_tab_bar_follows_config_xml`, `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`,
+  `closing_the_last_document_quits_when_config_says`, `npp_core::tab_bar` tests.
+
 ## Tab colours (VIEW-TABCOL-1)
 
 - **View › Tab › Apply Color 1–5** and **Remove Color** (`NppCommands.cpp:1307-1325`) give the
@@ -434,9 +468,8 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   (`Pane::render_tab` asks the `TabTint` global) with one hook each (portability ledger).
 - They are view state: `tessera-cli run` performs them (ADR 0021) and plugins may not
   (`plugins::PLUGIN_COMMANDS`).
-- Departures: Notepad++'s top bar uses the unsaturated hue when its view is not focused, and its
-  hovered inactive tab is drawn lighter; Tessera's bar is always saturated and Zed's hover is
-  kept. The Document List's colour (`setItemColor`) is not drawn. Tests
+- Departures: Notepad++'s hovered inactive tab is drawn lighter; Zed's hover is kept. The top
+  bar takes the unsaturated hue while its view is not focused, as in Notepad++. The Document List's colour (`setItemColor`) is not drawn. Tests
   `tab_colours_tint_inactive_tabs_and_bar_the_active_one`, `tab_colours_come_from_the_styles`,
   `a_saturated_tab_colour_and_the_default_hues`, `load_session_restores_view_state`.
 

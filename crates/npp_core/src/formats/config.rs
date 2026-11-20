@@ -1920,7 +1920,10 @@ const EFFECTS: &[(&str, &str)] = &[
         "StatusBar",
         "applied: Zed's `status_bar.show`, hidden too while a window is in Post-It (test `tab_and_status_bar_fields_set_zeds_settings`)",
     ),
-    ("TabBar", "kept, no effect yet: Zed draws the tabs"),
+    (
+        "TabBar",
+        "per field (VIEW-TABBAR-1); `vertical` and `multiLine` are not applied: Zed's pane draws one row of tabs",
+    ),
     (
         "ScintillaViewsSplitter",
         "applied: Move and Clone open the sub view beside the main view (`vertical`) or below it (`horizontal`); Zed's split cannot be rotated, so the value is written back as read (test `the_sub_view_opens_where_the_splitter_says`)",
@@ -2273,6 +2276,61 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "multiInst",
         Some("fuctionList"),
         "applied: under `-nosession`, the Function List reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "TabBar",
+        Some("dragAndDrop"),
+        "applied: `no` stops a tab being dragged (VIEW-TABBAR-1, `TabBar.cpp:883-888`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("drawTopBar"),
+        "applied: the active tab's top bar, the focused or unfocused indicator (VIEW-TABBAR-1, `TabBar.cpp:1545-1572`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`)",
+    ),
+    (
+        "TabBar",
+        Some("drawInactiveTab"),
+        "applied: inactive tabs take *Inactive tabs*' background, else the active tab's (VIEW-TABBAR-1, `TabBar.cpp:1575-1590`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`)",
+    ),
+    (
+        "TabBar",
+        Some("reduce"),
+        "applied: `no` draws taller tabs, 25 to 22 (VIEW-TABBAR-1, `Notepad_plus.cpp:466`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("pinButton"),
+        "applied: every tab has a pin button beside its close button (VIEW-TABBAR-1, `TabBar.cpp:1632-1700`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("showOnlyPinnedButton"),
+        "applied: only pinned tabs have a pin button (VIEW-TABBAR-1, `TabBar.cpp:1679-1683`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("doubleClick2Close"),
+        "applied: a double click on a tab closes it (VIEW-TABBAR-1, `TabBar.cpp:1215-1229`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("quitOnEmpty"),
+        "applied: closing the last document sends File > Exit through the quit sequence (VIEW-TABBAR-1, `NppIO.cpp:957-964`; `closing_the_last_document_quits_when_config_says`)",
+    ),
+    (
+        "TabBar",
+        Some("tabCompactLabelLen"),
+        "applied: a longer file name shows its first characters and `...` (VIEW-TABBAR-1, `Buffer.cpp:294-305`; `the_tab_bar_follows_config_xml`, `a_long_name_is_compacted`)",
+    ),
+    (
+        "DarkMode",
+        Some("darkTabUseTheme"),
+        "applied: in dark mode inactive tabs take *Inactive tabs*' background only when `yes` (VIEW-TABBAR-1, `TabBar.cpp:1459-1464`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`)",
+    ),
+    (
+        "DarkMode",
+        Some("lightTabUseTheme"),
+        "kept: Notepad++ reads it only in dark mode (`NppDarkMode::useTabTheme`, `NppDarkMode.cpp:663-666`), so it changes nothing there either (VIEW-TABBAR-1)",
     ),
     (
         "TabBar",
