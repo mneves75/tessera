@@ -768,7 +768,7 @@ pub(super) mod tests {
     /// A window on Tessera's own file system over this Mac's disk, as `main` opens one, with
     /// `paths` opened as tabs in order, the last one active. A second call opens another window
     /// in the same app.
-    async fn window_on_disk(
+    pub(in crate::commands) async fn window_on_disk(
         cx: &mut TestAppContext,
         paths: &[std::path::PathBuf],
     ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {

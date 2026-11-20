@@ -108,6 +108,8 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   quit asks about unsaved work by default (ADR 0015). A file that says `yes`, Notepad++'s own
   among them, turns snapshots on: quit then asks nothing and the unsaved text is restored at
   launch (VIEW-SNAP-1, VIEW-QUIT-1, VIEW-LAUNCH-1 in [03-editing.md](../03-editing.md)).
+- **CFG-DEV-7.** Encoding > ANSI is this Mac's Windows code page; recorded in
+  [05-encodings.md](../05-encodings.md) (ENC-SYS-1).
 - `DockingManager` is kept as written: Tessera has no docking panels to write it from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.

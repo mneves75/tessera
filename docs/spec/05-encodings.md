@@ -34,13 +34,32 @@ Unicode UTF-8 for worldwide language support"), [ADR 0006](../adr/0006-utf8-syst
   from the *default code page*, and the buffer keeps that code page (`Buffer.cpp:2309–2340`).
 - Pure ASCII gets code page 65001, which `resolveLoadedEncoding` turns into `uniUTF8_NoBOM` with no
   code page (`Buffer.cpp:2321–2322`, `1159–1175`). An empty file is UTF-8 (`Buffer.cpp:2205`).
-- *Encode in ANSI* and *Convert to ANSI* are disabled (`Notepad_plus.cpp:726–731`).
+- *Encode in ANSI* and *Convert to ANSI* use this Mac's ANSI code page (CFG-DEV-7 below), where
+  Notepad++ on a UTF-8 system disables them (`Notepad_plus.cpp:726–731`, `NppCommands.cpp:3002-3005`).
 - A new-document default of ANSI becomes UTF-8 with BOM, and "Apply to opened ANSI files" is off
   (`Parameters.cpp:6553–6571`).
 
 The *default code page* is `defaultCodepage()` (`Parameters.h:1706–1715`): Windows returns the
-system locale's ANSI code page. Tessera derives it from the first macOS preferred language, using
-Windows' locale defaults; a preference overrides it (M7).
+system locale's ANSI code page. Tessera loads with 1252 whatever this Mac's language
+(`crates/tessera/src/documents.rs`, `DEFAULT_CODE_PAGE`), so a file reads the same on every Mac.
+
+**CFG-DEV-7 — ANSI is this Mac's Windows code page** (main-session decision, 2026-11-19). On a
+UTF-8 system Notepad++ has no ANSI code page, so *Encode in ANSI* returns at once
+(`NppCommands.cpp:3002-3005`) and both ANSI items are disabled (`Notepad_plus.cpp:726–731`).
+Tessera performs them with the code page Windows gives the system locale of the first macOS
+preferred language (`NSLocale.preferredLanguages`; `npp_core::codepage::ansi_for_language`, table
+below):
+
+- *Encode in ANSI* (`IDM_FORMAT_ANSI`) is *Character sets* with that code page (ENC-MENU-1): the
+  same prompts, then the file read again in it; an untitled document just takes the code page.
+  Notepad++ without a code page only switches Scintilla's mode (`3091-3098`); Tessera's text is
+  Unicode, so the bytes are read again instead.
+- *Convert to ANSI* (`IDM_FORMAT_CONV2_ANSI`) does nothing on a document that has a code page
+  (`NppCommands.cpp:3216-3221`); otherwise the text is kept and written in that code page from
+  then on, an unsaved change with undo emptied (`3226-3229`, `3421-3424`), the path every
+  *Convert to* takes. A character the code page lacks takes its best fit or `?` on save, and the
+  save warns first (MAC-SAVE-1).
+- Tests: `ansi_code_page_follows_the_language`, `ansi_is_this_macs_code_page`.
 
 | Code page | Languages |
 |---|---|
@@ -240,7 +259,7 @@ Windows build; every row above stays unverified until its dump matches.
 
 *Encode in …* (`NppCommands.cpp:2995–3101`), `um` = the chosen mode:
 
-- *Encode in ANSI* is disabled (ENC-SYS-1).
+- *Encode in ANSI* reads the file again in this Mac's ANSI code page (CFG-DEV-7, ENC-SYS-1).
 - No code page on the buffer: if `um` differs from the current mode, set it; mark the buffer dirty
   unless the choice is *UTF-8* on a `uni8Bit` buffer. The text is not touched, nothing is reloaded,
   and dirty is never cleared (`3091–3098`).
@@ -258,7 +277,7 @@ prompts is left unchanged. The 46 code pages are in 16 groups as in `Notepad_plu
 
 *Convert to …* (`NppCommands.cpp:3203–3430`): converts the text to the target mode and marks the
 buffer dirty; undo is emptied and the save point itself is marked dirty (`3421–3424`), so typing and
-undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is disabled (ENC-SYS-1).
+undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* writes the text in this Mac's ANSI code page (CFG-DEV-7).
 
 Tessera marks a format change unsaved with the marker transaction of ENC-EX-8, forgotten at once so
 undo never reaches it; *Encode in* and *Character sets* forget all undo after their reload. Tests:

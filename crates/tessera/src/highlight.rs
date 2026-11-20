@@ -230,7 +230,7 @@ fn doc_lang(documents: &Documents, id: EntityId) -> Option<DocLang> {
 /// The document language of `buffer` and, for `LangType::User`, its UDL name; `None` for a
 /// buffer that is no document.
 pub(crate) fn document_language(buffer: EntityId, cx: &App) -> Option<(LangType, String)> {
-    doc_lang(&cx.global::<Highlighter>().documents, buffer)
+    doc_lang(&cx.try_global::<Highlighter>()?.documents, buffer)
 }
 
 /// The comment symbols of `buffer`'s document language (EDIT-CMT-1): langs.xml's `commentLine`,
@@ -571,6 +571,29 @@ pub fn set_language(
     let changes = cx.global::<Highlighter>().changes.clone();
     changes.update(cx, |_, cx| cx.notify());
     true
+}
+
+/// The UDL dialog changed the user-defined languages (UDL-DLG-4): documents in a renamed or
+/// removed one take its new name (`renamed`, empty when removed), and every editor is painted
+/// again from `udls`, so open documents of an edited language are re-highlighted
+/// (`setPropertyByCheck`, `UserDefineDialog.cpp:114-122`, `styleChange`).
+pub(crate) fn set_udls(udls: Vec<UserLang>, renamed: Option<(&str, &str)>, cx: &mut App) {
+    let Some(highlighter) = cx.try_global::<Highlighter>() else {
+        return;
+    };
+    if let Some((from, to)) = renamed {
+        highlighter.documents.rename_user_lang(from, to);
+    }
+    let current = &highlighter.defaults;
+    let defaults = Defaults {
+        langs: current.langs.clone(),
+        light: current.light.clone(),
+        dark: current.dark.clone(),
+        udls,
+    };
+    set_styles(defaults, cx);
+    let changes = cx.global::<Highlighter>().changes.clone();
+    changes.update(cx, |_, cx| cx.notify());
 }
 
 /// The language a file opens with, from its path (LANG-EXT-1..3, LANG-NAME-1; `Buffer.cpp:311-344`

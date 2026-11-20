@@ -42,6 +42,33 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 /// (ENC-SYS-1, `Parameters.h:1706-1715`).
 const DEFAULT_CODE_PAGE: u32 = 1252;
 
+/// Encoding > ANSI's code page (ENC-SYS-1, a CFG-DEV deviation): the one Windows gives the
+/// system locale of this Mac's first preferred language (`NSLocale.preferredLanguages`), 1252
+/// when there is none.
+pub(crate) fn ansi_code_page() -> CodePage {
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    let tag = autoreleasepool(|_| {
+        // SAFETY: Foundation calls with the argument and return types their selectors declare;
+        // UTF8String is read while the autorelease pool lives.
+        unsafe {
+            let languages: Retained<AnyObject> = msg_send![class!(NSLocale), preferredLanguages];
+            let first: Option<Retained<AnyObject>> = msg_send![&*languages, firstObject];
+            let first = first?;
+            let utf8: *const std::ffi::c_char = msg_send![&*first, UTF8String];
+            (!utf8.is_null()).then(|| {
+                std::ffi::CStr::from_ptr(utf8)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        }
+    })
+    .unwrap_or_default();
+    CodePage::new(npp_core::codepage::ansi_for_language(&tag))
+        .unwrap_or_else(|_| CodePage::new(DEFAULT_CODE_PAGE).expect("1252 has a table"))
+}
+
 /// How many of a buffer's latest texts a save may match (plan, "CR-only, lone CR, mixed").
 const SNAPSHOTS: usize = 8;
 
@@ -2196,6 +2223,11 @@ impl Documents {
             .then_some(Refusal::ReadOnlyFile(path))
     }
 
+    /// Whether Save refuses `buffer` (Notepad++'s `isReadOnly`).
+    pub(crate) fn is_read_only(&self, buffer: &Entity<Buffer>, cx: &App) -> bool {
+        self.read_only(buffer, cx).is_some()
+    }
+
     fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Option<Format>, bool)> {
         let snapshot = buffer.read(cx).text_snapshot();
         let state = self.lock();
@@ -2229,6 +2261,16 @@ impl Documents {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Every document in the user-defined language `from` takes `to` (`WM_RENAME_USERLANG`,
+    /// `NppBigSwitch.cpp:457-475`; `WM_REMOVE_USERLANG`, `:439-455`, passes an empty `to`).
+    pub fn rename_user_lang(&self, from: &str, to: &str) {
+        for document in self.lock().documents.values_mut() {
+            if document.language == LangType::User && document.user_name == from {
+                document.user_name = to.to_owned();
+            }
         }
     }
 
@@ -2643,6 +2685,9 @@ pub enum EncodingCommand {
     CharacterSet(CodePage),
     /// Convert to …: the same text, written in that mode (`NppCommands.cpp:3203-3430`).
     ConvertTo(UniMode),
+    /// Convert to ANSI: the same text, written in the ANSI code page (ENC-SYS-1); nothing on a
+    /// document that has a code page already (`NppCommands.cpp:3216-3231`).
+    ConvertToAnsi(CodePage),
 }
 
 /// The code page of an Encoding > Character sets command: `IDM_FORMAT_ENCODE` plus its row in
@@ -2698,6 +2743,21 @@ pub fn run_encoding(
                     documents.set_format(&buffer, mode, None, Change::UnsavedEmptyingUndo, cx)
                 }
                 None => {}
+            }
+            return;
+        }
+        EncodingCommand::ConvertToAnsi(page) => {
+            if let Some(format) = format.filter(|_| !read_only)
+                && format.code_page.is_none()
+            {
+                // `3226-3229` then `3421-3424`: converted, dirty, undo emptied.
+                documents.set_format(
+                    &buffer,
+                    UniMode::Utf8NoBom,
+                    Some(page),
+                    Change::UnsavedEmptyingUndo,
+                    cx,
+                );
             }
             return;
         }
@@ -3112,6 +3172,65 @@ fn ask_before_save(
         })
     })
     .detach_and_log_err(cx);
+}
+
+/// Saves `item` of `pane` as File > Save saves the active document (`fileSave`): a read-only
+/// document is refused with [`ask_before_save`]'s message, a lossy one asks MAC-SAVE-1's question,
+/// then Zed's save of that item writes through Tessera's `Fs`, and so through safe_save.
+pub(crate) async fn save_document(
+    project: Entity<project::Project>,
+    pane: Entity<workspace::Pane>,
+    item: Box<dyn ItemHandle>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let (refusal, lossy) = cx.update(|_, cx| {
+        let editor = item.act_as::<Editor>(cx);
+        let refusal = editor
+            .as_ref()
+            .and_then(|editor| read_only_refusal(editor, cx));
+        let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+        let lossy = buffer.and_then(|buffer| {
+            let documents = global(cx)?;
+            let lost = documents.lossy(&buffer, cx)?;
+            Some((documents, buffer, lost))
+        });
+        (refusal, lossy)
+    })?;
+    if let Some(refusal) = refusal {
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Save failed - File is Read-Only",
+                Some(&format!("{refusal}.")),
+                &["OK"],
+                cx,
+            )
+        })?;
+        answer.await?;
+        return Ok(());
+    }
+    if let Some((documents, buffer, lost)) = lossy {
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                &lost,
+                None,
+                &["Save Anyway", "Save as UTF-8", "Cancel"],
+                cx,
+            )
+        })?;
+        let answer = answer.await?;
+        cx.update(|_, cx| match answer {
+            0 => documents.confirm_lossy(&buffer, cx),
+            1 => documents.set_format(&buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx),
+            _ => {}
+        })?;
+        if answer > 1 {
+            return Ok(());
+        }
+    }
+    workspace::Pane::save_item(project, pane, item.as_ref(), SaveIntent::Save, cx).await?;
+    Ok(())
 }
 
 /// The status bar's document items: the read-only reason, the encoding and the EOL, in
@@ -4388,6 +4507,51 @@ mod tests {
             assert_eq!(buffer.text(), "café\n");
             assert!(buffer.is_dirty(), "the conversion stays unsaved");
         });
+    }
+
+    /// ENC-SYS-1 (CFG-DEV): ANSI is this Mac's Windows code page. Convert to ANSI writes the text
+    /// in it, an unsaved change with undo emptied, and does nothing on a document that has a code
+    /// page (`NppCommands.cpp:3216-3231`); Encode in ANSI reads the file's bytes again in it.
+    #[gpui::test]
+    async fn ansi_is_this_macs_code_page(cx: &mut TestAppContext) {
+        let page = ansi_code_page();
+        let label = encoding_name(&Format {
+            mode: UniMode::Utf8NoBom,
+            code_page: Some(page),
+            eol: None,
+            exceptions: Vec::new(),
+        });
+        let (_folder, path) = copy("utf8.txt", "héllo\n".as_bytes());
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        edit(&buffer, 0, "x", cx);
+        menu("IDM_FORMAT_CONV2_ANSI", window, &workspace, cx);
+        buffer.update(cx, |buffer, cx| {
+            assert!(buffer.is_dirty());
+            assert_eq!(buffer.text(), "xhéllo\n");
+            assert_eq!(buffer.undo(cx), None, "undo is empty");
+        });
+        assert_eq!(encoding_label(&buffer, cx), Some(label.clone()));
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), page.encode("xhéllo\n"));
+        menu("IDM_FORMAT_CONV2_ANSI", window, &workspace, cx);
+        assert!(
+            !buffer.read_with(cx, |buffer, _| buffer.is_dirty()),
+            "a code page already: nothing"
+        );
+
+        let bytes = "é\n".as_bytes();
+        let (_folder, path) = copy("utf8.txt", bytes);
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8"));
+        menu("IDM_FORMAT_ANSI", window, &workspace, cx);
+        let expected = page.decode(bytes);
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text() == expected)
+        });
+        cx.run_until_parked();
+        assert_eq!(encoding_label(&buffer, cx), Some(label));
+        assert!(!buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
     }
 
     /// Encode in without a code page changes the mode outside undo: undoing earlier typing keeps

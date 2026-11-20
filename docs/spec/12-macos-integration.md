@@ -190,12 +190,17 @@ the M9 rules forbid touching `~/Applications/Tessera.app`. It ships when that ch
 
 ### MAC-SPOT-1 — Spotlight (M9; privacy decision, ADR 0021)
 
-- Opening a file donates nothing to Spotlight: Tessera makes no Core Spotlight or
-  `NSUserActivity` call (checked: no such symbol in `crates/`).
+- Opening a file donates nothing to Spotlight while the setting below is off: Tessera makes no
+  Core Spotlight or `NSUserActivity` call then (`crates/tessera/src/spotlight.rs`).
 - "Index recent files in Spotlight" (`UserDefaults` key `TesseraIndexRecentFilesInSpotlight`, off
-  by default, MAC-PREF-1) indexes only a path and a file name, never contents. Deferred with the
-  Preferences window: M7's MAC-PREF-1 table and Settings window are not on this branch, and a
-  setting the user cannot see would be one nobody turns on knowingly.
+  by default, MAC-PREF-1) is the one control of the Preferences dialog's Tessera page, after
+  Notepad++'s pages; it is never written to a Notepad++ file. While it is on, each file opened in
+  a window is indexed as one `CSSearchableItem` whose identifier and content URL are its path and
+  whose title is its name; no byte of the file is read for it. Turning it off deletes every item
+  Tessera indexed (`deleteAllSearchableItems`) and indexes nothing more.
+- Tests run on an in-memory setting and a recorder in place of `NSUserDefaults` and Core
+  Spotlight, so no test writes the user's defaults or the system index:
+  `spotlight_gets_nothing_while_the_setting_is_off`.
 
 ### MAC-PLUG-1 — Loading third-party code (chapter 10, M8)
 

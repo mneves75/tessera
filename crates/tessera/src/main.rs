@@ -37,7 +37,9 @@ mod seams;
 #[cfg(test)]
 mod search_seams;
 mod shortcut_mapper;
+mod spotlight;
 mod themes;
+mod udl_dialog;
 mod udls;
 mod user_shortcuts;
 
@@ -179,6 +181,7 @@ fn main() -> anyhow::Result<()> {
         highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
         preferences::init(cx);
         user_shortcuts::init(cx);
+        spotlight::init(cx);
         localization::init(cx);
         context_menu::init(cx);
         autocomplete::init(cx);
@@ -942,6 +945,7 @@ mod tests {
             );
             crate::preferences::init(cx);
             crate::user_shortcuts::init(cx);
+            crate::spotlight::init(cx);
             crate::localization::init(cx);
             crate::context_menu::init(cx);
             crate::autocomplete::init(cx);

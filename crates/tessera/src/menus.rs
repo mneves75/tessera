@@ -413,7 +413,13 @@ fn conversion(name: &str, value: u32) -> Option<Conversion> {
         "IDM_FORMAT_TODOS" => Some(Conversion::Eol(Eol::Windows)),
         "IDM_FORMAT_TOUNIX" => Some(Conversion::Eol(Eol::Unix)),
         "IDM_FORMAT_TOMAC" => Some(Conversion::Eol(Eol::Mac)),
-        // Encode in ANSI and Convert to ANSI stay disabled: every document is UTF-8 (ENC-SYS-1).
+        // ENC-SYS-1 (CFG-DEV): ANSI is this Mac's Windows code page, read as a character set.
+        "IDM_FORMAT_ANSI" => encoding(EncodingCommand::CharacterSet(
+            crate::documents::ansi_code_page(),
+        )),
+        "IDM_FORMAT_CONV2_ANSI" => encoding(EncodingCommand::ConvertToAnsi(
+            crate::documents::ansi_code_page(),
+        )),
         "IDM_FORMAT_AS_UTF_8" => encoding(EncodeIn(UniMode::Utf8NoBom)),
         "IDM_FORMAT_UTF_8" => encoding(EncodeIn(UniMode::Utf8)),
         "IDM_FORMAT_UTF_16BE" => encoding(EncodeIn(UniMode::Utf16Be)),
@@ -569,7 +575,8 @@ pub(crate) fn reach(id: CommandId) -> Option<Reach> {
         return Some(Reach::Editor);
     }
     match conversion(id.name, id.value)? {
-        Conversion::Eol(_) | Conversion::Encoding(EncodingCommand::ConvertTo(_)) => {
+        Conversion::Eol(_)
+        | Conversion::Encoding(EncodingCommand::ConvertTo(_) | EncodingCommand::ConvertToAnsi(_)) => {
             Some(Reach::Editor)
         }
         // Reads the file again.
@@ -1282,9 +1289,6 @@ mod tests {
                 "IDM_VIEW_HIDELINES",
                 "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",
             ),
-            // ENC-SYS-1: every document is UTF-8, so there is no ANSI code page to encode in.
-            ("IDM_FORMAT_ANSI", "ENC-SYS-1"),
-            ("IDM_FORMAT_CONV2_ANSI", "ENC-SYS-1"),
             // Plan, Findings 1: the 13 rows left without vendoring a Zed crate.
             (
                 "IDM_VIEW_TAB_COLOUR_",

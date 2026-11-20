@@ -457,6 +457,23 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
 - Test `print_takes_the_selection_and_print_now_the_document` (the job, in place of AppKit),
   `npp_core::print::tests`.
 
+## Window > Windows... (WIN-DLG-1)
+
+`wd:` is `src/WinControls/WindowsDlg/WindowsDlg.cpp`; the dialog is `IDD_WINDOWS` in
+`WindowsDlg.rc:20-31`; the parent's handlers are `src/NppBigSwitch.cpp:4508-4570`. A workspace
+modal (CMD-DIALOG-1), `crates/tessera/src/commands/window.rs`.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| WIN-DLG-1 | `IDM_WINDOW_WINDOWS` opens the dialog over the active view's documents in tab order, the current one selected, titled "Windows - Total documents: N"; columns Name (with `*` when unsaved, else ` [Read Only]` when Save refuses it), Path (the folder with its trailing separator, empty when untitled), Type (langs.xml's name of the document language, empty for a user language), Size (the document's length in bytes) and Modified time (`YYYY-MM-DD HH:MM:SS` local, empty with none) | `NppCommands.cpp:4120-4126`, wd:440-505, :787-806, :1003-1022, :1137-1150 | `the_windows_dialog_lists_sorts_saves_closes_and_activates` |
+| WIN-DLG-2 | A header click sorts by its column, stably, a tie falling back to the full path compared with `numstrcmp`; a second click on the same column reverses, a third sorts ascending again; the header marks ⇵ unsorted, ▽ ascending, △ descending | wd:520-541, :827-930, :160-245, :108-149 | same |
+| WIN-DLG-3 | Activate (one row selected; Enter or a double click too) shows that document and closes the dialog; Save saves every selected document one after another as File > Save does (read-only refusal, MAC-SAVE-1's question, then Zed's save of that item, which writes through safe_save); Close window(s) closes every selected document as its tab's Close does, asking about unsaved changes, and the dialog closes with the last; buttons follow the selection (Activate for one, Save and Close for one or more) | wd:360-379, :548-552, :719-737, :1024-1135 | same |
+| WIN-DLG-4 | Sort tabs gives the view's tabs the list's order, by name ascending when no column was sorted; Zed keeps pinned tabs first, so the pinned and unpinned groups each take the order in place | wd:381-397, :1269-1300 | same |
+
+Deviations: ⌘-click adds or removes a row where Windows uses Ctrl-click; Shift-click ranges,
+⌘A, ⌘C (copy names or paths), type-to-select and the context menu (`IDM_WINDOW_COPY_NAME`,
+`IDM_WINDOW_COPY_PATH`) are not performed yet; the dialog's size and place are not remembered.
+
 ## Edge cases
 
 - An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.
