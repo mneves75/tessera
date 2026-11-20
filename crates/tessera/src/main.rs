@@ -1146,6 +1146,37 @@ mod tests {
         gpui::Entity<language::Buffer>,
     ) {
         let app_state = real_app_state(cx);
+        document_window(app_state, name, bytes, cx).await
+    }
+
+    /// One more window, from the app state the first one made: one Fs and one document registry
+    /// for every window, as in the app. (Another [`one_document`] makes a new registry, and the
+    /// windows made before it report to the one it replaced.)
+    pub(crate) async fn another_window(
+        name: &str,
+        bytes: &[u8],
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        gpui::Entity<language::Buffer>,
+    ) {
+        let app_state = cx.update(|cx| workspace::AppState::global(cx));
+        document_window(app_state, name, bytes, cx).await
+    }
+
+    async fn document_window(
+        app_state: std::sync::Arc<workspace::AppState>,
+        name: &str,
+        bytes: &[u8],
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        gpui::Entity<language::Buffer>,
+    ) {
         let folder = tempfile::tempdir().expect("temporary folder");
         let path = folder.path().canonicalize().expect("canonical").join(name);
         std::fs::write(&path, bytes).expect("write");

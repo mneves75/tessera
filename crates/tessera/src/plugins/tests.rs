@@ -982,14 +982,12 @@ fn activate(window: gpui::WindowHandle<MultiWorkspace>, cx: &mut VisualTestConte
 /// alone. Two runs open the same file at once, each in its own window, so each open makes its
 /// own buffer. The one that finishes first does not take the other's pending record with it:
 /// the buffer the other's open then makes is never marked the user's, and a third plugin never
-/// reads the file. (That second window's buffer of a file already open in the first has no
-/// binding of its own, so upper's open is refused as "not the file the user allowed" and the
-/// tab it made is closed.)
+/// reads the file.
 #[gpui::test]
 async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper", "other", "bystander"], cx).await;
     let (_second_folder, _, second, _) =
-        crate::tests::one_document("second.txt", b"second window\n", cx).await;
+        crate::tests::another_window("second.txt", b"second window\n", cx).await;
     let secret = booted.home.join("secret.txt");
     std::fs::write(&secret, "the secret").expect("secret");
     let first = booted.window;
@@ -1029,7 +1027,7 @@ async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppCon
 async fn an_open_that_never_answers_leaves_no_record(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper", "other"], cx).await;
     let (_second_folder, _, second, _) =
-        crate::tests::one_document("second.txt", b"second window\n", cx).await;
+        crate::tests::another_window("second.txt", b"second window\n", cx).await;
     let secret = booted.home.join("secret.txt");
     std::fs::write(&secret, "the secret").expect("secret");
     let first = booted.window;
