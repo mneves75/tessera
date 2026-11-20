@@ -141,14 +141,18 @@ pub(crate) fn add_folder(
             }
         }
         AddRoot::ContainsRoot(_) => {
-            // fb:1079-1085
-            let detail = format!(
-                "A sub-folder of the folder you want to add exists.\nPlease remove its root from the panel before you add folder \"{}\".",
-                folder.display()
+            // `FolderAsWorspaceSubfolderExists` (fb:1079-1085).
+            let (title, detail) = crate::localization::message(
+                cx,
+                "FolderAsWorspaceSubfolderExists",
+                "Folder as Workspace adding folder problem",
+                "A sub-folder of the folder you want to add exists.\nPlease remove its root from the panel before you add folder \"$STR_REPLACE$\".",
+                0,
+                Some(&folder.display().to_string()),
             );
             let answer = window.prompt(
                 PromptLevel::Warning,
-                "Folder as Workspace adding folder problem",
+                &title,
                 Some(&detail),
                 &["OK"],
                 cx,

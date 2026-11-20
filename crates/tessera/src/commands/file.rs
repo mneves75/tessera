@@ -109,7 +109,6 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
         0,
         None,
     );
-    let question = crate::menus::rename_app(&question);
     let answer = window.prompt(PromptLevel::Warning, &question, None, &["Yes", "No"], cx);
     let editor = editor.downgrade();
     window.spawn(cx, async move |cx| {
@@ -164,13 +163,16 @@ fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         })?;
         if other {
             let answer = workspace.update_in(cx, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Critical,
-                    "The file is already opened in Tessera.",
-                    None,
-                    &["OK"],
+                // `FileAlreadyOpenedInNpp` (`NppIO.cpp:2079-2087`): its title is the error one.
+                let (_, text) = crate::localization::message(
                     cx,
-                )
+                    "FileAlreadyOpenedInNpp",
+                    "",
+                    "The file is already opened in Notepad++.",
+                    0,
+                    None,
+                );
+                window.prompt(PromptLevel::Critical, &text, None, &["OK"], cx)
             })?;
             answer.await.ok();
             return Ok(());
@@ -194,10 +196,17 @@ fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
     let Some((_, buffer, path)) = existing_file(workspace, cx) else {
         return super::done();
     };
-    let question = format!(
-        "The file \"{}\"\nwill be moved to your Trash and this document will be closed.\nContinue?",
-        path.display()
+    // `DoDeleteOrNot` (`Notepad_plus.cpp:2683-2690`); the Recycle Bin is the Trash
+    // (windows-mapping).
+    let (_, question) = crate::localization::message(
+        cx,
+        "DoDeleteOrNot",
+        "Delete file",
+        "The file \"$STR_REPLACE$\"\rwill be moved to your Recycle Bin and this document will be closed.\rContinue?",
+        0,
+        Some(&path.display().to_string()),
     );
+    let question = question.replace("Recycle Bin", "Trash");
     let answer = window.prompt(PromptLevel::Info, &question, None, &["OK", "Cancel"], cx);
     cx.spawn_in(window, async move |workspace, cx| {
         if answer.await? != 0 {
@@ -207,13 +216,16 @@ fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
         if let Err(error) = trashing.await {
             let reason = error.to_string();
             let failed = workspace.update_in(cx, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Warning,
-                    "Delete File failed",
-                    Some(&reason),
-                    &["OK"],
+                // `DeleteFileFailed` (`NppIO.cpp:2367-2371`), with the system's reason.
+                let (_, text) = crate::localization::message(
                     cx,
-                )
+                    "DeleteFileFailed",
+                    "Delete File",
+                    "Delete File failed",
+                    0,
+                    None,
+                );
+                window.prompt(PromptLevel::Warning, &text, Some(&reason), &["OK"], cx)
             })?;
             failed.await.ok();
         }
@@ -249,13 +261,18 @@ fn toggle_system_read_only(
             Err(error) => {
                 let reason = error.to_string();
                 let failed = workspace.update_in(cx, |_, window, cx| {
-                    window.prompt(
-                        PromptLevel::Warning,
-                        "Changing file read-only attribute failed",
-                        Some(&reason),
-                        &["OK"],
+                    // `NoAdminRight2ChangeReadOnlyFileAttribute` (`NppCommands.cpp:2318-2322`):
+                    // its title, and the system's reason for the text, which asks for a Windows
+                    // administrator.
+                    let (title, _) = crate::localization::message(
                         cx,
-                    )
+                        "NoAdminRight2ChangeReadOnlyFileAttribute",
+                        "Changing file read-only attribute failed",
+                        "Please run Notepad++ as administrator to change the file attributes.",
+                        0,
+                        None,
+                    );
+                    window.prompt(PromptLevel::Warning, &title, Some(&reason), &["OK"], cx)
                 })?;
                 failed.await.ok();
             }
@@ -362,13 +379,17 @@ fn load_session(window: &mut Window, cx: &mut Context) -> super::Done {
         if let Err(error) = loaded {
             let reason = format!("{error:#}");
             let failed = workspace.update_in(cx, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Critical,
-                    "Load Session",
-                    Some(&reason),
-                    &["OK"],
+                // `SessionFileInvalidError` (`Parameters.cpp:3208-3212`), with the reason.
+                let (title, text) = crate::localization::message(
                     cx,
-                )
+                    "SessionFileInvalidError",
+                    "Could not Load Session",
+                    "Session file is either corrupted or not valid.",
+                    0,
+                    None,
+                );
+                let detail = format!("{text}\n\n{reason}");
+                window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx)
             })?;
             failed.await.ok();
         }
@@ -418,20 +439,27 @@ impl TabRename {
         if documents.untitled_title(&self.buffer).as_deref() == Some(name.as_str()) {
             return;
         }
+        // `RenameTabTemporaryNameIsEmpty` and `…AlreadyInUse` (`NppIO.cpp:2160-2176`).
         let refusal = if name.is_empty() {
-            Some(
+            Some((
+                "RenameTabTemporaryNameIsEmpty",
                 "The specified name cannot be empty, or it cannot contain only space(s) or TAB(s).",
-            )
+            ))
         } else if tab_names(&self.buffer, &self.workspace, cx).contains(&name) {
-            Some("The specified name is already in use on another tab.")
+            Some((
+                "RenameTabTemporaryNameAlreadyInUse",
+                "The specified name is already in use on another tab.",
+            ))
         } else {
             None
         };
-        if let Some(refusal) = refusal {
+        if let Some((key, text)) = refusal {
+            let (title, text) =
+                crate::localization::message(cx, key, "Rename failed", text, 0, None);
             let answer = window.prompt(
                 PromptLevel::Critical,
-                "Rename failed",
-                Some(refusal),
+                &title,
+                Some(&text),
                 &["OK"],
                 cx,
             );

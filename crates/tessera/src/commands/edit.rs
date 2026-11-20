@@ -242,11 +242,19 @@ fn perform(
             match locale_sort(&doc, name == "IDM_EDIT_SORTLINES_LOCALE_DESCENDING") {
                 Ok(change) => change,
                 Err(message) => {
-                    // NppCommands.cpp:1075-1080: a warning, titled as Notepad++'s.
+                    // `SortLocaleMultiple` (NppCommands.cpp:1075-1080), a warning.
+                    let (title, text) = crate::localization::message(
+                        cx,
+                        "SortLocaleMultiple",
+                        "Sort not performed",
+                        message,
+                        0,
+                        None,
+                    );
                     let answer = window.prompt(
                         gpui::PromptLevel::Warning,
-                        "Sort not performed",
-                        Some(message),
+                        &title,
+                        Some(&text),
                         &["OK"],
                         cx,
                     );
@@ -325,9 +333,19 @@ const COLUMN_MODE_TIP: &str = "There are 2 ways to switch to column-select mode:
     column block position, then\n       execute \"Begin/End Select in Column Mode\" command again";
 
 fn column_mode_tip(window: &mut Window, cx: &mut Context<Workspace>) {
+    // `ColumnModeTip` (NppCommands.cpp:1919-1925): its title; the text stays Tessera's, since the
+    // translations name Windows keys.
+    let (title, _) = crate::localization::message(
+        cx,
+        "ColumnModeTip",
+        "Column Mode Tip",
+        COLUMN_MODE_TIP,
+        0,
+        None,
+    );
     let answer = window.prompt(
         gpui::PromptLevel::Info,
-        "Column Mode Tip",
+        &title,
         Some(COLUMN_MODE_TIP),
         &["OK"],
         cx,
@@ -976,13 +994,16 @@ fn reveal_selected_path(
     match selected_path(doc, document) {
         Some(target) => cx.reveal_path(&target),
         None => {
-            let answer = window.prompt(
-                PromptLevel::Info,
-                "The path you're trying to open doesn't exist.",
-                None,
-                &["OK"],
+            // `FilePathNotFoundWarning` (NppCommands.cpp:806-812, 828-834).
+            let (_, text) = crate::localization::message(
                 cx,
+                "FilePathNotFoundWarning",
+                "Open Path",
+                "The path you're trying to open doesn't exist.",
+                0,
+                None,
             );
+            let answer = window.prompt(PromptLevel::Info, &text, None, &["OK"], cx);
             cx.spawn(async move |_, _| answer.await.ok()).detach();
         }
     }

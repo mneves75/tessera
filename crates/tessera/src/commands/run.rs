@@ -84,10 +84,19 @@ pub(crate) fn view_in_browser(
         Some(app) => host.view_in(&app, &path, cx),
         // 2550-2556: the browser is not installed.
         None => {
+            // `ViewInBrowser` (2557-2562).
+            let (title, text) = crate::localization::message(
+                cx,
+                "ViewInBrowser",
+                "View Current File in Browser",
+                "Application cannot be found in your system.",
+                0,
+                None,
+            );
             let answer = window.prompt(
                 gpui::PromptLevel::Info,
-                "View Current File in Browser",
-                Some("Application cannot be found in your system."),
+                &title,
+                Some(&text),
                 &["OK"],
                 cx,
             );

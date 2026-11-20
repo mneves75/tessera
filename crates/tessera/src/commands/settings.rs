@@ -60,8 +60,6 @@ fn edit_context_menu(
         0,
         None,
     );
-    let text = crate::menus::rename_app(&text.replace('\r', "\n"));
-    let title = crate::menus::rename_app(&title);
     let answer = window.prompt(gpui::PromptLevel::Info, &title, Some(&text), &["OK"], cx);
     let Some(path) = crate::context_menu::path(cx) else {
         return super::done();
