@@ -42,11 +42,16 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
 - Nothing starts a plugin unless the user installed it (its folder exists) and enabled it in
   Plugins Admin. Enabling copies the whole folder into a private store in Tessera's data folder
   (`<data>/plugins/<name>`, 0700, this user's; links and special files refused) and records the
-  SHA-256 of the *copy's* tree, and for a script the `#!` interpreter, which must be an absolute
-  path outside the home folder, in `plugins/Config/tessera-enabled.json`. The plugin runs only
-  from its copy, whose tree is hashed again at every start; a mismatch keeps it stopped until it is
-  enabled again. Code changed in the original folder after Enable never runs. The plugin cannot
-  write its copy or the record (it has no write path); Disable deletes the copy.
+  SHA-256 of the *copy's* tree, and for a script the `#!` interpreter, which must be the real
+  absolute path (no link in it) of a file in the system roots, never `/usr/bin/env`, with its
+  device, inode and SHA-256, in `plugins/Config/tessera-enabled.json`. The plugin runs only from
+  its copy. Every start checks, under the lock Enable and Disable take to change a copy and right
+  before the spawn, that the copy's tree hashes to the record, that the executable opens with no
+  link anywhere in its path (`O_NOFOLLOW_ANY`) as the very file the hash read (device and
+  inode), and that the interpreter is still the recorded file; a mismatch keeps it stopped until
+  it is enabled again (main session, 2026-11-19). Code changed in the original folder after
+  Enable never runs. The plugin cannot write its copy or the record (it has no write path);
+  Disable deletes the copy.
 - What the plugin can ask of Tessera is the authority table below; nothing in it gives a plugin
   more than its sandbox allows unless the user approves that one action.
 - Every record is capped (4 MiB) and every request has a deadline; a plugin past it is killed and
@@ -91,10 +96,11 @@ plugin. A run is one start, with an id never reused.
 - A plugin may use all the CPU and memory it can, and fork without a per-plugin limit (below).
 - A plugin's edit in memory reaches disk when the user saves; the user sees it in the document and
   can undo it, but may not notice it.
-- Another program running as the user can change a plugin's private copy; the start check catches
-  it at the next start, not while the plugin runs.
-- `/usr/bin/env` as an interpreter resolves the real one through `PATH`; home folders are off that
-  `PATH` and unreadable, so it can reach only a system interpreter.
+- Another program running as the user can change a plugin's private copy or its interpreter: the
+  start check catches it at the next start, not while the plugin runs, and a swap in the moment
+  between the last check and `sandbox-exec`'s own exec is not caught. `sandbox-exec` takes a
+  path, not a descriptor, so the exec cannot be bound to the checked file; such a program can
+  already run anything as the user.
 
 ## Alternatives rejected
 

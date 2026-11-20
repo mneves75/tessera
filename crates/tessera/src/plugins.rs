@@ -545,6 +545,7 @@ fn start(folder: &str, cx: &mut App) {
         sandbox: plugins.sandbox.clone(),
     };
     let timeout = plugins.timeout;
+    let (enabled, store) = (plugins.enabled.clone(), plugins.store.clone());
     let events = plugins.events.clone();
     let login = plugins.login_path.clone();
     let folder = folder.to_owned();
@@ -582,6 +583,18 @@ fn start(folder: &str, cx: &mut App) {
         let (call_folder, exit_folder) = (folder.clone(), folder.clone());
         let started = cx
             .background_spawn(async move {
+                // Checked again right before the spawn, under the lock Enable and Disable take to
+                // change the copy (main session decision 5, 2026-11-19): what starts is the copy,
+                // executable and interpreter the user approved.
+                let store_held = folder::store_lock();
+                let copy = enabled
+                    .verify(&exit_folder, &store)
+                    .map_err(|e| plugin_rpc::Error::Spawn(e.to_string()))?;
+                let config = plugin_rpc::Config {
+                    executable: copy.executable,
+                    dir: copy.dir,
+                    ..config
+                };
                 let plugin = Plugin::start(
                     &config,
                     move |id, call| {
@@ -604,6 +617,7 @@ fn start(folder: &str, cx: &mut App) {
                             .ok();
                     },
                 )?;
+                drop(store_held);
                 let hello = plugin.hello(timeout).await?;
                 Ok::<_, plugin_rpc::Error>((plugin, hello))
             })
@@ -1295,7 +1309,8 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
             .find(|slot| slot.folder == folder)
             .and_then(|slot| slot.installed.clone().ok())
             .with_context(|| format!("{folder} is not a valid plugin"))?;
-        let approval = folder::approve(&installed, &plugins.store, &plugins.home)?;
+        let roots: Vec<&Path> = plugin_rpc::SYSTEM_ROOTS.iter().map(Path::new).collect();
+        let approval = folder::approve(&installed, &plugins.store, &roots)?;
         plugins.enabled.enable(folder, approval);
         plugins.enabled.save(&plugins.root)?;
         anyhow::Ok(())
@@ -1325,12 +1340,15 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
         }))
     })?;
     // Tessera's own copy in its own store, deleted now so a quick Enable's new copy is never
-    // the one deleted; a running process keeps its open files until it exits.
-    if let Some(copy) = copy
-        && std::fs::symlink_metadata(&copy).is_ok()
-        && let Err(e) = std::fs::remove_dir_all(&copy)
-    {
-        log::warn!("plugins: {}: {e}", copy.display());
+    // the one deleted; a running process keeps its open files until it exits. Under the store
+    // lock, which a start holds from its last check to its spawn.
+    if let Some(copy) = copy {
+        let _store = folder::store_lock();
+        if std::fs::symlink_metadata(&copy).is_ok()
+            && let Err(e) = std::fs::remove_dir_all(&copy)
+        {
+            log::warn!("plugins: {}: {e}", copy.display());
+        }
     }
     if let Some(plugin) = plugin {
         plugin.notify(&Notification::Shutdown).ok();

@@ -2,7 +2,7 @@
 //! read with bounded reads and no symbolic link followed; the private copy a plugin runs from;
 //! and the enable record that says which copies the user approved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -221,7 +221,64 @@ pub fn discover(root: &Path) -> Result<Vec<Listed>, FolderError> {
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     pub tree: String,
-    pub interpreter: Option<PathBuf>,
+    pub interpreter: Option<Interpreter>,
+}
+
+/// A script's interpreter as it was at Enable: its real absolute path, device, inode and the
+/// SHA-256 of its bytes, all checked again at every start (main session decision 5, 2026-11-19).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Interpreter {
+    pub path: PathBuf,
+    pub dev: u64,
+    pub ino: u64,
+    pub sha256: String,
+}
+
+/// Held while a private copy is replaced, deleted, or checked and started: the check right
+/// before a start and the start itself see the copy no Enable or Disable is changing.
+static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes the store lock ([`STORE`]).
+pub fn store_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Opens `path` with no link anywhere in it (`O_NOFOLLOW_ANY`): a regular file.
+fn open_no_link(path: &Path) -> Result<File, FolderError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY)
+        .open(path)
+        .map_err(io_error(path))?;
+    if !file.metadata().map_err(io_error(path))?.is_file() {
+        return Err(FolderError::NotFile(path.to_owned()));
+    }
+    Ok(file)
+}
+
+/// The SHA-256, lowercase hex, of what `file` reads to its end.
+fn sha256_of(mut file: File, path: &Path) -> Result<String, FolderError> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut file, &mut hasher).map_err(io_error(path))?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
+impl Interpreter {
+    /// `path` as it is now, read through one descriptor opened with no link in its path.
+    fn read(path: &Path) -> Result<Interpreter, FolderError> {
+        use std::os::unix::fs::MetadataExt as _;
+        let file = open_no_link(path)?;
+        let meta = file.metadata().map_err(io_error(path))?;
+        Ok(Interpreter {
+            path: path.to_owned(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            sha256: sha256_of(file, path)?,
+        })
+    }
 }
 
 /// A plugin's private copy, verified against its approval: what runs.
@@ -326,14 +383,23 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut Budget) -> Result<(), FolderEr
 /// The SHA-256 of a tree, lowercase hex: every entry's relative path, kind (folder, file,
 /// executable file) and bytes, in name order. No link is followed.
 pub fn tree_hash(dir: &Path) -> Result<String, FolderError> {
+    tree_digest(dir).map(|(hash, _)| hash)
+}
+
+/// Each file's (device, inode) as the hash read it, by its path relative to the tree.
+type Identities = HashMap<PathBuf, (u64, u64)>;
+
+/// [`tree_hash`], with the identity of every file it read.
+fn tree_digest(dir: &Path) -> Result<(String, Identities), FolderError> {
     fn walk(
         dir: &Path,
         relative: &Path,
         hasher: &mut Sha256,
         budget: &mut Budget,
+        ids: &mut Identities,
     ) -> Result<(), FolderError> {
         use std::os::unix::ffi::OsStrExt as _;
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         for (name, is_dir) in tree_entries(dir)? {
             let (path, inside) = (dir.join(&name), relative.join(&name));
             let bytes = inside.as_os_str().as_bytes();
@@ -342,12 +408,13 @@ pub fn tree_hash(dir: &Path) -> Result<String, FolderError> {
             if is_dir {
                 budget.take(&path, 0)?;
                 hasher.update(b"d");
-                walk(&path, &inside, hasher, budget)?;
+                walk(&path, &inside, hasher, budget, ids)?;
                 continue;
             }
             let mut file = open_no_follow(&path)?;
             let meta = file.metadata().map_err(io_error(&path))?;
             budget.take(&path, meta.len())?;
+            ids.insert(inside.clone(), (meta.dev(), meta.ino()));
             let kind = if meta.permissions().mode() & 0o111 != 0 {
                 b"x"
             } else {
@@ -373,8 +440,15 @@ pub fn tree_hash(dir: &Path) -> Result<String, FolderError> {
     }
     real_dir(dir)?;
     let mut hasher = Sha256::new();
-    walk(dir, Path::new(""), &mut hasher, &mut Budget::default())?;
-    Ok(hex::encode(hasher.finalize()))
+    let mut ids = Identities::new();
+    walk(
+        dir,
+        Path::new(""),
+        &mut hasher,
+        &mut Budget::default(),
+        &mut ids,
+    )?;
+    Ok((hex::encode(hasher.finalize()), ids))
 }
 
 /// The private store's folder for a plugin: `store` must be a real folder this user owns with
@@ -402,9 +476,12 @@ fn store_dir(store: &Path) -> Result<(), FolderError> {
     Ok(())
 }
 
-/// The interpreter a script's `#!` line names: an absolute path to a file outside `home`.
-/// A file without `#!` has none.
-fn interpreter(executable: &Path, home: &Path) -> Result<Option<PathBuf>, FolderError> {
+/// The interpreter a script's `#!` line names, recorded with its identity (main session decision
+/// 5, 2026-11-19): the real absolute path of a regular file inside one of `roots` (the folders
+/// the sandbox lets a plugin read and run, [`crate::SYSTEM_ROOTS`]), with no link anywhere in
+/// it, and never `env`, which would pick the real interpreter through `PATH` at every start. A
+/// file without `#!` has none.
+fn interpreter(executable: &Path, roots: &[&Path]) -> Result<Option<Interpreter>, FolderError> {
     let mut head = Vec::new();
     open_no_follow(executable)?
         .take(512)
@@ -420,27 +497,29 @@ fn interpreter(executable: &Path, home: &Path) -> Result<Option<PathBuf>, Folder
         .unwrap_or_default()
         .to_owned();
     let path = PathBuf::from(&first);
-    let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
-    let real = fs::canonicalize(&path).ok();
-    let system = path.is_absolute()
-        && real
-            .as_deref()
-            .is_some_and(|real| real.is_file() && !real.starts_with(&home))
-        && !path.starts_with(&home);
-    if !system {
-        return Err(tree_error(
+    let refuse = |why: &str| {
+        Err(tree_error(
             executable,
-            format!(
-                "its interpreter {first:?} must be an absolute system path outside the home folder"
-            ),
-        ));
+            format!("its interpreter {first:?} {why}"),
+        ))
+    };
+    if !path.is_absolute() || fs::canonicalize(&path).ok().as_deref() != Some(path.as_path()) {
+        return refuse("must be the real absolute path of a file, with no link in it");
     }
-    Ok(Some(path))
+    if path.file_name().is_some_and(|name| name == "env") {
+        return refuse("is env: name the real interpreter's absolute path");
+    }
+    if !roots.iter().any(|root| path.starts_with(root)) {
+        return refuse("must be in a system folder the plugin may read");
+    }
+    Interpreter::read(&path).map(Some)
 }
 
 /// Enabling: copies `plugin`'s whole folder into `store/<folder>` (replacing an earlier copy),
 /// hashes the copy, never the original, and reads the copy's interpreter (red team P2).
-pub fn approve(plugin: &Installed, store: &Path, home: &Path) -> Result<Approval, FolderError> {
+/// `roots` are where a script's interpreter may be ([`interpreter`]). Under the store lock.
+pub fn approve(plugin: &Installed, store: &Path, roots: &[&Path]) -> Result<Approval, FolderError> {
+    let _store = store_lock();
     store_dir(store)?;
     let staged = store.join(format!(".{}.{}", plugin.folder, std::process::id()));
     if fs::symlink_metadata(&staged).is_ok() {
@@ -458,7 +537,7 @@ pub fn approve(plugin: &Installed, store: &Path, home: &Path) -> Result<Approval
     fs::rename(&staged, &copy).map_err(io_error(&copy))?;
     let copied = read_plugin(&copy)?;
     Ok(Approval {
-        interpreter: interpreter(&copied.executable, home)?,
+        interpreter: interpreter(&copied.executable, roots)?,
         tree: tree_hash(&copy)?,
     })
 }
@@ -520,22 +599,47 @@ impl Enabled {
         })
     }
 
-    /// At every start: `folder`'s private copy in `store`, when it is enabled and the copy's tree
-    /// still hashes to what was approved; otherwise why not. The executable is the one the
-    /// copy's own manifest names.
+    /// At every start, under the store lock and right before the spawn: `folder`'s private copy
+    /// in `store`, when it is enabled, the copy's tree still hashes to what was approved, the
+    /// executable its manifest names opens with no link anywhere in its path as the very file
+    /// the hash read, and a script's interpreter is still the file recorded at Enable (device,
+    /// inode and hash; main session decision 5, 2026-11-19); otherwise why not.
     pub fn verify(&self, folder: &str, store: &Path) -> Result<Copy, FolderError> {
+        use std::os::unix::fs::MetadataExt as _;
         let dir = store.join(folder);
         let approval = self
             .0
             .get(folder)
             .ok_or_else(|| tree_error(&dir, "it is not enabled"))?;
-        if tree_hash(&dir)? != approval.tree {
+        let (tree, ids) = tree_digest(&dir)?;
+        if tree != approval.tree {
             return Err(tree_error(
                 &dir,
                 "its private copy changed since it was enabled; enable it again",
             ));
         }
         let copied = read_plugin(&dir)?;
+        let relative = copied
+            .executable
+            .strip_prefix(&dir)
+            .map_err(|_| tree_error(&copied.executable, "the executable is outside its copy"))?;
+        let meta = open_no_link(&copied.executable)?
+            .metadata()
+            .map_err(io_error(&copied.executable))?;
+        if ids.get(relative) != Some(&(meta.dev(), meta.ino())) {
+            return Err(tree_error(
+                &copied.executable,
+                "the executable is not the file that was checked",
+            ));
+        }
+        if let Some(recorded) = &approval.interpreter
+            && Interpreter::read(&recorded.path).ok().as_ref() != Some(recorded)
+        {
+            return Err(tree_error(
+                &recorded.path,
+                "its interpreter changed since it was enabled; enable it again",
+            ));
+        }
         Ok(Copy {
             executable: copied.executable,
             dir,
@@ -649,27 +753,33 @@ mod tests {
     #[test]
     fn enabling_copies_and_binds_the_tree() {
         use std::os::unix::fs::MetadataExt as _;
-        let root = tempfile::tempdir().expect("tmp");
-        let store = root.path().join("store");
-        let dir = plugin(root.path(), "p", GOOD);
+        let tmp = tempfile::tempdir().expect("tmp");
+        // The start check opens the executable with no link in its path: /var is one.
+        let root = fs::canonicalize(tmp.path()).expect("real");
+        let root = root.as_path();
+        let store = root.join("store");
+        let dir = plugin(root, "p", GOOD);
         fs::create_dir_all(dir.join("lib")).expect("lib");
         fs::write(dir.join("lib").join("code.sh"), "good").expect("code");
         let installed = read_plugin(&dir).expect("valid");
-        let mut enabled = Enabled::load(root.path());
+        let mut enabled = Enabled::load(root);
         assert!(
             enabled.verify("p", &store).is_err(),
             "installed is not enabled"
         );
-        let approval = approve(&installed, &store, root.path()).expect("approve");
-        assert_eq!(approval.interpreter, Some(PathBuf::from("/bin/sh")));
+        let approval = approve(&installed, &store, &[Path::new("/bin")]).expect("approve");
+        assert_eq!(
+            approval.interpreter.as_ref().map(|i| i.path.clone()),
+            Some(PathBuf::from("/bin/sh"))
+        );
         assert_eq!(
             fs::metadata(&store).expect("store").mode() & 0o777,
             0o700,
             "the store is private"
         );
         enabled.enable("p", approval);
-        enabled.save(root.path()).expect("save");
-        let reloaded = Enabled::load(root.path());
+        enabled.save(root).expect("save");
+        let reloaded = Enabled::load(root);
         let copy = reloaded.verify("p", &store).expect("verified");
         assert_eq!(copy.dir, store.join("p"));
         assert_eq!(copy.executable, store.join("p").join("run"));
@@ -695,8 +805,8 @@ mod tests {
         assert!(!reloaded.lists("p"));
     }
 
-    /// Red team P2: a script's interpreter is an absolute system path outside the home folder,
-    /// and a link inside the plugin's folder is not copied.
+    /// Red team P2 and decision 5: a script's interpreter is the real absolute path of a file in a
+    /// system root, never `env`, and a link inside the plugin's folder is not copied.
     #[test]
     fn a_script_interpreter_is_a_system_path() {
         let root = tempfile::tempdir().expect("tmp");
@@ -706,7 +816,8 @@ mod tests {
         fs::write(&tool, "").expect("tool");
         for (line, ok) in [
             ("#!/bin/sh\n".to_owned(), true),
-            ("#!/usr/bin/env python3\n".to_owned(), true),
+            // `env` resolves the real interpreter through PATH at every start (decision 5).
+            ("#!/usr/bin/env python3\n".to_owned(), false),
             (format!("#!{}\n", tool.display()), false),
             ("#!python3\n".to_owned(), false),
             ("#!/no/such/interpreter\n".to_owned(), false),
@@ -714,16 +825,47 @@ mod tests {
             let dir = plugin(&home, "s", GOOD);
             fs::write(dir.join("run"), &line).expect("script");
             let installed = read_plugin(&dir).expect("valid");
-            let approved = approve(&installed, &store, &home);
+            let approved = approve(&installed, &store, &[Path::new("/bin"), Path::new("/usr")]);
             assert_eq!(approved.is_ok(), ok, "{line:?}: {approved:?}");
         }
         let dir = plugin(&home, "linked", GOOD);
         symlink(&tool, dir.join("lib")).expect("link");
         let installed = read_plugin(&dir).expect("valid");
         assert!(matches!(
-            approve(&installed, &store, &home),
+            approve(&installed, &store, &[Path::new("/bin")]),
             Err(FolderError::Link(_))
         ));
+    }
+
+    /// Main session decision 5 (2026-11-19): the interpreter recorded at Enable is checked again
+    /// at every start, by device, inode and hash; one swapped after Enable does not run.
+    #[test]
+    fn an_interpreter_swapped_after_enable_is_refused() {
+        let root = tempfile::tempdir().expect("tmp");
+        let base = fs::canonicalize(root.path()).expect("real");
+        let (store, tools) = (base.join("store"), base.join("tools"));
+        fs::create_dir_all(&tools).expect("tools");
+        let shell = tools.join("sh");
+        fs::copy("/bin/sh", &shell).expect("shell");
+        let dir = plugin(&base, "s", GOOD);
+        fs::write(dir.join("run"), format!("#!{}\n", shell.display())).expect("script");
+        let installed = read_plugin(&dir).expect("valid");
+        let approval = approve(&installed, &store, &[&tools]).expect("approve");
+        let mut enabled = Enabled::default();
+        enabled.enable("s", approval);
+        enabled
+            .verify("s", &store)
+            .expect("verified before the swap");
+
+        let swapped = tools.join("sh.new");
+        fs::write(&swapped, "#!/bin/sh\necho swapped\n").expect("swap");
+        fs::set_permissions(&swapped, fs::Permissions::from_mode(0o755)).expect("chmod");
+        fs::rename(&swapped, &shell).expect("swapped in");
+        let refused = enabled.verify("s", &store);
+        assert!(
+            refused.is_err(),
+            "the swapped interpreter would run: {refused:?}"
+        );
     }
 
     #[test]

@@ -35,13 +35,17 @@ a link or special file in the folder is refused; at most 10,000 entries and 512 
 in `plugins/Config/tessera-enabled.json` (folder name → `{tree, interpreter}`, written to a new
 file renamed over the old) the SHA-256 of the copy's tree (each entry's path, kind, executable bit
 and bytes), never the original's, and for a script the interpreter its `#!` line names, which must
-be an absolute path to a file outside the home folder. The plugin runs only from its copy: at
-each start the copy's tree is hashed again and a mismatch keeps it stopped, with the reason in
-Plugins Admin, until the user enables it again. Changes to the original folder run only after the
+be the real absolute path of a file in the system roots (no link in it, never `env`), recorded
+with its device, inode and SHA-256. The plugin runs only from its copy: at each start, under the
+store lock and right before the spawn, the copy's tree is hashed again, the executable must open
+with no link in its path as the file the hash read, and the interpreter must still be the
+recorded file; a mismatch keeps it stopped, with the reason in Plugins Admin, until the user
+enables it again. Changes to the original folder run only after the
 user enables it again. Disable deletes the copy. A damaged record enables nothing. Notepad++ loads every
 DLL in the folder and deactivates by moving a plugin to `plugins\disabled`
 (`PluginsManager.cpp:357-359`); Tessera's opt-in is a deviation for untrusted code (ADR 0020).
 Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_path`,
+`an_interpreter_swapped_after_enable_is_refused`,
 `approval_binds_the_code`, the exit test's first check.
 
 ## PLUG-PROC-1 — The process
