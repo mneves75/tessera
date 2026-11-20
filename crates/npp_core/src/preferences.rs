@@ -18,6 +18,9 @@ pub enum Kind {
     /// A text box: the field takes what is typed, at most `max` characters (the `WM_GETTEXT`
     /// buffer less its NUL).
     Text { max: usize },
+    /// A radio button picked while the number in the field is above 0; a click sets `default`
+    /// when it is not ("Customize Maximum Length", `preferenceDlg.cpp:4296-4309`).
+    Custom { default: i64 },
 }
 
 /// A control Tessera performs: it changes one `config.xml` field.
@@ -167,7 +170,57 @@ pub const PAGES: &[Page] = &[
         ],
     ),
     page("Default Directory", "DefaultDir", &[]),
-    page("Recent Files History", "RecentFilesHistory", &[]),
+    // `preference.rc` Recent Files History, `RecentFilesHistorySubDlg::run_dlgProc`
+    // (`preferenceDlg.cpp:4085-4313`): the max at most 30 (`NB_MAX_LRF_FILE`), "Don't check"
+    // the opposite of `CheckHistoryFiles`, the length -1 (full path), 0 (file name) or 1–259.
+    page(
+        "Recent Files History",
+        "RecentFilesHistory",
+        &[
+            number(
+                6306,
+                "Max. number of entries:",
+                "History",
+                Some("nbMaxFile"),
+                0,
+                30,
+            ),
+            check(
+                6305,
+                "Don't check at launch time",
+                "CheckHistoryFiles",
+                None,
+                "no",
+                "yes",
+            ),
+            check(
+                6424,
+                "In Submenu",
+                "History",
+                Some("inSubMenu"),
+                "yes",
+                "no",
+            ),
+            radio(6425, "Only File Name", "History", Some("customLength"), "0"),
+            radio(
+                6426,
+                "Full File Name Path",
+                "History",
+                Some("customLength"),
+                "-1",
+            ),
+            Control {
+                id: 6427,
+                label: "Customize Maximum Length:",
+                entry: "History",
+                attr: Some("customLength"),
+                kind: Kind::Custom {
+                    default: crate::recent_files::DEFAULT_CUSTOM_LENGTH,
+                },
+            },
+            number(6463, "", "History", Some("customLength"), 1, 259),
+        ],
+    ),
     page("File Association", "FileAssoc", &[]),
     page("Language", "Language", &[]),
     // `preference.rc:339-349`: Indent size, Indent using, Auto-indent.
@@ -346,6 +399,7 @@ pub fn is_set(control: &Control, value: &str) -> bool {
         // Any value but `off` is checked: a blink rate of 250 is on, as `autoCAction` 2 is.
         Kind::Check { off, .. } => value != off,
         Kind::Radio { value: v } => value == v,
+        Kind::Custom { .. } => value.trim().parse::<i64>().is_ok_and(|n| n > 0),
         Kind::Number { .. } | Kind::Text { .. } => false,
     }
 }
@@ -400,6 +454,13 @@ pub fn clicked(control: &Control, value: &str, step: i64) -> String {
             (now + step).clamp(min, max).to_string()
         }
         Kind::Text { .. } => value.to_owned(),
+        Kind::Custom { default } => {
+            if is_set(control, value) {
+                value.to_owned()
+            } else {
+                default.to_string()
+            }
+        }
     }
 }
 
@@ -408,6 +469,27 @@ mod tests {
     use super::*;
     use crate::formats::config::{Config, field_index};
     use crate::formats::native_lang::NativeLang;
+
+    /// "Customize Maximum Length" is picked while the length is above 0, and a click from the
+    /// full path or the file name sets 100 (`preferenceDlg.cpp:4296-4309`), keeping a length
+    /// already set.
+    #[test]
+    fn custom_length_radio() {
+        let page = PAGES
+            .iter()
+            .find(|page| page.key == "RecentFilesHistory")
+            .expect("page");
+        let custom = page.controls.iter().find(|c| c.id == 6427).expect("radio");
+        assert!(!is_set(custom, "-1") && !is_set(custom, "0") && is_set(custom, "40"));
+        assert_eq!(clicked(custom, "-1", 0), "100");
+        assert_eq!(clicked(custom, "40", 0), "40");
+        let dont_check = page.controls.iter().find(|c| c.id == 6305).expect("check");
+        assert!(
+            is_set(dont_check, "no"),
+            "Don't check is CheckHistoryFiles off"
+        );
+        assert_eq!(clicked(dont_check, "no", 0), "yes");
+    }
 
     /// PREF-PAGE-1: Notepad++'s 24 pages, in its order (`preferenceDlg.cpp:313-336`).
     #[test]

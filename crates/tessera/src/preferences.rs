@@ -113,7 +113,9 @@ pub fn init(cx: &mut App) {
     });
     cx.set_global(preferences);
     apply(cx);
+    crate::recent::init(cx);
     cx.on_app_quit(|cx| {
+        crate::recent::before_quit(cx);
         save(cx);
         async {}
     })
@@ -140,6 +142,7 @@ pub fn apply(cx: &mut App) {
             zed_settings(&config, &langs, content)
         });
     });
+    crate::recent::apply(cx);
 }
 
 /// `TabSetting replaceBySpace="yes"` applied, for the editing tests whose cases are written in

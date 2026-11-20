@@ -940,7 +940,8 @@ pub struct FindLists {
 pub struct Config {
     values: Vec<String>,
     pub find_lists: FindLists,
-    /// `<History><File filename>`, most recent first.
+    /// `<History><File filename>` in the file's order: oldest first, as `saveLRFL` writes them
+    /// (`lastRecentFileList.cpp:269-279`).
     pub recent_files: Vec<String>,
     /// `<ProjectPanels>`: the three panels' workspace files, `""` when none.
     pub workspace_files: [String; 3],
@@ -1751,7 +1752,10 @@ const EFFECTS: &[(&str, &str)] = &[
         "Auto-detection",
         "kept, no effect yet: VIEW-EXT-1 decides reloads",
     ),
-    ("CheckHistoryFiles", "kept, no effect yet"),
+    (
+        "CheckHistoryFiles",
+        "applied: `yes` drops a recent file that is gone at launch (FILE-RECENT-1, `Notepad_plus.cpp:684-691`)",
+    ),
     (
         "TrayIcon",
         "kept, no effect on macOS: no tray (windows-mapping)",
@@ -1857,7 +1861,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "History",
-        "kept, no effect yet: File > Recent Files is not performed",
+        "applied: File > Recent Files, its length, submenu and labels (FILE-RECENT-1)",
     ),
 ];
 

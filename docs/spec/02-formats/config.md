@@ -126,6 +126,7 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
 | `auto-completion autoCAction`, `autoCBrief` | what typing lists: nothing, keywords, words, both | `AutoCompletion.cpp:1074-1082` |
 | `auto-completion triggerFromNbChar` | the word length that opens the list | `AutoCompletion.cpp:1072` |
 | `auto-completion autoCIgnoreNumbers` | EDIT-AC-1's "Ignore numbers" | `AutoCompletion.cpp:474` |
+| `History nbMaxFile`, `inSubMenu`, `customLength`, `<File>`; `CheckHistoryFiles` | File > Recent Files (FILE-RECENT-1, chapter 06) | `lastRecentFileList.cpp`, `Notepad_plus.cpp:676-691` |
 
 - The tab, indent and wrap values go to every Zed language Tessera maps a Notepad++ language to
   (`highlight::zed_language`), not only to the defaults: Zed ships its own per-language values
@@ -134,7 +135,7 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
   language maps to; a language Tessera paints as Plain Text in Zed gets the global values (gap:
   Zed has no per-buffer tab setting).
 - Not applied yet, each kept as read: the caret's line width and blink period (Zed has one of
-  each), `backspaceUnindent`, `codepage`, Backup and snapshots, Recent Files, session restore,
+  each), `backspaceUnindent`, `codepage`, Backup and snapshots, session restore,
   `delimiterSelection`, and MISC.
 
 ## Fields (CFG-FIELD-1)
@@ -192,7 +193,7 @@ field changes in Tessera.
 | noUpdate | `nextUpdateDate` | string | `20080426` | `Parameters.cpp:6845` | `:7806` | kept, never acted on: Tessera has no updater and reaches no network (00-overview) |
 | noUpdate | `autoUpdateMode` | see CFG-READ | `1` | `Parameters.cpp:6845` | `:7806` | kept, never acted on: Tessera has no updater and reaches no network (00-overview) |
 | Auto-detection | (text) | one of `yesOld` `autoOld` `Update2EndOld` `autoUpdate2EndOld` `yes` `auto` `Update2End` `autoUpdate2End`, else `no` | `yes` | `Parameters.cpp:6170` | `:7860` | kept, no effect yet: VIEW-EXT-1 decides reloads |
-| CheckHistoryFiles | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6349` | `:7866` | kept, no effect yet |
+| CheckHistoryFiles | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6349` | `:7866` | applied: `yes` drops a recent file that is gone at launch (FILE-RECENT-1, `Notepad_plus.cpp:684-691`) |
 | TrayIcon | (text) | one of `no` `0` `yes` `1` `2` `3`, else `0` | `0` | `Parameters.cpp:6200` | `:7872` | kept, no effect on macOS: no tray (windows-mapping) |
 | MaintainIndent | (text) | one of `yes` `no` `0` `1` `2`, else `1` | `1` | `Parameters.cpp:6242` | `:7880` | applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` (`Notepad_plus.cpp:3837-3886`) |
 | TagsMatchHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
@@ -453,9 +454,9 @@ field changes in Tessera.
 | FindHistory | `incrementalMatchCase` | `yes`/`no`, else kept | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
 | FindHistory | `incrementalHighlightAll` | `yes`/`no`, else kept | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
 | FindHistory | `incrementalCount` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
-| History | `nbMaxFile` | clamped 0–30 | `10` | `Parameters.cpp:3757` | `:5532` | kept, no effect yet: File > Recent Files is not performed |
-| History | `inSubMenu` | `yes`/`no`, else no | `no` | `Parameters.cpp:3757` | `:5532` | kept, no effect yet: File > Recent Files is not performed |
-| History | `customLength` | see CFG-READ | `-1` | `Parameters.cpp:3757` | `:5532` | kept, no effect yet: File > Recent Files is not performed |
+| History | `nbMaxFile` | clamped 0–30 | `10` | `Parameters.cpp:3757` | `:5532` | applied: File > Recent Files, its length, submenu and labels (FILE-RECENT-1) |
+| History | `inSubMenu` | `yes`/`no`, else no | `no` | `Parameters.cpp:3757` | `:5532` | applied: File > Recent Files, its length, submenu and labels (FILE-RECENT-1) |
+| History | `customLength` | see CFG-READ | `-1` | `Parameters.cpp:3757` | `:5532` | applied: File > Recent Files, its length, submenu and labels (FILE-RECENT-1) |
 <!-- fields:end -->
 
 ## Fixtures and tests

@@ -28,6 +28,7 @@ mod playback;
 mod preferences;
 mod preferences_dialog;
 mod quit_event;
+mod recent;
 mod results;
 #[cfg(test)]
 mod scale;
@@ -213,6 +214,7 @@ fn main() -> anyhow::Result<()> {
             let Some(window) = window else { return };
             menus::register(workspace);
             menus::watch(workspace, window, cx);
+            recent::watch(workspace, window, cx);
             workspace.register_action(|_, _: &menus::About, window, cx| {
                 let detail = format!(
                     "Version {}\nA Notepad++-compatible editor built on Zed's editor. GPL-3.0-or-later.",
@@ -945,6 +947,7 @@ mod tests {
                     crate::results::register(workspace, window, cx);
                     crate::incremental::register(workspace, window, cx);
                     crate::panels::register(workspace, window, cx);
+                    crate::recent::watch(workspace, window, cx);
                 }
             })
             .detach();

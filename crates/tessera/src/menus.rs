@@ -63,6 +63,14 @@ pub struct NppWindowDocument {
     pub pos: usize,
 }
 
+/// A recent file of the File menu, by its position, newest first (`IDM_FILEMENU_LASTONE` + 1 +
+/// its slot, `NppCommands.cpp:4302-4310`).
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = tessera, no_json, no_register)]
+pub struct NppRecentFile {
+    pub pos: usize,
+}
+
 /// What the menu bar shows that changes while Tessera runs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuState {
@@ -89,6 +97,9 @@ pub struct MenuState {
     pub udls: Vec<String>,
     /// The menus' language, `nativeLang.xml`'s (L10N-MENU-1); a switch rebuilds the menu bar.
     pub localization: &'static str,
+    /// The recent files' labels, newest first, and whether they go in a submenu (FILE-RECENT-1).
+    pub recent: Vec<String>,
+    pub recent_in_submenu: bool,
 }
 
 impl MenuState {
@@ -129,6 +140,8 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         language: None,
         udls: Vec::new(),
         localization: "",
+        recent: Vec::new(),
+        recent_in_submenu: false,
     }
 }
 
@@ -179,6 +192,7 @@ pub fn refresh(cx: &mut App) {
         let localization = cx.try_global::<crate::localization::Localization>();
         let mut state = state;
         state.localization = localization.map_or("", |l| l.language());
+        (state.recent, state.recent_in_submenu) = crate::recent::menu(cx);
         if cx
             .try_global::<ShownMenus>()
             .is_some_and(|shown| shown.0 == state)
@@ -674,6 +688,10 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
                     }),
                 );
             }
+            if *name == "File" {
+                let at = items.len().saturating_sub(1);
+                items.splice(at..at, recent_items(state, lang));
+            }
             if *name == "Plugins" {
                 items.push(MenuItem::separator());
                 items.push(MenuItem::submenu(Menu::new("AI").items([item(
@@ -687,6 +705,48 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
         }
     }
     menus
+}
+
+/// The recent files and their three commands, put before Exit as `LastRecentFileList::updateMenu`
+/// puts them at `IDM_FILEMENU_EXISTCMDPOSITION` (`lastRecentFileList.cpp:84-157`): nothing while
+/// the list is empty; else the files, a separator, Restore Recent Closed File, Open All Recent
+/// Files, Empty Recent Files List and a separator; in submenu mode a "Recent Files" submenu of
+/// the three commands, a separator and the files, then a separator (FILE-RECENT-1).
+fn recent_items(state: &MenuState, lang: Option<&NativeLang>) -> Vec<MenuItem> {
+    if state.recent.is_empty() {
+        return Vec::new();
+    }
+    let commands = crate::recent::COMMANDS.map(|(english, id)| {
+        item(
+            text(english, lang.and_then(|lang| lang.command(id.value))),
+            Box::new(NppCommand { id }),
+            None,
+        )
+    });
+    let files = state
+        .recent
+        .iter()
+        .enumerate()
+        .map(|(pos, label)| item(label.clone(), Box::new(NppRecentFile { pos }), None));
+    if state.recent_in_submenu {
+        let mut sub: Vec<MenuItem> = commands.into_iter().collect();
+        sub.push(MenuItem::separator());
+        sub.extend(files);
+        let title = text(
+            "Recent Files",
+            lang.and_then(|lang| lang.sub_entry("file-recentFiles")),
+        );
+        vec![
+            MenuItem::submenu(Menu::new(title).items(sub)),
+            MenuItem::separator(),
+        ]
+    } else {
+        let mut items: Vec<MenuItem> = files.collect();
+        items.push(MenuItem::separator());
+        items.extend(commands);
+        items.push(MenuItem::separator());
+        items
+    }
 }
 
 /// The funnel with no workspace window to reach (File › New or Open with every window closed):
@@ -705,6 +765,9 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(save_all);
     workspace.register_action(|workspace, action: &NppWindowDocument, window, cx| {
         activate_document(workspace, action.pos, window, cx);
+    });
+    workspace.register_action(|_, action: &NppRecentFile, window, cx| {
+        crate::recent::open_at(action.pos, window, cx);
     });
     crate::documents::register(workspace);
     workspace.register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| {

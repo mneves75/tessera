@@ -197,7 +197,7 @@ impl Render for PreferencesDialog {
                     .label(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
                     .into_any_element(),
-                Kind::Radio { .. } => Button::new(("control", index), label)
+                Kind::Radio { .. } | Kind::Custom { .. } => Button::new(("control", index), label)
                     .toggle_state(set)
                     .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
                     .into_any_element(),

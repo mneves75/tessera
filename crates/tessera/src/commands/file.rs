@@ -33,6 +33,9 @@ pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_FILE_RENAME",
     "IDM_FILE_LOADSESSION",
     "IDM_FILE_SAVESESSION",
+    "IDM_FILE_RESTORELASTCLOSEDFILE",
+    "IDM_OPEN_ALL_RECENT_FILE",
+    "IDM_CLEAN_RECENT_FILE_LIST",
 ];
 
 pub(crate) fn run(
@@ -58,6 +61,9 @@ pub(crate) fn run(
                 cx.open_with_system(&path);
             }
         }
+        "IDM_FILE_RESTORELASTCLOSEDFILE"
+        | "IDM_OPEN_ALL_RECENT_FILE"
+        | "IDM_CLEAN_RECENT_FILE_LIST" => crate::recent::run(name, window, cx),
         "IDM_FILE_OPEN_CMD" | "IDM_FILE_OPEN_POWERSHELL" => {
             super::run::open_terminal(workspace, cx, &super::run::System)
         }
@@ -315,7 +321,10 @@ fn rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
         if to == path {
             return Ok(());
         }
-        let renaming = cx.update(|_, cx| crate::fs::rename(&buffer, &project, &to, cx))?;
+        let renaming = cx.update(|_, cx| {
+            crate::recent::renaming(buffer.entity_id(), cx);
+            crate::fs::rename(&buffer, &project, &to, cx)
+        })?;
         if let Err(error) = renaming.await {
             let reason = error.to_string();
             let failed = workspace.update_in(cx, |_, window, cx| {
@@ -1036,6 +1045,9 @@ pub(super) mod tests {
             .expect("saved at the new name");
         assert_eq!(std::fs::read(&b).expect("saved"), b"xalpha");
         assert!(!a.exists(), "nothing written at the old name");
+        // `fileRename` leaves the recent files alone (FILE-RECENT-1), unlike Save As.
+        cx.run_until_parked();
+        assert!(cx.read(|cx| crate::recent::menu(cx).0.is_empty()));
     }
 
     /// A name that exists is refused (`RENAME_EXCL`), never replaced; both files stay.
