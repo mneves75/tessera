@@ -2085,7 +2085,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("ScintillaPrimaryView", "kept, no effect yet"),
     (
         "FindHistory",
-        "kept, no effect yet: the find bar's history (M3)",
+        "applied: the Find window starts from it and the exit write saves it back, the four lists capped and long entries skipped (SRCH-HIST-1, SRCH-CFG-1; `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`, `transparency_follows_focus_and_the_controls`)",
     ),
     (
         "History",
@@ -2096,6 +2096,36 @@ const EFFECTS: &[(&str, &str)] = &[
 /// Effects of single fields, before their entry's: the fields Tessera applies, and how
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "FindHistory",
+        Some("fifProjectPanel1"),
+        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+    ),
+    (
+        "FindHistory",
+        Some("fifProjectPanel2"),
+        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+    ),
+    (
+        "FindHistory",
+        Some("fifProjectPanel3"),
+        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+    ),
+    (
+        "FindHistory",
+        Some("incrementalMatchCase"),
+        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+    ),
+    (
+        "FindHistory",
+        Some("incrementalHighlightAll"),
+        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+    ),
+    (
+        "FindHistory",
+        Some("incrementalCount"),
+        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+    ),
     (
         "multiInst",
         Some("folderAsWorkspace"),
