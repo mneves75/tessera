@@ -920,7 +920,7 @@ pub(super) mod tests {
         answer(cx, "OK");
     }
 
-    /// NppIO.cpp:2346: Move to Recycle Bin asks; OK moves the file to this Mac's Trash through
+    /// NppIO.cpp:2346: Move to Recycle Bin asks; OK moves the file to the Trash through
     /// the document door (`crate::fs::trash`) and closes its tab without asking to save it.
     #[gpui::test]
     async fn move_to_trash_asks_then_trashes_and_closes(cx: &mut TestAppContext) {
