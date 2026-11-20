@@ -703,6 +703,103 @@ async fn a_reload_onto_another_file_ends_the_grant(cx: &mut TestAppContext) {
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
 }
 
+/// Final review 2, plugins (rule of 2026-11-20, ADR 0020): "Allow for this session" ends with the
+/// document's next save or reload too, even one that leaves the same file (same inode) at the
+/// path: the plugin is refused and the next `openFile` asks again.
+#[gpui::test]
+async fn a_reload_ends_the_session_approval_of_the_same_file(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow for this session");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let before = std::fs::metadata(&secret).expect("secret");
+    // Changed in place: the same file, so the session approval's identity still matches.
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&secret)
+            .expect("open in place");
+        file.write_all(b"changed in place").expect("write");
+    }
+    let after = std::fs::metadata(&secret).expect("secret");
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    }
+    let _reloading = workspace.update(cx, |workspace, cx| {
+        workspace.project().update(cx, |project, cx| {
+            project.reload_buffers([buffer.clone()].into_iter().collect(), false, cx)
+        })
+    });
+    until(cx, "the reload", |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text() == "changed in place")
+    });
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+    let approved = cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .approved
+            .values()
+            .all(|paths| paths.is_empty())
+    });
+    assert!(approved, "the session approval ended with the reload");
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Deny");
+    assert!(answered(cx, asked)["error"].is_string());
+}
+
+/// Final review 2, plugins (rule of 2026-11-20, ADR 0020): a save ends "Allow for this session"
+/// for the saved document's path.
+#[gpui::test]
+async fn a_save_ends_the_session_approval(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow for this session");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let done = call(cx, "upper", "replaceSelection", json!({"text": "still "}));
+    assert!(done.get("error").is_none(), "{done}");
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let _saving = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+    });
+    until(cx, "the save", |cx| {
+        buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
+    });
+    let approved = cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .approved
+            .values()
+            .all(|paths| paths.is_empty())
+    });
+    assert!(approved, "the session approval ended with the save");
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+}
+
 /// Final review, finding 6 (rule of 2026-11-20, ADR 0020): the user's Save As to another path
 /// ends the plugin's claim on the document, like any save.
 #[gpui::test]

@@ -197,7 +197,10 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   file. Another file at the path by then is refused, granted to no run, and nothing the user has
   open is closed (final review 6; `consent_grants_only_the_file_the_user_allowed`). A path allowed
   for the session keeps the identity it was allowed with, and is asked again once another file is
-  at the path. Before the prompt the path is only
+  at the path, and once any document at that path is saved, saved as (the path it left and the
+  one it wrote) or reloaded, even when the same file stays there (final review 2;
+  `a_reload_ends_the_session_approval_of_the_same_file`, `a_save_ends_the_session_approval`).
+  Before the prompt the path is only
   looked at (`lstat`), never opened: anything but a regular file (a FIFO, a device, a socket, a
   link), or a path that does not resolve, is refused without a prompt, always with the same
   `not allowed`, so a plugin learns nothing about the path

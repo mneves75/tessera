@@ -224,7 +224,8 @@ pub(crate) struct Plugins {
     window_seen: bool,
     watched_buffers: HashSet<EntityId>,
     /// The paths the user let each plugin open, for this session (red team P1), each with the
-    /// file it named when the user allowed it: only that file is granted (final review 6).
+    /// file it named when the user allowed it: only that file is granted (final review 6), until
+    /// a document at the path is saved or reloaded ([`end_claims`]).
     approved: HashMap<Instance, HashMap<PathBuf, NodeIdentity>>,
     /// Who each buffer belongs to, set when the buffer is made: a plugin reads or edits only a
     /// buffer marked as the user's, as its own run's, or one granted to its run. A buffer with no
@@ -409,17 +410,27 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         cx.update_global::<Plugins, _>(|plugins, _| {
             plugins.watched_buffers.insert(buffer.entity_id());
         });
+        // The path the document had at its last save or reload: a Save As ends the session
+        // approvals of the path it left as well as of the one it wrote.
+        let mut known = path_of(&buffer, cx);
         // NPPN_FILESAVED (`NppIO.cpp:710`).
-        cx.subscribe(&buffer, |_, buffer, event: &BufferEvent, cx| match event {
-            BufferEvent::Saved => {
-                end_claims(&buffer, cx);
-                if let Some(path) = path_of(&buffer, cx) {
-                    broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
+        cx.subscribe(
+            &buffer,
+            move |_, buffer, event: &BufferEvent, cx| match event {
+                BufferEvent::Saved => {
+                    end_claims(&buffer, known.take(), cx);
+                    known = path_of(&buffer, cx);
+                    if let Some(path) = known.clone() {
+                        broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
+                    }
                 }
-            }
-            BufferEvent::Reloaded => end_claims(&buffer, cx),
-            _ => {}
-        })
+                BufferEvent::Reloaded => {
+                    end_claims(&buffer, known.take(), cx);
+                    known = path_of(&buffer, cx);
+                }
+                _ => {}
+            },
+        )
         .detach();
     })
     .detach();
@@ -569,15 +580,29 @@ fn broadcast(notification: &Notification, about: Option<&Entity<Buffer>>, cx: &A
     }
 }
 
-/// A save, Save As or reload of `buffer` finished: every run's claim on it ends, the opener's and
-/// every grant. A plugin that still needs the document asks again through the consent prompt; a
-/// claim never moves to the file a save wrote or a reload read (ADR 0020, final review 6).
-fn end_claims(buffer: &Entity<Buffer>, cx: &mut App) {
+/// A save, Save As or reload of `buffer` finished: every run's claim on it ends, the opener's,
+/// every grant, and every "Allow for this session" of its path (`before`, the path it had until
+/// then, and the one it has now). A plugin that still needs the document asks again through the
+/// consent prompt; a claim never moves to the file a save wrote or a reload read, even when that
+/// is the same file (ADR 0020, final review 6 and final review 2).
+fn end_claims(buffer: &Entity<Buffer>, before: Option<String>, cx: &mut App) {
     let id = buffer.entity_id();
     if !cx.has_global::<Plugins>() {
         return;
     }
+    // Approvals are kept by the canonical path `open_file` resolved.
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for path in before.into_iter().chain(path_of(buffer, cx)) {
+        let path = PathBuf::from(path);
+        if let Ok(real) = std::fs::canonicalize(&path) {
+            paths.push(real);
+        }
+        paths.push(path);
+    }
     cx.update_global::<Plugins, _>(|plugins, _| {
+        for approved in plugins.approved.values_mut() {
+            approved.retain(|path, _| !paths.contains(path));
+        }
         if let Some(mark) = plugins.marks.get_mut(&id)
             && matches!(mark, Owner::Run(..))
         {

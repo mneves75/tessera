@@ -105,7 +105,8 @@ plugin. A run is one start, with an id never reused.
   save wrote raced with reloads and other writes, and each fix added a case; ending it has no
   race. The cost: a plugin that opened a document loses it at the user's next save, is not told
   its path in that save's `NPPN_FILESAVED`, and must ask again (a new prompt) to read it; a
-  session approval of the path is asked again too, since the save put another file there.
+  "Allow for this session" of the path ends too, at a save, Save As (both paths) or reload of a
+  document there, even one that leaves the same file at the path (2026-11-20, final review 2).
 - A plugin's edit in memory reaches disk when the user saves; the user sees it in the document and
   can undo it, but may not notice it.
 - Another program running as the user can change a plugin's private copy or its interpreter: the
