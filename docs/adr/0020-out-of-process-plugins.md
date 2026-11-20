@@ -77,7 +77,7 @@ plugin. A run is one start, with an id never reused.
 | `getCurrentPath` | the active tab's path or title | none; a path is not its contents |
 | `getText`, `getSelection` | read the active document | one of its documents, else refused |
 | `setSelection`, `replaceSelection` | change the selection or the text in memory, one undo step | one of its documents; saving stays the user's action |
-| `openFile` | open any file Tessera can, and read it | a prompt naming the plugin by its folder and the resolved path: Allow once, Allow for this session (this run), or Deny |
+| `openFile` | open any file Tessera can, and read it | a prompt naming the plugin by its folder and the resolved path: Allow once (this run gets the document that open reaches, even one another run opened), Allow for this session (the path, this run), or Deny; an answer that comes after the asking run stopped opens nothing |
 | `menuCommand` | run a menu command | only an allowlist of commands that edit, select in or fold the active document in memory, on one of its documents, run on that editor entity and never on whatever has focus; saves, renames, Trash, reload, clipboard, other programs and URLs, settings and any app-wide or view toggle (whitespace, end of line, wrap, zoom), tab moves, Plugins Admin, closes and quit are refused by name |
 | `showMessage` | show a prompt | answered at once; named by the plugin |
 | keys (`getFuncsArray`) | bind a shortcut to its own item | must have Cmd, Ctrl or Alt, never another command's key; unbound when it stops or is disabled |

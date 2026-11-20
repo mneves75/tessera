@@ -215,6 +215,9 @@ pub(crate) struct Plugins {
     /// made for one is that run's from its first moment, so the window while Zed shows its tab
     /// is closed to other plugins (red team P1, ownership).
     pending: HashMap<PathBuf, Instance>,
+    /// The buffers each run's allowed `openFile` reached, whoever opened them first: Allow once
+    /// grants the run that buffer, not the path (main session decision 4, 2026-11-19).
+    granted: HashMap<Instance, HashSet<EntityId>>,
 }
 
 /// Whose a buffer is ([`Plugins::marks`]).
@@ -286,6 +289,7 @@ impl Plugins {
     /// stay marked with the old run, which matches no later one.
     fn forget(&mut self, folder: &str) {
         self.approved.retain(|(allowed, _), _| allowed != folder);
+        self.granted.retain(|(allowed, _), _| allowed != folder);
     }
 
     fn running_plugin(&self, folder: &str) -> Option<Arc<Plugin>> {
@@ -315,6 +319,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         approved: HashMap::new(),
         marks: HashMap::new(),
         pending: HashMap::new(),
+        granted: HashMap::new(),
     };
     plugins.rescan();
     cx.set_global(plugins);
@@ -985,6 +990,17 @@ fn open_file(
                 }
             }
         };
+        // A run that stopped while its prompt was open gets nothing (decision 4).
+        let current = cx
+            .update(|_, cx| {
+                cx.try_global::<Plugins>()
+                    .and_then(|plugins| plugins.running(&instance.0, instance.1))
+                    .is_some()
+            })
+            .unwrap_or(false);
+        if !current {
+            return;
+        }
         let opening = workspace.update_in(cx, |workspace, window, cx| {
             cx.update_global::<Plugins, _>(|plugins, _| {
                 if keep {
@@ -1000,21 +1016,29 @@ fn open_file(
             };
             workspace.open_abs_path(path.clone(), options, window, cx)
         });
-        let answer = match opening {
-            Ok(open) => open
-                .await
-                .map(|_| json!(true))
-                .map_err(|e| format!("{e:#}")),
+        let opened = match opening {
+            Ok(open) => open.await.map_err(|e| format!("{e:#}")),
             Err(e) => Err(format!("{e:#}")),
         };
-        cx.update(|_, cx| {
-            cx.update_global::<Plugins, _>(|plugins, _| {
-                if plugins.pending.get(&path) == Some(&instance) {
-                    plugins.pending.remove(&path);
-                }
+        let answer = cx
+            .update(|_, cx| {
+                // The buffer the allowed open reached is this run's, whoever opened it first.
+                let buffer = opened.as_ref().ok().and_then(|item| {
+                    item.act_as::<Editor>(cx)
+                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                });
+                cx.update_global::<Plugins, _>(|plugins, _| {
+                    if plugins.pending.get(&path) == Some(&instance) {
+                        plugins.pending.remove(&path);
+                    }
+                    if let Some(buffer) = buffer {
+                        let granted = plugins.granted.entry(instance.clone()).or_default();
+                        granted.insert(buffer.entity_id());
+                    }
+                });
+                opened.map(|_| json!(true))
             })
-        })
-        .ok();
+            .unwrap_or_else(|e| Err(format!("{e:#}")));
         plugin.respond(id, answer);
     })
     .detach();
@@ -1073,12 +1097,18 @@ fn may_read(folder: &str, buffer: &Entity<Buffer>, cx: &App) -> bool {
         None => false,
         Some(Owner::User) => true,
         Some(Owner::Run(opener)) if *opener == instance => true,
-        Some(Owner::Run(_)) => path_of(buffer, cx).is_some_and(|path| {
+        Some(Owner::Run(_)) => {
             plugins
-                .approved
+                .granted
                 .get(&instance)
-                .is_some_and(|paths| paths.contains(Path::new(&path)))
-        }),
+                .is_some_and(|granted| granted.contains(&buffer.entity_id()))
+                || path_of(buffer, cx).is_some_and(|path| {
+                    plugins
+                        .approved
+                        .get(&instance)
+                        .is_some_and(|paths| paths.contains(Path::new(&path)))
+                })
+        }
     }
 }
 

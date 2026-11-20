@@ -144,8 +144,9 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   `setSelection`, `replaceSelection` and `menuCommand` act only on its documents; on any other
   they are refused with one message.
 - `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
-  to 64 allowed characters, only as detail): *Allow once* (this open), *Allow for this session*
-  (this path, this run) or *Deny*.
+  to 64 allowed characters, only as detail): *Allow once* (this open; the run gets the document
+  it reaches, even one another run opened), *Allow for this session* (this path, this run) or
+  *Deny*. An answer given after the asking run stopped opens nothing.
 - `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit, select in or fold the active
   document in memory, and runs them on that document's editor: a command Zed performs is called
   on the editor entity the gate checked, never dispatched to the focused element (Undo with the
@@ -158,6 +159,7 @@ There is no call that writes a file: a plugin changes a document, which reaches 
 `opening_and_reading_a_file_needs_the_user`, `plugins_run_only_in_memory_commands`,
 `the_plugin_command_list_is_in_memory_only`, `a_recreated_slot_is_a_new_run`,
 `another_plugin_cannot_read_a_document_while_it_opens`, `menu_commands_stay_inside_the_document`,
+`allow_once_grants_a_document_another_run_owns`, `a_consent_answered_after_its_run_stopped_opens_nothing`,
 `replacing_keeps_inserted_breaks_and_moves_old_exceptions`,
 `lf_offset_inverts_the_view_and_refuses_inside_a_break`, the exit test.
 

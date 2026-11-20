@@ -8,8 +8,14 @@ use std::process::Command;
 use std::time::Instant;
 
 /// Builds `examples/plugins/upper` into its own target folder (the test's own cargo holds the
-/// shared one) and returns the binary.
+/// shared one) and returns the binary; once per test process, so parallel tests never copy it
+/// while another build replaces it.
 fn build_upper() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(build_upper_once).clone()
+}
+
+fn build_upper_once() -> PathBuf {
     let manifest =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/upper/Cargo.toml");
     let target = std::env::var_os("CARGO_TARGET_DIR")
@@ -1192,4 +1198,106 @@ async fn menu_commands_stay_inside_the_document(cx: &mut TestAppContext) {
             "{name} did not act on the authorized document as the user's command does"
         );
     }
+}
+
+/// Main session decision 4 (2026-11-19): Allow once on a document another run opened grants this
+/// run that document, through that one open.
+#[gpui::test]
+async fn allow_once_grants_a_document_another_run_owns(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert!(call(cx, "other", "getText", json!({}))["error"].is_string());
+
+    let asked = relay(cx, "other", "openFile", json!({"path": secret}));
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "other", "getText", json!({})),
+        json!({"ok": "the secret"}),
+        "Allow once gave other the document upper's run opened"
+    );
+    // Once: a new open of the path asks again.
+    let asked = relay(cx, "other", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Deny");
+    assert!(answered(cx, asked)["error"].is_string());
+}
+
+/// Main session decision 4 (2026-11-19): a consent answered after the run that asked stopped
+/// opens nothing.
+#[gpui::test]
+async fn a_consent_answered_after_its_run_stopped_opens_nothing(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let plugin = running(cx, "upper").expect("running");
+    let asking = plugin.message(
+        json!({"call": "openFile", "params": {"path": secret}}),
+        Duration::from_secs(30),
+    );
+    std::thread::spawn(move || futures::executor::block_on(asking).ok());
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    until(cx, "the run to end", |_| plugin.is_done());
+    cx.simulate_prompt_answer("Allow once");
+    // A barrier: the user opens another file after the answer, and that open ends.
+    let after = booted_after(&secret);
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let opening = cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_abs_path(after, OpenOptions::default(), window, cx)
+        })
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(opening.await.is_ok()).ok();
+        })
+        .detach()
+    });
+    until(cx, "the barrier open", |_| rx.try_recv() == Ok(true));
+    let settle = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < settle {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty()),
+        "an open was started for the stopped run"
+    );
+    let opened = window
+        .read_with(cx, |multi, cx| {
+            multi
+                .workspace()
+                .read(cx)
+                .project()
+                .read(cx)
+                .opened_buffers(cx)
+                .iter()
+                .filter_map(|buffer| path_of(buffer, cx))
+                .collect::<Vec<_>>()
+        })
+        .expect("window");
+    assert!(
+        !opened.iter().any(|path| Path::new(path) == secret),
+        "opened for a stopped run: {opened:?}"
+    );
+}
+
+/// A file beside `secret` for a barrier open.
+fn booted_after(secret: &Path) -> PathBuf {
+    let after = secret.with_file_name("after.txt");
+    std::fs::write(&after, "after").expect("after");
+    after
 }
