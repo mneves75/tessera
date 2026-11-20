@@ -1209,14 +1209,19 @@ fn document_call(
     cx: &mut Context<Workspace>,
 ) -> anyhow::Result<Value> {
     if call == HostCall::GetCurrentPath {
-        // NPPM_GETFULLCURRENTPATH: the file's path, or an untitled tab's name.
+        // NPPM_GETFULLCURRENTPATH: the file's path, or an untitled tab's name. A file's path is
+        // gated like every call on the document; only a tab with no file gives its name ungated.
         let Some(item) = workspace.active_item(cx) else {
             return Ok(json!(""));
         };
-        let path = active_buffer(workspace, cx).and_then(|buffer| path_of(&buffer, cx));
-        return Ok(json!(
-            path.unwrap_or_else(|| item.tab_content_text(0, cx).to_string())
-        ));
+        let buffer = active_buffer(workspace, cx);
+        return match buffer.as_ref().and_then(|buffer| path_of(buffer, cx)) {
+            Some(path) if buffer.is_some_and(|buffer| may_read(folder, &buffer, cx)) => {
+                Ok(json!(path))
+            }
+            Some(_) => Err(anyhow!(NOT_YOURS)),
+            None => Ok(json!(item.tab_content_text(0, cx).to_string())),
+        };
     }
     let editor = workspace
         .active_item_as::<Editor>(cx)

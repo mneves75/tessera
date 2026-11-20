@@ -1414,3 +1414,37 @@ async fn an_unanswered_prompt_fails_the_call(cx: &mut TestAppContext) {
         "a late answer opened it: {opened:?}"
     );
 }
+
+/// Opens `secret` through `upper`'s openFile, answered Allow once: the document is `upper`'s run's.
+fn upper_opens(cx: &mut VisualTestContext, secret: &Path) {
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+}
+
+/// Security review of plugins.rs: getCurrentPath is gated like every call on the active document;
+/// only a tab with no file behind it gives its name ungated.
+#[gpui::test]
+async fn the_current_path_is_gated_like_the_text(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let cx = &mut booted.cx;
+    upper_opens(cx, &secret);
+    let shown = secret.to_string_lossy().into_owned();
+    assert_eq!(
+        call(cx, "upper", "getCurrentPath", json!({})),
+        json!({"ok": shown})
+    );
+    assert_eq!(
+        call(cx, "other", "getCurrentPath", json!({})),
+        json!({"error": NOT_YOURS})
+    );
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.marks.clear()));
+    assert_eq!(
+        call(cx, "upper", "getCurrentPath", json!({})),
+        json!({"error": NOT_YOURS}),
+        "an unmarked document is refused"
+    );
+}
