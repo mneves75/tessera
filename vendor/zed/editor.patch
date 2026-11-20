@@ -166,10 +166,10 @@ index f4e652c..038cc20 100644
                  }
                  if offset > 0 {
 diff --git a/src/editor.rs b/src/editor.rs
-index 1be08b3..a6fff3c 100644
+index 1be08b3..1309769 100644
 --- a/src/editor.rs
 +++ b/src/editor.rs
-@@ -109,7 +109,7 @@ pub use editor_settings::{
+@@ -109,9 +109,10 @@ pub use editor_settings::{
  };
  pub use element::{
      CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
@@ -177,7 +177,10 @@ index 1be08b3..a6fff3c 100644
 +    WrapIndicator, file_status_label_color, render_breadcrumb_text,
  };
  pub use git::blame::{BlameRenderer, GitBlame};
++pub use highlight_matching_bracket::NoMatchingBracketHighlight;
  pub use git::{
+     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
+     HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
 diff --git a/src/element/mouse.rs b/src/element/mouse.rs
 index 35edcc4..cc1dca8 100644
 --- a/src/element/mouse.rs
@@ -244,6 +247,34 @@ index 262ec45..b3d73c9 100644
      }
  
      fn paint_lines_background(
+diff --git a/src/highlight_matching_bracket.rs b/src/highlight_matching_bracket.rs
+index ffc55b2..fac317a 100644
+--- a/src/highlight_matching_bracket.rs
++++ b/src/highlight_matching_bracket.rs
+@@ -4,6 +4,13 @@ use language::CursorShape;
+ use multi_buffer::MultiBufferOffset;
+ use theme::ActiveTheme;
+ 
++/// Tessera (03-editing, EDIT-BRACE-1): while set, [`Editor::refresh_matching_bracket_highlights`]
++/// paints nothing and leaves `HighlightKey::MatchingBracket` to the app, which matches braces by
++/// Notepad++'s rules.
++pub struct NoMatchingBracketHighlight;
++
++impl gpui::Global for NoMatchingBracketHighlight {}
++
+ impl Editor {
+     #[ztracing::instrument(skip_all)]
+     pub fn refresh_matching_bracket_highlights(
+@@ -11,6 +18,9 @@ impl Editor {
+         snapshot: &DisplaySnapshot,
+         cx: &mut Context<Editor>,
+     ) {
++        if cx.has_global::<NoMatchingBracketHighlight>() {
++            return;
++        }
+         let newest_selection = self.selections.newest::<MultiBufferOffset>(&snapshot);
+         // Don't highlight brackets if the selection isn't empty
+         if !newest_selection.is_empty() {
 diff --git a/src/hover_links.rs b/src/hover_links.rs
 index 585d959..b6c5809 100644
 --- a/src/hover_links.rs

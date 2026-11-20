@@ -181,7 +181,6 @@ impl Lexed {
     }
 
     /// How far the document is styled.
-    #[cfg(test)]
     pub fn end_styled(&self) -> usize {
         self.document.end_styled()
     }
@@ -732,6 +731,45 @@ pub(crate) fn widget(name: &str, cx: &App) -> Option<npp_core::formats::stylers:
         &highlighter.defaults.light
     };
     stylers.widget(name).cloned()
+}
+
+/// Brace matching reads a mirror's bytes and the style of each (EDIT-BRACE-1).
+impl npp_core::brace::Styled for Lexed {
+    fn len(&self) -> usize {
+        self.text().len()
+    }
+    fn byte(&self, at: usize) -> u8 {
+        self.text()[at]
+    }
+    fn style(&self, at: usize) -> u8 {
+        self.document
+            .styles(at..at + 1)
+            .ok()
+            .and_then(|styles| styles.first().copied())
+            .unwrap_or(0)
+    }
+    fn end_styled(&self) -> usize {
+        Lexed::end_styled(self)
+    }
+}
+
+/// Runs `f` on `buffer`'s mirror and Zed's overlays of the styles `ids` there, while the mirror
+/// holds the buffer's current text; None otherwise.
+pub(crate) fn with_mirror<R, const N: usize>(
+    buffer: &gpui::Entity<Buffer>,
+    ids: [u8; N],
+    cx: &App,
+    f: impl FnOnce(&Lexed, [HighlightStyle; N]) -> R,
+) -> Option<R> {
+    let mirror = cx
+        .try_global::<Highlighter>()?
+        .mirrors
+        .get(&buffer.entity_id())?;
+    if mirror.synced.version() != &buffer.read(cx).version() {
+        return None;
+    }
+    let styles = ids.map(|id| highlight_style(mirror.lexed.highlight(id)));
+    Some(f(&mirror.lexed, styles))
 }
 
 /// The appearance's Default Style colours as `0xRRGGBB` (`getCurrentDefaultFgColor` and

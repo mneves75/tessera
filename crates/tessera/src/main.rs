@@ -23,6 +23,7 @@ mod lifecycle;
 mod links;
 mod localization;
 mod marks;
+mod matching;
 mod menus;
 mod panels;
 mod playback;

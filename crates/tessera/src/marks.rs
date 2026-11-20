@@ -66,6 +66,7 @@ impl Global for Registry {}
 /// a clone of a document in the other view does in Notepad++ (one Scintilla document).
 pub(crate) fn init(cx: &mut App) {
     crate::smart_highlight::init(cx);
+    crate::matching::init(cx);
     cx.default_global::<Registry>();
     cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {

@@ -361,10 +361,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
         "IDM_EDIT_OPENSELECTEDFILETOEDIT" => plain(Box::new(editor_actions::OpenSelectedFilename)),
         "IDM_EDIT_MULTISELECTUNDO" => plain(Box::new(editor_actions::UndoSelection)),
         "IDM_EDIT_TOGGLEREADONLY" => plain(Box::new(workspace::ToggleReadOnlyFile)),
-        "IDM_SEARCH_GOTOMATCHINGBRACE" => plain(Box::new(editor_actions::MoveToEnclosingBracket)),
-        "IDM_SEARCH_SELECTMATCHINGBRACES" => {
-            plain(Box::new(editor_actions::SelectAroundDelimiters))
-        }
         "IDM_SEARCH_TOGGLE_BOOKMARK" => plain(Box::new(editor_actions::ToggleBookmark)),
         "IDM_SEARCH_NEXT_BOOKMARK" => plain(Box::new(editor_actions::GoToNextBookmark)),
         "IDM_SEARCH_PREV_BOOKMARK" => plain(Box::new(editor_actions::GoToPreviousBookmark)),
@@ -526,8 +522,6 @@ const ZED_STAYS_IN: &[&str] = &[
     "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE",
     "IDM_EDIT_MULTISELECTUNDO",
     "IDM_EDIT_TOGGLEREADONLY",
-    "IDM_SEARCH_GOTOMATCHINGBRACE",
-    "IDM_SEARCH_SELECTMATCHINGBRACES",
     "IDM_SEARCH_TOGGLE_BOOKMARK",
     "IDM_SEARCH_NEXT_BOOKMARK",
     "IDM_SEARCH_PREV_BOOKMARK",

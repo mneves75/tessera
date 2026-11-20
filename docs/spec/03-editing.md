@@ -1175,3 +1175,33 @@ Tessera deviations. Notepad++ searches only the lines on screen and again after 
 same matches on screen. The large-file gate `largeFileRestriction allowSmartHilite`
 (`Buffer.cpp:808-813`) is not applied yet: it belongs at the top of
 `smart_highlight::refresh`, once large-file mode exists (T4).
+
+## Brace matching (EDIT-BRACE-1)
+
+After each selection change or edit (`NppNotification.cpp:469`), `Notepad_plus::braceMatch`
+(`Notepad_plus.cpp:3218-3250`) lights the brace at the caret:
+
+- `findMatchingBracePos` (`:3186-3215`) takes the character before the main caret when it is one
+  of `[](){}`, else the one after it, and its match by `SCI_BRACEMATCH`
+  (`scintilla/src/Document.cxx:3059-3089`): nesting counts, and only a brace of the same Lexilla
+  style counts, unless it lies past the end-styled mark (a `)` in a C string never closes a
+  `(` outside it). A non-empty selection still matches at its caret.
+- A pair lights in *Brace highlight style* (34, `SCI_BRACEHIGHLIGHT`), a lone brace in *Bad brace
+  colour* (35, `SCI_BRACEBADLIGHT`), each as the lexer setup styles them (`lexer_setup.rs`);
+  no brace lights nothing.
+- Search › Go to Matching Brace moves the caret to the match (`SCI_GOTOPOS`); Select All Between
+  Matching Braces selects from the first brace through the second (`SCI_SETSEL(min, max + 1)`)
+  (`NppCommands.cpp:1943-1962`). Without a match both do nothing.
+
+Code: `npp_core::brace`, `crates/tessera/src/matching.rs`. Zed's own enclosing-pair highlight is
+off through the vendored editor's `NoMatchingBracketHighlight` (portability ledger), and the two
+commands are Tessera's, no longer Zed's `MoveToEnclosingBracket` and `SelectAroundDelimiters`.
+Tests: `brace::tests`, `matching::tests`.
+
+Tessera deviations. A document whose style mirror lags its text (between an edit and its
+repaint) is matched with every brace counting, as past the end-styled mark. Notepad++ also lights
+the indent guide at the pair's column (`SCI_SETHIGHLIGHTGUIDE`) and greys the two commands when
+there is no match (`:3247-3249`); Tessera does neither (Zed draws its own active indent guide;
+the menu's enabled state is the menu table's). The large-file gate
+`largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`) is not applied yet: it belongs at
+the top of `matching::refresh`, once large-file mode exists (T4).

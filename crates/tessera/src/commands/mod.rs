@@ -135,6 +135,11 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (language::STAYS_IN, language::REACHES_OUT, language::run),
     (macros::STAYS_IN, macros::REACHES_OUT, macros::run),
     (
+        crate::matching::STAYS_IN,
+        crate::matching::REACHES_OUT,
+        crate::matching::run,
+    ),
+    (
         monitoring::STAYS_IN,
         monitoring::REACHES_OUT,
         monitoring::run,
