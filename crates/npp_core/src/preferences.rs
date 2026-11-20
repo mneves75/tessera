@@ -113,9 +113,37 @@ const SE: &str = "searchEngine";
 
 /// The pages, in Notepad++'s order.
 pub const PAGES: &[Page] = &[
-    page("General", "Global", &[]),
+    // `preference.rc:49`: the status bar's Hide (`preferenceDlg.cpp:875-880`).
+    page(
+        "General",
+        "Global",
+        &[check(6134, "Hi&de", "StatusBar", None, "hide", "show")],
+    ),
     page("Toolbar", "Toolbar", &[]),
-    page("Tab Bar", "Tabbar", &[]),
+    // `preference.rc:92-112`: the controls Zed's tab bar settings perform.
+    page(
+        "Tab Bar",
+        "Tabbar",
+        &[
+            check(6118, "Hide", "TabBar", Some("hide"), "yes", "no"),
+            check(
+                6112,
+                "Show close button",
+                "TabBar",
+                Some("closeButton"),
+                "yes",
+                "no",
+            ),
+            check(
+                6111,
+                "Show buttons on inactive tabs",
+                "TabBar",
+                Some("buttonsOninactiveTabs"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     // `preference.rc:125-133`: Caret Settings, Width (`IDC_WIDTH_COMBO` items 0–3, Block, Block
     // After, `preferenceDlg.cpp`) and Blink rate, whose only honored value is off (0).
     page(
@@ -460,7 +488,6 @@ fn reason(key: &str, id: u32) -> &'static str {
     const WINDOWS: &str = "Windows only: macOS has no counterpart.";
     match (key, id) {
         ("Global", 6122 | 6132) => config::effect("MenuBar", None),
-        ("Global", 6134) => config::effect("StatusBar", None),
         ("Toolbar", _) => config::effect("ToolBar", None),
         ("Tabbar", _) => config::effect("TabBar", None),
         ("Scintillas", 6246) => {

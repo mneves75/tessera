@@ -1918,7 +1918,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "StatusBar",
-        "kept, no effect yet: Zed's status bar is always shown",
+        "applied: Zed's `status_bar.show`, hidden too while a window is in Post-It (test `tab_and_status_bar_fields_set_zeds_settings`)",
     ),
     ("TabBar", "kept, no effect yet: Zed draws the tabs"),
     (
@@ -2096,6 +2096,21 @@ const EFFECTS: &[(&str, &str)] = &[
 /// Effects of single fields, before their entry's: the fields Tessera applies, and how
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "TabBar",
+        Some("hide"),
+        "applied: Zed's `tab_bar.show` (`Notepad_plus_Window.cpp:165-172`; test `tab_and_status_bar_fields_set_zeds_settings`)",
+    ),
+    (
+        "TabBar",
+        Some("closeButton"),
+        "applied: `no` is Zed's `show_close_button` `hidden` (test `tab_and_status_bar_fields_set_zeds_settings`)",
+    ),
+    (
+        "TabBar",
+        Some("buttonsOninactiveTabs"),
+        "applied: `yes` shows the close button on every tab (`always`), `no` on the active and the hovered tab (`TabBar.cpp:520-570`; test `tab_and_status_bar_fields_set_zeds_settings`)",
+    ),
     (
         "multiInst",
         Some("folderAsWorkspace"),

@@ -217,19 +217,19 @@ field changes in Tessera.
 | ToolBar | `fluentCustomColor` | int | `0` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
 | ToolBar | `fluentMono` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
 | ToolBar | (text) | one of `small` `large` `small2` `large2` `standard`, else `standard` | `standard` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
-| StatusBar | (text) | `show`/`hide`, else kept | `show` | `Parameters.cpp:6097` | `:7720` | kept, no effect yet: Zed's status bar is always shown |
+| StatusBar | (text) | `show`/`hide`, else kept | `show` | `Parameters.cpp:6097` | `:7720` | applied: Zed's `status_bar.show`, hidden too while a window is in Post-It (test `tab_and_status_bar_fields_set_zeds_settings`) |
 | TabBar | `dragAndDrop` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | TabBar | `drawTopBar` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | TabBar | `drawInactiveTab` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | TabBar | `reduce` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `closeButton` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `closeButton` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | applied: `no` is Zed's `show_close_button` `hidden` (test `tab_and_status_bar_fields_set_zeds_settings`) |
 | TabBar | `pinButton` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | TabBar | `showOnlyPinnedButton` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `buttonsOninactiveTabs` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `buttonsOninactiveTabs` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | applied: `yes` shows the close button on every tab (`always`), `no` on the active and the hovered tab (`TabBar.cpp:520-570`; test `tab_and_status_bar_fields_set_zeds_settings`) |
 | TabBar | `doubleClick2Close` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | TabBar | `vertical` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | TabBar | `multiLine` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| TabBar | `hide` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `hide` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | applied: Zed's `tab_bar.show` (`Notepad_plus_Window.cpp:165-172`; test `tab_and_status_bar_fields_set_zeds_settings`) |
 | TabBar | `quitOnEmpty` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | TabBar | `tabCompactLabelLen` | clamped 0–257 | `0` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | ScintillaViewsSplitter | (text) | one of `vertical` `horizontal` | `vertical` | `Parameters.cpp:6354` | `:7751` | kept, no effect yet: Zed's pane split |

@@ -3065,6 +3065,11 @@ impl Pane {
                     end_slot_tooltip_text = "Close Tab";
                     match show_close_button {
                         ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
+                        // Tessera: the active tab shows its close button, as Notepad++'s
+                        // does with buttons off on inactive tabs.
+                        ShowCloseButton::Hover if is_active => {
+                            IconButton::new("close tab", IconName::Close)
+                        }
                         ShowCloseButton::Hover => {
                             IconButton::new("close tab", IconName::Close).visible_on_hover("")
                         }

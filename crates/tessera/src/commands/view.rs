@@ -534,7 +534,7 @@ fn forget_window(cx: &mut App, window: WindowId) {
     });
     if was_post_it {
         let any_post_it = cx.global::<SpecialViews>().0.values().any(|s| s.post_it);
-        set_status_bar(!any_post_it, cx);
+        set_status_bar(!any_post_it && crate::preferences::status_bar_shown(cx), cx);
     }
 }
 
@@ -561,7 +561,7 @@ fn toggle_post_it(workspace: &Workspace, window: &mut Window, cx: &mut Context<W
         .0
         .values()
         .any(|special| special.post_it);
-    set_status_bar(!any_post_it, cx);
+    set_status_bar(!any_post_it && crate::preferences::status_bar_shown(cx), cx);
     for pane in workspace.panes() {
         pane.update(cx, |_, cx| cx.notify());
     }

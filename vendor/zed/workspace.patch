@@ -1,5 +1,5 @@
 diff --git a/src/pane.rs b/src/pane.rs
-index 509a8e8..546fabe 100644
+index 509a8e8..d67ac6c 100644
 --- a/src/pane.rs
 +++ b/src/pane.rs
 @@ -520,6 +520,14 @@ pub struct TagStackEntry {
@@ -29,3 +29,15 @@ index 509a8e8..546fabe 100644
              .position(if is_first_item {
                  TabPosition::First
              } else if is_last_item {
+@@ -3053,6 +3065,11 @@ impl Pane {
+                     end_slot_tooltip_text = "Close Tab";
+                     match show_close_button {
+                         ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
++                        // Tessera: the active tab shows its close button, as Notepad++'s
++                        // does with buttons off on inactive tabs.
++                        ShowCloseButton::Hover if is_active => {
++                            IconButton::new("close tab", IconName::Close)
++                        }
+                         ShowCloseButton::Hover => {
+                             IconButton::new("close tab", IconName::Close).visible_on_hover("")
+                         }
