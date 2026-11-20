@@ -307,6 +307,7 @@ whatever the path names at save time): Save stays bound to the file that was ope
     missing. UDL seeding goes ahead only when it was.
   - Snapshots and `session.xml` (`crate::lifecycle`) use the door too. `write_private` and
     `seed_private` set the staged file to `0600` and give it an empty ACL on its descriptor
+    right after its exclusive create, before its first byte,
     (`acl_init(0)`, `acl_set_fd_np`), and `open_private_dir` does the same at `0700`: no umask,
     earlier mode or inherited ACL entry lets anyone else read a payload, `backup/` or
     `session.xml` and its backup, all written private

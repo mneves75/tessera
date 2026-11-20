@@ -1092,30 +1092,36 @@ fn private_files_removal_and_rename_never_follow_a_link() {
     ));
 }
 
+/// The ACL entries `ls -led` lists for `path`, not followed.
+fn acl_entries(path: &Path) -> usize {
+    let listed = std::process::Command::new("/bin/ls")
+        .arg("-led")
+        .arg(path)
+        .output()
+        .expect("ls runs");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .skip(1)
+        .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        .count()
+}
+
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::symlink_metadata(path)
+        .expect("stat")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
 /// MAC-REST-1: under a folder whose inheritable ACL lets everyone read, the private folder and
-/// every private file, seeded or written, carry no ACL entry and only the owner's mode.
+/// every private file, seeded or written, carry no ACL entry and only the owner's mode, and a
+/// private file's staged copy has neither from before its first byte (the `Staged` seam).
 #[test]
 fn private_folders_and_files_drop_inherited_acls() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let entries = |path: &Path| {
-        let listed = std::process::Command::new("/bin/ls")
-            .arg("-led")
-            .arg(path)
-            .output()
-            .expect("ls runs");
-        String::from_utf8_lossy(&listed.stdout)
-            .lines()
-            .skip(1)
-            .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-            .count()
-    };
-    let mode = |path: &Path| {
-        std::fs::symlink_metadata(path)
-            .expect("stat")
-            .permissions()
-            .mode()
-            & 0o777
-    };
+    let entries = acl_entries;
+    let mode = mode_of;
     let dir = tempfile::tempdir().expect("temp");
     let settings = dir.path().canonicalize().expect("real").join("settings");
     let root = Root::open(&settings).expect("root");
@@ -1127,6 +1133,25 @@ fn private_folders_and_files_drop_inherited_acls() {
         .expect("chmod runs");
     assert!(status.success(), "chmod +a");
     let backup = root.open_private_dir(Path::new("backup")).expect("made");
+    // At each staged file's creation, before a byte: what every staged file there shows.
+    let seen: Arc<Mutex<Vec<(PathBuf, u32, usize, u64)>>> = Arc::default();
+    let into = seen.clone();
+    let folders = [settings.clone(), settings.join("backup")];
+    settings::set_hook(Some(Box::new(move |step: Step, _: &Path| {
+        if step != Step::Staged {
+            return;
+        }
+        for folder in &folders {
+            for entry in std::fs::read_dir(folder).expect("list") {
+                let path = entry.expect("entry").path();
+                if path.extension().is_some_and(|extension| extension == "tmp") {
+                    let size = std::fs::symlink_metadata(&path).expect("stat").len();
+                    let found = (path.clone(), mode_of(&path), acl_entries(&path), size);
+                    into.lock().expect("seen").push(found);
+                }
+            }
+        }
+    })));
     backup
         .seed_private(Path::new("seeded"), SEED)
         .expect("seeded");
@@ -1138,6 +1163,16 @@ fn private_folders_and_files_drop_inherited_acls() {
         .expect("rewritten");
     root.write_private(Path::new("session.xml"), NEW)
         .expect("session");
+    settings::set_hook(None);
+    let seen = seen.lock().expect("seen");
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    for (path, mode, acl, size) in seen.iter() {
+        assert_eq!(
+            (*mode, *acl, *size),
+            (0o600, 0, 0),
+            "{path:?} before its first byte"
+        );
+    }
     assert!(entries(&settings) > 0, "the inheritable entry is there");
     for (path, expected) in [
         (settings.join("backup"), 0o700),

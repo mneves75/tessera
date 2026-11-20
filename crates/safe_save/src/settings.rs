@@ -256,14 +256,15 @@ impl Root {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
         let (folder, name) = self.folder_of(rel)?;
-        let staged = Staged::new(&folder, bytes, &path, rel)?;
+        let staged = Staged::new(&folder, bytes, &path, rel, private)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
-            Err(libc::ENOENT) if private => staged.make_private(),
+            // The staged file was made private before its first byte.
+            Err(libc::ENOENT) if private => Ok(()),
             Err(libc::ENOENT) => staged.chmod(create_mode(&folder).map_err(refused)?),
             Err(code) => return Err(refused(code)),
             Ok(info) => match info.st_mode & libc::S_IFMT {
-                libc::S_IFREG if private => staged.make_private(),
+                libc::S_IFREG if private => Ok(()),
                 libc::S_IFREG => {
                     // The destination's explicit ACL, from its own descriptor, never followed.
                     let original = Fd::open_at(
@@ -306,12 +307,10 @@ impl Root {
     fn seed_mode(&self, rel: &Path, bytes: &[u8], kind: Mode) -> Result<Seeded> {
         let path = self.path.join(rel);
         let (folder, name) = self.folder_of(rel)?;
-        let staged = Staged::new(&folder, bytes, &path, rel)?;
-        if kind == Mode::Private {
-            staged
-                .make_private()
-                .map_err(|code| Error::code(&path, code))?;
-        } else {
+        let private = kind == Mode::Private;
+        let staged = Staged::new(&folder, bytes, &path, rel, private)?;
+        // A private file was made private before its first byte.
+        if !private {
             let mut mode = create_mode(&folder).map_err(|code| Error::code(&path, code))?;
             if kind == Mode::Executable {
                 mode |= (mode & 0o444) >> 2;
@@ -503,7 +502,16 @@ struct Staged<'f> {
 }
 
 impl<'f> Staged<'f> {
-    fn new(folder: &'f Fd, bytes: &[u8], path: &Path, rel: &Path) -> Result<Staged<'f>> {
+    /// A new staged file holding `bytes`. A `private` one is set to `0600` with an empty ACL
+    /// right after its exclusive create, before its first byte, so an ACL it inherited never
+    /// lets anyone read what goes in.
+    fn new(
+        folder: &'f Fd,
+        bytes: &[u8],
+        path: &Path,
+        rel: &Path,
+        private: bool,
+    ) -> Result<Staged<'f>> {
         let refused = |code| Error::code(path, code);
         let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())
             .map_err(refused)?;
@@ -521,6 +529,9 @@ impl<'f> Staged<'f> {
             fd,
             renamed: false,
         };
+        if private {
+            sys::make_private(staged.fd.raw(), 0o600).map_err(refused)?;
+        }
         at(Step::Staged, rel);
         let failed = |error| Error::io(path, error);
         // A `File` over the staged descriptor, never closed by it: the `Fd` owns it.
@@ -532,11 +543,6 @@ impl<'f> Staged<'f> {
         (&*file).write_all(bytes).map_err(failed)?;
         file.sync_all().map_err(failed)?;
         Ok(staged)
-    }
-
-    /// The staged file set to `0600` with an empty ACL, dropping any it inherited.
-    fn make_private(&self) -> std::result::Result<(), c_int> {
-        sys::make_private(self.fd.raw(), 0o600)
     }
 
     /// `fchmod` of the staged file to `mode`.
