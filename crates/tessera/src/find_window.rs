@@ -14,8 +14,9 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div,
     px, size,
 };
-use npp_core::search::dialog::{Check, Control, Dialog, History, Tab};
+use npp_core::search::dialog::{Check, Control, Dialog, Tab};
 use npp_core::search::marks::{self, MarkOptions};
+use npp_core::search::settings;
 use npp_core::search::status::{self, Kind, Line};
 use npp_core::search::{Direction, Mode};
 use ui::{
@@ -27,6 +28,7 @@ use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
 use crate::find_in_files::{ReplacedIn, Scope};
 use crate::menus::{NppCommand, NppMissing};
+use crate::preferences::Preferences;
 use crate::results::{FindAll, InWhat, ResultsPanel};
 
 actions!(
@@ -96,11 +98,17 @@ pub(crate) struct FindDialog {
     pub(crate) replacement: String,
     /// Replace with's history, newest first (SRCH-HIST-1).
     pub(crate) replace_history: Vec<String>,
-    /// The Find in Files tab's Filters and Directory, as the fields show them.
+    /// The Find in Files tab's Filters and Directory, as the fields show them, and their
+    /// histories, newest first (`addText2Combo`, `:2394`, `:2409`).
     pub(crate) filters: String,
     pub(crate) directory: String,
+    pub(crate) filter_history: Vec<String>,
+    pub(crate) directory_history: Vec<String>,
     /// "In all sub-folders" (`isFifRecuisive`, on by default) and "In hidden folders" (off).
     pub(crate) walk: npp_core::search::filters::Walk,
+    /// `<FindHistory>`'s other attributes as the dialog holds them: the caps, the Find in
+    /// Projects boxes, transparency, two-buttons mode (SRCH-CFG-1).
+    pub(crate) saved: settings::FindHistory,
     /// The status line, set only while the window is open (`setStatusbarMessage`, `:4433-4484`).
     pub(crate) status: Option<Line>,
     /// The workspace window the dialog acts on.
@@ -117,28 +125,107 @@ pub(crate) fn dialog(cx: &App) -> Option<Entity<FindDialog>> {
     cx.try_global::<Global_>().map(|global| global.0.clone())
 }
 
+/// `config.xml` as the preferences hold it; the defaults before they are loaded.
+fn config(cx: &App) -> npp_core::formats::config::Config {
+    cx.try_global::<Preferences>()
+        .map(|preferences| preferences.config.clone())
+        .unwrap_or_default()
+}
+
+/// The dialog as created: its boxes and its four combo boxes filled from `<FindHistory>`
+/// (`fillFindHistory`, `:402-488`, `fillComboHistory`, `:490-508`).
 fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
     if let Some(dialog) = dialog(cx) {
         return dialog;
     }
+    let config = config(cx);
+    let saved = settings::FindHistory::read(&config);
+    let lists = &config.find_lists;
+    let (history, text) = settings::fill(&lists.finds);
+    let (replace_history, replacement) = settings::fill(&lists.replaces);
+    let (filter_history, filters) = settings::fill(&lists.filters);
+    let (directory_history, directory) = settings::fill(&lists.paths);
     let state = cx.new(|_| FindDialog {
-        dialog: Dialog::new(History::default(), false),
-        text: String::new(),
-        history: Vec::new(),
-        replacement: String::new(),
-        replace_history: Vec::new(),
-        filters: String::new(),
-        directory: String::new(),
+        dialog: Dialog::new(saved.history.clone(), saved.regex_backward),
+        text,
+        history,
+        replacement,
+        replace_history,
+        filters,
+        directory,
+        filter_history,
+        directory_history,
         walk: npp_core::search::filters::Walk {
-            sub_folders: true,
-            hidden_folders: false,
+            sub_folders: saved.fif_recursive,
+            hidden_folders: saved.fif_hidden,
         },
+        saved,
         status: None,
         owner: None,
         window: None,
     });
     cx.set_global(Global_(state.clone()));
     state
+}
+
+/// Before the exit write (`NppBigSwitch.cpp:3019-3021`): the dialog's position
+/// (`saveGUIParams`, `Notepad_plus.cpp:1005-1013`) and `saveFindHistory`
+/// (`FindReplaceDlg.cpp:510-519`), which saves nothing unless the dialog was created this
+/// session. The incremental bar's boxes are written as they change, so they are kept.
+pub(crate) fn before_quit(cx: &mut App) {
+    let Some(state) = dialog(cx) else {
+        return;
+    };
+    if !cx.has_global::<Preferences>() {
+        return;
+    }
+    let state = state.read(cx);
+    let mut saved = state.saved.clone();
+    saved.history = state.dialog.history.clone();
+    saved.fif_recursive = state.walk.sub_folders;
+    saved.fif_hidden = state.walk.hidden_folders;
+    let caps = saved.caps;
+    let lists = npp_core::formats::config::FindLists {
+        paths: settings::save(
+            &state.directory_history,
+            &state.directory,
+            caps.paths,
+            false,
+        ),
+        filters: settings::save(&state.filter_history, &state.filters, caps.filters, true),
+        finds: settings::save(&state.history, &state.text, caps.finds, false),
+        replaces: settings::save(
+            &state.replace_history,
+            &state.replacement,
+            caps.replaces,
+            true,
+        ),
+    };
+    let config = &mut cx.global_mut::<Preferences>().config;
+    saved.incremental = settings::FindHistory::read(config).incremental;
+    saved.write(config);
+    config.find_lists = lists;
+}
+
+/// The incremental bar's Match case, Highlight all and Count boxes as `config.xml` holds them
+/// (`FindReplaceDlg.cpp:6507-6509`), for the bar to start from. Track T3's bar
+/// (`incremental.rs`) applies them; until then only the tests call this.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn incremental(cx: &App) -> settings::Incremental {
+    settings::FindHistory::read(&config(cx)).incremental
+}
+
+/// A click on one of the bar's boxes writes it to `<FindHistory>` at once (`:6566-6579`), so
+/// the exit write keeps it whether or not the Find dialog was opened. Track T3's bar calls it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_incremental(boxes: settings::Incremental, cx: &mut App) {
+    if !cx.has_global::<Preferences>() {
+        return;
+    }
+    let config = &mut cx.global_mut::<Preferences>().config;
+    let mut saved = settings::FindHistory::read(config);
+    saved.incremental = boxes;
+    saved.write_incremental(config);
 }
 
 impl FindDialog {
@@ -152,19 +239,43 @@ impl FindDialog {
 /// opens the dialog on `tab` (`doDialog`) for `owner`, the workspace window, and fills Find what
 /// from `editor`'s selection (`setSearchTextWithSettings`, `:5718-5733`, SRCH-FILL-1).
 pub(crate) fn open(editor: Option<Entity<Editor>>, tab: Tab, owner: &mut Window, cx: &mut App) {
-    let fill = editor.and_then(|editor| {
-        find::selected_text(&editor, FILL_THRESHOLD, owner, cx).filter(|text| !text.is_empty())
+    let fill = editor.as_ref().and_then(|editor| {
+        find::selected_text(editor, FILL_THRESHOLD, owner, cx).filter(|text| !text.is_empty())
     });
     let state = dialog_or_create(cx);
     let handle = owner.window_handle();
+    let filter = editor
+        .as_ref()
+        .filter(|_| state.read(cx).saved.fif_filter_follows_doc)
+        .map(|editor| settings::filter_following(document_extensions(editor, cx).as_deref()));
     state.update(cx, |state, _| {
         state.dialog.tab = tab;
         state.owner = Some(handle);
         if let Some(text) = &fill {
             state.text = text.clone();
         }
+        // `setFindReplaceFolderFilter(NULL, NULL)` (`NppCommands.cpp:1571`, `:1648`).
+        if let Some(filter) = filter {
+            state.filters = filter;
+        }
     });
     cx.defer(move |cx| show(&state, cx));
+}
+
+/// The extensions of `editor`'s document language in `langs.xml` (`getLangExtFromLangType`,
+/// `Parameters.h:1479-1486`: the first `<Language>` of that id). None for a user-defined
+/// language, whose `ext` the highlighter does not hand out (an exception: the filter is `*.*`).
+fn document_extensions(editor: &Entity<Editor>, cx: &App) -> Option<String> {
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    let (lang, _) = crate::highlight::document_language(buffer.entity_id(), cx)?;
+    if lang == npp_core::formats::langs::LangType::User {
+        return None;
+    }
+    crate::highlight::langs(cx)
+        .languages
+        .into_iter()
+        .find(|language| language.lang == lang)
+        .map(|language| language.ext)
 }
 
 /// Shows the window, opening it when it is not, with Find what's text selected and focused.
@@ -178,7 +289,7 @@ fn show(state: &Entity<FindDialog>, cx: &mut App) {
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(560.), px(260.)),
+                size(px(560.), px(300.)),
                 cx,
             ))),
             ..Default::default()
@@ -206,6 +317,20 @@ fn show(state: &Entity<FindDialog>, cx: &mut App) {
                 }
                 field.select_all(&editor::actions::SelectAll, window, cx);
             });
+            let (filters, directory) = {
+                let state = find.state.read(cx);
+                (state.filters.clone(), state.directory.clone())
+            };
+            for (field, text) in [
+                (&find.filters_field, filters),
+                (&find.directory_field, directory),
+            ] {
+                field.update(cx, |field, cx| {
+                    if field.text(cx) != text {
+                        field.set_text(text, window, cx);
+                    }
+                });
+            }
             window.focus(&find.find_what.focus_handle(cx), cx);
             window.activate_window();
             find.activate(cx);
@@ -438,6 +563,8 @@ pub(crate) struct FindWindow {
     directory_field: Entity<Editor>,
     focus: FocusHandle,
     menu_actions: Vec<Box<dyn Action>>,
+    /// The opacity last given to the window (SRCH-MAC-1 transparency).
+    pub(crate) alpha: f64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -491,9 +618,11 @@ impl FindWindow {
                 }
             }),
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
+                let active = window.is_window_active();
+                if active {
                     this.activate(cx);
                 }
+                this.apply_alpha(active, window, cx);
             }),
         ];
         let (menu_actions, several) = menu_actions_by_type();
@@ -508,8 +637,32 @@ impl FindWindow {
             directory_field,
             focus: cx.focus_handle(),
             menu_actions,
+            alpha: 1.0,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Transparency (`FindReplaceDlg.cpp:1884-1895`, `:2826-2864`): on losing focus the window
+    /// takes the slider's alpha and loses it on regaining focus; Always keeps it; none never
+    /// changes it.
+    fn apply_alpha(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let alpha = self.state.read(cx).saved.alpha(active);
+        self.alpha = alpha;
+        set_alpha(window, alpha);
+    }
+
+    /// A change to the transparency controls, which write `<FindHistory>`'s copy.
+    fn set_transparency(
+        &mut self,
+        change: impl FnOnce(&mut settings::FindHistory),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |state, cx| {
+            change(&mut state.saved);
+            cx.notify();
+        });
+        self.apply_alpha(window.is_window_active(), window, cx);
     }
 
     /// The dialog became active (`WM_ACTIVATE`, `:1826-1905`, SRCH-INSEL-1): In selection follows
@@ -772,6 +925,11 @@ impl FindWindow {
         let filters = field_text(&self.filters_field, cx);
         let units: Vec<u16> = filters.encode_utf16().take(511).collect();
         let filters = String::from_utf16_lossy(&units);
+        // Filters join their combo box as typed, the trimmed Directory when it is not empty
+        // (`addText2Combo`, `:2394`, `:2409`).
+        self.state.update(cx, |state, _| {
+            status::add_to_history(&mut state.filter_history, &filters)
+        });
         let parsed = npp_core::search::filters::Filters::parse(&filters);
         if filters.trim().is_empty() {
             self.filters_field
@@ -782,6 +940,9 @@ impl FindWindow {
             window.focus(&self.directory_field.focus_handle(cx), cx);
             return None;
         }
+        self.state.update(cx, |state, _| {
+            status::add_to_history(&mut state.directory_history, &directory)
+        });
         Some(Scope {
             folder: std::path::PathBuf::from(directory),
             filters: parsed,
@@ -1035,19 +1196,18 @@ impl FindWindow {
     /// Down or Up in Find what puts the history entry after or before its text there, selected,
     /// as a drop-down combo box does (`status::recall`); past either end nothing changes.
     fn recall(&mut self, step: status::Step, window: &mut Window, cx: &mut Context<Self>) {
-        let replace = self.replace_with.focus_handle(cx).is_focused(window);
-        let field = if replace {
-            self.replace_with.clone()
+        let focused = |field: &Entity<Editor>| field.focus_handle(cx).is_focused(window);
+        let state = self.state.read(cx);
+        let (field, history) = if focused(&self.replace_with) {
+            (self.replace_with.clone(), &state.replace_history)
+        } else if focused(&self.filters_field) {
+            (self.filters_field.clone(), &state.filter_history)
+        } else if focused(&self.directory_field) {
+            (self.directory_field.clone(), &state.directory_history)
         } else {
-            self.find_what.clone()
+            (self.find_what.clone(), &state.history)
         };
         let text = field.read(cx).text(cx);
-        let state = self.state.read(cx);
-        let history = if replace {
-            &state.replace_history
-        } else {
-            &state.history
-        };
         let Some(entry) = status::recall(history, &text, step) else {
             return;
         };
@@ -1111,6 +1271,88 @@ impl FindWindow {
                     cx.notify();
                 });
             })
+    }
+}
+
+impl FindWindow {
+    /// The Transparency group (`IDC_TRANSPARENT_*`, `IDC_PERCENTAGE_SLIDER`): the check box, On
+    /// losing focus and Always, and the slider as a value stepped by 10 within 20-200.
+    fn transparency(&self, saved: &settings::FindHistory, cx: &mut Context<Self>) -> gpui::Div {
+        use settings::Transparency;
+        let mode = saved.transparency_mode;
+        let on = mode != Transparency::None;
+        let value = saved.transparency.clamp(20, 200);
+        let step = |delta: i16| {
+            cx.listener(move |this: &mut Self, _, window, cx| {
+                let next = (i16::from(value) + delta).clamp(20, 200);
+                this.set_transparency(
+                    |saved| saved.transparency = u8::try_from(next).unwrap_or(150),
+                    window,
+                    cx,
+                );
+            })
+        };
+        h_flex()
+            .gap_2()
+            .child(
+                Checkbox::new("transparency", ToggleState::from(on))
+                    .label("Transparency")
+                    .on_click(cx.listener(|this, toggled: &ToggleState, window, cx| {
+                        let on = *toggled == ToggleState::Selected;
+                        this.set_transparency(
+                            |saved| {
+                                saved.transparency_mode = if on {
+                                    Transparency::OnLosingFocus
+                                } else {
+                                    Transparency::None
+                                }
+                            },
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Checkbox::new(
+                    "transparency-focus",
+                    ToggleState::from(mode == Transparency::OnLosingFocus),
+                )
+                .label("On losing focus")
+                .disabled(!on)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_transparency(
+                        |saved| saved.transparency_mode = Transparency::OnLosingFocus,
+                        window,
+                        cx,
+                    );
+                })),
+            )
+            .child(
+                Checkbox::new(
+                    "transparency-always",
+                    ToggleState::from(mode == Transparency::Always),
+                )
+                .label("Always")
+                .disabled(!on)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_transparency(
+                        |saved| saved.transparency_mode = Transparency::Always,
+                        window,
+                        cx,
+                    );
+                })),
+            )
+            .child(
+                Button::new("transparency-less", "−")
+                    .disabled(!on)
+                    .on_click(step(-10)),
+            )
+            .child(Label::new(value.to_string()).size(LabelSize::Small))
+            .child(
+                Button::new("transparency-more", "+")
+                    .disabled(!on)
+                    .on_click(step(10)),
+            )
     }
 }
 
@@ -1196,6 +1438,8 @@ impl Render for FindWindow {
         let replace_tab = dialog.tab == Tab::Replace;
         let mark_tab = dialog.tab == Tab::Mark;
         let files_tab = dialog.tab == Tab::FindInFiles;
+        let saved = self.state.read(cx).saved.clone();
+        let two_buttons = saved.two_buttons;
         let status = self.state.read(cx).status.clone();
         let field = |label: &'static str, editor: &Entity<Editor>, cx: &App| {
             h_flex()
@@ -1316,18 +1560,45 @@ impl Render for FindWindow {
                         .gap_1()
                         // The Mark tab hides Find Next, Find Previous and Count
                         // (`enableMarkFunc`, `:5496-5530`).
-                        .when(!mark_tab && !files_tab, |this| {
+                        // Find Next (`IDOK`), or in two-buttons mode ▲ and ▼ Find Next
+                        // (`IDC_FINDPREV`, `IDC_FINDNEXT`, `:1734-1735`, `:2076-2084`).
+                        .when(!mark_tab && !files_tab && !two_buttons, |this| {
                             this.child(
                                 Button::new("find-next", "Find Next").on_click(
                                     cx.listener(|this, _, _, cx| this.find(None, false, cx)),
                                 ),
                             )
-                            .child(
-                                Button::new("find-previous", "Find Previous")
-                                    .disabled(!find_previous)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.find(Some(Direction::Up), false, cx)
-                                    })),
+                        })
+                        .when(!mark_tab && !files_tab && two_buttons, |this| {
+                            this.child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("find-previous", "▲")
+                                            .disabled(!find_previous)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.find(Some(Direction::Up), false, cx)
+                                            })),
+                                    )
+                                    .child(Button::new("find-down", "▼ Find Next").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.find(Some(Direction::Down), false, cx)
+                                        }),
+                                    )),
+                            )
+                        })
+                        .when(!mark_tab && !files_tab, |this| {
+                            let state = self.state.clone();
+                            this.child(
+                                Checkbox::new("two-buttons", ToggleState::from(two_buttons))
+                                    .label("2 find buttons mode")
+                                    .on_click(move |toggled, _, cx| {
+                                        let on = *toggled == ToggleState::Selected;
+                                        state.update(cx, |state, cx| {
+                                            state.saved.two_buttons = on;
+                                            cx.notify();
+                                        });
+                                    }),
                             )
                         })
                         .when(mark_tab, |this| {
@@ -1400,6 +1671,7 @@ impl Render for FindWindow {
                         ),
                 ),
         )
+        .child(self.transparency(&saved, cx))
         .when_some(status, |this, line| {
             let color = match line.kind {
                 Kind::NotFound => Color::Error,
@@ -1461,6 +1733,29 @@ fn replaced_line(prefix: &str, done: ReplacedIn) -> Line {
             status::invalid_regex(&message)
         }
         ReplacedIn::Failed(error) => status::invalid_regex(&error.to_string()),
+    }
+}
+
+/// `-[NSWindow setAlphaValue:]` on the window behind GPUI's AppKit view, as
+/// `SetLayeredWindowAttributes` (`Parameters.cpp:1995-2003`); nothing on a platform without
+/// one, such as GPUI's test platform.
+fn set_alpha(window: &Window, alpha: f64) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: the view is GPUI's live NSView for `window`, on the main thread.
+    unsafe {
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if let Some(ns_window) = ns_window.as_ref() {
+            let _: () = msg_send![ns_window, setAlphaValue: alpha];
+        }
     }
 }
 
@@ -1883,6 +2178,191 @@ pub(crate) mod tests {
                 "Find: Invalid Regular Expression".to_owned(),
                 Kind::NotFound
             ))
+        );
+    }
+
+    /// Puts `xml` in the preferences as if `config.xml` held it.
+    pub(crate) fn set_config(xml: &str, cx: &mut TestAppContext) {
+        let config = npp_core::formats::config::Config::parse(xml.as_bytes()).expect("config.xml");
+        cx.update(|cx| cx.global_mut::<crate::preferences::Preferences>().config = config);
+    }
+
+    pub(crate) fn config_value(entry: &str, attr: &str, cx: &mut TestAppContext) -> String {
+        cx.read(|cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .value(entry, Some(attr))
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
+
+    /// The dialog is created from `<FindHistory>` (`fillFindHistory`, `:402-488`): its boxes,
+    /// mode, Find in Files boxes and the four combo boxes, Find what showing the newest entry.
+    /// The exit write saves them back (`saveFindHistory`, `:510-553`): the caps, the empty first
+    /// Replace with entry, and the incremental boxes the bar wrote meanwhile.
+    #[gpui::test]
+    async fn find_history_is_read_at_creation_and_written_at_quit(cx: &mut TestAppContext) {
+        // The caret is on no word, so Find leaves Find what as the history set it.
+        let (window, _editor, _folder) = setup(b" one two\n", cx).await;
+        set_config(
+            r#"<NotepadPlus><FindHistory nbMaxFindHistoryFind="2" matchCase="yes" wrap="no"
+            directionDown="no" searchMode="1" fifRecuisive="no" fifInHiddenFolder="yes"
+            fifProjectPanel2="yes" purge="yes" bookmarkLine="yes" isSearch2ButtonsMode="yes"
+            transparencyMode="2" transparency="99" regexBackward4PowerUser="yes">
+            <Path name="/tmp/a" /><Filter name="*.rs" /><Find name="two" /><Find name="one" />
+            <Replace name="" /><Replace name="zz" /></FindHistory></NotepadPlus>"#,
+            cx,
+        );
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        cx.read(|cx| {
+            let state = state.read(cx);
+            assert_eq!(state.text, "two");
+            assert_eq!(state.history, ["two", "one"]);
+            assert_eq!(
+                state.replacement, "",
+                "an empty first entry leaves the field empty"
+            );
+            assert_eq!(state.replace_history, ["zz"]);
+            assert_eq!(
+                (state.filters.as_str(), state.directory.as_str()),
+                ("*.rs", "/tmp/a")
+            );
+            assert!(!state.walk.sub_folders && state.walk.hidden_folders);
+            let dialog = &state.dialog;
+            assert!(dialog.checked(Check::MatchCase) && !dialog.checked(Check::Wrap));
+            assert!(dialog.checked(Check::Backward) && dialog.regex_backward());
+            assert_eq!(dialog.options.mode, Mode::Extended);
+            assert!(dialog.purge && dialog.bookmark_line);
+            assert!(state.saved.two_buttons);
+            assert_eq!(state.saved.fif_projects, [false, true, false]);
+        });
+
+        type_query("three", cx);
+        in_find_window(super::FindDown, cx);
+        cx.update(|cx| {
+            state.update(cx, |state, _| {
+                state.dialog.toggle(Check::Wrap, true);
+                state.dialog.set_mode(Mode::Regex);
+                state.walk.sub_folders = true;
+            });
+            super::set_incremental(
+                npp_core::search::settings::Incremental {
+                    match_case: true,
+                    highlight_all: true,
+                    count: false,
+                },
+                cx,
+            );
+            super::before_quit(cx);
+        });
+        for (attr, value) in [
+            ("matchCase", "yes"),
+            ("wrap", "yes"),
+            ("directionDown", "no"),
+            ("searchMode", "2"),
+            ("fifRecuisive", "yes"),
+            ("fifInHiddenFolder", "yes"),
+            ("fifProjectPanel2", "yes"),
+            ("isSearch2ButtonsMode", "yes"),
+            ("transparencyMode", "2"),
+            ("transparency", "99"),
+            ("purge", "yes"),
+            ("bookmarkLine", "yes"),
+            ("regexBackward4PowerUser", "yes"),
+            ("incrementalMatchCase", "yes"),
+            ("incrementalHighlightAll", "yes"),
+            ("incrementalCount", "no"),
+        ] {
+            assert_eq!(config_value("FindHistory", attr, cx), value, "{attr}");
+        }
+        let lists = cx.read(|cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .find_lists
+                .clone()
+        });
+        assert_eq!(lists.finds, ["three", "two"], "nbMaxFindHistoryFind is 2");
+        assert_eq!(lists.replaces, ["", "zz"]);
+        assert_eq!(lists.filters, ["*.rs"]);
+        assert_eq!(lists.paths, ["/tmp/a"]);
+        assert_eq!(
+            cx.update(|cx| super::incremental(cx)),
+            npp_core::search::settings::Incremental {
+                match_case: true,
+                highlight_all: true,
+                count: false,
+            }
+        );
+    }
+
+    /// Transparency on losing focus (`:1884-1895`): the Find window takes the slider's alpha when
+    /// another window becomes active and loses it when it is active again; Always keeps it, and
+    /// the box off removes it. The controls write `<FindHistory>`'s copy.
+    #[gpui::test]
+    async fn transparency_follows_focus_and_the_controls(cx: &mut TestAppContext) {
+        let (window, _editor, _folder) = setup(b"x\n", cx).await;
+        set_config(
+            r#"<NotepadPlus><FindHistory transparency="102" /></NotepadPlus>"#,
+            cx,
+        );
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let find = find_window(cx);
+        let alpha =
+            |cx: &mut TestAppContext| find.read_with(cx, |find, _| find.alpha).expect("window");
+        assert_eq!(alpha(cx), 1.0);
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(alpha(cx), 102.0 / 255.0, "on losing focus");
+        find.update(cx, |_, window, _| window.activate_window())
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(alpha(cx), 1.0, "focus regained");
+        find.update(cx, |find, window, cx| {
+            find.set_transparency(
+                |saved| saved.transparency_mode = npp_core::search::settings::Transparency::Always,
+                window,
+                cx,
+            )
+        })
+        .expect("window");
+        assert_eq!(alpha(cx), 102.0 / 255.0, "always");
+        find.update(cx, |find, window, cx| {
+            find.set_transparency(
+                |saved| saved.transparency_mode = npp_core::search::settings::Transparency::None,
+                window,
+                cx,
+            )
+        })
+        .expect("window");
+        assert_eq!(alpha(cx), 1.0);
+        cx.update(super::before_quit);
+        assert_eq!(config_value("FindHistory", "transparencyMode", cx), "0");
+    }
+
+    /// `fifFilterFollowsDoc` (`Notepad_plus.cpp:7222-7255`): opening the dialog sets Filters to
+    /// the document language's extensions; off, Filters keeps the saved entry.
+    #[gpui::test]
+    async fn the_filter_follows_the_document(cx: &mut TestAppContext) {
+        let (window, _editor, _folder) = setup(b" x\n", cx).await;
+        set_config(
+            r#"<NotepadPlus><FindHistory fifFilterFollowsDoc="yes"><Filter name="*.rs" />
+            </FindHistory></NotepadPlus>"#,
+            cx,
+        );
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        assert_eq!(cx.read(|cx| state.read(cx).filters.clone()), "*.txt ");
+        let field = find_window(cx)
+            .read_with(cx, |find, cx| find.filters_field.read(cx).text(cx))
+            .expect("window");
+        assert_eq!(field, "*.txt ");
+        assert_eq!(
+            cx.read(|cx| state.read(cx).filter_history.clone()),
+            ["*.rs"]
         );
     }
 

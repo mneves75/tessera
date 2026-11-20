@@ -16,6 +16,7 @@ pub mod finder;
 pub mod incremental;
 pub mod marks;
 mod plain;
+pub mod settings;
 pub mod status;
 #[rustfmt::skip]
 mod tables;

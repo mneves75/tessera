@@ -431,9 +431,22 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
   field is empty.
 - Loading (`fillComboHistory`, `:490–508`) adds the entries in reverse order and selects the first,
   except when the first entry is empty: then the field stays empty.
-- M3a keeps history in memory. `config.xml` reads and writes it in M7, through the extract of
-  `feedFindHistoryParameters` (`Parameters.cpp:3927–4040`) and the `FindHistory` writer
-  (`Parameters.cpp:8316–8381`), which bring the clamps and attribute order with them.
+- Persistence (SRCH-HIST-2). The dialog is created from `<FindHistory>` as `fillFindHistory`
+  does (`:402-488`): its boxes, mode, the Find in Files boxes and the four combo boxes (Find what,
+  Replace with, Filters and Directory, each with Down and Up recall). Filters and the trimmed
+  Directory join their lists on Find All and Replace in Files (`addText2Combo`, `:2394`, `:2409`).
+  Before the exit write (`NppBigSwitch.cpp:3019-3021`) `saveFindHistory` (`:510-519`) writes the
+  attributes and lists back into `config.xml`, and only once the dialog was created that
+  session; the caps and `regexBackward4PowerUser` are written as read. The incremental bar's
+  three boxes are written as each changes (`:6566-6579`), whether or not the dialog was opened
+  (`find_window::incremental` and `set_incremental`, for the bar in `incremental.rs`). The
+  reader's clamps and the attribute order are `npp_core::formats::config`'s; the dialog's terms
+  are `npp_core::search::settings`. With `fifFilterFollowsDoc`, opening the dialog sets Filters
+  to the document language's extensions (`setFindReplaceFolderFilter`, `Notepad_plus.cpp:7222-7255`,
+  `NppCommands.cpp:1571`); a user-defined language gives `*.*` (an exception: the highlighter
+  does not hand out a UDL's `ext`). Not done: `fifProjectPanel1..3` are written back as read,
+  since Find in Projects is not built. Tests: `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`,
+  `the_filter_follows_the_document`; `npp_core::search::settings::tests::*`.
 
 ## SRCH-CFG-1 — Settings and their defaults
 
@@ -767,8 +780,14 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   with `HIWORD` 1). Test: `f3_in_the_find_window_adds_to_the_history`. Tests:
   `cmd_f_opens_the_find_window_and_return_finds`, `search_replace_opens_the_replace_tab`.
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
-  loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never
-  changes it. These are the same values as `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`).
+  loses key status and goes back to 1 when it regains it (`FindReplaceDlg.cpp:1884-1895`). Mode 2
+  keeps it at that value. Mode 0 never changes it. These are the same values as
+  `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`); the value is the slider's position,
+  so it is held within 20-200 (`:461-462`). The window's Transparency box, On losing focus and
+  Always (`:2826-2864`) write `FindHistory`'s copy; the slider is a value stepped by 10 (an
+  adaptation: GPUI's `ui` has no slider). Test: `transparency_follows_focus_and_the_controls`.
+- Two-buttons mode (`isSearch2ButtonsMode`, `:2076-2084`): off, the tab shows Find Next (`IDOK`,
+  the dialog's direction); on, ▲ and ▼ Find Next (`:1734-1735`). Its box writes the history.
 - The zero-length calltip is a one-line block under the match's line at its column, since Zed's
   editor has no call tip over the text (an exception: the lines below move down while it shows).
   Scintilla cancels a call tip on most key commands and on clicks (`ScintillaBase.cxx:185-201`,
