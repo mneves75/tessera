@@ -202,3 +202,37 @@ fn case_folds_beyond_ascii() {
         [4..9, 0..3, 3..4]
     );
 }
+
+/// Runs `tag_match` on `doc` at `caret` in HTML on a thread; its tags, or None when it takes
+/// longer than `budget`.
+fn tags_within(doc: Doc, caret: usize, budget: std::time::Duration) -> Option<Vec<Range<usize>>> {
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(tags(&doc, caret));
+    });
+    received.recv_timeout(budget).ok()
+}
+
+/// Scintilla folds the search text once and stops at a position's first mismatch
+/// (`Document.cxx:2428-2485`, reached through `SCI_FINDTEXTFULL`,
+/// `xmlMatchedTagsHighlighter.cpp:576`): a 1 MiB document of one long tag and a long body with
+/// no match ends at once, in an open tag and in a close tag (Codex review 5).
+#[test]
+fn a_long_tag_without_a_match_ends_at_once() {
+    let half = 512 * 1024;
+    let name = "a".repeat(half);
+    let body = "b".repeat(half);
+    let budget = std::time::Duration::from_secs(1);
+    let open = Doc::plain(&format!("<{name}>{body}"));
+    assert_eq!(
+        tags_within(open, 1, budget),
+        Some(Vec::new()),
+        "an open tag with no close"
+    );
+    let close = Doc::plain(&format!("{body}</{name}>"));
+    assert_eq!(
+        tags_within(close, half + 2, budget),
+        Some(Vec::new()),
+        "a close tag with no open"
+    );
+}

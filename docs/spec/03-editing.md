@@ -1476,6 +1476,10 @@ lexer's styles:
   skipped and a CDATA `<` is no tag (`getXmlMatchedTagsPos`, `:137-388`). In an open tag the
   search runs forward for its close tag, counting nested tags of the same name; in a close tag,
   back for its open tag. A self-closed tag lights alone.
+- Every search is `SCI_FINDTEXTFULL` (`findText`, `:564-590`), Scintilla's `Document::FindText`
+  (`Document.cxx:2352-2485`): the search text (`<name`, `</name`, `<`, `>`) is folded once per
+  search and each position is compared until its first differing character, so a long tag with no
+  match costs one pass over the document, not one fold of the name per position.
 - Indicator 27 (*Tags match highlighting*, default `8000FF`) covers the close tag, `<name` and the
   open tag's `>` (or `/>`); with `TagAttrHighLight`, indicator 26 (*Tags attribute*, default
   yellow) covers each `key`, `key=value` or quoted value (`getAttributesPos`, `:29-133`). Both are
@@ -1487,7 +1491,8 @@ lexer's styles:
 - Deviation: the indent guide highlight between a multi-line pair (`:661-674`) is Zed's own active
   indent guide.
 
-Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
+Tests: `npp_core::xml_tags::tests` (`a_long_tag_without_a_match_ends_at_once` for the search
+bound), `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
 
 ## Selection behavior (EDIT-SEL-1 to EDIT-SEL-4)
 
