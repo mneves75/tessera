@@ -934,6 +934,43 @@ fn hold_the_next_open(cx: &mut VisualTestContext) -> futures::channel::oneshot::
     release
 }
 
+/// How many tabs of `windows` on `path` are marked the user's.
+fn user_tabs(
+    windows: &[gpui::WindowHandle<MultiWorkspace>],
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> usize {
+    let wanted = path.to_string_lossy().into_owned();
+    let mut tabs = Vec::new();
+    for window in windows {
+        let found = window
+            .read_with(cx, |multi, cx| {
+                let workspace = multi.workspace().read(cx);
+                let mut found = Vec::new();
+                for pane in workspace.panes() {
+                    for item in pane.read(cx).items() {
+                        if let Some(buffer) = item
+                            .act_as::<Editor>(cx)
+                            .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
+                            && path_of(&buffer, cx).as_deref() == Some(wanted.as_str())
+                        {
+                            found.push(buffer.entity_id());
+                        }
+                    }
+                }
+                found
+            })
+            .expect("window");
+        tabs.extend(found);
+    }
+    cx.update(|_, cx| {
+        let marks = &cx.global::<Plugins>().marks;
+        tabs.iter()
+            .filter(|id| marks.get(id) == Some(&Owner::User))
+            .count()
+    })
+}
+
 fn activate(window: gpui::WindowHandle<MultiWorkspace>, cx: &mut VisualTestContext) {
     window
         .update(cx, |_, window, _| window.activate_window())
@@ -980,41 +1017,14 @@ async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppCon
     answered(cx, held);
     let read = call(cx, "bystander", "getText", json!({}));
     assert_ne!(read, json!({"ok": "the secret"}), "{read}");
-    let wanted = secret.to_string_lossy().into_owned();
-    let mut tabs = Vec::new();
-    for window in [first, second] {
-        let found = window
-            .read_with(cx, |multi, cx| {
-                let workspace = multi.workspace().read(cx);
-                let mut found = Vec::new();
-                for pane in workspace.panes() {
-                    for item in pane.read(cx).items() {
-                        if let Some(buffer) = item
-                            .act_as::<Editor>(cx)
-                            .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
-                            && path_of(&buffer, cx).as_deref() == Some(wanted.as_str())
-                        {
-                            found.push(buffer.entity_id());
-                        }
-                    }
-                }
-                found
-            })
-            .expect("window");
-        tabs.extend(found);
-    }
-    let users = cx.update(|_, cx| {
-        let marks = &cx.global::<Plugins>().marks;
-        tabs.iter()
-            .filter(|id| marks.get(id) == Some(&Owner::User))
-            .count()
-    });
+    let users = user_tabs(&[first, second], &secret, cx);
     assert_eq!(users, 0, "no tab of the file is the user's");
 }
 
-/// Final review 3, security review of 65bac90 (T2): an `openFile` record ends with its request on
-/// every path. A window closed between the record and the open's end leaves no record, grant or
-/// approval behind, and a run that stops mid-open leaves no record either.
+/// Final review 3, security reviews of 65bac90 and c715d23 (T2): an `openFile` record ends with
+/// its request on every path. A window closed between the record and the open's end leaves no
+/// record, grant or approval behind. A run that stops mid-open keeps its record, marked stopped,
+/// until the request ends, and its open never turns into a tab of the user's or a grant.
 #[gpui::test]
 async fn an_open_that_never_answers_leaves_no_record(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper", "other"], cx).await;
@@ -1048,7 +1058,8 @@ async fn an_open_that_never_answers_leaves_no_record(cx: &mut TestAppContext) {
     assert!(no_record(cx), "the closed window's request left its record");
     assert!(nothing_granted(cx), "nothing was granted");
 
-    // A run that crashes while its open waits: its record goes with it.
+    // A run that crashes while its open waits: its record stays, marked stopped, so the open
+    // can never make a tab of the user's, and goes when the request ends.
     let release = hold_the_next_open(cx);
     // Its answer never comes: the run is killed below.
     let _unanswered = running(cx, "other").expect("running").message(
@@ -1063,9 +1074,23 @@ async fn an_open_that_never_answers_leaves_no_record(cx: &mut TestAppContext) {
     assert!(!no_record(cx), "the request is recorded");
     running(cx, "other").expect("running").kill("test");
     until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
-    assert!(no_record(cx), "the stopped run left its record");
     cx.simulate_prompt_answer("OK");
-    drop(release);
+    let alive = cx.update(|_, cx| cx.global::<Gates>().alive.clone());
+    release.send(()).ok();
+    // Only the test's handle and the global's are left: the request's task has ended.
+    until(cx, "the request to end", |_| {
+        std::rc::Rc::strong_count(&alive) == 2
+    });
+    assert!(no_record(cx), "the ended request left its record");
+    assert_eq!(
+        user_tabs(&[first], &secret, cx),
+        0,
+        "the stopped run's open made a tab of the user's"
+    );
+    assert!(
+        nothing_granted(cx),
+        "nothing was granted to the stopped run"
+    );
 }
 
 /// Final review 3, plugins (T2): two runs opening two files at once each get the tab of the file

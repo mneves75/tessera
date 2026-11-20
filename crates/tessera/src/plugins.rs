@@ -238,7 +238,8 @@ pub(crate) struct Plugins {
     /// first moment, so the window while Zed shows its tab is closed to other plugins (red team
     /// P1, ownership). One record per request, so a request that finishes never takes another's
     /// with it (final review 3). Each record is removed by its request's [`Recorded`] guard, on
-    /// every way the request ends, and with its run when the run stops.
+    /// every way the request ends; when its run stops first it stays, marked stopped, so a buffer
+    /// its open still makes is never taken for the user's.
     pending: Rc<RefCell<HashMap<u64, Opening>>>,
     /// The last request number [`Plugins::pending`] gave.
     requests: u64,
@@ -273,6 +274,8 @@ struct Opening {
     /// closed when the open reached another file than the one allowed, never one the user
     /// already had open (final review 2).
     made: Option<EntityId>,
+    /// Its run stopped ([`Plugins::stop_openings`]).
+    stopped: bool,
 }
 
 /// An `openFile` request's record in [`Plugins::pending`], removed when this guard goes: at the
@@ -379,14 +382,30 @@ impl Plugins {
     fn forget(&mut self, folder: &str) {
         self.approved.retain(|(allowed, _), _| allowed != folder);
         self.granted.retain(|(allowed, _), _| allowed != folder);
-        self.drop_openings(folder);
+        self.stop_openings(folder);
     }
 
-    /// Ends the `openFile` records of `folder`'s runs: a stopped run opens nothing.
-    fn drop_openings(&mut self, folder: &str) {
-        self.pending
-            .borrow_mut()
-            .retain(|_, opening| opening.run.0 != folder);
+    /// Marks the `openFile` records of `folder`'s runs stopped: such a request opens nothing more
+    /// and grants nothing, and a buffer it still makes is no one's. The records stay until their
+    /// requests end ([`Recorded`]), so such a buffer is never taken for the user's (security
+    /// review of c715d23).
+    fn stop_openings(&mut self, folder: &str) {
+        for opening in self.pending.borrow_mut().values_mut() {
+            if opening.run.0 == folder {
+                opening.stopped = true;
+            }
+        }
+    }
+
+    /// Whether the request `request` of `run` may still open and be granted: its run is the
+    /// one running and its record is not stopped.
+    fn live(&self, run: &Instance, request: &Recorded) -> bool {
+        self.running(&run.0, run.1).is_some()
+            && request
+                .pending
+                .borrow()
+                .get(&request.request)
+                .is_some_and(|opening| !opening.stopped)
     }
 
     /// The stamp of the save or reload that last ended `path`'s claims; 0 before any.
@@ -555,8 +574,10 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
         openers.sort_by_key(|(request, _)| *request);
     }
     let bound = file_identity(buffer, cx);
-    // Whether a save or reload of the path since the request came in ended what it would claim.
-    let fresh = |opening: &Opening| opening.stamp == plugins.ended_at(&opening.path);
+    // Whether the request may still claim the buffer: its run did not stop, and no save or
+    // reload of the path since the request came in ended what it would claim.
+    let fresh =
+        |opening: &Opening| !opening.stopped && opening.stamp == plugins.ended_at(&opening.path);
     let owner = match openers
         .iter()
         .find(|(_, opening)| fresh(opening) && bound == Some(opening.allowed))
@@ -909,7 +930,7 @@ fn failed(folder: &str, why: String, cx: &mut App) {
         if let Some(slot) = plugins.slot(folder) {
             slot.run = Run::Failed(why.clone());
         }
-        plugins.drop_openings(folder);
+        plugins.stop_openings(folder);
     });
     // Its keys go with it (red team P3).
     crate::keymap::load(cx);
@@ -1404,6 +1425,7 @@ fn open_file(
                     allowed: expected,
                     stamp,
                     made: None,
+                    stopped: false,
                 };
                 let request = plugins.requests;
                 plugins.pending.borrow_mut().insert(request, opening);
@@ -1425,14 +1447,25 @@ fn open_file(
             }
         };
         #[cfg(test)]
-        if let Ok(Some(gate)) = cx.update(|_, cx| {
+        let _alive = if let Ok(Some((gate, alive))) = cx.update(|_, cx| {
             cx.has_global::<Gates>()
-                .then(|| cx.update_global::<Gates, _>(|gates, _| gates.open.take()))
+                .then(|| {
+                    cx.update_global::<Gates, _>(|gates, _| {
+                        Some((gates.open.take()?, gates.alive.clone()))
+                    })
+                })
                 .flatten()
         }) {
             gate.await.ok();
-        }
+            Some(alive)
+        } else {
+            None
+        };
         let opening = workspace.update_in(cx, |workspace, window, cx| {
+            // A run that stopped meanwhile opens nothing.
+            if !cx.global::<Plugins>().live(&instance, &recorded) {
+                return None;
+            }
             let options = OpenOptions {
                 visible: Some(OpenVisible::None),
                 ..Default::default()
@@ -1441,10 +1474,11 @@ fn open_file(
             if let Some(hook) = cx.try_global::<BeforeOpen>() {
                 (hook.0)();
             }
-            workspace.open_abs_path(path.clone(), options, window, cx)
+            Some(workspace.open_abs_path(path.clone(), options, window, cx))
         });
         let opened = match opening {
-            Ok(open) => open.await.map_err(|e| format!("{e:#}")),
+            Ok(Some(open)) => open.await.map_err(|e| format!("{e:#}")),
+            Ok(None) => return,
             Err(e) => Err(format!("{e:#}")),
         };
         drop(held);
@@ -1469,8 +1503,10 @@ fn open_file(
                     .as_ref()
                     .is_some_and(|buffer| file_identity(buffer, cx) == Some(expected));
                 let (made, fresh) = cx.update_global::<Plugins, _>(|plugins, _| {
+                    // A stopped run gets nothing, as a save or reload since the request ends it.
+                    let fresh =
+                        plugins.live(&instance, &recorded) && plugins.ended_at(&path) == stamp;
                     let opening = recorded.take();
-                    let fresh = plugins.ended_at(&path) == stamp;
                     if let Some(buffer) = buffer.as_ref().filter(|_| same) {
                         if fresh {
                             let granted = plugins.granted.entry(instance.clone()).or_default();
@@ -1549,6 +1585,8 @@ pub(crate) struct Gates {
     pub open: Option<futures::channel::oneshot::Receiver<()>>,
     /// After Zed's open returns, before the open's answer is decided.
     pub landing: Option<futures::channel::oneshot::Receiver<()>>,
+    /// Held by the request that took `open` until its task ends, however it ends.
+    pub alive: Rc<()>,
 }
 
 #[cfg(test)]
