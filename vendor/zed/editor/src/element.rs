@@ -357,6 +357,23 @@ pub struct WrapIndicator(pub Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>);
 
 impl gpui::Global for WrapIndicator {}
 
+/// Tessera (03-editing, EDIT-LINE-1): while set, the current line is drawn as a frame of this
+/// width in its background colour, as Scintilla's `SC_ELEMENT_CARET_LINE_BACK` with
+/// `SCI_SETCARETLINEFRAME`, instead of filled.
+pub struct CurrentLineFrame(pub Pixels);
+
+impl gpui::Global for CurrentLineFrame {}
+
+/// Tessera (03-editing, EDIT-PAD-1): blank pixels a full editor keeps between its gutter and its
+/// text, and before its right edge, as Scintilla's `SCI_SETMARGINLEFT` and `SCI_SETMARGINRIGHT`.
+#[derive(Clone, Copy, Default)]
+pub struct TextPadding {
+    pub left: Pixels,
+    pub right: Pixels,
+}
+
+impl gpui::Global for TextPadding {}
+
 pub struct EditorElement {
     editor: Entity<Editor>,
     style: EditorStyle,
@@ -5160,7 +5177,17 @@ impl EditorElement {
                                         * (end_row - start_row.0 + 1) as f32,
                                 ),
                             };
-                            window.paint_quad(fill(bounds, active_line_bg));
+                            match cx.try_global::<CurrentLineFrame>() {
+                                Some(CurrentLineFrame(width)) => window.paint_quad(quad(
+                                    bounds,
+                                    Corners::default(),
+                                    transparent_black(),
+                                    Edges::all(*width),
+                                    active_line_bg,
+                                    BorderStyle::Solid,
+                                )),
+                                None => window.paint_quad(fill(bounds, active_line_bg)),
+                            }
                         }
                     }
                 }
@@ -8630,8 +8657,14 @@ impl Element for EditorElement {
                     let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
                     let glyph_grid_cell = size(em_advance, line_height);
 
-                    let gutter_dimensions =
+                    let mut gutter_dimensions =
                         snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
+                    let padding = if self.editor.read(cx).mode.is_full() {
+                        cx.try_global::<TextPadding>().copied().unwrap_or_default()
+                    } else {
+                        TextPadding::default()
+                    };
+                    gutter_dimensions.margin += padding.left;
                     let text_width = bounds.size.width - gutter_dimensions.width;
 
                     let settings = EditorSettings::get_global(cx);
@@ -8656,7 +8689,8 @@ impl Element for EditorElement {
                     let right_margin = minimap_width + vertical_scrollbar_width;
 
                     let extended_right = 2 * em_width + right_margin;
-                    let editor_width = text_width - gutter_dimensions.margin - extended_right;
+                    let editor_width =
+                        text_width - gutter_dimensions.margin - extended_right - padding.right;
                     let editor_margins = EditorMargins {
                         gutter: gutter_dimensions,
                         right: right_margin,

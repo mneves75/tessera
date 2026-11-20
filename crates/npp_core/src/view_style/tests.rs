@@ -361,3 +361,25 @@ fn shipped_cpp_light_and_dark() {
     assert_eq!(dark.style(33).bg, [0x0C, 0x0C, 0x0C]);
     assert_eq!(dark.highlight(5).bg, None);
 }
+
+/// `EDGE_BACKGROUND`: the text from the edge column on, tabs reaching their stops.
+#[test]
+fn edge_start_counts_columns_and_tab_stops() {
+    assert_eq!(edge_start("abcdef", 4, 4), Some(4));
+    assert_eq!(edge_start("abcd", 4, 4), None, "ends at the edge");
+    assert_eq!(
+        edge_start("a\tbc", 4, 4),
+        Some(2),
+        "the tab reaches column 4"
+    );
+    assert_eq!(
+        edge_start("a\tbc", 3, 4),
+        Some(1),
+        "a tab across the edge takes it"
+    );
+    assert_eq!(
+        edge_start("éé xyz", 2, 4),
+        Some(4),
+        "columns are characters"
+    );
+}

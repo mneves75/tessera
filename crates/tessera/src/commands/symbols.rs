@@ -270,8 +270,9 @@ mod tests {
         let other_window = cx
             .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
             .expect("a second window");
+        // The file loads on real threads: wait up to about ten seconds, as under load.
         let mut second = None;
-        for _ in 0..400 {
+        for _ in 0..2000 {
             cx.run_until_parked();
             second = other_window
                 .read_with(cx, |multi, cx| {
@@ -281,6 +282,7 @@ mod tests {
             if second.is_some() {
                 break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let second = second.expect("an editor");
         assert_eq!(shown(&second, cx), "pCRLF\nq");

@@ -67,6 +67,7 @@ impl Global for Registry {}
 pub(crate) fn init(cx: &mut App) {
     crate::smart_highlight::init(cx);
     crate::matching::init(cx);
+    crate::edge::init(cx);
     cx.default_global::<Registry>();
     cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {

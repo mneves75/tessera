@@ -863,6 +863,62 @@ mod tests {
         });
     }
 
+    /// `paddingLeft` and `paddingRight` (`SCI_SETMARGINLEFT`/`RIGHT`, `Notepad_plus.cpp:444-448`)
+    /// narrow the text: a long wrapped line takes more rows with either.
+    #[gpui::test]
+    async fn padding_narrows_the_text(cx: &mut TestAppContext) {
+        // Long enough that a few characters fewer per row add rows.
+        let long = "word ".repeat(2000);
+        let (_folder, _path, window, _) =
+            crate::tests::one_document("pad.txt", long.as_bytes(), cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let editor = active_editor(cx, &workspace);
+        editor.update(cx, |editor, cx| {
+            editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+        });
+        let rows = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                window
+                    .update(cx, |_, window, _| window.refresh())
+                    .expect("window");
+                cx.run_until_parked();
+                gpui::VisualTestContext::from_window(window.into(), cx)
+                    .update(|window, cx| window.draw(cx).clear(cx));
+            }
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.snapshot(window, cx).max_point().row().0
+                    })
+                })
+                .expect("window")
+        };
+        let pad = |attr: &str, raw: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                assert!(preferences.change("ScintillaPrimaryView", Some(attr), raw));
+                crate::preferences::apply(cx);
+            });
+        };
+        let plain = rows(cx);
+        assert!(plain > 0, "the line wraps");
+        pad("paddingLeft", "30", cx);
+        let left = rows(cx);
+        assert!(
+            left > plain,
+            "{left} rows with a left padding, {plain} without"
+        );
+        pad("paddingLeft", "0", cx);
+        pad("paddingRight", "30", cx);
+        let right = rows(cx);
+        assert!(
+            right > plain,
+            "{right} rows with a right padding, {plain} without"
+        );
+    }
+
     /// TabBar.cpp:486: the active tab moves to its group's edge and stays active; a pinned tab
     /// stays among the pinned ones.
     #[gpui::test]

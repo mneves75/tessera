@@ -12,6 +12,7 @@ mod configurator;
 mod context_menu;
 mod dialog;
 mod documents;
+mod edge;
 mod find;
 mod find_in_files;
 mod find_window;

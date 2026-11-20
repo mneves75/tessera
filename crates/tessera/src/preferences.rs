@@ -145,6 +145,21 @@ pub fn apply(cx: &mut App) {
         });
     });
     crate::recent::apply(cx);
+    current_line_frame(&config, cx);
+    // `paddingLeft`, `paddingRight` (`Parameters.cpp:7340-7341`, `Notepad_plus.cpp:444-448`).
+    let pixels = |attr| {
+        gpui::px(
+            field(&config, "ScintillaPrimaryView", Some(attr))
+                .parse::<f32>()
+                .unwrap_or(0.),
+        )
+    };
+    cx.set_global(editor::TextPadding {
+        left: pixels("paddingLeft"),
+        right: pixels("paddingRight"),
+    });
+    cx.refresh_windows();
+    crate::edge::refresh_all(cx);
     crate::commands::apply_view_state(cx);
 }
 
@@ -263,6 +278,11 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
         settings::ShowWhitespaceSetting::None
     };
     let guides = view("indentGuideLine");
+    // `edgeMultiColumnPos` (`Parameters.cpp:7299-7303`, `NppBigSwitch.cpp:3911-3938`): no column
+    // is `EDGE_NONE`, one column with `isEdgeBgMode` is `EDGE_BACKGROUND` (painted by
+    // `highlight`'s edge layer), any other a line at each column, Zed's wrap guides.
+    let columns = edge_columns(config);
+    let lines = !columns.is_empty() && !edge_background(config);
     let fill = |language: &mut settings::LanguageSettingsContent, tab: Option<TabSettings>| {
         let (size, replace) = tab.map_or((size, replace), |tab| {
             (
@@ -276,6 +296,8 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
         language.soft_wrap = Some(wrap);
         language.show_whitespaces = Some(whitespace);
         language.indent_guides.get_or_insert_default().enabled = Some(guides);
+        language.wrap_guides = Some(columns.clone());
+        language.show_wrap_guides = Some(lines);
     };
     let all = &mut content.project.all_languages;
     fill(&mut all.defaults, None);
@@ -294,6 +316,60 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     // `Notepad_plus.cpp:354-355`.
     content.editor.gutter.get_or_insert_default().line_numbers =
         Some(field(config, "ScintillaPrimaryView", Some("lineNumberMargin")) == "show");
+    // `updateLineNumberWidth` (`ScintillaEditView.cpp:3581-3611`): at least 3 digits when
+    // dynamic, else 4. Zed counts the document's lines either way.
+    let gutter = content.editor.gutter.get_or_insert_default();
+    gutter.min_line_number_digits = Some(
+        if field(
+            config,
+            "ScintillaPrimaryView",
+            Some("lineNumberDynamicWidth"),
+        ) == "yes"
+        {
+            3
+        } else {
+            4
+        },
+    );
+    // `bookMarkMargin` (`Parameters.cpp:7158`): the symbol margin, where bookmarks are drawn.
+    gutter.bookmarks = Some(view("bookMarkMargin"));
+    // `folderMarkStyle` none hides the fold margin (`Parameters.cpp:7217-7240`); every other
+    // style draws as Zed's chevrons.
+    gutter.folds = Some(field(config, "ScintillaPrimaryView", Some("folderMarkStyle")) != "none");
+    // `currentLineIndicator` (`Parameters.cpp:7263-7271`, `NppBigSwitch.cpp:4142-4160`): 0 none,
+    // 1 the line's background, 2 a frame (`CurrentLineFrame`, set by `apply`).
+    content.editor.current_line_highlight = Some(
+        if field(config, "ScintillaPrimaryView", Some("currentLineIndicator")) == "0" {
+            settings::CurrentLineHighlight::None
+        } else {
+            settings::CurrentLineHighlight::Line
+        },
+    );
+    // `scrollBeyondLastLine` (`Parameters.cpp:7276`): `SCI_SETENDATLASTLINE(false)` scrolls a
+    // page past the end.
+    content.editor.scroll_beyond_last_line = Some(
+        if field(config, "ScintillaPrimaryView", Some("scrollBeyondLastLine")) == "yes" {
+            settings::ScrollBeyondLastLine::OnePage
+        } else {
+            settings::ScrollBeyondLastLine::Off
+        },
+    );
+    // `distractionFreeDivPart` (`Parameters.cpp:7343`, `Parameters.h:954-961`): Distraction
+    // Free pads each side by the view's width over it, Zed's centered layout.
+    let part = field(
+        config,
+        "ScintillaPrimaryView",
+        Some("distractionFreeDivPart"),
+    )
+    .parse::<f32>()
+    .ok()
+    .filter(|part| *part > 2.)
+    .unwrap_or(4.);
+    let padding = Some(settings::CenteredPaddingSettings(1. / part));
+    content.workspace.centered_layout = Some(settings::CenteredLayoutSettings {
+        left_padding: padding,
+        right_padding: padding,
+    });
     // `NppBigSwitch.cpp:1981-2000`: below 4 a line, 4 and 5 a block.
     content.editor.cursor_shape = Some(match field(config, "Caret", Some("width")) {
         "4" | "5" => settings::CursorShape::Block,
@@ -303,6 +379,37 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     content.editor.selection_highlight = Some(false);
     // `SCI_SETCARETPERIOD` 0 stops the blink (`NppBigSwitch.cpp:2130-2131`).
     content.editor.cursor_blink = Some(field(config, "Caret", Some("blinkRate")) != "0");
+}
+
+/// `edgeMultiColumnPos`'s columns, in order (`str2numberVector`, `Common.cpp:851-880`).
+pub(crate) fn edge_columns(config: &Config) -> Vec<usize> {
+    field(config, "ScintillaPrimaryView", Some("edgeMultiColumnPos"))
+        .split(' ')
+        .filter_map(|n| n.parse().ok())
+        .collect()
+}
+
+/// `EDGE_BACKGROUND`: one column and `isEdgeBgMode` (`NppBigSwitch.cpp:3919-3926`).
+pub(crate) fn edge_background(config: &Config) -> bool {
+    edge_columns(config).len() == 1
+        && field(config, "ScintillaPrimaryView", Some("isEdgeBgMode")) == "yes"
+}
+
+/// `currentLineIndicator` 2's frame, `currentLineFrameWidth` pixels wide (1 to 6,
+/// `NppBigSwitch.cpp:4147`).
+fn current_line_frame(config: &Config, cx: &mut App) {
+    if field(config, "ScintillaPrimaryView", Some("currentLineIndicator")) == "2" {
+        let width = field(
+            config,
+            "ScintillaPrimaryView",
+            Some("currentLineFrameWidth"),
+        )
+        .parse::<f32>()
+        .unwrap_or(1.);
+        cx.set_global(editor::CurrentLineFrame(gpui::px(width)));
+    } else if cx.has_global::<editor::CurrentLineFrame>() {
+        cx.remove_global::<editor::CurrentLineFrame>();
+    }
 }
 
 /// A new document's format (`Buffer.cpp:107-114`): `NewDocDefaultSettings`' EOL and encoding.
@@ -557,6 +664,92 @@ mod tests {
             Some(settings::CursorShape::Bar)
         );
         assert_eq!(content.editor.cursor_blink, Some(true));
+        assert_eq!(gutter.min_line_number_digits, Some(3));
+        assert_eq!(gutter.bookmarks, Some(true));
+        assert_eq!(gutter.folds, Some(true));
+        assert_eq!(
+            content.editor.current_line_highlight,
+            Some(settings::CurrentLineHighlight::Line)
+        );
+        assert_eq!(
+            content.editor.scroll_beyond_last_line,
+            Some(settings::ScrollBeyondLastLine::OnePage)
+        );
+        let centered = content.workspace.centered_layout.expect("centered layout");
+        assert_eq!(
+            centered.left_padding,
+            Some(settings::CenteredPaddingSettings(0.25))
+        );
+        assert_eq!(all.defaults.wrap_guides, Some(Vec::new()));
+        assert_eq!(all.defaults.show_wrap_guides, Some(false));
+    }
+
+    /// The margins, current line, edge, scrolling and Distraction Free fields map to their Zed
+    /// settings (`feedScintillaParam`, `Parameters.cpp:7151-7355`).
+    #[test]
+    fn view_fields_map_to_zed() {
+        let mut config = Config::default();
+        for (attr, raw) in [
+            ("lineNumberDynamicWidth", "no"),
+            ("bookMarkMargin", "hide"),
+            ("folderMarkStyle", "none"),
+            ("currentLineIndicator", "0"),
+            ("scrollBeyondLastLine", "no"),
+            ("distractionFreeDivPart", "5"),
+            ("edgeMultiColumnPos", "80 120"),
+        ] {
+            assert!(
+                config.set("ScintillaPrimaryView", Some(attr), raw),
+                "{attr}"
+            );
+        }
+        let content = mapped(&config, &shipped_langs());
+        let gutter = content.editor.gutter.as_ref().expect("gutter");
+        assert_eq!(gutter.min_line_number_digits, Some(4));
+        assert_eq!(gutter.bookmarks, Some(false));
+        assert_eq!(gutter.folds, Some(false));
+        assert_eq!(
+            content.editor.current_line_highlight,
+            Some(settings::CurrentLineHighlight::None)
+        );
+        assert_eq!(
+            content.editor.scroll_beyond_last_line,
+            Some(settings::ScrollBeyondLastLine::Off)
+        );
+        let centered = content.workspace.centered_layout.expect("centered layout");
+        assert_eq!(
+            centered.right_padding,
+            Some(settings::CenteredPaddingSettings(0.2))
+        );
+        let defaults = &content.project.all_languages.defaults;
+        assert_eq!(defaults.wrap_guides, Some(vec![80, 120]));
+        assert_eq!(defaults.show_wrap_guides, Some(true));
+        // One column in background mode is no line (`EDGE_BACKGROUND`).
+        assert!(config.set("ScintillaPrimaryView", Some("edgeMultiColumnPos"), "80"));
+        assert!(config.set("ScintillaPrimaryView", Some("isEdgeBgMode"), "yes"));
+        let content = mapped(&config, &shipped_langs());
+        assert_eq!(
+            content.project.all_languages.defaults.show_wrap_guides,
+            Some(false)
+        );
+        assert!(edge_background(&config));
+    }
+
+    /// `currentLineIndicator` 2 draws a frame `currentLineFrameWidth` wide; 1 fills the line.
+    #[gpui::test]
+    fn current_line_frame_follows_config(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut config = Config::default();
+            current_line_frame(&config, cx);
+            assert!(!cx.has_global::<editor::CurrentLineFrame>());
+            assert!(config.set("ScintillaPrimaryView", Some("currentLineIndicator"), "2"));
+            assert!(config.set("ScintillaPrimaryView", Some("currentLineFrameWidth"), "3"));
+            current_line_frame(&config, cx);
+            assert_eq!(cx.global::<editor::CurrentLineFrame>().0, gpui::px(3.));
+            assert!(config.set("ScintillaPrimaryView", Some("currentLineIndicator"), "1"));
+            current_line_frame(&config, cx);
+            assert!(!cx.has_global::<editor::CurrentLineFrame>());
+        });
     }
 
     /// Each honored field changes its Zed setting.

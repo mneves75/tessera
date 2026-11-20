@@ -109,7 +109,7 @@ pub use editor_settings::{
 };
 pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
-    WrapIndicator, file_status_label_color, render_breadcrumb_text,
+    CurrentLineFrame, TextPadding, WrapIndicator, file_status_label_color, render_breadcrumb_text,
 };
 pub use git::blame::{BlameRenderer, GitBlame};
 pub use highlight_matching_bracket::NoMatchingBracketHighlight;

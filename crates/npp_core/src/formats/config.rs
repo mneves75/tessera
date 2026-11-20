@@ -2212,6 +2212,61 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "ScintillaPrimaryView",
+        Some("lineNumberDynamicWidth"),
+        "applied: Zed's `gutter.min_line_number_digits`, 3 when `yes`, else 4 (`ScintillaEditView.cpp:3581-3611`; Zed counts all lines; `preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("bookMarkMargin"),
+        "applied: Zed's `gutter.bookmarks` (`preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("folderMarkStyle"),
+        "applied: `none` turns Zed's `gutter.folds` off; the other styles draw as Zed's chevrons (`preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("currentLineIndicator"),
+        "applied: 0 Zed's `current_line_highlight` `none`, 1 `line`, 2 a frame (EDIT-LINE-1; `preferences::tests::current_line_frame_follows_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("currentLineFrameWidth"),
+        "applied: the frame's width in pixels with `currentLineIndicator` 2 (EDIT-LINE-1; `preferences::tests::current_line_frame_follows_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("edgeMultiColumnPos"),
+        "applied: Zed's `wrap_guides`, or the background mode with one column and `isEdgeBgMode` (EDIT-EDGE-1; `preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("isEdgeBgMode"),
+        "applied: with one edge column, the text past it is painted in Edge colour (EDIT-EDGE-1; `edge::tests::the_background_mode_paints_past_the_column`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("scrollBeyondLastLine"),
+        "applied: Zed's `scroll_beyond_last_line` `one_page` or `off` (`preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("distractionFreeDivPart"),
+        "applied: Distraction Free pads each side by 1/n of the width, Zed's `centered_layout` (`preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("paddingLeft"),
+        "applied: blank pixels between the gutter and the text (EDIT-PAD-1; `view::tests::padding_narrows_the_text`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("paddingRight"),
+        "applied: pixels taken from the wrap width (EDIT-PAD-1; `view::tests::padding_narrows_the_text`)",
+    ),
+    (
+        "ScintillaPrimaryView",
         Some("lineNumberMargin"),
         "applied: Zed's `gutter.line_numbers` (`Notepad_plus.cpp:354-355`)",
     ),

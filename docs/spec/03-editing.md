@@ -1205,3 +1205,35 @@ there is no match (`:3247-3249`); Tessera does neither (Zed draws its own active
 the menu's enabled state is the menu table's). The large-file gate
 `largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`) is not applied yet: it belongs at
 the top of `matching::refresh`, once large-file mode exists (T4).
+
+## Margins, current line, edge, scrolling and padding (EDIT-LINE-1, EDIT-EDGE-1, EDIT-PAD-1)
+
+`config.xml`'s `ScintillaPrimaryView` (`feedScintillaParam`, `Parameters.cpp:7151-7355`) sets
+these in `preferences::zed_settings` and `preferences::apply`:
+
+- Line number width: `lineNumberDynamicWidth` keeps room for at least 3 digits, else 4
+  (`updateLineNumberWidth`, `ScintillaEditView.cpp:3581-3611`), Zed's
+  `gutter.min_line_number_digits`. Deviation: Zed sizes by the document's line count, where
+  Notepad++'s dynamic width counts the last visible line.
+- `bookMarkMargin` hide hides the bookmarks (Zed's `gutter.bookmarks`); `folderMarkStyle` none
+  hides the fold margin (`gutter.folds`); Notepad++'s box, circle, arrow and simple styles all
+  draw as Zed's chevrons.
+- EDIT-LINE-1. `currentLineIndicator` 0 draws no current line, 1 its background (Zed's
+  `current_line_highlight` `line`), 2 a frame `currentLineFrameWidth` pixels wide in the same
+  colour (`NppBigSwitch.cpp:4142-4160`), through the vendored element's `CurrentLineFrame`.
+- EDIT-EDGE-1. `edgeMultiColumnPos` with no column is no edge; one column with `isEdgeBgMode`
+  paints the text from that column on in *Edge colour* (`EDGE_BACKGROUND`), from the character
+  `Document::FindColumn` finds (`scintilla/src/Document.cxx:1886-1906`); otherwise a line at each
+  column (`NppBigSwitch.cpp:3911-3938`), Zed's wrap guides in the same colour
+  (`crates/tessera/src/edge.rs`, `npp_core::view_style::edge_start`).
+- `scrollBeyondLastLine` scrolls a page past the end (Zed's `scroll_beyond_last_line`
+  `one_page`), else stops at the last line.
+- Distraction Free pads each side by the width over `distractionFreeDivPart`
+  (`Parameters.h:954-961`), Zed's `centered_layout` padding fractions.
+- EDIT-PAD-1. `paddingLeft` is blank pixels between the gutter and the text, `paddingRight`
+  pixels taken from the right (`SCI_SETMARGINLEFT`/`RIGHT`, `Notepad_plus.cpp:444-448`), through
+  the vendored element's `TextPadding`. Deviation: the right padding narrows the wrap width; an
+  unwrapped line still draws to the edge.
+
+Tests: `preferences::tests::view_fields_map_to_zed`, `current_line_frame_follows_config`,
+`edge::tests`, `view::tests::padding_narrows_the_text`.
