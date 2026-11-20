@@ -145,6 +145,16 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   payload that would not read back as its document's text is not written, and quit asks about
   that document (session.md, Snapshots). Payloads stay Tessera's own: their paths are this Mac's,
   which Notepad++ never reads.
+- **CFG-DEV-12.** Each `<File>` of `session.xml` with a payload carries `tesseraFormat`, the
+  document's Unicode mode and EOL mode as two words (`utf8-bom crlf`, `utf8 lf`, `ansi none`;
+  `npp_core::formats::session::PayloadFormat`), and launch restore gives the document that mode,
+  that EOL mode, the code page of `encoding`, and each break's own ending from the payload, all
+  unsaved. Notepad++ keeps no format in the session: it reads the payload's BOM and detects its
+  line endings again (`loadSession`, `NppIO.cpp:2570-2620`), so an unsaved CRLF→LF conversion
+  came back CRLF, and a BOM-less mode or the EOL mode of a document without a break was lost.
+  Notepad++ ignores the attribute; a session without it restores the payload's own format.
+  Main-session decision, 2026-11-20 (`restore_keeps_every_unsaved_format`,
+  `tessera_format_round_trips`).
 - **CFG-DEV-11.** Replace in Files leaves a closed file as it is when its code page lacks a
   character of the replaced text, and lists it as not replaced with the reason (04-search.md).
   Notepad++ saves it with the code page's best fit or default character (`saveBuffer`,

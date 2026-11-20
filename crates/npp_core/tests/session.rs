@@ -1156,3 +1156,36 @@ fn every_node_counts_against_the_limit() {
         );
     }
 }
+
+/// CFG-DEV-12: `tesseraFormat` carries a payload's Unicode mode and EOL mode, written after
+/// `tabPinned` only when set, read back as written; a value it does not know reads as none.
+#[test]
+fn tessera_format_round_trips() {
+    use npp_core::doc::{Eol, UniMode};
+    use npp_core::formats::session::PayloadFormat;
+    let mut session = Session::default();
+    let mut entry = FileEntry::new("/a.txt");
+    entry.payload_format = Some(PayloadFormat {
+        mode: UniMode::Utf8,
+        eol: Some(Eol::Windows),
+    });
+    let mut plain = FileEntry::new("/b.txt");
+    plain.payload_format = Some(PayloadFormat {
+        mode: UniMode::Utf16LeNoBom,
+        eol: None,
+    });
+    session.main_view.files = vec![entry, plain, FileEntry::new("/c.txt")];
+    let text = written(&SessionFile::from(session.clone()));
+    assert!(
+        text.contains(r#"tabPinned="no" tesseraFormat="utf8-bom crlf""#),
+        "{text}"
+    );
+    assert!(text.contains(r#"tesseraFormat="utf16le none""#), "{text}");
+    assert_eq!(text.matches("tesseraFormat").count(), 2, "{text}");
+    assert_eq!(
+        parse(&text).session.main_view.files,
+        session.main_view.files
+    );
+    assert_eq!(PayloadFormat::parse("utf8 lf2"), None);
+    assert_eq!(PayloadFormat::parse("ebcdic lf"), None);
+}

@@ -25,7 +25,9 @@ use gpui::{App, AppContext as _, Entity, EntityId, Global, Task};
 use language::Buffer;
 use npp_core::{
     doc,
-    formats::session::{self, BeforeWrite, FileEntry, FileTime, Session, SessionFile},
+    formats::session::{
+        self, BeforeWrite, FileEntry, FileTime, PayloadFormat, Session, SessionFile,
+    },
     snapshot::{LocalTime, payload_name},
 };
 use safe_save::{
@@ -49,10 +51,23 @@ const SESSION_LIMIT: usize = 64 << 20;
 /// `Buffer.cpp:1290`), so 4 GiB is far past any.
 const PAYLOAD_LIMIT: usize = 1 << 32;
 
-/// One document's payload: its name in `backup/` and the text it holds.
+/// One document's payload: its name in `backup/`, the text it holds and the document's format
+/// it was written in, which `session.xml` records (CFG-DEV-12).
 struct Payload {
     name: String,
     written: BufferSnapshot,
+    format: doc::Format,
+}
+
+impl Payload {
+    /// Whether it holds `buffer`'s text now, in its format now.
+    fn holds(&self, buffer: &Entity<Buffer>, documents: &Documents, cx: &App) -> bool {
+        self.written.version() == &buffer.read(cx).version()
+            && documents
+                .format_of(buffer, cx)
+                .and_then(|(format, _)| format)
+                .is_some_and(|format| format == self.format)
+    }
 }
 
 struct Lifecycle {
@@ -262,13 +277,15 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
 /// Whether every dirty document has a payload of its current version, as the session written
 /// names it.
 fn payloads_are_current(lifecycle: &Lifecycle, cx: &App) -> bool {
+    let Some(documents) = crate::documents::global(cx) else {
+        return false;
+    };
     let payloads = lock(&lifecycle.payloads);
     open_buffers(cx).into_iter().all(|buffer| {
-        let read = buffer.read(cx);
-        !read.has_unsaved_edits()
+        !buffer.read(cx).has_unsaved_edits()
             || payloads
                 .get(&buffer.entity_id())
-                .is_some_and(|payload| payload.written.version() == &read.version())
+                .is_some_and(|payload| payload.holds(&buffer, &documents, cx))
     })
 }
 
@@ -290,14 +307,11 @@ fn payloads_hold_every_text(cx: &mut App) -> Task<bool> {
         let payloads = lock(&lifecycle.payloads);
         let Some(payload) = payloads
             .get(&buffer.entity_id())
-            .filter(|payload| payload.written.version() == &read.version())
+            .filter(|payload| payload.holds(&buffer, &documents, cx))
         else {
             return Task::ready(false);
         };
-        let Some((Some(format), _)) = documents.format_of(&buffer, cx) else {
-            return Task::ready(false);
-        };
-        let Ok(bytes) = payload_bytes(&payload.written.text(), &format) else {
+        let Ok(bytes) = payload_bytes(&payload.written.text(), &payload.format) else {
             return Task::ready(false);
         };
         expected.push((payload.name.clone(), bytes));
@@ -490,6 +504,9 @@ struct Job {
     existing: Option<String>,
     bytes: Vec<u8>,
     written: BufferSnapshot,
+    format: doc::Format,
+    /// The session records a new format for it: a new mode, EOL mode or code page.
+    reformatted: bool,
 }
 
 /// One snapshot moment: every dirty document changed since its payload gets its payload written,
@@ -512,23 +529,24 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
     let mut failed = None;
     for buffer in open_buffers(cx) {
         let id = buffer.entity_id();
-        let known = lock(&lifecycle.payloads)
-            .get(&id)
-            .map(|payload| (payload.name.clone(), payload.written.version().clone()));
+        let known = lock(&lifecycle.payloads).get(&id).map(|payload| {
+            (
+                payload.name.clone(),
+                payload.holds(&buffer, &documents, cx),
+                payload.format.clone(),
+            )
+        });
         let read = buffer.read(cx);
         if !read.has_unsaved_edits() {
             // Its entry leaves the map now, so the session written below never names it.
-            if let Some((name, _)) = known {
+            if let Some((name, ..)) = known {
                 lock(&lifecycle.payloads).remove(&id);
                 deleted.push(name);
             }
             continue;
         }
         let written = read.text_snapshot();
-        if known
-            .as_ref()
-            .is_some_and(|(_, version)| written.version() == version)
-        {
+        if known.as_ref().is_some_and(|(_, holds, _)| *holds) {
             continue;
         }
         // An undecodable document has no format; it is read-only and never edited.
@@ -538,15 +556,21 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
         ) else {
             continue;
         };
+        let recorded = |format: &doc::Format| (format.mode, format.eol, format.code_page);
+        let reformatted = known
+            .as_ref()
+            .is_some_and(|(_, _, before)| recorded(before) != recorded(&format));
         match payload_bytes(&written.text(), &format) {
             Ok(bytes) => jobs.push(Job {
                 buffer: id,
                 file_name: Path::new(&name)
                     .file_name()
                     .map_or_else(|| name.clone(), |file| file.to_string_lossy().into_owned()),
-                existing: known.map(|(name, _)| name),
+                existing: known.map(|(name, ..)| name),
                 bytes,
                 written,
+                format,
+                reformatted,
             }),
             Err(error) => failed = Some(anyhow::anyhow!("snapshot of {name}: {error}")),
         }
@@ -585,12 +609,13 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
         for (job, written) in done {
             match written {
                 Ok(name) => {
-                    changed |= job.existing.is_none();
+                    changed |= job.existing.is_none() || job.reformatted;
                     lock(&lifecycle.payloads).insert(
                         job.buffer,
                         Payload {
                             name,
                             written: job.written,
+                            format: job.format,
                         },
                     );
                 }
@@ -724,6 +749,10 @@ fn current_session(lifecycle: Option<&Lifecycle>, cx: &mut App) -> Session {
                 {
                     entry.backup_file_path =
                         backup.join(&payload.name).to_string_lossy().into_owned();
+                    entry.payload_format = Some(PayloadFormat {
+                        mode: payload.format.mode,
+                        eol: payload.format.eol,
+                    });
                 }
                 if let Some(page) = documents
                     .format_of(&buffer, cx)
@@ -1004,21 +1033,26 @@ async fn open_session(
                     .timer(Duration::from_millis(10))
                     .await;
             }
-            // CFG-DEV-10: a code page document's payload is UTF-8; its text goes in unsaved, and
-            // the document keeps the code page the reload gave it.
+            // CFG-DEV-10: a code page document's payload is UTF-8; its text goes in unsaved, in
+            // the code page. CFG-DEV-12: the document takes the mode and EOL mode the session
+            // recorded, the payload's own when it recorded none.
             match doc::decode(&bytes, payload_encoding(page)) {
-                Ok((text, _)) => cx.update(|_, cx| {
-                    buffer.update(cx, |buffer, cx| {
-                        let end = buffer.len();
-                        buffer.edit([(0..end, text)], None, cx);
-                    });
-                    lock(&lifecycle.payloads).insert(
-                        buffer.entity_id(),
-                        Payload {
-                            name,
-                            written: buffer.read(cx).text_snapshot(),
-                        },
-                    );
+                Ok((text, decoded)) => cx.update(|_, cx| {
+                    let format = restored_format(&text, decoded, page, entry.payload_format);
+                    let Some(documents) = crate::documents::global(cx) else {
+                        return;
+                    };
+                    documents.restore_draft(&buffer, text, format, cx);
+                    if let Some((Some(format), _)) = documents.format_of(&buffer, cx) {
+                        lock(&lifecycle.payloads).insert(
+                            buffer.entity_id(),
+                            Payload {
+                                name,
+                                written: buffer.read(cx).text_snapshot(),
+                                format,
+                            },
+                        );
+                    }
                 })?,
                 Err(error) => log::error!("payload {name}: {error:?}"),
             }
@@ -1261,6 +1295,44 @@ fn payload_bytes(text: &str, format: &doc::Format) -> Result<Vec<u8>> {
         _ => Err(anyhow::anyhow!(
             "its payload would not read back as its text"
         )),
+    }
+}
+
+/// The format a restored draft takes: the code page `page` of `session.xml`'s `encoding` (its
+/// payload is UTF-8, CFG-DEV-10), the mode and EOL mode `recorded` (`tesseraFormat`,
+/// CFG-DEV-12) or else the payload's own, `decoded`, and each break of `text` that is not the
+/// EOL mode as an exception, its ending the payload's.
+fn restored_format(
+    text: &str,
+    decoded: doc::Format,
+    page: Option<npp_core::codepage::CodePage>,
+    recorded: Option<PayloadFormat>,
+) -> doc::Format {
+    let mode = match (page, recorded) {
+        (Some(_), _) => doc::UniMode::Utf8NoBom,
+        (None, Some(recorded)) => recorded.mode,
+        (None, None) => decoded.mode,
+    };
+    let eol = recorded.and_then(|recorded| recorded.eol).or(decoded.eol);
+    let mut exceptions = decoded.exceptions.iter().peekable();
+    let breaks: Vec<(usize, doc::Eol)> = text
+        .match_indices('\n')
+        .map(|(at, _)| {
+            let ending = match exceptions.next_if(|&&(offset, _)| offset == at) {
+                Some(&(_, ending)) => ending,
+                None => decoded.eol.unwrap_or(doc::Eol::Unix),
+            };
+            (at, ending)
+        })
+        .collect();
+    doc::Format {
+        mode,
+        code_page: page,
+        eol,
+        exceptions: breaks
+            .into_iter()
+            .filter(|&(_, ending)| Some(ending) != eol)
+            .collect(),
     }
 }
 
@@ -2900,5 +2972,63 @@ mod tests {
             assert_eq!(mode(&path), expected, "{path:?}");
             assert!(!has_acl(&path), "{path:?} kept an inherited ACL");
         }
+    }
+
+    /// The format of the document showing `path`.
+    fn format_of(path: &Path, cx: &mut TestAppContext) -> Option<doc::Format> {
+        cx.update(|cx| {
+            let documents = crate::documents::global(cx)?;
+            let buffer = open_buffers(cx).into_iter().find(|buffer| {
+                buffer
+                    .read(cx)
+                    .file()
+                    .and_then(|file| file.as_local())
+                    .is_some_and(|file| file.abs_path(cx) == path)
+            })?;
+            documents.format_of(&buffer, cx)?.0
+        })
+    }
+
+    /// Restore keeps each document's format: an unsaved CRLF→LF conversion comes back LF, an
+    /// unsaved conversion of a document without a break comes back as its EOL mode, and a
+    /// UTF-8 document with BOM keeps its BOM; every one unsaved.
+    #[gpui::test]
+    async fn restore_keeps_every_unsaved_format(cx: &mut TestAppContext) {
+        let rig = rig(
+            &[
+                ("a.txt", b"one\r\ntwo\r\n"),
+                ("b.txt", b"x"),
+                ("c.txt", b"\xEF\xBB\xBFc\r\n"),
+            ],
+            cx,
+        )
+        .await;
+        snapshots_on(cx);
+        let (a, b, c) = (rig.buffer(0, cx), rig.buffer(1, cx), rig.buffer(2, cx));
+        cx.update(|cx| crate::documents::convert_eol(&a, doc::Eol::Unix, cx));
+        cx.update(|cx| crate::documents::convert_eol(&b, doc::Eol::Windows, cx));
+        append(&b, "y", cx);
+        append(&c, "d", cx);
+        assert!(unasked(cx.update(quit), cx), "the app may quit");
+
+        rig.relaunch(cx).await;
+        let [a, b, c] = [0, 1, 2].map(|index| rig.paths[index].clone());
+        assert_eq!(rig.text_of(&a, cx), Some(("one\ntwo\n".into(), true)));
+        let format = format_of(&a, cx).expect("a format");
+        assert_eq!(format.eol, Some(doc::Eol::Unix), "the conversion came back");
+        assert!(format.exceptions.is_empty(), "{:?}", format.exceptions);
+        assert_eq!(rig.text_of(&b, cx), Some(("xy".into(), true)));
+        assert_eq!(
+            format_of(&b, cx).and_then(|format| format.eol),
+            Some(doc::Eol::Windows),
+            "the EOL mode of a document without a break"
+        );
+        assert_eq!(rig.text_of(&c, cx), Some(("c\nd".into(), true)));
+        let format = format_of(&c, cx).expect("c format");
+        assert_eq!(
+            (format.mode, format.eol),
+            (doc::UniMode::Utf8, Some(doc::Eol::Windows))
+        );
+        assert_eq!(std::fs::read(&a).expect("a"), b"one\r\ntwo\r\n");
     }
 }
