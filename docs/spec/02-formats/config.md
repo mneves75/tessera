@@ -270,7 +270,7 @@ field changes in Tessera.
 | NewDocDefaultSettings | `format` | see CFG-READ | `2` | `Parameters.cpp:6515` | `:7914` | applied: a new document's EOL (`Buffer.cpp:110`, ENC-EOL-1); 2 when absent (CFG-DEV-5) |
 | NewDocDefaultSettings | `encoding` | see CFG-READ | `4` | `Parameters.cpp:6515` | `:7914` | applied: a new document's encoding (`Buffer.cpp:111`) |
 | NewDocDefaultSettings | `lang` | int, absent 0 | `0` | `Parameters.cpp:6515` | `:7914` | applied: a new document's language, by `LangType` index; the user language with no `udl` is Normal Text (CFG-APPLY-1, `Buffer.cpp:1812-1849`; `new_documents_take_the_preferred_language_and_code_page`) |
-| NewDocDefaultSettings | `udl` | string, absent `` | "" | `Parameters.cpp:6515` | `:7914` | applied: the user-defined language a new document takes when `lang` is the user language (CFG-APPLY-1, `Buffer.cpp:1816-1847`; `new_documents_take_the_preferred_language_and_code_page`) |
+| NewDocDefaultSettings | `udl` | string, absent `` | "" | `Parameters.cpp:6515` | `:7914` | applied: the user-defined language a new document takes when `lang` is the user language; one no longer installed is Normal Text (CFG-APPLY-1, `Buffer.cpp:1816-1847`; `new_documents_take_the_preferred_language_and_code_page`) |
 | NewDocDefaultSettings | `codepage` | int | `-1` | `Parameters.cpp:6515` | `:7914` | applied: a code page other than -1 makes a new document ANSI in it (CFG-APPLY-1, `Buffer.cpp:111-113`; `new_documents_take_the_preferred_language_and_code_page`) |
 | NewDocDefaultSettings | `openAnsiAsUTF8` | see CFG-READ | `no` | `Parameters.cpp:6515` | `:7914` | applied: each attribute's row says how (CFG-APPLY-1) |
 | NewDocDefaultSettings | `addNewDocumentOnStartup` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | applied: with `RememberLastSession`, a new document opens in front after the session at launch (CFG-APPLY-1, `Notepad_plus_Window.cpp:349-352`; `a_new_document_opens_after_the_session_when_asked`) |
@@ -381,13 +381,13 @@ field changes in Tessera.
 | MISC | `writeTechnologyEngine` | 0–5, else kept | `1` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `isFolderDroppedOpenFiles` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `docPeekOnTab` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `docPeekOnMap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `docPeekOnMap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:685-760`); Zed's map draws only the active editor and its tabs have no hover hook |
 | MISC | `sortFunctionList` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: `yes` sorts the Function List of a document it has not shown yet (FL-PANEL-5, `functionListPanel.cpp:317-322`; `sort_function_list_sorts_a_new_document`) |
 | MISC | `saveDlgExtFilterToAllTypes` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `muteSounds` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `enableFoldCmdToggable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `hideMenuRightShortcuts` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `isFawSymlinkAllowed` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `isFawSymlinkAllowed` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet: Folder as Workspace (Zed's project panel) lists links as `yes` does; `no` (`fileBrowser.cpp:1009`) needs a filter in the vendored project panel |
 | Searching | `monospacedFontFindDlg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
 | Searching | `fillFindFieldWithSelected` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
 | Searching | `fillFindFieldSelectCaret` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |

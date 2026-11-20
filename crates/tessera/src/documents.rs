@@ -544,9 +544,12 @@ impl NewDocument {
             .and_then(|index| LangType::ALL.get(index).copied())
             .unwrap_or(LangType::Text);
         let udl = value("udl").unwrap_or_default();
-        // `:1816-1821`: the user language with no name is Normal Text.
+        // `:1816-1847`: the user language with no name, or with the name of a user language no
+        // longer installed, is Normal Text.
         let (language, user_name) = match language {
-            LangType::User if udl.is_empty() => (LangType::Text, String::new()),
+            LangType::User if udl.is_empty() || !crate::highlight::udl_names(cx).contains(&udl) => {
+                (LangType::Text, String::new())
+            }
             LangType::User => (LangType::User, udl),
             other => (other, String::new()),
         };
@@ -5524,8 +5527,15 @@ mod tests {
             "no name, Normal Text"
         );
         assert_eq!(documents.format(id).expect("a format").code_page, None);
-        set("udl", "Markdown (preinstalled)", cx);
+        set("udl", "Gone Language", cx);
         let id = newest(4, cx);
+        assert_eq!(
+            documents.language(id),
+            Some(LangType::Text),
+            "a user language no longer installed, Normal Text"
+        );
+        set("udl", "Markdown (preinstalled)", cx);
+        let id = newest(5, cx);
         assert_eq!(documents.language(id), Some(LangType::User));
         assert_eq!(
             documents.user_name(id).as_deref(),

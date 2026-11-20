@@ -2135,6 +2135,16 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "MISC",
+        Some("docPeekOnMap"),
+        "kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:685-760`); Zed's map draws only the active editor and its tabs have no hover hook",
+    ),
+    (
+        "MISC",
+        Some("isFawSymlinkAllowed"),
+        "kept, no effect yet: Folder as Workspace (Zed's project panel) lists links as `yes` does; `no` (`fileBrowser.cpp:1009`) needs a filter in the vendored project panel",
+    ),
+    (
+        "MISC",
         Some("sortFunctionList"),
         "applied: `yes` sorts the Function List of a document it has not shown yet (FL-PANEL-5, `functionListPanel.cpp:317-322`; `sort_function_list_sorts_a_new_document`)",
     ),
@@ -2171,7 +2181,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "NewDocDefaultSettings",
         Some("udl"),
-        "applied: the user-defined language a new document takes when `lang` is the user language (CFG-APPLY-1, `Buffer.cpp:1816-1847`; `new_documents_take_the_preferred_language_and_code_page`)",
+        "applied: the user-defined language a new document takes when `lang` is the user language; one no longer installed is Normal Text (CFG-APPLY-1, `Buffer.cpp:1816-1847`; `new_documents_take_the_preferred_language_and_code_page`)",
     ),
     (
         "NewDocDefaultSettings",
