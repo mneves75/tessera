@@ -5690,6 +5690,7 @@ mod tests {
                 });
             })
             .expect("window");
+        answer(cx, "save all modified documents", "Yes");
         let refused = answer(cx, "read-only and cannot be saved", "OK");
         assert!(
             refused.contains("a.txt") && !refused.contains("b.txt"),

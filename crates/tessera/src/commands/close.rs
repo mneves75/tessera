@@ -352,4 +352,64 @@ mod tests {
             "{left:?}"
         );
     }
+
+    /// Save All asks first while `SaveAllConfirm` is on (`fileSaveAllConfirm`,
+    /// `NppIO.cpp:1907-1934`): No saves nothing, "Always yes" saves and turns the question off;
+    /// the active document alone saves without one (`:1965-1968`). The fake folder's files
+    /// cannot be saved, so a save shows as its refusal, which names each document tried.
+    #[gpui::test]
+    async fn save_all_asks_first(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")]).await;
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        let c = active_editor(cx, &workspace);
+        type_text(cx, window, &c, "x");
+        funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
+        let b = active_editor(cx, &workspace);
+        type_text(cx, window, &b, "y");
+        let question = "Are you sure you want to save all modified documents?";
+        let shown = |cx: &mut TestAppContext| {
+            cx.pending_prompt().map(|(message, detail)| {
+                let tried = ["b.txt", "c.txt"].map(|name| detail.contains(name));
+                (message, tried)
+            })
+        };
+        let refused = |tried| Some(("Failed to save".to_owned(), tried));
+        funnel(cx, window, &workspace, "IDM_FILE_SAVEALL");
+        assert_eq!(
+            shown(cx).map(|(message, _)| message).as_deref(),
+            Some(question)
+        );
+        answer(cx, "No");
+        assert!(!cx.has_pending_prompt(), "No saves nothing");
+        funnel(cx, window, &workspace, "IDM_FILE_SAVEALL");
+        answer(cx, "Always yes");
+        assert_eq!(shown(cx), refused([true, true]), "Always yes saves both");
+        answer(cx, "OK");
+        let confirm = cx.update(|cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .value("SaveAllConfirm", None)
+                .map(str::to_owned)
+        });
+        assert_eq!(confirm.as_deref(), Some("no"));
+        funnel(cx, window, &workspace, "IDM_FILE_SAVEALL");
+        assert_eq!(shown(cx), refused([true, true]), "no question once off");
+        answer(cx, "OK");
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>()
+                .change("SaveAllConfirm", None, "yes")
+        });
+        funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSE");
+        answer(cx, "Don't Save");
+        assert_eq!(active_editor(cx, &workspace), b);
+        funnel(cx, window, &workspace, "IDM_FILE_SAVEALL");
+        assert_eq!(
+            shown(cx),
+            refused([true, false]),
+            "the active document alone, without a question"
+        );
+        answer(cx, "OK");
+    }
 }

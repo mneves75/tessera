@@ -453,7 +453,21 @@ pub const PAGES: &[Page] = &[
             },
         ],
     ),
-    page("MISC.", "MISC", &[]),
+    page(
+        "MISC.",
+        "MISC",
+        &[
+            // `preference.rc:662`.
+            check(
+                6361,
+                "Enable Save All confirm dialog",
+                "SaveAllConfirm",
+                None,
+                "yes",
+                "no",
+            ),
+        ],
+    ),
 ];
 
 /// General's Localization group (`IDC_LOCALIZATION_GB_STATIC`, `preference_rc.h:68`), which
@@ -622,7 +636,6 @@ fn reason(key: &str, id: u32) -> &'static str {
             "Not performed: Zed's tab bar has no peek, and there is no document map."
         }
         ("MISC", 6360) => "Windows only: Notepad++'s message sounds.",
-        ("MISC", 6361) => config::effect("SaveAllConfirm", None),
         ("MISC", 6366) => {
             "Not performed: Folder as Workspace follows Zed's project panel for links."
         }

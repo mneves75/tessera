@@ -159,6 +159,18 @@ Tessera (R), by close path:
 - Rules 6 and 7 with two panes: the plan's probe `emptied_pane_is_removed` decides how an emptied
   pane maps to the fresh `new N` and the hidden view.
 
+## Save All's question (FILE-SAVEALL-1)
+
+Save All with no unsaved document does nothing; with only the active one unsaved it saves it
+with no question (`fileSaveAll`, `NppIO.cpp:1958-1968`). Otherwise, while `config.xml`'s
+`SaveAllConfirm` is `yes` (the default, `Parameters.h:764`), it first asks "Are you sure you
+want to save all modified documents?" with Yes, Always yes and No (`IDD_DOSAVEALLBOX`,
+`Notepad_plus.rc:1460-1470`; text `AboutDlg.cpp:983`). No saves nothing; Always yes saves and
+sets `SaveAllConfirm` to `no`, which Preferences' MISC page shows unchecked
+(`fileSaveAllConfirm`, `NppIO.cpp:1907-1934`). The count is per view, so a document in both
+views is two (`getNbDirtyBuffer`, `:1936-1955`). Tessera: `menus::saving_all`, test
+`save_all_asks_first`.
+
 ## External change detection (VIEW-EXT-1)
 
 Tessera-only exceptions that touch this section and VIEW-CLOSE-1: the save-time question of

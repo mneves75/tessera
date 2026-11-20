@@ -1089,6 +1089,10 @@ mod tests {
         for _ in 0..400 {
             cx.run_until_parked();
             if let Some((message, detail)) = cx.pending_prompt() {
+                if message.contains("save all modified documents") {
+                    cx.simulate_prompt_answer("Yes");
+                    continue;
+                }
                 if message == "Failed to save" {
                     cx.simulate_prompt_answer("OK");
                     return Some(detail);

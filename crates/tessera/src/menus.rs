@@ -1055,7 +1055,50 @@ pub(crate) fn saving_all(
                 .collect::<Vec<_>>()
         })
         .collect();
+    // `fileSaveAll` (`NppIO.cpp:1960-1970`): one unsaved tab, the active one, saves without a
+    // question; more ask first while `SaveAllConfirm` is on (`fileSaveAllConfirm`, `:1907-1934`).
+    let active_alone = unsaved.len() == 1
+        && workspace
+            .active_item(cx)
+            .is_some_and(|active| active.item_id() == unsaved[0].1.item_id());
+    let confirm = !unsaved.is_empty()
+        && !active_alone
+        && cx
+            .try_global::<crate::preferences::Preferences>()
+            .is_none_or(|preferences| {
+                preferences.config.value("SaveAllConfirm", None) != Some("no")
+            });
     let saved = window.spawn(cx, async move |cx| {
+        if confirm {
+            // `IDD_DOSAVEALLBOX` (`Notepad_plus.rc:1460-1470`, `AboutDlg.cpp:983`).
+            let answer = cx
+                .update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Info,
+                        "Are you sure you want to save all modified documents?",
+                        Some(
+                            "Choose \"Always yes\" if you don't want to see this dialog again.\nYou can re-activate this dialog in Preferences later.",
+                        ),
+                        &["Yes", "Always yes", "No"],
+                        cx,
+                    )
+                })?
+                .await;
+            match answer {
+                Ok(0) => {}
+                // `IDRETRY` turns the question off (`NppIO.cpp:1920-1925`).
+                Ok(1) => cx.update(|_, cx| {
+                    if cx.has_global::<crate::preferences::Preferences>() {
+                        cx.global_mut::<crate::preferences::Preferences>().change(
+                            "SaveAllConfirm",
+                            None,
+                            "no",
+                        );
+                    }
+                })?,
+                _ => return anyhow::Ok(()),
+            }
+        }
         // Every document is tried, as Notepad++ saves every tab in turn (NppIO.cpp:1972-1988);
         // a refusal never stops the documents after it.
         let mut refused = Vec::new();

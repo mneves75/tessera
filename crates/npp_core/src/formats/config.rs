@@ -1980,7 +1980,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "SaveAllConfirm",
-        "kept, no effect yet: Save All saves without asking",
+        "applied: Save All of more than the active document asks first; \"Always yes\" turns it off (FILE-SAVEALL-1, test `save_all_asks_first`)",
     ),
     ("NewDocDefaultSettings", "kept, no effect yet"),
     (
