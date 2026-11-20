@@ -7,11 +7,12 @@
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use editor::Editor;
 use editor::display_map::Representation;
-use gpui::{App, Bounds, Context, Pixels, TextAlign, TextRun, Window, point, px};
+use gpui::{App, Bounds, Context, Entity, Pixels, TextAlign, TextRun, Window, point, px};
 use npp_core::symbols::{Drawn, always_shown, drawn};
 use theme::ActiveTheme as _;
-use workspace::Workspace;
+use workspace::{MultiWorkspace, Workspace};
 
 /// The `IDM_*` names this module performs that act only on the editor and its open documents
 /// (ADR 0021; `tessera-cli run` performs them). They change view state, so plugins may not run
@@ -70,11 +71,40 @@ pub(crate) fn wrap_symbol_shown() -> bool {
     WRAP_SYMBOL.load(Ordering::Relaxed)
 }
 
-/// Sets both character checks (Show All Characters, `NppCommands.cpp:2666-2685`) and redraws.
+/// Sets both character checks (Show All Characters, `NppCommands.cpp:2666-2685`) and redraws,
+/// wrapping every document again when a check changed (VIEW-NPC-2).
 pub(crate) fn show_characters(npc: bool, cc_uni_eol: bool, cx: &mut App) {
+    let changed = npc != npc_shown() || cc_uni_eol != cc_uni_eol_shown();
     NPC.store(npc, Ordering::Relaxed);
     CC_UNI_EOL.store(cc_uni_eol, Ordering::Relaxed);
+    if changed {
+        // Deferred: a command runs inside its window's update, which hides that window's root.
+        cx.defer(rewrap);
+    }
     cx.refresh_windows();
+}
+
+/// A changed representation changes a line's width: Notepad++ sets the new representations and
+/// redraws the view (`showNpc`, `showCcUniEol`, `ScintillaEditView.cpp:3395-3473`), and Scintilla
+/// wraps each line by the width it draws. Zed's wrap map keeps its rows until an edit or a new wrap width, so
+/// each document's wrap width is cleared: the editor element sets it again at its next layout,
+/// which wraps every line with the new widths, as a window resize does.
+fn rewrap(cx: &mut App) {
+    let editors: Vec<Entity<Editor>> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .filter_map(|window| window.read(cx).ok())
+        .flat_map(|multi| multi.workspace().read(cx).items_of_type::<Editor>(cx))
+        .collect();
+    for editor in editors {
+        editor.update(cx, |editor, cx| {
+            editor
+                .display_map
+                .update(cx, |map, cx| map.set_wrap_width(None, cx));
+            cx.notify();
+        });
+    }
 }
 
 /// `ScintillaEditView::showWrapSymbol` (`ScintillaEditView.h:500-503`): `SC_WRAPVISUALFLAG_END`
@@ -139,12 +169,10 @@ pub(crate) fn exclusive() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     use std::cell::RefCell;
 
-    use editor::Editor;
     use editor::display_map::ChunkReplacement;
     use editor::display_map::DisplayRow;
-    use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
+    use gpui::{TestAppContext, VisualTestContext, WindowHandle};
     use language::LanguageAwareStyling;
-    use workspace::MultiWorkspace;
 
     use super::*;
 
@@ -318,5 +346,51 @@ mod tests {
 
         perform("IDM_VIEW_WRAP_SYMBOL", window, cx);
         assert!(!wrap_symbol_shown());
+    }
+
+    /// VIEW-NPC-2 (NppCommands.cpp:2606-2663, ScintillaEditView.cpp:3395-3473): with word wrap
+    /// on, turning Show Control Characters & Unicode EOL off narrows a line of control characters
+    /// at once, so it wraps to fewer rows without an edit, and turning it back on wraps it again.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
+    #[gpui::test]
+    async fn a_show_symbol_change_rewraps_the_lines_at_once(cx: &mut TestAppContext) {
+        let _lock = exclusive();
+        let text = format!("{}\nshort", "\u{1}".repeat(200));
+        let (_folder, _path, window, _) =
+            crate::tests::one_document("controls.txt", text.as_bytes(), cx).await;
+        let editor = editor(window, cx);
+        editor.update(cx, |editor, cx| {
+            editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+        });
+        let rows = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                window
+                    .update(cx, |_, window, _| window.refresh())
+                    .expect("window");
+                cx.run_until_parked();
+                VisualTestContext::from_window(window.into(), cx)
+                    .update(|window, cx| window.draw(cx).clear(cx));
+            }
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.snapshot(window, cx).max_point().row().0 + 1
+                    })
+                })
+                .expect("window")
+        };
+        let shown = rows(cx);
+        assert!(shown > 3, "200 SOH labels wrap: {shown} rows");
+        perform("IDM_VIEW_NPC_CCUNIEOL", window, cx);
+        let hidden = rows(cx);
+        assert!(
+            hidden < shown,
+            "hidden controls are narrower: {hidden} of {shown} rows"
+        );
+        perform("IDM_VIEW_NPC_CCUNIEOL", window, cx);
+        assert_eq!(rows(cx), shown);
     }
 }

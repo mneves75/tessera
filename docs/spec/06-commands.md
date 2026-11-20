@@ -346,7 +346,7 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   "EOL custom color" style (`ScintillaEditView.cpp:1656-1699`). Every redraw reads the whole
   document, which a very large file will feel while marks are shown.
 
-## Non-printing characters and the wrap symbol (VIEW-NPC-1, VIEW-WRAPSYM-1)
+## Non-printing characters and the wrap symbol (VIEW-NPC-1, VIEW-NPC-2, VIEW-WRAPSYM-1)
 
 - **Show Non-Printing Characters** (`NppCommands.cpp:2606-2625`) and **Show Control Characters &
   Unicode EOL** (`:2628-2663`) flip their checks and redraw every view; All Characters' check
@@ -365,6 +365,12 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   `characters_are_drawn_as_notepad_plus_plus_represents_them`,
   `bidi_controls_and_tags_are_always_shown`,
   `non_printing_characters_are_drawn_as_notepad_plus_plus_draws_them`.
+- VIEW-NPC-2: a change of either check, or All Characters, re-wraps every open document at once:
+  Notepad++ sets the new representations and redraws (`ScintillaEditView.cpp:3395-3473`), and
+  Scintilla wraps by the width it draws, so a line of labels wraps to more rows, or fewer when
+  they are hidden. Zed's wrap map keeps its rows until an edit or a new width, so Tessera clears
+  each document's wrap width and the editor sets it again at its next layout, as a window resize
+  does (`representations::rewrap`). Test `a_show_symbol_change_rewraps_the_lines_at_once`.
 - **Show Wrap Symbol** (`NppCommands.cpp:2747-2752`) flips `SC_WRAPVISUALFLAG_END`
   (`ScintillaEditView.h:500-503`): with word wrap on, each row that continues on the next ends in
   a wrap mark near the right border. The vendored `editor`'s `WrapIndicator` hook (`element.rs`)
