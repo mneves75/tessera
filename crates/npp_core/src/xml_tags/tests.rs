@@ -116,7 +116,7 @@ fn attributes_light_with_their_values() {
     let doc = Doc::plain("<a b=c>t</a>");
     assert_eq!(
         tag_match(&doc, 1, LangType::Html, false, true).attributes,
-        [3..6],
+        std::slice::from_ref(&(3..6)),
         "an unquoted value at the end"
     );
     assert!(

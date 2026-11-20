@@ -94,10 +94,10 @@ pub(crate) fn init(cx: &mut App) {
 
 /// The main caret, the brace beside it and its match, in buffer offsets, with the styles 34 and
 /// 35 paint in.
-fn find(
-    editor: &Entity<Editor>,
-    cx: &mut App,
-) -> Option<(usize, Option<usize>, Option<usize>, [HighlightStyle; 2])> {
+type Found = (usize, Option<usize>, Option<usize>, [HighlightStyle; 2]);
+
+/// What [`Found`] holds, at the newest caret.
+fn find(editor: &Entity<Editor>, cx: &mut App) -> Option<Found> {
     let buffer: Entity<Buffer> = editor.read(cx).buffer().read(cx).as_singleton()?;
     let caret = editor.update(cx, |editor, cx| {
         let display = editor.display_snapshot(cx);

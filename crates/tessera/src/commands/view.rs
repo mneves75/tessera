@@ -767,6 +767,10 @@ mod tests {
     /// exit write (`writeScintillaParams`, `Parameters.cpp:7585-7608`; `NppCommands.cpp:2568`,
     /// `:2587`, `:2606`, `:2628`, `:2709`, `:2747`), and Show Indent Guide turns Zed's guides
     /// off and on.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
     #[gpui::test]
     async fn view_toggles_are_kept_in_config(cx: &mut TestAppContext) {
         let _lock = crate::commands::representations_exclusive();
@@ -799,6 +803,10 @@ mod tests {
 
     /// `feedScintillaParam` (`Parameters.cpp:7288`, `:7310-7333`): the states `config.xml` holds
     /// are the View menu's at launch.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
     #[gpui::test]
     async fn config_view_state_applies(cx: &mut TestAppContext) {
         let _lock = crate::commands::representations_exclusive();

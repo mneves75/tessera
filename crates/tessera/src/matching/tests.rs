@@ -66,7 +66,7 @@ async fn the_brace_at_the_caret_lights_with_its_match(cx: &mut TestAppContext) {
     assert_eq!(lit(&editor, cx).expect("a pair").1, [1..2, 4..5]);
     caret(window, &editor, 10, cx);
     let (bad, ranges) = lit(&editor, cx).expect("a lone brace");
-    assert_eq!(ranges, [9..10]);
+    assert_eq!(ranges, std::slice::from_ref(&(9..10)));
     assert_ne!(bad, light, "styles 34 and 35 differ");
     caret(window, &editor, 0, cx);
     assert!(
@@ -160,7 +160,10 @@ async fn the_tag_at_the_caret_lights_with_its_match(cx: &mut TestAppContext) {
     let [tag, attribute] = cx.update(|cx| super::tag_colours(cx));
     caret(window, &editor, 1, cx);
     assert_eq!(painted(window, &editor, tag, cx), [0..2, 9..10, 11..15]);
-    assert_eq!(painted(window, &editor, attribute, cx), [3..9]);
+    assert_eq!(
+        painted(window, &editor, attribute, cx),
+        std::slice::from_ref(&(3..9))
+    );
     let set = |attr: Option<&str>, raw: &str, cx: &mut TestAppContext| {
         cx.update(|cx| {
             let preferences = cx.global_mut::<crate::preferences::Preferences>();
