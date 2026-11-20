@@ -754,6 +754,81 @@ pub fn next_untitled_number(used: &[usize]) -> usize {
         .expect("a free number")
 }
 
+/// The folder config.xml's `openSaveDir` starts the open and save panels in
+/// (`CustomFileDialog.cpp:988`; `Notepad_plus::setWorkingDir`, `Notepad_plus.cpp:7345-7358`;
+/// `NppParameters::setWorkingDir`, `Parameters.cpp:3184-3196`): `value` 1 is `lastUsedDirPath`,
+/// 2 is `defaultDirPath` with `%NAME%` expanded from `env` (`ExpandEnvironmentStrings`,
+/// `Parameters.cpp:6880`), and 0, or an empty path, is None: the current document's folder.
+pub fn open_save_folder(
+    value: &str,
+    default_dir: &str,
+    last_used: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let folder = match value {
+        "1" => last_used.to_owned(),
+        "2" => expand_environment(default_dir, env),
+        _ => String::new(),
+    };
+    (!folder.is_empty()).then_some(folder)
+}
+
+/// `ExpandEnvironmentStrings`: each `%NAME%` whose variable is set is replaced by its value;
+/// any other `%` stays as written.
+pub fn expand_environment(text: &str, env: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end)
+                if end > 0
+                    && let Some(value) = env(&after[..end]) =>
+            {
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `Buffer::normalizeTabName` (`Buffer.cpp:365-400`): the name *useContentAsTabName* gives an
+/// untitled tab from its first line (`NppIO.cpp:2213-2222`). Spaces are trimmed (a line of
+/// spaces only keeps them, as `trim` does), `\\/:*?"<>|`, tab, CR and LF are removed, the
+/// name is cut to 63 UTF-16 units, and spaces are trimmed again.
+pub fn content_tab_name(first_line: &str) -> String {
+    fn trim(name: &str) -> &str {
+        if name.chars().all(|c| c == ' ') {
+            return name;
+        }
+        name.trim_matches(' ')
+    }
+    const INVALID: &[char] = &[
+        '\\', '/', ':', '*', '?', '"', '<', '>', '|', '\t', '\r', '\n',
+    ];
+    let kept: String = trim(first_line)
+        .chars()
+        .filter(|c| !INVALID.contains(c))
+        .collect();
+    // `langNameLenMax - 1` (NppConstants.h:358), in UTF-16 units.
+    let mut units = 0;
+    let cut: String = kept
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 63
+        })
+        .collect();
+    trim(&cut).to_owned()
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -814,5 +889,43 @@ mod tests {
         mapped.sort_unstable();
         let tables: Vec<u32> = CodePage::all().map(CodePage::number).collect();
         assert_eq!(mapped, tables);
+    }
+
+    /// `normalizeTabName` (Buffer.cpp:365-400).
+    #[test]
+    fn content_tab_names_are_normalized() {
+        assert_eq!(content_tab_name("  hello: world?\r\n"), "hello world");
+        assert_eq!(content_tab_name("a/b\\c|d"), "abcd");
+        assert_eq!(content_tab_name("   "), "   ");
+        assert_eq!(content_tab_name(""), "");
+        assert_eq!(content_tab_name(&"x".repeat(80)), "x".repeat(63));
+        // 62 units, then a two-unit character that does not fit.
+        assert_eq!(
+            content_tab_name(&format!("{}😀", "y".repeat(62))),
+            "y".repeat(62)
+        );
+        assert_eq!(
+            content_tab_name(&format!("{} z", "w".repeat(62))),
+            "w".repeat(62)
+        );
+    }
+
+    /// `openSaveDir` (Parameters.cpp:6871-6886, 3184-3196; Notepad_plus.cpp:7345-7358).
+    #[test]
+    fn open_save_folder_follows_open_save_dir() {
+        let env = |name: &str| (name == "HOME").then(|| "/Users/u".to_owned());
+        assert_eq!(open_save_folder("0", "/d", "/l", env), None);
+        assert_eq!(
+            open_save_folder("1", "/d", "/l", env).as_deref(),
+            Some("/l")
+        );
+        assert_eq!(open_save_folder("1", "/d", "", env), None);
+        assert_eq!(
+            open_save_folder("2", "%HOME%/Docs", "/l", env).as_deref(),
+            Some("/Users/u/Docs")
+        );
+        assert_eq!(open_save_folder("2", "", "/l", env), None);
+        assert_eq!(expand_environment("%NOPE%/a%", env), "%NOPE%/a%");
+        assert_eq!(expand_environment("100%%HOME%", env), "100%/Users/u");
     }
 }

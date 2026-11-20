@@ -347,6 +347,35 @@ impl Door {
         Ok(())
     }
 
+    /// FILE-BACKUP-1's copy, under the save lock: the bytes of the file at `source`, read bound,
+    /// to `target` through `safe_save`, its folder made owner-only when missing (Notepad++'s
+    /// `SHCreateDirectory`). A file open in Tessera is never the target. No file at `source`
+    /// has no previous version to keep, so nothing is copied.
+    fn backup(&self, source: &Path, target: &Path) -> std::result::Result<(), String> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let _one_at_a_time = self.lock();
+        if self.documents.claimant(target, None).is_some() {
+            return Err(Refusal::Open(target.to_path_buf()).to_string());
+        }
+        if std::fs::symlink_metadata(source)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(());
+        }
+        let (bytes, _) = read_bound(source).map_err(|error| error.to_string())?;
+        if let Some(folder) = target.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(folder)
+                .map_err(|error| error.to_string())?;
+        }
+        let binding = FileBinding::destination(target).map_err(|error| error.to_string())?;
+        safe_save::write_atomically(target, &bytes, &binding)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
     /// Moves `buffer`'s document's file to the Trash, under the save lock: only while that
     /// document is the file's sole claimant and the entry taken from the name is the very file
     /// Tessera last read or wrote for it. `safe_save::trash_bound` checks the entry, renames it
@@ -720,6 +749,9 @@ impl FilesDoor {
     }
 }
 
+/// The end of the refusal the load door gives a file it opens otherwise.
+const NOT_A_DOCUMENT: &str = "opened otherwise, not as a document";
+
 /// Puts back everything this app's door moved to the test Trash ([`test_trash`]) when dropped,
 /// so a test leaves nothing there even when it fails or panics.
 #[cfg(test)]
@@ -902,6 +934,30 @@ impl TesseraFs {
     /// Makes this file system's door the writer of every document save Zed starts (ADR 0018), and
     /// the door of Save a Copy As and Move to Recycle Bin ([`save_copy`], [`trash`]).
     pub fn install(&self, cx: &mut App) {
+        // A file the door does not open as a document (a session or workspace file, one waiting
+        // for the 2 GB question) leaves no "could not open" tab: Notepad++ shows nothing there.
+        let documents = self.door.documents.clone();
+        cx.observe_new(
+            move |view: &mut workspace::invalid_item_view::InvalidItemView, window, cx| {
+                if !documents.turned_away(&view.abs_path) {
+                    return;
+                }
+                let Some(window) = window else {
+                    return;
+                };
+                let id = cx.entity_id();
+                window.defer(cx, move |window, cx| {
+                    let Some(Some(multi)) = window.root::<workspace::MultiWorkspace>() else {
+                        return;
+                    };
+                    let workspace = multi.read(cx).workspace().clone();
+                    for pane in workspace.read(cx).panes().to_vec() {
+                        pane.update(cx, |pane, cx| pane.remove_item(id, false, true, window, cx));
+                    }
+                });
+            },
+        )
+        .detach();
         cx.set_global(FileDoor(self.door.clone()));
         let door = self.door.clone();
         cx.set_global(BufferWriter(Arc::new(
@@ -924,6 +980,14 @@ impl TesseraFs {
             // its load's remembered file, a reload's as a claim of its document until the buffer
             // adopts it or the reload ends (ADR 0018, Claims).
             let _ownership = door_lock.lock();
+            // A session or workspace file opens as one (`NppIO.cpp:332-345`), and large-file
+            // mode's 2 GB question comes before any byte is read.
+            if let ReadDoor::Open = door
+                && (documents.opens_as_other(&target) || documents.refuses_huge(&target))
+            {
+                documents.turn_away(&target);
+                anyhow::bail!("{}: {NOT_A_DOCUMENT}", target.display());
+            }
             let (bytes, binding) = match read_bound(&target) {
                 Ok(read) => read,
                 Err(error) => {
@@ -948,7 +1012,7 @@ impl TesseraFs {
                     documents.open(&target, &bytes, binding)?
                 }
                 ReadDoor::Load => {
-                    let (decoded, unclaimed) = documents.reload(&target, bytes, binding);
+                    let (decoded, unclaimed) = documents.reload(&target, bytes, binding)?;
                     if let Some(binding) = unclaimed {
                         door_lock.raw_bindings().insert(target.clone(), binding);
                     }
@@ -1061,15 +1125,95 @@ fn write_buffer(
         Err(refusal) => return Task::ready(Err(door.refuse(Refused::Document(refusal)))),
     };
     let claim = door.documents.claim_of(&ticket);
+    // FILE-BACKUP-1: a Save copies the file it replaces first (`NppIO.cpp:1794-1877`).
+    let backup = if save_as {
+        None
+    } else {
+        backup_target(&door.documents, buffer, &abs_path, cx)
+    };
     let door_after = door.clone();
     let door = door.clone();
-    let write = smol::unblock(move || door.write(ticket.path(), &ticket.bytes, Some(&ticket)));
+    let source = abs_path.clone();
+    // The copy, then the write, start now off the main thread; only a failed copy waits for the
+    // main thread's question before the write.
+    let first = smol::unblock(move || {
+        if let Some(target) = backup
+            && let Err(error) = door.backup(&source, &target)
+        {
+            return Err(Box::new((error, target, door, ticket)));
+        }
+        Ok(door.write(ticket.path(), &ticket.bytes, Some(&ticket)))
+    });
     let worktree = worktree.downgrade();
     cx.spawn(async move |cx| {
-        write.await.map_err(|refused| door_after.refuse(refused))?;
+        let written = match first.await {
+            Ok(written) => written,
+            Err(failed) => {
+                let (error, target, door, ticket) = *failed;
+                log::error!("backup of {}: {error}", abs_path.display());
+                if !save_without_backup(&target, cx).await {
+                    anyhow::bail!(
+                        "{} was not saved: its backup could not be written",
+                        abs_path.display()
+                    );
+                }
+                smol::unblock(move || door.write(ticket.path(), &ticket.bytes, Some(&ticket))).await
+            }
+        };
+        written.map_err(|refused| door_after.refuse(refused))?;
         let file = finish_write(worktree, path, abs_path, is_private, fs, cx).await?;
         Ok((file, Box::new(claim) as Box<dyn std::any::Any>))
     })
+}
+
+/// Where a Save of `path` copies the file first, if config.xml's `Backup` asks for a copy and
+/// the document is not in large-file mode (`NppIO.cpp:1797`).
+fn backup_target(
+    documents: &Documents,
+    buffer: &Entity<Buffer>,
+    path: &Path,
+    cx: &App,
+) -> Option<PathBuf> {
+    let config = &cx.try_global::<crate::preferences::Preferences>()?.config;
+    let backup = npp_core::backup::Backup::from_config(config);
+    if backup.action == npp_core::backup::Action::None || documents.is_large(buffer.entity_id()) {
+        return None;
+    }
+    let at = crate::lifecycle::local_time().ok()?;
+    backup.target(path, at, |name| std::env::var(name).ok())
+}
+
+/// `FileBackupFailed` (`NppIO.cpp:1862-1875`): whether to save anyway. No window, or no answer,
+/// saves nothing.
+async fn save_without_backup(target: &Path, cx: &mut gpui::AsyncApp) -> bool {
+    let target = target.display().to_string();
+    let answer = cx.update(|cx| {
+        let window = cx
+            .active_window()
+            .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
+            .or_else(|| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+            })?;
+        window
+            .update(cx, |_, window, cx| {
+                let (_, text) = crate::localization::message(
+                    cx,
+                    "FileBackupFailed",
+                    "File Backup Failed",
+                    "The previous version of the file could not be saved into the backup directory at \"$STR_REPLACE$\".\n\nDo you want to save the current file anyway?",
+                    0,
+                    Some(&target),
+                );
+                window.prompt(gpui::PromptLevel::Critical, &text, None, &["Yes", "No"], cx)
+            })
+            .ok()
+    });
+    match answer {
+        Some(answer) => answer.await.ok() == Some(0),
+        None => false,
+    }
 }
 
 /// `Worktree::write_file`'s tail (`worktree.rs:1885-1917`), once the bytes landed.
@@ -1820,5 +1964,153 @@ mod reload_tests {
             assert_eq!(buffer.text(), "disk one\nunsaved typed");
         });
         assert_dirty(&buffer, cx);
+    }
+}
+
+/// FILE-BACKUP-1 in the app: a Save of a window's file on this Mac's disk.
+#[cfg(test)]
+mod backup_tests {
+    use std::time::Duration;
+
+    use gpui::{Entity, TestAppContext, WindowHandle};
+    use workspace::MultiWorkspace;
+
+    use editor::Editor;
+
+    fn prefer(attr: &str, raw: &str, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>()
+                .change("Backup", Some(attr), raw)
+        });
+    }
+
+    fn until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition never held");
+    }
+
+    fn type_and_save(
+        window: WindowHandle<MultiWorkspace>,
+        editor: &Entity<Editor>,
+        text: &str,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.move_to_beginning(&editor::actions::MoveToBeginning, window, cx);
+                    editor.insert(text, window, cx)
+                })
+            })
+            .expect("window");
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        cx.run_until_parked();
+    }
+
+    /// NppIO.cpp:1800-1857: simple, verbose and custom-folder copies of the file a Save
+    /// replaces; Save As makes none.
+    #[gpui::test]
+    async fn a_save_backs_up_the_file_it_replaces(cx: &mut TestAppContext) {
+        let (window, _workspace, editor, folder) = crate::find::tests::open(b"one\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        let file = root.join("a.txt");
+        let read = |path: &std::path::Path| std::fs::read(path).ok();
+        type_and_save(window, &editor, "x", cx);
+        until(cx, |_| read(&file).as_deref() == Some(b"xone\n"));
+        assert!(!root.join("a.txt.bak").exists(), "action 0 copies nothing");
+
+        prefer("action", "1", cx);
+        type_and_save(window, &editor, "y", cx);
+        until(cx, |_| read(&file).as_deref() == Some(b"yxone\n"));
+        assert_eq!(
+            read(&root.join("a.txt.bak")).as_deref(),
+            Some(&b"xone\n"[..])
+        );
+
+        prefer("action", "2", cx);
+        type_and_save(window, &editor, "z", cx);
+        until(cx, |_| read(&file).as_deref() == Some(b"zyxone\n"));
+        let verbose: Vec<_> = std::fs::read_dir(root.join("nppBackup"))
+            .expect("nppBackup")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        assert_eq!(verbose.len(), 1, "{verbose:?}");
+        let name = verbose[0]
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            name.starts_with("a.txt.") && name.ends_with(".bak"),
+            "{name}"
+        );
+        assert_eq!(read(&verbose[0]).as_deref(), Some(&b"yxone\n"[..]));
+
+        let custom = root.join("custom");
+        prefer("useCustumDir", "yes", cx);
+        prefer("dir", &custom.to_string_lossy(), cx);
+        prefer("action", "1", cx);
+        type_and_save(window, &editor, "w", cx);
+        until(cx, |_| read(&file).as_deref() == Some(b"wzyxone\n"));
+        assert_eq!(
+            read(&custom.join("a.txt.bak")).as_deref(),
+            Some(&b"zyxone\n"[..])
+        );
+        // Large-file mode makes no copy (`NppIO.cpp:1797`).
+        let documents = cx
+            .update(|cx| crate::documents::global(cx))
+            .expect("documents");
+        let id = editor.read_with(cx, |editor, cx| {
+            editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("one")
+                .entity_id()
+        });
+        documents.make_large(id);
+        type_and_save(window, &editor, "v", cx);
+        until(cx, |_| read(&file).as_deref() == Some(b"vwzyxone\n"));
+        assert_eq!(
+            read(&custom.join("a.txt.bak")).as_deref(),
+            Some(&b"zyxone\n"[..])
+        );
+    }
+
+    /// NppIO.cpp:1862-1875: a copy that cannot be made asks; No saves nothing, Yes saves.
+    #[gpui::test]
+    async fn a_failed_backup_asks_before_saving(cx: &mut TestAppContext) {
+        let (window, _workspace, editor, folder) = crate::find::tests::open(b"one\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        let file = root.join("a.txt");
+        // A folder under a file cannot be made.
+        prefer("useCustumDir", "yes", cx);
+        prefer("dir", &file.join("sub").to_string_lossy(), cx);
+        prefer("action", "1", cx);
+        type_and_save(window, &editor, "x", cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        let (message, _) = cx.pending_prompt().expect("asked");
+        assert!(
+            message.contains("could not be saved into the backup"),
+            "{message}"
+        );
+        cx.simulate_prompt_answer("No");
+        // Zed then says the save failed.
+        until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&file).expect("read"), b"one\n");
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Yes");
+        until(cx, |_| {
+            std::fs::read(&file).is_ok_and(|bytes| bytes == b"xone\n")
+        });
     }
 }

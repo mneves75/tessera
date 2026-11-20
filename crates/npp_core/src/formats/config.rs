@@ -1948,7 +1948,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "Auto-detection",
-        "kept, no effect yet: VIEW-EXT-1 decides reloads",
+        "applied: window and tab activation check the files it names and ask, reload or go to the end by its value (VIEW-EXT-1, `Parameters.cpp:6169-6196`; `every_auto_detection_value`, `documents::external_change::tests`)",
     ),
     (
         "CheckHistoryFiles",
@@ -1972,25 +1972,31 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "KeepSessionAbsentFileEntries",
-        "kept, no effect yet: a session entry whose file is gone is left out, as with `no`",
+        "applied: `yes` asks once per session load and keeps each missing file as an empty read-only placeholder the session writes back (VIEW-LAUNCH-2, `missing_session_files_become_placeholders_when_kept`)",
     ),
     (
         "DetectEncoding",
-        "kept, no effect yet: detection always runs (05-encodings)",
+        "applied: `no` turns uchardet off for a document's load (ENC-LOAD-3, `Buffer.cpp:2258-2262`; `detect_encoding_no_skips_uchardet`)",
     ),
     (
         "SaveAllConfirm",
         "kept, no effect yet: Save All saves without asking",
     ),
-    ("NewDocDefaultSettings", "kept, no effect yet"),
+    (
+        "NewDocDefaultSettings",
+        "applied: each attribute's row says how (CFG-APPLY-1)",
+    ),
     (
         "langsExcluded",
         "kept, no effect yet: the Language menu shows every language",
     ),
-    ("Print", "kept, no effect yet: printing is not performed"),
+    (
+        "Print",
+        "applied: File > Print... and Print Now (FILE-PRINT-1, FILE-PRINT-2)",
+    ),
     (
         "Backup",
-        "kept, no effect yet: Tessera keeps no backup copy on save",
+        "applied: `action` 1 copies the file a Save replaces to `<name>.bak` beside it, 2 to `nppBackup/<name>.<time>.bak`, into `dir` when `useCustumDir` (FILE-BACKUP-1, `NppIO.cpp:1794-1877`; `names_and_folders`, `a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`)",
     ),
     (
         "TaskList",
@@ -2017,8 +2023,14 @@ const EFFECTS: &[(&str, &str)] = &[
         "auto-insert",
         "kept, no effect yet: Zed's own bracket and quote closing stays",
     ),
-    ("sessionExt", "kept, no effect yet"),
-    ("workspaceExt", "kept, no effect yet"),
+    (
+        "sessionExt",
+        "applied: a file with this extension, however opened, loads as a session and is skipped inside one (FILE-OPEN-EXT-1, `a_session_extension_file_loads_as_a_session`)",
+    ),
+    (
+        "workspaceExt",
+        "applied: a file with this extension, however opened, opens in Project Panel 1 and is skipped inside a session (FILE-OPEN-EXT-1, `a_workspace_extension_file_opens_in_project_panel_1`)",
+    ),
     (
         "MenuBar",
         "kept, no effect on macOS: the menu bar is the system's",
@@ -2030,7 +2042,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("Caret", "kept, no effect yet"),
     (
         "openSaveDir",
-        "kept, no effect yet: the open and save panels start where macOS left them",
+        "applied: the folder the open and save panels start in (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`)",
     ),
     ("titleBar", "kept, no effect yet: the window title is Zed's"),
     (
@@ -2047,7 +2059,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "largeFileRestriction",
-        "kept, no effect yet: large-file mode",
+        "applied: a file of `fileSizeMB` or more opens in large-file mode when `isEnabled`: no styling, no snapshot, no backup on save, no language from its content, word wrap off with `deactivateWordWrap`; past 2 GB it asks first unless `suppress2GBWarning` (VIEW-LARGE-1; `a_large_file_turns_its_features_off`, `a_2gb_file_asks_first`)",
     ),
     (
         "multiInst",
@@ -2135,6 +2147,136 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
     ),
     (
+        "MISC",
+        Some("fileSwitcherWithoutExtColumn"),
+        "applied: `yes` hides the Document List's Ext. column (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("fileSwitcherExtWidth"),
+        "applied: the Document List's Ext. column width in points (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("fileSwitcherWithoutPathColumn"),
+        "applied: `no` shows the Document List's Path column (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("fileSwitcherPathWidth"),
+        "applied: the Document List's Path column width in points (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("fileSwitcherNoGroups"),
+        "applied: `yes` lists the Document List flat, the active view first; else the main view's group leads (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("docPeekOnMap"),
+        "kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:685-760`); Zed's map draws only the active editor and its tabs have no hover hook",
+    ),
+    (
+        "MISC",
+        Some("isFawSymlinkAllowed"),
+        "kept, no effect yet: Folder as Workspace (Zed's project panel) lists links as `yes` does; `no` (`fileBrowser.cpp:1009`) needs a filter in the vendored project panel",
+    ),
+    (
+        "MISC",
+        Some("sortFunctionList"),
+        "applied: `yes` sorts the Function List of a document it has not shown yet (FL-PANEL-5, `functionListPanel.cpp:317-322`; `sort_function_list_sorts_a_new_document`)",
+    ),
+    (
+        "openSaveDir",
+        Some("value"),
+        "applied: 0 the active document's folder, 1 the last used folder, 2 `defaultDirPath` (FILE-DIR-1, `Notepad_plus.cpp:7345-7358`; `panels_start_in_the_open_save_dir_folder`)",
+    ),
+    (
+        "openSaveDir",
+        Some("defaultDirPath"),
+        "applied: with `value` 2, the panels' folder, `%NAME%` expanded, while it exists (FILE-DIR-1, `Parameters.cpp:3184-3196`; `panels_start_in_the_open_save_dir_folder`)",
+    ),
+    (
+        "openSaveDir",
+        Some("lastUsedDirPath"),
+        "applied: with `value` 1, the panels' folder, set to the folder each panel returns in (FILE-DIR-1, `CustomFileDialog.cpp:875-881`; `panels_start_in_the_open_save_dir_folder`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("addNewDocumentOnStartup"),
+        "applied: with `RememberLastSession`, a new document opens in front after the session at launch (CFG-APPLY-1, `Notepad_plus_Window.cpp:349-352`; `a_new_document_opens_after_the_session_when_asked`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("useContentAsTabName"),
+        "applied: an untitled tab File > Rename did not name takes its first line as its name (CFG-APPLY-1, `NppIO.cpp:2213-2262`; `an_untitled_tab_takes_its_first_line_as_its_name`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("lang"),
+        "applied: a new document's language, by `LangType` index; the user language with no `udl` is Normal Text (CFG-APPLY-1, `Buffer.cpp:1812-1849`; `new_documents_take_the_preferred_language_and_code_page`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("udl"),
+        "applied: the user-defined language a new document takes when `lang` is the user language; one no longer installed is Normal Text (CFG-APPLY-1, `Buffer.cpp:1816-1847`; `new_documents_take_the_preferred_language_and_code_page`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("codepage"),
+        "applied: a code page other than -1 makes a new document ANSI in it (CFG-APPLY-1, `Buffer.cpp:111-113`; `new_documents_take_the_preferred_language_and_code_page`)",
+    ),
+    (
+        "largeFileRestriction",
+        Some("allowAutoCompletion"),
+        "kept, no effect yet: read into the large-file gate `Documents::allow_auto_completion` (VIEW-LARGE-1), which auto-completion (T3's `autocomplete.rs`) calls once track T4 merges",
+    ),
+    (
+        "largeFileRestriction",
+        Some("allowBraceMatch"),
+        "kept, no effect yet: read into the large-file gate `Documents::allow_brace_match` (VIEW-LARGE-1), which brace matching (T1's `matching.rs`) calls once track T4 merges",
+    ),
+    (
+        "largeFileRestriction",
+        Some("allowSmartHilite"),
+        "kept, no effect yet: read into the large-file gate `Documents::allow_smart_hilite` (VIEW-LARGE-1), which smart highlighting (T1's `smart_highlight.rs`) calls once track T4 merges",
+    ),
+    (
+        "largeFileRestriction",
+        Some("allowClickableLink"),
+        "kept, no effect yet: read into the large-file gate `Documents::allow_clickable_link` (VIEW-LARGE-1), which clickable links (T1's `links.rs`) calls once track T4 merges",
+    ),
+    (
+        "multiInst",
+        Some("clipboardHistory"),
+        "applied: under `-nosession`, Clipboard History reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("documentList"),
+        "applied: under `-nosession`, the Document List reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("characterPanel"),
+        "applied: under `-nosession`, the Character Panel reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("projectPanels"),
+        "applied: under `-nosession`, Projects 1-3 reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("documentMap"),
+        "applied: under `-nosession`, the Document Map reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("fuctionList"),
+        "applied: under `-nosession`, the Function List reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
         "multiInst",
         Some("folderAsWorkspace"),
         "applied: under `-nosession`, Folder as Workspace reopens at launch only when `yes` (FAW-CONFIG-2)",
@@ -2168,6 +2310,71 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "Print",
         Some("footerRight"),
         "applied: the printed page's header and footer (FILE-PRINT-2)",
+    ),
+    (
+        "Print",
+        Some("lineNumber"),
+        "applied: line numbers print while the line-number margin shows and this is `yes` (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("formFeedPageBreak"),
+        "applied: a form feed ends its printed page (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("printOption"),
+        "applied: the printed colours: screen, inverted light, black on white or colour on white (FILE-PRINT-1, `printed_colours_are_the_documents_styles`)",
+    ),
+    (
+        "Print",
+        Some("headerFontName"),
+        "applied: the printed header's font, Arial when empty (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("headerFontStyle"),
+        "applied: the printed header's bold and italic bits (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("headerFontSize"),
+        "applied: the printed header's size, 9 points when 0 (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("footerFontName"),
+        "applied: the printed footer's font, Arial when empty (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("footerFontStyle"),
+        "applied: the printed footer's bold and italic bits (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("footerFontSize"),
+        "applied: the printed footer's size, 9 points when 0 (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("margeLeft"),
+        "applied: the printed page's left margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("margeRight"),
+        "applied: the printed page's right margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("margeTop"),
+        "applied: the printed page's top margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("margeBottom"),
+        "applied: the printed page's bottom margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`)",
     ),
     (
         "insertDateTime",
@@ -2232,7 +2439,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "NewDocDefaultSettings",
         Some("encoding"),
-        "applied: a new document's encoding (`Buffer.cpp:111`); `codepage` is kept, no effect yet",
+        "applied: a new document's encoding (`Buffer.cpp:111`)",
     ),
     (
         "auto-completion",

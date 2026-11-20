@@ -155,15 +155,20 @@ When it runs: on app activation (`WM_ACTIVATEAPP` → `NPPM_INTERNAL_CHECKDOCSTA
 `NppBigSwitch.cpp:2485–2502`), on tab activation (`Notepad_plus.cpp:7080–7088`), and once after
 launch in snapshot mode (`Notepad_plus_Window.cpp:436–441`).
 
-Tessera (R) runs its own `stat` of each checked file on window activation
-(`Context::observe_window_activation`, `gpui/src/app/context.rs:410`; GPUI has no app-level
-activation hook) and on `pane::Event::ActivateItem` (`workspace/src/pane.rs:329`). The rules of
-`checkFileState` are pure functions in `npp_core`, and the new time is recorded before the question
-is asked. Zed's `DiskState`, which follows its file watcher, decides nothing: it lags the watcher.
+Tessera (`documents/external_change.rs`) runs its own `stat` of each checked file on window
+activation (`Context::observe_window_activation`, `gpui/src/app/context.rs:410`; GPUI has no
+app-level activation hook) and on the workspace's `Event::ActiveItemChanged`, which a tab or pane
+activation raises. The rules of `checkFileState`, the setting and the reaction are pure functions
+in `npp_core/src/file_state.rs`, and the new time is recorded before the question is asked. The
+time is compared at `FILETIME`'s 100 ns, so a time a session recorded compares equal. The
+read-only attribute is the owner's write bit, as File › Set Read-Only toggles it. A document's
+time is taken when Tessera reads or saves it. Zed's `DiskState`, which follows its file watcher, decides nothing: it lags the watcher.
 Zed's own silent reload on `BufferEvent::ReloadNeeded` (`language/src/buffer.rs:1809`, `:3130`,
 handled at `project/src/project.rs:4130`) is refused by Tessera's load door (M1's
-`Documents::reload`) unless Tessera armed that reload; Zed's reload task then ends at the failed
-read (`load_bytes_task.await?`, `buffer.rs:1709`) with the buffer untouched (probe `unarmed_load_leaves_buffer_untouched`).
+`Documents::reload`) unless Tessera armed that reload (`Documents::arm_reload`) or the bytes are
+the ones Tessera last wrote; Zed's reload task then ends at the failed read
+(`load_bytes_task.await?`, `buffer.rs:1709`) with the buffer untouched (probe
+`unarmed_load_leaves_buffer_untouched`; test `zeds_watcher_reload_waits_for_the_check`).
 
 Setting `<GUIConfig name="Auto-detection">` (`Parameters.cpp:6169–6196`), default `yes`:
 
@@ -192,9 +197,17 @@ Reaction (`Notepad_plus::notifyBufferChanged`, `Notepad_plus.cpp:6808–6935`):
 - Tessera's dialog strings replace "Notepad++" with the product name.
 - Tessera's Yes reloads through Zed's `Buffer::reload`, patched (ADR 0016): text typed while the
   file is read is kept and the buffer is left in conflict, never overwritten.
-- Tessera's No (R) keeps the buffer dirty in Tessera's registry and acknowledges the new time
+- Tessera's No keeps the buffer dirty in Tessera's registry and acknowledges the new time
   through `Buffer::did_reload` (`buffer.rs:1777`) with the saved version kept, so Zed's own conflict
   state does not ask again (probe `acknowledged_time_silences_zeds_conflict`).
+- Several files that changed are asked about one at a time, in tab order.
+- Tests: `every_auto_detection_value` and `reactions` (npp_core), and in
+  `documents::external_change::tests` one per value or pair of values (`no_never_checks`,
+  `yes_asks_and_yes_reloads`, `auto_reloads_clean_and_asks_dirty`,
+  `update2end_asks_then_goes_to_the_end`, `auto_update2end_reloads_to_the_end`,
+  `old_values_check_every_file`, `yes_old_asks_for_each_file`), plus
+  `tab_activation_checks_that_file`, `a_deleted_file_is_kept_or_closed` and
+  `the_read_only_attribute_follows_the_file`.
 
 macOS-only rules for these questions. Notepad++'s questions are application-modal message boxes,
 so none of this has an upstream line. Tessera's rules (first written 2026-11-12 for the Swift build,
@@ -425,6 +438,62 @@ whatever the path names at save time): Save stays bound to the file that was ope
 - Tests: `crates/safe_save/src/tests.rs` and the binding tests in `crates/tessera/src/fs.rs`; the
   Save As routes through the prompt gate come with plan tickets 5–7.
 
+## Large-file mode (VIEW-LARGE-1)
+
+`<GUIConfig name="largeFileRestriction">` (`Parameters.cpp:6921-6934`; defaults
+`Parameters.h:703-716`: 200 MiB, on, every `allow…` off, `deactivateWordWrap` on). The rules are
+`npp_core/src/large_file.rs`; the flag and its effects are `documents/large_file.rs`.
+
+- A file of `fileSizeMB` MiB or more (1-4096, else 200) is large when `isEnabled`
+  (`Buffer.cpp:981-983`). The flag is set when the file is read.
+- A large document is not styled (`SC_DOCUMENTOPTION_STYLES_NONE`, `Buffer.cpp:997`): Tessera's
+  Lexilla painter skips it (`highlight.rs`). Its language is still set from the name.
+- Its language is never detected from the content, which looks at the size alone, the
+  restriction on or off (`Buffer.cpp:2274-2275`).
+- With `deactivateWordWrap`, word wrap is off in the editors that show it (`Buffer.cpp:986-993`).
+  Notepad++ toggles View › Word wrap for the whole view; Tessera's wrap is per editor, so only
+  the large document's editors lose it.
+- No snapshot is taken of it (`FileManager::backupCurrentBuffer`, `Buffer.cpp:1290`), and no
+  backup on save (FILE-BACKUP-1).
+- The gates `allowBraceMatch`, `allowAutoCompletion`, `allowSmartHilite` and `allowClickableLink`
+  (`Buffer.cpp:796-819`) are `Documents::allow_brace_match`, `allow_auto_completion`,
+  `allow_smart_hilite` and `allow_clickable_link`: open for a document that is not large, when
+  allowed, or with the restriction off. Their callers belong to other features: brace matching
+  (`NppNotification.cpp:469`, T1's `matching.rs`), auto-completion (`:601`, `:666`, T3's
+  `autocomplete.rs`), smart highlighting (`:448`, `:458`, T1's `smart_highlight.rs`) and clickable
+  links (`:213`, `:477`, T1's `links.rs`).
+- A file whose load buffer passes `INT_MAX` (`size + min(1 MiB, size / 6)`,
+  `Buffer.cpp:2044-2084`) asks `WantToOpenHugeFile` first, unless `suppress2GBWarning`. Tessera's
+  load door refuses the read before any byte is read and asks; Yes opens the file again. The
+  refused open leaves no tab: Zed's "could not open" item for it is taken away, so only the
+  question shows (`a_2gb_file_asks_first`).
+
+Tests: `reads_every_field`, `flag_and_gates`, `the_2gb_question` (npp_core);
+`a_large_file_turns_its_features_off`, `a_2gb_file_asks_first`,
+`a_large_document_takes_no_snapshot`.
+
+## Backup on save (FILE-BACKUP-1)
+
+`<GUIConfig name="Backup">` `action`, `useCustumDir` and `dir` (`Parameters.cpp:6751-6762`) and
+`Notepad_plus::fileSave` (`NppIO.cpp:1794-1877`). The names are `npp_core/src/backup.rs`; the copy
+is Tessera's writer (`fs.rs`, `Door::backup`).
+
+- A Save of a document's own file (never Save As, never a snapshot) first copies the file it
+  replaces, unless the document is in large-file mode (`NppIO.cpp:1797`).
+- `action` 1 (simple) names the copy `<name>.bak` in the file's folder; 2 (verbose) names it
+  `<name>.<%Y-%m-%d_%H%M%S>.bak` in `nppBackup` under the file's folder, local time. With
+  `useCustumDir` and a `dir` that is not empty, the copy goes in `dir` instead, `%NAME%` expanded
+  from the environment (`ExpandEnvironmentStrings`). A missing folder is made, owner-only.
+- The copy is document bytes: the file is read bound and written with `safe_save`, under the save
+  lock, and a file open in Tessera is never the target.
+- A copy that cannot be made asks `FileBackupFailed`; No saves nothing, and Zed then reports the
+  save as failed, where Notepad++ says nothing more. Yes saves.
+- Deviation: with no file at the path (a deleted file kept in the editor), there is no previous
+  version, so nothing is copied and nothing is asked; Notepad++'s `CopyFileEx` fails and asks.
+
+Tests: `reads_the_three_fields`, `names_and_folders`, `expands_known_names_only` (npp_core);
+`a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`.
+
 ## Rename (VIEW-RENAME-1)
 
 File › Rename (`IDM_FILE_RENAME`, `NppCommands.cpp:395`; `Notepad_plus::fileRename`,
@@ -438,6 +507,15 @@ File › Rename (`IDM_FILE_RENAME`, `NppCommands.cpp:395`; `Notepad_plus::fileRe
   `The specified name cannot be empty, or it cannot contain only space(s) or TAB(s).`, and a name
   another tab shows, in either view, with `The specified name is already in use on another tab.`,
   both titled `Rename failed`.
+- **VIEW-RENAME-2.** *useContentAsTabName* (`NewDocDefaultSettings useContentAsTabName`;
+  `NppNotification.cpp:55-64`, `useFirstLineAsTabName`, `NppIO.cpp:2213-2262`): an edit of an
+  untitled document names its tabs from its first line, normalized as `Buffer::normalizeTabName`
+  does (`Buffer.cpp:365-400`: spaces trimmed, `\\/:*?"<>|`, tab, CR and LF removed, cut to 63
+  UTF-16 units; `npp_core::doc::content_tab_name`). An empty name, the name it has, or a name
+  another untitled tab shows (without case, `findBufferByName`) leaves the tab as it is; a tab
+  File › Rename named keeps its name. Deviation: Notepad++ runs it on edits of line 0 only;
+  Tessera on every edit, with the same result. Tests
+  `an_untitled_tab_takes_its_first_line_as_its_name`, `content_tab_names_are_normalized`.
 
 Tessera: the move goes through the door (`crate::fs::rename`, `Door::rename`), under the save lock,
 with `safe_save::rename_bound`. The new name's folder is opened by descriptor in the turn the save
@@ -470,7 +548,7 @@ safe_save's `rename_bound_*`.
   `NppIO.cpp:2852-2918`, then `loadSession` with snapshot mode off, `NppIO.cpp:2494-2850`): an
   open panel picks one file. Every listed file that exists opens in this window, with its
   language, code page (`encoding`, through Encoding › Character sets) and selection. A missing
-  file is left out (*KeepSessionAbsentFileEntries* off).
+  file is left out, or kept as a placeholder (VIEW-LAUNCH-2).
 
 Tessera: Save Session writes through the door (`crate::fs::write_chosen`), with safe_save and the
 destination bound in the turn its panel returns. A file any document claims is refused, so a
@@ -642,8 +720,23 @@ missing-backup wording. Closing the last window is Quit and runs the same sequen
 - File missing but its payload exists (snapshot mode): open the payload under the stored name
   (an untitled buffer keeps `new N`).
 - Otherwise: a placeholder when *KeepSessionAbsentFileEntries* is on, else the entry is dropped.
+- **VIEW-LAUNCH-2.** Placeholders (`Parameters.cpp:6227`; NppIO.cpp:2499, 2550-2554, 2703-2706;
+  `newPlaceholderDocument`, `Buffer.cpp:1861-1905`; `checkFileState`, 492-500): with
+  *KeepSessionAbsentFileEntries* `yes`, the first missing file of a load asks once,
+  `FileInaccessibleUserSession` (naming the file) for Load Session, `FileInaccessibleDefaultSessionXml`
+  at launch. Yes makes each missing file of that load an empty, clean, read-only document whose tab
+  is the file's name, with the entry's language; Save refuses it, and the session writes it back
+  under the file's path. No drops them all. Departures: the placeholder takes no code page,
+  bookmarks or position from its entry, and it stays empty when the file comes back (Notepad++'s
+  file check would offer to reload it); reopening the file loads it. Test
+  `missing_session_files_become_placeholders_when_kept`.
 - Then restore language, encoding, user read-only, pinned, RTL, tab colour, bookmarks, folds and
   per-view position; a buffer loaded from a payload is dirty.
+- **VIEW-LAUNCH-3.** A new document at launch (`Notepad_plus_Window.cpp:349-352`): with
+  `NewDocDefaultSettings addNewDocumentOnStartup` and `RememberLastSession` both `yes`, a new
+  untitled document (`IDM_FILE_NEW`) opens in front once the session has loaded, also when there
+  was none to restore. `lifecycle::restore_at_launch`; test
+  `a_new_document_opens_after_the_session_when_asked`.
 - In snapshot mode the launch check (VIEW-EXT-1) compares the stored original timestamp with the
   disk: a file changed since the snapshot asks the dirty-buffer reload question, default No, so the
   restored edits stay in the editor and the disk file is untouched until the user saves.
@@ -663,9 +756,9 @@ and the same payload again, by name or by bytes, is one document in both views
 (`a_clean_main_view_keeps_the_sub_views_draft`). The clean, empty untitled tab a
 new window starts with closes once something was restored. Deviations: a missing file with a
 payload opens untitled, named after the file, where Notepad++ keeps the full path (Save then asks
-where); the dirty reload question for a file changed since the snapshot is not asked, which keeps
-the restored edits and the disk file as its default No does; the original timestamp is not
-compared. Tests: `launch_restores_the_last_session`,
+where). A restored payload's document knows its file at the session's
+`originalFileLastModifTimestamp`, and the launch check of every file runs once the session is in
+(`snapshot_launch_asks_about_a_file_changed_since`). Tests: `launch_restores_the_last_session`,
 `launch_restores_nothing_when_not_remembered`.
 
 ## Sort Lines (EDIT-SORT-1, M5)

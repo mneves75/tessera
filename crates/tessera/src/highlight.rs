@@ -153,7 +153,6 @@ impl Lexed {
 
     /// The runs of `range` that paint differently from Default Style (STYLE-PAINT-2), styled
     /// first as far as the range's end: the whole lex the tests compare paints with.
-    #[cfg(test)]
     pub fn runs(&mut self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         self.document.style_to(range.end)?;
         self.styled_runs(range)
@@ -910,7 +909,9 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     let range = painted_range(editor, cx);
     let editor_id = cx.entity_id();
     let runs = cx.update_global::<Highlighter, _>(|highlighter, _| {
-        let lang = doc_lang(&highlighter.documents, id);
+        // Large-file mode paints no styles (`SC_DOCUMENTOPTION_STYLES_NONE`, `Buffer.cpp:997`).
+        let lang =
+            doc_lang(&highlighter.documents, id).filter(|_| !highlighter.documents.is_large(id));
         let unchanged = highlighter.painted.get(&editor_id).is_some_and(|last| {
             last.range == range
                 && last.lang == lang

@@ -27,6 +27,7 @@ use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
     codepage::CodePage,
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
+    file_state,
     formats::langs::{DETECT_BLOCK_BYTES, LangType, lang_from_text_beginning},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
@@ -35,6 +36,10 @@ use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{SaveIntent, StatusItemView, Workspace, item::ItemHandle};
+
+pub(crate) mod external_change;
+pub(crate) mod large_file;
+pub(crate) mod open_as;
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -79,6 +84,7 @@ const SNAPSHOTS: usize = 8;
 const PENDING_READS: usize = 64;
 
 /// ENC-LOAD-1 with Preferences > MISC > Autodetect character encoding on, as Notepad++ ships.
+/// A document's load reads the switch instead ([`Documents::load_options`]).
 pub(crate) fn load_options(encoding: Encoding) -> LoadOptions {
     LoadOptions {
         encoding,
@@ -111,6 +117,8 @@ struct Read {
     binding: Bound,
     /// LANG-HEAD-1 on the raw first block, before decoding (`Buffer.cpp:2239`, `:2275-2279`).
     sniffed: LangType,
+    /// The file's size in bytes, for large-file mode (`Buffer.cpp:975-983`).
+    size: u64,
 }
 
 /// A K1 binding and when it was taken. Reads and writes take their stamps from one sequence under
@@ -449,6 +457,10 @@ struct Document {
     untitled: Option<usize>,
     /// The name File › Rename gave an untitled tab (`NppIO.cpp:2134-2186`), in place of "new N".
     tab_name: Option<String>,
+    /// The missing file a session placeholder stands for (`newPlaceholderDocument`).
+    placeholder: Option<PathBuf>,
+    /// `tab_name` is the first line's (*useContentAsTabName*), not File › Rename's.
+    content_named: bool,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
     format: Option<Format>,
     /// The breaks that differ from the EOL mode, each anchored to its `\n`, so edits elsewhere move
@@ -488,6 +500,14 @@ struct Document {
     /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
     /// Tessera's own write. Only that reload may keep the format Tessera wrote.
     watched: bool,
+    /// Tessera started the next reload (VIEW-EXT-1's Yes or silent reload): a watched reload
+    /// of bytes Tessera did not write is refused unless armed ([`Documents::arm_reload`]).
+    armed: bool,
+    /// What the document last knew of its file (`Buffer::checkFileState`'s state), taken when it
+    /// was read or written; None while untitled.
+    known: Option<file_state::Known>,
+    /// Large-file mode (`Buffer::_isLargeFile`, `Buffer.cpp:975-1001`), set when the file is read.
+    large: bool,
     /// Notepad++'s language for the document (ADR 0017), which decides its colours; Zed's
     /// `Language` is only the mapped built-in. A reload keeps it (`Buffer.cpp:1097`).
     language: LangType,
@@ -497,6 +517,52 @@ struct Document {
     /// The language was picked from the Language menu, so a new name does not decide it again
     /// (LANG-USER-1, `_hasLangBeenSetFromMenu`, `Buffer.cpp:349`).
     picked: bool,
+}
+
+/// `NewDocDefaultSettings`' `lang`, `udl` and `codepage` (`Parameters.cpp:6562-6567`), as a new
+/// document takes them (`Buffer.cpp:107-114`, `:1812-1849`; CFG-APPLY-1).
+struct NewDocument {
+    language: LangType,
+    user_name: String,
+    code_page: Option<CodePage>,
+}
+
+impl NewDocument {
+    fn read(cx: &App) -> Self {
+        let value = |name: &str| {
+            cx.try_global::<crate::preferences::Preferences>()
+                .and_then(|preferences| {
+                    preferences
+                        .config
+                        .value("NewDocDefaultSettings", Some(name))
+                })
+                .map(str::to_owned)
+        };
+        let number = |name: &str| value(name).and_then(|raw| raw.trim().parse::<i64>().ok());
+        let language = number("lang")
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| LangType::ALL.get(index).copied())
+            .unwrap_or(LangType::Text);
+        let udl = value("udl").unwrap_or_default();
+        // `:1816-1847`: the user language with no name, or with the name of a user language no
+        // longer installed, is Normal Text.
+        let (language, user_name) = match language {
+            LangType::User if udl.is_empty() || !crate::highlight::udl_names(cx).contains(&udl) => {
+                (LangType::Text, String::new())
+            }
+            LangType::User => (LangType::User, udl),
+            other => (other, String::new()),
+        };
+        let code_page = number("codepage")
+            .filter(|page| *page != -1)
+            .and_then(|page| u32::try_from(page).ok())
+            .and_then(|page| CodePage::new(page).ok());
+        Self {
+            language,
+            user_name,
+            code_page,
+        }
+    }
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -709,6 +775,23 @@ struct State {
     /// The destination each buffer's Save As panel returned, as it was the moment the panel
     /// returned: the file the user chose to replace, or none ([`Documents::approve`]).
     approved: HashMap<EntityId, Approved>,
+    /// config.xml's `largeFileRestriction`, kept for the load door's threads.
+    restriction: npp_core::large_file::Restriction,
+    huge: large_file::Huge,
+    open_as: open_as::Door,
+    /// config.xml's `DetectEncoding` is `no` (ENC-LOAD-3), kept for the load door's threads.
+    no_encoding_detection: bool,
+}
+
+impl Documents {
+    /// A document's load options: uchardet runs unless `DetectEncoding` is `no`
+    /// (`Buffer.cpp:2258-2262`; ENC-LOAD-3).
+    pub(crate) fn load_options(&self, encoding: Encoding) -> LoadOptions {
+        LoadOptions {
+            autodetect: !self.lock().no_encoding_detection,
+            ..load_options(encoding)
+        }
+    }
 }
 
 impl State {
@@ -867,13 +950,8 @@ impl Documents {
     /// `open_sync`: every text read decodes (plan, "Read doors"). A read a load waits for is
     /// refused past [`PENDING_READS`] of them, so none is dropped while a buffer may adopt it.
     pub fn open(&self, path: &Path, bytes: &[u8], binding: FileBinding) -> anyhow::Result<Vec<u8>> {
-        let (decoded, mut read) = self.decode(
-            path,
-            bytes,
-            binding,
-            load_options(Encoding::Undecided),
-            None,
-        );
+        let options = self.load_options(Encoding::Undecided);
+        let (decoded, mut read) = self.decode(path, bytes, binding, options, None);
         let mut state = self.lock();
         read.load = state.loading.iter().any(|(_, claim)| claim.path == path);
         // No buffer is built from a read no load waits for (a project search's).
@@ -928,18 +1006,28 @@ impl Documents {
         path: &Path,
         bytes: Vec<u8>,
         binding: FileBinding,
-    ) -> (Vec<u8>, Option<FileBinding>) {
-        let claimed = self
-            .lock()
+    ) -> anyhow::Result<(Vec<u8>, Option<FileBinding>)> {
+        let mut state = self.lock();
+        // Bytes Tessera last wrote at the path, for any document there.
+        let tessera_wrote = state.documents.values().any(|document| {
+            document.written.as_ref().is_some_and(|written| {
+                written.path == path && written.bytes == TextId::of_bytes(&bytes)
+            })
+        });
+        let autodetect = !state.no_encoding_detection;
+        let claimed = state
             .documents
             .iter_mut()
             .find(|(_, document)| document.path.as_deref() == Some(path))
             .map(|(&id, document)| {
                 if let Some(forced) = document.forced.take() {
-                    return (id, forced, None);
+                    return (id, forced, None, false);
                 }
                 // File > Reload and a close's Discard read the format from disk (`Buffer.cpp:1094-1137`).
                 let watched = std::mem::take(&mut document.watched);
+                // Kept until a reload lands ([`Documents::reloaded`]): Zed's watcher reload of the
+                // same change can replace the armed one after its read, and must pass in its place.
+                let armed = document.armed;
                 let kept = document
                     .written
                     .as_ref()
@@ -947,17 +1035,39 @@ impl Documents {
                     .filter(|written| written.path == path)
                     .filter(|written| written.bytes == TextId::of_bytes(&bytes))
                     .map(|written| written.format.clone());
+                // VIEW-EXT-1: Zed's own reload of a clean buffer whose file another program
+                // changed decides nothing; Tessera's check asks or reloads by `Auto-detection`.
+                // Its reload of Tessera's own write changes no text, so it still runs.
+                let refused = watched && !armed && !tessera_wrote;
                 let code_page = document.format.as_ref().and_then(|format| format.code_page);
                 let encoding = code_page.map_or(Encoding::Undecided, Encoding::CodePage);
-                (id, load_options(encoding), kept)
+                let options = LoadOptions {
+                    autodetect,
+                    ..load_options(encoding)
+                };
+                (id, options, kept, refused)
             });
-        let Some((buffer, options, kept)) = claimed else {
-            return (bytes, Some(binding));
+        drop(state);
+        let Some((buffer, options, kept, refused)) = claimed else {
+            return Ok((bytes, Some(binding)));
         };
         let (decoded, read) = self.decode(path, &bytes, binding, options, kept);
+        let mut state = self.lock();
+        // A watched reload that changes no text (a new mode or time alone) still runs: the
+        // buffer takes the file's read-only attribute from it.
+        let same_text = state
+            .documents
+            .get(&buffer)
+            .and_then(|document| document.snapshots.back())
+            .is_some_and(|snapshot| TextId::of_chunks(snapshot.as_rope().chunks()) == read.text);
+        if refused && !same_text {
+            anyhow::bail!(
+                "{}: changed on disk; Tessera's external change check decides the reload",
+                path.display()
+            );
+        }
         // `load_bytes` names only the path, so every document on it gets the read: one file open
         // in two windows reloads into each, and each adopts the read with its own text.
-        let mut state = self.lock();
         let holders: Vec<EntityId> = state
             .documents
             .iter()
@@ -970,7 +1080,7 @@ impl Documents {
                 read: read.clone(),
             });
         }
-        (decoded, None)
+        Ok((decoded, None))
     }
 
     /// The place a claim remembers is the file the bound read read (`FileId::bound`).
@@ -1018,6 +1128,7 @@ impl Documents {
             place: FileId::bound(path, &binding),
             binding: Bound::now(binding),
             sniffed,
+            size: bytes.len() as u64,
         };
         ([BOM, text.as_bytes()].concat(), read)
     }
@@ -1171,6 +1282,14 @@ impl Documents {
     /// buffer the file only later ([`Documents::file_changed`]).
     /// `written` is the binding of the file the write published, the document's from now on.
     pub fn landed(&self, ticket: &Ticket, written: FileBinding) {
+        // VIEW-EXT-1: Tessera's own write is no other program's change, for any document on
+        // the path, a twin in another window included.
+        let on_disk = external_change::on_disk(&ticket.path);
+        for document in self.lock().documents.values_mut() {
+            if document.path.as_deref() == Some(ticket.path.as_path()) {
+                document.known = Some(file_state::Known::read(on_disk));
+            }
+        }
         let place = FileId::bound(&ticket.path, &written).or_else(|| ticket.place.clone());
         let written = Bound::now(written);
         let mut state = self.lock();
@@ -1590,7 +1709,16 @@ impl Documents {
             }
             _ => (read.place, (!read.contested).then_some(read.binding)),
         };
-        let language = previous.map_or(read.sniffed, |document| document.language);
+        // Large-file mode: no detection from the content (`Buffer.cpp:2274-2275`), and the flag
+        // the load sets (`Buffer.cpp:981-983`).
+        let restriction = state.restriction;
+        let sniffed = if restriction.detects_language(read.size) {
+            read.sniffed
+        } else {
+            LangType::Text
+        };
+        let language = previous.map_or(sniffed, |document| document.language);
+        let large = restriction.is_large(read.size);
         let picked = previous.is_some_and(|document| document.picked);
         let user_name = previous.map_or_else(String::new, |document| document.user_name.clone());
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
@@ -1603,6 +1731,8 @@ impl Documents {
             (None, true) => Some(Capability::ReadWrite),
             (None, false) => None,
         };
+        // What the file is now, as Notepad++ stamps a buffer it loads (`Buffer::updateTimeStamp`).
+        let known = Some(file_state::Known::read(external_change::on_disk(&path)));
         state.documents.insert(
             buffer.entity_id(),
             Document {
@@ -1611,6 +1741,8 @@ impl Documents {
                 place,
                 untitled: None,
                 tab_name: None,
+                placeholder: None,
+                content_named: false,
                 format,
                 exceptions,
                 read_only,
@@ -1624,6 +1756,9 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                armed: false,
+                known,
+                large,
                 language,
                 user_name,
                 picked,
@@ -1640,6 +1775,9 @@ impl Documents {
     /// buffer as it was, saved at the version the reload began from (`buffer.rs:1769`), so its
     /// read is dropped; one it took leaves the buffer saved at its current version.
     fn reloaded(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer.entity_id()) {
+            document.armed = false;
+        }
         let taken = {
             let buffer = buffer.read(cx);
             *buffer.saved_version() == buffer.version()
@@ -1720,6 +1858,13 @@ impl Documents {
             return;
         }
         let (mode, eol) = crate::preferences::new_document(cx);
+        let defaults = NewDocument::read(cx);
+        // `Buffer.cpp:111-113`: a code page makes the document ANSI in it.
+        let mode = if defaults.code_page.is_some() {
+            UniMode::Utf8NoBom
+        } else {
+            mode
+        };
         let snapshot = buffer.read(cx).text_snapshot();
         let mut state = self.lock();
         state.documents.insert(
@@ -1730,9 +1875,11 @@ impl Documents {
                 place: None,
                 untitled: None,
                 tab_name: None,
+                placeholder: None,
+                content_named: false,
                 format: Some(Format {
                     mode,
-                    code_page: None,
+                    code_page: defaults.code_page,
                     eol,
                     exceptions: Vec::new(),
                 }),
@@ -1748,8 +1895,11 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
-                language: LangType::Text,
-                user_name: String::new(),
+                armed: false,
+                known: None,
+                large: false,
+                language: defaults.language,
+                user_name: defaults.user_name,
                 picked: false,
             },
         );
@@ -1786,7 +1936,43 @@ impl Documents {
             && document.path.is_none()
         {
             document.tab_name = Some(name.to_owned());
+            document.content_named = false;
         }
+    }
+
+    /// *useContentAsTabName* (`NppNotification.cpp:55-64`; `useFirstLineAsTabName`,
+    /// `NppIO.cpp:2213-2262`): an untitled document no File › Rename named takes `name`, its
+    /// first line's ([`npp_core::doc::content_tab_name`]), unless it is empty, is the name it
+    /// has, or another tab has it (`findBufferByName`, without case). Returns the name its tabs
+    /// show while it is named from its content.
+    pub(crate) fn name_from_content(&self, buffer: EntityId, name: &str) -> Option<String> {
+        let mut state = self.lock();
+        let shown = |document: &Document| {
+            document
+                .tab_name
+                .clone()
+                .or_else(|| document.untitled.map(|number| format!("new {number}")))
+        };
+        let document = state.documents.get(&buffer)?;
+        let named_by_user = document.tab_name.is_some() && !document.content_named;
+        if document.path.is_some() || document.placeholder.is_some() || named_by_user {
+            return None;
+        }
+        let current = shown(document);
+        let taken = state.documents.iter().any(|(id, other)| {
+            *id != buffer
+                && other.path.is_none()
+                && shown(other).is_some_and(|other| other.to_lowercase() == name.to_lowercase())
+        });
+        let document = state.documents.get_mut(&buffer)?;
+        if !name.is_empty() && current.as_deref() != Some(name) && !taken {
+            document.tab_name = Some(name.to_owned());
+            document.content_named = true;
+        }
+        document
+            .content_named
+            .then(|| document.tab_name.clone())
+            .flatten()
     }
 
     /// A restored untitled tab (VIEW-LAUNCH-1) takes its session name: "new N" keeps its number
@@ -1813,6 +1999,28 @@ impl Documents {
                 None => document.tab_name = Some(name.to_owned()),
             }
         }
+    }
+
+    /// A session entry whose file is missing becomes Notepad++'s placeholder
+    /// (`newPlaceholderDocument`, `Buffer.cpp:1861-1905`; `checkFileState`, 492-500): an empty,
+    /// clean untitled document whose tab is the file's name, read-only, and written back to the
+    /// session under the file's path.
+    pub(crate) fn make_placeholder(&self, buffer: EntityId, path: &Path) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer)
+            && document.path.is_none()
+        {
+            document.placeholder = Some(path.to_path_buf());
+            document.tab_name = Some(path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ));
+            document.read_only = Some("the file is missing".to_owned());
+        }
+    }
+
+    /// The missing file `buffer` stands for, when it is a session placeholder.
+    pub(crate) fn placeholder(&self, buffer: EntityId) -> Option<PathBuf> {
+        self.lock().documents.get(&buffer)?.placeholder.clone()
     }
 
     /// A snapshot's draft put back at launch (VIEW-LAUNCH-1): `text` replaces the buffer's and
@@ -1869,6 +2077,9 @@ impl Documents {
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
             if document.path.as_ref() != Some(&path) {
+                // `Buffer::setFileName` stamps the new file (`updateTimeStamp`); a change Zed's
+                // watcher reports on the same path is news for VIEW-EXT-1's check.
+                document.known = Some(file_state::Known::read(external_change::on_disk(&path)));
                 // A Save As's file is the place and binding its write left. Any other path is a
                 // rename (Codex review of 23369d5, finding 2).
                 let saved = document
@@ -2649,9 +2860,26 @@ struct GlobalDocuments(Arc<Documents>);
 
 impl Global for GlobalDocuments {}
 
+/// ENC-LOAD-3: uchardet runs unless `<GUIConfig name="DetectEncoding">` is `no`
+/// (`Parameters.cpp:6231-6235`), for opens and Find in Files alike.
+pub(crate) fn detects_encoding(cx: &App) -> bool {
+    cx.try_global::<crate::preferences::Preferences>()
+        .and_then(|preferences| preferences.config.value("DetectEncoding", None))
+        != Some("no")
+}
+
 /// Every buffer a project adds adopts its read, and keeps its snapshots while it lives.
 pub fn init(documents: Arc<Documents>, cx: &mut App) {
     cx.set_global(GlobalDocuments(documents.clone()));
+    external_change::init(cx);
+    large_file::init(documents.clone(), cx);
+    open_as::init(documents.clone(), cx);
+    documents.lock().no_encoding_detection = !detects_encoding(cx);
+    let watched = documents.clone();
+    cx.observe_global::<crate::preferences::Preferences>(move |cx| {
+        watched.lock().no_encoding_detection = !detects_encoding(cx);
+    })
+    .detach();
     let loads = documents.clone();
     cx.set_global(BufferLoads(Arc::new(move |path| {
         Box::new(loads.loading(path))
@@ -2693,6 +2921,49 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
         .detach();
     })
     .detach();
+    // *useContentAsTabName*: an edit of an untitled document's first line names its tabs.
+    let named = documents.clone();
+    cx.observe_new(move |editor: &mut Editor, _, cx: &mut Context<Editor>| {
+        if !editor.mode().is_full() {
+            return;
+        }
+        let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+            return;
+        };
+        let documents = named.clone();
+        cx.subscribe(&buffer, move |editor, buffer, event: &BufferEvent, cx| {
+            if !matches!(event, BufferEvent::Edited { .. }) {
+                return;
+            }
+            let wanted =
+                cx.try_global::<crate::preferences::Preferences>()
+                    .and_then(|preferences| {
+                        preferences
+                            .config
+                            .value("NewDocDefaultSettings", Some("useContentAsTabName"))
+                    })
+                    == Some("yes");
+            if !wanted || buffer.read(cx).file().is_some() {
+                return;
+            }
+            let first: String = {
+                let read = buffer.read(cx);
+                let end = text::Point::new(0, read.line_len(0));
+                read.text_for_range(text::Point::zero()..end).collect()
+            };
+            let name = npp_core::doc::content_tab_name(&first);
+            let Some(name) = documents.name_from_content(buffer.entity_id(), &name) else {
+                return;
+            };
+            editor.buffer().update(cx, |multi_buffer, cx| {
+                if multi_buffer.title(cx) != name {
+                    multi_buffer.set_title(name, cx);
+                }
+            });
+        })
+        .detach();
+    })
+    .detach();
     cx.observe_new(
         move |_: &mut BufferStore, _, cx: &mut Context<BufferStore>| {
             let documents = documents.clone();
@@ -2708,7 +2979,10 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                     move |_, buffer, event: &BufferEvent, cx| match event {
                         BufferEvent::Edited { .. } => on_event.edited(&buffer, cx),
                         BufferEvent::Reloaded => on_event.reloaded(&buffer, cx),
-                        BufferEvent::Saved => on_event.saved(&buffer, cx),
+                        BufferEvent::Saved => {
+                            on_event.saved(&buffer, cx);
+                            on_event.record_disk(&buffer, cx);
+                        }
                         BufferEvent::FileHandleChanged => on_event.file_changed(&buffer, cx),
                         BufferEvent::ReloadNeeded => on_event.watched(&buffer),
                         _ => {}
@@ -2962,11 +3236,8 @@ pub fn register(workspace: &mut Workspace) {
                 let buffer = workspace
                     .active_item_as::<Editor>(cx)
                     .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
-                let directory = workspace
-                    .most_recent_active_path(cx)
-                    .and_then(|path| path.parent().map(Path::to_path_buf))
-                    .or_else(std::env::home_dir)
-                    .unwrap_or_default();
+                // `openSaveDir` (FILE-DIR-1).
+                let directory = crate::commands::file::starting_folder(workspace, cx);
                 (
                     buffer,
                     cx.prompt_for_new_path(&directory, suggested_name.as_deref()),
@@ -2975,6 +3246,10 @@ pub fn register(workspace: &mut Workspace) {
                 return;
             };
             let path = chosen.await.ok().and_then(Result::ok).flatten();
+            if let Some(chosen) = &path {
+                cx.update(|_, cx| crate::commands::file::remember_folder(chosen, cx))
+                    .ok();
+            }
             let documents = cx.update(|_, cx| global(cx)).ok().flatten();
             // What the user approved, in this turn: Zed's worktree lookup awaits before the save
             // starts, and a file put there meanwhile is not approved (`Documents::approve`).
@@ -3014,12 +3289,13 @@ pub fn register(workspace: &mut Workspace) {
         answered
     }));
     workspace.set_prompt_for_open_path(Box::new(|_, _, _, cx| {
-        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+        let options = gpui::PathPromptOptions {
             files: true,
             directories: true,
             multiple: true,
             prompt: None,
-        });
+        };
+        let chosen = crate::commands::file::open_panel(options, cx);
         let (answer, answered) = futures::channel::oneshot::channel();
         cx.background_spawn(async move {
             answer
@@ -3772,6 +4048,24 @@ mod tests {
             .await
             .expect_err("refused");
         assert_eq!(std::fs::read(&path).expect("read"), b"YXa\r\nb\nc\r\n");
+    }
+
+    /// ENC-LOAD-3: with `DetectEncoding` `no`, uchardet does not run (`Buffer.cpp:2258-2262`):
+    /// the Shift-JIS file that `yes` reads as 932 gets no code page.
+    #[gpui::test]
+    async fn detect_encoding_no_skips_uchardet(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("DetectEncoding", None, "no"));
+        });
+        let (_folder, path) = copy("sjis.txt", &fixture("12-shift-jis.txt"));
+        let buffer = open(&project, &path, cx).await;
+        let documents = registry(cx);
+        let page = documents
+            .format(buffer.entity_id())
+            .and_then(|format| format.code_page);
+        assert_ne!(page.map(CodePage::number), Some(932), "{page:?}");
     }
 
     /// ENC-RELOAD-1: a reload starts from the document's code page; it does not detect again.
@@ -5188,6 +5482,66 @@ mod tests {
         assert_eq!(
             std::fs::read(real.join("second.txt")).expect("read"),
             b"\xEF\xBB\xBFa\r\nb"
+        );
+    }
+
+    /// CFG-APPLY-1: a new document takes `NewDocDefaultSettings`' `lang`, `udl` and `codepage`
+    /// (`Buffer.cpp:111-113`, `:1812-1849`): a language by its `LangType` index, a named
+    /// user-defined language, Normal Text for an unnamed one, and ANSI in the code page.
+    #[gpui::test]
+    async fn new_documents_take_the_preferred_language_and_code_page(cx: &mut TestAppContext) {
+        let (window, workspace) = window_on(Vec::new(), cx).await;
+        let documents = registry(cx);
+        let set = |attr: &str, raw: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                assert!(preferences.change("NewDocDefaultSettings", Some(attr), raw));
+            })
+        };
+        let python = LangType::ALL
+            .iter()
+            .position(|lang| *lang == LangType::Python)
+            .expect("python");
+        let user = LangType::ALL
+            .iter()
+            .position(|lang| *lang == LangType::User)
+            .expect("user");
+        let newest = |count: usize, cx: &mut TestAppContext| {
+            cx.dispatch_action(window.into(), workspace::NewFile);
+            run_until(cx, |cx| {
+                workspace.read_with(cx, |workspace, cx| workspace.items(cx).count() == count)
+            });
+            buffer_of(&editor_at(count - 1, &workspace, cx), cx).entity_id()
+        };
+        set("lang", &python.to_string(), cx);
+        set("codepage", "1251", cx);
+        let id = newest(2, cx);
+        assert_eq!(documents.language(id), Some(LangType::Python));
+        let format = documents.format(id).expect("a format");
+        assert_eq!(format.code_page.map(CodePage::number), Some(1251));
+        assert_eq!(format.mode, UniMode::Utf8NoBom);
+        set("lang", &user.to_string(), cx);
+        set("codepage", "-1", cx);
+        let id = newest(3, cx);
+        assert_eq!(
+            documents.language(id),
+            Some(LangType::Text),
+            "no name, Normal Text"
+        );
+        assert_eq!(documents.format(id).expect("a format").code_page, None);
+        set("udl", "Gone Language", cx);
+        let id = newest(4, cx);
+        assert_eq!(
+            documents.language(id),
+            Some(LangType::Text),
+            "a user language no longer installed, Normal Text"
+        );
+        set("udl", "Markdown (preinstalled)", cx);
+        let id = newest(5, cx);
+        assert_eq!(documents.language(id), Some(LangType::User));
+        assert_eq!(
+            documents.user_name(id).as_deref(),
+            Some("Markdown (preinstalled)")
         );
     }
 

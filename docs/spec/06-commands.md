@@ -497,6 +497,46 @@ Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
 - Tests `path_completion_lists_the_folder_and_replaces_the_path`,
   `npp_core::path_completion::tests`.
 
+## The panels' starting folder (FILE-DIR-1)
+
+config.xml's `openSaveDir` (`Parameters.cpp:6871-6886`; Preferences › Default Directory) picks
+the folder the open and save panels start in (`CustomFileDialog.cpp:988`):
+
+- `value` 0 follows the current document: its folder, or the last active document's
+  (`Notepad_plus::setWorkingDir` on each activation, `Notepad_plus.cpp:6985, 7053, 7345-7358`).
+- 2 is `defaultDirPath`, with `%NAME%` expanded (`ExpandEnvironmentStrings`, `:6880`); a folder
+  that is not there falls back to the current document's (Notepad++ falls back to its own folder,
+  `Parameters.cpp:3184-3196`).
+- 1 is `lastUsedDirPath`, set to the folder of what each panel returned
+  (`CustomFileDialog.cpp:875-881`) and written with config.xml at quit.
+
+Tessera: `commands::file::starting_folder` (pure part `npp_core::doc::open_save_folder`). Every
+save panel goes through `documents::register`'s seam; the open panels of File › Open (Zed's open
+seam) and Load Session go through `commands::file::open_panel`, an application-modal
+NSOpenPanel with `directoryURL` set (GPUI's open panel takes no folder). File › Open's menu path
+(`menus.rs` `open_files`) joins it when its `cx.prompt_for_paths(` becomes
+`crate::commands::file::open_panel(` (menus.rs is another track's). Departure: the panels of Run,
+the hash tools and the Project and Folder panels still start where macOS left them. Tests `panels_start_in_the_open_save_dir_folder`,
+`open_save_folder_follows_open_save_dir`.
+
+## Session and workspace files opened as files (FILE-OPEN-EXT-1)
+
+`doOpen` looks at a file's extension before it reads it (`NppIO.cpp:332-345`; `isFileSession`
+and `isFileWorkspace`, 2435-2481; `Parameters.cpp:6823-6845`):
+
+- An existing file whose extension is config.xml's `sessionExt` (with or without its dot,
+  compared without case; empty matches nothing) loads as a session in the active window, as Load
+  Session loads it (`fileLoadSession(fn)`); one of `workspaceExt` opens in Project Panel 1, shown,
+  as its Open Workspace opens a file. Neither opens as a document, whichever way it was opened (a
+  panel, Finder, the command line, a drop): the load door turns it away before reading
+  (`Documents::opens_as_other`, `documents/open_as.rs`) and Zed's "could not open" tab for it is
+  taken away (`fs.rs`).
+- A session's entries of either extension are skipped (`loadSession`, 2524-2530, 2667-2673).
+- The extension is `PathFindExtension`'s: from the file name's last dot
+  (`npp_core::formats::session::has_defined_ext`).
+- Tests `a_session_extension_file_loads_as_a_session`,
+  `a_workspace_extension_file_opens_in_project_panel_1`, `has_defined_ext`'s tests.
+
 ## Print (FILE-PRINT-1)
 
 File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::filePrint`,
@@ -506,9 +546,19 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
   since Notepad++ preselects "Selection" (`PD_SELECTION`, `Printer.cpp:59`, 200-219). Print Now
   takes the printer's defaults with no panel (`PD_RETURNDEFAULT`, 64) and prints the whole
   document.
-- Line numbers print while the line-number margin shows (325-328, 507-508); Tessera follows Zed's
-  `gutter.line_numbers` and starts each line with its document line number, right-aligned to the
-  widest one printed, then two spaces (`npp_core::print::printed_text`).
+- Line numbers print while the line-number margin shows and config.xml's `lineNumber` is `yes`
+  (325-328, 507-508; `Parameters.cpp:6720`): Tessera follows Zed's `gutter.line_numbers` and
+  starts each line with its document line number, right-aligned to the widest one printed, then
+  two spaces (`npp_core::print::printed`).
+- `formFeedPageBreak` (414-435, `Parameters.cpp:6721`): each form feed ends its page and is not
+  printed; what follows it starts the next page, on a line of its own with no number. A form feed
+  first in what is printed, or right after another, starts no page (Scintilla would print the
+  line again). Off, a form feed prints as `␌`, where Scintilla draws its `FF` mnemonic.
+- `printOption` (`SCI_SETPRINTCOLOURMODE`, 333; `EditView.cxx:2114-2126`, 2736-2753): the
+  document's Lexilla styles (STYLE-PAINT-1) print in their colours, bold, italic and underline;
+  0 keeps the screen's colours, 1 inverts each colour's lightness, 2 prints black on white, 3 (the
+  default) the text colours on white. Line numbers print in the line-number style on white. A
+  document in large-file mode, or with no lexer, prints in the Default Style.
 - **FILE-PRINT-2.** The header and footer come from config.xml's `<GUIConfig name="Print">`
   (`headerLeft` … `footerRight`, `Parameters.cpp:6714-6743`) and are empty by default, so nothing
   is printed there. A part that is not empty has its first `$(SHORT_DATE)`, `$(LONG_DATE)` and
@@ -516,21 +566,26 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
   variables expanded into 255 units (`expandNppEnvironmentStrs`); on each page its first
   `$(CURRENT_PRINTING_PAGE)` is the page number (352-356). The dates are the user's region
   format's short and full date and short time (`GetDateFormat`/`GetTimeFormat`, 254-258, read
-  through `NSDateFormatter` as for Insert Date Time). Parts are drawn in the page's margins as
-  `doPrint` draws them (344-470): left parts 5 points in from the left margin, right parts 5
-  points in from the right one, middle parts centered, black. Tests
-  `the_header_and_footer_come_from_config_xml`, `npp_core::print::tests`.
-- Departures: the parts print in AppKit's default 12-point font, not `headerFontName`,
-  `headerFontStyle` and their sizes, and the margins are the print panel's, not config.xml's.
+  through `NSDateFormatter` as for Insert Date Time). The header prints in `headerFontName`
+  (Arial when empty), `headerFontSize` (9 points when 0) and `headerFontStyle`'s bold (1) and
+  italic (2) bits, the footer in its own three (131-168). Parts are drawn as `doPrint` draws them
+  (344-470), black: left parts 5 points in from the text's left edge, middle parts centered on
+  the text, right parts ending at its right edge; the header's bottom half a header line above
+  the text with a line a quarter line above it, the footer's top half a footer line below the
+  text with a line a quarter line below it. Tests `the_header_and_footer_come_from_config_xml`,
+  `print_options_come_from_config_xml`, `npp_core::print::tests`.
+- Margins (105-122, 170-174, 231-234): the printer's unprintable margins, or, when any of
+  `margeLeft`, `margeTop`, `margeRight` and `margeBottom` is not 0, each side's millimetres where
+  wider; the text then starts one and a half footer lines in from each, the band the header and
+  footer print in (`Settings::text_margins`).
 - macOS prints through AppKit's `NSPrintOperation`, which GPUI does not wrap, on an off-screen
-  `NSTextView` in the editor's buffer font and size, black text, fitted to the paper's width. The
-  panel is a sheet on the window. The job is titled with the file name, "Untitled" for an
-  untitled tab.
-- Departures: no syntax colours (`SCI_SETPRINTCOLOURMODE`, 333), no form-feed page breaks
-  (`formFeedPageBreak`, 414-435) and no print margins from config.xml; long lines wrap at the
-  paper's width.
-- Test `print_takes_the_selection_and_print_now_the_document` (the job, in place of AppKit),
-  `npp_core::print::tests`.
+  `NSTextView` in the editor's buffer font and size, fitted to the paper's width. The panel is a
+  sheet on the window. The job is titled with the file name, "Untitled" for an untitled tab.
+- Departures: long lines wrap at the paper's width, where Scintilla wraps by the view's wrap
+  mode; a style's background covers its characters, not the rest of their line; the line numbers
+  take the widest printed number's width, not Scintilla's five digits.
+- Tests `print_takes_the_selection_and_print_now_the_document` (the job, in place of AppKit),
+  `printed_colours_are_the_documents_styles`, `npp_core::print::tests`.
 
 ## Window > Windows... (WIN-DLG-1)
 

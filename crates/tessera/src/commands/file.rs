@@ -397,15 +397,183 @@ fn save_session(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     })
 }
 
+/// The folder the open and save panels start in, by config.xml's `openSaveDir`
+/// (`npp_core::doc::open_save_folder`; FILE-DIR-1): the last used folder, the default folder, or
+/// the folder of the active document (or the one last active). A configured folder
+/// that is not there falls back to the document's (Notepad++ falls back to its own folder).
+pub(crate) fn starting_folder(workspace: &Workspace, cx: &App) -> PathBuf {
+    // `setWorkingDir` on each activation: the active document's folder, else the last one's.
+    let active = workspace
+        .active_item_as::<Editor>(cx)
+        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+        .and_then(|buffer| {
+            let file = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+            Some(file)
+        });
+    let current = active
+        .or_else(|| workspace.most_recent_active_path(cx))
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
+    let configured = cx
+        .try_global::<crate::preferences::Preferences>()
+        .and_then(|preferences| {
+            let value = |attr| {
+                preferences
+                    .config
+                    .value("openSaveDir", Some(attr))
+                    .unwrap_or_default()
+            };
+            npp_core::doc::open_save_folder(
+                value("value"),
+                value("defaultDirPath"),
+                value("lastUsedDirPath"),
+                |name| std::env::var(name).ok(),
+            )
+        })
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_dir());
+    configured
+        .or(current)
+        .or_else(std::env::home_dir)
+        .unwrap_or_default()
+}
+
+/// `openSaveDir` 1 remembers the folder a panel returned in (`CustomFileDialog.cpp:875-881`):
+/// `lastUsedDirPath`, written with config.xml at quit.
+pub(crate) fn remember_folder(chosen: &std::path::Path, cx: &mut App) {
+    let Some(folder) = chosen.parent() else {
+        return;
+    };
+    let folder = folder.to_string_lossy().into_owned();
+    cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+        if preferences.config.value("openSaveDir", Some("value")) == Some("1") {
+            preferences.change("openSaveDir", Some("lastUsedDirPath"), &folder);
+        }
+    });
+}
+
+/// The open panel, started in [`starting_folder`] (`NSOpenPanel.directoryURL`; GPUI's panel
+/// takes no folder). The folder it returns in is remembered ([`remember_folder`]). The folder is
+/// read once the workspace's update has returned, so any of its commands may call this.
+pub(crate) fn open_panel(
+    options: gpui::PathPromptOptions,
+    cx: &mut Context,
+) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+    let (answer, answered) = futures::channel::oneshot::channel();
+    cx.spawn(async move |workspace, cx| {
+        let Ok(folder) = workspace.read_with(cx, starting_folder) else {
+            answer.send(Ok(None)).ok();
+            return;
+        };
+        #[cfg(not(test))]
+        let chosen = Ok(open_panel::run(&options, &folder));
+        #[cfg(test)]
+        let chosen = {
+            drop(folder);
+            let chosen = cx.update(|cx| cx.prompt_for_paths(options));
+            chosen.await.unwrap_or_else(|_| Ok(None))
+        };
+        if let Ok(Some(paths)) = &chosen
+            && let Some(first) = paths.first()
+        {
+            cx.update(|cx| remember_folder(first, cx));
+        }
+        answer.send(chosen).ok();
+    })
+    .detach();
+    answered
+}
+
+#[cfg(not(test))]
+mod open_panel {
+    use std::ffi::c_void;
+    use std::path::{Path, PathBuf};
+
+    use objc2::rc::{Allocated, Retained};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+
+    fn ns_string(text: &str) -> Option<Retained<AnyObject>> {
+        const NS_UTF8_STRING_ENCODING: usize = 4;
+        // SAFETY: NSString copies `text.len()` valid UTF-8 bytes.
+        unsafe {
+            let string: Allocated<AnyObject> = msg_send![class!(NSString), alloc];
+            msg_send![
+                string,
+                initWithBytes: text.as_ptr().cast::<c_void>(),
+                length: text.len(),
+                encoding: NS_UTF8_STRING_ENCODING
+            ]
+        }
+    }
+
+    /// An application-modal NSOpenPanel in `folder`; the chosen files, or None when cancelled.
+    pub(super) fn run(options: &gpui::PathPromptOptions, folder: &Path) -> Option<Vec<PathBuf>> {
+        const NS_MODAL_RESPONSE_OK: isize = 1;
+        // SAFETY: AppKit on the main thread (GPUI's foreground executor); each message is one
+        // NSOpenPanel, NSURL or NSArray declares, and nil is checked before use.
+        unsafe {
+            let panel: Option<Retained<AnyObject>> = msg_send![class!(NSOpenPanel), openPanel];
+            let panel = panel?;
+            let _: () = msg_send![&*panel, setCanChooseFiles: Bool::new(options.files)];
+            let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::new(options.directories)];
+            let _: () = msg_send![&*panel, setAllowsMultipleSelection: Bool::new(options.multiple)];
+            let _: () = msg_send![&*panel, setCanCreateDirectories: Bool::YES];
+            let _: () = msg_send![&*panel, setResolvesAliases: Bool::NO];
+            if let Some(path) = ns_string(&folder.to_string_lossy()) {
+                let url: Option<Retained<AnyObject>> = msg_send![
+                    class!(NSURL),
+                    fileURLWithPath: &*path,
+                    isDirectory: Bool::YES
+                ];
+                if let Some(url) = url {
+                    let _: () = msg_send![&*panel, setDirectoryURL: &*url];
+                }
+            }
+            if let Some(prompt) = options.prompt.as_ref().and_then(|text| ns_string(text)) {
+                let _: () = msg_send![&*panel, setPrompt: &*prompt];
+            }
+            let response: isize = msg_send![&*panel, runModal];
+            if response != NS_MODAL_RESPONSE_OK {
+                return None;
+            }
+            let urls: Option<Retained<AnyObject>> = msg_send![&*panel, URLs];
+            let urls = urls?;
+            let count: usize = msg_send![&*urls, count];
+            let mut paths = Vec::with_capacity(count);
+            for index in 0..count {
+                let url: *mut AnyObject = msg_send![&*urls, objectAtIndex: index];
+                let Some(url) = url.as_ref() else {
+                    continue;
+                };
+                let path: *mut AnyObject = msg_send![url, path];
+                let Some(path) = path.as_ref() else {
+                    continue;
+                };
+                let utf8: *const std::ffi::c_char = msg_send![path, UTF8String];
+                if !utf8.is_null() {
+                    let text = std::ffi::CStr::from_ptr(utf8)
+                        .to_string_lossy()
+                        .into_owned();
+                    paths.push(PathBuf::from(text));
+                }
+            }
+            Some(paths)
+        }
+    }
+}
+
 /// NppCommands.cpp:457 (`fileLoadSession`, NppIO.cpp:2852-2918): an open panel picks one
 /// session file, whose files open in this window (`crate::lifecycle::load_session`).
 fn load_session(window: &mut Window, cx: &mut Context) -> super::Done {
-    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: None,
-    });
+    let paths = open_panel(
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        },
+        cx,
+    );
     cx.spawn_in(window, async move |workspace, cx| {
         let Some(path) = paths
             .await
@@ -416,26 +584,76 @@ fn load_session(window: &mut Window, cx: &mut Context) -> super::Done {
         else {
             return anyhow::Ok(());
         };
-        let loaded = crate::lifecycle::load_session(path, workspace.clone(), cx).await;
-        if let Err(error) = loaded {
-            let reason = format!("{error:#}");
-            let failed = workspace.update_in(cx, |_, window, cx| {
-                // `SessionFileInvalidError` (`Parameters.cpp:3208-3212`), with the reason.
-                let (title, text) = crate::localization::message(
-                    cx,
-                    "SessionFileInvalidError",
-                    "Could not Load Session",
-                    "Session file is either corrupted or not valid.",
-                    0,
-                    None,
-                );
-                let detail = format!("{text}\n\n{reason}");
-                window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx)
-            })?;
-            failed.await.ok();
-        }
-        Ok(())
+        load_session_file(path, workspace, cx).await
     })
+}
+
+/// `fileLoadSession(fn)`: `path`'s files open in `workspace`'s window; a file that is no session
+/// says why (`SessionFileInvalidError`).
+async fn load_session_file(
+    path: PathBuf,
+    workspace: gpui::WeakEntity<Workspace>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let loaded = crate::lifecycle::load_session(path, workspace.clone(), cx).await;
+    if let Err(error) = loaded {
+        let reason = format!("{error:#}");
+        let failed = workspace.update_in(cx, |_, window, cx| {
+            // `SessionFileInvalidError` (`Parameters.cpp:3208-3212`), with the reason.
+            let (title, text) = crate::localization::message(
+                cx,
+                "SessionFileInvalidError",
+                "Could not Load Session",
+                "Session file is either corrupted or not valid.",
+                0,
+                None,
+            );
+            let detail = format!("{text}\n\n{reason}");
+            window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx)
+        })?;
+        failed.await.ok();
+    }
+    Ok(())
+}
+
+/// `doOpen` on a file of `sessionExt` or `workspaceExt` (NppIO.cpp:332-345; FILE-OPEN-EXT-1),
+/// in the active window: a session loads as Load Session loads it (`fileLoadSession(fn)`); a
+/// workspace opens in Project Panel 1, shown (`launchProjectPanel(IDM_VIEW_PROJECT_PANEL_1)`),
+/// as its Open Workspace opens a file.
+pub(crate) fn open_as(path: PathBuf, kind: crate::documents::open_as::OpenAs, cx: &mut App) {
+    let window = cx
+        .active_window()
+        .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+        });
+    let Some(window) = window else {
+        return;
+    };
+    window
+        .update(cx, |multi, window, cx| {
+            let workspace = multi.workspace().clone();
+            match kind {
+                crate::documents::open_as::OpenAs::Session => {
+                    let weak = workspace.downgrade();
+                    window
+                        .spawn(cx, async move |cx| load_session_file(path, weak, cx).await)
+                        .detach_and_log_err(cx);
+                }
+                crate::documents::open_as::OpenAs::Workspace => {
+                    workspace.update(cx, |workspace, cx| {
+                        type Panel = crate::panels::project::ProjectPanel<1>;
+                        workspace.open_panel::<Panel>(window, cx);
+                        if let Some(panel) = workspace.panel::<Panel>(cx) {
+                            panel.update(cx, |panel, cx| panel.open(Some(path), window, cx));
+                        }
+                    });
+                }
+            }
+        })
+        .ok();
 }
 
 /// Notepad++'s "Rename Current Tab" dialog (`StringDlg`, NppIO.cpp:2139-2145).
@@ -920,6 +1138,78 @@ pub(super) mod tests {
         let mut bytes = vec![0xFF, 0xFE];
         bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
         bytes
+    }
+
+    /// `openSaveDir` (FILE-DIR-1; Parameters.cpp:3184-3196, 6871-6886; Notepad_plus.cpp:7345-7358;
+    /// CustomFileDialog.cpp:875-881, 988): 0 starts the save panel in the document's folder, 2 in
+    /// `defaultDirPath` while it exists, 1 in `lastUsedDirPath`, which follows the folder chosen.
+    #[gpui::test]
+    async fn panels_start_in_the_open_save_dir_folder(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "a\n").expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let (_default, default) = user_folder();
+        let (_last, last) = user_folder();
+        let (_chosen, chosen) = user_folder();
+        let start = |cx: &mut TestAppContext, pick: Option<std::path::PathBuf>| {
+            run(cx, window, &workspace, "IDM_FILE_SAVECOPYAS");
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(std::path::PathBuf::new()));
+            let into = seen.clone();
+            cx.simulate_new_path_selection(move |folder| {
+                *into.borrow_mut() = folder.to_path_buf();
+                pick
+            });
+            cx.run_until_parked();
+            seen.take()
+        };
+        let prefer = |cx: &mut TestAppContext, attr: &str, raw: &str| {
+            cx.update(|cx| {
+                cx.global_mut::<crate::preferences::Preferences>().change(
+                    "openSaveDir",
+                    Some(attr),
+                    raw,
+                )
+            });
+        };
+        assert_eq!(start(cx, None), root, "0: the document's folder");
+        prefer(cx, "value", "2");
+        prefer(cx, "defaultDirPath", &default.to_string_lossy());
+        assert_eq!(start(cx, None), default, "2: the default folder");
+        prefer(
+            cx,
+            "defaultDirPath",
+            &default.join("gone").to_string_lossy(),
+        );
+        assert_eq!(start(cx, None), root, "2, missing: the document's folder");
+        prefer(cx, "value", "1");
+        prefer(cx, "lastUsedDirPath", &last.to_string_lossy());
+        assert_eq!(start(cx, None), last, "1: the last used folder");
+        let copy = chosen.join("copy.txt");
+        assert_eq!(start(cx, Some(copy.clone())), last);
+        until(cx, |_| copy.exists());
+        assert_eq!(start(cx, None), chosen, "1: the folder chosen last");
+        let kept = cx.update(|cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .value("openSaveDir", Some("lastUsedDirPath"))
+                .map(str::to_owned)
+        });
+        assert_eq!(kept, Some(chosen.to_string_lossy().into_owned()));
+
+        // An open panel's folder is remembered too: Load Session's.
+        let (_opened, opened) = user_folder();
+        let session = opened.join("none.xml");
+        std::fs::write(&session, "<NotepadPlus><Session /></NotepadPlus>").expect("session");
+        run(cx, window, &workspace, "IDM_FILE_LOADSESSION");
+        assert!(
+            cx.did_prompt_for_paths(),
+            "Load Session shows the open panel"
+        );
+        let picked = session.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
+        cx.run_until_parked();
+        assert_eq!(start(cx, None), opened, "1: the folder Load Session chose");
     }
 
     /// NppIO.cpp:1994 with isSaveCopy: the copy has the document's encoding, byte order mark and
@@ -1821,5 +2111,103 @@ pub(super) mod tests {
         cx.simulate_prompt_answer("Don't Save");
         cx.run_until_parked();
         assert_eq!(views(cx, &workspace).0, strings(&[&["a.txt"]]));
+    }
+}
+
+/// CFG-TOOLBAR-1: the toolbar buttons file (windows-mapping.md, "Toolbar layout") is Notepad++'s
+/// toolbar layout, which it only reads
+/// (`Parameters.cpp:1660-1673`). Tessera has no toolbar, so no code reads or writes the file and
+/// a copied settings folder keeps it byte for byte.
+#[cfg(test)]
+mod toolbar_buttons_conf {
+    fn sources(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).expect("a source folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn no_code_path_names_the_file() {
+        // Built at run time, so this test's own text does not match.
+        let name = ["toolbar", "ButtonsConf"].concat();
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut found = Vec::new();
+        for krate in ["tessera", "npp_core", "safe_save"] {
+            sources(&crates.join(krate).join("src"), &mut found);
+        }
+        assert!(found.len() > 50, "{} sources", found.len());
+        let naming: Vec<_> = found
+            .iter()
+            .filter(|path| {
+                std::fs::read_to_string(path)
+                    .expect("a source")
+                    .contains(&name)
+            })
+            .collect();
+        assert!(naming.is_empty(), "{naming:?}");
+    }
+}
+
+#[cfg(test)]
+mod content_tab_name {
+    use editor::Editor;
+    use gpui::{Entity, VisualTestContext};
+    use workspace::NewFile;
+
+    use crate::commands::edit::tests::{editor_window, set_marked};
+
+    fn title(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| editor.read(cx).buffer().read(cx).title(cx).to_string())
+    }
+
+    /// *useContentAsTabName* (NppNotification.cpp:55-64; NppIO.cpp:2213-2262): off, an untitled
+    /// tab keeps "new N"; on, an edit of its first line names it, unless another tab has the
+    /// name; File > Rename's name stays.
+    #[gpui::test]
+    async fn an_untitled_tab_takes_its_first_line_as_its_name(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, first) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&first, "ˇmy notes", cx);
+        assert_eq!(title(&first, cx), "new 1", "off");
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "NewDocDefaultSettings",
+                Some("useContentAsTabName"),
+                "yes",
+            )
+        });
+        set_marked(&first, "ˇ  My: Notes?\nmore", cx);
+        assert_eq!(title(&first, cx), "My Notes");
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                Editor::new_file(workspace, &NewFile, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let second = cx
+            .update(|_, cx| workspace.read(cx).active_item_as::<Editor>(cx))
+            .expect("a second untitled editor");
+        set_marked(&second, "ˇmy notes", cx);
+        assert_eq!(title(&second, cx), "new 2", "the name is another tab's");
+        set_marked(&second, "ˇother", cx);
+        assert_eq!(title(&second, cx), "other");
+        let buffer = cx.update(|_, cx| second.read(cx).buffer().read(cx).as_singleton());
+        let buffer = buffer.expect("one buffer");
+        cx.update(|_, cx| {
+            crate::documents::global(cx)
+                .expect("documents")
+                .rename_tab(buffer.entity_id(), "kept")
+        });
+        set_marked(&second, "ˇchanged", cx);
+        assert_ne!(
+            title(&second, cx),
+            "changed",
+            "a renamed tab keeps its name"
+        );
     }
 }

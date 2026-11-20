@@ -110,6 +110,14 @@ Edge cases with fixtures: empty file; one byte; file ending mid-sequence (UTF-8 
 otherwise valid UTF-8; UTF-16 LE odd length; a 128 KiB boundary inside a 4-byte UTF-8 character, a
 UTF-16 surrogate pair and a DBCS character; a file of 200 MB (large-file mode, no styling).
 
+ENC-LOAD-3: `<GUIConfig name="DetectEncoding">` (`Parameters.cpp:6231-6235`; `yes`, `no`, else
+`yes`) is Preferences > MISC > Autodetect character encoding. With `no`, a document's load skips
+uchardet (`Buffer.cpp:2258-2262`, `_detectEncoding`): a file with no BOM and no stored code page
+is read as UTF-8 or ANSI only. A reload already starts from the document's code page
+(ENC-RELOAD-1), and Encoding > Character sets turns uchardet off whatever the switch says. Find in
+Files (T2's `find_in_files.rs`) still detects; it reads through `documents::load_options`, which
+has no app to read the switch from. Test: `detect_encoding_no_skips_uchardet`.
+
 ## EOL (ENC-EOL-1)
 
 `getEOLFormatForm` (`Buffer.cpp:69`): the **first** line break in the file decides: CR LF →

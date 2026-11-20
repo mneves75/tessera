@@ -31,6 +31,7 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 | FL-PANEL-1 | View > Function List (`IDM_VIEW_FUNC_LIST`) shows the panel or hides it; showing, switching documents and saving reload it; a leaf's jump (FL-PANEL-4) moves the caret to its position and centers it, unfolding it; a document whose language has no parser shows no root | `src/NppCommands.cpp:1288-1303`, `src/Notepad_plus.cpp:6997-6998`, `src/NppIO.cpp:844-847`, panel:480-505 | `the_function_list_lists_jumps_sorts_filters_and_hides`, `a_language_without_a_parser_shows_no_root` |
 | FL-PANEL-3 | A reload cancels the parse still running, copies the document off the UI thread, and greys the previous rows, which refuse selection, focus, click, double click and Enter (and the caret selects none of them) until the new parse lands. Each landed parse raises a generation; a row, a click and the selected row carry the generation they came from, and only the current one acts, so nothing jumps by a range the document no longer has or by an index into the replacement tree; the selection is cleared when a parse lands | Tessera rule (panel:247-346 parses on the UI thread) | `a_row_from_before_a_reparse_never_jumps`, `enter_after_a_reparse_never_jumps_by_index`, `a_stale_row_refuses_the_mouse` |
 | FL-PANEL-4 | A click selects a row (the caret's entry is selected too, as `markEntry` selects it) and focuses the list; a double click jumps; Enter jumps to the selected row | panel:532-534, :543-549 | `a_row_jumps_on_double_click_and_enter_not_on_a_click` |
+| FL-PANEL-5 | A document the panel has not shown yet starts sorted when `config.xml`'s `MISC sortFunctionList` is `yes`; one it has shown keeps its own sort (FL-PANEL-2) | `WinControls/FunctionList/functionListPanel.cpp:317-322`, `Parameters.cpp:7022` | `sort_function_list_sorts_a_new_document` |
 | FL-PANEL-2 | Search text and Sort are kept per document across switches | panel:89-121, :318-334 | not yet tested |
 | FL-LANG-1 | A document's language is the first `langs.model.xml` language listing its extension, ignoring ASCII case; otherwise the Zed language the Language menu set | `src/langs.model.xml` | `an_extension_names_its_languages_parser` |
 
@@ -55,19 +56,21 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 | DL-ROW-2 | The rows are the active view's tabs in order, then the other view's | `src/Notepad_plus.cpp:6018-6042` | `the_document_list_lists_switches_sorts_closes_and_hides` |
 | DL-SORT-1 | A header click on another column sorts it up; on the same column it cycles up, down, and the list's own order; up compares the column's text (`lstrcmp`), down reverses it | vfs:41-56, :434-448, :633-669 | `a_header_click_cycles_up_down_and_the_lists_own_order` |
 | DL-PANEL-1 | View > Document List (`IDM_VIEW_DOCLIST`) shows the panel or hides it; the current document's row is selected; a click switches to the document; a middle click closes it; a right click switches to it and shows the tab context menu, whose Close closes it, asking about unsaved changes as the tab's Close does | `src/NppCommands.cpp:1146-1166`, vfs:305-333, :362-420, :603-631, `src/NppNotification.cpp:1026-1112` | `the_document_list_lists_switches_sorts_closes_and_hides` |
+| DL-PANEL-2 | `config.xml`'s `MISC` options set the columns: `fileSwitcherWithoutExtColumn` (default `no`) and `fileSwitcherWithoutPathColumn` (default `yes`) hide Ext. and Path, `fileSwitcherExtWidth` and `fileSwitcherPathWidth` (50) are their widths in points, Name takes the rest. Unless `fileSwitcherNoGroups` is `yes`, rows group by view, the main view's (the first pane) first and the sub view's under a rule, each sorted on its own; flat, the active view's come first | `WinControls/VerticalFileSwitcher/VerticalFileSwitcherListView.cpp:60-75`, `:99-129`, `:157` | `the_misc_options_set_the_columns_and_groups` |
 | DL-COLOUR-1 | A row whose tab holds a colour (VIEW-TABCOL-1) is filled across its columns with that colour as an inactive tab shows it (`getIndividualTabColor(.., false)`), the current row too, which keeps a focus frame; Apply Color and Remove Color redraw the row at once | vfs:169-205, vfslv:272-292, `src/NppCommands.cpp:1307-1325` | `a_coloured_tab_fills_its_row` |
 
 ### Deviations
 
-- **Columns.** Name, Ext. and Path always show; Notepad++ hides Path by default
-  (`src/Parameters.h:866-868`, `fileSwitcherWithoutPathColumn`), a `config.xml` setting for M7.
+- **Columns.** The widths are read from `config.xml` but cannot be dragged, so a width is never
+  written back from the panel (vfs:463-469 records a dragged width). The column and group
+  toggles of the header's context menu are not built; Preferences sets them.
 - **Sort order** approximates `lstrcmp`'s word sort: case-insensitive, lowercase first on a tie.
   The `MAX_PATH` text buffers of `ListViewCompareProc` are not modeled.
 - **Context menu** has Close only, not the rest of the tab menu; the multi-selection menu
   (`IDM_DOCLIST_FILESCLOSE` and the others) is absent because rows select one at a time.
-- Not yet: the status icons (saved, unsaved, read-only, monitored, vfslv:247), view groups,
+- Not yet: the status icons (saved, unsaved, read-only, monitored, vfslv:247), collapsible groups,
   double-click on the empty area opening a new document (vfs:351-360), Enter on a row, the
-  path tooltip, and column widths.
+  path tooltip.
 
 ## Document Map
 
@@ -215,3 +218,19 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
   workspace when the panel hides (`checkIfNeedSave`, pp:224-254); hiding keeps the tree.
 - Add Folder is refused, and Add Files from Directory stops, where the tree would pass
   PRJ-FMT-5's 256 levels.
+
+## Panel state at launch (PANEL-KEEP-1)
+
+Every other panel reopens as Folder as Workspace does (FAW-CONFIG-2): one open at the last exit
+(its DockingManager `PluginDlg`, by command: Function List 44084, Document List 44070, Clipboard
+History 42052, Character Panel 42051, Projects 1-3 44081-44083, Document Map 44080, with
+`isVisible="yes"`) opens again in the front window after the session
+(`src/Notepad_plus.cpp:897-933`; `src/Notepad_plus_Window.cpp:311-318`). Under `-nosession` it
+reopens only when Preferences' "Panel state and -nosession" keeps it: `multiInst`
+`clipboardHistory`, `documentList`, `characterPanel`, `documentMap`, `fuctionList` for their
+panels and `projectPanels` for the three Projects (`src/Parameters.cpp:6948-6961`;
+`npp_core::formats::session::panel_reopens`). At quit, whether each is open in the front window
+is recorded in its `PluginDlg` and written with config.xml; under `-nosession` DockingManager
+stays as read (`src/Notepad_plus.cpp:1061-1150`, `src/Parameters.cpp:8295-8298`). Departure: a
+Zed dock shows one panel at a time, so of two panels kept in one dock the later opens in front.
+Tests `panels_open_at_the_last_exit_reopen_at_launch`, `panels_reopen_under_nosession_only_when_kept`.

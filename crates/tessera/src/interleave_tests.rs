@@ -2282,6 +2282,14 @@ async fn m1i_a_write_remembers_the_file_it_wrote(cx: &mut TestAppContext) {
     ] {
         // An earlier round lets A reload the replacement at its old name, rightly: wait until
         // that reload has landed, or A's save could write a text this round did not record.
+        // Zed's watcher does not reload it on its own (VIEW-EXT-1); the reload question's Yes,
+        // Tessera's armed reload, does.
+        let stale = std::fs::read(&a_path)
+            .is_ok_and(|disk| a.read_with(cx, |a, _| a.text()).as_bytes() != disk);
+        if stale {
+            documents.arm_reload(a_id);
+            drop(a.update(cx, |a, cx| a.reload(cx)));
+        }
         run_until(cx, |cx| {
             std::fs::read(&a_path)
                 .is_ok_and(|disk| a.read_with(cx, |a, _| a.text()).as_bytes() == disk)

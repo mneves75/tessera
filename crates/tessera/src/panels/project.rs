@@ -161,6 +161,12 @@ impl<const N: usize> ProjectPanel<N> {
         })
     }
 
+    /// The workspace file the tree was last read from or written to.
+    #[cfg(test)]
+    pub(crate) fn workspace_file(&self) -> Option<PathBuf> {
+        self.file.as_ref().map(|(path, _)| path.clone())
+    }
+
     /// Replaces the tree with a loaded workspace, dropping any unsaved edit: the caller has asked.
     fn replace(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
         self.projects = loaded.projects;
@@ -404,6 +410,17 @@ impl<const N: usize> ProjectPanel<N> {
     /// the tree was edited after the question (during the dialog or the load): then the question
     /// is asked again, and the tree is replaced only once those edits are saved or answered No.
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(None, window, cx);
+    }
+
+    /// Open Workspace with the file chosen in the file dialog, or `chosen` with no dialog: a file
+    /// of `workspaceExt` opened as a document (`doOpen`'s `isFileWorkspace`, NppIO.cpp:338-345).
+    pub(crate) fn open(
+        &mut self,
+        chosen: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut asked_at = self.edits;
         let question = self.dirty.then(|| self.ask_to_save(window, cx));
         cx.spawn_in(window, async move |panel, cx| {
@@ -412,24 +429,30 @@ impl<const N: usize> ProjectPanel<N> {
             {
                 return;
             }
-            let Ok(paths) = cx.update(|_, cx| {
-                cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: None,
-                })
-            }) else {
-                return;
-            };
-            let Some(path) = paths
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-                .and_then(|p| p.into_iter().next())
-            else {
-                return;
+            let path = match chosen {
+                Some(path) => path,
+                None => {
+                    let Ok(paths) = cx.update(|_, cx| {
+                        cx.prompt_for_paths(gpui::PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: None,
+                        })
+                    }) else {
+                        return;
+                    };
+                    let Some(path) = paths
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                        .and_then(|p| p.into_iter().next())
+                    else {
+                        return;
+                    };
+                    path
+                }
             };
             let Ok(loading) = panel.update(cx, |_, cx| Self::load_workspace(path.clone(), cx))
             else {

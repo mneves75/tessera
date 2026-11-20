@@ -395,6 +395,86 @@ pub struct Loaded {
     pub source: Source,
 }
 
+/// `isFileSession` and `isFileWorkspace` (NppIO.cpp:2435-2481): whether `path`'s extension is
+/// `defined`, config.xml's `sessionExt` or `workspaceExt`, with or without its dot, compared
+/// without case (`_wcsicmp`). An empty `defined` matches nothing. The extension is
+/// `PathFindExtension`'s: from the last dot of the file name, the whole name for `.name`.
+pub fn has_defined_ext(path: &str, defined: &str) -> bool {
+    if defined.is_empty() {
+        return false;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some(dot) = name.rfind('.') else {
+        return false;
+    };
+    let ext = &name[dot + 1..];
+    let defined = defined.strip_prefix('.').unwrap_or(defined);
+    ext.to_lowercase() == defined.to_lowercase()
+}
+
+/// Whether an internal panel open at the last exit (its `DockingManager` `PluginDlg` has
+/// `isVisible="yes"`) opens again at launch (`Notepad_plus.cpp:897-933`). Under `-nosession`
+/// only when Preferences' "Panel state and -nosession" keeps it: `keep` answers for a
+/// `multiInst` attribute (`Parameters.cpp:6948-6961`). Project Panels' box keeps every other
+/// internal panel, as the source's `showProjectPanel` reads.
+pub fn panel_reopens(
+    id: i32,
+    visible: bool,
+    no_session: bool,
+    keep: impl Fn(&str) -> bool,
+) -> bool {
+    if !visible {
+        return false;
+    }
+    if !no_session {
+        return true;
+    }
+    const OWN: &[(i32, &str)] = &[
+        (42052, "clipboardHistory"),  // IDM_EDIT_CLIPBOARDHISTORY_PANEL
+        (44070, "documentList"),      // IDM_VIEW_DOCLIST
+        (42051, "characterPanel"),    // IDM_EDIT_CHAR_PANEL
+        (44085, "folderAsWorkspace"), // IDM_VIEW_FILEBROWSER
+        (44080, "documentMap"),       // IDM_VIEW_DOC_MAP
+        (44084, "fuctionList"),       // IDM_VIEW_FUNC_LIST
+    ];
+    match OWN.iter().find(|(own, _)| *own == id) {
+        Some((_, attr)) => keep(attr),
+        None => keep("projectPanels"),
+    }
+}
+
+#[cfg(test)]
+mod ext_tests {
+    use super::{has_defined_ext, panel_reopens};
+
+    /// Notepad_plus.cpp:897-933.
+    #[test]
+    fn panels_reopen_under_nosession_only_when_kept() {
+        let none = |_: &str| false;
+        let lists = |attr: &str| attr == "documentList";
+        let projects = |attr: &str| attr == "projectPanels";
+        assert!(panel_reopens(44070, true, false, none));
+        assert!(!panel_reopens(44070, false, false, none));
+        assert!(!panel_reopens(44070, true, true, none));
+        assert!(panel_reopens(44070, true, true, lists));
+        assert!(!panel_reopens(44084, true, true, lists));
+        assert!(panel_reopens(44081, true, true, projects));
+        assert!(!panel_reopens(44070, true, true, projects));
+        assert!(!panel_reopens(44083, true, true, lists));
+    }
+
+    #[test]
+    fn a_defined_extension_matches_with_or_without_its_dot() {
+        assert!(has_defined_ext("/a/work.NPS", "nps"));
+        assert!(has_defined_ext("/a/work.nps", ".nps"));
+        assert!(!has_defined_ext("/a/work.nps", ""));
+        assert!(!has_defined_ext("/a/work.nps.txt", "nps"));
+        assert!(!has_defined_ext("/a.nps/work", "nps"));
+        assert!(has_defined_ext("/a/.nps", "nps"));
+        assert!(!has_defined_ext("/a/worknps", "nps"));
+    }
+}
+
 /// SES-READ-1 and SES-EX-2: the session on disk, from `session.xml` (`primary`) or, when that is
 /// absent or does not parse, from its corruption backup. `None` when neither exists.
 ///

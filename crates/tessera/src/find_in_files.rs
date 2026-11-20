@@ -161,12 +161,8 @@ fn open_documents(workspace: &Entity<Workspace>, cx: &App) -> Vec<(NodeIdentity,
 /// only unless `DetectEncoding` is `no` (`copyFileContentToScintilla`, `Buffer.cpp:2266-2267`,
 /// which `loadFileContentForSearch`, `:2376`, runs for Find and Replace in Files).
 fn load_options(cx: &App) -> npp_core::doc::LoadOptions {
-    let detects = cx
-        .try_global::<crate::preferences::Preferences>()
-        .and_then(|preferences| preferences.config.value("DetectEncoding", None))
-        != Some("no");
     npp_core::doc::LoadOptions {
-        autodetect: detects,
+        autodetect: crate::documents::detects_encoding(cx),
         ..crate::documents::load_options(npp_core::doc::Encoding::Undecided)
     }
 }

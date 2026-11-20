@@ -27,8 +27,51 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 }
 
 /// One open document.
+/// config.xml's `MISC` Document List options (`VerticalFileSwitcherListView.cpp:99-129`): the
+/// Ext. and Path columns with their widths, or none when `fileSwitcherWithout…Column` is `yes`,
+/// and whether the rows group by view (`fileSwitcherNoGroups` `no`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    ext: Option<f32>,
+    path: Option<f32>,
+    groups: bool,
+}
+
+impl Columns {
+    fn read(cx: &App) -> Self {
+        let value = |name: &str| {
+            cx.try_global::<crate::preferences::Preferences>()
+                .and_then(|preferences| preferences.config.value("MISC", Some(name)))
+                .map(str::to_owned)
+        };
+        // `getBoolAttribute` defaults: the Ext. column shown, the Path column hidden, groups on
+        // (`Parameters.cpp`; config.rs's MISC rows).
+        let flag = |name: &str, default: bool| match value(name).as_deref() {
+            Some("yes") => true,
+            Some("no") => false,
+            _ => default,
+        };
+        // Widths are logical pixels, as `DPIManagerV2::scale` makes Notepad++'s.
+        let width = |name: &str| {
+            value(name)
+                .and_then(|raw| raw.trim().parse::<i32>().ok())
+                .map_or(50.0, |width| width.max(0) as f32)
+        };
+        Self {
+            ext: (!flag("fileSwitcherWithoutExtColumn", false))
+                .then(|| width("fileSwitcherExtWidth")),
+            path: (!flag("fileSwitcherWithoutPathColumn", true))
+                .then(|| width("fileSwitcherPathWidth")),
+            groups: !flag("fileSwitcherNoGroups", false),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Entry {
+    /// 0 for the main view (the workspace's first pane), 1 for any other: the list view's
+    /// group (`VerticalFileSwitcherListView.cpp:157`).
+    view: usize,
     pane: WeakEntity<Pane>,
     item: EntityId,
     row: Row,
@@ -81,6 +124,7 @@ impl DocumentListPanel {
         };
         let workspace = workspace.read(cx);
         let active_pane = workspace.active_pane().clone();
+        let main = workspace.panes().first().cloned();
         let panes = std::iter::once(active_pane.clone()).chain(
             workspace
                 .panes()
@@ -103,6 +147,7 @@ impl DocumentListPanel {
                     |path| path.to_string_lossy().into_owned(),
                 );
                 entries.push(Entry {
+                    view: usize::from(Some(&pane) != main.as_ref()),
                     pane: pane.downgrade(),
                     item: item.item_id(),
                     row: dl::row(&full),
@@ -114,13 +159,29 @@ impl DocumentListPanel {
         entries
     }
 
-    /// The entries in the header's order.
+    /// The entries in the header's order; with groups, the main view's first, each group
+    /// sorted on its own, as a grouped list view sorts.
     fn shown(&self, cx: &App) -> Vec<Entry> {
         let entries = self.entries(cx);
-        let rows: Vec<Row> = entries.iter().map(|entry| entry.row.clone()).collect();
-        dl::order(&rows, self.sort)
+        let groups = if Columns::read(cx).groups {
+            vec![0, 1]
+        } else {
+            vec![usize::MAX]
+        };
+        groups
             .into_iter()
-            .map(|ix| entries[ix].clone())
+            .flat_map(|group| {
+                let members: Vec<Entry> = entries
+                    .iter()
+                    .filter(|entry| group == usize::MAX || entry.view == group)
+                    .cloned()
+                    .collect();
+                let rows: Vec<Row> = members.iter().map(|entry| entry.row.clone()).collect();
+                dl::order(&rows, self.sort)
+                    .into_iter()
+                    .map(|ix| members[ix].clone())
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
@@ -206,13 +267,13 @@ impl DocumentListPanel {
     }
 }
 
-/// A column cell: name takes the room left, extension and folder their own share.
-fn cell(text: String, column: Column) -> Div {
+/// A column cell: name takes the room left, extension and folder their configured widths.
+fn cell(text: String, column: Column, columns: Columns) -> Div {
     let cell = div().overflow_hidden().whitespace_nowrap();
     let cell = match column {
         Column::Name => cell.flex_1(),
-        Column::Ext => cell.w(px(56.)),
-        Column::Path => cell.flex_1(),
+        Column::Ext => cell.w(px(columns.ext.unwrap_or_default())),
+        Column::Path => cell.w(px(columns.path.unwrap_or_default())),
     };
     cell.child(Label::new(text).size(LabelSize::Small).truncate())
 }
@@ -230,6 +291,8 @@ impl Render for DocumentListPanel {
         let selected = cx.theme().colors().element_selected;
         let focus = cx.theme().colors().border_focused;
         let entries = self.shown(cx);
+        let columns = Columns::read(cx);
+        let border = cx.theme().colors().border;
         v_flex()
             .key_context("DocumentList")
             .track_focus(&self.focus)
@@ -240,19 +303,27 @@ impl Render for DocumentListPanel {
                 h_flex()
                     .gap_2()
                     .child(self.header("Name", Column::Name, cx).flex_1())
-                    .child(self.header("Ext.", Column::Ext, cx).w(px(56.)))
-                    .child(self.header("Path", Column::Path, cx).flex_1()),
+                    .when_some(columns.ext, |this, width| {
+                        this.child(self.header("Ext.", Column::Ext, cx).w(px(width)))
+                    })
+                    .when_some(columns.path, |this, width| {
+                        this.child(self.header("Path", Column::Path, cx).w(px(width)))
+                    }),
             )
             .child(
                 v_flex()
                     .id("dl-rows")
                     .flex_1()
                     .overflow_y_scroll()
-                    .children(entries.into_iter().enumerate().map(|(ix, entry)| {
+                    .children(entries.iter().cloned().enumerate().map(|(ix, entry)| {
                         let (click, middle, right) = (entry.clone(), entry.clone(), entry.clone());
+                        // The sub view's group starts under a rule (the list view's group header).
+                        let starts_group =
+                            columns.groups && ix > 0 && entries[ix - 1].view != entry.view;
                         h_flex()
                             .id(("dl-row", ix))
                             .gap_2()
+                            .when(starts_group, |this| this.border_t_1().border_color(border))
                             // vfs:169-205: a tab colour fills the row, the current one too,
                             // which keeps its focus frame.
                             .when(entry.current, |this| this.bg(selected))
@@ -260,9 +331,13 @@ impl Render for DocumentListPanel {
                                 this.bg(colour)
                                     .when(entry.current, |this| this.border_1().border_color(focus))
                             })
-                            .child(cell(entry.row.name, Column::Name))
-                            .child(cell(entry.row.ext, Column::Ext))
-                            .child(cell(entry.row.path, Column::Path))
+                            .child(cell(entry.row.name, Column::Name, columns))
+                            .when(columns.ext.is_some(), |this| {
+                                this.child(cell(entry.row.ext.clone(), Column::Ext, columns))
+                            })
+                            .when(columns.path.is_some(), |this| {
+                                this.child(cell(entry.row.path.clone(), Column::Path, columns))
+                            })
                             .on_click(cx.listener(move |panel, _, window, cx| {
                                 panel.activate(&click, window, cx);
                             }))
@@ -399,6 +474,74 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         (folder, folder_path, window, workspace)
+    }
+
+    /// DL-PANEL-2: config.xml's `MISC` Document List options (`VerticalFileSwitcherListView.cpp:99-129`):
+    /// the defaults show Ext. at 50 and hide Path; `…Without…Column` and the widths change them;
+    /// with groups the main view's documents come first, each group sorted on its own.
+    #[gpui::test]
+    async fn the_misc_options_set_the_columns_and_groups(cx: &mut gpui::TestAppContext) {
+        let (_folder, _path, window, workspace) = window_with_two_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let columns = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| Columns::read(cx));
+        assert_eq!(
+            columns(cx),
+            Columns {
+                ext: Some(50.0),
+                path: None,
+                groups: true
+            }
+        );
+        let set = |attr: &str, raw: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.global_mut::<crate::preferences::Preferences>()
+                    .change("MISC", Some(attr), raw)
+            });
+        };
+        set("fileSwitcherWithoutExtColumn", "yes", cx);
+        set("fileSwitcherWithoutPathColumn", "no", cx);
+        set("fileSwitcherPathWidth", "120", cx);
+        assert_eq!(
+            columns(cx),
+            Columns {
+                ext: None,
+                path: Some(120.0),
+                groups: true
+            }
+        );
+        // The active tab moves to a second view, which becomes active.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.split_and_move(
+                workspace.active_pane().clone(),
+                workspace::SplitDirection::Right,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<DocumentListPanel>(cx))
+            .expect("the panel is registered");
+        let split_is_active = workspace.read_with(cx, |w, _| w.active_pane() != &w.panes()[0]);
+        assert!(split_is_active, "the moved tab's view is active");
+        let views = panel.read_with(cx, |panel, cx| {
+            panel
+                .shown(cx)
+                .iter()
+                .map(|entry| entry.view)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(views, vec![0, 1], "grouped by view");
+        // Without groups the active view's documents lead, and the order is the sort's alone.
+        set("fileSwitcherNoGroups", "yes", cx);
+        let views = panel.read_with(cx, |panel, cx| {
+            panel
+                .shown(cx)
+                .iter()
+                .map(|entry| entry.view)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(views, vec![1, 0], "the active view first");
     }
 
     /// DL-PANEL-1: View > Document List shows every open document with its name, extension and

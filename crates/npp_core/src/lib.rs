@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod api;
+pub mod backup;
 pub mod change_history;
 #[rustfmt::skip]
 mod char_category_table;
@@ -17,11 +18,13 @@ pub mod date_time;
 pub mod doc;
 pub mod doc_list;
 pub mod file_browser;
+pub mod file_state;
 pub mod formats;
 pub mod function_list;
 pub mod hash;
 pub mod keys;
 pub mod lang_menu;
+pub mod large_file;
 pub mod lexer_setup;
 pub mod macros;
 pub mod menu;
