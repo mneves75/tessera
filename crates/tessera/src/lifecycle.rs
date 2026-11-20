@@ -101,6 +101,7 @@ pub fn moment(cx: &mut App) -> Task<Result<()>> {
 /// session is collected before anything closes, Zed's close sequence asks about each unsaved
 /// document with Notepad++'s wording (ADR 0015), and the session is written once it agreed.
 pub fn quit(cx: &mut App) -> Task<bool> {
+    crate::panels::folder_workspace::before_quit(cx);
     let mode = mode(cx);
     let lifecycle = cx
         .try_global::<GlobalLifecycle>()

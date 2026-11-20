@@ -1275,6 +1275,143 @@ pub(super) mod tests {
         until(cx, |cx| browser_roots(cx, workspace).contains(&want));
     }
 
+    /// The Folder as Workspace panel's selected path and expanded folders.
+    fn browser_view(
+        cx: &mut TestAppContext,
+        workspace: &Entity<Workspace>,
+    ) -> (Option<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+        workspace.read_with(cx, |workspace, cx| {
+            let panel = workspace
+                .panel::<crate::panels::folder_workspace::FolderPanel>(cx)
+                .expect("the panel");
+            let inner = panel.read(cx).inner().read(cx);
+            let selected = inner
+                .selected_entry(cx)
+                .map(|(worktree, entry)| worktree.absolutize(&entry.path));
+            (selected, inner.expanded_paths(cx))
+        })
+    }
+
+    /// Selects `path` in the panel as a click on it does, its folders expanded to show it, once
+    /// the panel's scan has it.
+    fn select_in_browser(cx: &mut TestAppContext, workspace: &Entity<Workspace>, path: &std::path::Path) {
+        let entry = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                let project = workspace.project().read(cx);
+                project
+                    .find_project_path(path, cx)
+                    .and_then(|project_path| project.entry_for_path(&project_path, cx))
+                    .map(|entry| entry.id)
+            })
+        };
+        until(cx, |cx| entry(cx).is_some());
+        let id = entry(cx).expect("an entry");
+        workspace.update(cx, |workspace, cx| {
+            workspace.project().update(cx, |_, cx| {
+                cx.emit(project::Event::RevealInProjectPanel(id))
+            })
+        });
+        until(cx, |cx| browser_view(cx, workspace).0.as_deref() == Some(path));
+    }
+
+    /// Parameters.cpp:3785-3830, NppCommands.cpp:1214-1225 and Notepad_plus.cpp:7797-7826: the
+    /// first View > Folder as Workspace of a run shows config.xml's roots, its listed folders
+    /// expanded and every other folded, its selected item selected; later ones only hide and
+    /// show the panel.
+    #[gpui::test]
+    async fn the_first_folder_as_workspace_shows_the_roots_config_xml_keeps(
+        cx: &mut TestAppContext,
+    ) {
+        use npp_core::formats::session::{BrowserRoot, FileBrowser};
+        let (_folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "alpha").expect("seed");
+        let (kept, other) = (root.join("kept"), root.join("other"));
+        let (open, closed) = (kept.join("open"), kept.join("closed"));
+        std::fs::create_dir_all(&open).expect("folder");
+        std::fs::create_dir_all(&closed).expect("folder");
+        std::fs::create_dir(&other).expect("folder");
+        let chosen = open.join("f.txt");
+        std::fs::write(&chosen, "f").expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>().config.file_browser =
+                Some(FileBrowser {
+                    selected_item: text(&chosen),
+                    roots: vec![BrowserRoot {
+                        folder: text(&kept),
+                        expanded: vec![text(&kept), text(&open)],
+                        ..BrowserRoot::default()
+                    }],
+                });
+        });
+        run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
+        until(cx, |cx| browser_roots(cx, &workspace) == vec![text(&kept)]);
+        until(cx, |cx| browser_view(cx, &workspace).0.as_deref() == Some(chosen.as_path()));
+        let (_, expanded) = browser_view(cx, &workspace);
+        assert!(expanded.contains(&open) && !expanded.contains(&closed), "{expanded:?}");
+
+        add_browser_root(cx, window, &workspace, &other);
+        run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
+        run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
+        cx.run_until_parked();
+        assert_eq!(browser_roots(cx, &workspace), vec![text(&kept), text(&other)]);
+    }
+
+    /// NppBigSwitch.cpp:2972 and Notepad_plus.cpp:1048-1058: quit puts Folder as Workspace's
+    /// roots, selected item and expanded folders in config.xml's `<FileBrowser>`
+    /// (`writeFileBrowserSettings`), written with the other preferences; a run that never
+    /// showed the panel leaves what config.xml had.
+    #[gpui::test]
+    async fn quit_keeps_folder_as_workspace_in_config_xml(cx: &mut TestAppContext) {
+        use npp_core::formats::session::FileBrowser;
+        let (_folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "alpha").expect("seed");
+        let browsed = root.join("project");
+        std::fs::create_dir_all(browsed.join("sub")).expect("folder");
+        let chosen = browsed.join("sub").join("f.txt");
+        std::fs::write(&chosen, "f").expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let before = Some(FileBrowser {
+            selected_item: "/earlier".into(),
+            roots: Vec::new(),
+        });
+        let kept = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                cx.global::<crate::preferences::Preferences>()
+                    .config
+                    .file_browser
+                    .clone()
+            })
+        };
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>().config.file_browser = before.clone();
+        });
+        let quit = |cx: &mut TestAppContext| {
+            let quitting = cx.update(crate::lifecycle::quit);
+            cx.run_until_parked();
+            drop(quitting);
+        };
+        quit(cx);
+        assert_eq!(kept(cx), before, "the panel was never shown");
+
+        add_browser_root(cx, window, &workspace, &browsed);
+        select_in_browser(cx, &workspace, &chosen);
+        quit(cx);
+        let browser = kept(cx).expect("written");
+        assert_eq!(browser.selected_item, chosen.to_string_lossy());
+        assert_eq!(browser.roots.len(), 1);
+        assert_eq!(browser.roots[0].folder, browsed.to_string_lossy());
+        assert!(
+            browser.roots[0]
+                .expanded
+                .contains(&browsed.join("sub").to_string_lossy().into_owned()),
+            "{browser:?}"
+        );
+    }
+
     /// NppIO.cpp:2937-2958 and Parameters.cpp:4942-4958: Save Session with "Save Folder as
     /// Workspace" ticked writes the panel's roots in `<FileBrowser>`; the box starts unticked
     /// (CustomFileDialog.cpp:818), so No writes none.

@@ -102,6 +102,8 @@ root; files opened from File > Open stay invisible worktrees and never show here
 | FAW-MOVE-1 | The panel moves, copies, renames and creates no entry: Notepad++'s FileBrowser menus have no New, Rename, Cut, Copy or Paste, its commands none either, and its label edit rewrites only the node's stored path, never the file. In the vendored `project_panel`, New File, New Folder, Rename, Cut, Copy, Paste (Paste from Finder included), Duplicate and both drop handlers do nothing, so no menu, key, action dispatched by name, double click on the empty area or drag reaches a file operation, and the menu lists none of them | fb:400-448, :812-989, :601-643 | `no_project_panel_action_changes_the_folder`, `the_context_menu_shows_no_dead_entry` |
 | FAW-GIT-1 | Adding a folder starts no `git`: Zed's git store tracks no repository a visible worktree finds (vendored `project`, portability ledger), so no scan is scheduled; `GIT_NO_LAZY_FETCH=1` is in Tessera's environment for the `git` Zed still runs on a repository enclosing an opened file (ADR 0011) | Tessera rule (AGENTS.md, local only) | `a_repository_folder_starts_no_git`, `the_printed_environment_forbids_git_lazy_fetch` |
 | FAW-SESSION-1 | Save Session, while the panel is shown, asks whether to save Folder as Workspace (No by default, as the dialog's box starts unticked); Yes writes the panel's roots in the session file's `<FileBrowser>`. Load Session of a file with roots shows the panel with exactly those roots, the ones there before removed; a root that is not a folder is left out | `src/NppIO.cpp:2937-2958`, `:2829-2835`; `src/Notepad_plus.cpp:7797-7807`; `src/Parameters.cpp:3668-3746`, `:4942-4958`; `src/WinControls/OpenSaveFileDialog/CustomFileDialog.cpp:818-834` | `save_session_keeps_the_folder_as_workspace_roots_when_asked`, `load_session_restores_the_folder_as_workspace_roots` |
+| FAW-LAUNCH-1 | Launching the panel with roots (`launchFileBrowser` from scratch) removes the roots there before and shows the panel; each root that is a folder is added by FAW-ROOT-1's rules (a root holding an earlier one refused with its message); once the roots are scanned, exactly the listed folders are expanded and every other one folded, the roots included (`applyExpandState`), then the selected item is selected, its folders opened to show it (`selectItemFromPath`) | `src/Notepad_plus.cpp:7752-7826`; fb:450-490, :1047-1125, :1601-1633 | `load_session_restores_the_folder_as_workspace_roots`, `the_first_folder_as_workspace_shows_the_roots_config_xml_keeps` |
+| FAW-CONFIG-1 | config.xml's `<FileBrowser>` keeps the panel for the next run: the first View > Folder as Workspace of a run launches the panel (FAW-LAUNCH-1) with its roots, selected item and expanded folders; later ones hide and show the panel. File > Open Folder as Workspace and a folder drop launch it without them (`launchFileBrowser` with no roots). At quit the panel of the front window, if launched in that run, goes there whatever `-nosession` says (`saveFileBrowserParam`), and config.xml is written with the other preferences through the settings door; a run that never launched the panel leaves the element as it was | `src/NppCommands.cpp:1211-1247`, `:325-359`; `src/Notepad_plus.cpp:1048-1058`, `:4776-4782`; `src/NppBigSwitch.cpp:2972`; `src/Parameters.cpp:3785-3830`, `:5677-5720` | `the_first_folder_as_workspace_shows_the_roots_config_xml_keeps`, `quit_keeps_folder_as_workspace_in_config_xml`, `file_browser_reads_and_writes_its_roots` |
 | FAW-GUARD-1 | Zed's Trash, Delete, Undo and Redo (whose undo of a creation trashes) and its git actions (Restore File, Add to .gitignore, Add to .git/info/exclude, File History, Open and Copy File Permalink, Clone) are stopped in the capture phase by a dispatch node around the panel, so neither the context menu nor a key reaches them; File > Move to Recycle Bin stays the only way Tessera removes a file | Tessera rule (AGENTS.md, ADR 0018) | `folder_as_workspace_adds_roots_refuses_delete_and_hides`, `every_refused_action_is_registered` |
 
 Project-panel actions left enabled, none of which writes a file:
@@ -121,11 +123,22 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 
 - Save Session asks "Save Folder as Workspace in the session too?" (No, Yes) after the save panel
   returns, where Notepad++'s save dialog has a checkbox (FAW-SESSION-1): GPUI's save panel takes
-  no extra control. Only the roots are written: `latestSelectedItem` is empty and no `expanded`
-  path is kept, and a load selects and expands nothing. A root nested in another root of the same
-  session file is added as its own root, since the roots are added before their scans end.
-- Not yet: `config.xml`'s `<FileBrowser>` (`src/Parameters.cpp:5677-5720`), which keeps the roots
-  for the next launch with session.xml. Outside a session file, roots last until the window closes.
+  no extra control.
+- The panel does not reopen by itself at launch. Notepad++ reopens it when `DockingManager`
+  says it was visible at exit (`Notepad_plus.cpp:880-935`, which `-nosession` also gates through
+  `fileBrowserKeepState`); Tessera keeps `DockingManager` as written and does not track panel
+  visibility (02-formats/config.md), so config.xml's roots come back on the run's first View >
+  Folder as Workspace (FAW-CONFIG-1).
+- What Zed's project panel cannot express: it follows the active document (`auto_reveal_entries`
+  is on), so the selected item Tessera saves can be the file last activated where Notepad++'s
+  selection moves only by a click or a reveal; a folder Zed shows folded into its parent
+  (`auto_fold_dirs`) is one row, while its expanded state is still saved and applied per
+  folder; an expanded folder inside a git-ignored folder Zed has not loaded is expanded only
+  once the scan reaches it, which may be after the launch applied the list. Expanded paths are
+  matched to roots by Zed's worktrees, which compare paths component by component; Notepad++
+  compares lowercase prefixes, so `/a/bc/x` also counts under a root `/a/b` there.
+- With several windows (Notepad++ has one), quit saves the panel of the front-most window that
+  launched it.
 - With "Open all files of folder instead of launching Folder as Workspace on folder dropping" on,
   Notepad++ opens every file of a dropped folder (`doOpen` on the folder, `src/Notepad_plus.cpp:
   4730-4741`); Tessera opens only the files dropped (FAW-DROP-2).

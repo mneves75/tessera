@@ -4439,6 +4439,66 @@ impl ProjectPanel {
         Some((worktree.read(cx), entry))
     }
 
+    /// Tessera (FAW-SESSION-2): the folders shown expanded, roots included, as absolute paths,
+    /// for Notepad++'s `<expanded path>` (`FileBrowser::getExpandedPathsFromFaW`).
+    pub fn expanded_paths(&self, cx: &App) -> Vec<std::path::PathBuf> {
+        let mut paths = Vec::new();
+        for worktree in self.project.read(cx).visible_worktrees(cx) {
+            let worktree = worktree.read(cx);
+            let Some(ids) = self.state.expanded_dir_ids.get(&worktree.id()) else {
+                continue;
+            };
+            for id in ids {
+                if let Some(entry) = worktree.entry_for_id(*id).filter(|entry| entry.is_dir()) {
+                    paths.push(worktree.absolutize(&entry.path));
+                }
+            }
+        }
+        paths
+    }
+
+    /// Tessera (FAW-SESSION-2): shows exactly the folders of `paths` expanded in every visible
+    /// worktree, as Notepad++'s `applyExpandState` folds every other node; a path no worktree
+    /// holds a folder entry for is skipped.
+    pub fn set_expanded_paths(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.project.read(cx);
+        let mut expanded: HashMap<WorktreeId, Vec<ProjectEntryId>> = project
+            .visible_worktrees(cx)
+            .map(|worktree| (worktree.read(cx).id(), Vec::new()))
+            .collect();
+        for path in paths {
+            let Some(project_path) = project.find_project_path(path, cx) else {
+                continue;
+            };
+            let Some(entry) = project
+                .entry_for_path(&project_path, cx)
+                .filter(|entry| entry.is_dir())
+            else {
+                continue;
+            };
+            if let Some(ids) = expanded.get_mut(&project_path.worktree_id)
+                && let Err(ix) = ids.binary_search(&entry.id)
+            {
+                ids.insert(ix, entry.id);
+            }
+        }
+        for (worktree_id, ids) in &expanded {
+            for id in ids {
+                self.project.update(cx, |project, cx| {
+                    project.expand_entry(*worktree_id, *id, cx);
+                });
+            }
+        }
+        self.state.expanded_dir_ids.extend(expanded);
+        self.update_visible_entries(None, false, false, window, cx);
+        cx.notify();
+    }
+
     pub fn selected_entry_project_path(&self, cx: &App) -> Option<ProjectPath> {
         let (worktree, entry) = self.selected_sub_entry(cx)?;
         Some(ProjectPath {

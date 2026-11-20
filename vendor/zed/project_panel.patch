@@ -284,7 +284,74 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn move_worktree_entry(
          &mut self,
          entry_to_move: ProjectEntryId,
-@@ -4495,6 +4476,8 @@
+@@ -4458,6 +4439,66 @@
+         Some((worktree.read(cx), entry))
+     }
+ 
++    /// Tessera (FAW-SESSION-2): the folders shown expanded, roots included, as absolute paths,
++    /// for Notepad++'s `<expanded path>` (`FileBrowser::getExpandedPathsFromFaW`).
++    pub fn expanded_paths(&self, cx: &App) -> Vec<std::path::PathBuf> {
++        let mut paths = Vec::new();
++        for worktree in self.project.read(cx).visible_worktrees(cx) {
++            let worktree = worktree.read(cx);
++            let Some(ids) = self.state.expanded_dir_ids.get(&worktree.id()) else {
++                continue;
++            };
++            for id in ids {
++                if let Some(entry) = worktree.entry_for_id(*id).filter(|entry| entry.is_dir()) {
++                    paths.push(worktree.absolutize(&entry.path));
++                }
++            }
++        }
++        paths
++    }
++
++    /// Tessera (FAW-SESSION-2): shows exactly the folders of `paths` expanded in every visible
++    /// worktree, as Notepad++'s `applyExpandState` folds every other node; a path no worktree
++    /// holds a folder entry for is skipped.
++    pub fn set_expanded_paths(
++        &mut self,
++        paths: &[std::path::PathBuf],
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        let project = self.project.read(cx);
++        let mut expanded: HashMap<WorktreeId, Vec<ProjectEntryId>> = project
++            .visible_worktrees(cx)
++            .map(|worktree| (worktree.read(cx).id(), Vec::new()))
++            .collect();
++        for path in paths {
++            let Some(project_path) = project.find_project_path(path, cx) else {
++                continue;
++            };
++            let Some(entry) = project
++                .entry_for_path(&project_path, cx)
++                .filter(|entry| entry.is_dir())
++            else {
++                continue;
++            };
++            if let Some(ids) = expanded.get_mut(&project_path.worktree_id)
++                && let Err(ix) = ids.binary_search(&entry.id)
++            {
++                ids.insert(ix, entry.id);
++            }
++        }
++        for (worktree_id, ids) in &expanded {
++            for id in ids {
++                self.project.update(cx, |project, cx| {
++                    project.expand_entry(*worktree_id, *id, cx);
++                });
++            }
++        }
++        self.state.expanded_dir_ids.extend(expanded);
++        self.update_visible_entries(None, false, false, window, cx);
++        cx.notify();
++    }
++
+     pub fn selected_entry_project_path(&self, cx: &App) -> Option<ProjectPath> {
+         let (worktree, entry) = self.selected_sub_entry(cx)?;
+         Some(ProjectPath {
+@@ -4495,6 +4536,8 @@
          Some(worktree.absolutize(&root_entry.path))
      }
  
@@ -293,7 +360,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn write_entries_to_system_clipboard(&self, entries: &BTreeSet<SelectedEntry>, cx: &mut App) {
          let project = self.project.read(cx);
          let paths: Vec<String> = entries
-@@ -4517,6 +4500,8 @@
+@@ -4517,6 +4560,8 @@
          }
      }
  
@@ -302,7 +369,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn external_paths_from_system_clipboard(&self, cx: &App) -> Option<ExternalPaths> {
          let clipboard_item = cx.read_from_clipboard()?;
          for entry in clipboard_item.entries() {
-@@ -4529,6 +4514,8 @@
+@@ -4529,6 +4574,8 @@
          None
      }
  
@@ -311,7 +378,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn has_pasteable_content(&self, cx: &App) -> bool {
          if self
              .clipboard
-@@ -5034,129 +5021,9 @@
+@@ -5034,129 +5081,9 @@
          });
      }
  
@@ -444,7 +511,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn refresh_drag_cursor_style(
-@@ -5242,289 +5109,9 @@
+@@ -5242,289 +5169,9 @@
          Self::file_drag_paths_for_selections(&self.project, entries, cx)
      }
  
@@ -737,7 +804,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn index_for_entry(
-@@ -8365,6 +7952,8 @@
+@@ -8365,6 +8012,8 @@
          }
      }
  
@@ -746,7 +813,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn into_copy_entry(self) -> Self {
          match self {
              ClipboardEntry::Copied(_) => self,
-@@ -8426,6 +8015,8 @@
+@@ -8426,6 +8075,8 @@
      None
  }
  

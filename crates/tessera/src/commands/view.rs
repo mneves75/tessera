@@ -57,8 +57,7 @@ pub(crate) fn run(
     cx: &mut Context<Workspace>,
 ) -> super::Done {
     use crate::panels::{
-        document_list::DocumentListPanel, folder_workspace::FolderPanel,
-        function_list::FunctionListPanel, project::ProjectPanel,
+        document_list::DocumentListPanel, function_list::FunctionListPanel, project::ProjectPanel,
     };
     // Each panel command shows its panel when hidden and hides it when shown.
     match name {
@@ -70,7 +69,7 @@ pub(crate) fn run(
         // NppCommands.cpp:1249-1269
         "IDM_VIEW_DOC_MAP" => crate::panels::document_map::toggle(cx),
         // NppCommands.cpp:1211-1247
-        "IDM_VIEW_FILEBROWSER" => crate::panels::toggle::<FolderPanel>(workspace, window, cx),
+        "IDM_VIEW_FILEBROWSER" => crate::panels::folder_workspace::toggle(workspace, window, cx),
         // NppCommands.cpp:1168-1198
         "IDM_VIEW_PROJECT_PANEL_1" => {
             crate::panels::toggle::<ProjectPanel<1>>(workspace, window, cx)

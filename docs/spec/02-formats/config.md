@@ -3,10 +3,12 @@
 Owner of the format in Notepad++ v8.9.9 (`P/` = `PowerEditor/src/`): `NppParameters::load`
 (`P/Parameters.cpp:1495-1517`) opens it; the readers are `feedGUIParameters` (`:6036-7149`),
 `feedScintillaParam` (`:7151-7355`), `feedFindHistoryParameters` (`:3927-4040`),
-`feedFileListParameters` (`:3757-3777`) and `feedProjectPanelsParameters` (`:3834-3851`); the
+`feedFileListParameters` (`:3757-3777`), `feedProjectPanelsParameters` (`:3834-3851`) and
+`feedFileBrowserParameters` (`:3785-3830`); the
 writers are `createXmlTreeFromGUIParams` (`:7624-8298`), `writeScintillaParams` (`:7484-7622`),
 `writeFindHistory` (`:8306-8382`), `writeRecentFileHistorySettings` and `writeHistory`
-(`:5532-5550`, `:5729-5745`) and `writeProjectPanelsSettings` (`:5646-5672`). Tessera's code is
+(`:5532-5550`, `:5729-5745`), `writeProjectPanelsSettings` (`:5646-5672`) and
+`writeFileBrowserSettings` (`:5677-5720`). Tessera's code is
 `npp_core::formats::config`; the field table below is generated from its `FIELDS`.
 
 ## Location and load (CFG-LOAD-1)
@@ -39,8 +41,8 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
    reads the leading number (`" 5x"` is 5, `"abc"` is 0). An absent attribute keeps the value
    unless the call names another default (the table's Rule column).
 2. **Order.** `<GUIConfig>` entries are read in file order, so a repeated entry's later values win;
-   `<FindHistory>`, `<History>`, `<ProjectPanels>` and `<GUIConfigs>` are each the first of their
-   name (`firstChildElement`).
+   `<FindHistory>`, `<History>`, `<ProjectPanels>`, `<FileBrowser>` and `<GUIConfigs>` are each
+   the first of their name (`firstChildElement`).
 3. **Groups.** `TabBar`'s thirteen flags (`:6118-6166`), `UserDefineDlg`'s text and position
    (`:6370-6424`) and the `AppPosition` / `FindWindowPosition` rectangles (`:6442-6504`) are all or
    nothing: one absent or bad value keeps them all. A rectangle value that `std::stoi` cannot
@@ -80,14 +82,25 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
 2. **Unknowns kept.** Notepad++ deletes `<GUIConfigs>` and writes it anew (`:7660-7666`), losing
    what it does not know. Tessera writes, after the known entries, each known entry's unknown
    attributes and children, then the unknown entries (another name, no name, comments,
-   `DockingManager`) in file order. Other elements of `<NotepadPlus>` (`FileBrowser`, a repeated
-   section), the root's attributes and top-level comments stay where they were. Missing sections
-   are added in the order `FindHistory`, `History`, `ProjectPanels`, `GUIConfigs`.
+   `DockingManager`) in file order. Other elements of `<NotepadPlus>` (a repeated section), the
+   root's attributes and top-level comments stay where they were. Missing sections are added in
+   the order `FindHistory`, `History`, `ProjectPanels`, `FileBrowser` (once there is one),
+   `GUIConfigs`.
 3. **`<ColumnEditor>`** (EDIT-COLED-2) is read as `feedColumnEditorParameters` reads it
    (`:3855-3925`): with no `<text>` nothing after it is read, a number below 0 is none. It is
    written as `writeColumnEditorSettings` writes it (`:5554-5644`), where it was, with its unknown
    attributes and children kept. A file without one gets one, last, only once the Column Editor
    has been used; Notepad++ writes it at every exit.
+
+4. **`<FileBrowser>`** (FAW-CONFIG-1, Folder as Workspace for the next launch) is read as
+   `feedFileBrowserParameters` reads it (`:3785-3830`): a non-empty `latestSelectedItem`, each
+   `<root>` with a non-empty `foldername`, its `<expanded path>`s kept when non-empty, under the
+   root and not seen before, ignoring case. It is written as `writeFileBrowserSettings` writes
+   it (`:5677-5720`): with roots, `latestSelectedItem` and each root with its expanded paths
+   sorted; with none, an empty element. It stays where it was, with its unknown attributes and
+   children kept (Notepad++ drops them); Notepad++ sorts UTF-16 strings and Tessera UTF-8 ones,
+   which order differently only between characters past U+FFFF and U+E000-U+FFFF. A file
+   without one gets one only once the panel was launched (07-panels, FAW-CONFIG-1).
 
 ## Deviations
 

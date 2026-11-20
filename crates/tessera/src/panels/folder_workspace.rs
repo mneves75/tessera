@@ -16,6 +16,7 @@ use gpui::{
     MouseUpEvent, PromptLevel, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use npp_core::file_browser::{AddRoot, add_root};
+use npp_core::formats::session::{BrowserRoot, FileBrowser};
 use project_panel::ProjectPanel;
 use ui::IconName;
 use workspace::{
@@ -64,7 +65,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     })
     .detach_and_log_err(cx);
     workspace.register_action(|workspace, _: &ToggleFolderAsWorkspace, window, cx| {
-        super::toggle::<FolderPanel>(workspace, window, cx);
+        toggle(workspace, window, cx);
     });
     let weak = cx.entity().downgrade();
     let catcher = cx.new(|_| FolderDrop {
@@ -279,6 +280,185 @@ impl Element for DropCatcher {
     }
 }
 
+/// View > Folder as Workspace (`IDM_VIEW_FILEBROWSER`, NppCommands.cpp:1211-1247): the first time
+/// in a run the panel is launched with config.xml's `<FileBrowser>` (`launchFileBrowser` with
+/// `getFileBrowserRoots`, :1214-1225); afterwards it hides or shows the panel.
+pub(crate) fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if launched(workspace, cx) {
+        super::toggle::<FolderPanel>(workspace, window, cx);
+    } else {
+        let browser = cx
+            .try_global::<crate::preferences::Preferences>()
+            .and_then(|preferences| preferences.config.file_browser.clone())
+            .unwrap_or_default();
+        launch(workspace, &browser, window, cx);
+    }
+}
+
+/// Whether the panel was launched in this run (Notepad++'s `_pFileBrowser` is set): shown by
+/// View > Folder as Workspace, given a folder, or filled by a session.
+pub(crate) fn launched(workspace: &Workspace, cx: &App) -> bool {
+    workspace
+        .panel::<FolderPanel>(cx)
+        .is_some_and(|panel| panel.read(cx).launched)
+}
+
+fn mark_launched(workspace: &Workspace, cx: &mut App) {
+    if let Some(panel) = workspace.panel::<FolderPanel>(cx) {
+        panel.update(cx, |panel, _| panel.launched = true);
+    }
+}
+
+/// `launchFileBrowser` from scratch with roots (Notepad_plus.cpp:7752-7826): the roots there
+/// before are removed and the panel shows; each root that is a folder is added by FAW-ROOT-1's
+/// rules (`addRootFolder`, a nested one refused with its message); once the roots are scanned,
+/// the listed folders are expanded and every other one folded (`applyExpandState`), then the
+/// selected item is selected and shown (`selectItemFromPath`).
+pub(crate) fn launch(
+    workspace: &mut Workspace,
+    browser: &FileBrowser,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let old: Vec<_> = project
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).id())
+        .collect();
+    project.update(cx, |project, cx| {
+        for id in old {
+            project.remove_worktree(id, cx);
+        }
+    });
+    mark_launched(workspace, cx);
+    if !super::is_shown::<FolderPanel>(workspace, cx) {
+        workspace.open_panel::<FolderPanel>(window, cx);
+    }
+    let mut roots: Vec<String> = Vec::new();
+    let mut adding = Vec::new();
+    for root in &browser.roots {
+        let folder = Path::new(&root.folder);
+        if !folder.is_dir() {
+            continue;
+        }
+        match add_root(&roots, &root.folder) {
+            AddRoot::Added(path) => {
+                adding.push(project.update(cx, |project, cx| {
+                    project.find_or_create_worktree(&path, true, cx)
+                }));
+                roots.push(path);
+            }
+            AddRoot::ContainsRoot(_) => subfolder_exists(folder, window, cx),
+            AddRoot::AlreadyRoot | AddRoot::InsideRoot(_) => {}
+        }
+    }
+    let expanded: Vec<PathBuf> = browser
+        .roots
+        .iter()
+        .flat_map(|root| &root.expanded)
+        .map(PathBuf::from)
+        .collect();
+    let selected = (!browser.selected_item.is_empty()).then(|| PathBuf::from(&browser.selected_item));
+    let Some(panel) = workspace.panel::<FolderPanel>(cx) else {
+        return;
+    };
+    let inner = panel.read(cx).inner.clone();
+    cx.spawn_in(window, async move |_, cx| {
+        for task in adding {
+            let Ok((worktree, _)) = task.await else {
+                continue;
+            };
+            let scan = worktree.read_with(cx, |worktree, _| {
+                worktree.as_local().map(|local| local.scan_complete())
+            });
+            if let Some(scan) = scan {
+                scan.await;
+            }
+        }
+        inner.update_in(cx, |inner, window, cx| {
+            inner.set_expanded_paths(&expanded, window, cx)
+        })?;
+        if let Some(selected) = selected {
+            project.update(cx, |project, cx| {
+                let entry = project
+                    .find_project_path(&selected, cx)
+                    .and_then(|path| project.entry_for_path(&path, cx))
+                    .map(|entry| entry.id);
+                if let Some(entry) = entry {
+                    cx.emit(project::Event::RevealInProjectPanel(entry));
+                }
+            });
+        }
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+/// The panel as Notepad++ saves it (`getRoots`, `getSelectedItemPath`,
+/// `getExpandedPathsFromFaW`): each root with the expanded folders whose path starts with the
+/// root's, ignoring case, as `fileSaveSession` and `writeFileBrowserSettings` assign them
+/// (NppIO.cpp:2943-2955, Parameters.cpp:5703-5712). `None` without the panel.
+pub(crate) fn browser(workspace: &Workspace, cx: &App) -> Option<FileBrowser> {
+    let panel = workspace.panel::<FolderPanel>(cx)?;
+    let inner = panel.read(cx).inner.read(cx);
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let selected_item = inner
+        .selected_entry(cx)
+        .map(|(worktree, entry)| text(&worktree.absolutize(&entry.path)))
+        .unwrap_or_default();
+    let expanded: Vec<String> = inner.expanded_paths(cx).iter().map(|p| text(p)).collect();
+    let roots = workspace
+        .project()
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| {
+            let folder = text(&worktree.read(cx).abs_path());
+            let lower = folder.to_lowercase();
+            BrowserRoot {
+                expanded: expanded
+                    .iter()
+                    .filter(|path| path.to_lowercase().starts_with(&lower))
+                    .cloned()
+                    .collect(),
+                folder,
+                ..BrowserRoot::default()
+            }
+        })
+        .collect();
+    Some(FileBrowser {
+        selected_item,
+        roots,
+    })
+}
+
+/// At quit, `saveFileBrowserParam` (Notepad_plus.cpp:1048-1058, NppBigSwitch.cpp:2972): the
+/// panel of the front window that launched it this run goes to config.xml's `<FileBrowser>`,
+/// written at exit with the other preferences through the settings door. A run that never
+/// launched the panel leaves config.xml's roots as they were. `-nosession` changes nothing here,
+/// as in Notepad++.
+pub(crate) fn before_quit(cx: &mut App) {
+    let state = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<workspace::MultiWorkspace>())
+        .filter_map(|window| window.read(cx).ok())
+        .flat_map(|multi| multi.workspaces().cloned().collect::<Vec<_>>())
+        .find_map(|workspace| {
+            let workspace = workspace.read(cx);
+            launched(workspace, cx)
+                .then(|| browser(workspace, cx))
+                .flatten()
+        });
+    if let Some(state) = state
+        && cx.has_global::<crate::preferences::Preferences>()
+    {
+        cx.global_mut::<crate::preferences::Preferences>()
+            .config
+            .file_browser = Some(state);
+    }
+}
+
 /// File > Open Folder as Workspace (`IDM_FILE_OPENFOLDERASWORKSPACE`, NppCommands.cpp:325-359):
 /// asks for a folder, shows the panel and adds the folder.
 pub(crate) fn open_folder(window: &mut Window, cx: &mut Context<Workspace>) {
@@ -317,6 +497,7 @@ pub(crate) fn add_folder(
     if !folder.is_dir() {
         return;
     }
+    mark_launched(workspace, cx);
     if !super::is_shown::<FolderPanel>(workspace, cx) {
         workspace.open_panel::<FolderPanel>(window, cx);
     }
@@ -351,20 +532,22 @@ pub(crate) fn add_folder(
                 });
             }
         }
-        AddRoot::ContainsRoot(_) => {
-            // `FolderAsWorspaceSubfolderExists` (fb:1079-1085).
-            let (title, detail) = crate::localization::message(
-                cx,
-                "FolderAsWorspaceSubfolderExists",
-                "Folder as Workspace adding folder problem",
-                "A sub-folder of the folder you want to add exists.\nPlease remove its root from the panel before you add folder \"$STR_REPLACE$\".",
-                0,
-                Some(&folder.display().to_string()),
-            );
-            let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["OK"], cx);
-            cx.background_spawn(answer).detach();
-        }
+        AddRoot::ContainsRoot(_) => subfolder_exists(folder, window, cx),
     }
+}
+
+/// `FolderAsWorspaceSubfolderExists` (fb:1079-1085): `folder` holds a root already.
+fn subfolder_exists(folder: &Path, window: &mut Window, cx: &mut App) {
+    let (title, detail) = crate::localization::message(
+        cx,
+        "FolderAsWorspaceSubfolderExists",
+        "Folder as Workspace adding folder problem",
+        "A sub-folder of the folder you want to add exists.\nPlease remove its root from the panel before you add folder \"$STR_REPLACE$\".",
+        0,
+        Some(&folder.display().to_string()),
+    );
+    let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["OK"], cx);
+    cx.background_spawn(answer).detach();
 }
 
 pub struct FolderPanel {
@@ -374,6 +557,8 @@ pub struct FolderPanel {
     /// The files of the drag in progress, if it came from Finder (FAW-DROP-1).
     dragged: Rc<RefCell<Vec<PathBuf>>>,
     position: DockPosition,
+    /// Launched in this run ([`launched`]).
+    launched: bool,
     _events: Subscription,
 }
 
@@ -396,6 +581,7 @@ impl FolderPanel {
             workspace,
             dragged: Rc::default(),
             position: DockPosition::Left,
+            launched: false,
             _events: events,
         }
     }

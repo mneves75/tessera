@@ -537,7 +537,7 @@ fn read(tree: &Tree, id: u64) -> Result<Session, FormatError> {
 
 /// The expanded paths of a root the reader keeps (`Parameters.cpp:3725-3743`): non-empty, under
 /// the root and not seen before, ignoring case.
-fn kept_paths(folder: &str, paths: &[&str]) -> Vec<bool> {
+pub(super) fn kept_paths(folder: &str, paths: &[&str]) -> Vec<bool> {
     let root = folder.to_lowercase();
     let mut seen = std::collections::HashSet::new();
     paths

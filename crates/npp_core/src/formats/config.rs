@@ -921,6 +921,7 @@ enum Top {
     FindHistory,
     History,
     ProjectPanels,
+    FileBrowser,
     ColumnEditor,
     /// A node of the source tree, kept as written.
     Other(usize),
@@ -948,6 +949,9 @@ pub struct Config {
     /// `<ColumnEditor>`: the Column Editor's fields; `None` while the file has none and the
     /// dialog has not been used, so the section is not added.
     pub column_editor: Option<crate::column_editor::Params>,
+    /// `<FileBrowser>`: Folder as Workspace's roots for the next launch (`feedFileBrowserParameters`,
+    /// `writeFileBrowserSettings`); `None` while the file has none and the panel was not used.
+    pub file_browser: Option<super::session::FileBrowser>,
     /// `auto-insert`'s `<UserDefinePair open close>`, as characters 0–127.
     pub matched_pairs: Vec<(u8, u8)>,
     source: Tree,
@@ -966,6 +970,7 @@ impl Default for Config {
             recent_files: Vec::new(),
             workspace_files: Default::default(),
             column_editor: None,
+            file_browser: None,
             matched_pairs: Vec::new(),
             source: Tree::with_declaration(),
             layout: Vec::new(),
@@ -996,7 +1001,7 @@ impl Config {
             root_attributes: source.attributes(root).to_vec(),
             ..Config::default()
         };
-        let mut seen = [false; 5];
+        let mut seen = [false; 6];
         for &child in source.children(root) {
             let name = source.element_name(child);
             let top = match name {
@@ -1005,6 +1010,7 @@ impl Config {
                 Some("History") if !seen[2] => Top::History,
                 Some("ProjectPanels") if !seen[3] => Top::ProjectPanels,
                 Some("ColumnEditor") if !seen[4] => Top::ColumnEditor,
+                Some("FileBrowser") if !seen[5] => Top::FileBrowser,
                 _ => Top::Other(child),
             };
             match top {
@@ -1027,6 +1033,10 @@ impl Config {
                 Top::ColumnEditor => {
                     seen[4] = true;
                     config.read_column_editor(&source, child);
+                }
+                Top::FileBrowser => {
+                    seen[5] = true;
+                    config.read_file_browser(&source, child);
                 }
                 Top::Other(_) => {}
             }
@@ -1496,6 +1506,79 @@ impl Config {
         self.column_editor = Some(params);
     }
 
+    /// `feedFileBrowserParameters` (`Parameters.cpp:3785-3830`): a non-empty
+    /// `latestSelectedItem`; each `<root>` with a non-empty `foldername`, its `<expanded path>`s
+    /// kept as the session reader keeps them (non-empty, under the root, once, ignoring case).
+    fn read_file_browser(&mut self, tree: &Tree, element: usize) {
+        use super::session::{BrowserRoot, FileBrowser, kept_paths};
+        let extra = self.extra.entry("FileBrowser").or_default();
+        extra.attributes = tree
+            .attributes(element)
+            .iter()
+            .filter(|(name, _)| name != "latestSelectedItem")
+            .cloned()
+            .collect();
+        let mut browser = FileBrowser {
+            selected_item: tree
+                .attribute(element, "latestSelectedItem")
+                .unwrap_or("")
+                .to_owned(),
+            roots: Vec::new(),
+        };
+        for &child in tree.children(element) {
+            if tree.element_name(child) != Some("root") {
+                extra.children.push(child);
+                continue;
+            }
+            let folder = tree.attribute(child, "foldername").unwrap_or("");
+            if folder.is_empty() {
+                continue;
+            }
+            let paths: Vec<&str> = tree
+                .children_named(child, "expanded")
+                .map(|e| tree.attribute(e, "path").unwrap_or(""))
+                .collect();
+            let expanded = kept_paths(folder, &paths)
+                .into_iter()
+                .zip(paths)
+                .filter(|&(kept, _)| kept)
+                .map(|(_, path)| path.to_owned())
+                .collect();
+            browser.roots.push(BrowserRoot {
+                folder: folder.to_owned(),
+                expanded,
+                ..BrowserRoot::default()
+            });
+        }
+        self.file_browser = Some(browser);
+    }
+
+    /// `writeFileBrowserSettings` (`Parameters.cpp:5677-5720`): with roots, `latestSelectedItem`
+    /// and each root with its expanded paths sorted; with none, an empty element. Upstream sorts
+    /// UTF-16 strings, Tessera UTF-8 ones: the orders differ only between characters past
+    /// U+FFFF and U+E000-U+FFFF, and the reader takes any order.
+    fn write_file_browser(&self, out: &mut Tree, root: usize) {
+        let Some(browser) = &self.file_browser else {
+            return;
+        };
+        let element = out.append_element(Some(root), "FileBrowser");
+        if !browser.roots.is_empty() {
+            out.set_attribute(element, "latestSelectedItem", &browser.selected_item);
+        }
+        self.write_extra_attributes(out, element, "FileBrowser");
+        for entry in &browser.roots {
+            let child = out.append_element(Some(element), "root");
+            out.set_attribute(child, "foldername", &entry.folder);
+            let mut expanded: Vec<&String> = entry.expanded.iter().collect();
+            expanded.sort();
+            for path in expanded {
+                let node = out.append_element(Some(child), "expanded");
+                out.set_attribute(node, "path", path);
+            }
+        }
+        self.write_extra_children(out, element, "FileBrowser");
+    }
+
     /// `writeColumnEditorSettings` (`Parameters.cpp:5554-5644`).
     fn write_column_editor(&self, out: &mut Tree, root: usize) {
         use crate::column_editor::{Base, Leading};
@@ -1573,6 +1656,7 @@ impl Config {
             Top::FindHistory,
             Top::History,
             Top::ProjectPanels,
+            Top::FileBrowser,
             Top::GuiConfigs,
             Top::ColumnEditor,
         ] {
@@ -1588,6 +1672,7 @@ impl Config {
                 out.append_copy(root, &self.source, node);
             }
             Top::ColumnEditor => self.write_column_editor(out, root),
+            Top::FileBrowser => self.write_file_browser(out, root),
             Top::FindHistory => {
                 let element = self.write_entry(out, root, "FindHistory");
                 let lists = [
@@ -2159,6 +2244,63 @@ mod tests {
         assert!(
             at > written.find("</GUIConfigs>").expect("gui"),
             "added last"
+        );
+    }
+
+    /// `<FileBrowser>` is read as `feedFileBrowserParameters` reads it (`Parameters.cpp:
+    /// 3785-3830`: a non-empty `latestSelectedItem`, roots with a `foldername`, expanded paths
+    /// under their root, once each, ignoring case) and written as `writeFileBrowserSettings`
+    /// writes it (`:5677-5720`: `latestSelectedItem` only with roots, each root's expanded paths
+    /// sorted), where it was, its unknown attributes and children kept.
+    #[test]
+    fn file_browser_reads_and_writes_its_roots() {
+        use super::super::session::{BrowserRoot, FileBrowser};
+        let file = br#"<NotepadPlus><History nbMaxFile="10" /><FileBrowser latestSelectedItem="/w/a/x.txt" k="v"><root foldername="/w/a"><expanded path="/w/a/z" /><expanded path="/W/A/b" /><expanded path="/w/a/Z" /><expanded path="/elsewhere" /><expanded path="" /></root><root foldername="" /><root foldername="/w/c" /><other /></FileBrowser><GUIConfigs /></NotepadPlus>"#;
+        let config = Config::parse(file).expect("parse");
+        let root = |folder: &str, expanded: &[&str]| BrowserRoot {
+            folder: folder.into(),
+            expanded: expanded.iter().map(|p| p.to_string()).collect(),
+            ..BrowserRoot::default()
+        };
+        let read = FileBrowser {
+            selected_item: "/w/a/x.txt".into(),
+            roots: vec![root("/w/a", &["/w/a/z", "/W/A/b"]), root("/w/c", &[])],
+        };
+        assert_eq!(config.file_browser, Some(read.clone()));
+        let written = String::from_utf8(config.to_bytes()).expect("utf-8");
+        let at = |needle: &str| written.find(needle).unwrap_or_else(|| panic!("{needle} in {written}"));
+        assert!(at("<History") < at("<FileBrowser") && at("<FileBrowser") < at("<GUIConfigs"));
+        assert!(
+            written.contains(r#"<FileBrowser latestSelectedItem="/w/a/x.txt" k="v">"#),
+            "{written}"
+        );
+        assert!(
+            written.contains(
+                "<root foldername=\"/w/a\">\r\n            <expanded path=\"/W/A/b\" />\r\n            <expanded path=\"/w/a/z\" />"
+            ),
+            "sorted: {written}"
+        );
+        assert!(written.contains("<other />"), "{written}");
+        assert_eq!(
+            Config::parse(written.as_bytes()).expect("again").file_browser,
+            Some(FileBrowser {
+                roots: vec![root("/w/a", &["/W/A/b", "/w/a/z"]), root("/w/c", &[])],
+                ..read
+            })
+        );
+
+        // No roots: an empty element, no `latestSelectedItem` (`:5697`).
+        let mut fresh = Config::default();
+        assert!(!String::from_utf8(fresh.to_bytes()).expect("utf-8").contains("FileBrowser"));
+        fresh.file_browser = Some(FileBrowser {
+            selected_item: "/gone".into(),
+            roots: Vec::new(),
+        });
+        let written = String::from_utf8(fresh.to_bytes()).expect("utf-8");
+        assert!(written.contains("<FileBrowser />"), "{written}");
+        assert!(
+            written.find("<FileBrowser").expect("added") < written.find("<GUIConfigs").expect("gui"),
+            "added after ProjectPanels: {written}"
         );
     }
 
