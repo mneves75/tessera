@@ -17,7 +17,7 @@ mod hide_lines;
 mod instance;
 mod language;
 mod macros;
-mod monitoring;
+pub(crate) mod monitoring;
 mod path_completion;
 mod print;
 mod representations;

@@ -910,7 +910,9 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     let range = painted_range(editor, cx);
     let editor_id = cx.entity_id();
     let runs = cx.update_global::<Highlighter, _>(|highlighter, _| {
-        let lang = doc_lang(&highlighter.documents, id);
+        // Large-file mode paints no styles (`SC_DOCUMENTOPTION_STYLES_NONE`, `Buffer.cpp:997`).
+        let lang =
+            doc_lang(&highlighter.documents, id).filter(|_| !highlighter.documents.is_large(id));
         let unchanged = highlighter.painted.get(&editor_id).is_some_and(|last| {
             last.range == range
                 && last.lang == lang

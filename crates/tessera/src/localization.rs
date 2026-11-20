@@ -250,6 +250,26 @@ const PROMPTS: &[(&str, &str, Source)] = {
             Own("Tessera's settings door refusal; Notepad++ shows none"),
         ),
         (
+            "documents/external_change.rs",
+            "VIEW-EXT-1: the file changed on disk",
+            M(&["DoReloadOrNot", "DoReloadOrNotAndLooseChange"]),
+        ),
+        (
+            "documents/external_change.rs",
+            "VIEW-EXT-1: the file is gone",
+            M(&["DoCloseOrNot"]),
+        ),
+        (
+            "fs.rs",
+            "FILE-BACKUP-1: the copy before a Save failed",
+            M(&["FileBackupFailed"]),
+        ),
+        (
+            "documents/large_file.rs",
+            "Large-file mode: a file past 2 GB",
+            M(&["WantToOpenHugeFile"]),
+        ),
+        (
             "documents.rs",
             "Encoding change: save first, lose undo",
             M(&["SaveCurrentModifWarning", "LoseUndoAbilityWarning"]),

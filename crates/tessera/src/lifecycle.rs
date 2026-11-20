@@ -460,7 +460,12 @@ pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<(
         {
             log::error!("the launch marker: {error}");
         }
-        if !restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await {
+        let clean = restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await;
+        // `Notepad_plus_Window.cpp:436-441`: in snapshot mode every file is checked once.
+        if mode.snapshot {
+            cx.update(crate::documents::external_change::check_all);
+        }
+        if !clean {
             // The next launch asks again.
             log::error!("the last session did not load cleanly; the launch marker stays");
             return;
@@ -656,6 +661,10 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
                 payload.format.clone(),
             )
         });
+        // Large-file mode: no snapshot (`FileManager::backupCurrentBuffer`, `Buffer.cpp:1290`).
+        if documents.is_large(id) {
+            continue;
+        }
         let read = buffer.read(cx);
         if !read.has_unsaved_edits() {
             // Its entry leaves the map now, so the session written below never names it.
@@ -902,10 +911,15 @@ fn current_session(
                 if let Some(page) = page {
                     entry.encoding = i32::try_from(page.number()).unwrap_or(-1);
                 }
-                if let Some(time) = read
-                    .file()
-                    .and_then(|file| file.disk_state().mtime())
-                    .and_then(|mtime| FileTime::from_system_time(mtime.timestamp_for_user()))
+                // The time the document knows (`_timeStamp`), which Zed's watcher may lag.
+                let known = documents.known_time(buffer.entity_id());
+                if let Some(time) = known
+                    .or_else(|| {
+                        read.file()
+                            .and_then(|file| file.disk_state().mtime())
+                            .map(|mtime| mtime.timestamp_for_user())
+                    })
+                    .and_then(FileTime::from_system_time)
                 {
                     entry.original_modified = time;
                 }
@@ -1234,6 +1248,11 @@ async fn open_session(
                         return;
                     };
                     documents.restore_draft(&buffer, text, format, cx);
+                    // VIEW-LAUNCH-1: the file is compared with the time the snapshot recorded.
+                    let recorded = Some(entry.original_modified).filter(|time| time.ticks() != 0);
+                    if let Some(time) = recorded.and_then(|time| time.to_system_time()) {
+                        documents.restored_time(buffer.entity_id(), time);
+                    }
                     if let Some((Some(format), _)) = documents.format_of(&buffer, cx) {
                         lock(&lifecycle.payloads).insert(
                             buffer.entity_id(),
@@ -1634,7 +1653,7 @@ fn write_payload(
 }
 
 /// `localtime(time(0))` (`Buffer.cpp:1328-1331`).
-fn local_time() -> Result<LocalTime> {
+pub(crate) fn local_time() -> Result<LocalTime> {
     // SAFETY: `time` with a null pointer only returns the time.
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     // SAFETY: `tm` is plain data; zeroed is a valid value that `localtime_r` overwrites.
@@ -1794,6 +1813,23 @@ mod tests {
             std::fs::read(&payloads[0]).expect("read"),
             b"one\ntwo\nthree\n"
         );
+    }
+
+    /// Large-file mode: no snapshot (`FileManager::backupCurrentBuffer`, `Buffer.cpp:1290`).
+    #[gpui::test]
+    async fn a_large_document_takes_no_snapshot(cx: &mut TestAppContext) {
+        let rig = rig(&[("big.txt", b"big\n"), ("small.txt", b"small\n")], cx).await;
+        let documents = cx
+            .update(|cx| crate::documents::global(cx))
+            .expect("documents");
+        documents.make_large(rig.buffer(0, cx).entity_id());
+        append(&rig.buffer(0, cx), "more\n", cx);
+        append(&rig.buffer(1, cx), "more\n", cx);
+        snap(cx).await;
+        let payloads = rig.payloads();
+        assert_eq!(payloads.len(), 1, "{payloads:?}");
+        let name = payloads[0].file_name().expect("name").to_string_lossy();
+        assert!(name.starts_with("small.txt@"), "{name}");
     }
 
     #[gpui::test]
@@ -2693,6 +2729,66 @@ mod tests {
         let mut expected = vec![b_payload.clone(), untitled_payload.clone()];
         expected.sort();
         assert_eq!(payloads, expected);
+    }
+
+    /// VIEW-LAUNCH-1 with VIEW-EXT-1 (`Notepad_plus_Window.cpp:436-441`): in snapshot mode a
+    /// file whose time is not the one its snapshot recorded asks the dirty reload question,
+    /// whatever `Auto-detection` says; No keeps the restored edits and the file. A file still at
+    /// its recorded time asks nothing.
+    #[gpui::test]
+    async fn snapshot_launch_asks_about_a_file_changed_since(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, FileTime, Session, SessionFile};
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        prefer("Auto-detection", None, "no", cx);
+        let b = rig.seed("b.txt", b"b\n");
+        let c = rig.seed("c.txt", b"c\n");
+        std::fs::create_dir(rig.backup()).expect("backup");
+        let mtime = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .expect("time")
+        };
+        let mut entries = Vec::new();
+        for (path, recorded) in [(&b, mtime(&b) - Duration::from_secs(60)), (&c, mtime(&c))] {
+            let name = path.file_name().expect("name").to_string_lossy();
+            let payload = rig.backup().join(format!("{name}@2026-11-19_101010"));
+            std::fs::write(&payload, b"edited\n").expect("payload");
+            let mut entry = FileEntry::new(path.to_string_lossy());
+            entry.backup_file_path = payload.to_string_lossy().into_owned();
+            entry.original_modified = FileTime::from_system_time(recorded).expect("time");
+            entries.push(entry);
+        }
+        let mut session = Session::default();
+        session.main_view.files = entries;
+        std::fs::write(
+            rig.session_file(),
+            SessionFile::from(session).to_bytes().expect("bytes"),
+        )
+        .expect("session");
+
+        let restoring = cx.update(|cx| restore_at_launch(false, false, cx));
+        let mut asked = Vec::new();
+        for _ in 0..300 {
+            cx.run_until_parked();
+            if let Some((message, _)) = cx.pending_prompt() {
+                cx.simulate_prompt_answer("No");
+                asked.push(message);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(10));
+        }
+        restoring.await;
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("b.txt"), "{}", asked[0]);
+        assert!(asked[0].contains("lose the changes"), "{}", asked[0]);
+        assert_eq!(rig.text_of(&b, cx), Some(("edited\n".into(), true)));
+        assert_eq!(rig.text_of(&c, cx), Some(("edited\n".into(), true)));
+        assert_eq!(
+            std::fs::read(&b).expect("b"),
+            b"b\n",
+            "the file is untouched"
+        );
     }
 
     /// Closing the last window is Quit (VIEW-WIN-1), so it runs VIEW-QUIT-1's sequence: in

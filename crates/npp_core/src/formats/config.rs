@@ -1948,7 +1948,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "Auto-detection",
-        "kept, no effect yet: VIEW-EXT-1 decides reloads",
+        "applied: window and tab activation check the files it names and ask, reload or go to the end by its value (VIEW-EXT-1, `Parameters.cpp:6169-6196`; `every_auto_detection_value`, `documents::external_change::tests`)",
     ),
     (
         "CheckHistoryFiles",
@@ -1976,13 +1976,16 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "DetectEncoding",
-        "kept, no effect yet: detection always runs (05-encodings)",
+        "applied: `no` turns uchardet off for a document's load (ENC-LOAD-3, `Buffer.cpp:2258-2262`; `detect_encoding_no_skips_uchardet`)",
     ),
     (
         "SaveAllConfirm",
         "kept, no effect yet: Save All saves without asking",
     ),
-    ("NewDocDefaultSettings", "kept, no effect yet"),
+    (
+        "NewDocDefaultSettings",
+        "kept, no effect yet: `addNewDocumentOnStartup` and `useContentAsTabName`",
+    ),
     (
         "langsExcluded",
         "kept, no effect yet: the Language menu shows every language",
@@ -1990,7 +1993,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("Print", "kept, no effect yet: printing is not performed"),
     (
         "Backup",
-        "kept, no effect yet: Tessera keeps no backup copy on save",
+        "applied: `action` 1 copies the file a Save replaces to `<name>.bak` beside it, 2 to `nppBackup/<name>.<time>.bak`, into `dir` when `useCustumDir` (FILE-BACKUP-1, `NppIO.cpp:1794-1877`; `names_and_folders`, `a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`)",
     ),
     (
         "TaskList",
@@ -2047,7 +2050,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "largeFileRestriction",
-        "kept, no effect yet: large-file mode",
+        "applied: a file of `fileSizeMB` or more opens in large-file mode when `isEnabled`: no styling, no snapshot, no backup on save, no language from its content, word wrap off with `deactivateWordWrap`; past 2 GB it asks first unless `suppress2GBWarning` (VIEW-LARGE-1; `a_large_file_turns_its_features_off`, `a_2gb_file_asks_first`)",
     ),
     (
         "multiInst",
@@ -2096,6 +2099,41 @@ const EFFECTS: &[(&str, &str)] = &[
 /// Effects of single fields, before their entry's: the fields Tessera applies, and how
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "NewDocDefaultSettings",
+        Some("lang"),
+        "applied: a new document's language, by `LangType` index; the user language with no `udl` is Normal Text (CFG-APPLY-1, `Buffer.cpp:1812-1849`; `new_documents_take_the_preferred_language_and_code_page`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("udl"),
+        "applied: the user-defined language a new document takes when `lang` is the user language (CFG-APPLY-1, `Buffer.cpp:1816-1847`; `new_documents_take_the_preferred_language_and_code_page`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("codepage"),
+        "applied: a code page other than -1 makes a new document ANSI in it (CFG-APPLY-1, `Buffer.cpp:111-113`; `new_documents_take_the_preferred_language_and_code_page`)",
+    ),
+    (
+        "largeFileRestriction",
+        Some("allowAutoCompletion"),
+        "kept, no effect yet: read into the large-file gate `Documents::allow_auto_completion` (VIEW-LARGE-1), which auto-completion (T3's `autocomplete.rs`) calls once track T4 merges",
+    ),
+    (
+        "largeFileRestriction",
+        Some("allowBraceMatch"),
+        "kept, no effect yet: read into the large-file gate `Documents::allow_brace_match` (VIEW-LARGE-1), which brace matching (T1's `matching.rs`) calls once track T4 merges",
+    ),
+    (
+        "largeFileRestriction",
+        Some("allowSmartHilite"),
+        "kept, no effect yet: read into the large-file gate `Documents::allow_smart_hilite` (VIEW-LARGE-1), which smart highlighting (T1's `smart_highlight.rs`) calls once track T4 merges",
+    ),
+    (
+        "largeFileRestriction",
+        Some("allowClickableLink"),
+        "kept, no effect yet: read into the large-file gate `Documents::allow_clickable_link` (VIEW-LARGE-1), which clickable links (T1's `links.rs`) calls once track T4 merges",
+    ),
     (
         "multiInst",
         Some("folderAsWorkspace"),
@@ -2194,7 +2232,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "NewDocDefaultSettings",
         Some("encoding"),
-        "applied: a new document's encoding (`Buffer.cpp:111`); `codepage` is kept, no effect yet",
+        "applied: a new document's encoding (`Buffer.cpp:111`)",
     ),
     (
         "auto-completion",
