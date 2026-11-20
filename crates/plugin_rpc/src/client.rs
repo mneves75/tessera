@@ -118,9 +118,8 @@ struct Shared {
     /// The open [`Hold`], if any: since when, and the requests it pauses.
     held: Mutex<Option<(Instant, HashSet<u64>)>>,
     hold_max: Duration,
-    /// The plugin's process group: its own pid (`POSIX_SPAWN_SETPGROUP`, `crate::spawn`).
-    group: Option<libc::pid_t>,
-    /// The group has no member left to kill (the first `ESRCH`).
+    /// No repeat of the group kill is due: the group was empty (a kill(2) failed) or its leader
+    /// was reaped.
     group_gone: AtomicBool,
 }
 
@@ -189,18 +188,19 @@ impl Shared {
     /// Kills the plugin's group again, once it has been killed, until no member is left. A child
     /// the plugin was forking as the group was killed can miss that signal (seen: `sleep` left
     /// running with the group's id and the plugin's output open, so the reader never saw it
-    /// close and the exit never came), so the watchdog repeats the kill each poll.
-    fn kill_group_again(&self) {
-        let Some(group) = self.group else { return };
+    /// close and the exit never came), so the watchdog repeats the kill each poll. Sent only
+    /// under the child lock while the leader is unreaped ([`Child::kill_group`]), so the id
+    /// still names this group; never takes `killed` while holding `child` (the f75ffca deadlock).
+    /// Returns whether kill(2) was called and succeeded.
+    fn kill_group_again(&self) -> bool {
         if lock(&self.killed).is_none() || self.group_gone.load(Ordering::SeqCst) {
-            return;
+            return false;
         }
-        // SAFETY: kill(2) takes plain integers. The id is our child's pid, which no other
-        // process or group can take while this group has a member; the first failure (ESRCH,
-        // the group is empty) ends the repeats.
-        if unsafe { libc::kill(-group, libc::SIGKILL) } != 0 {
+        let sent = lock(&self.child).kill_group();
+        if !sent {
             self.group_gone.store(true, Ordering::SeqCst);
         }
+        sent
     }
 }
 
@@ -272,7 +272,6 @@ impl Plugin {
             done: AtomicBool::new(false),
             held: Mutex::new(None),
             hold_max: config.hold_max,
-            group: libc::pid_t::try_from(pid).ok(),
             group_gone: AtomicBool::new(false),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
@@ -544,7 +543,7 @@ fn watch(shared: &Shared) {
         if let Some(method) = late {
             shared.kill(format!("it did not answer {method} in time"));
         }
-        shared.kill_group_again();
+        let _ = shared.kill_group_again();
         thread::sleep(POLL);
     }
 }
