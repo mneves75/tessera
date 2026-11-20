@@ -185,6 +185,8 @@ list together (deviation).
 - Every write goes through `safe_save` (ENC-SAVE-1) and recomputes the HMAC right after
   (SHORT-TRUST-1).
 
+- MODEL-RT-1. The shipped file, `SHORTCUT_XML_CONTENT` decoded from `NppConstants.h:408` in the Notepad++ clone, is Tessera's copy byte for byte, is not rewritten while unchanged, and written anyway is semantically identical to the input except for `writeShortcuts`' own rewrite (the first of each of the five sections removed and a rebuilt one appended in order, so the root's comment comes first and comments inside a section go), and a fixed point: `shipped_model_files_round_trip` (`crates/npp_core/tests/model_round_trips.rs`, run with `TESSERA_NPP_ORACLE=<npp clone>`).
+
 ## Trust (SHORT-TRUST-1)
 
 Notepad++ keeps an HMAC-SHA256 of the file's bytes, keyed by the Windows `MachineGuid`, in

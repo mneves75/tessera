@@ -42,6 +42,12 @@ else
 	json="${json:-$repo/tests.json}"
 fi
 export CARGO_TARGET_DIR="$root/cargo-target"
+# Notepad++'s own test oracles (FunctionList, UrlDetection, xmlValidator, the model files) run
+# when the reference clone is in the main checkout; a worktree shares it from there.
+main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+if [[ -z "${TESSERA_NPP_ORACLE:-}" && -n "$main_checkout" && -d "${main_checkout:h}/.scratch/upstream/npp" ]]; then
+	export TESSERA_NPP_ORACLE="${main_checkout:h}/.scratch/upstream/npp"
+fi
 toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")"
 cargo=(rustup run "$toolchain" cargo)
 cd "$repo" || exit 1
@@ -80,6 +86,7 @@ generated_table() {
 if (( print_plan )); then
 	print "results $json"
 	print "env CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
+	print "env TESSERA_NPP_ORACLE=${TESSERA_NPP_ORACLE:-}"
 else
 	mkdir -p "$root" || exit 1
 	commit="$(git rev-parse HEAD)"
