@@ -1134,7 +1134,9 @@ fn private_folders_and_files_drop_inherited_acls() {
     assert!(status.success(), "chmod +a");
     let backup = root.open_private_dir(Path::new("backup")).expect("made");
     // At each staged file's creation, before a byte: what every staged file there shows.
-    let seen: Arc<Mutex<Vec<(PathBuf, u32, usize, u64)>>> = Arc::default();
+    // Each staged file: its path, mode, ACL entries and size.
+    type Seen = Vec<(PathBuf, u32, usize, u64)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
     let into = seen.clone();
     let folders = [settings.clone(), settings.join("backup")];
     settings::set_hook(Some(Box::new(move |step: Step, _: &Path| {
