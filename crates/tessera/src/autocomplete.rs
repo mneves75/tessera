@@ -265,6 +265,18 @@ pub fn init(cx: &mut App) {
             .detach();
         }
         let weak = cx.entity().downgrade();
+        let list = weak.clone();
+        editor
+            .register_action(move |_: &editor::actions::ConfirmCompletion, window, cx| {
+                list_key(&list, true, window, cx)
+            })
+            .detach();
+        let list = weak.clone();
+        editor
+            .register_action(move |_: &editor::actions::ComposeCompletion, window, cx| {
+                list_key(&list, false, window, cx)
+            })
+            .detach();
         state(cx.entity_id(), cx).borrow_mut().editor = Some(weak);
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
             EditorEvent::InputHandled { text, .. } => {
@@ -536,12 +548,41 @@ fn char_added(editor: &mut Editor, ch: char, cx: &mut Context<Editor>) {
     };
     let state = state(cx.entity_id(), cx);
     let byte = u8::try_from(u32::from(ch)).ok();
+    // `funcParams` off: only a tip already shown follows typing (`AutoCompletion.cpp:1056`).
     let wanted = state.borrow().shown.is_some()
-        || byte == Some(api.start_func)
-        || byte == Some(api.param_separator);
+        || (crate::preferences::auto_completion(cx).func_params
+            && (byte == Some(api.start_func) || byte == Some(api.param_separator)));
     if wanted {
         update_tip(editor, cx);
     }
+}
+
+/// Enter (or Tab) on the list (`SCN_AUTOCSELECTION`, `NppNotification.cpp:630-646`): with
+/// `insertSelectedItemUseENTER` (`_TAB`) off, the key closes the list and does its own work, a
+/// new line (a tab); a list opened with typing completion off (`autoCAction` 0) takes both keys.
+/// Zed's own confirm runs otherwise, as this listener comes before it and propagates.
+fn list_key(editor: &WeakEntity<Editor>, enter: bool, window: &mut Window, cx: &mut App) {
+    let preferences = crate::preferences::auto_completion(cx);
+    let inserts = if enter {
+        preferences.enter_inserts
+    } else {
+        preferences.tab_inserts
+    };
+    if inserts || preferences.typing.is_none() {
+        cx.propagate();
+        return;
+    }
+    let Some(editor) = editor.upgrade() else {
+        return;
+    };
+    editor.update(cx, |editor, cx| {
+        editor.dismiss_menus_and_popups(false, window, cx);
+        if enter {
+            editor.newline(&editor::actions::Newline, window, cx);
+        } else {
+            editor.tab(&editor::actions::Tab, window, cx);
+        }
+    });
 }
 
 /// A caret that leaves the tip's row, or goes before where it opened, closes it: Scintilla's

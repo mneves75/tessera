@@ -329,6 +329,31 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            // Insert Selection and the hint (`preference.rc:492`, `:500-501`).
+            check(
+                6870,
+                "TAB",
+                AC,
+                Some("insertSelectedItemUseTAB"),
+                "yes",
+                "no",
+            ),
+            check(
+                6871,
+                "ENTER",
+                AC,
+                Some("insertSelectedItemUseENTER"),
+                "yes",
+                "no",
+            ),
+            check(
+                6815,
+                "Function parameters hint on input",
+                AC,
+                Some("funcParams"),
+                "yes",
+                "no",
+            ),
             // Auto-Insert (`preference.rc:503-509`, EDIT-PAIR-1).
             check(6852, " (", AI, Some("parentheses"), "yes", "no"),
             check(6853, " [", AI, Some("brackets"), "yes", "no"),
@@ -574,12 +599,8 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Backup", 6309) => config::effect("RememberLastSession", None),
         ("Backup", 6825) => config::effect("KeepSessionAbsentFileEntries", None),
         ("Backup", _) => config::effect("Backup", None),
-        ("AutoCompletion", 6869..=6871) => {
-            "Not performed: Zed's completion list takes Tab and Enter both."
-        }
-        ("AutoCompletion", 6872 | 6815) => {
-            "Not performed: the brief list and the parameter hints while typing are not wired (EDIT-AC-1)."
-        }
+        ("AutoCompletion", 6869) => "The group of the TAB and ENTER boxes, which set the keys.",
+        ("AutoCompletion", 6872) => "Not performed: the brief list is not wired (EDIT-AC-1).",
         ("MultiInstance", 6152..=6154) => config::effect("multiInst", None),
         ("MultiInstance", 6175) => config::effect("insertDateTime", Some("reverseDefaultOrder")),
         ("MultiInstance", 6182..=6190) => {

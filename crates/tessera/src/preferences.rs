@@ -281,6 +281,12 @@ pub struct AutoCompletion {
     /// `triggerFromNbChar`: the word's length that opens it.
     pub from_len: usize,
     pub ignore_numbers: bool,
+    /// `insertSelectedItemUseENTER` and `_TAB`: the key inserts the list's selection
+    /// (`NppNotification.cpp:630-646`).
+    pub enter_inserts: bool,
+    pub tab_inserts: bool,
+    /// `funcParams`: typing `(` or a separator shows the call tip (`AutoCompletion.cpp:1056`).
+    pub func_params: bool,
 }
 
 /// The views' word characters: `wordCharList useDefault` and `charsAdded`
@@ -333,6 +339,9 @@ pub fn auto_completion(cx: &App) -> AutoCompletion {
         },
         from_len: get("triggerFromNbChar", "1").parse().unwrap_or(1),
         ignore_numbers: get("autoCIgnoreNumbers", "yes") == "yes",
+        enter_inserts: get("insertSelectedItemUseENTER", "yes") == "yes",
+        tab_inserts: get("insertSelectedItemUseTAB", "yes") == "yes",
+        func_params: get("funcParams", "yes") == "yes",
     }
 }
 

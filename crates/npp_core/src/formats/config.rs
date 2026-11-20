@@ -2226,6 +2226,21 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         Some("autoCIgnoreNumbers"),
         "applied: EDIT-AC-1's \"Ignore numbers\"",
     ),
+    (
+        "auto-completion",
+        Some("insertSelectedItemUseENTER"),
+        "applied: off, Enter on the list types a new line (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`)",
+    ),
+    (
+        "auto-completion",
+        Some("insertSelectedItemUseTAB"),
+        "applied: off, Tab on the list types a tab (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`)",
+    ),
+    (
+        "auto-completion",
+        Some("funcParams"),
+        "applied: off, typing shows no call tip (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`)",
+    ),
 ];
 
 /// What Tessera does with a field: its own effect, else its entry's (CFG-APPLY-1). The field

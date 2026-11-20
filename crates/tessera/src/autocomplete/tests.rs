@@ -568,3 +568,68 @@ async fn auto_insert_closes_an_html_tag(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(with_caret(&editor, cx), "<div>|</div>");
 }
+
+/// `insertSelectedItemUseENTER` and `_TAB` off: the key closes the list and types a new line or
+/// a tab (`NppNotification.cpp:630-646`); on, it inserts the selection. `funcParams` off: `(`
+/// shows no tip (`AutoCompletion.cpp:1056`).
+#[gpui::test]
+async fn list_keys_and_hints_follow_config_xml(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "", cx).await;
+    cx.update(|cx| {
+        cx.bind_keys([
+            KeyBinding::new("enter", editor::actions::Newline, Some("Editor")),
+            KeyBinding::new("tab", editor::actions::Tab, Some("Editor")),
+            KeyBinding::new(
+                "enter",
+                editor::actions::ConfirmCompletion { item_ix: None },
+                Some("Editor && showing_completions"),
+            ),
+            KeyBinding::new(
+                "tab",
+                editor::actions::ComposeCompletion::default(),
+                Some("Editor && showing_completions"),
+            ),
+        ]);
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-completion", Some("insertSelectedItemUseENTER"), "no"));
+        assert!(preferences.change("auto-completion", Some("insertSelectedItemUseTAB"), "no"));
+        assert!(preferences.change("auto-completion", Some("funcParams"), "no"));
+    });
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let text = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, cx| editor.text(cx));
+    cx.simulate_input("fop");
+    cx.run_until_parked();
+    assert!(
+        !editor.read_with(cx, |editor, _| words(editor)).is_empty(),
+        "a list"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(text(cx), "fop\n", "Enter types a new line");
+    assert!(
+        editor.read_with(cx, |editor, _| words(editor)).is_empty(),
+        "the list closed"
+    );
+    cx.simulate_input("fop");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(text(cx), "fop\nfop\t", "Tab types a tab");
+    cx.simulate_input("fopen(");
+    cx.run_until_parked();
+    let shown = cx.update(|_, cx| state(editor.entity_id(), cx).borrow().shown.is_some());
+    assert!(!shown, "no tip on (");
+    cx.update(|_, cx| {
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-completion", Some("insertSelectedItemUseENTER"), "yes"));
+    });
+    cx.simulate_input("\nfop");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        text(cx).ends_with("\nfopen"),
+        "Enter inserts: {:?}",
+        text(cx)
+    );
+}

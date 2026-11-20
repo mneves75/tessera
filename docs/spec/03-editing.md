@@ -1173,6 +1173,14 @@ and `sql.xml`.
     defaults, also after Function Completion. The list
     has no function and keyword icons. Clicking the tip's arrows does not cycle it
     (`SCN_CALLTIPCLICK`); the commands do.
+  - Insert Selection keys. With `config.xml`'s `insertSelectedItemUseENTER` (`_TAB`) off, Enter
+    (Tab) on the list closes it and types a new line (a tab) instead of inserting the selection;
+    with `autoCAction` 0 a list opened by a command takes both keys
+    (`NppNotification.cpp:630-646`). With `funcParams` off, typing `(` or a separator shows no
+    tip; one already shown follows typing, and Function Parameters Hint still shows it
+    (`AutoCompletion.cpp:1056`). Tessera: a listener on Zed's `ConfirmCompletion` and
+    `ComposeCompletion` that runs before Zed's (`autocomplete::list_key`; test
+    `list_keys_and_hints_follow_config_xml`).
 
 ## Auto-insert (EDIT-PAIR-1)
 
