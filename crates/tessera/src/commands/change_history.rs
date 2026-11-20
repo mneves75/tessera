@@ -44,8 +44,10 @@ pub(crate) fn init(cx: &mut gpui::App) {
             .0
             .entry(buffer.entity_id())
             .or_insert(snapshot);
-        // The margin follows every edit, save and reload of the document.
-        cx.subscribe(&buffer, |editor, buffer, event: &BufferEvent, cx| {
+        // The margin follows every edit, save and reload of the document, repainted once the
+        // event's effects settle: painting inside the buffer's event leaves a reinterpreted
+        // document read-only (`character_set_recovers_an_undecodable_file`).
+        cx.subscribe(&buffer, |_, buffer, event: &BufferEvent, cx| {
             if matches!(
                 event,
                 BufferEvent::Edited { .. }
@@ -53,7 +55,12 @@ pub(crate) fn init(cx: &mut gpui::App) {
                     | BufferEvent::Reloaded
                     | BufferEvent::DirtyChanged
             ) {
-                paint(editor, &buffer, cx);
+                let editor = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    editor
+                        .update(cx, |editor, cx| paint(editor, &buffer, cx))
+                        .ok();
+                });
             }
         })
         .detach();
