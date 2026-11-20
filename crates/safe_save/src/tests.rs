@@ -2350,34 +2350,37 @@ fn a_negative_dev_t_is_one_identity() {
 /// refused.
 #[test]
 fn trash_entry_moves_only_a_listed_folder() {
+    use std::os::fd::AsFd as _;
     let tmp = temp();
     let base = fs::canonicalize(tmp.path()).expect("real");
     let (folder, trash) = (base.join("plugins"), base.join("Trash"));
     fs::create_dir_all(folder.join("p")).expect("p");
     fs::write(folder.join("p").join("f"), "x").expect("f");
     fs::create_dir_all(trash.join("p")).expect("taken");
-    assert_eq!(
-        trash_entry(&folder, "p", &trash).expect("moved"),
-        trash.join("p 2")
-    );
+    let open_folder = |path: &Path| {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+            .open(path)
+    };
+    let opened = open_folder(&folder).expect("the folder");
+    let moving = |name: &str| trash_entry(opened.as_fd(), &folder, name, &trash);
+    assert_eq!(moving("p").expect("moved"), trash.join("p 2"));
     assert_eq!(read(&trash.join("p 2").join("f")), "x");
     assert!(trash.join("p").is_dir(), "the taken name kept its entry");
 
     for name in ["missing", "..", "a/b", ""] {
-        assert!(trash_entry(&folder, name, &trash).is_err(), "{name:?}");
+        assert!(moving(name).is_err(), "{name:?}");
     }
     fs::create_dir_all(base.join("elsewhere")).expect("dir");
     symlink(base.join("elsewhere"), folder.join("link")).expect("link");
-    assert!(
-        trash_entry(&folder, "link", &trash).is_err(),
-        "a link entry"
-    );
+    assert!(moving("link").is_err(), "a link entry");
     assert!(base.join("elsewhere").is_dir());
 
     fs::create_dir_all(base.join("real").join("q")).expect("q");
     symlink(base.join("real"), base.join("linked")).expect("link");
     assert!(
-        trash_entry(&base.join("linked"), "q", &trash).is_err(),
+        open_folder(&base.join("linked")).is_err(),
         "a linked folder"
     );
     assert!(base.join("real").join("q").is_dir(), "nothing moved");

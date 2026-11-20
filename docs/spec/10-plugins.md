@@ -195,9 +195,11 @@ Test: the exit test (Hang killed mid-request, the editor still edits).
 
 Lists every installed folder with its state (Running, Enabled, Disabled, Stopped with the reason,
 Not valid with the reason) and *Enable*/*Disable* and *Remove*. A folder's name is the one in the
-plugins folder's listing, never one taken from an error. Remove asks, disables, and moves the
-folder to the Trash by descriptor (`safe_save::trash_entry`): the plugins folder and the Trash are
-opened with no link anywhere in their paths, the name must be in the folder's own listing and a
+plugins folder's listing, never one taken from an error. Remove asks, opens the plugins folder
+once with no link anywhere in its path before anything is written, disables (the enable record is
+written through that descriptor: `Config` and the new file opened from it, no path walked again)
+and moves the folder to the Trash from the same descriptor (`safe_save::trash_entry`): the Trash
+is opened with no link anywhere in its path, the name must be in the folder's own listing and a
 real folder, and one `renameatx_np(RENAME_EXCL)` moves it, so nothing in the Trash is replaced
 (a taken name gets " 2", " 3"). Tests: `a_folder_is_named_by_the_listing`,
 `remove_moves_only_the_listed_entry`, `trash_entry_moves_only_a_listed_folder`. Notepad++'s Available and Updates tabs download a

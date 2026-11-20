@@ -90,6 +90,17 @@ fn open_no_follow(path: &Path) -> Result<File, FolderError> {
     Ok(file)
 }
 
+/// Opens the plugins folder `root` with no link anywhere in its path (`O_NOFOLLOW_ANY`): the
+/// checked descriptor the enable record is written through and Remove moves from.
+pub fn open_root(root: &Path) -> Result<File, FolderError> {
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+        .open(root)
+        .map_err(io_error(root))?;
+    Ok(dir)
+}
+
 /// Reads at most `limit` bytes of a regular file that is not a link.
 pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, FolderError> {
     let file = open_no_follow(path)?;
@@ -571,32 +582,78 @@ impl Enabled {
         }
     }
 
-    /// Writes the record: a new file renamed over the old one, so a reader sees one or the other.
+    /// Writes the record into `root` opened with no link anywhere in its path ([`open_root`]):
+    /// a new file renamed over the old one, so a reader sees one or the other.
     pub fn save(&self, root: &Path) -> Result<(), FolderError> {
-        let dir = root.join("Config");
-        fs::create_dir_all(&dir).map_err(io_error(&dir))?;
-        real_dir(root)?;
-        real_dir(&dir)?;
-        let path = Self::path(root);
-        let staged = dir.join(format!(".{RECORD}.{}", std::process::id()));
-        let json = serde_json::to_vec_pretty(&self.0).map_err(|e| FolderError::Io {
+        let dir = open_root(root)?;
+        self.save_at(&dir, root)
+    }
+
+    /// Writes the record through `root`, a descriptor of the plugins folder from [`open_root`]
+    /// (`shown` is its path, for messages): `Config` is made or opened from it without following
+    /// a link, and the new file is written and renamed inside that descriptor, so no path is
+    /// walked again (main session decision 7, 2026-11-19).
+    pub fn save_at(&self, root: &File, shown: &Path) -> Result<(), FolderError> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd as _, FromRawFd as _};
+        let path = Self::path(shown);
+        let failed = |source: io::Error| FolderError::Io {
             path: path.clone(),
-            source: io::Error::other(e),
-        })?;
-        let write = || -> io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&staged)?;
-            file.write_all(&json)?;
-            file.sync_all()?;
-            fs::rename(&staged, &path)
+            source,
         };
-        write().map_err(|source| {
-            fs::remove_file(&staged).ok();
-            FolderError::Io { path, source }
-        })
+        let c = |name: &str| CString::new(name).map_err(|e| failed(io::Error::other(e)));
+        let json = serde_json::to_vec_pretty(&self.0).map_err(|e| failed(io::Error::other(e)))?;
+        let (config, staged, record) = (
+            c("Config")?,
+            c(&format!(".{RECORD}.{}", std::process::id()))?,
+            c(RECORD)?,
+        );
+        let check = |code: libc::c_int| {
+            if code < 0 {
+                Err(failed(io::Error::last_os_error()))
+            } else {
+                Ok(code)
+            }
+        };
+        // SAFETY: plain syscalls on descriptors this function owns or borrows, with
+        // NUL-terminated names that live across each call.
+        unsafe {
+            if libc::mkdirat(root.as_raw_fd(), config.as_ptr(), 0o700) != 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(failed(error));
+                }
+            }
+            let dir = check(libc::openat(
+                root.as_raw_fd(),
+                config.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            ))?;
+            let dir = File::from_raw_fd(dir);
+            let out = check(libc::openat(
+                dir.as_raw_fd(),
+                staged.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            ))?;
+            let mut out = File::from_raw_fd(out);
+            let written = out
+                .write_all(&json)
+                .and_then(|()| out.sync_all())
+                .map_err(failed)
+                .and_then(|()| {
+                    check(libc::renameat(
+                        dir.as_raw_fd(),
+                        staged.as_ptr(),
+                        dir.as_raw_fd(),
+                        record.as_ptr(),
+                    ))
+                });
+            if written.is_err() {
+                libc::unlinkat(dir.as_raw_fd(), staged.as_ptr(), 0);
+            }
+            written.map(drop)
+        }
     }
 
     /// At every start, under the store lock and right before the spawn: `folder`'s private copy

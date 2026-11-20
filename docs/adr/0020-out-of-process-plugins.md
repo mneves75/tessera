@@ -123,8 +123,9 @@ plugin. A run is one start, with an id never reused.
 - A plugin crash or hang never takes the editor down; unloading is a process exit.
 - A Notepad++ plugin must be rewritten against `tessera-plugin/1`; no DLL is loaded.
 - New local side effects, added to ADR 0011's list: an enabled plugin's process starts when the
-  first window opens; `sandbox-exec` runs it; Plugins Admin writes `tessera-enabled.json` and
-  moves a removed plugin's folder to the Trash.
+  first window opens; `sandbox-exec` runs it; Plugins Admin writes `tessera-enabled.json` (through a
+  descriptor of the plugins folder opened with no link in its path) and moves a removed plugin's
+  folder to the Trash from that same descriptor.
 - New local side effect: Enable writes the plugin's private copy under `<data>/plugins`, and
   Disable deletes it.
 - Seatbelt (`sandbox-exec`) is deprecated: its manual page says DEPRECATED. It is still present

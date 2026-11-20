@@ -885,6 +885,16 @@ async fn remove_moves_only_the_listed_entry(cx: &mut TestAppContext) {
         decoy.join("plugins").join("upper").is_dir(),
         "nothing elsewhere moved"
     );
+    // Main session decision 7: the record is written through the same checked descriptor walk,
+    // so the link redirected no write either.
+    assert!(
+        !decoy
+            .join("plugins")
+            .join("Config")
+            .join(folder::RECORD)
+            .exists(),
+        "the enable record was written through the linked ancestor"
+    );
 
     let removed = removing(cx, "upper").expect("removed");
     assert_eq!(removed, trash.join("upper"));

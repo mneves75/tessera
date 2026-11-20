@@ -1381,13 +1381,23 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
 /// Disables `folder`: the record forgets it, its process is told to shut down and stopped
 /// (unload is a process exit), and its private copy is deleted.
 pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
+    let root = cx
+        .try_global::<Plugins>()
+        .map(|plugins| plugins.root.clone())
+        .context("no plugins")?;
+    disable_at(folder, &folder::open_root(&root)?, cx)
+}
+
+/// [`disable`], writing the record through `root`, the plugins folder's checked descriptor
+/// ([`folder::open_root`]).
+fn disable_at(folder: &str, root: &std::fs::File, cx: &mut App) -> anyhow::Result<()> {
     let copy = cx
         .try_global::<Plugins>()
         .map(|plugins| plugins.store.join(folder));
     let plugin = cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.enabled.disable(folder);
         plugins.forget(folder);
-        plugins.enabled.save(&plugins.root)?;
+        plugins.enabled.save_at(root, &plugins.root)?;
         let slot = plugins.slot(folder);
         anyhow::Ok(slot.and_then(|slot| {
             slot.generation = next_run();
@@ -1419,23 +1429,29 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Disables `folder` and moves its folder to the Trash by descriptor (red team P2): the entry
-/// named in the plugins folder's own listing, through a descriptor of that folder opened with no
-/// link in its path, never replacing anything in the Trash ([`safe_save::trash_entry`]).
-/// Returns where it went.
+/// Disables `folder` and moves its folder to the Trash by descriptor (red team P2): the plugins
+/// folder is opened once with no link in its path, before anything is written; the enable record
+/// is written through that descriptor and the entry named in its own listing is moved from it,
+/// never replacing anything in the Trash ([`safe_save::trash_entry`]; main session decision 7,
+/// 2026-11-19). Returns where it went.
 pub(crate) fn remove(folder: &str, cx: &mut App) -> gpui::Task<anyhow::Result<PathBuf>> {
-    if let Err(e) = disable(folder, cx) {
-        return gpui::Task::ready(Err(e));
-    }
     let Some((root, trash)) = cx
         .try_global::<Plugins>()
         .map(|plugins| (plugins.root.clone(), plugins.home.join(".Trash")))
     else {
         return gpui::Task::ready(Err(anyhow!("no plugins")));
     };
+    let dir = match folder::open_root(&root) {
+        Ok(dir) => dir,
+        Err(e) => return gpui::Task::ready(Err(e.into())),
+    };
+    if let Err(e) = disable_at(folder, &dir, cx) {
+        return gpui::Task::ready(Err(e));
+    }
     let folder = folder.to_owned();
     let moving = cx.background_spawn(async move {
-        safe_save::trash_entry(&root, &folder, &trash)
+        use std::os::fd::AsFd as _;
+        safe_save::trash_entry(dir.as_fd(), &root, &folder, &trash)
             .with_context(|| format!("{folder} was not moved to the Trash"))
     });
     cx.spawn(async move |cx| {
