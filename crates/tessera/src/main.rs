@@ -518,10 +518,11 @@ fn confine_folders(cx: &mut gpui::App) {
     cx.set_global(project::git_store::NoRepositories);
 }
 
-/// A `git` Zed still runs on a repository enclosing an opened file never fetches the objects a
-/// partial clone left out from its remote (ADR 0011). Called before any other thread starts.
+/// Defense in depth: Zed's git store tracks no repository, but should any other path start
+/// `git`, it never fetches the objects a partial clone left out from its remote (ADR 0011).
 fn forbid_git_lazy_fetch() {
-    // SAFETY: `main` calls this before it starts a thread, so nothing reads the environment.
+    // SAFETY: called before any thread starts, so nothing reads or writes the environment
+    // concurrently.
     unsafe { std::env::set_var("GIT_NO_LAZY_FETCH", "1") };
 }
 
