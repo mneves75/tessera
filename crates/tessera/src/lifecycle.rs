@@ -618,38 +618,19 @@ pub fn load_session(
         let (bytes, _) = safe_save::read_bound(&path)?;
         let file = SessionFile::parse(&bytes)
             .map_err(|error| anyhow::anyhow!("{} is not a session: {error}", path.display()))?;
-        let roots: Vec<PathBuf> = file
+        let browser = file
             .session
             .file_browser
-            .iter()
-            .flat_map(|browser| &browser.roots)
-            .map(|root| PathBuf::from(&root.folder))
-            .collect();
+            .clone()
+            .filter(|browser| !browser.roots.is_empty());
         open_session(file.session, workspace.clone(), Restore::default(), cx).await?;
-        // NppIO.cpp:2829-2835: a user's session file with roots shows Folder as Workspace with
-        // exactly those roots (`launchFileBrowser` from scratch, Notepad_plus.cpp:7797-7807); a
-        // root that is not a folder is left out (`add_folder`). session.xml's roots live in
-        // config.xml instead (`writeFileBrowserSettings`, Parameters.cpp:5677).
-        if !roots.is_empty() {
+        // NppIO.cpp:2829-2835: a user's session file with roots launches Folder as Workspace
+        // from scratch with them, its selected item and expanded folders (`launchFileBrowser`,
+        // Notepad_plus.cpp:7752-7826). session.xml's roots live in config.xml instead
+        // (`writeFileBrowserSettings`, Parameters.cpp:5677).
+        if let Some(browser) = browser {
             workspace.update_in(cx, |workspace, window, cx| {
-                let project = workspace.project().clone();
-                let old: Vec<_> = project
-                    .read(cx)
-                    .visible_worktrees(cx)
-                    .map(|worktree| worktree.read(cx).id())
-                    .collect();
-                project.update(cx, |project, cx| {
-                    for id in old {
-                        project.remove_worktree(id, cx);
-                    }
-                });
-                use crate::panels::folder_workspace::FolderPanel;
-                if !crate::panels::is_shown::<FolderPanel>(workspace, cx) {
-                    workspace.open_panel::<FolderPanel>(window, cx);
-                }
-                for root in &roots {
-                    crate::panels::folder_workspace::add_folder(workspace, root, window, cx);
-                }
+                crate::panels::folder_workspace::launch(workspace, &browser, window, cx)
             })?;
         }
         Ok(())

@@ -354,22 +354,19 @@ fn save_session(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     let project = workspace.project().clone();
     let lister = DirectoryLister::Local(project.clone(), project.read(cx).fs().clone());
     let chosen = workspace.prompt_for_new_path(lister, None, window, cx);
-    let roots: Option<Vec<String>> =
+    // NppIO.cpp:2938-2956: while the panel is shown, its roots, selected item and expanded
+    // folders.
+    let shown_browser =
         crate::panels::is_shown::<crate::panels::folder_workspace::FolderPanel>(workspace, cx)
-            .then(|| {
-                project
-                    .read(cx)
-                    .visible_worktrees(cx)
-                    .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
-                    .collect()
-            });
+            .then(|| crate::panels::folder_workspace::browser(workspace, cx))
+            .flatten();
     let saved = cx.spawn_in(window, async move |_, cx| {
         let Some(path) = chosen.await.ok().flatten().into_iter().flatten().next() else {
             return anyhow::Ok(());
         };
         let approved = safe_save::FileBinding::destination(&path);
-        let file_browser = match roots {
-            Some(roots) => {
+        let file_browser = match shown_browser {
+            Some(browser) => {
                 let answer = cx.update(|window, cx| {
                     window.prompt(
                         gpui::PromptLevel::Info,
@@ -379,16 +376,7 @@ fn save_session(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                         cx,
                     )
                 })?;
-                (answer.await == Ok(1)).then(|| npp_core::formats::session::FileBrowser {
-                    selected_item: String::new(),
-                    roots: roots
-                        .into_iter()
-                        .map(|folder| npp_core::formats::session::BrowserRoot {
-                            folder,
-                            ..Default::default()
-                        })
-                        .collect(),
-                })
+                (answer.await == Ok(1)).then_some(browser)
             }
             None => None,
         };
@@ -1421,9 +1409,12 @@ pub(super) mod tests {
         let a = root.join("a.txt");
         std::fs::write(&a, "alpha").expect("seed");
         let browsed = root.join("project");
-        std::fs::create_dir(&browsed).expect("folder");
+        std::fs::create_dir_all(browsed.join("sub")).expect("folder");
+        let chosen_file = browsed.join("sub").join("f.txt");
+        std::fs::write(&chosen_file, "f").expect("seed");
         let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
         add_browser_root(cx, window, &workspace, &browsed);
+        select_in_browser(cx, &workspace, &chosen_file);
         for (answer_with, want) in [("Yes", true), ("No", false)] {
             let session = root.join(format!("{answer_with}.session"));
             run(cx, window, &workspace, "IDM_FILE_SAVESESSION");
@@ -1439,9 +1430,19 @@ pub(super) mod tests {
             let roots: Option<Vec<String>> = written
                 .session
                 .file_browser
+                .clone()
                 .map(|browser| browser.roots.into_iter().map(|r| r.folder).collect());
             if want {
                 assert_eq!(roots, Some(vec![browsed.to_string_lossy().into_owned()]));
+                // NppIO.cpp:2940-2955: the selected item and each root's expanded folders.
+                let browser = written.session.file_browser.clone().expect("browser");
+                assert_eq!(browser.selected_item, chosen_file.to_string_lossy());
+                assert!(
+                    browser.roots[0]
+                        .expanded
+                        .contains(&browsed.join("sub").to_string_lossy().into_owned()),
+                    "{browser:?}"
+                );
             } else {
                 assert_eq!(roots, None, "{answer_with}");
             }
@@ -1462,24 +1463,35 @@ pub(super) mod tests {
         std::fs::write(&a, "a").expect("seed");
         let (before, saved) = (root.join("before"), root.join("saved"));
         std::fs::create_dir(&before).expect("folder");
-        std::fs::create_dir(&saved).expect("folder");
+        let (open, closed) = (saved.join("open"), saved.join("closed"));
+        std::fs::create_dir_all(&open).expect("folder");
+        std::fs::create_dir_all(&closed).expect("folder");
+        let chosen = open.join("f.txt");
+        std::fs::write(&chosen, "f").expect("seed");
         let mut session = Session::default();
         session.main_view.files = vec![FileEntry::new(a.to_string_lossy())];
         let folder = |path: &std::path::Path| BrowserRoot {
             folder: path.to_string_lossy().into_owned(),
             ..BrowserRoot::default()
         };
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
         session.file_browser = Some(FileBrowser {
-            selected_item: String::new(),
-            roots: vec![folder(&saved), folder(&root.join("gone"))],
+            selected_item: text(&chosen),
+            roots: vec![
+                BrowserRoot {
+                    expanded: vec![text(&saved), text(&open)],
+                    ..folder(&saved)
+                },
+                folder(&root.join("gone")),
+            ],
         });
         let file = root.join("work.session");
         std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
         let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&x)).await;
         add_browser_root(cx, window, &workspace, &before);
         run(cx, window, &workspace, "IDM_FILE_LOADSESSION");
-        let chosen = file.clone();
-        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+        let picked = file.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
         let want = vec![saved.to_string_lossy().into_owned()];
         assert!(
             reached(cx, |cx| browser_roots(cx, &workspace) == want),
@@ -1489,6 +1501,15 @@ pub(super) mod tests {
         assert!(workspace.read_with(cx, |workspace, cx| {
             crate::panels::is_shown::<crate::panels::folder_workspace::FolderPanel>(workspace, cx)
         }));
+        // Notepad_plus.cpp:7803-7820: the listed folders expanded, every other folded, the
+        // selected item selected.
+        assert!(
+            reached(cx, |cx| browser_view(cx, &workspace).0.as_deref() == Some(chosen.as_path())),
+            "{:?}",
+            browser_view(cx, &workspace)
+        );
+        let (_, expanded) = browser_view(cx, &workspace);
+        assert!(expanded.contains(&open) && !expanded.contains(&closed), "{expanded:?}");
     }
 
     /// NppIO.cpp:2494-2850 with snapshot mode off: Load Session opens every listed file that

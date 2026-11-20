@@ -204,7 +204,8 @@ payloads. Tests (plan ticket 4): `read_only_document_with_edits_is_snapshotted`,
   kept, as upstream's new document keeps none. The File Browser is written when the model has
   one (`_includeFileBrowser` is the caller's, `NppIO.cpp:2937`); its expanded paths keep file
   order, where upstream's `unordered_set` has none. Save Session fills it with the Folder as
-  Workspace roots when the user asks, and Load Session restores them (07-panels, FAW-SESSION-1);
+  Workspace roots, selected item and expanded folders when the user asks, and Load Session
+  restores them (07-panels, FAW-SESSION-1);
   session.xml never carries it, as in Notepad++ (`config.xml` keeps those roots).
 - SES-READ-1 in Tessera (`session::load`): the primary when it parses, else the backup when it
   parses, else the primary's error; an absent primary with a readable backup reads the backup
