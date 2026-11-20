@@ -164,11 +164,11 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 | CHAR-ROW-1 | 256 rows of Value, Hex (two upper-case digits), Character (NULL to US and Space for 0-32, DEL for 127, else the byte decoded in the code page), HTML Name, HTML Decimal and HTML Hexadecimal; the HTML columns only for `CP_ACP` and 1252: 32-126 and 160-255 numbered as themselves except `-` (U+2212), 128-159 by their Unicode values where 1252 has one | acp:55-67, alv:43-126, :128-447, :449-514, :516-575 | `rows_follow_the_code_page_and_fill_html_only_for_1252` |
 | CHAR-INS-2 | The Character column inserts the byte itself: CR (13) stays a lone CR and LF (10) a lone LF whatever the document's EOL mode, as `SCI_ADDTEXT` adds it; Tessera applies it as one edit of the Notepad++ view at every selection, as typed text goes to every selection, each break an exception to the EOL mode, and every caret follows its byte; a locked editor (Edit › Read-Only, or an encoding reinterpretation in progress) takes no character from the panel, as it takes no typing | acp:163-194 | `the_character_column_inserts_a_break_byte_as_it_is`, `a_break_byte_goes_to_every_selection`, `a_locked_editor_takes_no_character` |
 | CHAR-INS-3 | A click selects a row and focuses the panel; Enter inserts the selected row's character | acp:123-135 | `enter_inserts_the_selected_rows_character` |
+| CHAR-INS-4 | The arrow keys move the row selection one row, clamped to the 256 rows (Down or Up with no row selected selects the first), and keep it in view; Enter then inserts that row's character | `src/WinControls/AnsiCharPanel/ListView.cpp:41-50` (a report list view, whose arrow keys move the selection), acp:69, :123-135 | `arrow_keys_move_the_row_selection` |
 | CHAR-INS-1 | A double click on the Character column replaces the selection with the byte's character in the code page; on another column, with that cell's text; the document takes focus | acp:94-117, :163-221 | `the_character_column_inserts_the_character_and_others_their_text`, `the_character_panel_inserts_characters_and_cells` |
 
 ### Deviations
 
-- The arrow keys do not move the row selection yet; a click selects.
 - An ANSI document without a character set holds Unicode text in Tessera, so the Character
   column inserts the 1252 character, which is what Notepad++'s raw byte shows in `CP_ACP`.
 

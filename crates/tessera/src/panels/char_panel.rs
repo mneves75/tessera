@@ -4,8 +4,8 @@
 
 use editor::{Editor, MultiBufferOffset, ToOffset as _};
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription,
-    WeakEntity, Window, prelude::*, px,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
+    Subscription, WeakEntity, Window, prelude::*, px,
 };
 use npp_core::char_panel::{self as cp, COLUMNS, Column};
 use npp_core::doc::{Applied, Eol};
@@ -31,6 +31,8 @@ pub struct CharacterPanel {
     focus: FocusHandle,
     /// The row a click selected, which Enter inserts (CHAR-INS-3).
     selected: Option<u8>,
+    /// Keeps the selected row in view as the arrow keys move it.
+    scroll: ScrollHandle,
     position: DockPosition,
     _workspace_events: Option<Subscription>,
 }
@@ -46,6 +48,7 @@ impl CharacterPanel {
             workspace,
             focus: cx.focus_handle(),
             selected: None,
+            scroll: ScrollHandle::new(),
             position: DockPosition::Right,
             _workspace_events: events,
         }
@@ -64,6 +67,13 @@ impl CharacterPanel {
         let buffer = self.editor(cx)?.read(cx).buffer().read(cx).as_singleton()?;
         let (format, _) = crate::documents::global(cx)?.format_of(&buffer, cx)?;
         Some(format?.code_page?.number())
+    }
+
+    /// Selects `byte`'s row and scrolls it into view (CHAR-INS-4).
+    fn select_row(&mut self, byte: u8, cx: &mut Context<Self>) {
+        self.selected = Some(byte);
+        self.scroll.scroll_to_item(byte as usize);
+        cx.notify();
     }
 
     /// Replaces the active document's selection with `column`'s insertion for `byte` and focuses
@@ -208,15 +218,21 @@ impl Render for CharacterPanel {
         v_flex()
             .key_context("CharacterPanel")
             .track_focus(&self.focus)
-            // Enter inserts the selected row's character (ansiCharPanel.cpp:123-135).
+            // Enter inserts the selected row's character (ansiCharPanel.cpp:123-135); the arrow
+            // keys move the selection, as in the report list view it is (ListView.cpp:41-50).
             .on_key_down(
                 cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "enter"
-                        && let Some(byte) = panel.selected
-                    {
-                        panel.insert(byte, Column::Character, window, cx);
-                        cx.stop_propagation();
+                    if event.keystroke.modifiers.modified() {
+                        return;
                     }
+                    match (event.keystroke.key.as_str(), panel.selected) {
+                        ("enter", Some(byte)) => panel.insert(byte, Column::Character, window, cx),
+                        ("down", None) | ("up", None) => panel.select_row(0, cx),
+                        ("down", Some(byte)) => panel.select_row(byte.saturating_add(1), cx),
+                        ("up", Some(byte)) => panel.select_row(byte.saturating_sub(1), cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
                 }),
             )
             .size_full()
@@ -227,6 +243,7 @@ impl Render for CharacterPanel {
                     .id("char-rows")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .children(rows.into_iter().map(|row| {
                         let byte = row.byte;
                         h_flex()
@@ -503,6 +520,35 @@ mod tests {
         assert_eq!(
             editor.read_with(cx, |editor, cx| editor.text(cx)),
             "\u{5}y\n"
+        );
+    }
+
+    /// CHAR-INS-4: the arrow keys move the row selection, clamped to the 256 rows, as a Windows
+    /// report list view's do (`ListView.cpp:41-50`); Enter then inserts the new row's character.
+    #[gpui::test]
+    async fn arrow_keys_move_the_row_selection(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, panel, mut cx) = shown_panel(cx, "xy\n").await;
+        let cx = &mut cx;
+        select(&editor, 0..1, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle(cx), cx)
+        });
+        // No row yet: Down selects the first.
+        cx.simulate_keystrokes("down");
+        assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(0));
+        cx.simulate_keystrokes("up");
+        assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(0));
+        panel.update(cx, |panel, _| panel.selected = Some(5));
+        cx.simulate_keystrokes("down down up");
+        assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(6));
+        panel.update(cx, |panel, _| panel.selected = Some(255));
+        cx.simulate_keystrokes("down");
+        assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(255));
+        cx.simulate_keystrokes("up up enter");
+        cx.run_until_parked();
+        assert_eq!(
+            editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "\u{fd}y\n"
         );
     }
 
