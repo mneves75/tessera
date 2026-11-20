@@ -37,6 +37,7 @@ mod seams;
 mod search_seams;
 mod spotlight;
 mod themes;
+mod udl_dialog;
 mod udls;
 
 use std::{path::PathBuf, sync::Arc};

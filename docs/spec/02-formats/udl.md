@@ -224,6 +224,89 @@ highlights with them (`setUserLexer`, LexUser) in `tessera::highlight`.
   all 28 lists and 24 styles (`shipped_light_udl_matches_independent_model`; `--check` runs in
   `init.sh`).
 
+## The UDL dialog
+
+Language › User Defined Language › Define your language... (`IDM_LANG_USER_DLG`,
+`NppCommands.cpp:1990-2040`) opens `UserDefineDialog` (`ScintillaComponent/UserDefineDialog.cpp`
+and `UserDefineDialog.rc` below). Tessera's is `crates/tessera/src/udl_dialog.rs`, tested by
+`created_udl_is_written_and_lexes`; the packed fields by `npp_core::udl::fields`.
+
+- UDL-DLG-1. The dialog opens on the combo box's first entry, "User Defined Language", the
+  unnamed language being defined (`_pCurrentUserLang`, `UserLangContainer()`,
+  `Parameters.h:1035`), then every loaded language in load order (`reloadLangCombo`, `:936-946`;
+  `WM_INITDIALOG`, `:1046-1080`). Its four tabs are Folder & Default, Keywords Lists, Comment &
+  Number, and Operators & Delimiters (`:1054-1057`). On the first entry the Ext. field, Rename and
+  Remove are hidden (`enableLangAndControlsBy`, `:996-1006`). **Exception:** it is a workspace
+  modal; Notepad++'s is modeless and can be docked (Dock, `:1219-1259`) and made transparent
+  (`:1498-1511`), which Tessera does not build.
+- UDL-DLG-2. The actions:
+  - **Create new...** adds a copy of the unnamed language, **Save as...** a copy of the one
+    shown; on the first entry Save as is Create new (`:1353-1406`; `addUserLangToEnd`,
+    `Parameters.cpp:5108-5124`). The new language is selected.
+  - **Rename** gives the shown language a new name (`:1298-1351`).
+  - **Remove** asks "Are you sure?" ("Remove the current language"), then removes the shown
+    language and selects the one before it (`:1261-1296`; `removeUserLang`,
+    `Parameters.cpp:5127-5138`).
+  - **Import...** adds the languages of an `.xml` file the user picks (`:1408-1450`;
+    `importUDLFromFile`, `Parameters.cpp:4414-4436`); a file with none is "Failed to import.". The
+    file is read through the settings door (`Root::read_source`).
+  - **Export...** writes the shown language alone, in a new document with a UTF-8 declaration
+    (UDL-WRITE-4), to the file the save panel picks (`:1452-1496`; `exportUDLToFile`,
+    `Parameters.cpp:4438-4452`), through safe_save (`crate::fs::write_chosen`). On the first entry
+    it says "Before exporting, save your language definition by clicking "Save As..." button".
+  - Names: a name box limited to 63 characters (`langNameLenMax - 1`, `NppConstants.h:358`;
+    `:1367`). Create new and Save as do nothing on an empty name; a name any language has, and for
+    Rename an empty one, is refused with "This name is used by another language, please give
+    another one." (`isExistingUserLangName`, `Parameters.h:1563-1573`; `:1316-1326`,
+    `:1374-1384`). At thirty languages (`NB_MAX_USER_LANG`) the three return silently, Rename too
+    (`:1328-1329`).
+
+  **Deviation:** the outcome messages are a line in the dialog, not message boxes; the remove
+  question is a sheet.
+- UDL-DLG-3. The fields edit the shown language at once (`EN_CHANGE`, `:157-166`):
+  - Ignore case is `caseIgnored` (`:1513-1514`); Fold compact, Allow folding of comments and the
+    eight Prefix mode boxes are `foldCompact`, `allowFoldOfComments` and `prefix`
+    (`setPropertyByCheck`, `:114-122`, `:190-193`, `:317-339`, `:461-464`).
+  - Line comment position sets `forcePureLC` (Allow anywhere 0, Force at beginning of line 1,
+    Allow preceding whitespace 2; `Parameters.h:79-81`); Decimal separator sets
+    `decimalSeparator` (Dot 0, Comma 1, Both 2) (`:465-500`, `:616-651`).
+  - Ext. sets `ext`, at most 255 characters (`extsLenMax`, `:1180-1187`).
+  - The folding, keyword, number and operator fields are their lists as stored
+    (`setKeywords2List`, `:228-247`, `:398-416`, `:523-540`, `:810-826`).
+  - The five comment fields share the `Comments` list under the prefixes `00`-`04`, and the
+    twenty-four delimiter fields the `Delimiters` list under `00`-`23` (`10` and up with no
+    leading zero). A field shows each word after its prefix, a `((` group up to its `))`
+    (`retrieve`, `:575-614`, `:770-805`). An edit packs every field of the list again: each word
+    gets the prefix, a group gets it once, and an empty field is its prefix alone (`convertTo`,
+    `:65-112`; `:541-567`, `:828-897`). Selecting a language whose list is not in this packed
+    form rewrites it so, as Notepad++'s `updateDlg` does through `EN_CHANGE`.
+- UDL-DLG-4. Re-highlighting: every change to a named language repaints the open documents in
+  it at once (`styleChange`, `:118-119`, `:162-163`). Documents in a renamed language take the
+  new name (`WM_RENAME_USERLANG`, `NppBigSwitch.cpp:457-475`); documents in a removed one keep
+  `LangType::User` with no name (`WM_REMOVE_USERLANG`, `:439-455`). The Language menu lists the
+  languages as they now are.
+- UDL-DLG-5. Files: created, saved-as and imported languages are saved in `userDefineLang.xml`
+  (`writeDefaultUDL`, `Parameters.cpp:4619-4672`); a change to a language from a
+  `userDefineLangs/` file rewrites that file (`writeNonDefaultUDL`, `:4674-4712`). Each write is
+  UDL-WRITE-1..5 through the settings door (`Root::write`). **Deviations:**
+  - Notepad++ writes at exit (`writeNeed2SaveUDL`, `Notepad_plus.cpp:1170`); Tessera writes after
+    each Create new, Save as, Rename, Remove and Import, and the field edits when the dialog
+    closes, so a crash loses less.
+  - A file left with no language is written as an empty `<NotepadPlus />`; Notepad++ deletes it
+    (`:4660-4671`, `:4684-4692`). The settings door deletes nothing.
+  - A `userDefineLang.xml` that exists but failed to load is not saved over: Create new, Save as
+    and Import say so. Notepad++ starts a new document over it (`:4625-4630`).
+  - A new language is listed where it loads from next time, after `userDefineLang.xml`'s other
+    languages and before the `userDefineLangs/` ones; Notepad++ lists it last until the next
+    start (`:1394-1395`).
+  - A file is written only when one of its languages changed; Notepad++ also marks it changed
+    when a language is merely selected (`updateDlg`, `:1010-1015`).
+- UDL-DLG-6. Not built: the Styler buttons and their dialog (`StylerDlg`, `:1818-2119`), so the
+  dialog keeps each style as the file gave it; the online help link (`:180-183`). Styles Zed
+  cannot express: a style's `fontName` and `fontSize` are kept in the file and not painted,
+  because Zed's highlight (`HighlightStyle`) sets colour, weight, slant and underline per run but
+  no font family or size.
+
 ## Which language a file gets
 
 - UDL-EXT-1. The UDL step of LANG-EXT-1 ([langs.md](langs.md)) is

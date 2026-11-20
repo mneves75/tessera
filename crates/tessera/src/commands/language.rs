@@ -9,15 +9,20 @@ use workspace::Workspace;
 pub(crate) const STAYS_IN: &[&str] = &[];
 
 /// The commands here whose handler reaches past the editor: Finder (the user-defined languages folder)
+/// and the UDL dialog, which writes the settings folder and imports and exports files
 /// (ADR 0021; `tessera-cli run` refuses them).
-pub(crate) const REACHES_OUT: &[&str] = &["IDM_LANG_OPENUDLDIR"];
+pub(crate) const REACHES_OUT: &[&str] = &["IDM_LANG_OPENUDLDIR", "IDM_LANG_USER_DLG"];
 
 pub(crate) fn run(
     name: &str,
-    _: &mut Workspace,
-    _: &mut Window,
+    workspace: &mut Workspace,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
+    // `IDM_LANG_USER_DLG` (`NppCommands.cpp:1990-2040`): the UDL dialog (UDL-DLG-1).
+    if name == "IDM_LANG_USER_DLG" {
+        crate::udl_dialog::open(workspace, window, cx);
+    }
     // `IDM_LANG_OPENUDLDIR` (`NppCommands.cpp:4024-4029`): the UDL folder opens in the Finder,
     // as `ShellExecute(L"open")` opens it in Explorer (UDL-LOC-3).
     if name == "IDM_LANG_OPENUDLDIR" {

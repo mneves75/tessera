@@ -2233,6 +2233,16 @@ impl Documents {
         }
     }
 
+    /// Every document in the user-defined language `from` takes `to` (`WM_RENAME_USERLANG`,
+    /// `NppBigSwitch.cpp:457-475`; `WM_REMOVE_USERLANG`, `:439-455`, passes an empty `to`).
+    pub fn rename_user_lang(&self, from: &str, to: &str) {
+        for document in self.lock().documents.values_mut() {
+            if document.language == LangType::User && document.user_name == from {
+                document.user_name = to.to_owned();
+            }
+        }
+    }
+
     /// Whether the document's language was picked from the menu; None when the buffer is no
     /// document.
     pub fn picked(&self, buffer: EntityId) -> Option<bool> {

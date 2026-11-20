@@ -92,6 +92,7 @@ pub fn load(root: &Root, notices: &mut Notices) -> (Defaults, Files) {
     let mut files = Files {
         light: None,
         dark: Some(StylersFile::parse(crate::highlight::DARK).expect("shipped theme parses")),
+        udls: Vec::new(),
     };
     if let Err(error) = root.create_dir(Path::new(THEMES)) {
         notices.refused(&error);
@@ -100,7 +101,8 @@ pub fn load(root: &Root, notices: &mut Notices) -> (Defaults, Files) {
     if let Err(error) = root.seed(Path::new(STYLERS), crate::highlight::STYLERS) {
         notices.refused(&error);
     }
-    defaults.udls = crate::udls::load(root, notices);
+    files.udls = crate::udls::load(root, notices);
+    defaults.udls = crate::udls::langs(&files.udls);
     files.light = read(root, Path::new(STYLERS), notices);
     if let Some(file) = &files.light {
         defaults.light = file.stylers.clone();
@@ -124,6 +126,8 @@ pub fn load(root: &Root, notices: &mut Notices) -> (Defaults, Files) {
 pub struct Files {
     pub light: Option<StylersFile>,
     pub dark: Option<StylersFile>,
+    /// The UDL files as loaded, for the UDL dialog's saves (UDL-DLG-5).
+    pub udls: Vec<crate::udls::Loaded>,
 }
 
 /// The light styles file, `stylers.xml`.
@@ -261,6 +265,7 @@ pub fn init(folder: &Path, cx: &mut App) -> Defaults {
             Files {
                 light: None,
                 dark: None,
+                udls: Vec::new(),
             },
             Vec::new(),
         ),

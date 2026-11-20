@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use npp_core::udl::{self, UserLang};
+use npp_core::udl::{self, UdlFile, UserLang};
 use safe_save::settings::{self as door, Root};
 
 use crate::themes::Notices;
@@ -43,13 +43,36 @@ pub fn folder_of(folder: &Path) -> PathBuf {
     folder.join(FOLDER)
 }
 
-/// UDL-LOC-1, -2: the languages of `userDefineLang.xml` and then of each `*.xml` in
-/// `userDefineLangs/` by name, at most `MAX_USER_LANGS` in all, every one read through the
-/// settings door. The folder is made, holding the shipped Markdown UDLs, when it does not exist:
-/// Notepad++'s installer puts them there. They are seeded only into a folder this call made, and
-/// only where no entry is. A file that is not a UDL file is logged and skipped (`:1580-1615`); one
-/// the door refuses (a link, no regular file, too large) is skipped and kept for the notice.
-pub fn load(root: &Root, notices: &mut Notices) -> Vec<UserLang> {
+/// The file new, saved-as and imported languages go to (`_userDefineLangPath`,
+/// `Parameters.cpp:1570-1577`; `writeDefaultUDL`, `:4619-4672`).
+pub const DEFAULT_FILE: &str = "userDefineLang.xml";
+
+/// One UDL file as loaded, by its path in the settings folder. `file` is `None` for one that
+/// failed to load, which is never saved over; a `userDefineLang.xml` that does not exist loads as
+/// [`UdlFile::new`] (`:4625-4630`). The languages of every file, in order, are the loaded ones.
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    pub rel: PathBuf,
+    pub file: Option<UdlFile>,
+}
+
+/// Every loaded language, in load order (UDL-LOC-1).
+pub fn langs(loaded: &[Loaded]) -> Vec<UserLang> {
+    loaded
+        .iter()
+        .filter_map(|loaded| loaded.file.as_ref())
+        .flat_map(|file| file.langs.iter().cloned())
+        .collect()
+}
+
+/// UDL-LOC-1, -2: `userDefineLang.xml` and then each `*.xml` in `userDefineLangs/` by name, at
+/// most `MAX_USER_LANGS` languages in all, every one read through the settings door. The folder
+/// is made, holding the shipped Markdown UDLs, when it does not exist: Notepad++'s installer puts
+/// them there. They are seeded only into a folder this call made, and only where no entry is. A
+/// file that is not a UDL file is logged and skipped (`:1580-1615`); one the door refuses (a link,
+/// no regular file, too large) is skipped and kept for the notice. The first entry is always
+/// `userDefineLang.xml`.
+pub fn load(root: &Root, notices: &mut Notices) -> Vec<Loaded> {
     let folder = Path::new(FOLDER);
     match root.create_dir(folder) {
         Ok(true) => {
@@ -83,21 +106,34 @@ pub fn load(root: &Root, notices: &mut Notices) -> Vec<UserLang> {
             Vec::new()
         }
     };
-    let mut langs = Vec::new();
-    for rel in std::iter::once(PathBuf::from("userDefineLang.xml")).chain(files) {
-        match root.read(&rel, npp_core::api::MAX_FILE_BYTES) {
-            Ok(bytes) => match udl::read(&bytes, langs.len()) {
-                Some(file) => langs.extend(file.langs),
-                None => log::error!(
-                    "Load \"{}\" failed: not a UDL file",
-                    root.path().join(&rel).display()
-                ),
-            },
-            Err(error) => notices.refused(&error),
+    let mut loaded = Vec::new();
+    let mut count = 0;
+    for rel in std::iter::once(PathBuf::from(DEFAULT_FILE)).chain(files) {
+        let default = loaded.is_empty();
+        let file = match root.read(&rel, npp_core::api::MAX_FILE_BYTES) {
+            Ok(bytes) => {
+                let file = udl::read(&bytes, count);
+                if file.is_none() {
+                    log::error!(
+                        "Load \"{}\" failed: not a UDL file",
+                        root.path().join(&rel).display()
+                    );
+                }
+                file
+            }
+            Err(error) if default && error.is_not_found() => Some(UdlFile::new()),
+            Err(error) => {
+                notices.refused(&error);
+                None
+            }
+        };
+        if file.is_none() && !default {
+            continue;
         }
+        count += file.as_ref().map_or(0, |file| file.langs.len());
+        loaded.push(Loaded { rel, file });
     }
-    langs.truncate(udl::MAX_USER_LANGS);
-    langs
+    loaded
 }
 
 #[cfg(test)]
@@ -118,7 +154,7 @@ mod tests {
         let (langs, notices) = crate::themes::tests::within_seconds(move || {
             let root = Root::open(&real).expect("opened");
             let mut notices = Notices::default();
-            (load(&root, &mut notices), notices.0)
+            (langs(&load(&root, &mut notices)), notices.0)
         });
         assert_eq!(langs.len(), shipped().len());
         assert!(
@@ -135,15 +171,18 @@ mod tests {
         let (_dir, real) = crate::themes::tests::real_temp();
         let root = Root::open(&real).expect("opened");
         let mut notices = Notices::default();
-        assert_eq!(load(&root, &mut notices).len(), shipped().len());
+        assert_eq!(langs(&load(&root, &mut notices)).len(), shipped().len());
         for (name, _) in SHIPPED {
             std::fs::remove_file(folder_of(&real).join(name)).expect("remove");
         }
-        assert!(load(&root, &mut notices).is_empty(), "not seeded again");
+        assert!(
+            langs(&load(&root, &mut notices)).is_empty(),
+            "not seeded again"
+        );
         std::fs::remove_dir(folder_of(&real)).expect("remove");
         let (_elsewhere, elsewhere) = crate::themes::tests::real_temp();
         std::os::unix::fs::symlink(&elsewhere, folder_of(&real)).expect("link");
-        assert!(load(&root, &mut notices).is_empty());
+        assert!(langs(&load(&root, &mut notices)).is_empty());
         assert_eq!(
             std::fs::read_dir(&elsewhere).expect("list").count(),
             0,

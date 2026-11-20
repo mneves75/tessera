@@ -4,6 +4,8 @@
 
 use crate::api::{MAX_DEPTH, MAX_FILE_BYTES, child, decode, nesting};
 
+pub mod fields;
+
 /// `NB_MAX_USER_LANG` (`NppConstants.h:338`): languages read across every file.
 pub const MAX_USER_LANGS: usize = 30;
 /// `max_char` (`NppConstants.h:360`): a list this long or longer is replaced by [`LIST_TOO_LONG`].
@@ -179,6 +181,28 @@ impl Style {
             font_style: -1,
             font_size: -1,
             nesting: 0,
+        }
+    }
+}
+
+impl UserLang {
+    /// The container the UDL dialog edits before it is named (`UserLangContainer()`,
+    /// `Parameters.h:1035`, `_pCurrentUserLang`): no extension, every flag off, every list empty
+    /// and every style unset, named `name`.
+    pub fn new(name: &str) -> Self {
+        UserLang {
+            name: name.to_owned(),
+            ext: String::new(),
+            udl_version: String::new(),
+            dark_mode_theme: false,
+            case_ignored: false,
+            allow_fold_of_comments: false,
+            fold_compact: false,
+            force_pure_lc: 0,
+            decimal_separator: 0,
+            prefix: [false; KEYWORD_GROUPS],
+            lists: std::array::from_fn(|_| String::new()),
+            styles: (0..STYLES as u8).map(Style::unset).collect(),
         }
     }
 }
