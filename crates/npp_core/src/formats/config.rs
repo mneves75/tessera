@@ -1920,10 +1920,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "StatusBar",
         "applied: Zed's `status_bar.show`, hidden too while a window is in Post-It (test `tab_and_status_bar_fields_set_zeds_settings`)",
     ),
-    (
-        "TabBar",
-        "per field (VIEW-TABBAR-1); `vertical` and `multiLine` are not applied: Zed's pane draws one row of tabs",
-    ),
+    ("TabBar", "per field (VIEW-TABBAR-1)"),
     (
         "ScintillaViewsSplitter",
         "applied: Move and Clone open the sub view beside the main view (`vertical`) or below it (`horizontal`); Zed's split cannot be rotated, so the value is written back as read (test `the_sub_view_opens_where_the_splitter_says`)",
@@ -2329,6 +2326,16 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "TabBar",
         Some("tabCompactLabelLen"),
         "applied: a longer file name shows its first characters and `...` (VIEW-TABBAR-1, `Buffer.cpp:294-305`; `the_tab_bar_follows_config_xml`, `a_long_name_is_compacted`)",
+    ),
+    (
+        "TabBar",
+        Some("vertical"),
+        "kept, no effect yet: Notepad++ stands the tab strip beside the document with its labels turned 90 degrees (`TCS_VERTICAL`, `TabBar.cpp:58`, `lfEscapement = 900` at `:407`); GPUI draws no turned text, and the vendored pane would have to lay its tab bar beside the item, a change to `Pane::render` beyond the tab bar (VIEW-TABBAR-1)",
+    ),
+    (
+        "TabBar",
+        Some("multiLine"),
+        "kept, no effect yet: `TCS_MULTILINE` (`TabBar.cpp:64`) wraps the tabs into rows; Zed's `ui::TabBar` is one tab high with a row that scrolls sideways (`tab_bar.rs:100`, `:133`), and the pane's pinned row, end drop target and scroll to the active tab assume that one row (`Pane::render_tab_bar`), so wrapping changes the ui component and the pane's scrolling and drop logic (VIEW-TABBAR-1)",
     ),
     (
         "DarkMode",

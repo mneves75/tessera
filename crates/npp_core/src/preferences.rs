@@ -762,6 +762,8 @@ fn reason(key: &str, id: u32) -> &'static str {
     match (key, id) {
         ("Global", 6122 | 6132) => config::effect("MenuBar", None),
         ("Toolbar", _) => config::effect("ToolBar", None),
+        ("Tabbar", 6119) => config::effect("TabBar", Some("multiLine")),
+        ("Tabbar", 6120) => config::effect("TabBar", Some("vertical")),
         ("Tabbar", _) => config::effect("TabBar", None),
         ("Scintillas", 6228..=6230) => {
             "Not performed: Zed's soft wrap has no indent for wrapped lines."

@@ -450,6 +450,12 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   `the_tab_bar_follows_config_xml`, `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`,
   `closing_the_last_document_quits_when_config_says`, `npp_core::tab_bar` tests.
 
+
+Not performed: `vertical` (`TCS_VERTICAL`, `TabBar.cpp:58`, labels turned by `lfEscapement = 900`
+at `:407`), since GPUI draws no turned text and the pane would need its tab bar beside the item;
+`multiLine` (`TCS_MULTILINE`, `:64`), since `ui::TabBar` is one tab high with a sideways-scrolling
+row and the pane's pinned row, drop target and scroll to the active tab assume it. Both are kept
+in config.xml as read.
 ## The window title (VIEW-TITLE-1)
 
 `Notepad_plus::setTitle` (`Notepad_plus.cpp:4360-4394`): `*` while the active document is
