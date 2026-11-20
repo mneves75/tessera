@@ -385,6 +385,13 @@ const PROMPTS: &[(&str, &str, Source)] = {
         ),
         (
             "plugins.rs",
+            "Import plugin(s): what was imported and refused",
+            Own(
+                "Notepad++'s NeedToRestartToLoadPlugins asks for a restart (NppCommands.cpp:3436-3445); an imported Tessera plugin needs none, only enabling in Plugins Admin, and each refused folder is named",
+            ),
+        ),
+        (
+            "plugins.rs",
             "Plugins Admin: remove a plugin",
             Own(
                 "Tessera moves the plugin to the Trash at once; Notepad++'s Plugins Admin removes it on the next start",
