@@ -416,34 +416,34 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// `docPeekOnTab` (`NppNotification.cpp:684-716`): hovering a tab whose document no view
-    /// shows peeks at it in place of the tooltip; off, or on the active tab, the tooltip is the
-    /// path as before.
+    /// `docPeekOnTab` (`NppNotification.cpp:684-716`): the hook the vendored pane asks for a
+    /// hovered tab's tooltip peeks at a document no view shows; off, or for the active tab, it
+    /// gives none and the tooltip is the path as before. The hook is called directly: a test that
+    /// waits for GPUI's tooltip delay leaves state behind that later wrap tests read
+    /// (`commands::view::tests::padding_narrows_the_text`).
     #[gpui::test]
     async fn a_hovered_tab_peeks_at_its_document(cx: &mut TestAppContext) {
-        let (window, _workspace) =
+        let (window, workspace) =
             window_with_files(cx, &[("a.txt", "alpha\n"), ("b.txt", "beta\n")]).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let peeked = |tab: &'static str, cx: &mut gpui::VisualTestContext| {
-            cx.simulate_mouse_move(
-                gpui::point(gpui::px(1.), gpui::px(1.)),
-                None,
-                gpui::Modifiers::none(),
-            );
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let at = cx.debug_bounds(tab).expect("the tab").center();
-            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-            cx.executor()
-                .advance_clock(std::time::Duration::from_secs(2));
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.debug_bounds("TAB-PEEK").is_some()
+        let peeked = |ix: usize, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let item = workspace
+                    .read(cx)
+                    .active_pane()
+                    .read(cx)
+                    .items()
+                    .nth(ix)
+                    .expect("a tab")
+                    .boxed_clone();
+                let hook = cx.global::<workspace::TabPeek>().0.clone();
+                hook(&*item, window, cx).is_some()
+            })
         };
-        assert!(!peeked("TAB-0", cx), "off");
+        assert!(!peeked(0, cx), "off");
         prefer("MISC", "docPeekOnTab", "yes", cx);
-        assert!(peeked("TAB-0", cx), "the inactive tab peeks");
-        assert!(!peeked("TAB-1", cx), "the active one does not");
+        assert!(peeked(0, cx), "the inactive tab peeks");
+        assert!(!peeked(1, cx), "the active one does not");
     }
 
     /// VIEW-TABBAR-1, the tints: `drawTopBar` gives the active tab Notepad++'s indicator, the
