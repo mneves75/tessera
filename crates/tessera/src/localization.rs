@@ -130,6 +130,13 @@ const PROMPTS: &[(&str, &str, Source)] = {
             M(&["FindCharRangeValueError"]),
         ),
         (
+            "commands/close.rs",
+            "Close All: save each unsaved document?",
+            Own(
+                "Notepad++'s DoSaveOrNotBox dialog (doSaveOrNot, Notepad_plus.cpp:2585-2628), not a MessageBox",
+            ),
+        ),
+        (
             "commands/column.rs",
             "Column Editor: the insert refused",
             Own("Tessera's refusal (a read-only document); Notepad++ inserts without asking"),
