@@ -10,7 +10,7 @@ mod client;
 pub mod folder;
 mod spawn;
 
-pub use client::{Config, Exit, Hold, Plugin, SANDBOX_EXEC};
+pub use client::{Config, Exit, Hold, Plugin, SANDBOX_EXEC, SYSTEM_ROOTS, in_system_roots};
 
 use serde_json::{Value, json};
 

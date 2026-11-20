@@ -46,21 +46,25 @@ Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_p
 
 ## PLUG-PROC-1 — The process
 
-- Started by `/usr/bin/sandbox-exec` with a deny-default profile: file reads allowed except the
-  home folder's contents, where only the plugin's private copy and `plugins/Config` are readable
-  (a `Config` that is a link is refused); programs may start and inherit the profile; writes only
-  to `/dev/null`; no network; no Mach services. Without `sandbox-exec` nothing starts.
+- Started by `/usr/bin/sandbox-exec` with a deny-default profile: reads only from an allowlist,
+  the system roots (`/System`, `/usr`, `/bin`, `/sbin`, `/Library/Frameworks`, `/Library/Apple`),
+  `/private/etc`, `/dev/null`, `/dev/random`, `/dev/urandom`, the root folder itself (dyld),
+  `/private/var/select/sh` (`/bin/sh`), the plugin's private copy and `plugins/Config` (a
+  `Config` that is a link is refused); programs start only from the system roots and the copy,
+  and inherit the profile; writes only to `/dev/null`; no network; no Mach services. Without
+  `sandbox-exec` nothing starts.
 - Started with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`: its three pipes are its only
   descriptors; default signal handling, empty signal mask.
-- Environment cleared, then `PATH` (the login shell's, ADR 0012, without its folders inside the
-  home folder), `HOME`, `LANG`, `TESSERA_PLUGIN_DIR` (the private copy); working folder the
+- Environment cleared, then `PATH` (the login shell's, ADR 0012, keeping only its folders inside
+  the system roots), `HOME`, `LANG`, `TESSERA_PLUGIN_DIR` (the private copy); working folder the
   private copy; its own process group, so a kill takes its children too.
 - Started when the first window opens (Notepad++ loads plugins at startup, `Notepad_plus.cpp:540`),
   or when enabled; stopped at Disable (stdin closed, killed after 100 ms) and at quit after
   NPPN_SHUTDOWN.
 
 Tests: `the_sandbox_denies_writes_home_reads_and_network` (with its unsandboxed positive control),
-`a_home_path_folder_is_not_readable`, `a_linked_config_folder_is_refused`,
+`a_home_path_folder_is_not_readable`, `reads_outside_the_allowlist_are_denied` (with its
+unsandboxed positive control), `a_linked_config_folder_is_refused`,
 `a_plugin_inherits_only_its_three_pipes`, `no_sandbox_no_start`,
 `a_stuck_plugin_is_killed_at_its_deadline`.
 

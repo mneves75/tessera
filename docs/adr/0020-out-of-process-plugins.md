@@ -27,10 +27,16 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
 - It runs under `/usr/bin/sandbox-exec` with a deny-default Seatbelt profile: it may start
   programs (which inherit the profile), may write only `/dev/null` and its own pipes, and has no
   network and no Mach services, so it cannot ask Launch Services, Apple Events or another XPC
-  service to act outside the sandbox. It may read files outside the home folder (system libraries
-  need them) but no file contents inside it except its private copy and `plugins/Config`; a
-  `Config` that is a link is refused, and login-`PATH` folders inside the home folder are neither
-  readable nor on its `PATH`. It is started with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`,
+  service to act outside the sandbox. Reads follow an allowlist (main session, 2026-11-19):
+  `/System`, `/usr`, `/bin`, `/sbin`, `/Library/Frameworks`, `/Library/Apple` (the system roots,
+  which also hold the dyld shared cache), `/private/etc`, `/dev/null`, `/dev/random`,
+  `/dev/urandom`, its private copy and `plugins/Config`, and two entries testing found the
+  `upper` sample and a `/bin/sh` plugin need: the root folder itself (dyld reads it at start) and
+  `/private/var/select/sh` (the link `/bin/sh` reads to choose its shell). Everything else is
+  denied, `/private/tmp`, `/private/var/folders`, `/Users` (`/Users/Shared` included) and
+  `/Volumes` among it; neither needed a temporary folder, so none is made. Programs start only
+  from the system roots and its copy. A `Config` that is a link is refused, and login-`PATH`
+  folders outside the system roots are neither readable nor on its `PATH`. It is started with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`,
   so it holds its three pipes and no other descriptor of Tessera's. Without `sandbox-exec` no
   plugin starts.
 - Nothing starts a plugin unless the user installed it (its folder exists) and enabled it in
@@ -54,9 +60,9 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
 - Forking is not limited per plugin: `RLIMIT_NPROC` counts every process of the user, so a
   plugin-sized limit would starve the user's other programs. The mitigation is the process
   group: a stop or a kill takes every child of the plugin with it.
-- Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), without the
-  folders inside the home folder, so a script plugin finds a system interpreter when Tessera was
-  opened from Finder.
+- Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), keeping only
+  the folders inside the system roots, so a script plugin finds a system interpreter when Tessera
+  was opened from Finder.
 
 ### Authority of the host API
 
@@ -78,8 +84,8 @@ plugin. A run is one start, with an id never reused.
 
 ### Residual risks
 
-- A plugin reads anything outside the home folder its user can read (other volumes, `/Users/Shared`,
-  `/tmp`), and file metadata (names, sizes) inside it: Seatbelt denies contents, not existence.
+- A plugin reads the system roots and `/private/etc` (world-readable system files), and the
+  names in the root folder, which dyld needs.
 - `getCurrentPath` tells a plugin the path, not the contents, of the active document, and
   notifications name every opened, saved and activated path.
 - A plugin may use all the CPU and memory it can, and fork without a per-plugin limit (below).

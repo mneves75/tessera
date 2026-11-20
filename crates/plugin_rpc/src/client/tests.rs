@@ -147,7 +147,8 @@ while read l; do :; done
 /// Red team R5: a record past the cap kills the plugin.
 #[test]
 fn an_oversized_record_kills_the_plugin() {
-    let rig = rig("#!/bin/sh\nhead -c 5000000 /dev/zero | tr '\\0' a\nwhile :; do sleep 1; done\n");
+    // /dev/zero is not on the read allowlist; `yes` makes the bytes.
+    let rig = rig("#!/bin/sh\nyes a | tr -d '\\n' | head -c 5000000\nwhile :; do sleep 1; done\n");
     let (_plugin, _, exits) = start(&rig.config);
     let exit = exits.recv_timeout(LONG).expect("exit");
     assert!(
@@ -296,10 +297,8 @@ fn a_plugin_inherits_only_its_three_pipes() {
     let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
     // SAFETY: fcntl on a descriptor this test owns.
     unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
-    let rig = rig(&reporter(&[
-        ("i", &format!("test -e /dev/fd/{fd}")),
-        ("o", "test -e /dev/fd/2"),
-    ]));
+    // A redirection from the descriptor, so the check needs no read of /dev/fd.
+    let rig = rig(&reporter(&[("i", &format!(": <&{fd}")), ("o", ": >&2")]));
     let (plugin, _, _) = start(&rig.config);
     assert_eq!(
         block_on(plugin.hello(LONG)).expect("hello").name,
@@ -326,4 +325,35 @@ fn a_hold_pauses_the_deadline() {
         "resumed, not restarted from zero or skipped"
     );
     assert!(matches!(exits.recv_timeout(LONG), Ok(Exit::Killed(_))));
+}
+
+/// Main session decision 2 (2026-11-19): reads follow an allowlist. Files in /tmp, in the
+/// per-user temporary folder outside the plugin's own, in /Users/Shared and in /Volumes are not
+/// readable; system files are. The same script unsandboxed reads all of them (positive control).
+#[test]
+fn reads_outside_the_allowlist_are_denied() {
+    let mut in_tmp = tempfile::NamedTempFile::new_in("/private/tmp").expect("tmp");
+    in_tmp.write_all(b"tmp").expect("write");
+    let mut in_folders = tempfile::NamedTempFile::new().expect("temporary folder");
+    in_folders.write_all(b"folders").expect("write");
+    let rig = rig(&reporter(&[
+        ("t", &format!("cat '{}'", in_tmp.path().display())),
+        ("f", &format!("cat '{}'", in_folders.path().display())),
+        ("u", "ls /Users/Shared"),
+        ("v", "ls /Volumes"),
+        ("s", "cat /usr/bin/true"),
+    ]));
+    let (plugin, _, _) = start(&rig.config);
+    assert_eq!(
+        block_on(plugin.hello(LONG)).expect("hello").name,
+        "t=no f=no u=no v=no s=yes"
+    );
+    let control = Command::new(&rig.config.executable)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .output()
+        .expect("control");
+    let out = String::from_utf8_lossy(&control.stdout);
+    assert!(out.contains("t=yes f=yes u=yes v=yes s=yes"), "{out}");
 }

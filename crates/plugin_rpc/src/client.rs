@@ -25,22 +25,50 @@ const POLL: Duration = Duration::from_millis(10);
 /// and is stopped (red team P2).
 const QUEUE_MAX: usize = 256;
 
-/// Deny-default: reads, except the contents of anything in the home folder but the plugin's own
-/// folder and `plugins/Config`; starting programs that inherit the profile; writes only to
-/// `/dev/null`; no network, no Mach services, so no Launch Services, Apple Events or XPC to act
-/// outside the sandbox.
-const PROFILE: &str = r#"(version 1)
+/// The system folders a plugin may read and run programs from (main session decision 2,
+/// 2026-11-19); a script's interpreter must be inside one ([`crate::folder::approve`]).
+pub const SYSTEM_ROOTS: &[&str] = &[
+    "/System",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/Library/Frameworks",
+    "/Library/Apple",
+];
+
+/// Deny-default, reads by allowlist: the [`SYSTEM_ROOTS`], `/private/etc`, `/dev/null`,
+/// `/dev/random`, `/dev/urandom`, the plugin's private copy and `plugins/Config`, plus the two
+/// entries the `upper` sample and a `/bin/sh` plugin were found to need: the root folder itself
+/// (dyld reads it at start) and `/private/var/select/sh` (the link `/bin/sh` reads to pick its
+/// shell). Everything else is denied, `/private/tmp`, `/private/var/folders`, `/Users` and
+/// `/Volumes` included. Programs start only from the same folders and inherit the profile;
+/// writes only to `/dev/null`; no network, no Mach services, so no Launch Services, Apple Events
+/// or XPC to act outside the sandbox. The dyld shared cache is under `/System`.
+fn profile() -> String {
+    let roots: String = SYSTEM_ROOTS
+        .iter()
+        .map(|root| format!(" (subpath \"{root}\")"))
+        .collect();
+    format!(
+        r#"(version 1)
 (deny default)
-(allow process-exec)
 (allow process-fork)
-(allow file-read*)
-(deny file-read-data (subpath (param "HOME")))
-(allow file-read-data (subpath (param "PLUGIN_DIR")))
-(allow file-read-data (subpath (param "CONFIG_DIR")))
+(allow process-exec{roots} (subpath (param "PLUGIN_DIR")))
+(allow file-read*{roots}
+  (literal "/") (subpath "/private/etc") (literal "/private/var/select/sh")
+  (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom")
+  (subpath (param "PLUGIN_DIR")) (subpath (param "CONFIG_DIR")))
 (allow file-write-data (literal "/dev/null"))
 (allow sysctl-read)
 (allow signal (target self))
-"#;
+"#
+    )
+}
+
+/// Whether `path` is inside one of the [`SYSTEM_ROOTS`].
+pub fn in_system_roots(path: &Path) -> bool {
+    SYSTEM_ROOTS.iter().any(|root| path.starts_with(root))
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -50,8 +78,8 @@ pub struct Config {
     /// `plugins/Config`, readable for the plugin's settings; refused when it is a link.
     pub config_dir: PathBuf,
     pub home: PathBuf,
-    /// The login shell's `PATH` (ADR 0012), without its folders inside `home`, which the
-    /// plugin may not read.
+    /// The login shell's `PATH` (ADR 0012); only its folders inside the [`SYSTEM_ROOTS`], the
+    /// ones the plugin may read, are kept.
     pub path: Option<String>,
     /// `SANDBOX_EXEC`, or another path in tests that check the refusal.
     pub sandbox: PathBuf,
@@ -176,24 +204,21 @@ impl Plugin {
             )));
         }
         let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        let home = real(&config.home);
-        // A login-PATH folder inside the home folder (nvm, pyenv) is not readable, so it is not
-        // searched either (red team P2).
+        // A login-PATH folder the plugin may not read (the home folder's nvm or pyenv, Homebrew)
+        // is not searched either (red team P2).
         let path = config.path.as_deref().map(|path| {
             let kept: Vec<PathBuf> = std::env::split_paths(path)
-                .filter(|dir| !real(dir).starts_with(&home))
+                .filter(|dir| in_system_roots(&real(dir)))
                 .collect();
             std::env::join_paths(kept).unwrap_or_default()
         });
         let args = [
             "-D".into(),
-            param("HOME", &home),
-            "-D".into(),
             param("PLUGIN_DIR", &real(&config.dir)),
             "-D".into(),
             param("CONFIG_DIR", &real(&config.config_dir)),
             "-p".into(),
-            PROFILE.into(),
+            profile().into(),
             config.executable.clone().into_os_string(),
         ];
         let env = [
