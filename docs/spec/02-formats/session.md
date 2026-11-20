@@ -265,7 +265,9 @@ suffix; `crates/tessera/src/lifecycle.rs` runs the moments, in snapshot mode onl
 and at quit, it takes, on the main thread, the text
 and format of every document an editor shows in any window (`has_unsaved_edits()`, so a
 read-only buffer's edits count), and writes on a background thread: a new name is reserved with
-an exclusive rename at 0600 (SES-EX-1), and `backup/` is set to 0700 each time (MAC-REST-1).
+an exclusive rename at 0600 (SES-EX-1). `backup/` is opened once a run, made or set to 0700
+then (MAC-REST-1), and its descriptor is held: every payload write, removal and listing is
+relative to it, so a folder put at `backup` mid-run receives nothing.
 Every read, write, removal and permission change of `backup/` and `session.xml` goes through
 the settings door (`safe_save::settings::Root`, 03-editing.md), never by path, so a link there
 is refused and never written through. A moment that finds the previous one still writing is skipped.

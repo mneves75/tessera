@@ -184,11 +184,19 @@ impl Root {
     /// The regular files of the folder `rel`, by name; links in it are skipped and named in
     /// `links`, anything else (folders, FIFOs) skipped.
     pub fn list(&self, rel: &Path) -> Result<Listing> {
+        self.list_folder(&plain(rel)?, rel)
+    }
+
+    /// [`Root::list`] of the door's own folder, through its descriptor.
+    pub fn list_own(&self) -> Result<Listing> {
+        self.list_folder(c".", Path::new(""))
+    }
+
+    fn list_folder(&self, c_rel: &CStr, rel: &Path) -> Result<Listing> {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
-        let c_rel = plain(rel)?;
         at(Step::Open, rel);
-        let folder = Fd::open_at(self.fd.raw(), &c_rel, FOLDER, 0).map_err(refused)?;
+        let folder = Fd::open_at(self.fd.raw(), c_rel, FOLDER, 0).map_err(refused)?;
         let listing = Fd::open_at(folder.raw(), c".", FOLDER, 0).map_err(refused)?;
         // SAFETY: `listing` is an open directory descriptor; on success the stream owns it.
         let stream = unsafe { libc::fdopendir(listing.raw()) };
@@ -333,18 +341,28 @@ impl Root {
         }
     }
 
-    /// [`Root::create_dir`], then the folder, opened without following, set to `0700`: an
-    /// earlier run may have left it wider (MAC-REST-1). A link there is refused and its target
-    /// keeps its mode.
-    pub fn create_private_dir(&self, rel: &Path) -> Result<()> {
+    /// The folder `rel`, made when missing, as a door of its own for only its owner
+    /// (MAC-REST-1): opened once without following, then `0700` with an empty ACL set on that
+    /// descriptor, whatever the umask, an earlier run or an inheritable ACL above gave it. Every
+    /// operation of the returned door is relative to that descriptor, so a folder put at `rel`
+    /// later receives nothing. A link there is refused and its target keeps its mode.
+    pub fn open_private_dir(&self, rel: &Path) -> Result<Root> {
         let path = self.path.join(rel);
-        self.create_dir(rel)?;
-        let opened = Fd::open_at(self.fd.raw(), &plain(rel)?, FOLDER, 0)
-            .map_err(|code| Error::code(&path, code))?;
+        let refused = |code| Error::code(&path, code);
+        let (folder, name) = self.folder_of(rel)?;
+        // SAFETY: `name` is a valid NUL-terminated string in the open folder.
+        match sys::check(unsafe { libc::mkdirat(folder.raw(), name.as_ptr(), 0o700) }) {
+            Ok(()) | Err(libc::EEXIST) => {}
+            Err(code) => return Err(refused(code)),
+        }
+        let opened = match Fd::open_at(folder.raw(), &name, FOLDER, 0) {
+            Err(libc::ENOTDIR) => return Err(Error::NotAFile(path)),
+            opened => opened.map_err(refused)?,
+        };
         at(Step::Check, rel);
         // SAFETY: `fchmod` on an open descriptor.
-        sys::check(unsafe { libc::fchmod(opened.raw(), 0o700) })
-            .map_err(|code| Error::code(&path, code))
+        sys::check(unsafe { libc::fchmod(opened.raw(), 0o700) }).map_err(refused)?;
+        Ok(Root { path, fd: opened })
     }
 
     /// Removes the entry `rel` when it is a file or a link, never following it: a link goes and

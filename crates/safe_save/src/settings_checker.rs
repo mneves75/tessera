@@ -1006,19 +1006,20 @@ fn private_files_removal_and_rename_never_follow_a_link() {
     std::fs::set_permissions(&outside_file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
 
     // A private folder: made at 0700, a wider one narrowed, a link refused and its target kept.
-    root.create_private_dir(Path::new("backup")).expect("made");
+    root.open_private_dir(Path::new("backup")).expect("made");
     assert_eq!(mode(&settings.join("backup")), 0o700);
     std::fs::set_permissions(
         settings.join("backup"),
         std::fs::Permissions::from_mode(0o755),
     )
     .expect("chmod");
-    root.create_private_dir(Path::new("backup"))
+    let backup = root
+        .open_private_dir(Path::new("backup"))
         .expect("narrowed");
     assert_eq!(mode(&settings.join("backup")), 0o700);
     std::os::unix::fs::symlink(&outside, settings.join("linked")).expect("link");
     assert!(matches!(
-        root.create_private_dir(Path::new("linked")),
+        root.open_private_dir(Path::new("linked")),
         Err(settings::Error::Link(_))
     ));
     assert_eq!(mode(&outside), 0o755);
@@ -1052,6 +1053,20 @@ fn private_files_removal_and_rename_never_follow_a_link() {
         Err(settings::Error::Link(_))
     ));
     assert_eq!(std::fs::read(&outside_file).expect("outside"), OUTSIDE);
+
+    // The private folder's door holds its folder: one put at the name later receives nothing.
+    std::fs::rename(settings.join("backup"), settings.join("held")).expect("moved");
+    std::fs::create_dir(settings.join("backup")).expect("replacement");
+    backup.write_private(Path::new("c"), NEW).expect("written");
+    assert_eq!(
+        backup.list_own().expect("listed").files,
+        ["a.txt@1", "c"].map(std::ffi::OsString::from)
+    );
+    assert!(!settings.join("backup/c").exists());
+    assert_eq!(std::fs::read(settings.join("held/c")).expect("held"), NEW);
+    assert!(backup.remove(Path::new("c")).expect("removed"));
+    std::fs::remove_dir(settings.join("backup")).expect("replacement gone");
+    std::fs::rename(settings.join("held"), settings.join("backup")).expect("back");
 
     // A rename refuses a link at its source; a regular file moves.
     assert!(matches!(

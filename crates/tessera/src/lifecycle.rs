@@ -59,6 +59,10 @@ struct Lifecycle {
     /// Notepad++'s settings folder, through the settings door (03-editing.md): `session.xml` and
     /// `backup/` are read, written, narrowed and removed only through it, never by path.
     root: Root,
+    /// `backup/`, opened through `root` the first time a payload is read or written and held
+    /// for the run: every payload write, removal and listing is relative to its descriptor, so a
+    /// folder put at `backup` later receives nothing.
+    backup: Mutex<Option<Arc<Root>>>,
     payloads: Mutex<HashMap<EntityId, Payload>>,
     /// A snapshot is writing: a moment meanwhile is skipped, so no document gets two payloads.
     busy: AtomicBool,
@@ -81,6 +85,18 @@ impl Lifecycle {
     fn skips_sessions(&self) -> bool {
         self.no_session.load(Ordering::SeqCst) || self.dont_reopen.load(Ordering::SeqCst)
     }
+
+    /// The run's `backup/` door, opened (and made, `0700`) once; a refusal is not kept, so a
+    /// later snapshot tries again.
+    fn backup(&self) -> Result<Arc<Root>> {
+        let mut held = lock(&self.backup);
+        if let Some(backup) = held.as_ref() {
+            return Ok(backup.clone());
+        }
+        let backup = Arc::new(self.root.open_private_dir(Path::new(BACKUP))?);
+        *held = Some(backup.clone());
+        Ok(backup)
+    }
 }
 
 struct GlobalLifecycle(Arc<Lifecycle>);
@@ -99,6 +115,7 @@ pub fn init(settings: PathBuf, no_session: bool, cx: &mut App) {
     };
     cx.set_global(GlobalLifecycle(Arc::new(Lifecycle {
         root,
+        backup: Mutex::default(),
         no_session: AtomicBool::new(no_session),
         dont_reopen: AtomicBool::new(false),
         payloads: Mutex::default(),
@@ -283,13 +300,15 @@ fn payloads_hold_every_text(cx: &mut App) -> Task<bool> {
         let Ok(bytes) = payload_bytes(&payload.written.text(), &format) else {
             return Task::ready(false);
         };
-        expected.push((Path::new(BACKUP).join(&payload.name), bytes));
+        expected.push((payload.name.clone(), bytes));
     }
     cx.background_spawn(async move {
-        expected.iter().all(|(rel, bytes)| {
-            lifecycle
-                .root
-                .read(rel, PAYLOAD_LIMIT)
+        let Ok(backup) = lifecycle.backup() else {
+            return false;
+        };
+        expected.iter().all(|(name, bytes)| {
+            backup
+                .read(Path::new(name), PAYLOAD_LIMIT)
                 .is_ok_and(|read| &read == bytes)
         })
     })
@@ -536,16 +555,25 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
     let disk = lifecycle.clone();
     let writing = cx.background_spawn(async move {
         let mut errors = Vec::new();
+        let backup = disk.backup();
         for name in &deleted {
-            if let Err(error) = disk.root.remove(&Path::new(BACKUP).join(name)) {
-                errors.push(anyhow::Error::new(error).context(format!("deleting payload {name}")));
+            let removed = match &backup {
+                Ok(backup) => backup.remove(Path::new(name)).map_err(anyhow::Error::new),
+                Err(error) => Err(anyhow::anyhow!("{error:#}")),
+            };
+            if let Err(error) = removed {
+                errors.push(error.context(format!("deleting payload {name}")));
             }
         }
         let done: Vec<(Job, Result<String>)> = jobs
             .into_iter()
             .map(|job| {
-                let written =
-                    write_payload(&disk.root, job.existing.clone(), &job.file_name, &job.bytes);
+                let written = match &backup {
+                    Ok(backup) => {
+                        write_payload(backup, job.existing.clone(), &job.file_name, &job.bytes)
+                    }
+                    Err(error) => Err(anyhow::anyhow!("{error:#}")),
+                };
                 (job, written)
             })
             .collect();
@@ -840,7 +868,7 @@ async fn open_session(
     for (view, entry) in entries {
         let payload = backup
             .as_deref()
-            .and_then(|lifecycle| payload_of(&lifecycle.root, &entry.backup_file_path));
+            .and_then(|lifecycle| payload_of(lifecycle, &entry.backup_file_path));
         let file = PathBuf::from(&entry.file_name);
         let exists = file.is_absolute() && file.is_file();
         // A second payload of a file whose document already took another is a second draft. The
@@ -1246,15 +1274,17 @@ fn payload_encoding(page: Option<npp_core::codepage::CodePage>) -> doc::Encoding
 
 /// A payload's name and bytes, when `written` names a file right inside the settings folder's
 /// `backup` (session.md, payload loader: `Parameters.cpp:3575-3617` confines it there), read
-/// through the door.
-fn payload_of(root: &Root, written: &str) -> Option<(String, Vec<u8>)> {
+/// through the run's `backup/` door.
+fn payload_of(lifecycle: &Lifecycle, written: &str) -> Option<(String, Vec<u8>)> {
     let path = Path::new(written);
-    if path.parent() != Some(root.path().join(BACKUP).as_path()) {
+    if path.parent() != Some(lifecycle.root.path().join(BACKUP).as_path()) {
         return None;
     }
     let name = path.file_name()?.to_str()?.to_owned();
-    let bytes = root
-        .read(&Path::new(BACKUP).join(&name), PAYLOAD_LIMIT)
+    let bytes = lifecycle
+        .backup()
+        .ok()?
+        .read(Path::new(&name), PAYLOAD_LIMIT)
         .ok()?;
     Some((name, bytes))
 }
@@ -1301,22 +1331,21 @@ fn write_session(root: &Root, session: Session) -> Result<()> {
     Ok(())
 }
 
-/// Writes a payload into `backup` (0700, MAC-REST-1) at 0600 and returns its name: over its own
-/// payload, or the first time under a new name taken exclusively, so no other document's payload
-/// is replaced (SES-EX-1). Every step goes through the settings door.
+/// Writes a payload into `backup`, the run's held door (0700, MAC-REST-1), at 0600 and returns
+/// its name: over its own payload, or the first time under a new name taken exclusively, so no
+/// other document's payload is replaced (SES-EX-1).
 fn write_payload(
-    root: &Root,
+    backup: &Root,
     existing: Option<String>,
     file_name: &str,
     bytes: &[u8],
 ) -> Result<String> {
-    root.create_private_dir(Path::new(BACKUP))?;
     if let Some(name) = existing {
-        root.write_private(&Path::new(BACKUP).join(&name), bytes)?;
+        backup.write_private(Path::new(&name), bytes)?;
         return Ok(name);
     }
     let now = local_time()?;
-    let listing = root.list(Path::new(BACKUP))?;
+    let listing = backup.list_own()?;
     let mut taken: HashSet<String> = listing
         .files
         .iter()
@@ -1325,7 +1354,7 @@ fn write_payload(
         .collect();
     loop {
         let name = payload_name(file_name, now, |name| taken.contains(name));
-        match root.seed_private(&Path::new(BACKUP).join(&name), bytes)? {
+        match backup.seed_private(Path::new(&name), bytes)? {
             Seeded::Written => return Ok(name),
             // Something took the name meanwhile (a folder, another program's file): the next.
             Seeded::Kept => {
@@ -1626,6 +1655,33 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    /// The backup folder is opened once a run and held: a folder put at `backup` mid-run, in
+    /// place of the one the run opened, receives no payload; every later write, removal and
+    /// listing stays in the folder the run holds.
+    #[gpui::test]
+    async fn a_backup_folder_swapped_mid_run_receives_nothing(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n"), ("b.txt", b"b\n")], cx).await;
+        append(&rig.buffer(0, cx), "two\n", cx);
+        snap(cx).await;
+        let held = rig.backup().with_file_name("backup.held");
+        std::fs::rename(rig.backup(), &held).expect("moved");
+        std::fs::create_dir(rig.backup()).expect("replacement");
+        append(&rig.buffer(0, cx), "three\n", cx);
+        append(&rig.buffer(1, cx), "c\n", cx);
+        snap(cx).await;
+        assert!(
+            rig.payloads().is_empty(),
+            "the replacement got {:?}",
+            rig.payloads()
+        );
+        let mut texts: Vec<Vec<u8>> = std::fs::read_dir(&held)
+            .expect("held")
+            .map(|entry| std::fs::read(entry.expect("entry").path()).expect("payload"))
+            .collect();
+        texts.sort();
+        assert_eq!(texts, [b"b\nc\n".to_vec(), b"one\ntwo\nthree\n".to_vec()]);
     }
 
     /// `session.xml` and `backup/` are reached only through the settings door: the module makes

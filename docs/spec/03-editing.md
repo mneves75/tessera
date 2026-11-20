@@ -306,8 +306,12 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.
   - Snapshots and `session.xml` (`crate::lifecycle`) use the door too. `write_private` and
-    `seed_private` leave the staged file's `0600` and copy no ACL. `create_private_dir(rel)`
-    makes the folder and sets it to `0700` through its own descriptor, opened without following.
+    `seed_private` leave the staged file's `0600` and copy no ACL. `open_private_dir(rel)`
+    makes the folder at `0700` when missing, opens it once without following, sets it to `0700`
+    through that descriptor, and returns a door of its own over it: the snapshot code opens
+    `backup` once a run and does every payload write, removal and listing through that held
+    descriptor, so a folder put at `backup` mid-run receives nothing
+    (`a_backup_folder_swapped_mid_run_receives_nothing`).
     `remove(rel)` unlinks a file or a link as an entry, never its target, and refuses a folder.
     `rename(from, to)` moves a regular file inside the folder (SES-EX-2's quarantine) and refuses
     a link at `from`. A linked `backup` or `session.xml` is refused, and the snapshot fails, so
