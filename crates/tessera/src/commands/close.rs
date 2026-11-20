@@ -314,6 +314,27 @@ mod tests {
         );
     }
 
+    /// Close All but Pinned is one sequence over both views: Cancel at the main view's question
+    /// asks nothing of the sub view and closes nothing unanswered (`fileCloseAllGiven`,
+    /// `NppIO.cpp:1440-1443`; Codex review 4).
+    #[gpui::test]
+    async fn close_all_but_pinned_cancel_ends_both_views(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a"), ("c.txt", "c")]).await;
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        let c = active_editor(cx, &workspace);
+        type_text(cx, window, &c, "x");
+        funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
+        let a = active_editor(cx, &workspace);
+        type_text(cx, window, &a, "y");
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL_BUT_PINNED");
+        answer(cx, "Cancel");
+        assert!(
+            !cx.has_pending_prompt(),
+            "Cancel ends the close in both views"
+        );
+        assert_eq!(views(cx, &workspace).0, strings(&[&["a.txt"], &["c.txt"]]));
+    }
+
     /// A document cloned into both views is one question (`uniqueBuffers`, `NppIO.cpp:1213`).
     #[gpui::test]
     async fn close_all_asks_once_for_a_clone(cx: &mut TestAppContext) {

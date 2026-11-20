@@ -7,6 +7,7 @@ use editor::display_map::Crease;
 use editor::{Editor, FoldPlaceholder, MultiBufferOffset, ToPoint as _};
 use std::collections::{HashMap, HashSet};
 
+use futures::FutureExt as _;
 use gpui::{App, BorrowAppContext as _, Context, Focusable as _, Global, Window, WindowId};
 use language::Point;
 use language::language_settings::AllLanguageSettings;
@@ -89,6 +90,13 @@ pub(crate) fn run(
     super::done()
 }
 
+/// The clones still making a workspace's sub view (`split_and_clone` adds the pane only once the
+/// clone is made), by workspace.
+#[derive(Default)]
+struct PendingSplits(HashMap<gpui::EntityId, futures::future::Shared<gpui::Task<()>>>);
+
+impl Global for PendingSplits {}
+
 /// View › Move to Other View and Clone to Other View (`Notepad_plus::docGotoAnotherEditView`,
 /// `Notepad_plus.cpp:5178-5260`, VIEW-MOVE-1): the active document goes to `otherView()`
 /// (`Notepad_plus.cpp:5196`), the sub view from the main view and the main view from the sub
@@ -101,6 +109,22 @@ fn to_other_view(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
+    // A clone that is still making the sub view: this request waits for it and runs against the
+    // two views it leaves, as Notepad++ runs them one after the other.
+    let id = cx.entity_id();
+    if let Some(pending) = cx
+        .try_global::<PendingSplits>()
+        .and_then(|pending| pending.0.get(&id).cloned())
+    {
+        return cx.spawn_in(window, async move |workspace, cx| {
+            pending.await;
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    to_other_view(clone, workspace, window, cx)
+                })?
+                .await
+        });
+    }
     let source = workspace.active_pane().clone();
     let Some(item) = source.read(cx).active_item() else {
         return super::done();
@@ -117,6 +141,17 @@ fn to_other_view(
         if clone {
             let split =
                 workspace.split_and_clone(source, workspace::SplitDirection::Right, window, cx);
+            let split = cx
+                .spawn(async move |_, cx| {
+                    split.await;
+                    cx.update(|cx| {
+                        cx.default_global::<PendingSplits>().0.remove(&id);
+                    });
+                })
+                .shared();
+            cx.default_global::<PendingSplits>()
+                .0
+                .insert(id, split.clone());
             return cx.spawn(async move |_, _| {
                 split.await;
                 Ok(())
@@ -1086,6 +1121,31 @@ mod tests {
             pinned(cx),
             [1, 2],
             "the clone of a pinned document is pinned"
+        );
+    }
+
+    /// Two clones sent before the first has made the sub view run one after the other, as
+    /// Notepad++ runs its commands: the second finds the sub view the first made, and there are
+    /// never three views (Codex review 4).
+    #[gpui::test]
+    async fn two_queued_clones_make_one_sub_view(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b")]).await;
+        let (_, _, id) = npp_core::menu::commands()
+            .into_iter()
+            .find(|(_, _, id)| id.name == "IDM_VIEW_CLONE_TO_ANOTHER_VIEW")
+            .expect("a menu command");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx);
+                    crate::menus::run(workspace, id, window, cx);
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["a.txt", "b.txt"], &["b.txt"]]), 0)
         );
     }
 

@@ -47,11 +47,15 @@ onto the other view moves it, with Ctrl (Tessera: ⌥) it clones (`NppNotificati
 
 A clone shares text and undo with its original: one buffer, two views.
 
+A Move or Clone sent while a clone is still making the sub view waits for it and then runs, as
+Notepad++ runs commands one after another, so a second request finds that view (test
+`two_queued_clones_make_one_sub_view`).
+
 Tessera: the views are Zed's two panes, the first pane the main view
 (`commands::view::to_other_view`). The other view is the first pane that is not the active one; when
 there is none, Move and Clone split the active pane to the right
 (`Workspace::split_and_move`, `split_and_clone`), so there are never more than two. Move is
-`workspace::move_active_item` (`workspace/src/workspace.rs:12565`), which removes a view emptied
+`workspace::move_item` (`workspace/src/workspace.rs:12521`), which removes a view emptied
 by the move, as Notepad++ hides it; Clone is the editor's `clone_on_split`
 (`editor/src/items.rs:880`), a second `Editor` on the same `Buffer` entity, so text and undo are one
 (probe `clone_shares_text_and_undo`), with the selections and scroll position copied. Rule 2 finds
