@@ -339,8 +339,16 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   own check; Show Space and Tab and Show End of Line each recompute that check (2579-2582,
   2598-2601). All three items carry their check marks. Test
   `all_characters_sets_both_and_follows_them`.
-- Off at launch, as Notepad++'s defaults; the choice lasts the session until M7 keeps it in
-  `config.xml`.
+- Each symbol's state, Show Indent Guide's and the zoom are `config.xml`'s `ScintillaPrimaryView`
+  values (`feedScintillaParam`, `Parameters.cpp:7214`, `:7288`, `:7305-7333`): read at launch,
+  kept on each toggle and written at exit (`writeScintillaParams`, `:7585-7608`); off by default
+  except Show Control Characters & Unicode EOL and Show Indent Guide. The zoom is the buffer
+  font's change in points (`SCI_SETZOOM`, `Notepad_plus.cpp:411-413`, `:5934-5935`); Zed's zoom
+  steps are whole pixels, so a written zoom is rounded to the nearest point, and `zoom2` is
+  written equal to `zoom` (VIEW-SYNC-1). Show Indent Guide is Tessera's, setting Zed's
+  `indent_guides.enabled` for every view (`NppCommands.cpp:2709-2718`), where Zed's
+  `ToggleIndentGuides` toggled one editor. Tests `view_toggles_are_kept_in_config`,
+  `config_view_state_applies`, `zoom_is_read_and_written`.
 - Departures: a CR LF break is one label "CRLF", where Scintilla draws two blobs, CR and LF; the
   label is Zed's small rounded inlay with a gap before it, in the theme's muted colour, not the
   "EOL custom color" style (`ScintillaEditView.cpp:1656-1699`). Every redraw reads the whole

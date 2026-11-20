@@ -26,11 +26,24 @@ pub(crate) const STAYS_IN: &[&str] = &[
 pub(crate) const REACHES_OUT: &[&str] = &[];
 
 /// `_npcShow`, `_ccUniEolShow` and the wrap visual flag, at Notepad++'s defaults
-/// (`Parameters.h:931-936`; `SC_WRAPVISUALFLAG_NONE`). The editor's hooks have no app context,
-/// so the state is the process's; the choice lasts the session.
+/// (`Parameters.h:931-936`; `SC_WRAPVISUALFLAG_NONE`) until [`apply`] reads `config.xml`'s
+/// `npcShow`, `ccShow` and `wrapSymbolShow`. The editor's hooks have no app context, so the
+/// state is the process's.
 static NPC: AtomicBool = AtomicBool::new(false);
 static CC_UNI_EOL: AtomicBool = AtomicBool::new(true);
 static WRAP_SYMBOL: AtomicBool = AtomicBool::new(false);
+
+/// The `npcShow`, `ccShow` and `wrapSymbolShow` this app last applied.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Applied([bool; 3]);
+
+impl Default for Applied {
+    fn default() -> Self {
+        Applied([false, true, false])
+    }
+}
+
+impl gpui::Global for Applied {}
 
 /// Installs the hooks.
 pub(crate) fn init(cx: &mut App) {
@@ -81,12 +94,31 @@ pub(crate) fn wrap_symbol_shown() -> bool {
     WRAP_SYMBOL.load(Ordering::Relaxed)
 }
 
-/// Sets both character checks (Show All Characters, `NppCommands.cpp:2666-2685`) and redraws,
-/// wrapping every document again when a check changed (VIEW-NPC-2).
+/// Sets both character checks (Show All Characters, `NppCommands.cpp:2666-2685`), kept in
+/// `config.xml`'s `npcShow` and `ccShow` (written at `Parameters.cpp:7603`, `:7608`).
 pub(crate) fn show_characters(npc: bool, cc_uni_eol: bool, cx: &mut App) {
+    crate::preferences::set_view_field("npcShow", if npc { "show" } else { "hide" }, cx);
+    crate::preferences::set_view_field("ccShow", if cc_uni_eol { "yes" } else { "no" }, cx);
+}
+
+/// Takes `npcShow`, `ccShow` and `wrapSymbolShow` (`Parameters.cpp:7321`, `:7333`, `:7288`) and
+/// redraws, wrapping every document again when a character check changed (VIEW-NPC-2).
+pub(crate) fn apply(cx: &mut App) {
+    let field = |attr| crate::preferences::view_field(attr, cx);
+    let npc = field("npcShow") == "show";
+    let cc_uni_eol = field("ccShow") == "yes";
+    let wrap = field("wrapSymbolShow") == "show";
+    // Only a change of this app's file moves the process's state, which starts at the
+    // defaults: a test app starting at the defaults leaves another test's state alone.
+    let wanted = Applied([npc, cc_uni_eol, wrap]);
+    if *cx.default_global::<Applied>() == wanted {
+        return;
+    }
+    cx.set_global(wanted);
     let changed = npc != npc_shown() || cc_uni_eol != cc_uni_eol_shown();
     NPC.store(npc, Ordering::Relaxed);
     CC_UNI_EOL.store(cc_uni_eol, Ordering::Relaxed);
+    WRAP_SYMBOL.store(wrap, Ordering::Relaxed);
     if changed {
         // Deferred: a command runs inside its window's update, which hides that window's root.
         cx.defer(rewrap);
@@ -154,10 +186,12 @@ pub(crate) fn run(
     match name {
         "IDM_VIEW_NPC" => show_characters(!npc_shown(), cc_uni_eol_shown(), cx),
         "IDM_VIEW_NPC_CCUNIEOL" => show_characters(npc_shown(), !cc_uni_eol_shown(), cx),
-        "IDM_VIEW_WRAP_SYMBOL" => {
-            WRAP_SYMBOL.store(!wrap_symbol_shown(), Ordering::Relaxed);
-            cx.refresh_windows();
-        }
+        // Kept in `wrapSymbolShow` (written at `Parameters.cpp:7585`).
+        "IDM_VIEW_WRAP_SYMBOL" => crate::preferences::set_view_field(
+            "wrapSymbolShow",
+            if wrap_symbol_shown() { "hide" } else { "show" },
+            cx,
+        ),
         _ => {}
     }
     crate::menus::refresh(cx);

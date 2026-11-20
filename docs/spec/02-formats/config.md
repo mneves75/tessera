@@ -456,7 +456,7 @@ field changes in Tessera.
 | ScintillaPrimaryView | `lineNumberMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `gutter.line_numbers` (`Notepad_plus.cpp:354-355`) |
 | ScintillaPrimaryView | `lineNumberDynamicWidth` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `bookMarkMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `indentGuideLine` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `indentGuideLine` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Indent Guide; Zed's `indent_guides.enabled` (`view::tests::view_toggles_are_kept_in_config`) |
 | ScintillaPrimaryView | `folderMarkStyle` | one of `box` `circle` `arrow` `simple` `none`, else `box` | `box` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `isChangeHistoryEnabled` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1) |
 | ScintillaPrimaryView | `lineWrapMethod` | one of `default` `aligned` `indent`, else `aligned` | `aligned` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
@@ -467,23 +467,23 @@ field changes in Tessera.
 | ScintillaPrimaryView | `rightClickKeepsSelection` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `selectedTextForegroundSingleColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `disableAdvancedScrolling` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `wrapSymbolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `wrapSymbolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Wrap Symbol, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
 | ScintillaPrimaryView | `Wrap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `soft_wrap`, `editor_width` or `none` (`Notepad_plus.cpp:394-395`) |
 | ScintillaPrimaryView | `borderEdge` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `isEdgeBgMode` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `edgeMultiColumnPos` | see CFG-READ | "" | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `zoom` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `zoom2` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `zoom` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | applied: the buffer font grows by this many points at launch, written back at quit (`view::tests::zoom_is_read_and_written`) |
+| ScintillaPrimaryView | `zoom2` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | applied: written equal to `zoom`, since Zed has one buffer font size (VIEW-SYNC-1; `view::tests::zoom_is_read_and_written`) |
 | ScintillaPrimaryView | `zoomSync` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | applied: View > Zoom > Synchronize, read and written (`commands::sync::tests::zoom_sync_flips_and_is_kept`) |
-| ScintillaPrimaryView | `whiteSpaceShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `eolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `whiteSpaceShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Space and Tab, read at launch and kept on toggle; Zed's `show_whitespaces` `all` or `none` (`view::tests::view_toggles_are_kept_in_config`) |
+| ScintillaPrimaryView | `eolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show End of Line, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
 | ScintillaPrimaryView | `eolMode` | 0–3, else kept | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `npcShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `npcShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Non-Printing Characters, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
 | ScintillaPrimaryView | `npcMode` | 0–2, else kept | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `npcCustomColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `npcIncludeCcUniEOL` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `npcNoInputC0` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `ccShow` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `ccShow` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Control Characters & Unicode EOL, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
 | ScintillaPrimaryView | `borderWidth` | clamped 0–30 | `2` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `smoothFont` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `paddingLeft` | clamped 0–30 | `0` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |

@@ -2172,6 +2172,46 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "ScintillaPrimaryView",
+        Some("whiteSpaceShow"),
+        "applied: View > Show Symbol > Show Space and Tab, read at launch and kept on toggle; Zed's `show_whitespaces` `all` or `none` (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("eolShow"),
+        "applied: View > Show Symbol > Show End of Line, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcShow"),
+        "applied: View > Show Symbol > Show Non-Printing Characters, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("ccShow"),
+        "applied: View > Show Symbol > Show Control Characters & Unicode EOL, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("wrapSymbolShow"),
+        "applied: View > Show Symbol > Show Wrap Symbol, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("indentGuideLine"),
+        "applied: View > Show Symbol > Show Indent Guide; Zed's `indent_guides.enabled` (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("zoom"),
+        "applied: the buffer font grows by this many points at launch, written back at quit (`view::tests::zoom_is_read_and_written`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("zoom2"),
+        "applied: written equal to `zoom`, since Zed has one buffer font size (VIEW-SYNC-1; `view::tests::zoom_is_read_and_written`)",
+    ),
+    (
+        "ScintillaPrimaryView",
         Some("lineNumberMargin"),
         "applied: Zed's `gutter.line_numbers` (`Notepad_plus.cpp:354-355`)",
     ),

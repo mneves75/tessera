@@ -197,6 +197,13 @@ pub(crate) fn init(cx: &mut gpui::App) {
     representations::init(cx);
 }
 
+/// Brings the View menu's symbol states to `config.xml`'s (`ScintillaPrimaryView`), after it is
+/// read or changed.
+pub(crate) fn apply_view_state(cx: &mut gpui::App) {
+    representations::apply(cx);
+    symbols::apply(cx);
+}
+
 /// Whether View › Show Symbol › Show Space and Tab is on.
 pub(crate) fn space_and_tab_shown(cx: &gpui::App) -> bool {
     view::space_and_tab_shown(cx)

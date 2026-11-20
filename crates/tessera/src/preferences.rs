@@ -113,9 +113,11 @@ pub fn init(cx: &mut App) {
     });
     cx.set_global(preferences);
     apply(cx);
+    apply_zoom(cx);
     crate::recent::init(cx);
     cx.on_app_quit(|cx| {
         crate::recent::before_quit(cx);
+        record_zoom(cx);
         save(cx);
         async {}
     })
@@ -143,6 +145,7 @@ pub fn apply(cx: &mut App) {
         });
     });
     crate::recent::apply(cx);
+    crate::commands::apply_view_state(cx);
 }
 
 /// `TabSetting replaceBySpace="yes"` applied, for the editing tests whose cases are written in
@@ -152,6 +155,75 @@ pub(crate) fn replace_tabs_by_spaces(cx: &mut App) {
     cx.global_mut::<Preferences>()
         .change("TabSetting", Some("replaceBySpace"), "yes");
     apply(cx);
+}
+
+/// A View menu state kept in `ScintillaPrimaryView` (`feedScintillaParam`, `Parameters.cpp:7151`).
+pub(crate) fn view_field(attr: &str, cx: &App) -> String {
+    cx.try_global::<Preferences>()
+        .map(|preferences| {
+            field(&preferences.config, "ScintillaPrimaryView", Some(attr)).to_owned()
+        })
+        .unwrap_or_default()
+}
+
+/// Keeps a View menu state for the exit write (`writeScintillaParams`, `Parameters.cpp:7484-7622`)
+/// and applies it.
+pub(crate) fn set_view_field(attr: &str, raw: &str, cx: &mut App) {
+    if !cx.has_global::<Preferences>() {
+        return;
+    }
+    cx.global_mut::<Preferences>()
+        .change("ScintillaPrimaryView", Some(attr), raw);
+    apply(cx);
+}
+
+/// Points of `SCI_SETZOOM` to Zed's pixels: Notepad++'s font sizes are points, Zed's 4/3 as many
+/// pixels (STYLE-FONT-1's 10 pt is 13 px).
+const PIXELS_PER_POINT: f32 = 4. / 3.;
+
+/// `SCI_SETZOOM(svp._zoom)` at launch (`Notepad_plus.cpp:411-413`): the buffer font grows by
+/// `zoom` points; `zoom2` is the same size, since Zed has one (VIEW-SYNC-1).
+pub(crate) fn apply_zoom(cx: &mut App) {
+    let zoom = cx
+        .try_global::<Preferences>()
+        .and_then(|p| {
+            field(&p.config, "ScintillaPrimaryView", Some("zoom"))
+                .parse::<i64>()
+                .ok()
+        })
+        .unwrap_or(0)
+        .clamp(-10, 60);
+    // Zed's own steps are whole pixels (View > Zoom's, `menus.rs`).
+    theme_settings::reset_buffer_font_size(cx);
+    let steps = (zoom as f32 * PIXELS_PER_POINT).round() as i64;
+    for _ in 0..steps.abs() {
+        if steps > 0 {
+            theme_settings::increase_buffer_font_size(cx);
+        } else {
+            theme_settings::decrease_buffer_font_size(cx);
+        }
+    }
+}
+
+/// `svp._zoom = SCI_GETZOOM` at exit (`Notepad_plus.cpp:5934-5935`): the buffer font's change
+/// from its styles' size, in whole points, kept in `zoom` and `zoom2`.
+pub(crate) fn record_zoom(cx: &mut App) {
+    if !cx.has_global::<Preferences>() {
+        return;
+    }
+    let settings = <theme_settings::ThemeSettings as settings::Settings>::get_global(cx);
+    let delta = f32::from(settings.buffer_font_size(cx) - settings.buffer_font_size_settings());
+    let zoom = (delta / PIXELS_PER_POINT).round() as i64;
+    let raw = zoom.to_string();
+    let preferences = cx.global_mut::<Preferences>();
+    if preferences
+        .config
+        .value("ScintillaPrimaryView", Some("zoom"))
+        != Some(raw.as_str())
+    {
+        preferences.change("ScintillaPrimaryView", Some("zoom"), &raw);
+        preferences.change("ScintillaPrimaryView", Some("zoom2"), &raw);
+    }
 }
 
 fn field<'a>(config: &'a Config, entry: &str, attr: Option<&str>) -> &'a str {
@@ -182,6 +254,15 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     } else {
         settings::SoftWrap::None
     };
+    // `whiteSpaceShow` and `indentGuideLine` (`Parameters.cpp:7310`, `:7214`): off hides
+    // whitespace entirely, as `showWSAndTab(false)` sets `SCWS_INVISIBLE` (ScintillaEditView.h:420).
+    let view = |attr| field(config, "ScintillaPrimaryView", Some(attr)) == "show";
+    let whitespace = if view("whiteSpaceShow") {
+        settings::ShowWhitespaceSetting::All
+    } else {
+        settings::ShowWhitespaceSetting::None
+    };
+    let guides = view("indentGuideLine");
     let fill = |language: &mut settings::LanguageSettingsContent, tab: Option<TabSettings>| {
         let (size, replace) = tab.map_or((size, replace), |tab| {
             (
@@ -193,6 +274,8 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
         language.hard_tabs = Some(!replace);
         language.auto_indent = Some(indent);
         language.soft_wrap = Some(wrap);
+        language.show_whitespaces = Some(whitespace);
+        language.indent_guides.get_or_insert_default().enabled = Some(guides);
     };
     let all = &mut content.project.all_languages;
     fill(&mut all.defaults, None);
@@ -459,6 +542,12 @@ mod tests {
                 Some(settings::AutoIndentMode::PreserveIndent)
             );
             assert_eq!(language.soft_wrap, Some(settings::SoftWrap::None));
+            assert_eq!(
+                language.show_whitespaces,
+                Some(settings::ShowWhitespaceSetting::None)
+            );
+            let guides = language.indent_guides.as_ref().expect("guides");
+            assert_eq!(guides.enabled, Some(true));
         }
         assert!(!all.languages.0.contains_key("Plain Text"));
         let gutter = content.editor.gutter.as_ref().expect("gutter");
@@ -482,6 +571,8 @@ mod tests {
             ("ScintillaPrimaryView", Some("lineNumberMargin"), "hide"),
             ("Caret", Some("width"), "4"),
             ("Caret", Some("blinkRate"), "0"),
+            ("ScintillaPrimaryView", Some("whiteSpaceShow"), "show"),
+            ("ScintillaPrimaryView", Some("indentGuideLine"), "hide"),
         ] {
             assert!(config.set(entry, attr, raw), "{entry} {attr:?}");
         }
@@ -494,6 +585,12 @@ mod tests {
             Some(settings::AutoIndentMode::SyntaxAware)
         );
         assert_eq!(defaults.soft_wrap, Some(settings::SoftWrap::EditorWidth));
+        assert_eq!(
+            defaults.show_whitespaces,
+            Some(settings::ShowWhitespaceSetting::All)
+        );
+        let guides = defaults.indent_guides.as_ref().expect("guides");
+        assert_eq!(guides.enabled, Some(false));
         let gutter = content.editor.gutter.as_ref().expect("gutter");
         assert_eq!(gutter.line_numbers, Some(false));
         assert_eq!(
