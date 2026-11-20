@@ -40,7 +40,10 @@ onto the other view moves it, with Ctrl (Tessera: ⌥) it clones (`NppNotificati
    view, copying the caret and scroll position from the source view, then activate it.
 3. Show the other view if it was hidden.
 4. Move only: close the buffer in the source view (`doClose`, VIEW-CLOSE-1).
-5. Focus goes to the destination view. A pinned buffer goes to the start of the tab bar.
+5. Focus goes to the destination view. A pinned buffer stays pinned and goes to the start of the
+   tab bar, after the pinned tabs already there (`Notepad_plus.cpp:5244-5249`; `tabToStart` stops
+   at a pinned tab, `TabBar.cpp:486-502`, `:1892`). Tessera inserts it at the other pane's pinned
+   count and raises that count (test `a_pinned_document_arrives_pinned_in_the_other_view`).
 
 A clone shares text and undo with its original: one buffer, two views.
 

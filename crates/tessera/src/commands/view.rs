@@ -151,8 +151,24 @@ fn to_other_view(
         }
         return super::done();
     }
+    // A pinned document arrives as the other view's last pinned tab (`Notepad_plus.cpp:5244-5249`).
+    let pinned = source
+        .read(cx)
+        .index_for_item(item.as_ref())
+        .is_some_and(|index| index < source.read(cx).pinned_count());
+    let arrive = move |pane: &workspace::Pane| {
+        if pinned {
+            pane.pinned_count()
+        } else {
+            pane.items_len()
+        }
+    };
     if !clone {
-        workspace::move_active_item(&source, &destination, true, true, window, cx);
+        let at = arrive(destination.read(cx));
+        workspace::move_item(&source, &destination, item.item_id(), at, true, window, cx);
+        if pinned {
+            destination.update(cx, |pane, _| pane.set_pinned_count(at + 1));
+        }
         return super::done();
     }
     let made = item.clone_on_split(workspace.database_id(), window, cx);
@@ -162,8 +178,11 @@ fn to_other_view(
             return Ok(());
         };
         destination.update_in(cx, |pane, window, cx| {
-            let at = pane.items_len();
-            pane.add_item(made, true, true, Some(at), window, cx)
+            let at = arrive(pane);
+            pane.add_item(made, true, true, Some(at), window, cx);
+            if pinned {
+                pane.set_pinned_count(at + 1);
+            }
         })
     })
 }
@@ -1024,6 +1043,42 @@ mod tests {
         );
         funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
         assert_eq!(views(cx, &workspace), (strings(&[&["b.txt", "a.txt"]]), 0));
+    }
+
+    /// A pinned document moved or cloned to the other view arrives pinned, as that view's last
+    /// pinned tab (`docGotoAnotherEditView`, `Notepad_plus.cpp:5244-5249`, `tabToStart` stopping at
+    /// the pinned tabs, `TabBar.cpp:486-502`, `:1892`).
+    #[gpui::test]
+    async fn a_pinned_document_arrives_pinned_in_the_other_view(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")]).await;
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
+        let pinned = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .panes()
+                    .iter()
+                    .map(|pane| pane.read(cx).pinned_count())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let main = workspace.read_with(cx, |workspace, _| workspace.panes()[0].clone());
+        main.update(cx, |pane, _| pane.set_pinned_count(2));
+        funnel(cx, window, &workspace, "IDM_VIEW_TAB_START");
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["b.txt"], &["a.txt", "c.txt"]]), 1)
+        );
+        assert_eq!(pinned(cx), [1, 1], "a.txt stays pinned, b.txt keeps its pin");
+        funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
+        funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["b.txt"], &["a.txt", "b.txt", "c.txt"]]), 1)
+        );
+        assert_eq!(pinned(cx), [1, 2], "the clone of a pinned document is pinned");
     }
 
     /// Moving a view's only tab while the other view is hidden does nothing
