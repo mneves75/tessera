@@ -1157,13 +1157,13 @@ mod tests {
                 .count()
         };
         let named = |name| names.iter().filter(|n| **n == name).count();
-        // The state greys two performed commands out: Stop Recording and Playback, while not
-        // recording and with no macro.
-        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing) + 2);
+        // The state greys four performed commands out while not recording and with no macro:
+        // Stop Recording, Playback, Save Current Recorded Macro and Run a Macro Multiple Times.
+        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing) + 4);
         // Window's "Recent Window" item becomes the open documents, none in an empty state.
         assert_eq!(
             named("tessera::NppCommand") + named("tessera::NppOnResults"),
-            count(Coverage::Tessera) + count(Coverage::Zed) - 1 - 2
+            count(Coverage::Tessera) + count(Coverage::Zed) - 1 - 4
         );
         assert_eq!(
             named("tessera::NppOnResults"),
