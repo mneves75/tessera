@@ -240,6 +240,10 @@ pub(crate) struct Plugins {
     /// grants the run that buffer, not the path (main session decision 4, 2026-11-19).
     /// Each with the file allowed. A save or reload of the document ends it ([`end_claims`]).
     granted: HashMap<Instance, HashMap<EntityId, NodeIdentity>>,
+    /// The buffers a run's `openFile` made (its path was pending when the project added them),
+    /// until that open finishes: only such a buffer is closed when the open reached another file
+    /// than the one allowed, never one the user already had open (final review 2).
+    made: HashMap<EntityId, Instance>,
     /// The runs with an `openFile` prompt open, and those with a `showMessage` dialog open: one
     /// of each at a time per run (main session decision 6, 2026-11-19).
     prompting: HashSet<Instance>,
@@ -365,6 +369,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         marks: HashMap::new(),
         pending: HashMap::new(),
         granted: HashMap::new(),
+        made: HashMap::new(),
         prompting: HashSet::new(),
         messages: HashSet::new(),
     };
@@ -482,6 +487,7 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
         })
     });
     let id = buffer.entity_id();
+    let maker = opener.as_ref().map(|(run, _)| run.clone());
     let owner = match opener {
         None => Some(Owner::User),
         Some((run, allowed)) if file_identity(buffer, cx) == Some(allowed) => {
@@ -491,12 +497,17 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
         // reads it, and the open that made it is refused (final review 6).
         Some(_) => None,
     };
-    cx.update_global::<Plugins, _>(|plugins, _| match owner {
-        Some(owner) => {
-            plugins.marks.insert(id, owner);
+    cx.update_global::<Plugins, _>(|plugins, _| {
+        if let Some(run) = maker {
+            plugins.made.insert(id, run);
         }
-        None => {
-            plugins.marks.remove(&id);
+        match owner {
+            Some(owner) => {
+                plugins.marks.insert(id, owner);
+            }
+            None => {
+                plugins.marks.remove(&id);
+            }
         }
     });
 }
@@ -631,6 +642,20 @@ fn consent_identity(path: &Path) -> Option<NodeIdentity> {
         .file_type()
         .is_file()
         .then(|| NodeIdentity::of_metadata(&found))
+}
+
+/// The file at `path`, opened `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (so a FIFO or device does not
+/// block the open) and kept only when `fstat` finds the regular file the user allowed. The caller
+/// holds it until Zed's open of the path completes (final review 2).
+fn allowed_file(path: &Path, expected: NodeIdentity) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let found = file.metadata().ok()?;
+    (found.file_type().is_file() && NodeIdentity::of_metadata(&found) == expected).then_some(file)
 }
 
 fn path_of(buffer: &Entity<Buffer>, cx: &App) -> Option<String> {
@@ -1265,6 +1290,19 @@ fn open_file(
         if !current {
             return;
         }
+        let changed = || {
+            format!(
+                "{} is not the file the user allowed: it changed on disk since",
+                path.display()
+            )
+        };
+        // Held until Zed's open completes, so the allowed file cannot be freed and its inode
+        // reused meanwhile; a FIFO or device swapped in after the `lstat` is refused here,
+        // before Zed opens the path (final review 2, ADR 0020 residual risks).
+        let Some(held) = allowed_file(&path, expected) else {
+            plugin.respond(id, Err(changed()));
+            return;
+        };
         let opening = workspace.update_in(cx, |workspace, window, cx| {
             cx.update_global::<Plugins, _>(|plugins, _| {
                 if keep {
@@ -1280,25 +1318,30 @@ fn open_file(
                 visible: Some(OpenVisible::None),
                 ..Default::default()
             };
+            #[cfg(test)]
+            if let Some(hook) = cx.try_global::<BeforeOpen>() {
+                (hook.0)();
+            }
             workspace.open_abs_path(path.clone(), options, window, cx)
         });
         let opened = match opening {
             Ok(open) => open.await.map_err(|e| format!("{e:#}")),
             Err(e) => Err(format!("{e:#}")),
         };
-        let answer = cx
-            .update(|_, cx| {
+        drop(held);
+        let answer = workspace
+            .update_in(cx, |workspace, window, cx| {
                 // The buffer the allowed open reached is this run's, whoever opened it first.
                 let buffer = opened.as_ref().ok().and_then(|item| {
                     item.act_as::<Editor>(cx)
                         .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
                 });
-                // Granted only when its file is the one the user allowed; otherwise nothing is
-                // granted and nothing closed: the user may have had the document open.
+                // Granted only when its file is the one the user allowed (checked again now
+                // that Zed has read it).
                 let same = buffer
                     .as_ref()
                     .is_some_and(|buffer| file_identity(buffer, cx) == Some(expected));
-                cx.update_global::<Plugins, _>(|plugins, _| {
+                let made = cx.update_global::<Plugins, _>(|plugins, _| {
                     if plugins
                         .pending
                         .get(&path)
@@ -1310,13 +1353,32 @@ fn open_file(
                         let granted = plugins.granted.entry(instance.clone()).or_default();
                         granted.insert(buffer.entity_id(), expected);
                     }
+                    buffer.as_ref().is_some_and(|buffer| {
+                        plugins.made.remove(&buffer.entity_id()) == Some(instance.clone())
+                    })
                 });
+                // Another file: the tab this request made is closed, unsaved and unread by any
+                // plugin (it has no mark); a document the user already had open stays.
+                if !same
+                    && made
+                    && let Ok(item) = &opened
+                {
+                    let item = item.item_id();
+                    let pane = workspace
+                        .panes()
+                        .iter()
+                        .find(|pane| pane.read(cx).items().any(|held| held.item_id() == item))
+                        .cloned();
+                    if let Some(pane) = pane {
+                        pane.update(cx, |pane, cx| {
+                            pane.close_item_by_id(item, workspace::SaveIntent::Skip, window, cx)
+                        })
+                        .detach_and_log_err(cx);
+                    }
+                }
                 match opened {
                     Ok(_) if same => Ok(json!(true)),
-                    Ok(_) => Err(format!(
-                        "{} is not the file the user allowed: it changed on disk since",
-                        path.display()
-                    )),
+                    Ok(_) => Err(changed()),
                     Err(e) => Err(e),
                 }
             })
@@ -1325,6 +1387,13 @@ fn open_file(
     })
     .detach();
 }
+
+/// Tests: runs right before `openFile`'s `open_abs_path`, after every check Tessera makes first.
+#[cfg(test)]
+pub(crate) struct BeforeOpen(pub Box<dyn Fn()>);
+
+#[cfg(test)]
+impl Global for BeforeOpen {}
 
 /// The most characters of a plugin's name, folder or message title [`shown_text`] keeps.
 const NAME_MAX: usize = 64;

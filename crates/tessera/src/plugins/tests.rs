@@ -853,6 +853,117 @@ async fn open_file_refuses_what_is_not_a_regular_file_before_asking(cx: &mut Tes
     }
 }
 
+/// Whether any pane of `window` holds an editor on `path`.
+fn tab_on(
+    window: gpui::WindowHandle<MultiWorkspace>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> bool {
+    let wanted = path.to_string_lossy().into_owned();
+    window
+        .read_with(cx, |multi, cx| {
+            let workspace = multi.workspace().read(cx);
+            workspace.panes().iter().any(|pane| {
+                pane.read(cx).items().any(|item| {
+                    item.act_as::<Editor>(cx)
+                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                        .and_then(|buffer| path_of(&buffer, cx))
+                        .is_some_and(|path| path == wanted)
+                })
+            })
+        })
+        .expect("window")
+}
+
+/// Final review 2, plugins (main-session decision 2): after consent and before Zed's open, the
+/// path is opened `O_NOFOLLOW | O_NONBLOCK` and must be the regular file the user allowed. A FIFO
+/// swapped in after the pre-consent `lstat` is refused there, before Zed touches it.
+#[gpui::test]
+async fn a_fifo_swapped_in_after_consent_never_reaches_zed(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    std::fs::remove_file(&secret).expect("remove");
+    let c_path = std::ffi::CString::new(secret.as_os_str().as_encoded_bytes()).expect("path");
+    // SAFETY: `c_path` is a valid NUL-terminated path for the whole call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
+    cx.simulate_prompt_answer("Allow once");
+    let refused = answered(cx, asked);
+    assert_eq!(
+        refused["error"],
+        json!(format!(
+            "{} is not the file the user allowed: it changed on disk since",
+            secret.display()
+        )),
+        "{refused}"
+    );
+    assert!(!tab_on(window, &secret, cx), "Zed opened nothing");
+    let pending = cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty());
+    assert!(pending, "no open was started");
+}
+
+/// Final review 2, plugins (main-session decision 2): a file swapped in after the descriptor
+/// check, which Zed's open then reads, is refused, and the buffer the plugin's request made is
+/// closed.
+#[gpui::test]
+async fn a_swap_during_the_open_closes_what_the_request_opened(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let at = secret.clone();
+    cx.update(|_, cx| {
+        cx.set_global(BeforeOpen(Box::new(move || {
+            let staged = at.with_extension("incoming");
+            std::fs::write(&staged, "swapped in").expect("write");
+            std::fs::rename(&staged, &at).expect("swapped in");
+        })))
+    });
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    let refused = answered(cx, asked);
+    assert!(refused["error"].is_string(), "{refused}");
+    until(cx, "the request's tab to close", |cx| {
+        !tab_on(window, &secret, cx)
+    });
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_ne!(read, json!({"ok": "swapped in"}), "{read}");
+}
+
+/// Final review 2, plugins (main-session decision 2): a mismatch on a document the user already
+/// had open is refused and the user's tab stays.
+#[gpui::test]
+async fn a_mismatch_never_closes_the_users_document(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let path = booted.path.clone();
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    assert!(tab_on(window, &path, cx), "the user's document is open");
+    // Unsaved work, so Zed keeps the document bound to the file it read.
+    booted
+        .buffer
+        .update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+    // Another file at the path the user's tab still shows, not reloaded.
+    let staged = path.with_extension("incoming");
+    std::fs::write(&staged, "theirs").expect("write");
+    std::fs::rename(&staged, &path).expect("swapped in");
+    let asked = relay(cx, "upper", "openFile", json!({"path": path}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    let refused = answered(cx, asked);
+    assert!(refused["error"].is_string(), "{refused}");
+    cx.run_until_parked();
+    assert!(tab_on(window, &path, cx), "the user's tab stays");
+    let text = booted.buffer.read_with(cx, |buffer, _| buffer.text());
+    assert!(text.starts_with("mine "), "the user's edit stays: {text:?}");
+}
+
 /// Red team P1 (ownership): a document a plugin's openFile opens is that run's from the moment
 /// its buffer exists. Zed shows the tab before `open_abs_path` returns, and in that window
 /// another plugin is refused while the opener reads it.
