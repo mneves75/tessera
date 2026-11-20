@@ -15,7 +15,7 @@ use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
 use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
 use workspace::{
-    CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace,
+    NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace,
     pane, pane::CloseActiveItem,
 };
 
@@ -302,7 +302,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
             save_intent: None,
             close_pinned: false,
         })),
-        "IDM_FILE_CLOSEALL" => plain(Box::new(CloseAllItemsAndPanes { save_intent: None })),
         "IDM_FILE_EXIT" => plain(Box::new(Quit)),
         "IDM_EDIT_UNDO" => Some((Box::new(editor_actions::Undo), Some(OsAction::Undo))),
         "IDM_EDIT_REDO" => Some((Box::new(editor_actions::Redo), Some(OsAction::Redo))),
@@ -332,11 +331,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
         "IDM_FILE_CLOSEALL_BUT_CURRENT" => plain(Box::new(workspace::CloseInactiveTabsAndPanes {
             save_intent: None,
         })),
-        // Both views (`NppIO.cpp:1512-1544`): Zed's Close All closes every pane's unpinned tabs
-        // (`workspace/src/workspace.rs:4572-4626`).
-        "IDM_FILE_CLOSEALL_BUT_PINNED" => {
-            plain(Box::new(CloseAllItemsAndPanes { save_intent: None }))
-        }
         "IDM_FILE_CLOSEALL_TOLEFT" => {
             plain(Box::new(pane::CloseItemsToTheLeft { close_pinned: true }))
         }
@@ -496,7 +490,6 @@ const ZED_REACHES_OUT: &[&str] = &[
 const ZED_STAYS_IN: &[&str] = &[
     "IDM_FILE_NEW",
     "IDM_FILE_CLOSE",
-    "IDM_FILE_CLOSEALL",
     "IDM_EDIT_UNDO",
     "IDM_EDIT_REDO",
     "IDM_EDIT_DELETE",
@@ -508,7 +501,6 @@ const ZED_STAYS_IN: &[&str] = &[
     "IDM_VIEW_ZOOMRESTORE",
     "IDM_ABOUT",
     "IDM_FILE_CLOSEALL_BUT_CURRENT",
-    "IDM_FILE_CLOSEALL_BUT_PINNED",
     "IDM_FILE_CLOSEALL_TOLEFT",
     "IDM_FILE_CLOSEALL_TORIGHT",
     "IDM_FILE_CLOSEALL_UNCHANGED",

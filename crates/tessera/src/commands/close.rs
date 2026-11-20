@@ -1,0 +1,330 @@
+//! File › Close All and Close All but Pinned, through Notepad++'s question loop: every unsaved
+//! document of both views is asked about once, in Notepad++'s order, before anything closes
+//! (ADR 0015 decision 1, VIEW-CLOSE-1). Yes saves through `Pane::save_item`; No removes the tab
+//! with no reload (`Pane::remove_item`).
+
+use editor::Editor;
+use gpui::{AsyncWindowContext, Context, Entity, PromptLevel, Window};
+use workspace::{Pane, SaveIntent, Workspace, item::ItemHandle};
+
+/// Closing is counted with the editor: its only disk write is the user's own answer to the
+/// unsaved-work question (ADR 0021).
+pub(crate) const STAYS_IN: &[&str] = &["IDM_FILE_CLOSEALL", "IDM_FILE_CLOSEALL_BUT_PINNED"];
+
+pub(crate) const REACHES_OUT: &[&str] = &[];
+
+pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    let panes = workspace.panes().to_vec();
+    let active = workspace.active_pane().clone();
+    let project = workspace.project().clone();
+    let tabs = |pane: &Entity<Pane>, pinned: bool, cx: &Context<Workspace>| {
+        let pane_read = pane.read(cx);
+        let skip = if pinned { 0 } else { pane_read.pinned_count() };
+        pane_read
+            .items()
+            .skip(skip)
+            .map(|item| (pane.clone(), item.boxed_clone()))
+            .collect::<Vec<_>>()
+    };
+    let plan = if name == "IDM_FILE_CLOSEALL" {
+        // `fileCloseAll` (`NppIO.cpp:1204-1381`): the main view's tabs, then the sub view's not
+        // already asked about; Cancel or a failed save closes nothing. The closes run with the
+        // other view first, each view right to left (`:1355-1378`).
+        let mut order: Vec<_> = panes.iter().flat_map(|pane| tabs(pane, true, cx)).collect();
+        let mut seen = std::collections::HashSet::new();
+        order.retain(|(_, item)| seen.insert(document(item.as_ref(), cx)));
+        let mut closes: Vec<_> = panes
+            .iter()
+            .filter(|pane| **pane != active)
+            .chain(std::iter::once(&active))
+            .flat_map(|pane| tabs(pane, true, cx).into_iter().rev())
+            .collect();
+        closes.dedup_by_key(|(_, item)| item.item_id());
+        Plan {
+            asked: order,
+            closes,
+            given: false,
+        }
+    } else {
+        // `fileCloseAllButPinned` (`NppIO.cpp:1512-1544`) through `fileCloseAllGiven`
+        // (`:1383-1458`): each view's unpinned tabs right to left, main view first; Cancel stops
+        // the questions and closes the ones answered so far.
+        let order: Vec<_> = panes
+            .iter()
+            .flat_map(|pane| tabs(pane, false, cx).into_iter().rev())
+            .collect();
+        Plan {
+            asked: order,
+            closes: Vec::new(),
+            given: true,
+        }
+    };
+    cx.spawn_in(window, async move |_, cx| close(plan, project, cx).await)
+}
+
+struct Plan {
+    /// The tabs in the order their documents are asked about.
+    asked: Vec<(Entity<Pane>, Box<dyn ItemHandle>)>,
+    /// `fileCloseAll`'s closes, once every question is answered; empty for a given list, which
+    /// closes the tabs it asked about.
+    closes: Vec<(Entity<Pane>, Box<dyn ItemHandle>)>,
+    /// `fileCloseAllGiven`'s rules: no de-duplication, Cancel keeps what was answered.
+    given: bool,
+}
+
+/// An answer to `doSaveOrNot` (`Notepad_plus.cpp:2585-2629`).
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Yes,
+    No,
+    Cancel,
+    YesToAll,
+    NoToAll,
+}
+
+async fn close(
+    plan: Plan,
+    project: Entity<project::Project>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let dirty_count = cx.update(|_, cx| {
+        let mut seen = std::collections::HashSet::new();
+        plan.asked
+            .iter()
+            .filter(|(_, item)| dirty(item.as_ref(), cx))
+            .filter(|(_, item)| seen.insert(document(item.as_ref(), cx)))
+            .count()
+    })?;
+    let mut save_to_all = false;
+    let mut no_save_to_all = false;
+    let mut answered = Vec::new();
+    for (pane, item) in plan.asked {
+        if no_save_to_all {
+            answered.push((pane, item));
+            continue;
+        }
+        if !cx.update(|_, cx| dirty(item.as_ref(), cx))? {
+            answered.push((pane, item));
+            continue;
+        }
+        let answer = if save_to_all {
+            Answer::Yes
+        } else {
+            ask(&pane, item.as_ref(), dirty_count > 1, cx).await?
+        };
+        match answer {
+            Answer::Yes | Answer::YesToAll => {
+                let saved = Pane::save_item(
+                    project.clone(),
+                    pane.clone(),
+                    item.as_ref(),
+                    SaveIntent::Save,
+                    cx,
+                )
+                .await
+                .unwrap_or(false);
+                if !saved {
+                    // "Abort entire procedure" (`NppIO.cpp:1264`); a given list closes what it
+                    // answered so far (`:1427`).
+                    if plan.given {
+                        break;
+                    }
+                    return Ok(());
+                }
+                save_to_all |= answer == Answer::YesToAll;
+                answered.push((pane, item));
+            }
+            Answer::No | Answer::NoToAll => {
+                no_save_to_all |= answer == Answer::NoToAll;
+                answered.push((pane, item));
+            }
+            Answer::Cancel => {
+                if plan.given {
+                    break;
+                }
+                return Ok(());
+            }
+        }
+    }
+    let closes = if plan.given { answered } else { plan.closes };
+    cx.update(|window, cx| {
+        for (pane, item) in closes {
+            pane.update(cx, |pane, cx| {
+                pane.remove_item(item.item_id(), false, true, window, cx)
+            });
+        }
+    })?;
+    Ok(())
+}
+
+/// Shows `item` in its view and asks `doSaveOrNot`'s question: Yes, No and Cancel for one
+/// unsaved document, with Yes to all and No to all when there are more (`IDD_DOSAVEORNOTBOX`,
+/// `Notepad_plus.rc:1446-1458`).
+async fn ask(
+    pane: &Entity<Pane>,
+    item: &dyn ItemHandle,
+    multi: bool,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<Answer> {
+    let answers: &[Answer] = if multi {
+        &[
+            Answer::Yes,
+            Answer::No,
+            Answer::Cancel,
+            Answer::YesToAll,
+            Answer::NoToAll,
+        ]
+    } else {
+        &[Answer::Yes, Answer::No, Answer::Cancel]
+    };
+    let labels: Vec<&str> = answers.iter().map(|answer| label(*answer)).collect();
+    let name = cx.update(|_, cx| full_name(item, cx))?;
+    let prompt = cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            if let Some(index) = pane.index_for_item(item) {
+                pane.activate_item(index, true, true, window, cx);
+            }
+        });
+        // Focus makes the view the active one (`switchEditViewTo`).
+        window.focus(&gpui::Focusable::focus_handle(pane.read(cx), cx), cx);
+        window.prompt(
+            PromptLevel::Info,
+            &format!("Save file \"{name}\" ?"),
+            None,
+            &labels,
+            cx,
+        )
+    })?;
+    Ok(match prompt.await {
+        Ok(index) => answers.get(index).copied().unwrap_or(Answer::Cancel),
+        Err(_) => Answer::Cancel,
+    })
+}
+
+fn label(answer: Answer) -> &'static str {
+    match answer {
+        Answer::Yes => "Yes",
+        Answer::No => "No",
+        Answer::Cancel => "Cancel",
+        Answer::YesToAll => "Yes to all",
+        Answer::NoToAll => "No to all",
+    }
+}
+
+/// The document a tab shows: its buffer, so a clone in the other view is the same document.
+fn document(item: &dyn ItemHandle, cx: &gpui::App) -> gpui::EntityId {
+    item.act_as::<Editor>(cx)
+        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+        .map_or(item.item_id(), |buffer| buffer.entity_id())
+}
+
+/// Notepad++'s `isDirty`: the buffer has edits since its save (ADR 0015 decision 1); Zed's own
+/// `is_dirty` is false for a read-only buffer.
+fn dirty(item: &dyn ItemHandle, cx: &gpui::App) -> bool {
+    match item
+        .act_as::<Editor>(cx)
+        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+    {
+        Some(buffer) => buffer.read(cx).has_unsaved_edits(),
+        None => item.is_dirty(cx),
+    }
+}
+
+/// `getFullPathName`: a file's path, or the untitled document's tab name (`new 1`).
+fn full_name(item: &dyn ItemHandle, cx: &gpui::App) -> String {
+    item.act_as::<Editor>(cx)
+        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+        .and_then(|buffer| {
+            let file = buffer.read(cx).file()?;
+            Some(file.as_local()?.abs_path(cx).display().to_string())
+        })
+        .unwrap_or_else(|| item.tab_content_text(0, cx).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::file::tests::{
+        active_editor, funnel, strings, type_text, views, window_with_files,
+    };
+
+    fn answer(cx: &mut TestAppContext, button: &str) {
+        assert!(cx.has_pending_prompt(), "a question before {button}");
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+    }
+
+    /// Close All closes pinned tabs too (`fileCloseAll`, `NppIO.cpp:1355-1378`, closes every
+    /// tab), and asks about each unsaved document once, main view first, before anything closes
+    /// (`:1215-1352`): two unsaved documents in two views are two questions, and Cancel at the
+    /// second keeps every tab.
+    #[gpui::test]
+    async fn close_all_asks_once_per_document_across_views_and_closes_pinned(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")]).await;
+        let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        main.update(cx, |pane, _| pane.set_pinned_count(1));
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        let c = active_editor(cx, &workspace);
+        type_text(cx, window, &c, "x");
+        funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
+        let b = active_editor(cx, &workspace);
+        type_text(cx, window, &b, "y");
+        assert_eq!(
+            views(cx, &workspace).0,
+            strings(&[&["a.txt", "b.txt"], &["c.txt"]])
+        );
+
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
+        let asked = |cx: &mut TestAppContext| {
+            let active = active_editor(cx, &workspace);
+            active.read_with(cx, |editor, cx| editor.text(cx))
+        };
+        assert_eq!(asked(cx), "yb", "the main view's document is asked about first");
+        answer(cx, "No");
+        assert_eq!(asked(cx), "xc", "then the sub view's");
+        answer(cx, "Cancel");
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            views(cx, &workspace).0,
+            strings(&[&["a.txt", "b.txt"], &["c.txt"]]),
+            "Cancel closes nothing"
+        );
+
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
+        answer(cx, "No to all");
+        assert!(!cx.has_pending_prompt(), "No to all asks no more");
+        let (left, _) = views(cx, &workspace);
+        assert_eq!(left.len(), 1, "one view is left");
+        assert!(
+            !left[0].iter().any(|title| title.ends_with(".txt")),
+            "every document closed, the pinned one too: {left:?}"
+        );
+    }
+
+    /// A document cloned into both views is one question (`uniqueBuffers`, `NppIO.cpp:1213`).
+    #[gpui::test]
+    async fn close_all_asks_once_for_a_clone(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
+        let a = active_editor(cx, &workspace);
+        type_text(cx, window, &a, "x");
+        funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+        assert_eq!(
+            views(cx, &workspace).0,
+            strings(&[&["a.txt"], &["a.txt"]])
+        );
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
+        answer(cx, "No");
+        assert!(!cx.has_pending_prompt(), "one question for one document");
+        let (left, _) = views(cx, &workspace);
+        assert!(!left.iter().flatten().any(|title| title == "a.txt"), "{left:?}");
+    }
+}

@@ -780,7 +780,7 @@ pub(super) mod tests {
             .expect("an editor")
     }
 
-    fn type_text(
+    pub(in crate::commands) fn type_text(
         cx: &mut TestAppContext,
         window: WindowHandle<MultiWorkspace>,
         editor: &Entity<Editor>,
@@ -1818,7 +1818,7 @@ pub(super) mod tests {
         focus_main(cx);
         funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL_BUT_PINNED");
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Don't Save");
+        cx.simulate_prompt_answer("No");
         cx.run_until_parked();
         assert_eq!(views(cx, &workspace).0, strings(&[&["a.txt"]]));
     }

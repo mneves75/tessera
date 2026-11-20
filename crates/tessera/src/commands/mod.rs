@@ -6,6 +6,7 @@ use workspace::Workspace;
 
 mod binary;
 mod change_history;
+mod close;
 mod column;
 mod comment;
 mod edit;
@@ -119,6 +120,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
         change_history::REACHES_OUT,
         change_history::run,
     ),
+    (close::STAYS_IN, close::REACHES_OUT, close::run),
     (column::STAYS_IN, column::REACHES_OUT, column::run),
     (comment::STAYS_IN, comment::REACHES_OUT, comment::run),
     (edit::STAYS_IN, edit::REACHES_OUT, edit::run),

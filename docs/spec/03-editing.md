@@ -116,6 +116,19 @@ Close All, Close All But Current, Close All to the Left / Right, Close All Uncha
 But Pinned (`IDM_FILE_CLOSEALL*`, `menuCmdID.h:26–50`) use the same rules per buffer; with more than
 one dirty buffer the prompt adds *Yes to all* / *No to all* (`fileCloseAll`, `NppIO.cpp:1204–1400`).
 
+Close All and Close All But Pinned ask over both views before closing (`crates/tessera/src/commands/close.rs`):
+
+- **Close All** (`fileCloseAll`, `NppIO.cpp:1204-1381`) asks about each unsaved document once, the
+  main view's tabs left to right and then the sub view's not yet asked (`uniqueBuffers`, `:1213`),
+  so a clone is one question. Cancel or a failed save closes nothing. Then every tab closes, pinned
+  ones included, the other view first and each view right to left (`:1355-1378`).
+- **Close All But Pinned** (`fileCloseAllButPinned`, `NppIO.cpp:1512-1544`, through
+  `fileCloseAllGiven`, `:1383-1458`) asks about each view's unpinned tabs right to left, main view
+  first. Cancel or a failed save stops the questions, and the tabs answered so far close.
+- The question names the file's path, or the untitled tab's name, and its buttons are
+  `IDD_DOSAVEORNOTBOX`'s (`Notepad_plus.rc:1446-1458`): Yes, No, Cancel, and *Yes to all* and
+  *No to all* when more than one document is unsaved. *No to all* closes the rest unasked.
+
 Tessera (R), by close path:
 
 - The File menu's closes, Quit and window close run Tessera's close sequence. A dirty buffer asks
