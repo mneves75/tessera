@@ -231,20 +231,18 @@ pub(crate) struct Plugins {
     /// buffer marked as the user's, as its own run's, or one granted to its run. A buffer with no
     /// mark is refused to every plugin.
     marks: HashMap<EntityId, Owner>,
-    /// The paths a plugin run's `openFile` is opening, recorded before `open_abs_path`: the buffer
-    /// made for one is that run's from its first moment, so the window while Zed shows its tab
-    /// is closed to other plugins (red team P1, ownership).
-    /// Each with the file the user allowed: a buffer of another file is not the run's.
-    /// And the [`Plugins::ended`] stamp the request saw when it came in.
-    pending: HashMap<PathBuf, (Instance, NodeIdentity, u64)>,
+    /// Each `openFile` request that is opening its path, by request number, recorded before
+    /// `open_abs_path` and removed at its answer: the buffer made for one is that run's from its
+    /// first moment, so the window while Zed shows its tab is closed to other plugins (red team
+    /// P1, ownership). One record per request, so a request that finishes never takes another's
+    /// with it (final review 3).
+    pending: HashMap<u64, Opening>,
+    /// The last request number [`Plugins::pending`] gave.
+    requests: u64,
     /// The buffers each run's allowed `openFile` reached, whoever opened them first: Allow once
     /// grants the run that buffer, not the path (main session decision 4, 2026-11-19).
     /// Each with the file allowed. A save or reload of the document ends it ([`end_claims`]).
     granted: HashMap<Instance, HashMap<EntityId, NodeIdentity>>,
-    /// The buffers a run's `openFile` made (its path was pending when the project added them),
-    /// until that open finishes: only such a buffer is closed when the open reached another file
-    /// than the one allowed, never one the user already had open (final review 2).
-    made: HashMap<EntityId, Instance>,
     /// The runs with an `openFile` prompt open, and those with a `showMessage` dialog open: one
     /// of each at a time per run (main session decision 6, 2026-11-19).
     prompting: HashSet<Instance>,
@@ -255,6 +253,23 @@ pub(crate) struct Plugins {
     ended: HashMap<PathBuf, u64>,
     /// The last stamp [`end_claims`] gave.
     stamp: u64,
+}
+
+/// One `openFile` request between its record before Zed's open and its answer
+/// ([`Plugins::pending`]).
+#[derive(Clone, Debug)]
+struct Opening {
+    /// The canonical path it opens.
+    path: PathBuf,
+    run: Instance,
+    /// The file the user allowed: a buffer of another file is not the run's.
+    allowed: NodeIdentity,
+    /// The [`Plugins::ended`] stamp of its path when the request came in.
+    stamp: u64,
+    /// The buffer the project added while this request was pending at its path: only that one is
+    /// closed when the open reached another file than the one allowed, never one the user
+    /// already had open (final review 2).
+    made: Option<EntityId>,
 }
 
 /// Whose a buffer is ([`Plugins::marks`]).
@@ -380,8 +395,8 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         approved: HashMap::new(),
         marks: HashMap::new(),
         pending: HashMap::new(),
+        requests: 0,
         granted: HashMap::new(),
-        made: HashMap::new(),
         prompting: HashSet::new(),
         messages: HashSet::new(),
         ended: HashMap::new(),
@@ -490,33 +505,40 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return;
     };
-    let opener = path_of(buffer, cx).and_then(|path| {
-        if plugins.pending.is_empty() {
-            return None;
-        }
-        let path = PathBuf::from(path);
-        let found = |path: PathBuf| {
-            let (run, allowed, stamp) = plugins.pending.get(&path).cloned()?;
-            Some((run, allowed, stamp == plugins.ended_at(&path)))
-        };
-        found(path.clone()).or_else(|| found(std::fs::canonicalize(&path).ok()?))
-    });
     let id = buffer.entity_id();
-    let maker = opener.as_ref().map(|(run, ..)| run.clone());
-    let owner = match opener {
-        None => Some(Owner::User),
-        // A save or reload of the path since the request came in ended what it would claim.
-        Some((_, _, false)) => Some(Owner::Ended),
-        Some((run, allowed, true)) if file_identity(buffer, cx) == Some(allowed) => {
-            Some(Owner::Run(run, allowed))
-        }
+    // Every request pending at the buffer's path, as given or canonical, oldest first.
+    let mut openers: Vec<(u64, Opening)> = Vec::new();
+    if !plugins.pending.is_empty()
+        && let Some(path) = path_of(buffer, cx).map(PathBuf::from)
+    {
+        let real = std::fs::canonicalize(&path).ok();
+        openers = plugins
+            .pending
+            .iter()
+            .filter(|(_, opening)| opening.path == path || Some(&opening.path) == real.as_ref())
+            .map(|(request, opening)| (*request, opening.clone()))
+            .collect();
+        openers.sort_by_key(|(request, _)| *request);
+    }
+    let bound = file_identity(buffer, cx);
+    // Whether a save or reload of the path since the request came in ended what it would claim.
+    let fresh = |opening: &Opening| opening.stamp == plugins.ended_at(&opening.path);
+    let owner = match openers
+        .iter()
+        .find(|(_, opening)| fresh(opening) && bound == Some(opening.allowed))
+    {
+        Some((_, opening)) => Some(Owner::Run(opening.run.clone(), opening.allowed)),
+        None if openers.is_empty() => Some(Owner::User),
+        None if openers.iter().any(|(_, opening)| !fresh(opening)) => Some(Owner::Ended),
         // Another file than the one allowed, opened at the allowed path: no one's, so no plugin
         // reads it, and the open that made it is refused (final review 6).
-        Some(_) => None,
+        None => None,
     };
     cx.update_global::<Plugins, _>(|plugins, _| {
-        if let Some(run) = maker {
-            plugins.made.insert(id, run);
+        for (request, _) in &openers {
+            if let Some(opening) = plugins.pending.get_mut(request) {
+                opening.made = Some(id);
+            }
         }
         match owner {
             Some(owner) => {
@@ -1332,20 +1354,44 @@ fn open_file(
             plugin.respond(id, Err(changed()));
             return;
         };
-        let opening = workspace.update_in(cx, |workspace, window, cx| {
-            let fresh = cx.update_global::<Plugins, _>(|plugins, _| {
+        let request = cx.update(|_, cx| {
+            cx.update_global::<Plugins, _>(|plugins, _| {
                 if plugins.ended_at(&path) != stamp {
-                    return false;
+                    return None;
                 }
                 // Before the open: the buffer it makes is this run's from its first moment.
-                plugins
-                    .pending
-                    .insert(path.clone(), (instance.clone(), expected, stamp));
-                true
-            });
-            if !fresh {
-                return None;
+                plugins.requests += 1;
+                let opening = Opening {
+                    path: path.clone(),
+                    run: instance.clone(),
+                    allowed: expected,
+                    stamp,
+                    made: None,
+                };
+                plugins.pending.insert(plugins.requests, opening);
+                Some(plugins.requests)
+            })
+        });
+        let request = match request {
+            Ok(Some(request)) => request,
+            Ok(None) => {
+                plugin.respond(id, Err(ended()));
+                return;
             }
+            Err(e) => {
+                plugin.respond(id, Err(format!("{e:#}")));
+                return;
+            }
+        };
+        #[cfg(test)]
+        if let Ok(Some(gate)) = cx.update(|_, cx| {
+            cx.has_global::<Gates>()
+                .then(|| cx.update_global::<Gates, _>(|gates, _| gates.open.take()))
+                .flatten()
+        }) {
+            gate.await.ok();
+        }
+        let opening = workspace.update_in(cx, |workspace, window, cx| {
             let options = OpenOptions {
                 visible: Some(OpenVisible::None),
                 ..Default::default()
@@ -1354,14 +1400,10 @@ fn open_file(
             if let Some(hook) = cx.try_global::<BeforeOpen>() {
                 (hook.0)();
             }
-            Some(workspace.open_abs_path(path.clone(), options, window, cx))
+            workspace.open_abs_path(path.clone(), options, window, cx)
         });
         let opened = match opening {
-            Ok(Some(open)) => open.await.map_err(|e| format!("{e:#}")),
-            Ok(None) => {
-                plugin.respond(id, Err(ended()));
-                return;
-            }
+            Ok(open) => open.await.map_err(|e| format!("{e:#}")),
             Err(e) => Err(format!("{e:#}")),
         };
         drop(held);
@@ -1386,13 +1428,7 @@ fn open_file(
                     .as_ref()
                     .is_some_and(|buffer| file_identity(buffer, cx) == Some(expected));
                 let (made, fresh) = cx.update_global::<Plugins, _>(|plugins, _| {
-                    if plugins
-                        .pending
-                        .get(&path)
-                        .is_some_and(|(run, ..)| *run == instance)
-                    {
-                        plugins.pending.remove(&path);
-                    }
+                    let opening = plugins.pending.remove(&request);
                     let fresh = plugins.ended_at(&path) == stamp;
                     if let Some(buffer) = buffer.as_ref().filter(|_| same) {
                         if fresh {
@@ -1408,9 +1444,19 @@ fn open_file(
                             *mark = Owner::Ended;
                         }
                     }
-                    let made = buffer.as_ref().is_some_and(|buffer| {
-                        plugins.made.remove(&buffer.entity_id()) == Some(instance.clone())
-                    });
+                    // Made by this request, and by no other still pending, which decides the tab
+                    // itself when it answers.
+                    let made = opening
+                        .and_then(|opening| opening.made)
+                        .is_some_and(|made| {
+                            buffer
+                                .as_ref()
+                                .is_some_and(|buffer| buffer.entity_id() == made)
+                                && !plugins
+                                    .pending
+                                    .values()
+                                    .any(|other| other.made == Some(made))
+                        });
                     (made, fresh)
                 });
                 // Another file: the tab this request made is closed, unsaved and unread by any
@@ -1457,6 +1503,8 @@ impl Global for BeforeOpen {}
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Gates {
+    /// After the request is recorded as pending, before Zed's open.
+    pub open: Option<futures::channel::oneshot::Receiver<()>>,
     /// After Zed's open returns, before the open's answer is decided.
     pub landing: Option<futures::channel::oneshot::Receiver<()>>,
 }

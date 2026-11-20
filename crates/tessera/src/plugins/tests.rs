@@ -869,6 +869,7 @@ async fn a_reload_while_an_open_lands_grants_nothing(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         cx.set_global(Gates {
             landing: Some(gate),
+            ..Gates::default()
         })
     });
     let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
@@ -919,6 +920,139 @@ async fn a_reload_during_the_prompt_voids_the_session_approval(cx: &mut TestAppC
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
     assert!(refused["error"].is_string(), "{refused}");
     assert!(nothing_granted(cx), "no grant or approval after the reload");
+}
+
+/// Holds the next `openFile` that reaches it right before Zed's open; sending releases it.
+fn hold_the_next_open(cx: &mut VisualTestContext) -> futures::channel::oneshot::Sender<()> {
+    let (release, gate) = futures::channel::oneshot::channel();
+    cx.update(|_, cx| {
+        cx.set_global(Gates {
+            open: Some(gate),
+            ..Gates::default()
+        })
+    });
+    release
+}
+
+fn activate(window: gpui::WindowHandle<MultiWorkspace>, cx: &mut VisualTestContext) {
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("window");
+    cx.run_until_parked();
+}
+
+/// Final review 3, plugins (T2): which tab a plugin's `openFile` made is decided for that request
+/// alone. Two runs open the same file at once, each in its own window, so each open makes its
+/// own buffer. The one that finishes first does not take the other's pending record with it:
+/// the buffer the other's open then makes is never marked the user's, and a third plugin never
+/// reads the file. (That second window's buffer of a file already open in the first has no
+/// binding of its own, so upper's open is refused as "not the file the user allowed" and the
+/// tab it made is closed.)
+#[gpui::test]
+async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other", "bystander"], cx).await;
+    let (_second_folder, _, second, _) =
+        crate::tests::one_document("second.txt", b"second window\n", cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let first = booted.window;
+    let cx = &mut booted.cx;
+    activate(first, cx);
+    let release = hold_the_next_open(cx);
+    let held = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    until(cx, "upper's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    activate(second, cx);
+    let asked = relay(cx, "other", "openFile", json!({"path": secret}));
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert!(tab_on(second, &secret, cx), "other's open made its tab");
+    assert_eq!(
+        call(cx, "bystander", "getText", json!({})),
+        json!({"error": NOT_YOURS})
+    );
+    activate(first, cx);
+    release.send(()).expect("upper's open waits");
+    answered(cx, held);
+    let read = call(cx, "bystander", "getText", json!({}));
+    assert_ne!(read, json!({"ok": "the secret"}), "{read}");
+    let wanted = secret.to_string_lossy().into_owned();
+    let mut tabs = Vec::new();
+    for window in [first, second] {
+        let found = window
+            .read_with(cx, |multi, cx| {
+                let workspace = multi.workspace().read(cx);
+                let mut found = Vec::new();
+                for pane in workspace.panes() {
+                    for item in pane.read(cx).items() {
+                        if let Some(buffer) = item
+                            .act_as::<Editor>(cx)
+                            .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
+                            && path_of(&buffer, cx).as_deref() == Some(wanted.as_str())
+                        {
+                            found.push(buffer.entity_id());
+                        }
+                    }
+                }
+                found
+            })
+            .expect("window");
+        tabs.extend(found);
+    }
+    let users = cx.update(|_, cx| {
+        let marks = &cx.global::<Plugins>().marks;
+        tabs.iter()
+            .filter(|id| marks.get(id) == Some(&Owner::User))
+            .count()
+    });
+    assert_eq!(users, 0, "no tab of the file is the user's");
+}
+
+/// Final review 3, plugins (T2): two runs opening two files at once each get the tab of the file
+/// they were allowed, and a third plugin reads neither.
+#[gpui::test]
+async fn concurrent_opens_of_two_files_keep_each_requests_tab(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other", "bystander"], cx).await;
+    let first = booted.home.join("first.txt");
+    let second = booted.home.join("second.txt");
+    std::fs::write(&first, "first secret").expect("first");
+    std::fs::write(&second, "second secret").expect("second");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let release = hold_the_next_open(cx);
+    let held = relay(cx, "upper", "openFile", json!({"path": first}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    until(cx, "upper's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    let asked = relay(cx, "other", "openFile", json!({"path": second}));
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "bystander", "getText", json!({})),
+        json!({"error": NOT_YOURS})
+    );
+    assert_eq!(
+        call(cx, "other", "getText", json!({})),
+        json!({"ok": "second secret"})
+    );
+    release.send(()).expect("upper's open waits");
+    assert_eq!(answered(cx, held), json!({"ok": true}));
+    assert!(tab_on(window, &first, cx) && tab_on(window, &second, cx));
+    assert_eq!(
+        call(cx, "bystander", "getText", json!({})),
+        json!({"error": NOT_YOURS})
+    );
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "first secret"})
+    );
 }
 
 /// Final review, finding 6 (rule of 2026-11-20, ADR 0020): the user's Save As to another path
@@ -1123,7 +1257,8 @@ async fn another_plugin_cannot_read_a_document_while_it_opens(cx: &mut TestAppCo
                     let pending = cx
                         .global::<Plugins>()
                         .pending
-                        .contains_key(Path::new(&wanted));
+                        .values()
+                        .any(|opening| opening.path == Path::new(&wanted));
                     watching.borrow_mut().push(("pending", Ok(json!(pending))));
                     for folder in ["other", "upper"] {
                         let read = document_call(workspace, folder, HostCall::GetText, window, cx)
