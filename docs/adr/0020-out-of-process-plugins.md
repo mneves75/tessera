@@ -100,6 +100,12 @@ plugin. A run is one start, with an id never reused.
 - A plugin learns when the active document changes, and when the user saves or opens one of
   its documents, but not the path of any other document (2026-11-20, security review).
 - A plugin may use all the CPU and memory it can, and fork without a per-plugin limit (below).
+- A save, Save As or reload of a document ends every plugin run's claim on it, the opener's and
+  every grant (2026-11-20, final review 6, main-session decision). Moving a claim to the file a
+  save wrote raced with reloads and other writes, and each fix added a case; ending it has no
+  race. The cost: a plugin that opened a document loses it at the user's next save, is not told
+  its path in that save's `NPPN_FILESAVED`, and must ask again (a new prompt) to read it; a
+  session approval of the path is asked again too, since the save put another file there.
 - A plugin's edit in memory reaches disk when the user saves; the user sees it in the document and
   can undo it, but may not notice it.
 - Another program running as the user can change a plugin's private copy or its interpreter: the

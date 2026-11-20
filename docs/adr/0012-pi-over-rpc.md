@@ -68,6 +68,22 @@ are shown in the panel's status line or ignored.
 - `--no-session` keeps document text out of pi's session files; the provider still receives what
   the user sends, which the panel states before the first request.
 
+## Residual risk: the agent extension is loaded by path (2026-11-20, final review 9)
+
+Agent mode's pi loads Tessera's extension from a path (ADR 0021). On every start `pi_rpc`
+writes it by descriptor into `<data>/pi/agent/extension/tessera-tools.js`: the agent folder and
+the extension's folder are opened `O_NOFOLLOW` and made 0700, the old file is removed and the new
+one created `O_EXCL | O_NOFOLLOW`, and the folder must hold no link. Right before spawn each of
+the three paths is checked again (`lstat`, no link, the identity setup made), and the `-e` path is
+the one inside that folder. pi cannot take the extension any other way: stdin carries the RPC
+records, `-e` takes a path or `builtin:<name>` (`cli/args.js:156`, 1.5.2), and its loader
+`realpathSync`s the path before `jiti.import` (`core/extensions/loader.js:490`,
+`utils/paths.js:13`), so a descriptor path such as `/dev/fd/N` is not a supported route.
+What remains: a process of the same user that swaps the file, its folder or a folder above the
+data folder after that last check and before pi reads the file runs its code in agent mode's pi.
+Such a process already has the user's own file access, the threat model ADR 0021 accepts for the
+CLI; the window is the time from the check to pi's read.
+
 ## Rejected
 
 - **Zed's agent panel with ACP and the community `pi-acp` adapter (0.0.34).** It reuses Zed's chat

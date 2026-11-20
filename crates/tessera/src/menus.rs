@@ -483,8 +483,10 @@ pub(crate) enum Reach {
 }
 
 /// The Zed-performed commands whose action reaches past the editor: a save, the clipboard, a file
-/// under the caret, Finder.
+/// under the caret, Finder, and Exit, which writes the session, the snapshots and `config.xml`
+/// with no one asked (final review 7).
 const ZED_REACHES_OUT: &[&str] = &[
+    "IDM_FILE_EXIT",
     "IDM_FILE_SAVE",
     "IDM_FILE_SAVEAS",
     "IDM_FILE_SAVEALL",
@@ -498,13 +500,12 @@ const ZED_REACHES_OUT: &[&str] = &[
 ];
 
 /// The Zed-performed commands whose action acts only on the editor and its open documents.
-/// Closing and quitting are counted here: their only disk write is the user's own answer to the
-/// unsaved-work question.
+/// Closing is counted here: its only disk write is the user's own answer to the unsaved-work
+/// question.
 const ZED_STAYS_IN: &[&str] = &[
     "IDM_FILE_NEW",
     "IDM_FILE_CLOSE",
     "IDM_FILE_CLOSEALL",
-    "IDM_FILE_EXIT",
     "IDM_EDIT_UNDO",
     "IDM_EDIT_REDO",
     "IDM_EDIT_DELETE",
@@ -1262,13 +1263,14 @@ mod tests {
     use gpui::Focusable as _;
 
     /// The Zed lists hold only Zed-performed commands, each once, and none in `ZED_STAYS_IN`
-    /// dispatches an action that saves, touches the clipboard, opens a file under the caret or
-    /// reveals one in Finder (ADR 0021).
+    /// dispatches an action that saves, quits (the session and snapshots), touches the clipboard,
+    /// opens a file under the caret or reveals one in Finder (ADR 0021).
     #[test]
     fn zed_reach_lists_match_the_actions() {
         use editor_actions::{Copy, CopyFileName, Cut, OpenSelectedFilename, Paste};
         use zed_actions::{editor::RevealInFileManager, workspace::CopyPath};
         let outside = [
+            Quit::name_for_type(),
             Save::name_for_type(),
             SaveAs::name_for_type(),
             SaveAllDocuments::name_for_type(),

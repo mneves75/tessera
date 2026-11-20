@@ -1202,6 +1202,101 @@ mod tests {
         assert_eq!(host.spawned.borrow().len(), 2, "nothing ran");
     }
 
+    /// Final review, finding 8: `shortcuts.xml` edited outside Tessera during the session (no
+    /// relaunch) blocks the cached Run command with the Security Warning, and a Mapper write is
+    /// refused rather than replacing the edit and signing the result; Validate trusts it again.
+    #[gpui::test]
+    async fn an_edit_outside_tessera_mid_session_blocks_runs_and_writes(cx: &mut TestAppContext) {
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let host = std::rc::Rc::new(Recorder::default());
+        let key = [5u8; 32];
+        cx.update(|_, cx| {
+            cx.set_global(RunHost(host.clone()));
+            crate::user_shortcuts::set_key(&key, cx);
+        });
+        let file = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join("shortcuts.xml")
+        });
+        // A Tessera write: the Run command is trusted and runs.
+        let add = |name: &'static str, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |_, window, cx| {
+                crate::user_shortcuts::change(
+                    move |shortcuts| {
+                        shortcuts
+                            .user_commands
+                            .push(npp_core::formats::shortcuts::UserCommand {
+                                name: name.into(),
+                                key: npp_core::shortcuts::KeyCombo {
+                                    ctrl: false,
+                                    alt: false,
+                                    shift: false,
+                                    key: 0,
+                                },
+                                folder: String::new(),
+                                command: "/usr/bin/true".into(),
+                            })
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+        };
+        add("True", cx);
+        let written = std::fs::read_to_string(&file).expect("shortcuts.xml");
+        assert!(written.contains("/usr/bin/true"), "{written}");
+        let index = cx.update(|_, cx| crate::user_shortcuts::shortcuts(cx).user_commands.len()) - 1;
+        let saved = crate::menus::NppCommand {
+            id: npp_core::shortcuts::user_command(index),
+        };
+        cx.dispatch_action(saved.clone());
+        cx.run_until_parked();
+        assert_eq!(host.spawned.borrow().len(), 1);
+
+        // Edited outside Tessera, no relaunch.
+        let theirs = written.replace("/usr/bin/true", "/usr/bin/false");
+        std::fs::write(&file, &theirs).expect("write");
+        cx.dispatch_action(saved);
+        cx.run_until_parked();
+        let (message, _) = cx.pending_prompt().expect("the warning");
+        assert_eq!(message, "Security Warning");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(
+            host.spawned.borrow().len(),
+            1,
+            "the cached command did not run"
+        );
+
+        // A Mapper write neither replaces their edit nor signs it.
+        add("Other", cx);
+        let (message, _) = cx.pending_prompt().expect("the warning");
+        assert_eq!(message, "Security Warning");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).expect("kept"), theirs);
+        let stored = cx.update(|_, cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .value("shortcutsXmlHMAC", Some("value"))
+                .map(str::to_string)
+        });
+        assert_ne!(
+            stored.as_deref(),
+            Some(npp_core::formats::shortcuts::hmac(&key, theirs.as_bytes()).as_str()),
+            "their edit is not signed"
+        );
+        assert_eq!(trust(cx), crate::user_shortcuts::Trust::Tampered);
+
+        // Validate, the user's review, trusts it.
+        super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
+        assert_eq!(trust(cx), crate::user_shortcuts::Trust::Trusted);
+    }
+
     /// RUN-HIST-1: the combo lists the earlier commands that started, sorted without case and
     /// each once (`addTextToCombo`, `RunDlg.cpp:394-406`, `:506-513`); a failed one leaves the
     /// list (`removeTextFromCombo`, `:407-409`, `:514-521`); a browsed file joins it, quoted with

@@ -99,11 +99,11 @@ use worktree::{
 };
 use zeroize::Zeroize;
 
-/// Tessera (07-panels, FAW-GIT-1): when set, the repositories a visible worktree finds are not
-/// tracked, so no `Repository` is made for them, no scan is scheduled and no `git` process starts.
-pub struct NoVisibleWorktreeRepositories;
+/// Tessera (07-panels, FAW-GIT-1; ADR 0011): when set, no repository any worktree finds is
+/// tracked, so no `Repository` is made, no scan is scheduled and no `git` process starts.
+pub struct NoRepositories;
 
-impl gpui::Global for NoVisibleWorktreeRepositories {}
+impl gpui::Global for NoRepositories {}
 
 pub struct GitStore {
     state: GitStoreState,
@@ -2420,8 +2420,7 @@ impl GitStore {
                 else {
                     return;
                 };
-                if cx.has_global::<NoVisibleWorktreeRepositories>() && worktree.read(cx).is_visible()
-                {
+                if cx.has_global::<NoRepositories>() {
                     return;
                 }
                 log::debug!("received worktree update for repositories: {changed_repos:?}");

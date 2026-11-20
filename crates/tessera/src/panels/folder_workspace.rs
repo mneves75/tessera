@@ -1601,6 +1601,83 @@ mod tests {
         assert_eq!(repositories, 0, "no repository, so no git scan");
     }
 
+    /// Final review, finding 10: a repository whose `.git/config` names a filter and a textconv
+    /// driver never runs either, because Zed's git store tracks no repository and so runs no
+    /// `git`: not for a file opened from it, not for the repository's folder, not for a folder
+    /// inside it that its repository encloses (ADR 0011).
+    #[gpui::test]
+    async fn a_repository_runs_no_filter_driver(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let base = folder.path().canonicalize().expect("canonical");
+        let root = base.join("repo");
+        let inner = root.join("inner");
+        std::fs::create_dir_all(&inner).expect("mkdir");
+        let marker = base.join("ran");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .expect("git");
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let driver = format!("touch '{}'; cat", marker.display());
+        git(&["config", "filter.mark.clean", &driver]);
+        git(&[
+            "config",
+            "diff.mark.textconv",
+            &format!("sh -c \"{driver}\" --"),
+        ]);
+        std::fs::write(
+            root.join(".git/info/attributes"),
+            "* filter=mark diff=mark\n",
+        )
+        .expect("attributes");
+        let kept = root.join("kept.txt");
+        let nested = inner.join("nested.txt");
+        std::fs::write(&kept, "kept\n").expect("write");
+        std::fs::write(&nested, "nested\n").expect("write");
+        git(&["add", "kept.txt", "inner/nested.txt"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "one",
+        ]);
+        std::fs::write(&kept, "kept, then changed\n").expect("write");
+        std::fs::write(&nested, "nested, then changed\n").expect("write");
+        std::fs::remove_file(&marker).expect("the setup ran the driver");
+
+        let (workspace, mut cx) = open_root(cx, app_state, &inner, &nested).await;
+        let cx = &mut cx;
+        let opening = workspace.update_in(cx, |w, window, cx| {
+            let options = workspace::OpenOptions {
+                visible: Some(workspace::OpenVisible::None),
+                ..Default::default()
+            };
+            w.open_abs_path(kept.clone(), options, window, cx)
+        });
+        opening.await.expect("opened");
+        workspace.update_in(cx, |w, window, cx| add_folder(w, &root, window, cx));
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        for _ in 0..300 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let repositories =
+            project.read_with(cx, |p, cx| p.git_store().read(cx).repositories().len());
+        assert!(!marker.exists(), "the repository's filter driver ran");
+        assert_eq!(repositories, 0, "no repository, so no git");
+    }
+
     /// FAW-GUARD-1: every refused name is an action Tessera links, so none is left unguarded by a
     /// typo or a Zed rename.
     #[gpui::test]

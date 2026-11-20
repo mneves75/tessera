@@ -395,9 +395,16 @@ impl Door {
     /// Renames `buffer`'s document's file `from` to `to`, under the save lock (File › Rename): only
     /// while no load, Save As or reload claims `from` and no one claims `to`, and only the very
     /// file the document is bound to, never a file put at its name since
-    /// (`safe_save::rename_bound`, `RENAME_EXCL` through both folders' descriptors). The document
-    /// is rebound to the file at `to` before the lock is let go, as its own Save rebinds it.
-    fn rename(&self, buffer: EntityId, from: &Path, to: &Path) -> Result<(), Refused> {
+    /// (`safe_save::rename_bound`, `RENAME_EXCL` through both folders' descriptors, `to`'s held
+    /// since its panel returned). The document is rebound to the file at `to` before the lock is
+    /// let go, as its own Save rebinds it.
+    fn rename(
+        &self,
+        buffer: EntityId,
+        from: &Path,
+        target: &safe_save::RenameTarget,
+    ) -> Result<(), Refused> {
+        let to = target.path();
         let _one_at_a_time = self.lock();
         self.documents
             .renaming(buffer, from, to)
@@ -407,7 +414,7 @@ impl Door {
         gate::pass(from, gate::Call::Checked);
         #[cfg(test)]
         gate::between();
-        let moved = safe_save::rename_bound(from, &bound, to).map_err(|error| match error {
+        let moved = safe_save::rename_bound(from, &bound, target).map_err(|error| match error {
             SaveError::FileChangedOnDisk { .. } => Refused::Document(Refusal::NotRenamed(
                 from.to_path_buf(),
                 "changed on disk since Tessera last read or saved it",
@@ -594,7 +601,8 @@ pub fn write_chosen(
 /// buffer its file at `to`, and every other window's buffer on the same file too, whose document
 /// follows only by identity ([`Documents::file_changed`]). The text, its undo and its unsaved
 /// state stay. A name that exists is refused, never replaced (`RENAME_EXCL`; Notepad++'s
-/// `MoveFileEx` replaces it, recorded in docs/spec/03-editing.md, VIEW-RENAME-1).
+/// `MoveFileEx` replaces it, recorded in docs/spec/03-editing.md, VIEW-RENAME-1). `to`'s folder is
+/// opened here, in the turn the caller's panel returned, and the file moves into that folder only.
 pub fn rename(
     buffer: &Entity<Buffer>,
     project: &Entity<project::Project>,
@@ -616,9 +624,13 @@ pub fn rename(
             "an untitled document has no file to rename"
         )));
     };
+    let target = match safe_save::RenameTarget::open(to) {
+        Ok(target) => target,
+        Err(error) => return Task::ready(Err(for_prompt(error))),
+    };
     let to = to.to_path_buf();
-    let (moving_from, moving_to) = (from.clone(), to.clone());
-    let moving = smol::unblock(move || door.rename(id, &moving_from, &moving_to));
+    let moving_from = from.clone();
+    let moving = smol::unblock(move || door.rename(id, &moving_from, &target));
     let mut followers = vec![(buffer.clone(), project.clone())];
     for window in cx.windows() {
         let Some(multi) = window.downcast::<workspace::MultiWorkspace>() else {

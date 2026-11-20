@@ -116,7 +116,7 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
             env: Vec::new(),
             extra_args: Vec::new(),
             agent: Some(Agent {
-                extension: "/x/tessera-tools.js".into(),
+                extension: "export default function () {}",
                 dir: rig.path("agent"),
                 login: None,
             }),
@@ -149,8 +149,42 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
         "no built-in name"
     );
     let at = args.iter().position(|a| a == "-e").expect("the extension");
-    assert_eq!(args[at + 1], "/x/tessera-tools.js");
+    assert_eq!(
+        args[at + 1],
+        rig.path("agent/extension/tessera-tools.js")
+            .to_string_lossy()
+    );
     client.shutdown(WAIT).expect("shutdown");
+}
+
+/// Final review, finding 9: Tessera's extension is written by descriptor into its own folder in
+/// the agent folder; a link planted at that folder's name is never followed, and agent mode does
+/// not start.
+#[test]
+fn a_link_at_the_extension_folder_is_not_followed() {
+    let rig = Rig::new();
+    let program = rig.script(r#"printf '%s\n' "$@" > "$OUT""#);
+    let elsewhere = rig.path("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("mkdir");
+    fs::create_dir_all(rig.path("agent")).expect("mkdir");
+    std::os::unix::fs::symlink(&elsewhere, rig.path("agent/extension")).expect("planted");
+    let spawned = Client::spawn(
+        Config {
+            program,
+            cwd: rig.dir.path().to_path_buf(),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            agent: Some(Agent {
+                extension: "export default function () {}",
+                dir: rig.path("agent"),
+                login: None,
+            }),
+        },
+        |_| {},
+    );
+    assert!(matches!(spawned, Err(Error::Spawn(_))), "refused");
+    assert_eq!(fs::read_dir(&elsewhere).expect("list").count(), 0);
+    assert!(rig.out_lines().is_empty(), "pi did not start");
 }
 
 /// A tool call from Tessera's extension is surfaced, not cancelled, and answered with its value;
@@ -561,7 +595,7 @@ fn child_env_drops_pi_and_code_loading_variables() {
         agent: None,
     };
     let agent = Agent {
-        extension: "/x/tessera-tools.js".into(),
+        extension: "export default function () {}",
         dir: "/tessera/pi/agent".into(),
         login: None,
     };
@@ -613,7 +647,7 @@ fn spawn_agent(rig: &Rig, dir: PathBuf, login: PathBuf) -> Result<Client, Error>
             env: Vec::new(),
             extra_args: Vec::new(),
             agent: Some(Agent {
-                extension: rig.path("tessera-tools.js"),
+                extension: "export default function () {}",
                 dir,
                 login: Some(login),
             }),
@@ -685,7 +719,7 @@ fn child_env_keeps_pi_variables_that_only_reduce() {
         agent: None,
     };
     let agent = Agent {
-        extension: "/x/tessera-tools.js".into(),
+        extension: "export default function () {}",
         dir: "/tessera/pi/agent".into(),
         login: None,
     };

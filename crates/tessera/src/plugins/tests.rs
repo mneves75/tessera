@@ -583,6 +583,179 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
     assert!(answered(cx, asked)["error"].is_string());
 }
 
+/// Final review, finding 6: the user allows the file the prompt named, by identity. Another file
+/// swapped in at its path before the open is refused and not granted: the plugin reads nothing
+/// of it.
+#[gpui::test]
+async fn consent_grants_only_the_file_the_user_allowed(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let swap_in = |at: &Path, text: &str| {
+        let staged = at.with_extension("incoming");
+        std::fs::write(&staged, text).expect("write");
+        std::fs::rename(&staged, at).expect("swapped in");
+    };
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    swap_in(&secret, "swapped in");
+    cx.simulate_prompt_answer("Allow once");
+    let refused = answered(cx, asked);
+    assert!(refused["error"].is_string(), "{refused}");
+    assert_ne!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "swapped in"}),
+        "the swapped-in file is not the plugin's"
+    );
+    let granted = cx.update(|_, cx| {
+        let plugins = cx.global::<Plugins>();
+        plugins.granted.values().all(|granted| granted.is_empty())
+    });
+    assert!(granted, "nothing was granted");
+}
+
+/// Final review, finding 6 (rule of 2026-11-20, ADR 0020): a save ends every plugin's claim on
+/// the document; the plugin is refused until it asks again through the consent prompt.
+#[gpui::test]
+async fn a_save_ends_the_grant_and_the_plugin_asks_again(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    for (method, params) in [
+        ("setSelection", json!({"start": 0, "end": 0})),
+        ("replaceSelection", json!({"text": "still "})),
+    ] {
+        let done = call(cx, "upper", method, params);
+        assert!(done.get("error").is_none(), "{method}: {done}");
+    }
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let _saving = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+    });
+    until(cx, "the save", |cx| {
+        buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
+    });
+    assert_eq!(
+        std::fs::read_to_string(&secret).expect("saved"),
+        "still allowed"
+    );
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+
+    // Asking again goes through the prompt, and the answer grants the saved document.
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "still allowed"})
+    );
+}
+
+/// Final review, finding 6 (rule of 2026-11-20, ADR 0020): a reload that rebinds the document to
+/// another file put at its path ends the plugin's claim, so it reads nothing of that file.
+#[gpui::test]
+async fn a_reload_onto_another_file_ends_the_grant(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "allowed"})
+    );
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let staged = secret.with_extension("incoming");
+    std::fs::write(&staged, "swapped in").expect("write");
+    std::fs::rename(&staged, &secret).expect("swapped in");
+    let _reloading = workspace.update(cx, |workspace, cx| {
+        workspace.project().update(cx, |project, cx| {
+            project.reload_buffers([buffer.clone()].into_iter().collect(), false, cx)
+        })
+    });
+    until(cx, "the reload", |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text() == "swapped in")
+    });
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+}
+
+/// Final review, finding 6 (rule of 2026-11-20, ADR 0020): the user's Save As to another path
+/// ends the plugin's claim on the document, like any save.
+#[gpui::test]
+async fn save_as_elsewhere_takes_the_document_from_the_plugin(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    let chosen = booted.home.join("chosen.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let _saving = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_item(workspace::SaveIntent::SaveAs, window, cx)
+    });
+    cx.run_until_parked();
+    let to = chosen.clone();
+    cx.simulate_new_path_selection(move |_| Some(to));
+    until(cx, "the Save As", |cx| {
+        cx.update(|_, cx| path_of(&buffer, cx)) == Some(chosen.to_string_lossy().into_owned())
+    });
+    assert_eq!(std::fs::read_to_string(&chosen).expect("saved"), "allowed");
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+}
+
+/// Final review, finding 6 (follow-up): before any consent the path is only looked at (lstat),
+/// never opened, and anything but a regular file (a FIFO, a device, a link) or a path that does
+/// not resolve is refused without a prompt, with one answer that tells the plugin nothing.
+#[gpui::test]
+async fn open_file_refuses_what_is_not_a_regular_file_before_asking(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let fifo = booted.home.join("fifo");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).expect("path");
+    // SAFETY: `c_path` is a valid NUL-terminated path for the whole call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
+    let missing = booted.home.join("missing.txt");
+    let cx = &mut booted.cx;
+    for path in [fifo.clone(), missing, PathBuf::from("/dev/null")] {
+        let answer = call(cx, "upper", "openFile", json!({"path": path}));
+        assert_eq!(answer, json!({"error": NOT_ALLOWED}), "{path:?}");
+        assert!(cx.pending_prompt().is_none(), "{path:?}");
+    }
+}
+
 /// Red team P1 (ownership): a document a plugin's openFile opens is that run's from the moment
 /// its buffer exists. Zed shows the tab before `open_abs_path` returns, and in that window
 /// another plugin is refused while the opener reads it.
@@ -1666,7 +1839,7 @@ async fn the_current_path_is_gated_like_the_text(cx: &mut TestAppContext) {
 
 /// Security review of plugins.rs: a notification names a document only to a run that may read
 /// it. Another run is told the active document changed with no path, and is not told another
-/// run's document opened, is about to be saved or was saved.
+/// run's document opened, is about to be saved or was saved; the save ends the opener's claim too.
 #[gpui::test]
 async fn notifications_name_only_documents_the_run_may_read(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper", "other"], cx).await;
@@ -1697,7 +1870,6 @@ async fn notifications_name_only_documents_the_run_may_read(cx: &mut TestAppCont
         "NPPN_FILEOPENED",
         "NPPN_BUFFERACTIVATED",
         "NPPN_FILEBEFORESAVE",
-        "NPPN_FILESAVED",
     ] {
         assert!(
             upper
@@ -1706,6 +1878,13 @@ async fn notifications_name_only_documents_the_run_may_read(cx: &mut TestAppCont
             "{name} with the path for the opener: {upper:?}"
         );
     }
+    // The save ended the opener's claim (ADR 0020), so its NPPN_FILESAVED names no path either.
+    assert!(
+        !upper
+            .iter()
+            .any(|(seen, path)| seen == "NPPN_FILESAVED" && *path == shown),
+        "the opener was told the saved path after its claim ended: {upper:?}"
+    );
     let other = notified(cx, "other");
     assert!(
         other.iter().all(|(_, path)| *path != shown),

@@ -43,8 +43,13 @@ because 0020 is reserved for M8's plugin ADR, which runs in parallel from the sa
   marked-lines ones and the to-clipboard ones included), path completion, the digests and Debug
   Info (their Copy), Summary (the file's dates on disk), Encode in and the character sets (the file
   is read again), Search on Internet, View Current File in a browser, Open Containing Folder,
-  Open in Default Viewer, the ? menu links, printing and macro playback. Closing and quitting stay:
-  their only disk write is the user's own answer to the unsaved-work question. A command Tessera
+  Open in Default Viewer, the ? menu links, printing, macro playback and Exit (it writes the
+  session, the snapshots and `config.xml` with no one asked; final review 7). Closing stays: its
+  only disk write is the user's own answer to the unsaved-work question. Re-audited 2026-11-20:
+  no other `STAYS_IN` command writes a file; the preferences and session are written only at quit
+  and by the dialogs that reach out. Zed's own workspace state (its database under Tessera's data
+  folder: open tabs, window bounds; ADR 0011) is written as the editor changes; that is
+  Zed's state, not a user file, and `run` adds nothing to it a keystroke would not. A command Tessera
   performs later stays refused until it is classified.
 - Threat model (2026-11-19): a process of the same user outside the App Sandbox already has the
   user's file access, so the CLI must add no authority beyond the user's own; a sandboxed app
@@ -69,7 +74,8 @@ entitlement.
   (read-only; literal text, below). They carry a `tessera_` prefix because pi has a built-in
   `find` tool, and an allowlist naming `find` could enable it.
 - The tools live in a pi extension Tessera ships (`crates/tessera/assets/pi/tessera-tools.js`),
-  loaded with `-e`. Each tool's `execute` forwards the call to Tessera as an
+  written on every start into the 0700 agent folder and loaded from there with `-e` (how, and the
+  residual risk, in ADR 0012). Each tool's `execute` forwards the call to Tessera as an
   `extension_ui_request` of method `input` (P `docs/rpc-extension-ui.md`), the existing RPC
   channel, and returns Tessera's answer. The extension holds no logic: Tessera's `agent::Policy`
   decides every call.

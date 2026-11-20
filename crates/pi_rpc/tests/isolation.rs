@@ -110,8 +110,7 @@ fn an_extension_in_the_inherited_agent_folder_never_loads_but_its_login_is_kept(
     let probe = dir.path().join("probe-auth");
     let probe_js = dir.path().join("probe.js");
     fs::write(&probe_js, auth_probe(&probe, "groq")).expect("probe");
-    let extension =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tessera/assets/pi/tessera-tools.js");
+    let extension = include_str!("../../tessera/assets/pi/tessera-tools.js");
     let client = Client::spawn(
         Config {
             program: pi,

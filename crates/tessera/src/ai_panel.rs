@@ -270,43 +270,13 @@ impl AiPanel {
         agent: bool,
         cx: &mut Context<Self>,
     ) -> Result<pi_rpc::Client, String> {
-        let program = std::env::var_os("TESSERA_PI")
-            .map(PathBuf::from)
-            .or_else(|| {
-                dirs.iter()
-                    .map(|dir| dir.join("pi"))
-                    .find(|path| path.is_file())
-            })
-            .ok_or_else(|| "pi is not installed (https://pi.dev).".to_string())?;
-        let path = std::env::join_paths(&dirs).map_err(|error| error.to_string())?;
-        let agent = if agent {
-            Some(pi_rpc::Agent {
-                extension: write_extension()
-                    .map_err(|error| format!("Agent mode could not start: {error}"))?,
-                // Agent mode's pi reads no user agent folder: no settings, packages or
-                // extension lists from it, only the user's logins (ADR 0021).
-                dir: paths::data_dir().join("pi").join("agent"),
-                login: pi_rpc::user_login(),
-            })
-        } else {
-            None
-        };
+        let config = pi_config(&dirs, agent.then(pi_rpc::user_login))?;
         let (events_tx, mut events_rx) = futures::channel::mpsc::unbounded();
-        let client = pi_rpc::Client::spawn(
-            pi_rpc::Config {
-                program,
-                // A neutral folder: nothing from the document's folder may enter the prompt.
-                cwd: paths::home_dir().clone(),
-                env: vec![("PATH".into(), path)],
-                extra_args: Vec::new(),
-                agent,
-            },
-            move |event| {
-                if events_tx.unbounded_send(event).is_err() {
-                    log::debug!("pi event after the panel closed");
-                }
-            },
-        )
+        let client = pi_rpc::Client::spawn(config, move |event| {
+            if events_tx.unbounded_send(event).is_err() {
+                log::debug!("pi event after the panel closed");
+            }
+        })
         .map_err(|error| error.to_string())?;
         self._events = Some(cx.spawn(async move |panel, cx| {
             while let Some(event) = events_rx.next().await {
@@ -473,16 +443,34 @@ impl AiPanel {
     }
 }
 
-/// Writes Tessera's pi extension (ADR 0021) into Tessera's data folder, where pi loads it with `-e`.
-fn write_extension() -> std::io::Result<PathBuf> {
-    const EXTENSION: &str = include_str!("../assets/pi/tessera-tools.js");
-    let folder = paths::data_dir().join("pi");
-    std::fs::create_dir_all(&folder)?;
-    let path = folder.join("tessera-tools.js");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(EXTENSION) {
-        std::fs::write(&path, EXTENSION)?;
-    }
-    Ok(path)
+/// pi's command for a request (ADR 0012, 0021): the program, found in `dirs` unless
+/// `TESSERA_PI` names it, its `PATH`, a neutral folder, and, for agent mode (`Some`, with the
+/// user's pi login file if any), its extension and folder.
+fn pi_config(dirs: &[PathBuf], agent: Option<Option<PathBuf>>) -> Result<pi_rpc::Config, String> {
+    let program = std::env::var_os("TESSERA_PI")
+        .map(PathBuf::from)
+        .or_else(|| {
+            dirs.iter()
+                .map(|dir| dir.join("pi"))
+                .find(|path| path.is_file())
+        })
+        .ok_or_else(|| "pi is not installed (https://pi.dev).".to_string())?;
+    let path = std::env::join_paths(dirs).map_err(|error| error.to_string())?;
+    let agent = agent.map(|login| pi_rpc::Agent {
+        extension: include_str!("../assets/pi/tessera-tools.js"),
+        // Agent mode's pi reads no user agent folder: no settings, packages or
+        // extension lists from it, only the user's logins (ADR 0021).
+        dir: paths::data_dir().join("pi").join("agent"),
+        login,
+    });
+    Ok(pi_rpc::Config {
+        program,
+        // A neutral folder: nothing from the document's folder may enter the prompt.
+        cwd: paths::home_dir().clone(),
+        env: vec![("PATH".into(), path)],
+        extra_args: Vec::new(),
+        agent,
+    })
 }
 
 /// How long the first request waits for the login shell before pi starts without its `PATH`.
@@ -751,6 +739,106 @@ mod tests {
                 .filter(|dir| dir.as_os_str() == "/usr/bin")
                 .count(),
             1
+        );
+    }
+
+    /// Final review, findings 9 and P2: agent mode's pi gets exactly the flags and environment
+    /// the app builds (`pi_config`, `Client::spawn`): `-e` names Tessera's extension, written in
+    /// the 0700 agent folder over a link planted at its name, and no inherited variable but the
+    /// kept ones arrives. The stand-in records its arguments and environment byte for byte.
+    #[test]
+    fn agent_mode_spawns_pi_with_the_apps_flags_and_cleaned_environment() {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::PermissionsExt as _;
+        crate::tests::isolate_zed_folders();
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "cargo gives the test a variable pi must not get"
+        );
+        let rig = tempfile::tempdir().expect("temporary folder");
+        let rig = rig.path().canonicalize().expect("real");
+        let bin = rig.join("bin");
+        std::fs::create_dir(&bin).expect("mkdir");
+        let pi = bin.join("pi");
+        std::fs::write(
+            &pi,
+            format!(
+                "#!/usr/bin/perl\nopen(my $a, '>', '{0}/args') or die; print $a join(\"\\0\", @ARGV); close $a;\nopen(my $e, '>', '{0}/env') or die; print $e join(\"\\0\", map {{ \"$_=$ENV{{$_}}\" }} sort keys %ENV); close $e;\n",
+                rig.display()
+            ),
+        )
+        .expect("stand-in");
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let agent_dir = paths::data_dir().join("pi").join("agent");
+        let theirs = rig.join("theirs.js");
+        std::fs::write(&theirs, "theirs").expect("theirs");
+        let planted = agent_dir.join("extension").join("tessera-tools.js");
+        std::fs::create_dir_all(planted.parent().expect("folder")).expect("mkdir");
+        std::fs::remove_file(&planted).ok();
+        std::os::unix::fs::symlink(&theirs, &planted).expect("a link planted at the name");
+
+        let config = pi_config(std::slice::from_ref(&bin), Some(None)).expect("config");
+        let agent = config.agent.clone().expect("agent mode");
+        let expected_env: std::collections::BTreeMap<_, _> =
+            pi_rpc::child_env(std::env::vars_os(), &config, &agent)
+                .into_iter()
+                .collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let client = pi_rpc::Client::spawn(config, move |event| {
+            let _ = tx.send(event);
+        })
+        .expect("spawn");
+        loop {
+            match rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(pi_rpc::Event::Exited(_)) => break,
+                Ok(_) => {}
+                Err(error) => panic!("the stand-in did not exit: {error}"),
+            }
+        }
+        client.shutdown(Duration::from_secs(1)).ok();
+
+        let args: Vec<String> = std::fs::read_to_string(rig.join("args"))
+            .expect("args")
+            .split('\0')
+            .map(str::to_owned)
+            .collect();
+        let at = args.iter().position(|a| a == "-e").expect("-e");
+        let extension = PathBuf::from(&args[at + 1]);
+        assert_eq!(args, pi_rpc::agent_flags(&extension));
+        assert!(extension.starts_with(&agent_dir), "{extension:?}");
+        let meta = std::fs::symlink_metadata(&extension).expect("the extension");
+        assert!(meta.file_type().is_file(), "a file, not the planted link");
+        assert_eq!(
+            std::fs::read_to_string(&extension).expect("read"),
+            include_str!("../assets/pi/tessera-tools.js")
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).expect("theirs"), "theirs");
+        let folder = extension.parent().expect("folder");
+        let mode = std::fs::symlink_metadata(folder)
+            .expect("folder")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        let env: std::collections::BTreeMap<OsString, OsString> =
+            std::fs::read_to_string(rig.join("env"))
+                .expect("env")
+                .split('\0')
+                .filter(|pair| !pair.is_empty())
+                .map(|pair| {
+                    let (name, value) = pair.split_once('=').expect("NAME=value");
+                    (name.into(), value.into())
+                })
+                .collect();
+        assert_eq!(env, expected_env);
+        assert!(!env.contains_key(OsStr::new("CARGO_MANIFEST_DIR")));
+        assert_eq!(
+            env.get(OsStr::new("PI_CODING_AGENT_DIR")),
+            Some(&agent_dir.clone().into_os_string())
+        );
+        assert_eq!(
+            env.get(OsStr::new("PATH")),
+            Some(&bin.clone().into_os_string())
         );
     }
 

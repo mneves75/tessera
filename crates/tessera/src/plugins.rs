@@ -22,6 +22,7 @@ use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use plugin_rpc::folder::{self, Enabled, Installed};
 use plugin_rpc::{Exit, FuncItem, Hello, HostCall, Notification, Plugin};
 use safe_save::settings::Root;
+use safe_save::{FileBinding, NodeIdentity};
 use serde_json::{Value, json};
 use ui::{Button, Label, h_flex, prelude::*, v_flex};
 use workspace::{ModalView, MultiWorkspace, OpenOptions, OpenVisible, Workspace};
@@ -222,8 +223,9 @@ pub(crate) struct Plugins {
     events: mpsc::UnboundedSender<Event>,
     window_seen: bool,
     watched_buffers: HashSet<EntityId>,
-    /// The paths the user let each plugin open, for this session (red team P1).
-    approved: HashMap<Instance, HashSet<PathBuf>>,
+    /// The paths the user let each plugin open, for this session (red team P1), each with the
+    /// file it named when the user allowed it: only that file is granted (final review 6).
+    approved: HashMap<Instance, HashMap<PathBuf, NodeIdentity>>,
     /// Who each buffer belongs to, set when the buffer is made: a plugin reads or edits only a
     /// buffer marked as the user's, as its own run's, or one granted to its run. A buffer with no
     /// mark is refused to every plugin.
@@ -231,10 +233,12 @@ pub(crate) struct Plugins {
     /// The paths a plugin run's `openFile` is opening, recorded before `open_abs_path`: the buffer
     /// made for one is that run's from its first moment, so the window while Zed shows its tab
     /// is closed to other plugins (red team P1, ownership).
-    pending: HashMap<PathBuf, Instance>,
+    /// Each with the file the user allowed: a buffer of another file is not the run's.
+    pending: HashMap<PathBuf, (Instance, NodeIdentity)>,
     /// The buffers each run's allowed `openFile` reached, whoever opened them first: Allow once
     /// grants the run that buffer, not the path (main session decision 4, 2026-11-19).
-    granted: HashMap<Instance, HashSet<EntityId>>,
+    /// Each with the file allowed. A save or reload of the document ends it ([`end_claims`]).
+    granted: HashMap<Instance, HashMap<EntityId, NodeIdentity>>,
     /// The runs with an `openFile` prompt open, and those with a `showMessage` dialog open: one
     /// of each at a time per run (main session decision 6, 2026-11-19).
     prompting: HashSet<Instance>,
@@ -246,8 +250,12 @@ pub(crate) struct Plugins {
 enum Owner {
     /// Made by anything but a plugin's `openFile`: Tessera's own open paths, a new document.
     User,
-    /// Made by this run's `openFile`.
-    Run(Instance),
+    /// Made by this run's `openFile`, for the file the user allowed: a reload onto another file
+    /// takes it from the run (final review 6).
+    Run(Instance, NodeIdentity),
+    /// Made by a run's `openFile`, whose claim a save or reload ended ([`end_claims`]): only a
+    /// new grant, after the prompt, reads it.
+    Ended,
 }
 
 /// One run of a plugin: its folder and its run id, which is never reused. What the user allows
@@ -402,12 +410,15 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
             plugins.watched_buffers.insert(buffer.entity_id());
         });
         // NPPN_FILESAVED (`NppIO.cpp:710`).
-        cx.subscribe(&buffer, |_, buffer, event: &BufferEvent, cx| {
-            if let BufferEvent::Saved = event
-                && let Some(path) = path_of(&buffer, cx)
-            {
-                broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
+        cx.subscribe(&buffer, |_, buffer, event: &BufferEvent, cx| match event {
+            BufferEvent::Saved => {
+                end_claims(&buffer, cx);
+                if let Some(path) = path_of(&buffer, cx) {
+                    broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
+                }
             }
+            BufferEvent::Reloaded => end_claims(&buffer, cx),
+            _ => {}
         })
         .detach();
     })
@@ -459,10 +470,23 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
             plugins.pending.get(&real).cloned()
         })
     });
-    let owner = opener.map_or(Owner::User, Owner::Run);
     let id = buffer.entity_id();
-    cx.update_global::<Plugins, _>(|plugins, _| {
-        plugins.marks.insert(id, owner);
+    let owner = match opener {
+        None => Some(Owner::User),
+        Some((run, allowed)) if file_identity(buffer, cx) == Some(allowed) => {
+            Some(Owner::Run(run, allowed))
+        }
+        // Another file than the one allowed, opened at the allowed path: no one's, so no plugin
+        // reads it, and the open that made it is refused (final review 6).
+        Some(_) => None,
+    };
+    cx.update_global::<Plugins, _>(|plugins, _| match owner {
+        Some(owner) => {
+            plugins.marks.insert(id, owner);
+        }
+        None => {
+            plugins.marks.remove(&id);
+        }
     });
 }
 
@@ -543,6 +567,45 @@ fn broadcast(notification: &Notification, about: Option<&Entity<Buffer>>, cx: &A
             log::debug!("plugins: {} not notified: {e}", slot.folder);
         }
     }
+}
+
+/// A save, Save As or reload of `buffer` finished: every run's claim on it ends, the opener's and
+/// every grant. A plugin that still needs the document asks again through the consent prompt; a
+/// claim never moves to the file a save wrote or a reload read (ADR 0020, final review 6).
+fn end_claims(buffer: &Entity<Buffer>, cx: &mut App) {
+    let id = buffer.entity_id();
+    if !cx.has_global::<Plugins>() {
+        return;
+    }
+    cx.update_global::<Plugins, _>(|plugins, _| {
+        if let Some(mark) = plugins.marks.get_mut(&id)
+            && matches!(mark, Owner::Run(..))
+        {
+            *mark = Owner::Ended;
+        }
+        for granted in plugins.granted.values_mut() {
+            granted.remove(&id);
+        }
+    });
+}
+
+/// The file `buffer`'s document is bound to: the one Tessera read or wrote for it (ADR 0018).
+fn file_identity(buffer: &Entity<Buffer>, cx: &App) -> Option<NodeIdentity> {
+    match crate::documents::global(cx)?.binding_of(buffer.entity_id())? {
+        FileBinding::File { file, .. } => Some(file),
+        _ => None,
+    }
+}
+
+/// The file at `path` as `openFile`'s prompt names it, looked at (`lstat`) and never opened
+/// before the user answers: only a regular file, not a link, FIFO, device or socket
+/// (final review 6).
+fn consent_identity(path: &Path) -> Option<NodeIdentity> {
+    let found = std::fs::symlink_metadata(path).ok()?;
+    found
+        .file_type()
+        .is_file()
+        .then(|| NodeIdentity::of_metadata(&found))
 }
 
 fn path_of(buffer: &Entity<Buffer>, cx: &App) -> Option<String> {
@@ -1052,12 +1115,10 @@ fn open_file(
         plugin.respond(id, Err("openFile needs an absolute path".into()));
         return;
     }
-    let path = match std::fs::canonicalize(&path) {
-        Ok(path) => path,
-        Err(e) => {
-            plugin.respond(id, Err(format!("{}: {e}", path.display())));
-            return;
-        }
+    // Before the user is asked, one answer whatever is wrong, so a plugin cannot probe paths.
+    let Ok(path) = std::fs::canonicalize(&path) else {
+        plugin.respond(id, Err(NOT_ALLOWED.into()));
+        return;
     };
     let Some(instance) = cx
         .try_global::<Plugins>()
@@ -1066,12 +1127,38 @@ fn open_file(
         plugin.respond(id, Err("the plugin is not installed".into()));
         return;
     };
-    let allowed = cx.try_global::<Plugins>().is_some_and(|plugins| {
+    // The file the user allows, or allowed for this session: what the open must reach. A session
+    // approval of a file no longer at the path (a save wrote a new one) is dropped and asked again.
+    let seen = consent_identity(&path);
+    let allowed = cx.try_global::<Plugins>().and_then(|plugins| {
         plugins
             .approved
             .get(&instance)
-            .is_some_and(|paths| paths.contains(&path))
+            .and_then(|paths| paths.get(&path).copied())
     });
+    let allowed = match allowed {
+        Some(identity) if Some(identity) == seen => Some(identity),
+        Some(_) => {
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                if let Some(paths) = plugins.approved.get_mut(&instance) {
+                    paths.remove(&path);
+                }
+            });
+            None
+        }
+        None => None,
+    };
+    let expected = match allowed {
+        Some(identity) => identity,
+        None => match seen {
+            Some(identity) => identity,
+            None => {
+                plugin.respond(id, Err(NOT_ALLOWED.into()));
+                return;
+            }
+        },
+    };
+    let allowed = allowed.is_some();
     if !allowed && cx.global::<Plugins>().prompting.contains(&instance) {
         plugin.respond(id, Err("this plugin already has a prompt open".into()));
         return;
@@ -1157,10 +1244,12 @@ fn open_file(
             cx.update_global::<Plugins, _>(|plugins, _| {
                 if keep {
                     let paths = plugins.approved.entry(instance.clone()).or_default();
-                    paths.insert(path.clone());
+                    paths.insert(path.clone(), expected);
                 }
                 // Before the open: the buffer it makes is this run's from its first moment.
-                plugins.pending.insert(path.clone(), instance.clone());
+                plugins
+                    .pending
+                    .insert(path.clone(), (instance.clone(), expected));
             });
             let options = OpenOptions {
                 visible: Some(OpenVisible::None),
@@ -1179,16 +1268,32 @@ fn open_file(
                     item.act_as::<Editor>(cx)
                         .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
                 });
+                // Granted only when its file is the one the user allowed; otherwise nothing is
+                // granted and nothing closed: the user may have had the document open.
+                let same = buffer
+                    .as_ref()
+                    .is_some_and(|buffer| file_identity(buffer, cx) == Some(expected));
                 cx.update_global::<Plugins, _>(|plugins, _| {
-                    if plugins.pending.get(&path) == Some(&instance) {
+                    if plugins
+                        .pending
+                        .get(&path)
+                        .is_some_and(|(run, _)| *run == instance)
+                    {
                         plugins.pending.remove(&path);
                     }
-                    if let Some(buffer) = buffer {
+                    if let Some(buffer) = buffer.as_ref().filter(|_| same) {
                         let granted = plugins.granted.entry(instance.clone()).or_default();
-                        granted.insert(buffer.entity_id());
+                        granted.insert(buffer.entity_id(), expected);
                     }
                 });
-                opened.map(|_| json!(true))
+                match opened {
+                    Ok(_) if same => Ok(json!(true)),
+                    Ok(_) => Err(format!(
+                        "{} is not the file the user allowed: it changed on disk since",
+                        path.display()
+                    )),
+                    Err(e) => Err(e),
+                }
             })
             .unwrap_or_else(|e| Err(format!("{e:#}")));
         plugin.respond(id, answer);
@@ -1250,6 +1355,10 @@ fn shown_char(c: char) -> bool {
         )
 }
 
+/// The one answer to an `openFile` refused before the user is asked: it tells the plugin nothing
+/// about the path (final review 6).
+const NOT_ALLOWED: &str = "not allowed";
+
 /// The one refusal of a call on a document the plugin may not touch.
 const NOT_YOURS: &str =
     "another plugin opened this document; the user did not allow it for this one";
@@ -1263,20 +1372,24 @@ fn may_read(folder: &str, buffer: &Entity<Buffer>, cx: &App) -> bool {
     let Some(instance) = plugins.instance(folder) else {
         return false;
     };
+    // A run's claim holds only while the document is bound to the file the user allowed.
+    let bound = file_identity(buffer, cx);
     match plugins.marks.get(&buffer.entity_id()) {
         None => false,
         Some(Owner::User) => true,
-        Some(Owner::Run(opener)) if *opener == instance => true,
-        Some(Owner::Run(_)) => {
+        Some(Owner::Run(opener, allowed)) if *opener == instance => bound == Some(*allowed),
+        Some(Owner::Run(..) | Owner::Ended) => {
             plugins
                 .granted
                 .get(&instance)
-                .is_some_and(|granted| granted.contains(&buffer.entity_id()))
+                .and_then(|granted| granted.get(&buffer.entity_id()))
+                .is_some_and(|allowed| bound == Some(*allowed))
                 || path_of(buffer, cx).is_some_and(|path| {
                     plugins
                         .approved
                         .get(&instance)
-                        .is_some_and(|paths| paths.contains(Path::new(&path)))
+                        .and_then(|paths| paths.get(Path::new(&path)))
+                        .is_some_and(|allowed| bound == Some(*allowed))
                 })
         }
     }

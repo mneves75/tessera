@@ -191,6 +191,23 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   characters when any was encoded, and past 300 characters its first 200 and last 80 with the
   middle cut and a line saying so, so a bidi override (U+202E) or filler in a file name cannot
   make it read as another file. Test `the_open_prompt_shows_the_path_in_printable_ascii`.
+  What is allowed is the file
+  the prompt names, by identity (device and inode, read when the prompt is shown, a link at the
+  last name not followed): the open is granted only when the document it reaches is bound to that
+  file. Another file at the path by then is refused, granted to no run, and nothing the user has
+  open is closed (final review 6; `consent_grants_only_the_file_the_user_allowed`). A path allowed
+  for the session keeps the identity it was allowed with, and is asked again once another file is
+  at the path. Before the prompt the path is only
+  looked at (`lstat`), never opened: anything but a regular file (a FIFO, a device, a socket, a
+  link), or a path that does not resolve, is refused without a prompt, always with the same
+  `not allowed`, so a plugin learns nothing about the path
+  (`open_file_refuses_what_is_not_a_regular_file_before_asking`). The run that opened a
+  document, and every run granted it, keep it only while the document is bound to the allowed
+  file, and any save, Save As or reload of the document ends every run's claim on it: a run that
+  still needs it asks again through the prompt, and a claim never moves to the file a save wrote
+  (ADR 0020; `a_save_ends_the_grant_and_the_plugin_asks_again`,
+  `a_reload_onto_another_file_ends_the_grant`,
+  `save_as_elsewhere_takes_the_document_from_the_plugin`).
 - `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit, select in or fold the active
   document in memory, and runs them on that document's editor: a command Zed performs is called
   on the editor entity the gate checked, never dispatched to the focused element (Undo with the

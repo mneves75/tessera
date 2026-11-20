@@ -6170,6 +6170,52 @@ mod tests {
         assert_eq!(std::fs::read(&replaced).expect("read"), b"a\n");
     }
 
+    /// Final review, finding 2: Rename moves the file only into the folder its panel picked,
+    /// bound in that turn. A folder, or a link to one, put at the picked folder's path before the
+    /// move takes the door is never entered: the move is refused and the file stays.
+    #[gpui::test]
+    async fn rename_moves_only_into_the_folder_its_panel_picked(cx: &mut TestAppContext) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let sub = a.with_file_name("sub");
+        let elsewhere = a.with_file_name("elsewhere");
+        let picked = a.with_file_name("picked");
+        std::fs::create_dir(&sub).expect("mkdir");
+        std::fs::create_dir(&elsewhere).expect("mkdir");
+        let to = sub.join("b.txt");
+        let (_window, workspace, buffer) = window_with(a.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let swaps: [&dyn Fn(); 2] = [
+            &|| std::fs::create_dir(&sub).expect("their folder"),
+            &|| std::os::unix::fs::symlink(&elsewhere, &sub).expect("their link"),
+        ];
+        for swap in swaps {
+            let door = crate::fs::gate::hold_checked(&a);
+            let renaming = cx.update(|cx| crate::fs::rename(&buffer, &project, &to, cx));
+            run_until(cx, |_| door.reached() >= 1);
+            std::fs::rename(&sub, &picked).expect("the picked folder moves away");
+            swap();
+            door.open();
+            renaming.await.expect_err("refused");
+            assert_eq!(std::fs::read(&a).expect("kept"), b"a\n");
+            assert!(!to.exists(), "nothing entered what was swapped in");
+            assert!(!elsewhere.join("b.txt").exists());
+            assert!(!picked.join("b.txt").exists());
+            // Put back as it was for the next swap.
+            if sub.is_symlink() {
+                std::fs::remove_file(&sub).expect("unlink");
+            } else {
+                std::fs::remove_dir(&sub).expect("rmdir");
+            }
+            std::fs::rename(&picked, &sub).expect("put back");
+        }
+        // Unchanged since its panel, the move goes through.
+        cx.update(|cx| crate::fs::rename(&buffer, &project, &to, cx))
+            .await
+            .expect("renamed");
+        assert_eq!(std::fs::read(&to).expect("moved"), b"a\n");
+        assert!(!a.exists());
+    }
+
     /// A copy onto the document's own file through another name (a link to it) replaces the file
     /// the document is bound to, so the document is bound to the file written: its next Save goes
     /// through (`NppIO.cpp:2053` lets a copy go onto the current file).
