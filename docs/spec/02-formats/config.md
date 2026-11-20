@@ -403,11 +403,11 @@ field changes in Tessera.
 | shortcutsXmlHMAC | `value` | string, if not empty | "" | `Parameters.cpp:6937` | `:8194` | kept byte for byte: M5's `shortcuts.xml` check reads it |
 | MarkAll | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet: Mark All takes the Find window's options |
 | MarkAll | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet: Mark All takes the Find window's options |
-| SmartHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| SmartHighLight | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| SmartHighLight | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| SmartHighLight | `useFindSettings` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| SmartHighLight | `onAnotherView` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
+| SmartHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| SmartHighLight | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| SmartHighLight | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| SmartHighLight | `useFindSettings` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| SmartHighLight | `onAnotherView` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
 | DarkMode | `enable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance |
 | DarkMode | `colorTone` | see CFG-READ | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance |
 | DarkMode | `customColorTop` | int, absent 2105376 | `2105376` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance |

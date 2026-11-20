@@ -2076,7 +2076,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "SmartHighLight",
-        "kept, no effect yet: Zed highlights other occurrences its own way",
+        "applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`)",
     ),
     (
         "DarkMode",

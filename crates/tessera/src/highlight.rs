@@ -722,6 +722,18 @@ pub fn current(cx: &App) -> (Arc<Defaults>, bool) {
     (highlighter.defaults.clone(), highlighter.dark)
 }
 
+/// The painted styles' first widget style named `name` (STYLE-GLOBAL-1), for the colours the
+/// app paints itself (smart highlighting, brace and tag matching).
+pub(crate) fn widget(name: &str, cx: &App) -> Option<npp_core::formats::stylers::Style> {
+    let highlighter = cx.try_global::<Highlighter>()?;
+    let stylers = if highlighter.dark {
+        &highlighter.defaults.dark
+    } else {
+        &highlighter.defaults.light
+    };
+    stylers.widget(name).cloned()
+}
+
 /// The appearance's Default Style colours as `0xRRGGBB` (`getCurrentDefaultFgColor` and
 /// `getCurrentDefaultBgColor`, set from the global Default Style, `Notepad_plus.cpp:483-489`);
 /// black on white where a colour is unset, as Notepad++'s start (`Parameters.h:1935-1936`).

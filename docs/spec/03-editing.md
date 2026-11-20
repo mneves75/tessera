@@ -1144,3 +1144,34 @@ and `sql.xml`.
     defaults, also after Function Completion. The list
     has no function and keyword icons. Clicking the tip's arrows does not cycle it
     (`SCN_CALLTIPCLICK`); the commands do.
+
+## Smart highlighting (EDIT-SMART-1)
+
+After each selection change or edit (`SCN_UPDATEUI`, `NppNotification.cpp:458-511`), Notepad++
+clears the *Smart HighLighting* indicator (29) and, when `SmartHighLight` is `yes`, paints every
+occurrence of the main selection (`SmartHighlighter::highlightView`,
+`ScintillaComponent/SmartHighlighter.cpp:99-180`):
+
+- The search is Normal mode with whole word and match case from `config.xml`'s
+  `SmartHighLight wholeWordOnly` and `matchCase` (`Parameters.cpp:6276-6287`), or with
+  `useFindSettings` from the Find dialog's Match whole word only and Match case
+  (`FindHistory`, `SmartHighlighter.cpp:46-63`); Tessera reads the dialog's live values once it
+  was opened, else `config.xml`'s `FindHistory`.
+- With whole word, the selection must be exactly the word at the caret
+  (`SCI_WORDSTARTPOSITION`/`SCI_WORDENDPOSITION`, `:127-134`); otherwise it may be no longer
+  than the caret's line with its end of line (`:135-141`). An empty selection paints nothing.
+- `onAnotherView` paints the other view too, a clone of the same document included; another
+  view of a different document loses its old highlight (`:105-113`, `:166-178`). In Tessera
+  the other view is each other pane's active editor.
+- The colour is the *Smart HighLighting* widget's `bgColor` as a box with alpha 100
+  (`ScintillaEditView.cpp:443`, `:454`).
+
+Code: `npp_core::smart_highlight` (the rules), `crates/tessera/src/smart_highlight.rs` (the
+painting). Zed's own `selection_highlight` is off (`preferences::zed_settings`), so nothing else
+lights occurrences. Tests: `smart_highlight::tests` in both crates.
+
+Tessera deviations. Notepad++ searches only the lines on screen and again after each scroll
+(`highlightViewWithWord`, `:29-97`); Tessera searches the whole document once, which paints the
+same matches on screen. The large-file gate `largeFileRestriction allowSmartHilite`
+(`Buffer.cpp:808-813`) is not applied yet: it belongs at the top of
+`smart_highlight::refresh`, once large-file mode exists (T4).

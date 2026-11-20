@@ -38,6 +38,7 @@ pub mod search;
 mod shortcut_table;
 pub mod shortcut_mapper;
 pub mod shortcuts;
+pub mod smart_highlight;
 pub mod snapshot;
 pub mod sort;
 pub mod split;

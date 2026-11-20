@@ -39,6 +39,7 @@ mod seams;
 #[cfg(test)]
 mod search_seams;
 mod shortcut_mapper;
+mod smart_highlight;
 mod spotlight;
 mod themes;
 mod udl_dialog;

@@ -216,6 +216,8 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
         "4" | "5" => settings::CursorShape::Block,
         _ => settings::CursorShape::Bar,
     });
+    // Tessera paints Notepad++'s smart highlighting itself (EDIT-SMART-1).
+    content.editor.selection_highlight = Some(false);
     // `SCI_SETCARETPERIOD` 0 stops the blink (`NppBigSwitch.cpp:2130-2131`).
     content.editor.cursor_blink = Some(field(config, "Caret", Some("blinkRate")) != "0");
 }

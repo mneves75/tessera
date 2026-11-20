@@ -65,6 +65,7 @@ impl Global for Registry {}
 /// Every full editor made from now on is registered and shows its document's marks at once, as
 /// a clone of a document in the other view does in Notepad++ (one Scintilla document).
 pub(crate) fn init(cx: &mut App) {
+    crate::smart_highlight::init(cx);
     cx.default_global::<Registry>();
     cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {
