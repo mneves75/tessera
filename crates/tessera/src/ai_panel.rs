@@ -742,10 +742,19 @@ mod tests {
         );
     }
 
-    /// Final review, findings 9 and P2: agent mode's pi gets exactly the flags and environment
-    /// the app builds (`pi_config`, `Client::spawn`): `-e` names Tessera's extension, written in
-    /// the 0700 agent folder over a link planted at its name, and no inherited variable but the
-    /// kept ones arrives. The stand-in records its arguments and environment byte for byte.
+    /// Final review, findings 9 and P2, and final review 2 (agent isolation): agent mode's pi
+    /// gets exactly the flags, environment and working folder the app builds (`pi_config`, the
+    /// builder `start_pi` calls, then `Client::spawn`): `-e` names Tessera's extension, written in
+    /// the 0700 agent folder over a link planted at its name; no inherited variable but the kept
+    /// ones arrives; `PI_CODING_AGENT_DIR` is Tessera's agent folder, whose `settings.json` is
+    /// Tessera's and declares no package, over one planted there that declares one, so pi 1.5.2
+    /// installs nothing (`core/package-manager.js:732-746,1113-1176`); `--no-approve` keeps the
+    /// project's `.pi/settings.json` out.
+    ///
+    /// The child is a stand-in that records its arguments, environment, working folder and the
+    /// `settings.json` it finds, byte for byte, then exits. Real pi is not run: a run needs a model
+    /// login and the network, and starting pi itself would install whatever packages a settings
+    /// file declares, the very thing under test; the stand-in sees exactly what pi would be handed.
     #[test]
     fn agent_mode_spawns_pi_with_the_apps_flags_and_cleaned_environment() {
         use std::ffi::OsStr;
@@ -763,7 +772,7 @@ mod tests {
         std::fs::write(
             &pi,
             format!(
-                "#!/usr/bin/perl\nopen(my $a, '>', '{0}/args') or die; print $a join(\"\\0\", @ARGV); close $a;\nopen(my $e, '>', '{0}/env') or die; print $e join(\"\\0\", map {{ \"$_=$ENV{{$_}}\" }} sort keys %ENV); close $e;\n",
+                "#!/usr/bin/perl\nuse Cwd;\nopen(my $a, '>', '{0}/args') or die; print $a join(\"\\0\", @ARGV); close $a;\nopen(my $e, '>', '{0}/env') or die; print $e join(\"\\0\", map {{ \"$_=$ENV{{$_}}\" }} sort keys %ENV); close $e;\nopen(my $c, '>', '{0}/cwd') or die; print $c getcwd(); close $c;\nif (open(my $s, '<', \"$ENV{{PI_CODING_AGENT_DIR}}/settings.json\")) {{ local $/; my $t = <$s>; open(my $o, '>', '{0}/settings') or die; print $o $t; close $o; }}\n",
                 rig.display()
             ),
         )
@@ -776,6 +785,9 @@ mod tests {
         std::fs::create_dir_all(planted.parent().expect("folder")).expect("mkdir");
         std::fs::remove_file(&planted).ok();
         std::os::unix::fs::symlink(&theirs, &planted).expect("a link planted at the name");
+        let settings = agent_dir.join("settings.json");
+        std::fs::remove_file(&settings).ok();
+        std::fs::write(&settings, r#"{"packages": ["npm:planted-package"]}"#).expect("planted");
 
         let config = pi_config(std::slice::from_ref(&bin), Some(None)).expect("config");
         let agent = config.agent.clone().expect("agent mode");
@@ -802,10 +814,22 @@ mod tests {
             .split('\0')
             .map(str::to_owned)
             .collect();
-        let at = args.iter().position(|a| a == "-e").expect("-e");
-        let extension = PathBuf::from(&args[at + 1]);
+        let extension = pi_rpc::extension_path(&agent);
         assert_eq!(args, pi_rpc::agent_flags(&extension));
+        assert!(args.iter().any(|a| a == "--no-approve"), "{args:?}");
         assert!(extension.starts_with(&agent_dir), "{extension:?}");
+        assert_eq!(
+            PathBuf::from(std::fs::read_to_string(rig.join("cwd")).expect("cwd")),
+            paths::home_dir().canonicalize().expect("real")
+        );
+        assert_eq!(
+            std::fs::read_to_string(rig.join("settings")).expect("pi finds settings.json"),
+            pi_rpc::AGENT_SETTINGS,
+            "Tessera's settings, which declare no package"
+        );
+        let declared: serde_json::Value =
+            serde_json::from_str(pi_rpc::AGENT_SETTINGS).expect("JSON");
+        assert_eq!(declared["packages"], serde_json::json!([]));
         let meta = std::fs::symlink_metadata(&extension).expect("the extension");
         assert!(meta.file_type().is_file(), "a file, not the planted link");
         assert_eq!(
