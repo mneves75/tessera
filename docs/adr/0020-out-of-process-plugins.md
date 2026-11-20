@@ -68,7 +68,8 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
   the writer thread, not Tessera's UI thread.
 - Forking is not limited per plugin: `RLIMIT_NPROC` counts every process of the user, so a
   plugin-sized limit would starve the user's other programs. The mitigation is the process
-  group: a stop or a kill takes every child of the plugin with it.
+  group: a stop or a kill takes every child of the plugin with it, the kill repeated until the
+  group is empty, since a child being forked can miss the first one.
 - Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), keeping only
   the folders inside the system roots, so a script plugin finds a system interpreter when Tessera
   was opened from Finder.

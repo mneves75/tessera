@@ -61,7 +61,10 @@ Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_p
   descriptors; default signal handling, empty signal mask.
 - Environment cleared, then `PATH` (the login shell's, ADR 0012, keeping only its folders inside
   the system roots), `HOME`, `LANG`, `TESSERA_PLUGIN_DIR` (the private copy); working folder the
-  private copy; its own process group, so a kill takes its children too.
+  private copy; its own process group, so a kill takes its children too. A child the plugin is
+  forking as the group is killed can miss the signal, so once killed the group is killed again
+  every 10 ms until it is empty (`kill_group_again`; such a child held the output open and the
+  exit never came, the `plugin_rpc` flake of 2026-11-19).
 - A plugin that closes its stdout but keeps running is killed two seconds later.
 - Started when the first window opens (Notepad++ loads plugins at startup, `Notepad_plus.cpp:540`),
   or when enabled; stopped at Disable (stdin closed, killed after 100 ms) and at quit after
