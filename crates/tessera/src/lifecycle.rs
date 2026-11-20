@@ -23,7 +23,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use editor::{Editor, ToOffset as _};
+use editor::{Editor, ToOffset as _, ToPoint as _};
 use gpui::{App, AppContext as _, Entity, EntityId, Global, Task};
 use language::Buffer;
 use npp_core::{
@@ -483,7 +483,7 @@ fn views(cx: &App) -> Views {
 /// The current session (`getCurrentOpenedFiles`, `Notepad_plus.cpp:6588-6666`): the first pane of
 /// each window is the main view, any other the sub view, and an empty clean untitled document is
 /// left out. With more than one window every window's tabs are in it, so no payload is orphaned.
-fn current_session(lifecycle: Option<&Lifecycle>, cx: &App) -> Session {
+fn current_session(lifecycle: Option<&Lifecycle>, cx: &mut App) -> Session {
     let mut session = Session::default();
     let Some(documents) = crate::documents::global(cx) else {
         return session;
@@ -504,11 +504,18 @@ fn current_session(lifecycle: Option<&Lifecycle>, cx: &App) -> Session {
                 let Some(name) = session_name(&documents, &buffer, cx) else {
                     continue;
                 };
+                // `getCurrentOpenedFiles` (Notepad_plus.cpp:6640-6661): bookmarks, folded
+                // headers and the first visible document line.
+                let marks = crate::marks::bookmark_rows(&editor, &buffer, cx);
+                let (folds, first_visible_line) = editor.update(cx, view_state);
                 let read = buffer.read(cx);
                 if read.file().is_none() && read.is_empty() && !read.has_unsaved_edits() {
                     continue;
                 }
                 let mut entry = FileEntry::new(name);
+                entry.marks = marks.into_iter().map(|row| row as u64).collect();
+                entry.folds = folds;
+                entry.position.first_visible_line = first_visible_line;
                 // `getCurrentOpenedFiles` (Notepad_plus.cpp:6612-6640): the anchor and the caret
                 // as Scintilla's byte offsets, and the Language menu's text.
                 let (anchor, caret) = selection(&editor, &buffer, cx);
@@ -633,12 +640,16 @@ async fn open_session(
         .as_ref()
         .and_then(|lifecycle| lifecycle.settings.join("backup").canonicalize().ok());
     let mut opened = 0;
+    // Each view's editors in the session's order: the main view is the first pane, the sub view
+    // the second, made when the first sub view entry opens.
+    let mut placed: [Vec<Entity<Editor>>; 2] = [Vec::new(), Vec::new()];
     let entries = session
         .main_view
         .files
         .iter()
-        .chain(&session.sub_view.files);
-    for entry in entries {
+        .map(|entry| (0, entry))
+        .chain(session.sub_view.files.iter().map(|entry| (1, entry)));
+    for (view, entry) in entries {
         let payload = backup
             .as_deref()
             .and_then(|backup| payload_of(backup, &entry.backup_file_path));
@@ -685,8 +696,44 @@ async fn open_session(
             continue;
         };
         opened += 1;
-        if let Some(lang) = npp_core::lang_menu::from_session_text(&entry.lang) {
-            cx.update(|_, cx| crate::highlight::set_language(&buffer, lang, "", cx))?;
+        // A file the main view already shows is cloned into the sub view (a document in both
+        // views, `loadSession`'s `loadBufferIntoView`, NppIO.cpp:2681-2700); anything else moves
+        // to its view's pane.
+        let cloned = view == 1 && placed[0].contains(&editor);
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                place(workspace, editor, view, cloned, window, cx)
+            })?
+            .await;
+        let Some(editor) = editor else { continue };
+        placed[view].push(editor.clone());
+        if cloned {
+            restore_position(&editor, &buffer, entry, cx)?;
+            continue;
+        }
+        let user_name = cx
+            .update(|_, cx| crate::highlight::udl_names(cx))?
+            .into_iter()
+            .find(|name| *name == entry.lang);
+        match (
+            npp_core::lang_menu::from_session_text(&entry.lang),
+            user_name,
+        ) {
+            (Some(lang), _) => {
+                cx.update(|_, cx| crate::highlight::set_language(&buffer, lang, "", cx))?;
+            }
+            // A UDL's name (`setLangType(L_USER, langName)`, NppIO.cpp:2565-2620).
+            (None, Some(name)) => {
+                cx.update(|_, cx| {
+                    crate::highlight::set_language(
+                        &buffer,
+                        npp_core::formats::langs::LangType::User,
+                        &name,
+                        cx,
+                    )
+                })?;
+            }
+            (None, None) => {}
         }
         let page = u32::try_from(entry.encoding)
             .ok()
@@ -730,15 +777,46 @@ async fn open_session(
                 Err(error) => log::error!("payload {}: {error:?}", path.display()),
             }
         }
-        let (start, end) = (entry.position.start_pos, entry.position.end_pos);
-        editor.update_in(cx, |editor, window, cx| {
-            let anchor = from_view(&buffer, usize::try_from(start).unwrap_or(0), cx);
-            let caret = from_view(&buffer, usize::try_from(end).unwrap_or(0), cx);
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([
-                    editor::MultiBufferOffset(anchor)..editor::MultiBufferOffset(caret)
-                ])
-            });
+        // Bookmarks (`SCI_MARKERADD`, NppIO.cpp:2632-2635) join any the document has; Zed keeps
+        // them for files only.
+        cx.update(|_, cx| {
+            let lines = buffer.read(cx).max_point().row as usize + 1;
+            let before = crate::marks::bookmark_rows(&editor, &buffer, cx);
+            let mut now = before.clone();
+            now.extend(
+                entry
+                    .marks
+                    .iter()
+                    .filter_map(|&line| usize::try_from(line).ok())
+                    .filter(|&line| line < lines),
+            );
+            crate::marks::set_bookmark_rows(&editor, &buffer, false, &before, &now, cx);
+        })?;
+        restore_position(&editor, &buffer, entry, cx)?;
+    }
+    if !restore.keep_active {
+        // The saved active tab of each view, then the active view (NppIO.cpp:2797-2817).
+        workspace.update_in(cx, |workspace, window, cx| {
+            let actives = [
+                (0, session.main_view.active_index),
+                (1, session.sub_view.active_index),
+            ];
+            for (view, index) in actives {
+                if let Some(editor) = placed[view].get(index) {
+                    workspace.activate_item(editor, false, false, window, cx);
+                }
+            }
+            let front = usize::from(session.active_view == 1 && !placed[1].is_empty());
+            if let Some(editor) = placed[front]
+                .get(if front == 0 {
+                    session.main_view.active_index
+                } else {
+                    session.sub_view.active_index
+                })
+                .or_else(|| placed[front].first())
+            {
+                workspace.activate_item(editor, true, true, window, cx);
+            }
         })?;
     }
     if opened > 0 {
@@ -774,6 +852,144 @@ async fn open_session(
         })?;
     }
     Ok(())
+}
+
+/// Puts `editor` in `view`'s pane, the sub view's made by a split the first time: moved there, or,
+/// with `cloned`, a clone added there (ADR 0015 decision 5, `clone_on_split`). Resolves to the
+/// editor that shows the entry.
+fn place(
+    workspace: &mut workspace::Workspace,
+    editor: Entity<Editor>,
+    view: usize,
+    cloned: bool,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<workspace::Workspace>,
+) -> Task<Option<Entity<Editor>>> {
+    use workspace::Item as _;
+    let panes = workspace.panes().to_vec();
+    let main = panes[0].clone();
+    let target = match (view, panes.get(1)) {
+        (0, _) => main,
+        (_, Some(sub)) => sub.clone(),
+        (_, None) => workspace.split_pane(main, workspace::SplitDirection::Right, window, cx),
+    };
+    if cloned {
+        let id = workspace.database_id();
+        let cloning = editor.update(cx, |editor, cx| editor.clone_on_split(id, window, cx));
+        return cx.spawn_in(window, async move |_, cx| {
+            let clone = cloning.await?;
+            target
+                .update_in(cx, |pane, window, cx| {
+                    pane.add_item(Box::new(clone.clone()), false, false, None, window, cx)
+                })
+                .ok()?;
+            Some(clone)
+        });
+    }
+    if let Some(source) = workspace.pane_for(&editor)
+        && source != target
+    {
+        let index = target.read(cx).items_len();
+        workspace::move_item(
+            &source,
+            &target,
+            editor.entity_id(),
+            index,
+            false,
+            window,
+            cx,
+        );
+    }
+    Task::ready(Some(editor))
+}
+
+/// The entry's selection, folds and first visible line on `editor` (`setPosition`, then
+/// `restoreCurrentPosPreStep`; NppIO.cpp:2594-2603, ScintillaEditView.cpp:2244-2250).
+fn restore_position(
+    editor: &Entity<Editor>,
+    buffer: &Entity<Buffer>,
+    entry: &FileEntry,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<()> {
+    let (start, end) = (entry.position.start_pos, entry.position.end_pos);
+    editor.update_in(cx, |editor, window, cx| {
+        let anchor = from_view(buffer, usize::try_from(start).unwrap_or(0), cx);
+        let caret = from_view(buffer, usize::try_from(end).unwrap_or(0), cx);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([
+                editor::MultiBufferOffset(anchor)..editor::MultiBufferOffset(caret)
+            ])
+        });
+        fold_lines(editor, &entry.folds, window, cx);
+        scroll_to_line(editor, entry.position.first_visible_line, window, cx);
+    })
+}
+
+/// A document's folded header lines (`getHeaderLineState`, Notepad_plus.cpp:6654-6661) and its
+/// first visible document line (`SCI_DOCLINEFROMVISIBLE`, ScintillaEditView.cpp:2210-2218), as
+/// `session.xml` keeps them. A fold's header is the line its range starts on.
+fn view_state(editor: &mut Editor, cx: &mut gpui::Context<Editor>) -> (Vec<u64>, i64) {
+    use editor::display_map::DisplayRow;
+    let top = editor.scroll_position(cx).y.max(0.).floor() as u32;
+    let display = editor.display_snapshot(cx);
+    let buffer = display.buffer_snapshot();
+    let mut folds: Vec<u64> = display
+        .folds_in_range(editor::MultiBufferOffset(0)..buffer.len())
+        .map(|fold| u64::from(fold.range.start.to_point(buffer).row))
+        .collect();
+    folds.sort_unstable();
+    folds.dedup();
+    let line = editor::DisplayPoint::new(DisplayRow(top), 0)
+        .to_point(&display)
+        .row;
+    (folds, i64::from(line))
+}
+
+/// Folds the folds that `lines` head (`setHeaderLineState`, Buffer.cpp): Zed's crease at each
+/// line, as View › Unfold Level walks them (`commands/view.rs`). A line that heads none is
+/// skipped.
+fn fold_lines(
+    editor: &mut Editor,
+    lines: &[u64],
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Editor>,
+) {
+    let display = editor.display_snapshot(cx);
+    let max = display.buffer_snapshot().max_row();
+    let creases: Vec<_> = lines
+        .iter()
+        .filter_map(|&line| u32::try_from(line).ok())
+        .filter(|&line| line <= max.0)
+        .filter_map(|line| {
+            // `MultiBufferRow` is not re-exported by `editor`; its field is public.
+            let mut row = max;
+            row.0 = line;
+            display.crease_for_buffer_row(row)
+        })
+        .collect();
+    if !creases.is_empty() {
+        editor.fold_creases(creases, false, window, cx);
+    }
+}
+
+/// Puts the first visible document line `line` at the top (`restoreCurrentPosPreStep`,
+/// ScintillaEditView.cpp:2244-2250).
+fn scroll_to_line(
+    editor: &mut Editor,
+    line: i64,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Editor>,
+) {
+    use editor::display_map::ToDisplayPoint as _;
+    let Ok(line) = u32::try_from(line) else {
+        return;
+    };
+    let display = editor.display_snapshot(cx);
+    let max = display.buffer_snapshot().max_point();
+    let point = text::Point::new(line.min(max.row), 0);
+    let row = point.to_display_point(&display).row().0;
+    let x = editor.scroll_position(cx).x;
+    editor.set_scroll_position(gpui::point(x, f64::from(row)), window, cx);
 }
 
 /// A payload's path and bytes, when the path names a file inside `backup` (session.md, payload
@@ -1415,6 +1631,206 @@ mod tests {
         assert_eq!(
             std::fs::read(&entry.backup_file_path).expect("payload"),
             b"one\ntwo\n"
+        );
+    }
+
+    /// 300 lines; lines 3 to 5 are indented under line 2, so line 2 heads a fold.
+    fn indented() -> Vec<u8> {
+        let mut text = String::new();
+        for n in 0..300 {
+            let indent = if (3..=5).contains(&n) { "    " } else { "" };
+            text.push_str(&format!("{indent}line {n}\n"));
+        }
+        text.into_bytes()
+    }
+
+    fn editor_of(path: &Path, cx: &mut TestAppContext) -> Entity<Editor> {
+        cx.update(|cx| {
+            views(cx)
+                .into_iter()
+                .flat_map(|(panes, _)| panes)
+                .flat_map(|(editors, _)| editors)
+                .find(|editor| {
+                    editor
+                        .read(cx)
+                        .buffer()
+                        .read(cx)
+                        .as_singleton()
+                        .and_then(|buffer| {
+                            buffer
+                                .read(cx)
+                                .file()
+                                .and_then(|file| file.as_local())
+                                .map(|file| file.abs_path(cx))
+                        })
+                        .as_deref()
+                        == Some(path)
+                })
+        })
+        .expect("an editor of that file")
+    }
+
+    fn first_udl(cx: &mut TestAppContext) -> String {
+        cx.update(|cx| crate::highlight::udl_names(cx))
+            .into_iter()
+            .next()
+            .expect("a shipped UDL")
+    }
+
+    /// `getCurrentOpenedFiles` (Notepad_plus.cpp:6588-6666): each file's first visible document
+    /// line (ScintillaEditView.cpp:2210-2218), its bookmarks (`SCI_MARKERNEXT`, :6645-6652), its
+    /// folded headers (:6654-6661) and its UDL's name, and the second view's files in `subView`.
+    #[gpui::test]
+    async fn session_carries_view_state(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", &indented()), ("b.txt", b"b\n")], cx).await;
+        let (a, b) = (rig.paths[0].clone(), rig.paths[1].clone());
+        let window = cx.update(|cx| cx.windows()[0]);
+        // b.txt is the tab that moves to the sub view.
+        let moving = editor_of(&b, cx);
+        window
+            .update(cx, |root, window, cx| {
+                let multi = root
+                    .downcast::<MultiWorkspace>()
+                    .expect("a workspace window");
+                multi.update(cx, |multi, cx| {
+                    multi.workspace().update(cx, |workspace, cx| {
+                        workspace.activate_item(&moving, true, true, window, cx)
+                    })
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        cx.dispatch_action(
+            window,
+            workspace::MoveItemToPaneInDirection {
+                direction: workspace::SplitDirection::Right,
+                focus: true,
+                clone: false,
+            },
+        );
+        cx.run_until_parked();
+        let editor = editor_of(&a, cx);
+        let buffer = rig.buffer(0, cx);
+        let udl = first_udl(cx);
+        cx.update(|cx| {
+            let before = std::collections::BTreeSet::new();
+            let now = std::collections::BTreeSet::from([1, 7]);
+            crate::marks::set_bookmark_rows(&editor, &buffer, false, &before, &now, cx);
+            crate::highlight::set_language(
+                &buffer,
+                npp_core::formats::langs::LangType::User,
+                &udl,
+                cx,
+            );
+        });
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    fold_lines(editor, &[2], window, cx);
+                    // Display row 20 is document line 23 once lines 3 to 5 are folded away.
+                    editor.set_scroll_position(gpui::point(0., 20.), window, cx);
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let session = cx.update(|cx| current_session(None, cx));
+        let entry = &session.main_view.files[0];
+        assert_eq!(entry.file_name, a.to_string_lossy());
+        assert_eq!(entry.marks, [1, 7]);
+        assert_eq!(entry.folds, [2]);
+        assert_eq!(entry.position.first_visible_line, 23);
+        assert_eq!(entry.lang, udl);
+        let sub: Vec<&str> = session
+            .sub_view
+            .files
+            .iter()
+            .map(|f| f.file_name.as_str())
+            .collect();
+        assert_eq!(sub, [b.to_str().expect("UTF-8")]);
+    }
+
+    /// `loadSession` (NppIO.cpp:2494-2850): the sub view's files open in the second view, a file
+    /// listed in both views is cloned there, bookmarks (`SCI_MARKERADD`, :2632-2635), folds
+    /// (`setHeaderLineState`, :2594-2602), the first visible line (`restoreCurrentPosPreStep`,
+    /// ScintillaEditView.cpp:2244-2250) and a UDL's name are restored, and the saved active view
+    /// is in front (:2814-2817).
+    #[gpui::test]
+    async fn load_session_restores_view_state(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        let a = rig.seed("a.txt", &indented());
+        let b = rig.seed("b.txt", b"b\n");
+        let udl = first_udl(cx);
+        let mut session = Session::default();
+        let mut first = FileEntry::new(a.to_string_lossy());
+        first.marks = vec![1, 7];
+        first.folds = vec![2];
+        first.position.first_visible_line = 23;
+        first.lang = udl.clone();
+        session.main_view.files = vec![first];
+        session.sub_view.files = vec![
+            FileEntry::new(b.to_string_lossy()),
+            FileEntry::new(a.to_string_lossy()),
+        ];
+        session.active_view = 1;
+        let file = rig.settings.path().join("work.session");
+        std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("window");
+        let loading = window
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().downgrade();
+                window.spawn(cx, async move |cx| load_session(file, workspace, cx).await)
+            })
+            .expect("window");
+        unasked(loading, cx).expect("loaded");
+        cx.run_until_parked();
+
+        let (panes, active_view) = cx.update(|cx| views(cx).remove(0));
+        assert_eq!(panes.len(), 2, "two views");
+        assert_eq!(active_view, 1, "the sub view is in front");
+        let names = |editors: &Vec<Entity<Editor>>, cx: &mut TestAppContext| -> Vec<String> {
+            cx.update(|cx| {
+                editors
+                    .iter()
+                    .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                    .filter_map(|buffer| {
+                        buffer
+                            .read(cx)
+                            .file()
+                            .map(|file| file.file_name(cx).to_string())
+                    })
+                    .collect()
+            })
+        };
+        assert_eq!(names(&panes[0].0, cx), ["x.txt", "a.txt"]);
+        assert_eq!(names(&panes[1].0, cx), ["b.txt", "a.txt"]);
+        let editor = panes[0].0[1].clone();
+        let buffer = cx
+            .update(|cx| editor.read(cx).buffer().read(cx).as_singleton())
+            .expect("a buffer");
+        let clone_buffer = cx.update(|cx| panes[1].0[1].read(cx).buffer().read(cx).as_singleton());
+        assert_eq!(
+            clone_buffer.as_ref(),
+            Some(&buffer),
+            "the sub view's a.txt is a clone"
+        );
+        let marks = cx.update(|cx| crate::marks::bookmark_rows(&editor, &buffer, cx));
+        assert_eq!(marks.into_iter().collect::<Vec<_>>(), [1, 7]);
+        let (folds, top) = editor.update(cx, view_state);
+        assert_eq!(folds, [2]);
+        assert_eq!(top, 23);
+        let lang = cx.update(|cx| {
+            let documents = crate::documents::global(cx).expect("documents");
+            (
+                documents.language(buffer.entity_id()),
+                documents.user_name(buffer.entity_id()),
+            )
+        });
+        assert_eq!(
+            lang,
+            (Some(npp_core::formats::langs::LangType::User), Some(udl))
         );
     }
 

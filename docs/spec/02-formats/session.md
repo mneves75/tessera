@@ -183,8 +183,9 @@ payloads. Tests (plan ticket 4): `read_only_document_with_edits_is_snapshotted`,
   Callers that rebuild the session from the workspace assign it to the `SessionFile` they read
   (`file.session = rebuilt`; `SessionFile::from` starts with no file and carries nothing), pass
   each entry's origin through, and copy
-  `lang`, `marks`, `folds`, `tab_colour` and `map` from the entry it came from until Tessera
-  restores them (plan open question 5); `<Mark>` and `<Fold>` take the content of the old one with the same
+  `tab_colour` and `map` from the entry it came from, which Tessera cannot restore; `lang`,
+  `marks`, `folds` and `firstVisibleLine` come from the editor (03-editing.md VIEW-SESSION-1).
+  Tessera's own rebuild passes no origin yet (open). `<Mark>` and `<Fold>` take the content of the old one with the same
   line; a `<root>` takes the content of the element it was read from (`BrowserRoot::origin`) and
   an `<expanded>` that of its path. Carried content keeps its namespaces: an attribute or subtree that uses a
   prefix (or an unprefixed element name, the default namespace) gets the declaration that bound
