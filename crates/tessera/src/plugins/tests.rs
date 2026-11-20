@@ -499,6 +499,75 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
     assert!(answered(cx, asked)["error"].is_string());
 }
 
+/// Red team P1 (ownership): a document a plugin's openFile opens is that run's from the moment
+/// its buffer exists. Zed shows the tab before `open_abs_path` returns, and in that window
+/// another plugin is refused while the opener reads it.
+#[gpui::test]
+async fn another_plugin_cannot_read_a_document_while_it_opens(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let seen: Rc<RefCell<Vec<(&str, Result<Value, String>)>>> = Rc::default();
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let (watching, wanted) = (seen.clone(), secret.to_string_lossy().into_owned());
+    cx.update(|window, cx| {
+        workspace.update(cx, |_, cx| {
+            cx.subscribe_in(
+                &cx.entity(),
+                window,
+                move |workspace, _, event, window, cx| {
+                    let shown = matches!(
+                        event,
+                        workspace::Event::ActiveItemChanged | workspace::Event::ItemAdded { .. }
+                    );
+                    let active =
+                        active_buffer(workspace, cx).and_then(|buffer| path_of(&buffer, cx));
+                    if !shown || active.as_deref() != Some(&wanted) || !watching.borrow().is_empty()
+                    {
+                        return;
+                    }
+                    // The open has not returned: its path is still pending.
+                    let pending = cx
+                        .global::<Plugins>()
+                        .pending
+                        .contains_key(Path::new(&wanted));
+                    watching.borrow_mut().push(("pending", Ok(json!(pending))));
+                    for folder in ["other", "upper"] {
+                        let read = document_call(workspace, folder, HostCall::GetText, window, cx)
+                            .map_err(|e| e.to_string());
+                        watching.borrow_mut().push((folder, read));
+                    }
+                },
+            )
+            .detach();
+        })
+    });
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let seen = seen.borrow().clone();
+    assert_eq!(
+        seen,
+        [
+            ("pending", Ok(json!(true))),
+            ("other", Err(NOT_YOURS.to_owned())),
+            ("upper", Ok(json!("the secret"))),
+        ],
+        "read while the tab was shown and the open had not returned"
+    );
+    // A buffer with no mark is refused, never granted.
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.marks.clear()));
+    let unmarked = call(cx, "upper", "getText", json!({}));
+    assert_eq!(unmarked, json!({"error": NOT_YOURS}));
+}
+
 fn command_value(name: &str) -> u32 {
     fn find(entries: &'static [MenuEntry], name: &str) -> Option<u32> {
         entries.iter().find_map(|entry| match entry {

@@ -214,9 +214,23 @@ pub(crate) struct Plugins {
     watched_buffers: HashSet<EntityId>,
     /// The paths the user let each plugin open, for this session (red team P1).
     approved: HashMap<Instance, HashSet<PathBuf>>,
-    /// The documents a plugin's `openFile` opened, by buffer: only that plugin, and plugins the
-    /// user allowed the same path for, read them.
-    opened_by: HashMap<EntityId, Instance>,
+    /// Who each buffer belongs to, set when the buffer is made: a plugin reads or edits only a
+    /// buffer marked as the user's, as its own run's, or one granted to its run. A buffer with no
+    /// mark is refused to every plugin.
+    marks: HashMap<EntityId, Owner>,
+    /// The paths a plugin run's `openFile` is opening, recorded before `open_abs_path`: the buffer
+    /// made for one is that run's from its first moment, so the window while Zed shows its tab
+    /// is closed to other plugins (red team P1, ownership).
+    pending: HashMap<PathBuf, Instance>,
+}
+
+/// Whose a buffer is ([`Plugins::marks`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Owner {
+    /// Made by anything but a plugin's `openFile`: Tessera's own open paths, a new document.
+    User,
+    /// Made by this run's `openFile`.
+    Run(Instance),
 }
 
 /// One run of a plugin: its folder and its run id, which is never reused. What the user allows
@@ -306,7 +320,8 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         window_seen: false,
         watched_buffers: HashSet::new(),
         approved: HashMap::new(),
-        opened_by: HashMap::new(),
+        marks: HashMap::new(),
+        pending: HashMap::new(),
     };
     plugins.rescan();
     cx.set_global(plugins);
@@ -319,6 +334,22 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else { return };
         watch(workspace, window, cx);
+    })
+    .detach();
+    // Every buffer is marked when its project adds it, before any tab shows it. A loaded buffer
+    // is made through a reservation, which `observe_new` never sees; `BufferAdded` comes in the
+    // same update.
+    cx.observe_new(|project: &mut project::Project, _, cx| {
+        let store = project.buffer_store().clone();
+        cx.subscribe(
+            &store,
+            |_, _, event: &project::buffer_store::BufferStoreEvent, cx| {
+                if let project::buffer_store::BufferStoreEvent::BufferAdded(buffer) = event {
+                    mark(buffer, cx);
+                }
+            },
+        )
+        .detach();
     })
     .detach();
     cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
@@ -374,6 +405,29 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         })
     })
     .detach();
+}
+
+/// Marks a buffer the moment its project adds it: the run whose `openFile` is opening its path,
+/// or else the user ([`Plugins::marks`]).
+fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
+    let Some(plugins) = cx.try_global::<Plugins>() else {
+        return;
+    };
+    let opener = path_of(buffer, cx).and_then(|path| {
+        if plugins.pending.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(path);
+        plugins.pending.get(&path).cloned().or_else(|| {
+            let real = std::fs::canonicalize(&path).ok()?;
+            plugins.pending.get(&real).cloned()
+        })
+    });
+    let owner = opener.map_or(Owner::User, Owner::Run);
+    let id = buffer.entity_id();
+    cx.update_global::<Plugins, _>(|plugins, _| {
+        plugins.marks.insert(id, owner);
+    });
 }
 
 /// The first window starts every enabled plugin (Notepad++ loads them at startup,
@@ -897,48 +951,35 @@ fn open_file(
             }
         };
         let opening = workspace.update_in(cx, |workspace, window, cx| {
-            if keep {
-                cx.update_global::<Plugins, _>(|plugins, _| {
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                if keep {
                     let paths = plugins.approved.entry(instance.clone()).or_default();
                     paths.insert(path.clone());
-                });
-            }
-            let before: HashSet<EntityId> = workspace
-                .project()
-                .read(cx)
-                .opened_buffers(cx)
-                .iter()
-                .map(Entity::entity_id)
-                .collect();
+                }
+                // Before the open: the buffer it makes is this run's from its first moment.
+                plugins.pending.insert(path.clone(), instance.clone());
+            });
             let options = OpenOptions {
                 visible: Some(OpenVisible::None),
                 ..Default::default()
             };
-            (before, workspace.open_abs_path(path, options, window, cx))
+            workspace.open_abs_path(path.clone(), options, window, cx)
         });
         let answer = match opening {
-            Ok((before, open)) => match open.await {
-                Ok(item) => {
-                    workspace
-                        .update(cx, |_, cx| {
-                            let buffer = item.act_as::<Editor>(cx).and_then(|editor| {
-                                editor.read(cx).buffer().read(cx).as_singleton()
-                            });
-                            if let Some(buffer) = buffer
-                                && !before.contains(&buffer.entity_id())
-                            {
-                                cx.update_global::<Plugins, _>(|plugins, _| {
-                                    plugins.opened_by.insert(buffer.entity_id(), instance);
-                                });
-                            }
-                        })
-                        .ok();
-                    Ok(json!(true))
-                }
-                Err(e) => Err(format!("{e:#}")),
-            },
+            Ok(open) => open
+                .await
+                .map(|_| json!(true))
+                .map_err(|e| format!("{e:#}")),
             Err(e) => Err(format!("{e:#}")),
         };
+        cx.update(|_, cx| {
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                if plugins.pending.get(&path) == Some(&instance) {
+                    plugins.pending.remove(&path);
+                }
+            })
+        })
+        .ok();
         plugin.respond(id, answer);
     })
     .detach();
@@ -984,8 +1025,8 @@ fn self_name(name: &str) -> String {
 const NOT_YOURS: &str =
     "another plugin opened this document; the user did not allow it for this one";
 
-/// Whether `folder`'s current run may read or change `buffer`: a document the user opened, or
-/// one this run opened or was allowed (red team P1).
+/// Whether `folder`'s current run may read or change `buffer`: one marked as the user's, or
+/// one this run opened or was allowed (red team P1). A buffer with no mark is refused.
 fn may_read(folder: &str, buffer: &Entity<Buffer>, cx: &App) -> bool {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return false;
@@ -993,10 +1034,11 @@ fn may_read(folder: &str, buffer: &Entity<Buffer>, cx: &App) -> bool {
     let Some(instance) = plugins.instance(folder) else {
         return false;
     };
-    match plugins.opened_by.get(&buffer.entity_id()) {
-        None => true,
-        Some(opener) if *opener == instance => true,
-        Some(_) => path_of(buffer, cx).is_some_and(|path| {
+    match plugins.marks.get(&buffer.entity_id()) {
+        None => false,
+        Some(Owner::User) => true,
+        Some(Owner::Run(opener)) if *opener == instance => true,
+        Some(Owner::Run(_)) => path_of(buffer, cx).is_some_and(|path| {
             plugins
                 .approved
                 .get(&instance)

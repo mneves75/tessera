@@ -60,9 +60,11 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
 
 ### Authority of the host API
 
-What a plugin can make Tessera do, beyond its sandbox, and what gates it. "Its documents" are the
-documents the user opened, and those this run of the plugin opened or was allowed; a run is one
-start, with an id never reused.
+What a plugin can make Tessera do, beyond its sandbox, and what gates it. "Its documents" are an
+explicit allow set: each buffer is marked when its project adds it, as the user's or, when a
+plugin run's `openFile` is opening that path (recorded as pending before `open_abs_path`), as that
+run's; a run also gets the buffers it was allowed. A buffer with no mark is refused to every
+plugin. A run is one start, with an id never reused.
 
 | Call | Authority | Gate |
 |---|---|---|

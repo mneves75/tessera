@@ -132,8 +132,11 @@ bytes (`commands::document_view`); an offset inside a CR LF or off a character b
 A plugin is untrusted (ADR 0020): every call is gated so it gets no more than its sandbox allows
 unless the user approves that one action. ADR 0020's authority table is normative; in short:
 
-- *Its documents* are those the user opened, and those this run of the plugin opened or was
-  allowed (a run is one start, with an id never reused). `getText`, `getSelection`,
+- *Its documents* are an explicit allow set: a buffer is marked when its project adds it, as the
+  user's, or as a run's when that run's `openFile` is opening its path (recorded as pending
+  before the open, so the moment Zed shows the tab is already closed to other plugins); a run
+  also gets the buffers it was allowed. A buffer with no mark is refused (a run is one start,
+  with an id never reused). `getText`, `getSelection`,
   `setSelection`, `replaceSelection` and `menuCommand` act only on its documents; on any other
   they are refused with one message.
 - `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
@@ -146,6 +149,7 @@ There is no call that writes a file: a plugin changes a document, which reaches 
 `safe_save` when the user saves. Tests: `host_calls_are_answered_and_unknown_ones_refused`,
 `opening_and_reading_a_file_needs_the_user`, `plugins_run_only_in_memory_commands`,
 `the_plugin_command_list_is_in_memory_only`, `a_recreated_slot_is_a_new_run`,
+`another_plugin_cannot_read_a_document_while_it_opens`,
 `replacing_keeps_inserted_breaks_and_moves_old_exceptions`,
 `lf_offset_inverts_the_view_and_refuses_inside_a_break`, the exit test.
 
