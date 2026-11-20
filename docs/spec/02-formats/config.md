@@ -232,7 +232,7 @@ field changes in Tessera.
 | TabBar | `hide` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | applied: Zed's `tab_bar.show` (`Notepad_plus_Window.cpp:165-172`; test `tab_and_status_bar_fields_set_zeds_settings`) |
 | TabBar | `quitOnEmpty` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
 | TabBar | `tabCompactLabelLen` | clamped 0–257 | `0` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
-| ScintillaViewsSplitter | (text) | one of `vertical` `horizontal` | `vertical` | `Parameters.cpp:6354` | `:7751` | kept, no effect yet: Zed's pane split |
+| ScintillaViewsSplitter | (text) | one of `vertical` `horizontal` | `vertical` | `Parameters.cpp:6354` | `:7751` | applied: Move and Clone open the sub view beside the main view (`vertical`) or below it (`horizontal`); Zed's split cannot be rotated, so the value is written back as read (test `the_sub_view_opens_where_the_splitter_says`) |
 | UserDefineDlg | `position` | `docked`/`undocked`, else kept; all or none | `docked` | `Parameters.cpp:6370` | `:7758` | kept, no effect on macOS: the UDL editor is a window, not a docked panel |
 | UserDefineDlg | (text) | `show`/`hide`, else kept; all or none | `hide` | `Parameters.cpp:6370` | `:7758` | kept, no effect on macOS: the UDL editor is a window, not a docked panel |
 | TabSetting | `replaceBySpace` | `yes`/`no`, else no | `no` | `Parameters.cpp:6426` | `:7766` | applied: Zed's `hard_tabs` is its opposite, where langs.xml sets no `tabSettings` |

@@ -53,7 +53,8 @@ Notepad++ runs commands one after another, so a second request finds that view (
 
 Tessera: the views are Zed's two panes, the first pane the main view
 (`commands::view::to_other_view`). The other view is the first pane that is not the active one; when
-there is none, Move and Clone split the active pane to the right
+there is none, Move and Clone split the active pane to the right, or downward when `config.xml`'s
+`ScintillaViewsSplitter` is `horizontal` (`Notepad_plus.cpp:500-504`, `menus::split_direction`)
 (`Workspace::split_and_move`, `split_and_clone`), so there are never more than two. Move is
 `workspace::move_item` (`workspace/src/workspace.rs:12521`), which removes a view emptied
 by the move, as Notepad++ hides it; Clone is the editor's `clone_on_split`

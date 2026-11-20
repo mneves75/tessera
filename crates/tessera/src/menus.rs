@@ -290,6 +290,21 @@ pub(crate) fn label(entry_label: &'static str) -> &'static str {
     }
 }
 
+/// Where the sub view opens (`ScintillaViewsSplitter`, `Parameters.cpp:6353-6367`, used at
+/// `Notepad_plus.cpp:500-504`): beside the main view for `vertical` (the splitter), below it for
+/// `horizontal`.
+pub(crate) fn split_direction(cx: &gpui::App) -> workspace::SplitDirection {
+    let horizontal = cx
+        .try_global::<crate::preferences::Preferences>()
+        .and_then(|preferences| preferences.config.value("ScintillaViewsSplitter", None))
+        == Some("horizontal");
+    if horizontal {
+        workspace::SplitDirection::Down
+    } else {
+        workspace::SplitDirection::Right
+    }
+}
+
 /// The Zed action that performs a Notepad++ command as Notepad++ does, when there is one.
 pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
     let plain = |action: Box<dyn Action>| Some((action, None));

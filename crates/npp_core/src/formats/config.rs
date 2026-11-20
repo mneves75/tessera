@@ -1923,7 +1923,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("TabBar", "kept, no effect yet: Zed draws the tabs"),
     (
         "ScintillaViewsSplitter",
-        "kept, no effect yet: Zed's pane split",
+        "applied: Move and Clone open the sub view beside the main view (`vertical`) or below it (`horizontal`); Zed's split cannot be rotated, so the value is written back as read (test `the_sub_view_opens_where_the_splitter_says`)",
     ),
     (
         "UserDefineDlg",

@@ -140,7 +140,7 @@ fn to_other_view(
     else {
         if clone {
             let split =
-                workspace.split_and_clone(source, workspace::SplitDirection::Right, window, cx);
+                workspace.split_and_clone(source, crate::menus::split_direction(cx), window, cx);
             let split = cx
                 .spawn(async move |_, cx| {
                     split.await;
@@ -159,7 +159,7 @@ fn to_other_view(
         }
         // A view's only tab stays when the other view is hidden (`Notepad_plus.cpp:5182-5189`).
         if source.read(cx).items_len() > 1 {
-            workspace.split_and_move(source, workspace::SplitDirection::Right, window, cx);
+            workspace.split_and_move(source, crate::menus::split_direction(cx), window, cx);
         }
         return super::done();
     };
@@ -1147,6 +1147,44 @@ mod tests {
             views(cx, &workspace),
             (strings(&[&["a.txt", "b.txt"], &["b.txt"]]), 0)
         );
+    }
+
+    /// The sub view opens beside the main view, or below it when `ScintillaViewsSplitter` is
+    /// `horizontal` (`Notepad_plus.cpp:500-504`).
+    #[gpui::test]
+    async fn the_sub_view_opens_where_the_splitter_says(cx: &mut TestAppContext) {
+        for (splitter, below) in [("vertical", false), ("horizontal", true)] {
+            let (window, workspace) =
+                window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b")]).await;
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                assert!(preferences.change("ScintillaViewsSplitter", None, splitter));
+            });
+            funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+            let vcx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            vcx.run_until_parked();
+            let (main, sub) = workspace.update(vcx, |workspace, _| {
+                let panes = workspace.panes();
+                (
+                    workspace
+                        .bounding_box_for_pane(&panes[0])
+                        .expect("laid out"),
+                    workspace
+                        .bounding_box_for_pane(&panes[1])
+                        .expect("laid out"),
+                )
+            });
+            assert_eq!(
+                sub.top() > main.top(),
+                below,
+                "{splitter}: {main:?} {sub:?}"
+            );
+            assert_eq!(
+                sub.left() > main.left(),
+                !below,
+                "{splitter}: {main:?} {sub:?}"
+            );
+        }
     }
 
     /// Moving a view's only tab while the other view is hidden does nothing
