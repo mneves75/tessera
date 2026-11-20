@@ -317,6 +317,11 @@ const PROMPTS: &[(&str, &str, Source)] = {
             ),
         ),
         (
+            "lifecycle.rs",
+            "Launch: reopen the last session's documents",
+            Own("MAC-LAUNCH-1, a Tessera-only question with no Notepad++ counterpart"),
+        ),
+        (
             "main.rs",
             "About",
             Own("the About dialog in Notepad++ (IDD_ABOUTBOX)"),
