@@ -431,13 +431,34 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
   field is empty.
 - Loading (`fillComboHistory`, `:490–508`) adds the entries in reverse order and selects the first,
   except when the first entry is empty: then the field stays empty.
-- M3a keeps history in memory. `config.xml` reads and writes it in M7, through the extract of
-  `feedFindHistoryParameters` (`Parameters.cpp:3927–4040`) and the `FindHistory` writer
-  (`Parameters.cpp:8316–8381`), which bring the clamps and attribute order with them.
+- Persistence (SRCH-HIST-2). The dialog is created from `<FindHistory>` as `fillFindHistory`
+  does (`:402-488`): its boxes, mode, the Find in Files boxes and the four combo boxes (Find what,
+  Replace with, Filters and Directory, each with Down and Up recall). Filters and the trimmed
+  Directory join their lists on Find All and Replace in Files (`addText2Combo`, `:2394`, `:2409`).
+  Before the exit write (`NppBigSwitch.cpp:3019-3021`) `saveFindHistory` (`:510-519`) writes the
+  attributes and lists back into `config.xml`, and only once the dialog was created that
+  session; the caps and `regexBackward4PowerUser` are written as read. The incremental bar's
+  three boxes are written as each changes (`:6566-6579`), whether or not the dialog was opened
+  (`find_window::incremental` and `set_incremental`, for the bar in `incremental.rs`). The
+  reader's clamps and the attribute order are `npp_core::formats::config`'s; the dialog's terms
+  are `npp_core::search::settings`. With `fifFilterFollowsDoc`, opening the dialog sets Filters
+  to the document language's extensions (`setFindReplaceFolderFilter`, `Notepad_plus.cpp:7222-7255`,
+  `NppCommands.cpp:1571`); a user-defined language gives `*.*` (an exception: the highlighter
+  does not hand out a UDL's `ext`). Not done: `fifProjectPanel1..3` are written back as read,
+  since Find in Projects is not built. Tests: `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`,
+  `the_filter_follows_the_document`; `npp_core::search::settings::tests::*`.
 
 ## SRCH-CFG-1 — Settings and their defaults
 
-M3a uses these defaults, held in one value type, and tests inject other values. M7 persists them.
+`config.xml` holds them (`npp_core::search::settings`); the Find window reads `<GUIConfig
+name="Searching">` at each use, as Notepad++ reads `NppGUI`, and `monospacedFontFindDlg` once
+when the dialog is created (Courier New in Find what alone, `setMonospaceFont`, `:1472-1482`,
+drawn as Menlo). Preferences > Searching (`preference.rc:432-453`) writes them. With
+`fillDirFieldFromActiveDoc`, opening the dialog sets Directory to the working folder
+(`Notepad_plus.cpp:7217-7220`): the active document's existing folder, the last used folder
+(`openSaveDir` 1) or the user's (`openSaveDir` 2). With `findDlgAlwaysVisible`, Find All and
+Find in Files leave the dialog open after a hit (`Notepad_plus.cpp:2394-2397`, `:2492-2495`).
+Tests: `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`.
 
 `<FindHistory>` (`Parameters.h:1155–1199`; caps `Parameters.cpp:78–81`):
 
@@ -585,6 +606,16 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   then (`Notepad_plus.cpp:700-701`). Exceptions: the `searchResult` styles (per-file group colours)
   and folding of search and file headers are not done yet; Search Results Window does nothing
   until a search has run.
+- `FinderConfig` (`Parameters.cpp:6505-6512`): the panel starts with
+  `wrappedLines` (Zed's soft wrap at the editor's width) and `purgeBeforeEverySearch` as the
+  Finder is made (`FindReplaceDlg.cpp:3919-3925`); its right-click menu has Notepad++'s two
+  configuration items, Word wrap long lines and Purge for every search (`:6366-6383`), which
+  write them (`:6001-6027`); its other items are not built. A purging panel empties before each
+  search (`:3950-3953`). `showOnlyOneEntryPerFoundLine` is read at each search (`:5894`). With
+  `FiF_ignoreunsavedChangesInOpenedFiles`, Find in Files and Replace in Files read every file
+  from disk, open ones too (`Notepad_plus.cpp:2108`, `:2216`); Preferences > Searching has both
+  boxes. Tests: `results::tests::finder_config_applies_and_is_written`,
+  `find_in_files::tests::ignoring_unsaved_changes_reads_open_files_from_disk`.
 - Fixtures: `finder_text_matches_format` and its neighbours in `crates/npp_core/tests/finder.rs`
   (source-derived); `next_found_result_walks_the_caret_search`,
   `enter_takes_the_hit_under_the_caret` there; `results::tests::*` in the app
@@ -678,14 +709,18 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   overwrites that program's bytes"; stated on `feat/m2-lifecycle` at 916434f), which M2 ticket
   5's modification-time check owns. Notepad++ has the same window and no check at all: it loads
   the file, replaces in the buffer and saves over it (`Notepad_plus.cpp:2112-2139`).
+- A walked file is decoded as opening it would, with `DetectEncoding` read when the search
+  starts: `no` keeps uchardet off for Find and Replace in Files too, since
+  `loadFileContentForSearch` (`Buffer.cpp:2376`) fills through `copyFileContentToScintilla`,
+  whose detection runs only `if (nppGui._detectEncoding …)` (`:2266-2267`)
+  (`find_in_files::tests::detect_encoding_no_is_honored`).
 - Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
   asked first (`confirmReplaceInAllOpenDocs`, on), each open buffer once, whole, one Undo each,
   read-only ones skipped, nothing saved; status `Replace in Opened Files: …`.
 - Tests: `npp_core/tests/files.rs` (`cp1252_file_is_found`, `replace_keeps_the_file_format`,
   `lossy_file_is_not_rewritten`) and `find_in_files::tests::*` (`filters_exclude`,
   `cp1252_file_is_found`, `replace_writes_through_safe_save`, `lossy_file_is_not_rewritten`).
-  Not done yet: the Find in Projects tab (M6), "Follow current doc." and filling Directory from
-  the active document, the replace progress window.
+  Not done yet: the Find in Projects tab (M6), the replace progress window.
 
 ## SRCH-CHAR-1 — Find Characters in Range
 
@@ -767,15 +802,36 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   with `HIWORD` 1). Test: `f3_in_the_find_window_adds_to_the_history`. Tests:
   `cmd_f_opens_the_find_window_and_return_finds`, `search_replace_opens_the_replace_tab`.
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
-  loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never
-  changes it. These are the same values as `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`).
+  loses key status and goes back to 1 when it regains it (`FindReplaceDlg.cpp:1884-1895`). Mode 2
+  keeps it at that value. Mode 0 never changes it. These are the same values as
+  `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`); the value is the slider's position,
+  so it is held within 20-200 (`:461-462`). The window's Transparency box, On losing focus and
+  Always (`:2826-2864`) write `FindHistory`'s copy; the slider is a value stepped by 10 (an
+  adaptation: GPUI's `ui` has no slider). Test: `transparency_follows_focus_and_the_controls`.
+- Two-buttons mode (`isSearch2ButtonsMode`, `:2076-2084`): off, the tab shows Find Next (`IDOK`,
+  the dialog's direction); on, ▲ and ▼ Find Next (`:1734-1735`). Its box writes the history.
+- Position (`FindWindowPosition`, `Parameters.cpp:6473-6504`): the window opens where it last
+  stood this session, else at the saved left and top with the saved width when the saved height
+  is not 0, and centred otherwise; its height is its own (`FindReplaceDlg.cpp:379-391`). A frame
+  whose title bar no screen shows is centred on the screen it overlaps or the nearest
+  (`getViewablePositionRect`, `StaticDialog.cpp:173-225`, with the 28-point macOS title bar).
+  The values are macOS points from the top left of the main screen, not Windows pixels, so a
+  config.xml copied from Windows opens at the same numbers on a different scale (an adaptation).
+  The exit write saves the frame when the window was opened this session
+  (`Notepad_plus.cpp:1005-1013`). Less mode (`isLessModeOn`): the `˄` button beside the tabs
+  shrinks the window to 150 points and hides the match, mode and transparency groups and each
+  tab's others (`:2937-2957`, `:5289-5356`, `FindReplaceDlg.h:512-524`); `˅` restores them.
+  Tests: `the_window_opens_where_it_was_and_in_its_mode`, `a_zero_height_position_opens_centred`,
+  `npp_core` `a_frame_off_every_screen_is_centred_on_the_nearest`.
 - The zero-length calltip is a one-line block under the match's line at its column, since Zed's
   editor has no call tip over the text (an exception: the lines below move down while it shows).
   Scintilla cancels a call tip on most key commands and on clicks (`ScintillaBase.cxx:185-201`,
   `:587`); Tessera cancels it on an edit or when the caret leaves the match, so Left and Right,
   which keep Scintilla's, cancel Tessera's (an exception).
-- `FSNotFound` beeps with `NSSound.beep()` unless `muteSounds` is on. Notepad++ also flashes the
-  window (`FlashWindowEx`); macOS has no window flash, so Tessera omits it (an exception).
+- `FSNotFound` beeps with `NSBeep` unless `MISC`'s `muteSounds` is `yes`
+  (`FindReplaceDlg.cpp:4445-4446`; test `not_found_beeps_unless_sounds_are_muted`). Notepad++ also
+  flashes the window (`FlashWindowEx`); macOS has no window flash, so Tessera omits it (an
+  exception).
 - Count's digit grouping comes from the user's locale (`Locale.current`), because `std::locale("")`
   in a Finder-launched app reads no `LANG` and gives no grouping. It must give `1,234` under en-US and
   `1.234` under pt-BR, as on Windows.

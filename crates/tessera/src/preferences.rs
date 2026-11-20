@@ -116,6 +116,7 @@ pub fn init(cx: &mut App) {
     crate::recent::init(cx);
     cx.on_app_quit(|cx| {
         crate::recent::before_quit(cx);
+        crate::find_window::before_quit(cx);
         save(cx);
         async {}
     })

@@ -12,10 +12,41 @@ use gpui::{
     Action as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     Subscription, WeakEntity, Window, actions, prelude::*, px,
 };
-use language::{Buffer, Point};
+use language::{Buffer, Point, language_settings::SoftWrap};
 use npp_core::search::finder::{Block, Cursor, FileHits, Summary, finder_block};
+use npp_core::search::settings::Finder;
 use npp_core::search::{Direction, Error, Options};
-use ui::{IconName, prelude::*, v_flex};
+use ui::{ContextMenu, IconName, IconPosition, prelude::*, v_flex};
+
+use crate::preferences::Preferences;
+
+/// `FinderConfig` as `config.xml` holds it now (`Parameters.cpp:6505-6512`).
+pub(crate) fn finder_config(cx: &App) -> Finder {
+    match cx.try_global::<Preferences>() {
+        Some(preferences) => Finder::read(&preferences.config),
+        None => Finder::read(&Default::default()),
+    }
+}
+
+/// A toggle of the panel's menu writes `FinderConfig` (`wrapLongLinesToggle`, `purgeToggle`,
+/// `FindReplaceDlg.cpp:6005-6027`), for the exit write.
+fn write_finder_config(change: impl FnOnce(&mut Finder), cx: &mut App) {
+    if !cx.has_global::<Preferences>() {
+        return;
+    }
+    let config = &mut cx.global_mut::<Preferences>().config;
+    let mut finder = Finder::read(config);
+    change(&mut finder);
+    finder.write(config);
+}
+
+fn soft_wrap(wrapped: bool) -> SoftWrap {
+    if wrapped {
+        SoftWrap::EditorWidth
+    } else {
+        SoftWrap::None
+    }
+}
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -105,17 +136,51 @@ pub(crate) struct ResultsPanel {
     /// The document each line of `block` opens, line for line.
     documents: Vec<Option<Document>>,
     position: DockPosition,
+    /// "Word wrap long lines" and "Purge for every search", from `FinderConfig` when the panel
+    /// was made (`FindReplaceDlg.cpp:3919-3925`) and toggled by its menu.
+    pub(crate) wrapped: bool,
+    pub(crate) purge: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ResultsPanel {
     fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let config = finder_config(cx);
+        let panel = cx.entity().downgrade();
         let editor = cx.new(|cx| {
             let mut editor = Editor::multi_line(window, cx);
             editor.set_read_only(true);
+            editor.set_soft_wrap_mode(soft_wrap(config.wrapped_lines), cx);
+            // The Finder's menu ends with its two configuration items (`:6366-6383`).
+            let menu = panel.clone();
+            editor.set_custom_context_menu(move |_, _, window, cx| {
+                let panel = menu.upgrade()?;
+                let (wrapped, purge) = {
+                    let panel = panel.read(cx);
+                    (panel.wrapped, panel.purge)
+                };
+                let (wrap, purged) = (panel.clone(), panel);
+                Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    menu.toggleable_entry(
+                        "Word wrap long lines",
+                        wrapped,
+                        IconPosition::Start,
+                        None,
+                        move |window, cx| {
+                            wrap.update(cx, |panel, cx| panel.toggle_wrap(window, cx))
+                        },
+                    )
+                    .toggleable_entry(
+                        "Purge for every search",
+                        purge,
+                        IconPosition::Start,
+                        None,
+                        move |_, cx| purged.update(cx, |panel, cx| panel.toggle_purge(cx)),
+                    )
+                }))
+            });
             editor
         });
-        let panel = cx.entity().downgrade();
         // Enter in the read-only editor is `Newline`, which it ignores; the panel opens the hit.
         let enter = editor.update(cx, |editor, _| {
             editor.register_action(move |_: &Newline, window, cx| {
@@ -130,8 +195,37 @@ impl ResultsPanel {
             block: None,
             documents: Vec::new(),
             position: DockPosition::Bottom,
+            wrapped: config.wrapped_lines,
+            purge: config.purge_before_every_search,
             _subscriptions: vec![enter],
         }
+    }
+
+    /// Word wrap long lines (`wrapLongLinesToggle`, `:6001-6014`).
+    pub(crate) fn toggle_wrap(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.wrapped = !self.wrapped;
+        let wrapped = self.wrapped;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_soft_wrap_mode(soft_wrap(wrapped), cx)
+        });
+        write_finder_config(|finder| finder.wrapped_lines = wrapped, cx);
+        cx.notify();
+    }
+
+    /// Purge for every search (`purgeToggle`, `:6016-6027`).
+    pub(crate) fn toggle_purge(&mut self, cx: &mut Context<Self>) {
+        self.purge = !self.purge;
+        let purge = self.purge;
+        write_finder_config(|finder| finder.purge_before_every_search = purge, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn soft_wraps(&self, cx: &App) -> bool {
+        !matches!(
+            self.editor.read(cx).soft_wrap_mode(cx),
+            editor::SoftWrap::None
+        )
     }
 
     #[cfg(test)]
@@ -164,7 +258,13 @@ impl ResultsPanel {
                 hits: &searched.hits,
             })
             .collect();
-        let mut block = finder_block(summary, &files, true);
+        // `showOnlyOneEntryPerFoundLine`, read at each found line (`:5894`).
+        let mut block = finder_block(summary, &files, finder_config(cx).one_entry_per_line);
+        // Purge for every search empties the panel first (`findAllIn`, `:3950-3953`).
+        if self.purge {
+            self.block = None;
+            self.documents.clear();
+        }
         let hits = searched.iter().map(|searched| searched.hits.len()).sum();
         // Each line opens the document of the title above it.
         let mut documents = Vec::with_capacity(block.lines.len());
@@ -552,14 +652,80 @@ impl Panel for ResultsPanel {
 #[cfg(test)]
 mod tests {
     use editor::{Editor, actions::Newline};
-    use gpui::{Entity, Focusable as _, TestAppContext, WindowHandle};
+    use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, WindowHandle};
     use language::Point;
     use workspace::{MultiWorkspace, Workspace};
 
     use super::ResultsPanel;
     use crate::find::tests::{command, open, select, selection, send};
-    use crate::find_window::tests::{in_find_window, state, type_query};
+    use crate::find_window::tests::{config_value, in_find_window, set_config, state, type_query};
     use crate::find_window::{FindAllCurrent, FindAllOpened};
+
+    /// `FinderConfig` (`Parameters.cpp:6505-6512`): a panel starts wrapped and purging as
+    /// `config.xml` says; its menu's toggles write the file's copy back; purging keeps only the
+    /// newest search; `showOnlyOneEntryPerFoundLine="no"` gives each hit its own entry.
+    #[gpui::test]
+    async fn finder_config_applies_and_is_written(cx: &mut TestAppContext) {
+        let (window, workspace, _editor, _folder) = find_all_of(b"x ab ab\n", "ab", cx).await;
+        let results = panel(&workspace, cx);
+        assert!(!results.read_with(cx, |panel, cx| panel.soft_wraps(cx)));
+        assert_eq!(panel_text(&results, cx).matches("Line 1:").count(), 1);
+
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="FinderConfig" wrappedLines="yes"
+            purgeBeforeEverySearch="yes" showOnlyOneEntryPerFoundLine="no" />
+            </GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        let fresh = window
+            .update(cx, |_, window, cx| {
+                let weak = workspace.downgrade();
+                cx.new(|cx| ResultsPanel::new(weak, window, cx))
+            })
+            .expect("window");
+        fresh.read_with(cx, |panel, cx| {
+            assert!(panel.wrapped && panel.purge && panel.soft_wraps(cx));
+        });
+
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("ab", cx);
+        in_find_window(FindAllCurrent, cx);
+        assert_eq!(
+            panel_text(&results, cx).matches("Line 1:").count(),
+            3,
+            "the old entry and two new ones, one per hit"
+        );
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.toggle_wrap(window, cx);
+                    panel.toggle_purge(cx);
+                })
+            })
+            .expect("window");
+        assert!(results.read_with(cx, |panel, cx| panel.soft_wraps(cx)));
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("ab", cx);
+        in_find_window(FindAllCurrent, cx);
+        assert_eq!(
+            panel_text(&results, cx).matches("Search \"ab\"").count(),
+            1,
+            "purged before the search"
+        );
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.toggle_wrap(window, cx);
+                    panel.toggle_purge(cx);
+                })
+            })
+            .expect("window");
+        assert_eq!(config_value("FinderConfig", "wrappedLines", cx), "no");
+        assert_eq!(
+            config_value("FinderConfig", "purgeBeforeEverySearch", cx),
+            "no"
+        );
+    }
 
     fn panel(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Entity<ResultsPanel> {
         workspace

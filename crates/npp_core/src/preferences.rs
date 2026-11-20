@@ -253,7 +253,85 @@ pub const PAGES: &[Page] = &[
     ),
     page("Highlighting", "Highlighting", &[]),
     page("Print", "Print", &[]),
-    page("Searching", "Searching", &[]),
+    // `preference.rc:432-453`; `SearchingSubDlg::run_dlgProc` (`preferenceDlg.cpp:7238-7400`).
+    page(
+        "Searching",
+        "Searching",
+        &[
+            number(
+                6911,
+                "Minimum Size for Auto-Checking \"In selection\":",
+                "Searching",
+                Some("inSelectionAutocheckThreshold"),
+                0,
+                1024,
+            ),
+            check(
+                6913,
+                "Fill Find in Files Directory Field Based On Active Document",
+                "Searching",
+                Some("fillDirFieldFromActiveDoc"),
+                "yes",
+                "no",
+            ),
+            check(
+                6908,
+                "Fill Find Field with Selected Text",
+                "Searching",
+                Some("fillFindFieldWithSelected"),
+                "yes",
+                "no",
+            ),
+            number(
+                6915,
+                ": Max Characters to Auto-Fill Find Field from Selection",
+                "Searching",
+                Some("fillFindWhatThreshold"),
+                1,
+                16383,
+            ),
+            check(
+                6909,
+                "Select Word Under Caret when Nothing Selected",
+                "Searching",
+                Some("fillFindFieldSelectCaret"),
+                "yes",
+                "no",
+            ),
+            check(
+                6902,
+                "Use Monospaced font in Find dialog (Need to restart Notepad++)",
+                "Searching",
+                Some("monospacedFontFindDlg"),
+                "yes",
+                "no",
+            ),
+            check(
+                6903,
+                "Find dialog remains open after search that outputs to results window",
+                "Searching",
+                Some("findDlgAlwaysVisible"),
+                "yes",
+                "no",
+            ),
+            check(
+                6906,
+                "Search Result window: show only one entry per found line if possible",
+                "FinderConfig",
+                Some("showOnlyOneEntryPerFoundLine"),
+                "yes",
+                "no",
+            ),
+            check(
+                6917,
+                "Find in Files: Prefer on‑disk file content over open buffers",
+                "FinderConfig",
+                Some("FiF_ignoreunsavedChangesInOpenedFiles"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     page("Backup", "Backup", &[]),
     // `preference.rc:485-502`. The check turns typing's list off (0) or on as both (3).
     page(
@@ -371,7 +449,18 @@ pub const PAGES: &[Page] = &[
             },
         ],
     ),
-    page("MISC.", "MISC", &[]),
+    page(
+        "MISC.",
+        "MISC",
+        &[check(
+            6360,
+            "Mute all sounds",
+            "MISC",
+            Some("muteSounds"),
+            "yes",
+            "no",
+        )],
+    ),
 ];
 
 /// General's Localization group (`IDC_LOCALIZATION_GB_STATIC`, `preference_rc.h:68`), which
@@ -546,7 +635,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("MISC", 6345 | 6346) => {
             "Not performed: Zed's tab bar has no peek, and there is no document map."
         }
-        ("MISC", 6360) => "Windows only: Notepad++'s message sounds.",
         ("MISC", 6361) => config::effect("SaveAllConfirm", None),
         ("MISC", 6366) => {
             "Not performed: Folder as Workspace follows Zed's project panel for links."
