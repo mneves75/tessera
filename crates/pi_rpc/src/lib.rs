@@ -68,6 +68,9 @@ pub fn agent_flags(extension: &std::path::Path) -> Vec<String> {
 /// [`Event::Failed`]. It holds a whole-document prompt pi echoes back (`agent_end` carries every
 /// message of the run), so it is far above `plugin_rpc::MAX_RECORD`.
 pub const MAX_RECORD: usize = 64 * 1024 * 1024;
+/// The most bytes of one pi stderr line Tessera keeps (it logs only their shape): the rest of a
+/// longer line is read and dropped, so pi never blocks on a full pipe and the drain never grows.
+const STDERR_LINE_MAX: usize = 64 * 1024;
 /// The most records that may wait for pi's stdin: more, and pi is not reading, so the session
 /// ends with [`Error::Stalled`] (as `plugin_rpc` stops a plugin that stopped reading).
 pub const QUEUE_MAX: usize = 256;
@@ -694,17 +697,63 @@ pub fn redact(bytes: &[u8]) -> String {
 }
 
 fn drain_stderr(stderr: impl Read) {
-    let mut reader = BufReader::new(stderr);
+    drain_lines(stderr, |line, cut| {
+        let cut = if cut { ", the rest dropped" } else { "" };
+        log::debug!("pi stderr: {}{cut}", redact(line));
+    });
+}
+
+/// Reads `reader` to its end, handing each line, LF removed, to `each`: at most
+/// [`STDERR_LINE_MAX`] bytes of it, with `true` when the rest was read and dropped.
+fn drain_lines(reader: impl Read, mut each: impl FnMut(&[u8], bool)) {
+    let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line) {
+        let limit = STDERR_LINE_MAX as u64 + 1;
+        match (&mut reader).take(limit).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
-            Ok(_) => {
-                let line = line.strip_suffix(b"\n").unwrap_or(&line);
-                log::debug!("pi stderr: {}", redact(line));
+            Ok(_) => {}
+        }
+        if let Some(whole) = line.strip_suffix(b"\n") {
+            each(whole, false);
+            continue;
+        }
+        if line.len() <= STDERR_LINE_MAX {
+            // The stream ended without a final LF.
+            each(&line, false);
+            return;
+        }
+        each(&line[..STDERR_LINE_MAX], true);
+        // The rest of the line, up to its LF, is read and dropped without being kept.
+        loop {
+            let (used, ended) = match reader.fill_buf() {
+                Ok([]) | Err(_) => return,
+                Ok(buffer) => match buffer.iter().position(|&byte| byte == b'\n') {
+                    Some(at) => (at + 1, true),
+                    None => (buffer.len(), false),
+                },
+            };
+            reader.consume(used);
+            if ended {
+                break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Codex review 4: pi's stderr is read a bounded line at a time. A line with no end keeps
+    /// at most [`super::STDERR_LINE_MAX`] bytes, the rest is read and dropped, and the lines after
+    /// it still come.
+    #[test]
+    fn a_stderr_line_with_no_end_is_cut_and_the_drain_goes_on() {
+        let long = vec![b'a'; 4 * super::STDERR_LINE_MAX];
+        let input = [long.as_slice(), b"\nnext\n"].concat();
+        let mut seen = Vec::new();
+        super::drain_lines(input.as_slice(), |line, cut| seen.push((line.len(), cut)));
+        assert_eq!(seen, vec![(super::STDERR_LINE_MAX, true), (4, false)]);
     }
 }
 
