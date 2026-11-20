@@ -494,7 +494,7 @@ pub const FIELDS: &[Field] = &[
     f("Backup", "action", range(0, 2), "0"),
     b("Backup", "useCustumDir", false, "no"),
     f("Backup", "dir", s(Some("")), ""),
-    b("Backup", "isSnapshotMode", true, "yes"),
+    b("Backup", "isSnapshotMode", true, "no"),
     f("Backup", "snapshotBackupTiming", Rule::U64, "7000"),
     text("TaskList", TEXT_YN_KEEP, "yes"),
     text("MRU", TEXT_YN_KEEP, "yes"),
@@ -1763,7 +1763,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("TagsMatchHighLight", "kept, no effect yet"),
     (
         "RememberLastSession",
-        "kept, no effect yet: Tessera restores no session (AGENTS.md, `session.restore_unsaved_buffers` off)",
+        "applied: quit writes `session.xml` and launch restores it (VIEW-QUIT-1, VIEW-LAUNCH-1)",
     ),
     ("KeepSessionAbsentFileEntries", "kept, no effect yet"),
     (
@@ -1779,7 +1779,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("Print", "kept, no effect yet: printing is not performed"),
     (
         "Backup",
-        "kept, no effect yet: no backup or snapshot is written (open question in the M7 plan)",
+        "kept, no effect yet: Tessera keeps no backup copy on save",
     ),
     (
         "TaskList",
@@ -1898,6 +1898,21 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "insertDateTime",
         Some("customizedFormat"),
         "applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("isChangeHistoryEnabled"),
+        "applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1)",
+    ),
+    (
+        "Backup",
+        Some("isSnapshotMode"),
+        "applied: snapshots and periodic backup (VIEW-SNAP-1); starts `no` (CFG-DEV-6)",
+    ),
+    (
+        "Backup",
+        Some("snapshotBackupTiming"),
+        "applied: the snapshot period in ms, at least 1000 (`Notepad_plus.cpp:8988-8990`)",
     ),
     (
         "TabSetting",

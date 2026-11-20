@@ -16,6 +16,7 @@ mod help;
 mod instance;
 mod language;
 mod macros;
+mod monitoring;
 mod path_completion;
 mod print;
 // Run has no menu entry yet: the Run dialog and saved commands (ticket 4) call it.
@@ -24,6 +25,7 @@ mod run;
 mod search;
 mod settings;
 mod symbols;
+mod sync;
 mod tools;
 mod view;
 mod window;
@@ -126,6 +128,11 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (language::STAYS_IN, language::REACHES_OUT, language::run),
     (macros::STAYS_IN, macros::REACHES_OUT, macros::run),
     (
+        monitoring::STAYS_IN,
+        monitoring::REACHES_OUT,
+        monitoring::run,
+    ),
+    (
         path_completion::STAYS_IN,
         path_completion::REACHES_OUT,
         path_completion::run,
@@ -134,6 +141,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (search::STAYS_IN, search::REACHES_OUT, search::run),
     (settings::STAYS_IN, settings::REACHES_OUT, settings::run),
     (symbols::STAYS_IN, symbols::REACHES_OUT, symbols::run),
+    (sync::STAYS_IN, sync::REACHES_OUT, sync::run),
     (tools::STAYS_IN, tools::REACHES_OUT, tools::run),
     (view::STAYS_IN, view::REACHES_OUT, view::run),
     (window::STAYS_IN, window::REACHES_OUT, window::run),
@@ -142,13 +150,16 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
 pub(crate) use edit::begin_select_mode;
 pub(crate) use instance::apply_command_line;
 pub(crate) use macros::{after_command, before_command};
+pub(crate) use monitoring::monitored;
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
+pub(crate) use sync::checks as sync_checks;
 pub(crate) use view::always_on_top;
 
 pub(crate) fn init(cx: &mut gpui::App) {
     change_history::init(cx);
     view::init(cx);
     symbols::init(cx);
+    sync::init(cx);
     macros::init(cx);
 }
 

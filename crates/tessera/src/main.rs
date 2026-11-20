@@ -153,7 +153,7 @@ fn main() -> anyhow::Result<()> {
         cx.set_global(tessera_fs.refused_save());
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
-        lifecycle::init(settings_dir.clone(), cx);
+        lifecycle::init(settings_dir.clone(), command_line.no_session, cx);
         lifecycle::start_timer(cx);
 
         settings::init(cx);
@@ -272,7 +272,14 @@ fn main() -> anyhow::Result<()> {
         let opening = open_in_new_window(paths, app_state, cx);
         cx.spawn(async move |cx| {
             match opening.await {
-                Ok(()) => cx.update(|cx| commands::apply_command_line(&command_line, cx)),
+                Ok(()) => {
+                    if !command_line.no_session {
+                        let keep_active = !command_line.files.is_empty();
+                        cx.update(|cx| lifecycle::restore_at_launch(keep_active, cx))
+                            .await;
+                    }
+                    cx.update(|cx| commands::apply_command_line(&command_line, cx))
+                }
                 Err(error) => log::error!("open failed: {error:#}"),
             }
         })
@@ -297,6 +304,17 @@ fn close_windows(cx: &mut gpui::App) {
         let Some(window) = window else { return };
         let multi_workspace = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
+            // The last window's close is Quit (VIEW-WIN-1), with its session and snapshots
+            // (VIEW-QUIT-1); `menus::quit` ends the app once it may.
+            let workspaces = cx
+                .windows()
+                .into_iter()
+                .filter(|window| window.downcast::<MultiWorkspace>().is_some())
+                .count();
+            if workspaces == 1 {
+                crate::menus::quit(&crate::menus::Quit, cx);
+                return false;
+            }
             multi_workspace
                 .update(cx, |multi_workspace, cx| {
                     multi_workspace.close_window(&workspace::CloseWindow, window, cx);

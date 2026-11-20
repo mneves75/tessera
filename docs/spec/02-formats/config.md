@@ -103,6 +103,11 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
 - **CFG-DEV-5.** `NewDocDefaultSettings format` is 2 (Unix) when absent or outside 0–2, and starts
   at 2. Notepad++'s reader gives `osdefault` there (`:6519-6537`), which is Windows (0) on Windows;
   on macOS the system's EOL is Unix (ENC-EOL-1). A 0 written by Notepad++ stays Windows.
+- **CFG-DEV-6.** `Backup isSnapshotMode` starts `no`, and a file without the attribute reads
+  `no`: Notepad++'s member starts true (`Parameters.h:870`). Owner decision, 2026-11-19: Tessera's
+  quit asks about unsaved work by default (ADR 0015). A file that says `yes`, Notepad++'s own
+  among them, turns snapshots on: quit then asks nothing and the unsaved text is restored at
+  launch (VIEW-SNAP-1, VIEW-QUIT-1, VIEW-LAUNCH-1 in [03-editing.md](../03-editing.md)).
 - `DockingManager` is kept as written: Tessera has no docking panels to write it from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.
@@ -198,7 +203,7 @@ field changes in Tessera.
 | TagsMatchHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
 | TagsMatchHighLight | `TagAttrHighLight` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
 | TagsMatchHighLight | `HighLightNonHtmlZone` | `yes`/`no`, else no | `no` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
-| RememberLastSession | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6222` | `:7893` | kept, no effect yet: Tessera restores no session (AGENTS.md, `session.restore_unsaved_buffers` off) |
+| RememberLastSession | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6222` | `:7893` | applied: quit writes `session.xml` and launch restores it (VIEW-QUIT-1, VIEW-LAUNCH-1) |
 | KeepSessionAbsentFileEntries | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6227` | `:7898` | kept, no effect yet |
 | DetectEncoding | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6232` | `:7903` | kept, no effect yet: detection always runs (05-encodings) |
 | SaveAllConfirm | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6237` | `:7908` | kept, no effect yet |
@@ -243,11 +248,11 @@ field changes in Tessera.
 | Print | `margeRight` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
 | Print | `margeTop` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
 | Print | `margeBottom` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Backup | `action` | 0–2, else kept | `0` | `Parameters.cpp:6751` | `:7945` | kept, no effect yet: no backup or snapshot is written (open question in the M7 plan) |
-| Backup | `useCustumDir` | `yes`/`no`, else no | `no` | `Parameters.cpp:6751` | `:7945` | kept, no effect yet: no backup or snapshot is written (open question in the M7 plan) |
-| Backup | `dir` | string, absent `` | "" | `Parameters.cpp:6751` | `:7945` | kept, no effect yet: no backup or snapshot is written (open question in the M7 plan) |
-| Backup | `isSnapshotMode` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6751` | `:7945` | kept, no effect yet: no backup or snapshot is written (open question in the M7 plan) |
-| Backup | `snapshotBackupTiming` | 64-bit unsigned | `7000` | `Parameters.cpp:6751` | `:7945` | kept, no effect yet: no backup or snapshot is written (open question in the M7 plan) |
+| Backup | `action` | 0–2, else kept | `0` | `Parameters.cpp:6751` | `:7945` | kept, no effect yet: Tessera keeps no backup copy on save |
+| Backup | `useCustumDir` | `yes`/`no`, else no | `no` | `Parameters.cpp:6751` | `:7945` | kept, no effect yet: Tessera keeps no backup copy on save |
+| Backup | `dir` | string, absent `` | "" | `Parameters.cpp:6751` | `:7945` | kept, no effect yet: Tessera keeps no backup copy on save |
+| Backup | `isSnapshotMode` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6751` | `:7945` | applied: snapshots and periodic backup (VIEW-SNAP-1); starts `no` (CFG-DEV-6) |
+| Backup | `snapshotBackupTiming` | 64-bit unsigned | `7000` | `Parameters.cpp:6751` | `:7945` | applied: the snapshot period in ms, at least 1000 (`Notepad_plus.cpp:8988-8990`) |
 | TaskList | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6301` | `:7956` | kept, no effect on macOS: no Ctrl+Tab document switcher |
 | MRU | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6306` | `:7961` | kept, no effect on macOS: no Ctrl+Tab document switcher |
 | URL | (text) | see CFG-READ | `2` | `Parameters.cpp:6311` | `:7967` | kept, no effect yet |
@@ -393,7 +398,7 @@ field changes in Tessera.
 | ScintillaPrimaryView | `bookMarkMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `indentGuideLine` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `folderMarkStyle` | one of `box` `circle` `arrow` `simple` `none`, else `box` | `box` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `isChangeHistoryEnabled` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `isChangeHistoryEnabled` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1) |
 | ScintillaPrimaryView | `lineWrapMethod` | one of `default` `aligned` `indent`, else `aligned` | `aligned` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `currentLineIndicator` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `currentLineFrameWidth` | clamped 1–6 | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |

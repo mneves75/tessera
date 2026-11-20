@@ -82,6 +82,12 @@ pub struct MenuState {
     pub has_macro: bool,
     /// View › Show Symbol's checks: Show Space and Tab, Show End of Line, Show All Characters.
     pub symbols: [bool; 3],
+    /// Both views are shown: the sync items need them (`checkSyncState`, Notepad_plus.cpp:2864-2866).
+    pub two_views: bool,
+    /// Synchronize Across Views, Vertical and Horizontal Scrolling's checks (VIEW-SYNC-1).
+    pub sync: [bool; 3],
+    /// The active document is monitored (VIEW-MON-1, Notepad_plus.cpp:2810).
+    pub monitoring: bool,
     /// The Language menu's item for the active document, checked (LANG-MENU-3).
     pub language: Option<u32>,
     /// The user-defined languages' names in load order, listed before "User-Defined", the
@@ -126,6 +132,12 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         recording: false,
         has_macro: false,
         symbols: [false; 3],
+        two_views: workspace.panes().len() >= 2,
+        sync: [false; 3],
+        monitoring: workspace
+            .active_item_as::<Editor>(cx)
+            .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+            .is_some_and(|buffer| crate::commands::monitored(buffer.entity_id(), cx)),
         language: None,
         udls: Vec::new(),
         localization: "",
@@ -165,6 +177,9 @@ pub fn refresh(cx: &mut App) {
                 state.missing_browsers = crate::commands::missing_browsers();
                 state.always_on_top = active
                     .is_some_and(|window| crate::commands::always_on_top(window.window_id(), cx));
+                state.sync = active.map_or([false; 3], |window| {
+                    crate::commands::sync_checks(window.window_id(), cx)
+                });
                 state.recording = crate::commands::recording(cx);
                 state.has_macro = crate::commands::has_macro(cx);
                 state.symbols = [
@@ -606,6 +621,10 @@ fn menu_items(
                     "IDM_VIEW_TAB_SPACE" => (state.symbols[0], false),
                     "IDM_VIEW_EOL" => (state.symbols[1], false),
                     "IDM_VIEW_ALL_CHARACTERS" => (state.symbols[2], false),
+                    "IDM_VIEW_ZOOM_SYNC" => (state.sync[0], !state.two_views),
+                    "IDM_VIEW_SYNSCROLLV" => (state.sync[1], !state.two_views),
+                    "IDM_VIEW_SYNSCROLLH" => (state.sync[2], !state.two_views),
+                    "IDM_VIEW_MONITORING" => (state.monitoring, false),
                     _ => (state.language == Some(id.value), false),
                 };
                 items.push(MenuItem::Action {
@@ -933,8 +952,9 @@ fn open_files(window: &mut Window, cx: &mut gpui::Context<Workspace>) {
     .detach_and_log_err(cx);
 }
 
-/// Quits after asking about every unsaved document. If a document the user chose to save cannot be
-/// saved, the app stays open and the refusal is named, as Save names it.
+/// Quits through VIEW-QUIT-1's sequence (`crate::lifecycle::quit`): in snapshot mode it asks
+/// nothing, otherwise it asks about every unsaved document. If a document the user chose to save
+/// cannot be saved, the app stays open and the refusal is named, as Save names it.
 pub fn quit(_: &Quit, cx: &mut App) {
     let refused = cx
         .try_global::<crate::fs::RefusedSave>()
@@ -942,13 +962,7 @@ pub fn quit(_: &Quit, cx: &mut App) {
         .unwrap_or_default();
     refused.take();
     cx.spawn(async move |cx| {
-        let windows: Vec<_> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<workspace::MultiWorkspace>())
-                .collect()
-        });
-        if workspace::prepare_windows_to_quit(&windows, cx).await {
+        if cx.update(crate::lifecycle::quit).await {
             cx.update(|cx| cx.quit());
         } else if let Some(message) = refused.take() {
             let front = cx.update(|cx| {

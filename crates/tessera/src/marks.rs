@@ -219,7 +219,7 @@ fn paint(buffer: &Entity<Buffer>, cx: &mut App) {
 }
 
 /// The bookmarked rows of `buffer` in `editor`'s project.
-fn bookmark_rows(
+pub(crate) fn bookmark_rows(
     editor: &Entity<Editor>,
     buffer: &Entity<Buffer>,
     cx: &mut App,
@@ -245,7 +245,7 @@ fn bookmark_rows(
 /// Bookmarks the rows of `now` not in `before` and removes those of `before` not in `now`:
 /// every bookmark of a removed row with `every` (`SCI_MARKERDELETEALL`), one otherwise
 /// (`SCI_MARKERDELETE`). Zed keeps bookmarks of files only: an untitled document gets none.
-fn set_bookmark_rows(
+pub(crate) fn set_bookmark_rows(
     editor: &Entity<Editor>,
     buffer: &Entity<Buffer>,
     every: bool,

@@ -436,11 +436,28 @@ Deviation: Notepad++'s save panel asks before replacing a file, and `MoveFileEx`
 
 Tessera: Save Session writes through the door (`crate::fs::write_chosen`), with safe_save and the
 destination bound in the turn its panel returns. A file any document claims is refused, so a
-session never lands on an open document. Not yet carried, in both directions: `firstVisibleLine`
-(the caret is scrolled into view instead), bookmarks, folds, a UDL's name, and the sub view, whose
-files open in the active pane. Notepad++'s multi-instance setting, which can load a session in a
-new instance (`NppIO.cpp:2890-2900`), is VIEW-MOVE-1's. Tests: `save_session_writes_the_open_files`,
-`load_session_opens_the_listed_files`.
+session never lands on an open document. Both directions also carry, as Notepad++ does:
+
+- `firstVisibleLine`, the document line at the top (`SCI_DOCLINEFROMVISIBLE`,
+  `ScintillaEditView.cpp:2210-2218`; restored by `restoreCurrentPosPreStep`, `:2244-2250`), Zed's
+  scroll row converted through its folds;
+- bookmarks (`<Mark>`; `SCI_MARKERNEXT`, `Notepad_plus.cpp:6645-6652`; `SCI_MARKERADD`,
+  `NppIO.cpp:2632-2635`), Zed's bookmark store;
+- folds (`<Fold>`, the folded header lines; `Notepad_plus.cpp:6654-6661`, `setHeaderLineState`,
+  `NppIO.cpp:2594-2602`), Zed's crease on each line;
+- a UDL's name in `lang` (`NppIO.cpp:2565-2620`);
+- the sub view: its files open in the window's second pane, split off the first when needed, and
+  a file also in the main view is cloned there (`NppIO.cpp:2660-2795`); each view's active tab and
+  the active view come back (`:2797-2817`).
+
+Zed cannot express, so neither direction carries them: `xOffset` and `scrollWidth` (pixels;
+Tessera keeps Zed's horizontal scroll), `wrapCount`, `selMode` (Zed keeps no column-selection
+mode), the `map*` Document Map position, `tabColourId`, `RTL`, `tabPinned` and `userReadOnly`.
+A bookmark of an untitled document is not kept, since Zed keeps bookmarks of files only.
+Notepad++'s multi-instance setting, which can load a session in a new instance
+(`NppIO.cpp:2890-2900`), is VIEW-MOVE-1's. Tests: `save_session_writes_the_open_files`,
+`load_session_opens_the_listed_files`, `session_carries_view_state`,
+`load_session_restores_view_state`.
 
 ## New instance (VIEW-INST-1)
 
@@ -461,6 +478,55 @@ instance can yet confirm that it opened the file. Closing it first could lose it
 failed. The confirmation is to come over M9's CLI socket. `-c` counts bytes in the line, not
 Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_document`,
 `an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
+
+## Synchronized views (VIEW-SYNC-1)
+
+View › Synchronize Vertical Scrolling and Synchronize Horizontal Scrolling (`IDM_VIEW_SYNSCROLLV`,
+`IDM_VIEW_SYNSCROLLH`, `NppCommands.cpp:2792-2828`) and View › Zoom › Synchronize Across Views
+(`IDM_VIEW_ZOOM_SYNC`, `:2781-2790`), between the main view and the sub view:
+
+- Each is a check that flips. Turning a scroll sync on records the main view's first visible line
+  minus the sub view's (`SCI_GETFIRSTVISIBLELINE`), or the same for columns, the x offset over the
+  width of "P" (`SyncInfo`, `Notepad_plus.h:406-415`).
+- While on, a scroll of either view scrolls the other so the difference stays (`doSynScroll`,
+  `Notepad_plus.cpp:6494-6560`, on every `SCN_UPDATEUI`, `NppNotification.cpp:591`).
+- All three need both views; when one goes, both scroll syncs turn off and the items are
+  disabled (`checkSyncState`, `Notepad_plus.cpp:2849-2867`).
+- Synchronize Across Views is kept in `config.xml` (`ScintillaPrimaryView zoomSync`); on, a zoom
+  in either view applies to both.
+
+Tessera (`commands/sync.rs`): the main view is a window's first pane, the sub view its second.
+Lines are Zed's scroll position in display rows, as Scintilla's visible lines; columns are Zed's
+horizontal scroll in em widths. Deviation: Zed's buffer font size is one setting for every editor,
+so the views always share their zoom, and Synchronize Across Views off does not let them differ.
+Tests: `vertical_sync_keeps_the_line_offset`, `horizontal_sync_keeps_the_column_offset`,
+`sync_needs_two_views`, `zoom_sync_flips_and_is_kept`.
+
+## Monitoring (VIEW-MON-1)
+
+View › Monitoring (tail -f) (`IDM_VIEW_MONITORING`, `NppCommands.cpp:2908-2945`):
+
+- On a monitored document it stops the monitoring.
+- Otherwise the file must exist (`The file should exist to be monitored.`) and the document be
+  saved (`The document is dirty. Please save the modification before monitoring it.`), each
+  refusal titled `Monitoring problem` (`:2916-2944`).
+- Monitoring checks the item and sets the user read-only flag
+  (`monitoringStartOrStopAndUpdateUI`, `Notepad_plus.cpp:9218-9231`). A thread watches the file
+  (`monitorFileOnChange`, `NppIO.cpp:66-158`): a write reloads the document at most every 250 ms
+  and puts each view of it at its end (`NPPM_INTERNAL_RELOADSCROLLTOEND`,
+  `NppBigSwitch.cpp:2505-2510`; `DOC_NEEDRELOAD`, `Notepad_plus.cpp:6882-6903`). The external
+  change check skips a monitored document (`Buffer.cpp:432-436`).
+- A deleted or renamed file stops the monitoring (`NppIO.cpp:129-133`), and so does closing the
+  document (`NppIO.cpp:912-916`).
+
+Tessera (`commands/monitoring.rs`): the read-only flag is Zed's `Capability::Read`, the one Edit ›
+Read-Only sets. Every 250 ms Tessera compares the file's modification time and size, as
+`CReadFileChanges` does on its timeout, and a change reloads through File › Reload's path
+(`Editor::reload`, the document door's bound read); nothing is written. Deviations: no folder
+notification is used, so a change shows within 250 ms rather than at once; Edit › Read-Only stays
+enabled while monitoring (Notepad++ disables it, `Notepad_plus.cpp:2776`); the tab shows no
+monitoring icon. Tests: `monitoring_reloads_read_only_to_end`, `a_dirty_document_is_not_monitored`,
+`a_deleted_file_stops_the_monitoring`.
 
 ## Snapshots (VIEW-SNAP-1)
 
@@ -494,7 +560,8 @@ Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_doc
 4. Write `session.xml` when *Remember current session* is on and `-nosession` was not given.
 
 Snapshot mode is `isSnapshotMode() = _isSnapshotMode && _rememberLastSession && !-nosession`
-(`Parameters.h:871–873`; both settings default on).
+(`Parameters.h:871–873`; both settings default on in Notepad++; Tessera starts `isSnapshotMode` off,
+config.md CFG-DEV-6).
 
 Tessera: Quit and window close (`MultiWorkspace::close_window`, `workspace/src/multi_workspace.rs:555`,
 reached through Tessera's quit event) run the steps above in Tessera's own sequence: snapshot every
@@ -504,7 +571,18 @@ VIEW-CLOSE-1's sequence, write `session.xml`, and only then call `workspace::pre
 snapshot mode a dirty buffer goes unasked only once its payload has been read back; a payload that
 cannot be read back asks the missing-payload question (`NppIO.cpp:1241`). Cancel stops before
 anything is closed. Tessera's settings keep `session.restore_unsaved_buffers` off: Zed's own session
-restore is not used. Tests: plan tickets 6 and 8, `kill_after_each_quit_step_loses_no_text` first.
+restore is not used.
+
+Tessera since Wave A (`crate::lifecycle::quit`): snapshot mode is off by default (config.md
+CFG-DEV-6), so quit asks VIEW-CLOSE-1's questions through Zed's close sequence after collecting
+the session, and writes `session.xml` once they are answered, when *Remember current session* is
+on and `-nosession` was not given. In snapshot mode it snapshots, reads every payload back,
+writes `session.xml` and asks nothing. Deviation: a payload that is missing or does not read
+back sends quit through the ordinary questions (Notepad++'s `Save file "<name>" ?`), not the
+missing-backup wording. Closing the last window is Quit and runs the same sequence. Tests:
+`quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,
+`quit_with_a_payload_it_cannot_write_asks`, `quit_writes_the_session_only_when_remembered`,
+`closing_the_last_window_runs_the_quit_sequence`.
 
 ## Launch (VIEW-LAUNCH-1)
 
@@ -520,6 +598,19 @@ restore is not used. Tests: plan tickets 6 and 8, `kill_after_each_quit_step_los
 - In snapshot mode the launch check (VIEW-EXT-1) compares the stored original timestamp with the
   disk: a file changed since the snapshot asks the dirty-buffer reload question, default No, so the
   restored edits stay in the editor and the disk file is untouched until the user saves.
+
+Tessera (`lifecycle::restore_at_launch`, `open_session`): when *Remember current session* is on
+and `-nosession` was not given, `session.xml` (or its readable backup, SES-READ-1) opens in the
+first window after the command line's files, which stay in front. A file that exists opens with
+its language, code page and selection; in snapshot mode a payload under `backup/` loads over it,
+dirty, and becomes that document's payload for the next snapshot. An untitled entry with a payload
+opens untitled and keeps its `new N` when no other tab holds it. The clean, empty untitled tab a
+new window starts with closes once something was restored. Deviations: a missing file with a
+payload opens untitled, named after the file, where Notepad++ keeps the full path (Save then asks
+where); the dirty reload question for a file changed since the snapshot is not asked, which keeps
+the restored edits and the disk file as its default No does; the original timestamp is not
+compared. Tests: `launch_restores_the_last_session`,
+`launch_restores_nothing_when_not_remembered`.
 
 ## Sort Lines (EDIT-SORT-1, M5)
 
