@@ -32,8 +32,10 @@ which Tessera performs, making the folder when missing). Tests: `folder::tests::
 A plugin starts only when installed and enabled. Enabling (Plugins Admin) copies the plugin's whole
 folder into a private store, `<data>/plugins/<name>` in Tessera's data folder (0700, this user's;
 a link or special file in the folder is refused; at most 10,000 entries and 512 MiB), then records
-in `plugins/Config/tessera-enabled.json` (folder name → `{tree, interpreter}`, written to a new
-file renamed over the old) the SHA-256 of the copy's tree (each entry's path, kind, executable bit
+in `plugins/Config/tessera-enabled.json` (folder name → `{tree, interpreter}`, written through
+the settings door Tessera opens on the plugins folder at start-up, `safe_save::settings::Root`: a
+new file renamed over the old, by descriptor, so a folder moved in at the path later gets nothing;
+test `the_enable_record_goes_through_the_door_opened_at_start_up`) the SHA-256 of the copy's tree (each entry's path, kind, executable bit
 and bytes), never the original's, and for a script the interpreter its `#!` line names, which must
 be the real absolute path of a file in the system roots (no link in it, never `env`), recorded
 with its device, inode and SHA-256. The plugin runs only from its copy: at each start, under the
@@ -213,9 +215,8 @@ Test: the exit test (Hang killed mid-request, the editor still edits).
 Lists every installed folder with its state (Running, Enabled, Disabled, Stopped with the reason,
 Not valid with the reason) and *Enable*/*Disable* and *Remove*. A folder's name is the one in the
 plugins folder's listing, never one taken from an error. Remove asks, opens the plugins folder
-once with no link anywhere in its path before anything is written, disables (the enable record is
-written through that descriptor: `Config` and the new file opened from it, no path walked again)
-and moves the folder to the Trash from the same descriptor (`safe_save::trash_entry`): the Trash
+once with no link anywhere in its path before anything is written, disables (the enable record goes
+through the settings door, as every record write does) and moves the folder to the Trash from the same descriptor (`safe_save::trash_entry`): the Trash
 is opened with no link anywhere in its path, the name must be in the folder's own listing and a
 real folder, and one `renameatx_np(RENAME_EXCL)` moves it, so nothing in the Trash is replaced
 (a taken name gets " 2", " 3"). Tests: `a_folder_is_named_by_the_listing`,

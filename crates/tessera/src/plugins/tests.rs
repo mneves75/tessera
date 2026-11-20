@@ -1546,3 +1546,24 @@ async fn a_message_is_titled_by_tessera(cx: &mut TestAppContext) {
     assert!(detail.chars().count() <= 64 + 2 + 1024, "{}", detail.len());
     cx.simulate_prompt_answer("OK");
 }
+
+/// Item 8 (record writes): the enable record goes through the settings door Tessera opened on
+/// the plugins folder at start-up. A real folder moved in at that path afterwards gets nothing;
+/// the folder Tessera opened gets the record.
+#[gpui::test]
+async fn the_enable_record_goes_through_the_door_opened_at_start_up(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let root = booted.root.clone();
+    let moved = root.with_file_name("plugins-moved");
+    std::fs::rename(&root, &moved).expect("moved away");
+    std::fs::create_dir(&root).expect("another folder at the path");
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    assert!(
+        !root.join("Config").exists(),
+        "the record went by path into the folder moved in"
+    );
+    let record = std::fs::read_to_string(moved.join("Config").join(folder::RECORD))
+        .expect("the record in the folder Tessera opened");
+    assert!(!record.contains("\"upper\""), "{record}");
+}

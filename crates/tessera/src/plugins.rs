@@ -21,6 +21,7 @@ use npp_core::doc::{Applied, Eol, lf_offset};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use plugin_rpc::folder::{self, Enabled, Installed};
 use plugin_rpc::{Exit, FuncItem, Hello, HostCall, Notification, Plugin};
+use safe_save::settings::Root;
 use serde_json::{Value, json};
 use ui::{Button, Label, h_flex, prelude::*, v_flex};
 use workspace::{ModalView, MultiWorkspace, OpenOptions, OpenVisible, Workspace};
@@ -199,6 +200,10 @@ enum Event {
 
 pub(crate) struct Plugins {
     root: PathBuf,
+    /// The settings door on `root`, opened at start-up: the enable record is written through
+    /// its descriptor, never by walking `root` again. The reason when the folder could not be
+    /// opened (a link on its path); Enable and Disable then fail with it.
+    door: Result<Root, String>,
     /// The private copies plugins run from, in Tessera's data folder (red team P2).
     store: PathBuf,
     home: PathBuf,
@@ -249,6 +254,14 @@ type Instance = (String, u64);
 impl Global for Plugins {}
 
 impl Plugins {
+    /// Writes the enable record through the settings door opened at start-up (PLUG-ENABLE-1).
+    fn save_record(&self) -> anyhow::Result<()> {
+        let door = self.door.as_ref().map_err(|e| anyhow!("{e}"))?;
+        door.create_dir(Path::new("Config"))?;
+        door.write(&Enabled::relative(), &self.enabled.to_bytes())?;
+        Ok(())
+    }
+
     fn rescan(&mut self) {
         self.enabled = Enabled::load(&self.root);
         let found = match folder::discover(&self.root) {
@@ -316,8 +329,13 @@ impl Plugins {
 /// opens. Enabled plugins run from their private copies in `store`.
 pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     let (events, mut received) = mpsc::unbounded();
+    let door = Root::open(&root).map_err(|e| e.to_string());
+    if let Err(e) = &door {
+        log::warn!("plugins: {e}");
+    }
     let mut plugins = Plugins {
         root,
+        door,
         store,
         home: paths::home_dir().clone(),
         sandbox: PathBuf::from(plugin_rpc::SANDBOX_EXEC),
@@ -1407,7 +1425,7 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
         let roots: Vec<&Path> = plugin_rpc::SYSTEM_ROOTS.iter().map(Path::new).collect();
         let approval = folder::approve(&installed, &plugins.store, &roots)?;
         plugins.enabled.enable(folder, approval);
-        plugins.enabled.save(&plugins.root)?;
+        plugins.save_record()?;
         anyhow::Ok(())
     })?;
     start(folder, cx);
@@ -1417,23 +1435,13 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
 /// Disables `folder`: the record forgets it, its process is told to shut down and stopped
 /// (unload is a process exit), and its private copy is deleted.
 pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
-    let root = cx
-        .try_global::<Plugins>()
-        .map(|plugins| plugins.root.clone())
-        .context("no plugins")?;
-    disable_at(folder, &folder::open_root(&root)?, cx)
-}
-
-/// [`disable`], writing the record through `root`, the plugins folder's checked descriptor
-/// ([`folder::open_root`]).
-fn disable_at(folder: &str, root: &std::fs::File, cx: &mut App) -> anyhow::Result<()> {
     let copy = cx
         .try_global::<Plugins>()
         .map(|plugins| plugins.store.join(folder));
     let plugin = cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.enabled.disable(folder);
         plugins.forget(folder);
-        plugins.enabled.save_at(root, &plugins.root)?;
+        plugins.save_record()?;
         let slot = plugins.slot(folder);
         anyhow::Ok(slot.and_then(|slot| {
             slot.generation = next_run();
@@ -1481,7 +1489,7 @@ pub(crate) fn remove(folder: &str, cx: &mut App) -> gpui::Task<anyhow::Result<Pa
         Ok(dir) => dir,
         Err(e) => return gpui::Task::ready(Err(e.into())),
     };
-    if let Err(e) = disable_at(folder, &dir, cx) {
+    if let Err(e) = disable(folder, cx) {
         return gpui::Task::ready(Err(e));
     }
     let folder = folder.to_owned();
