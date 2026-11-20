@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(items[6].id, 42089, "Begin/End Select in Column Mode");
         let open_file = items
             .iter()
-            .position(|item| item.id == command_by_names("Edit", "Open File").unwrap())
+            .position(|item| item.id == command_by_names("Edit", "Open File").expect("a command"))
             .expect("Open File, in a sub-menu of Edit");
         assert!(open_file > 7);
         let nodes = layout(&items, |id| menu_label(id).to_owned());
@@ -236,7 +236,9 @@ mod tests {
                 default.to_owned()
             }
         };
-        let items = parse(xml.as_bytes(), translate).unwrap().unwrap();
+        let items = parse(xml.as_bytes(), translate)
+            .expect("parses")
+            .expect("a menu");
         assert_eq!(items[4].id, 43001, "Search > Find..., case ignored");
         assert_eq!(items[5].folder, "Translated");
         let nodes = layout(&items, |id| menu_label(id).to_owned());
@@ -268,9 +270,9 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(parse(b"<Other/>", translate).unwrap(), None);
+        assert_eq!(parse(b"<Other/>", translate).expect("parses"), None);
         assert_eq!(
-            parse(b"<NotepadPlus/>", translate).unwrap(),
+            parse(b"<NotepadPlus/>", translate).expect("parses"),
             Some(Vec::new())
         );
         assert!(parse(b"<NotepadPlus>", translate).is_err());

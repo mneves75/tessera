@@ -166,14 +166,16 @@ mod tests {
         Names {
             months: list("January,February,March,April,May,June,July,August,September,October,November,December")
                 .try_into()
-                .unwrap(),
+                .expect("twelve or seven names"),
             short_months: list("Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec")
                 .try_into()
-                .unwrap(),
+                .expect("twelve or seven names"),
             days: list("Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday")
                 .try_into()
-                .unwrap(),
-            short_days: list("Sun,Mon,Tue,Wed,Thu,Fri,Sat").try_into().unwrap(),
+                .expect("twelve or seven names"),
+            short_days: list("Sun,Mon,Tue,Wed,Thu,Fri,Sat")
+                .try_into()
+                .expect("seven names"),
             am: "AM".into(),
             pm: "PM".into(),
             era: "A.D.".into(),

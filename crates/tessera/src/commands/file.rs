@@ -567,7 +567,7 @@ pub(super) mod tests {
         let a = root.join("a.txt");
         std::fs::write(&a, "a").expect("seed");
         std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o640)).expect("chmod");
-        let (window, workspace) = window_on_disk(cx, &[a.clone()]).await;
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
         let editor = active_editor(cx, &workspace);
         let buffer = editor.read_with(cx, |editor, cx| {
             editor.buffer().read(cx).as_singleton().expect("one buffer")
@@ -591,7 +591,7 @@ pub(super) mod tests {
         let (_folder, root) = user_folder();
         let a = root.join("a.txt");
         std::fs::write(&a, "a").expect("seed");
-        let (window, workspace) = window_on_disk(cx, &[a.clone()]).await;
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
         let other = root.join("other.txt");
         std::fs::write(&other, "b").expect("seed");
         std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).expect("chmod");

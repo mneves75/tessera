@@ -300,11 +300,10 @@ mod tests {
         let (window, workspace, editor) = window_with(path, cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         autoreleasepool(|_| unsafe {
-            let pasteboard = pasteboard().unwrap();
+            let pasteboard = pasteboard().expect("pasteboard");
             let _: isize = msg_send![&*pasteboard, clearContents];
-            let data = ns_data(b"ab\0cd").unwrap();
-            let _: bool =
-                msg_send![&*pasteboard, setData: &*data, forType: &*ns_string(TEXT_TYPE).unwrap()];
+            let data = ns_data(b"ab\0cd").expect("data");
+            let _: bool = msg_send![&*pasteboard, setData: &*data, forType: &*ns_string(TEXT_TYPE).expect("type")];
         });
         select(&editor, 0..1, cx);
         send("IDM_EDIT_PASTE_BINARY", &workspace, cx);

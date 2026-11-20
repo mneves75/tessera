@@ -155,7 +155,12 @@ mod tests {
         send("IDM_EDIT_BLOCK_COMMENT", &workspace, cx);
         assert_eq!(text(&editor, cx), "// x\n  // y\n");
         let (_, eol, _) = cx.update(|_, cx| {
-            let buffer = editor.read(cx).buffer().read(cx).as_singleton().unwrap();
+            let buffer = editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("a buffer");
             crate::commands::document_format(&buffer, cx)
         });
         assert_eq!(eol, npp_core::doc::Eol::Windows);
