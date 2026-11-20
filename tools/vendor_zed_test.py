@@ -28,6 +28,8 @@ SOURCES = {
     "paths": "src/paths.rs",
     "project": "src/buffer_store.rs",
     "project_panel": "src/project_panel.rs",
+    "ui": "src/components/tab.rs",
+    "workspace": "src/pane.rs",
 }
 
 
@@ -82,11 +84,18 @@ class VendorZedTest(unittest.TestCase):
             with self.subTest(crate=crate):
                 yield crate, SOURCES[crate]
 
-    def test_editor_language_paths_project_and_project_panel_are_vendored(self):
+    def test_the_vendored_crates_are_listed(self):
         self.assertEqual(
             sorted(vendor_zed.CRATES),
-            ["editor", "language", "paths", "project", "project_panel"],
+            ["editor", "language", "paths", "project", "project_panel", "ui", "workspace"],
         )
+
+    def test_a_crate_named_workspace_keeps_its_name(self):
+        zed = '[workspace]\n[workspace.package]\nedition = "2024"\n[workspace.dependencies]\n'
+        upstream = '[package]\nname = "workspace"\nedition.workspace = true\n'
+        text = vendor_zed.manifest("workspace", upstream, zed, TAG)
+        self.assertIn('name = "workspace"', text)
+        self.assertIn('edition = "2024"', text)
 
     def test_the_vendored_tree_matches(self):
         for crate, _ in self.each_crate():

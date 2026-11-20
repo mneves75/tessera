@@ -912,6 +912,31 @@ fn a_write_stages_owner_only_and_keeps_the_mode_and_acl() {
     );
 }
 
+/// An executable seed (a plugin's program, PLUG-DIR-1) gets the create mode with execute added
+/// wherever it reads, and keeps an entry already there, as a plain seed does.
+#[test]
+fn an_executable_seed_can_run_and_keeps_what_is_there() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().expect("temp");
+    let base = dir.path().canonicalize().expect("real");
+    let root = Root::open(&base).expect("opened");
+    let mode = |path: &Path| std::fs::metadata(path).expect("there").permissions().mode() & 0o777;
+    let plain = base.join("plain");
+    std::fs::write(&plain, b"plain").expect("plain");
+    let readable = mode(&plain) & 0o444;
+    assert_eq!(
+        root.seed_executable(Path::new("run"), SEED).expect("seed"),
+        Seeded::Written
+    );
+    assert_eq!(mode(&base.join("run")), mode(&plain) | readable >> 2);
+    assert_eq!(
+        root.seed_executable(Path::new("plain"), SEED)
+            .expect("seed"),
+        Seeded::Kept
+    );
+    assert_eq!(std::fs::read(&plain).expect("read"), b"plain");
+}
+
 /// An import's source is the file the user picked: its path is resolved once, links on it
 /// followed (macOS's `/tmp` and `/var` are links), and that file is then opened with nothing
 /// followed. A pick through a link imports; a link swapped in for the resolved file after that

@@ -1,4 +1,166 @@
+diff --git a/src/display_map/invisibles.rs b/src/display_map/invisibles.rs
+index 23fe79b..45cdf31 100644
+--- a/src/display_map/invisibles.rs
++++ b/src/display_map/invisibles.rs
+@@ -32,8 +32,37 @@
+ // https://github.com/bits/UTF-8-Unicode-Test-Documents/blob/master/UTF-8_sequence_separated/utf8_sequence_0-0x10ffff_assigned_including-unprintable-asis.txt
+ use unicode_segmentation::GraphemeCursor;
+ 
++/// Tessera: how a character is drawn when the representations hook answers for it.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Representation {
++    Glyph,
++    Hidden,
++    Text(&'static str),
++}
++
++static REPRESENTATIONS: std::sync::OnceLock<fn(char) -> Option<Representation>> =
++    std::sync::OnceLock::new();
++
++/// Tessera: answers for the characters it names before Zed's own choice; set once.
++pub fn set_representations(hook: fn(char) -> Option<Representation>) {
++    REPRESENTATIONS.set(hook).ok();
++}
++
++fn represent(c: char) -> Option<Representation> {
++    REPRESENTATIONS.get().and_then(|hook| hook(c))
++}
++
++/// Tessera: whether the hook answers for `c`; such a character is drawn as its own even inside a
++/// grapheme, as Scintilla's representations are.
++pub fn is_represented(c: char) -> bool {
++    represent(c).is_some()
++}
++
+ #[ztracing::instrument(skip_all)]
+ pub fn is_invisible(c: char) -> bool {
++    if let Some(drawn) = represent(c) {
++        return drawn != Representation::Glyph;
++    }
+     if c <= '\u{1f}' {
+         c != '\t' && c != '\n' && c != '\r'
+     } else if c >= '\u{7f}' {
+@@ -48,7 +77,13 @@ pub fn is_invisible(c: char) -> bool {
+ // ASCII control characters have fancy unicode glyphs, everything else
+ // is replaced by a space - unless it is used in combining characters in
+ // which case we need to leave it in the string.
+-pub fn replacement(c: char) -> Option<char> {
++pub fn replacement(c: char) -> Option<&'static str> {
++    match represent(c) {
++        Some(Representation::Text(text)) => return Some(text),
++        Some(Representation::Hidden) => return Some("\u{200b}"),
++        Some(Representation::Glyph) => return None,
++        None => {}
++    }
+     if c <= '\x1f' {
+         C0_SYMBOLS.get(c as usize).copied()
+     } else if c == '\x7f' {
+@@ -122,15 +157,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
+     cursor.is_boundary(text, 0) == Ok(true)
+ }
+ 
+-const FIXED_WIDTH_SPACE: char = '\u{2007}';
++const FIXED_WIDTH_SPACE: &str = "\u{2007}";
+ 
+ // IDEOGRAPHIC SPACE is common alongside Chinese and other wide character sets.
+ // We don't highlight this for now (as it already shows up wide in the editor),
+ // but could if we tracked state in the classifier.
+ const IDEOGRAPHIC_SPACE: char = '\u{3000}';
+ 
+-const C0_SYMBOLS: &[char] = &[
+-    '␀', '␁', '␂', '␃', '␄', '␅', '␆', '␇', '␈', '␉', '␊', '␋', '␌', '␍', '␎', '␏', '␐', '␑', '␒',
+-    '␓', '␔', '␕', '␖', '␗', '␘', '␙', '␚', '␛', '␜', '␝', '␞', '␟',
++const C0_SYMBOLS: &[&str] = &[
++    "␀", "␁", "␂", "␃", "␄", "␅", "␆", "␇", "␈", "␉", "␊", "␋", "␌", "␍", "␎", "␏", "␐", "␑", "␒",
++    "␓", "␔", "␕", "␖", "␗", "␘", "␙", "␚", "␛", "␜", "␝", "␞", "␟",
+ ];
+-const DEL: char = '␡';
++const DEL: &str = "␡";
+diff --git a/src/display_map/wrap_map.rs b/src/display_map/wrap_map.rs
+index b7501ac..2813e5a 100644
+--- a/src/display_map/wrap_map.rs
++++ b/src/display_map/wrap_map.rs
+@@ -93,7 +93,7 @@ struct LineFragmentBuilder {
+     text_system: Arc<TextSystem>,
+     font_id: FontId,
+     font_size: Pixels,
+-    cached_replacement_widths: HashMap<char, Pixels>,
++    cached_replacement_widths: HashMap<&'static str, Pixels>,
+ }
+ 
+ impl LineFragmentBuilder {
+@@ -114,7 +114,9 @@ impl LineFragmentBuilder {
+                 continue;
+             }
+             let ch_end = offset + ch.len_utf8();
+-            if !is_standalone_grapheme(text, offset, ch_end) {
++            if !super::invisibles::is_represented(ch)
++                && !is_standalone_grapheme(text, offset, ch_end)
++            {
+                 continue;
+             }
+             let Some(width) = self.replacement_width(ch) else {
+@@ -132,13 +134,18 @@ impl LineFragmentBuilder {
+     }
+ 
+     fn replacement_width(&mut self, ch: char) -> Option<Pixels> {
+-        let replacement_char = replacement(ch)?;
++        let replacement_text = replacement(ch)?;
+         let width = *self
+             .cached_replacement_widths
+-            .entry(replacement_char)
++            .entry(replacement_text)
+             .or_insert_with(|| {
+-                self.text_system
+-                    .layout_width(self.font_id, self.font_size, replacement_char)
++                replacement_text
++                    .chars()
++                    .map(|c| {
++                        self.text_system
++                            .layout_width(self.font_id, self.font_size, c)
++                    })
++                    .sum()
+             });
+         Some(width)
+     }
+diff --git a/src/display_map.rs b/src/display_map.rs
+index f4e652c..d8a5e09 100644
+--- a/src/display_map.rs
++++ b/src/display_map.rs
+@@ -90,7 +90,7 @@ pub use fold_map::{
+ };
+ pub use inlay_map::{InlayOffset, InlayPoint};
+ use invisibles::is_standalone_grapheme;
+-pub use invisibles::{is_invisible, replacement};
++pub use invisibles::{Representation, is_invisible, replacement, set_representations};
+ pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
+ 
+ use collections::{HashMap, HashSet, IndexSet};
+@@ -1443,7 +1443,8 @@ impl<'a> HighlightedChunk<'a> {
+                     continue;
+                 }
+                 let ch_end = offset + ch.len_utf8();
+-                if !is_standalone_grapheme(text, offset, ch_end) {
++                if !invisibles::is_represented(ch) && !is_standalone_grapheme(text, offset, ch_end)
++                {
+                     continue;
+                 }
+                 if offset > 0 {
+diff --git a/src/editor.rs b/src/editor.rs
+index 1be08b3..a6fff3c 100644
+--- a/src/editor.rs
++++ b/src/editor.rs
+@@ -109,7 +109,7 @@ pub use editor_settings::{
+ };
+ pub use element::{
+     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
+-    file_status_label_color, render_breadcrumb_text,
++    WrapIndicator, file_status_label_color, render_breadcrumb_text,
+ };
+ pub use git::blame::{BlameRenderer, GitBlame};
+ pub use git::{
 diff --git a/src/element/mouse.rs b/src/element/mouse.rs
+index 35edcc4..cc1dca8 100644
 --- a/src/element/mouse.rs
 +++ b/src/element/mouse.rs
 @@ -654,6 +654,23 @@ impl EditorElement {
@@ -25,7 +187,46 @@ diff --git a/src/element/mouse.rs b/src/element/mouse.rs
          if EditorSettings::get_global(cx)
              .drag_and_drop_selection
              .enabled
+diff --git a/src/element.rs b/src/element.rs
+index 262ec45..b3d73c9 100644
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -351,6 +351,12 @@ struct RenderBlocksOutput {
+     resized_blocks: Option<HashMap<CustomBlockId, u32>>,
+ }
+ 
++/// Tessera: paints a wrap symbol for each display row that wraps onto the next, given the row's
++/// bounds across the text area.
++pub struct WrapIndicator(pub Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>);
++
++impl gpui::Global for WrapIndicator {}
++
+ pub struct EditorElement {
+     editor: Entity<Editor>,
+     style: EditorStyle,
+@@ -6048,6 +6054,20 @@ impl EditorElement {
+         for line_element in &mut layout.line_elements {
+             line_element.paint(window, cx);
+         }
++
++        if let Some(indicator) = cx.try_global::<WrapIndicator>().map(|hook| hook.0.clone()) {
++            let (map, start) = (&layout.position_map, layout.visible_display_row_range.start);
++            let rows = map.snapshot.row_infos(start).skip(1);
++            for (ix, next) in rows.take(map.line_layouts.len()).enumerate() {
++                if next.wrapped_buffer_row.is_some() {
++                    let row = (start.0 + ix as u32) as f64 - map.scroll_position.y;
++                    let origin = point(map.text_hitbox.origin.x, layout.content_origin.y);
++                    let y = map.line_height * row as f32;
++                    let row_size = size(map.text_hitbox.size.width, map.line_height);
++                    indicator(Bounds::new(origin + point(px(0.), y), row_size), window, cx);
++                }
++            }
++        }
+     }
+ 
+     fn paint_lines_background(
 diff --git a/src/hover_links.rs b/src/hover_links.rs
+index 585d959..b6c5809 100644
 --- a/src/hover_links.rs
 +++ b/src/hover_links.rs
 @@ -761,12 +761,38 @@ pub fn show_link_definition(

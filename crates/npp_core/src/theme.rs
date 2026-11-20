@@ -62,6 +62,158 @@ pub fn global_colours(stylers: &Stylers) -> GlobalColours {
     }
 }
 
+/// A colour as Windows' `ColorRGBToHLS` holds it: hue, lightness and saturation, each 0 to 240
+/// (`HLSColour`, `Parameters.h:1331-1350`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hls {
+    pub hue: u16,
+    pub lightness: u16,
+    pub saturation: u16,
+}
+
+const HLS_MAX: i32 = 240;
+const RGB_MAX: i32 = 255;
+
+impl Hls {
+    /// `ColorRGBToHLS`, the shell's integer conversion (hue undefined for a grey: 160).
+    pub fn from_rgb([r, g, b]: [u8; 3]) -> Hls {
+        let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let lightness = ((max + min) * HLS_MAX + RGB_MAX) / (2 * RGB_MAX);
+        if max == min {
+            return Hls {
+                hue: (HLS_MAX * 2 / 3) as u16,
+                lightness: lightness as u16,
+                saturation: 0,
+            };
+        }
+        let saturation = if lightness <= HLS_MAX / 2 {
+            ((max - min) * HLS_MAX + (max + min) / 2) / (max + min)
+        } else {
+            ((max - min) * HLS_MAX + (2 * RGB_MAX - max - min) / 2) / (2 * RGB_MAX - max - min)
+        };
+        let delta = |c: i32| ((max - c) * (HLS_MAX / 6) + (max - min) / 2) / (max - min);
+        let mut hue = if r == max {
+            delta(b) - delta(g)
+        } else if g == max {
+            HLS_MAX / 3 + delta(r) - delta(b)
+        } else {
+            2 * HLS_MAX / 3 + delta(g) - delta(r)
+        };
+        if hue < 0 {
+            hue += HLS_MAX;
+        }
+        if hue > HLS_MAX {
+            hue -= HLS_MAX;
+        }
+        Hls {
+            hue: hue as u16,
+            lightness: lightness as u16,
+            saturation: saturation as u16,
+        }
+    }
+
+    /// `ColorHLSToRGB`.
+    pub fn to_rgb(self) -> [u8; 3] {
+        let (h, l, s) = (
+            i32::from(self.hue),
+            i32::from(self.lightness),
+            i32::from(self.saturation),
+        );
+        if s == 0 {
+            let grey = (l * RGB_MAX / HLS_MAX).clamp(0, 255) as u8;
+            return [grey; 3];
+        }
+        let m2 = if l <= HLS_MAX / 2 {
+            (l * (HLS_MAX + s) + HLS_MAX / 2) / HLS_MAX
+        } else {
+            l + s - (l * s + HLS_MAX / 2) / HLS_MAX
+        };
+        let m1 = 2 * l - m2;
+        let hue = |mut h: i32| {
+            if h < 0 {
+                h += HLS_MAX;
+            }
+            if h > HLS_MAX {
+                h -= HLS_MAX;
+            }
+            if h < HLS_MAX / 6 {
+                m1 + ((m2 - m1) * h + HLS_MAX / 12) / (HLS_MAX / 6)
+            } else if h < HLS_MAX / 2 {
+                m2
+            } else if h < HLS_MAX * 2 / 3 {
+                m1 + ((m2 - m1) * (HLS_MAX * 2 / 3 - h) + HLS_MAX / 12) / (HLS_MAX / 6)
+            } else {
+                m1
+            }
+        };
+        let channel = |h: i32| ((hue(h) * RGB_MAX + HLS_MAX / 2) / HLS_MAX).clamp(0, 255) as u8;
+        [
+            channel(h + HLS_MAX / 3),
+            channel(h),
+            channel(h - HLS_MAX / 3),
+        ]
+    }
+}
+
+/// Notepad++'s individual tab colours (`TAB_COLORS_COUNT`, View > Tab > Apply Color 1-5).
+pub const TAB_COLOURS: usize = 5;
+
+/// `initTabCustomColors` (`Parameters.cpp:9361-9426`): the five tab hues, from the `bgColor` of
+/// "Tab color 1" to "5", or "Tab color dark mode 1" to "5" for the dark styles, each kept at
+/// `individualTabHues` / `individualTabHuesFor_Dark` (`Parameters.h:1864-1865`) when its widget
+/// is missing.
+pub fn tab_hues(stylers: Option<&Stylers>, dark: bool) -> [Hls; TAB_COLOURS] {
+    let defaults: [(u16, u16, u16); TAB_COLOURS] = if dark {
+        [
+            (37, 60, 60),
+            (70, 60, 60),
+            (144, 70, 60),
+            (255, 60, 60),
+            (195, 60, 60),
+        ]
+    } else {
+        [
+            (37, 210, 150),
+            (70, 210, 150),
+            (144, 210, 150),
+            (255, 210, 150),
+            (195, 210, 150),
+        ]
+    };
+    std::array::from_fn(|index| {
+        let name = if dark {
+            format!("Tab color dark mode {}", index + 1)
+        } else {
+            format!("Tab color {}", index + 1)
+        };
+        match stylers.and_then(|stylers| stylers.widget(&name)) {
+            Some(style) => Hls::from_rgb(rgb(style.bg)),
+            None => {
+                let (hue, lightness, saturation) = defaults[index];
+                Hls {
+                    hue,
+                    lightness,
+                    saturation,
+                }
+            }
+        }
+    })
+}
+
+/// `getIndividualTabColor` (`Parameters.cpp:9440-9466`): the hue as it is, or saturated (the
+/// active tab's top bar, `TabBar.cpp:1562-1566`): lightness 140 and saturation +30 in light mode,
+/// lightness 146 and saturation +100 in dark mode, at most 240.
+pub fn tab_colour(hue: Hls, dark: bool, saturated: bool) -> [u8; 3] {
+    let mut result = hue;
+    if saturated {
+        let (lightness, more) = if dark { (146, 100) } else { (140, 30) };
+        result.lightness = lightness;
+        result.saturation = (result.saturation + more).min(240);
+    }
+    result.to_rgb()
+}
+
 /// One entry of the theme list (`ThemeSwitcher::_themeList`, `Parameters.h:1322`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {

@@ -33,8 +33,9 @@ use crate::dialog;
 pub(crate) const STAYS_IN: &[&str] = &[];
 
 /// The commands here whose handler reaches past the editor: Open Plugins Folder shows a folder
-/// in Finder (ADR 0021; `tessera-cli run` refuses them).
-pub(crate) const REACHES_OUT: &[&str] = &["IDM_SETTING_OPENPLUGINSDIR"];
+/// in Finder; Import plugin(s) copies a folder into the settings folder (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &["IDM_SETTING_OPENPLUGINSDIR", "IDM_SETTING_IMPORTPLUGIN"];
 
 /// The menu commands a plugin may run (`NPPM_MENUCOMMAND`): each edits, selects in or folds the
 /// one document the gate authorized, in memory, where the user can undo it and saving stays the
@@ -1432,13 +1433,17 @@ pub(crate) fn menus(cx: &App) -> Vec<PluginMenu> {
 }
 
 /// Settings › Plugins › Open Plugins Folder (`NppCommands.cpp:3488-3496`): the folder in Finder,
-/// made first when it is missing.
+/// made first when it is missing. Settings › Import › Import plugin(s)...: [`import_command`].
 pub(crate) fn run_menu(
     name: &str,
     _: &mut Workspace,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> crate::commands::Done {
+    if name == "IDM_SETTING_IMPORTPLUGIN" {
+        import_command(window, cx);
+        return crate::commands::done();
+    }
     debug_assert_eq!(name, "IDM_SETTING_OPENPLUGINSDIR");
     let Some(root) = cx
         .try_global::<Plugins>()
@@ -1451,6 +1456,166 @@ pub(crate) fn run_menu(
     }
     cx.open_with_system(&root);
     crate::commands::done()
+}
+
+/// Settings › Import › Import plugin(s)... (`IDM_SETTING_IMPORTPLUGIN`, `NppCommands.cpp:3429-3447`)
+/// for one chosen folder: Notepad++ copies each chosen DLL into `plugins\<name>\`
+/// (`addNppPlugins`, `Notepad_plus.cpp:7298-7343`); Tessera copies a plugin folder into
+/// `plugins/<name>` of the settings folder `settings`, through its door (PLUG-DIR-1). The folder
+/// must be a valid plugin with a name the plugins folder lists; a link or special file anywhere
+/// in it is refused before anything is written, and so is a name already there. Each entry goes
+/// in exclusively, the manifest last, so a copy cut short is listed as not valid. Nothing is
+/// enabled or started. Returns the name.
+pub(crate) fn import(
+    settings: &safe_save::settings::Root,
+    source: &Path,
+) -> anyhow::Result<String> {
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.starts_with('.'))
+        .filter(|name| {
+            !folder::RESERVED
+                .iter()
+                .any(|reserved| reserved.eq_ignore_ascii_case(name))
+        })
+        .with_context(|| {
+            format!(
+                "{} is not a name the plugins folder lists",
+                source.display()
+            )
+        })?
+        .to_owned();
+    folder::read_plugin(source)
+        .with_context(|| format!("{} is not a Tessera plugin", source.display()))?;
+    let tree = folder::read_tree(source)?;
+    let plugins = Path::new("plugins");
+    let dir = plugins.join(&name);
+    settings.create_dir(plugins)?;
+    if !settings.create_dir(&dir)? {
+        anyhow::bail!("a plugin named {name} is already installed");
+    }
+    let manifest = Path::new("plugin.toml");
+    let (last, entries): (Vec<_>, Vec<_>) = tree.into_iter().partition(
+        |entry| matches!(entry, folder::TreeEntry::File { path, .. } if path == manifest),
+    );
+    for entry in entries.into_iter().chain(last) {
+        let written = match entry {
+            folder::TreeEntry::Folder(path) => settings.create_dir(&dir.join(&path))?,
+            folder::TreeEntry::File {
+                path,
+                bytes,
+                executable,
+            } => {
+                let rel = dir.join(&path);
+                let seeded = if executable {
+                    settings.seed_executable(&rel, &bytes)?
+                } else {
+                    settings.seed(&rel, &bytes)?
+                };
+                seeded == safe_save::settings::Seeded::Written
+            }
+        };
+        if !written {
+            anyhow::bail!("{} appeared while {name} was imported", dir.display());
+        }
+    }
+    Ok(name)
+}
+
+/// [`import`] for each chosen folder, then the plugins folder read again: each imported plugin is
+/// listed disabled, and an enable record left for its name (a folder deleted outside Tessera)
+/// is dropped, so nothing runs until the user enables it in Plugins Admin (PLUG-ENABLE-1).
+/// Returns the folders imported and those refused, with why.
+pub(crate) fn import_folders(
+    paths: &[PathBuf],
+    cx: &mut App,
+) -> (Vec<String>, Vec<(PathBuf, anyhow::Error)>) {
+    let mut refused = Vec::new();
+    let Some(root) = cx
+        .try_global::<Plugins>()
+        .map(|plugins| plugins.root.clone())
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let door = root
+        .parent()
+        .context("the plugins folder has no settings folder")
+        .and_then(|settings| Ok(safe_save::settings::Root::open(settings)?));
+    let door = match door {
+        Ok(door) => door,
+        Err(e) => {
+            let reason = e.to_string();
+            let refused = paths
+                .iter()
+                .map(|p| (p.clone(), anyhow!("{reason}")))
+                .collect();
+            return (Vec::new(), refused);
+        }
+    };
+    let mut imported = Vec::new();
+    for path in paths {
+        match import(&door, path) {
+            Ok(name) => imported.push(name),
+            Err(e) => refused.push((path.clone(), e)),
+        }
+    }
+    cx.update_global::<Plugins, _>(|plugins, _| plugins.rescan());
+    for name in &imported {
+        if cx.global::<Plugins>().enabled.lists(name)
+            && let Err(e) = disable(name, cx)
+        {
+            log::warn!("plugins: {name}: {e}");
+        }
+    }
+    crate::menus::refresh(cx);
+    (imported, refused)
+}
+
+/// Settings › Import › Import plugin(s)...: the native panel, folders only, several at once, then
+/// [`import_folders`]. Notepad++ then asks for a restart (`NppCommands.cpp:3436-3445`); Tessera
+/// names Plugins Admin, where an imported plugin is enabled.
+pub(crate) fn import_command(window: &mut Window, cx: &mut Context<Workspace>) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: true,
+        prompt: Some("Import".into()),
+    });
+    cx.spawn_in(window, async move |_, cx| {
+        let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
+            return anyhow::Ok(());
+        };
+        let (imported, refused) = cx.update(|_, cx| import_folders(&paths, cx))?;
+        let mut detail = Vec::new();
+        if !imported.is_empty() {
+            detail.push(format!(
+                "Imported {}. Enable it in Plugins Admin to run it.",
+                imported.join(", ")
+            ));
+        }
+        detail.extend(
+            refused
+                .iter()
+                .map(|(path, why)| format!("{}: {why:#}", path.display())),
+        );
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                if refused.is_empty() {
+                    PromptLevel::Info
+                } else {
+                    PromptLevel::Warning
+                },
+                "Import plugin(s)",
+                Some(&detail.join("\n")),
+                &["OK"],
+                cx,
+            )
+        })?;
+        answer.await.ok();
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Enables `folder`: copies its folder into the private store and hashes the copy's tree and

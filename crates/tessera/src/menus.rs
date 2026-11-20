@@ -88,8 +88,9 @@ pub struct MenuState {
     pub recording: bool,
     /// The current macro has steps.
     pub has_macro: bool,
-    /// View › Show Symbol's checks: Show Space and Tab, Show End of Line, Show All Characters.
-    pub symbols: [bool; 3],
+    /// View › Show Symbol's checks: Show Space and Tab, Show End of Line, Show All Characters,
+    /// Show Non-Printing Characters, Show Control Characters & Unicode EOL, Show Wrap Symbol.
+    pub symbols: [bool; 6],
     /// Both views are shown: the sync items need them (`checkSyncState`, Notepad_plus.cpp:2864-2866).
     pub two_views: bool,
     /// Synchronize Across Views, Vertical and Horizontal Scrolling's checks (VIEW-SYNC-1).
@@ -155,7 +156,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         always_on_top: false,
         recording: false,
         has_macro: false,
-        symbols: [false; 3],
+        symbols: [false, false, false, false, true, false],
         two_views: workspace.panes().len() >= 2,
         sync: [false; 3],
         monitoring: workspace
@@ -216,6 +217,9 @@ pub fn refresh(cx: &mut App) {
                     crate::commands::space_and_tab_shown(cx),
                     crate::commands::end_of_line_shown(cx),
                     crate::commands::all_characters_shown(cx),
+                    crate::commands::npc_shown(),
+                    crate::commands::cc_uni_eol_shown(),
+                    crate::commands::wrap_symbol_shown(),
                 ];
                 (state.udls, state.language) = crate::highlight::language_menu(buffer, cx);
                 state
@@ -677,6 +681,9 @@ fn menu_items(
                     "IDM_VIEW_TAB_SPACE" => (state.symbols[0], false),
                     "IDM_VIEW_EOL" => (state.symbols[1], false),
                     "IDM_VIEW_ALL_CHARACTERS" => (state.symbols[2], false),
+                    "IDM_VIEW_NPC" => (state.symbols[3], false),
+                    "IDM_VIEW_NPC_CCUNIEOL" => (state.symbols[4], false),
+                    "IDM_VIEW_WRAP_SYMBOL" => (state.symbols[5], false),
                     "IDM_VIEW_ZOOM_SYNC" => (state.sync[0], !state.two_views),
                     "IDM_VIEW_SYNSCROLLV" => (state.sync[1], !state.two_views),
                     "IDM_VIEW_SYNSCROLLH" => (state.sync[2], !state.two_views),
@@ -1341,30 +1348,10 @@ mod tests {
     fn missing_reason(name: &str) -> Option<String> {
         // The M5 rows, by the ticket of docs/specs/m5-commands/plan.md that takes them.
         const M5: &[(&str, &str)] = &[
-            (
-                "IDM_SETTING_IMPORTPLUGIN",
-                "M8: Notepad++ copies DLLs; a Tessera plugin is installed by copying its folder into Open Plugins Folder (10-plugins.md, PLUG-DIR-1)",
-            ),
             ("IDM_VIEW_IN_FIREFOX", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_CHROME", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_EDGE", "M5 ticket 9 (Run)"),
-            (
-                "IDM_VIEW_HIDELINES",
-                "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",
-            ),
             // Plan, Findings 1: the 13 rows left without vendoring a Zed crate.
-            (
-                "IDM_VIEW_TAB_COLOUR_",
-                "Tab colours need a tint hook in Zed's tab bar (vendoring `workspace`)",
-            ),
-            (
-                "IDM_VIEW_NPC",
-                "Zed always draws invisibles its own way (vendoring `editor`)",
-            ),
-            (
-                "IDM_VIEW_WRAP_SYMBOL",
-                "Zed draws no wrap symbol (vendoring `editor`)",
-            ),
             ("IDM_EDIT_RTL", "Right-to-left needs GPUI text layout"),
             ("IDM_EDIT_LTR", "Right-to-left needs GPUI text layout"),
         ];

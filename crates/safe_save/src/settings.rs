@@ -267,11 +267,25 @@ impl Root {
     /// `bytes` as the file `rel` only when no entry is there: the new file goes in with an
     /// exclusive rename, so an entry that appears meanwhile, of any kind, is kept.
     pub fn seed(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
+        self.seed_mode(rel, bytes, false)
+    }
+
+    /// [`Root::seed`] for a program (an imported plugin's, PLUG-DIR-1): the create mode with
+    /// execute added wherever it reads.
+    pub fn seed_executable(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
+        self.seed_mode(rel, bytes, true)
+    }
+
+    fn seed_mode(&self, rel: &Path, bytes: &[u8], executable: bool) -> Result<Seeded> {
         let path = self.path.join(rel);
         let (folder, name) = self.folder_of(rel)?;
         let staged = Staged::new(&folder, bytes, &path, rel)?;
+        let mut mode = create_mode(&folder).map_err(|code| Error::code(&path, code))?;
+        if executable {
+            mode |= (mode & 0o444) >> 2;
+        }
         staged
-            .chmod(create_mode(&folder).map_err(|code| Error::code(&path, code))?)
+            .chmod(mode)
             .map_err(|code| Error::code(&path, code))?;
         at(Step::Rename, rel);
         match staged.rename(&name, libc::RENAME_EXCL) {

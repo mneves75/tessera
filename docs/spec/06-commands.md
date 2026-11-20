@@ -343,10 +343,65 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   `config.xml`.
 - Departures: a CR LF break is one label "CRLF", where Scintilla draws two blobs, CR and LF; the
   label is Zed's small rounded inlay with a gap before it, in the theme's muted colour, not the
-  "EOL custom color" style (`ScintillaEditView.cpp:1656-1699`). Notepad++'s All Characters also
-  sets Show Non-Printing Characters and Show Control Characters & Unicode EOL; Tessera draws
-  neither (their rows stay missing), so its All Characters is Space and Tab with End of Line.
-  Every redraw reads the whole document, which a very large file will feel while marks are shown.
+  "EOL custom color" style (`ScintillaEditView.cpp:1656-1699`). Every redraw reads the whole
+  document, which a very large file will feel while marks are shown.
+
+## Non-printing characters and the wrap symbol (VIEW-NPC-1, VIEW-WRAPSYM-1)
+
+- **Show Non-Printing Characters** (`NppCommands.cpp:2606-2625`) and **Show Control Characters &
+  Unicode EOL** (`:2628-2663`) flip their checks and redraw every view; All Characters' check
+  follows them (`allChecked`), and All Characters sets both. Scintilla draws each character of
+  `g_nonPrintingChars` (`ScintillaEditView.cpp:279-329`: NBSP, the fixed-width spaces, ZWSP and
+  the joiners, the bidi and format marks, BOM) as its abbreviation while Non-Printing is on, and
+  as its glyph otherwise (`showNpc`, `:3395-3428`); each of `g_ccUniEolChars` (`:208-277`: C0
+  except tab, LF and CR, DEL, C1, NEL, LS and PS) as its abbreviation while Control Characters is
+  on, and as nothing otherwise (`showCcUniEol`, `:3430-3473`). Defaults: Non-Printing off,
+  Control Characters on (`Parameters.h:931-936`). `npp_core::symbols::drawn` holds both tables;
+  the vendored `editor`'s representations hook (`invisibles.rs`) asks it before Zed's own choice,
+  so a control character shows its name, not Zed's control picture. A character Tessera draws
+  no label for keeps Zed's choice: an invisible one stays a visible placeholder. Bidi controls
+  and tag characters are always their labels (CFG-DEV-9, `always_shown`), and any character the
+  hook answers for is drawn even inside a grapheme, as Scintilla's representations are. Tests
+  `characters_are_drawn_as_notepad_plus_plus_represents_them`,
+  `bidi_controls_and_tags_are_always_shown`,
+  `non_printing_characters_are_drawn_as_notepad_plus_plus_draws_them`.
+- **Show Wrap Symbol** (`NppCommands.cpp:2747-2752`) flips `SC_WRAPVISUALFLAG_END`
+  (`ScintillaEditView.h:500-503`): with word wrap on, each row that continues on the next ends in
+  a wrap mark near the right border. The vendored `editor`'s `WrapIndicator` hook (`element.rs`)
+  hands Tessera each such row; Tessera paints ↵ there in the theme's invisibles colour. Off at
+  launch. Test `the_wrap_symbol_is_drawn_at_each_wrapped_row`.
+- The three are view state: `tessera-cli run` performs them, plugins may not. The checks last the
+  session and are the process's (the editor's hooks have no app context).
+- Departures: an abbreviation is drawn as Zed draws an invisible, the label in a hint-coloured
+  box, not Scintilla's blob in the "Non-printing characters custom color" style; with
+  Non-Printing off, a no-break space and the other non-printing characters keep Zed's
+  placeholder, not their plain glyph, and bidi controls and tags stay labelled (CFG-DEV-9)
+  (`setNpcAndCcUniEOL`, `:1704`); Preferences' Codepoint and Ctrl+Shift+? modes and "Apply to
+  C0, C1 & Unicode EOL" (`_npcMode`, `_npcIncludeCcUniEol`) are not read; the wrap mark is ↵,
+  where Scintilla draws its own bent arrow.
+
+## Tab colours (VIEW-TABCOL-1)
+
+- **View › Tab › Apply Color 1–5** and **Remove Color** (`NppCommands.cpp:1307-1325`) give the
+  active tab of the active view one of five colours, or none; each tab of each view holds its
+  own (`DocTabView::setIndividualTabColour`), so a document's clone in the other view keeps its
+  own colour. The tab bar draws it as `TabBar::drawItem` does (`TabBar.cpp:1535-1600`): an
+  inactive tab is filled with the hue (`getIndividualTabColor(.., false)`), the active tab keeps
+  its background and its top bar takes the saturated hue (lightness 140, saturation +30; dark
+  146 and +100; `Parameters.cpp:9440-9466`). The hues are the `bgColor` of the styles' "Tab color
+  1"–"5" ("Tab color dark mode 1"–"5" for the dark styles, `stylers.model.xml:2019-2028`;
+  `initTabCustomColors`, `Parameters.cpp:9361-9426`), else `Parameters.h:1864-1865`'s, converted
+  with the shell's 0–240 HLS (`npp_core::theme::Hls`). The colour is kept in session.xml's
+  `tabColourId` (03-editing.md).
+- Zed's tab sets its own background, so Tessera vendors `ui` (`Tab::tint`) and `workspace`
+  (`Pane::render_tab` asks the `TabTint` global) with one hook each (portability ledger).
+- They are view state: `tessera-cli run` performs them (ADR 0021) and plugins may not
+  (`plugins::PLUGIN_COMMANDS`).
+- Departures: Notepad++'s top bar uses the unsaturated hue when its view is not focused, and its
+  hovered inactive tab is drawn lighter; Tessera's bar is always saturated and Zed's hover is
+  kept. The Document List's colour (`setItemColor`) is not drawn. Tests
+  `tab_colours_tint_inactive_tabs_and_bar_the_active_one`, `tab_colours_come_from_the_styles`,
+  `a_saturated_tab_colour_and_the_default_hues`, `load_session_restores_view_state`.
 
 ## Summary (VIEW-SUM-1)
 

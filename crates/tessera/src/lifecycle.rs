@@ -514,6 +514,9 @@ fn current_session(lifecycle: Option<&Lifecycle>, cx: &mut App) -> Session {
                     continue;
                 }
                 let mut entry = FileEntry::new(name);
+                // `getIndividualTabColourId` (Notepad_plus.cpp:6642), -1 for none.
+                entry.tab_colour = crate::commands::tab_colours::colour(editor.entity_id(), cx)
+                    .map_or(-1, |colour| colour as i32);
                 entry.marks = marks.into_iter().map(|row| row as u64).collect();
                 entry.folds = folds;
                 entry.position.first_visible_line = first_visible_line;
@@ -726,6 +729,11 @@ async fn open_session(
             .await;
         let Some(editor) = editor else { continue };
         placed[view].push(editor.clone());
+        // `setIndividualTabColour` (NppIO.cpp:2623, :2763); out of range is none.
+        let colour = usize::try_from(entry.tab_colour).ok();
+        cx.update(|_, cx| {
+            crate::commands::tab_colours::set_colour(editor.entity_id(), colour, cx)
+        })?;
         if cloned {
             restore_position(&editor, &buffer, entry, cx)?;
             continue;
@@ -1786,11 +1794,13 @@ mod tests {
         first.folds = vec![2];
         first.position.first_visible_line = 23;
         first.lang = udl.clone();
+        first.tab_colour = 3;
         session.main_view.files = vec![first];
-        session.sub_view.files = vec![
-            FileEntry::new(b.to_string_lossy()),
-            FileEntry::new(a.to_string_lossy()),
-        ];
+        let mut second = FileEntry::new(b.to_string_lossy());
+        second.tab_colour = 0;
+        let mut clone = FileEntry::new(a.to_string_lossy());
+        clone.tab_colour = 7;
+        session.sub_view.files = vec![second, clone];
         session.active_view = 1;
         let file = rig.settings.path().join("work.session");
         std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
@@ -1851,6 +1861,19 @@ mod tests {
             lang,
             (Some(npp_core::formats::langs::LangType::User), Some(udl))
         );
+        // VIEW-TABCOL-1: each tab's `tabColourId`, per view; 7 is out of range, so none.
+        let colour = |editor: &Entity<Editor>, cx: &mut TestAppContext| {
+            cx.update(|cx| crate::commands::tab_colours::colour(editor.entity_id(), cx))
+        };
+        assert_eq!(colour(&editor, cx), Some(3));
+        assert_eq!(colour(&panes[1].0[0], cx), Some(0));
+        assert_eq!(colour(&panes[1].0[1], cx), None);
+        let written = cx.update(|cx| current_session(None, cx));
+        let ids = |view: &npp_core::formats::session::View| -> Vec<i32> {
+            view.files.iter().map(|entry| entry.tab_colour).collect()
+        };
+        assert_eq!(ids(&written.main_view), [-1, 3]);
+        assert_eq!(ids(&written.sub_view), [0, -1]);
     }
 
     /// With *Remember current session* off nothing is restored (`Notepad_plus_Window.cpp:185`).

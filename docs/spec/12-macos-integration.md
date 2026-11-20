@@ -340,14 +340,22 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   a macOS window can leave full screen by its own button, so the command always leaves
   Distraction Free and leaves full screen only if still in it. Test
   `distraction_free_combines_full_screen_and_post_it`.
-- View › Hide Lines (`NppCommands.cpp:2758-2762`, `ScintillaEditView.cpp:4126-4148`) is not
-  performed. Notepad++ hides lines with markers of its own: Delete or Backspace beside them
-  removes one character (`Editor.cxx:2418`), Unfold All hides them again after expanding
-  (`ScintillaEditView.cpp:2702`), and margin arrows reveal them (4211). Zed v1.28.1 has no such
-  hiding: a fold and a replace block both delete the hidden range as a unit
-  (`Z/editor/src/editor.rs:5325`; probed 2026-11-16, a replace block on Backspace too), and Unfold
-  All opens folds. Test `an_edit_beside_hidden_lines_removes_one_character` guards a future
-  implementation.
+- **VIEW-HIDE-1.** View › Hide Lines (`NppCommands.cpp:2758-2762`, `hideLines`,
+  `ScintillaEditView.cpp:4126-4209`) hides the lines from the selection's start to its end, never
+  the document's first or last line, and nothing in a document of fewer than three lines; a new
+  section touching or overlapping another becomes one with it (4170-4202). Tessera folds each
+  section's text alone, from its first line's start to its last line's end, behind a placeholder
+  of its own (`commands/hide_lines.rs`), so the breaks around it stay outside the fold and Delete
+  or Backspace beside it removes one character, as Scintilla's hidden lines do (`Editor.cxx:2418`;
+  Zed deletes a fold as a unit, `Z/editor/src/editor.rs:5325`). The section's anchors follow edits
+  inside it and beside it. Unfold All and Zed's fold toggles leave a section hidden, as Notepad++
+  hides marked lines again after Unfold All (2702); a click on the placeholder reveals that
+  section, as the margin arrows do (4211). A view command: `tessera-cli run` performs it, plugins
+  may not. Tests `hidden_lines_stay_hidden_until_revealed`,
+  `an_edit_beside_hidden_lines_removes_one_character`. Departures: a section shows as one line
+  holding "⋯", where Scintilla removes the lines and marks the lines around them in the margin;
+  lines with no text at all cannot be folded and stay shown; sections last the session and are
+  not written to `session.xml`.
 
 ### MAC-CHROME-3 — Status bar (M2a chrome)
 

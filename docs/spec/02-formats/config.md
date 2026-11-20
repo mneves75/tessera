@@ -127,6 +127,11 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   ftps, sftp and mailto links at once; other links are asked about first, and a `file://` link to
   a folder, an application, a program or a file macOS runs or follows when opened (`.command`,
   `.webloc` and the other types listed there) is refused (EDIT-URL-1 in [03-editing.md](../03-editing.md)).
+- **CFG-DEV-9.** Show Non-Printing Characters (`_npcShow`) does not hide a bidi control (U+061C,
+  U+200E, U+200F, U+202A-202E, U+2066-2069) or a Unicode tag character (U+E0000-E007F): they are
+  always drawn as their abbreviation ("TAG" for a tag), against Trojan Source (CVE-2021-42574);
+  a character Tessera gives no label keeps Zed's visible placeholder rather than Scintilla's
+  plain glyph (VIEW-NPC-1 in [06-commands.md](../06-commands.md)).
 - `DockingManager` is kept as written: Tessera has no docking panels to write it from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.

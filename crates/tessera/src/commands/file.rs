@@ -29,6 +29,7 @@ pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_FILE_SAVECOPYAS",
     "IDM_FILE_DELETE",
     "IDM_FILE_OPENFOLDERASWORKSPACE",
+    "IDM_FILE_CONTAININGFOLDERASWORKSPACE",
     "IDM_EDIT_TOGGLESYSTEMREADONLY",
     "IDM_FILE_RENAME",
     "IDM_FILE_LOADSESSION",
@@ -49,6 +50,10 @@ pub(crate) fn run(
         // NppCommands.cpp:325-359
         "IDM_FILE_OPENFOLDERASWORKSPACE" => {
             crate::panels::folder_workspace::open_folder(window, cx)
+        }
+        // NppCommands.cpp:273-295
+        "IDM_FILE_CONTAININGFOLDERASWORKSPACE" => {
+            crate::panels::folder_workspace::open_containing_folder(workspace, window, cx)
         }
         "IDM_FILE_SAVECOPYAS" => return save_a_copy_as(workspace, window, cx),
         "IDM_FILE_DELETE" => return move_to_trash(workspace, window, cx),

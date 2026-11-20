@@ -13,17 +13,20 @@ mod edit;
 mod file;
 mod hash;
 mod help;
+mod hide_lines;
 mod instance;
 mod language;
 mod macros;
 mod monitoring;
 mod path_completion;
 mod print;
+mod representations;
 mod run;
 mod search;
 mod settings;
 mod symbols;
 mod sync;
+pub(crate) mod tab_colours;
 mod tools;
 mod view;
 mod window;
@@ -123,6 +126,11 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (file::STAYS_IN, file::REACHES_OUT, file::run),
     (hash::STAYS_IN, hash::REACHES_OUT, hash::run),
     (help::STAYS_IN, help::REACHES_OUT, help::run),
+    (
+        hide_lines::STAYS_IN,
+        hide_lines::REACHES_OUT,
+        hide_lines::run,
+    ),
     (instance::STAYS_IN, instance::REACHES_OUT, instance::run),
     (language::STAYS_IN, language::REACHES_OUT, language::run),
     (macros::STAYS_IN, macros::REACHES_OUT, macros::run),
@@ -142,11 +150,21 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
         crate::plugins::run_menu,
     ),
     (print::STAYS_IN, print::REACHES_OUT, print::run),
+    (
+        representations::STAYS_IN,
+        representations::REACHES_OUT,
+        representations::run,
+    ),
     (run::STAYS_IN, run::REACHES_OUT, run::run),
     (search::STAYS_IN, search::REACHES_OUT, search::run),
     (settings::STAYS_IN, settings::REACHES_OUT, settings::run),
     (symbols::STAYS_IN, symbols::REACHES_OUT, symbols::run),
     (sync::STAYS_IN, sync::REACHES_OUT, sync::run),
+    (
+        tab_colours::STAYS_IN,
+        tab_colours::REACHES_OUT,
+        tab_colours::run,
+    ),
     (tools::STAYS_IN, tools::REACHES_OUT, tools::run),
     (view::STAYS_IN, view::REACHES_OUT, view::run),
     (window::STAYS_IN, window::REACHES_OUT, window::run),
@@ -156,6 +174,9 @@ pub(crate) use edit::begin_select_mode;
 pub(crate) use instance::apply_command_line;
 pub(crate) use macros::{after_command, before_command, macro_saved, play_saved_macro};
 pub(crate) use monitoring::monitored;
+#[cfg(test)]
+pub(crate) use representations::exclusive as representations_exclusive;
+pub(crate) use representations::{cc_uni_eol_shown, npc_shown, wrap_symbol_shown};
 pub(crate) use run::run_saved_command;
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use sync::checks as sync_checks;
@@ -167,6 +188,8 @@ pub(crate) fn init(cx: &mut gpui::App) {
     symbols::init(cx);
     sync::init(cx);
     macros::init(cx);
+    tab_colours::init(cx);
+    representations::init(cx);
 }
 
 /// Whether View › Show Symbol › Show Space and Tab is on.

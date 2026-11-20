@@ -301,6 +301,8 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - `seed(rel, bytes)` is the same, staged `0600` and given the create mode, with
     `RENAME_EXCL`: an entry that is there, or appears in
     between, is kept (`Seeded::Kept`). A volume without the exclusive rename refuses the seed.
+    `seed_executable(rel, bytes)` adds execute to the create mode wherever it reads, for an
+    imported plugin's programs (10-plugins.md, PLUG-DIR-1).
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.
   - `holds(rel, source)` tells whether the entry, not followed and with one name, is the very
@@ -446,13 +448,16 @@ session never lands on an open document. Both directions also carry, as Notepad+
 - folds (`<Fold>`, the folded header lines; `Notepad_plus.cpp:6654-6661`, `setHeaderLineState`,
   `NppIO.cpp:2594-2602`), Zed's crease on each line;
 - a UDL's name in `lang` (`NppIO.cpp:2565-2620`);
+- `tabColourId`, each tab's colour in its view (`getIndividualTabColourId`,
+  `Notepad_plus.cpp:6642`; `setIndividualTabColour`, `NppIO.cpp:2623`, `:2763`), -1 or out of
+  range for none (06-commands.md VIEW-TABCOL-1);
 - the sub view: its files open in the window's second pane, split off the first when needed, and
   a file also in the main view is cloned there (`NppIO.cpp:2660-2795`); each view's active tab and
   the active view come back (`:2797-2817`).
 
 Zed cannot express, so neither direction carries them: `xOffset` and `scrollWidth` (pixels;
 Tessera keeps Zed's horizontal scroll), `wrapCount`, `selMode` (Zed keeps no column-selection
-mode), the `map*` Document Map position, `tabColourId`, `RTL`, `tabPinned` and `userReadOnly`.
+mode), the `map*` Document Map position, `RTL`, `tabPinned` and `userReadOnly`.
 A bookmark of an untitled document is not kept, since Zed keeps bookmarks of files only.
 Notepad++'s multi-instance setting, which can load a session in a new instance
 (`NppIO.cpp:2890-2900`), is VIEW-MOVE-1's. Tests: `save_session_writes_the_open_files`,

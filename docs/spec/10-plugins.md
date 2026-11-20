@@ -23,9 +23,24 @@ Every read is bounded (manifest 64 KiB, enable record 1 MiB, executable hashed u
 no symbolic link is followed: not the plugins folder, a plugin folder, a folder on the way to the
 executable, the manifest or the executable. A folder that fails is listed in Plugins Admin with
 its reason and never starts. A folder name is 1–63 bytes (`menuItemSize`,
-`MISC/PluginsManager/PluginInterface.h:51`). Notepad++'s *Import plugin(s)* copies DLLs; a Tessera
-plugin is installed by copying its folder in (*Open Plugins Folder*, `NppCommands.cpp:3488-3496`,
-which Tessera performs, making the folder when missing). Tests: `folder::tests::*`.
+`MISC/PluginsManager/PluginInterface.h:51`). A plugin is installed by copying its folder in, by
+hand (*Open Plugins Folder*, `NppCommands.cpp:3488-3496`, which Tessera performs, making the
+folder when missing) or with *Settings › Import › Import plugin(s)...*
+(`IDM_SETTING_IMPORTPLUGIN`, `NppCommands.cpp:3429-3447`). Notepad++'s import copies each chosen
+DLL into `plugins\<name>\` (`addNppPlugins`, `Notepad_plus.cpp:7298-7343`) and asks for a
+restart. Tessera's asks for folders, several at once; each must be a valid plugin whose name the
+folder lists (not a dot name, `Config` or `disabled`), and is read whole under the enable bounds
+with no link followed: a link or special file anywhere in it refuses it before anything is
+written. It is copied to `plugins/<name>` through the settings door (03-editing.md): the folder
+is made there and must be new, so an installed name is refused and left as it was; each entry
+goes in by an exclusive rename, executables keeping an execute bit, the manifest last, so a copy
+cut short is listed as not valid. The imported plugin is listed disabled; an enable record left
+for its name (a folder deleted outside Tessera) is dropped with its private copy; nothing starts
+until the user enables it in Plugins Admin (PLUG-ENABLE-1). The command names Plugins Admin in
+place of the restart message, and `tessera-cli run` refuses it. Tests: `folder::tests::*`,
+`import_copies_a_plugin_folder_and_refuses_links_and_taken_names`,
+`an_imported_plugin_is_listed_disabled_and_starts_nothing`,
+`an_executable_seed_can_run_and_keeps_what_is_there`.
 
 ## PLUG-ENABLE-1 — Installed is not enabled
 
