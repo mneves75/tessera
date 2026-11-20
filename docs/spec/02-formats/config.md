@@ -289,25 +289,25 @@ field changes in Tessera.
 | langsExcluded | `gr11` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
 | langsExcluded | `gr12` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
 | langsExcluded | `langMenuCompact` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| Print | `lineNumber` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `formFeedPageBreak` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `printOption` | 0–3, else kept | `3` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `lineNumber` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6717` | `:7938` | applied: line numbers print while the line-number margin shows and this is `yes` (FILE-PRINT-1, `print_options_come_from_config_xml`) |
+| Print | `formFeedPageBreak` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6717` | `:7938` | applied: a form feed ends its printed page (FILE-PRINT-1, `print_options_come_from_config_xml`) |
+| Print | `printOption` | 0–3, else kept | `3` | `Parameters.cpp:6717` | `:7938` | applied: the printed colours: screen, inverted light, black on white or colour on white (FILE-PRINT-1, `printed_colours_are_the_documents_styles`) |
 | Print | `headerLeft` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
 | Print | `headerMiddle` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
 | Print | `headerRight` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
 | Print | `footerLeft` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
 | Print | `footerMiddle` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
 | Print | `footerRight` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
-| Print | `headerFontName` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `headerFontStyle` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `headerFontSize` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `footerFontName` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `footerFontStyle` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `footerFontSize` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `margeLeft` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `margeRight` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `margeTop` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `margeBottom` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `headerFontName` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed header's font, Arial when empty (FILE-PRINT-2, `print_options_come_from_config_xml`) |
+| Print | `headerFontStyle` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | applied: the printed header's bold and italic bits (FILE-PRINT-2, `print_options_come_from_config_xml`) |
+| Print | `headerFontSize` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | applied: the printed header's size, 9 points when 0 (FILE-PRINT-2, `print_options_come_from_config_xml`) |
+| Print | `footerFontName` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed footer's font, Arial when empty (FILE-PRINT-2, `print_options_come_from_config_xml`) |
+| Print | `footerFontStyle` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | applied: the printed footer's bold and italic bits (FILE-PRINT-2, `print_options_come_from_config_xml`) |
+| Print | `footerFontSize` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | applied: the printed footer's size, 9 points when 0 (FILE-PRINT-2, `print_options_come_from_config_xml`) |
+| Print | `margeLeft` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | applied: the printed page's left margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`) |
+| Print | `margeRight` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | applied: the printed page's right margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`) |
+| Print | `margeTop` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | applied: the printed page's top margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`) |
+| Print | `margeBottom` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | applied: the printed page's bottom margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`) |
 | Backup | `action` | 0–2, else kept | `0` | `Parameters.cpp:6751` | `:7945` | applied: `action` 1 copies the file a Save replaces to `<name>.bak` beside it, 2 to `nppBackup/<name>.<time>.bak`, into `dir` when `useCustumDir` (FILE-BACKUP-1, `NppIO.cpp:1794-1877`; `names_and_folders`, `a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`) |
 | Backup | `useCustumDir` | `yes`/`no`, else no | `no` | `Parameters.cpp:6751` | `:7945` | applied: `action` 1 copies the file a Save replaces to `<name>.bak` beside it, 2 to `nppBackup/<name>.<time>.bak`, into `dir` when `useCustumDir` (FILE-BACKUP-1, `NppIO.cpp:1794-1877`; `names_and_folders`, `a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`) |
 | Backup | `dir` | string, absent `` | "" | `Parameters.cpp:6751` | `:7945` | applied: `action` 1 copies the file a Save replaces to `<name>.bak` beside it, 2 to `nppBackup/<name>.<time>.bak`, into `dir` when `useCustumDir` (FILE-BACKUP-1, `NppIO.cpp:1794-1877`; `names_and_folders`, `a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`) |

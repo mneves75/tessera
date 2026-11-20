@@ -1990,7 +1990,10 @@ const EFFECTS: &[(&str, &str)] = &[
         "langsExcluded",
         "kept, no effect yet: the Language menu shows every language",
     ),
-    ("Print", "kept, no effect yet: printing is not performed"),
+    (
+        "Print",
+        "applied: File > Print... and Print Now (FILE-PRINT-1, FILE-PRINT-2)",
+    ),
     (
         "Backup",
         "applied: `action` 1 copies the file a Save replaces to `<name>.bak` beside it, 2 to `nppBackup/<name>.<time>.bak`, into `dir` when `useCustumDir` (FILE-BACKUP-1, `NppIO.cpp:1794-1877`; `names_and_folders`, `a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`)",
@@ -2198,6 +2201,71 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "Print",
         Some("footerRight"),
         "applied: the printed page's header and footer (FILE-PRINT-2)",
+    ),
+    (
+        "Print",
+        Some("lineNumber"),
+        "applied: line numbers print while the line-number margin shows and this is `yes` (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("formFeedPageBreak"),
+        "applied: a form feed ends its printed page (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("printOption"),
+        "applied: the printed colours: screen, inverted light, black on white or colour on white (FILE-PRINT-1, `printed_colours_are_the_documents_styles`)",
+    ),
+    (
+        "Print",
+        Some("headerFontName"),
+        "applied: the printed header's font, Arial when empty (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("headerFontStyle"),
+        "applied: the printed header's bold and italic bits (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("headerFontSize"),
+        "applied: the printed header's size, 9 points when 0 (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("footerFontName"),
+        "applied: the printed footer's font, Arial when empty (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("footerFontStyle"),
+        "applied: the printed footer's bold and italic bits (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("footerFontSize"),
+        "applied: the printed footer's size, 9 points when 0 (FILE-PRINT-2, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("margeLeft"),
+        "applied: the printed page's left margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("margeRight"),
+        "applied: the printed page's right margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("margeTop"),
+        "applied: the printed page's top margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`)",
+    ),
+    (
+        "Print",
+        Some("margeBottom"),
+        "applied: the printed page's bottom margin in millimetres, at least the printer's (FILE-PRINT-1, `print_options_come_from_config_xml`)",
     ),
     (
         "insertDateTime",

@@ -506,9 +506,19 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
   since Notepad++ preselects "Selection" (`PD_SELECTION`, `Printer.cpp:59`, 200-219). Print Now
   takes the printer's defaults with no panel (`PD_RETURNDEFAULT`, 64) and prints the whole
   document.
-- Line numbers print while the line-number margin shows (325-328, 507-508); Tessera follows Zed's
-  `gutter.line_numbers` and starts each line with its document line number, right-aligned to the
-  widest one printed, then two spaces (`npp_core::print::printed_text`).
+- Line numbers print while the line-number margin shows and config.xml's `lineNumber` is `yes`
+  (325-328, 507-508; `Parameters.cpp:6720`): Tessera follows Zed's `gutter.line_numbers` and
+  starts each line with its document line number, right-aligned to the widest one printed, then
+  two spaces (`npp_core::print::printed`).
+- `formFeedPageBreak` (414-435, `Parameters.cpp:6721`): each form feed ends its page and is not
+  printed; what follows it starts the next page, on a line of its own with no number. A form feed
+  first in what is printed, or right after another, starts no page (Scintilla would print the
+  line again). Off, a form feed prints as `␌`, where Scintilla draws its `FF` mnemonic.
+- `printOption` (`SCI_SETPRINTCOLOURMODE`, 333; `EditView.cxx:2114-2126`, 2736-2753): the
+  document's Lexilla styles (STYLE-PAINT-1) print in their colours, bold, italic and underline;
+  0 keeps the screen's colours, 1 inverts each colour's lightness, 2 prints black on white, 3 (the
+  default) the text colours on white. Line numbers print in the line-number style on white. A
+  document in large-file mode, or with no lexer, prints in the Default Style.
 - **FILE-PRINT-2.** The header and footer come from config.xml's `<GUIConfig name="Print">`
   (`headerLeft` … `footerRight`, `Parameters.cpp:6714-6743`) and are empty by default, so nothing
   is printed there. A part that is not empty has its first `$(SHORT_DATE)`, `$(LONG_DATE)` and
@@ -516,21 +526,26 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
   variables expanded into 255 units (`expandNppEnvironmentStrs`); on each page its first
   `$(CURRENT_PRINTING_PAGE)` is the page number (352-356). The dates are the user's region
   format's short and full date and short time (`GetDateFormat`/`GetTimeFormat`, 254-258, read
-  through `NSDateFormatter` as for Insert Date Time). Parts are drawn in the page's margins as
-  `doPrint` draws them (344-470): left parts 5 points in from the left margin, right parts 5
-  points in from the right one, middle parts centered, black. Tests
-  `the_header_and_footer_come_from_config_xml`, `npp_core::print::tests`.
-- Departures: the parts print in AppKit's default 12-point font, not `headerFontName`,
-  `headerFontStyle` and their sizes, and the margins are the print panel's, not config.xml's.
+  through `NSDateFormatter` as for Insert Date Time). The header prints in `headerFontName`
+  (Arial when empty), `headerFontSize` (9 points when 0) and `headerFontStyle`'s bold (1) and
+  italic (2) bits, the footer in its own three (131-168). Parts are drawn as `doPrint` draws them
+  (344-470), black: left parts 5 points in from the text's left edge, middle parts centered on
+  the text, right parts ending at its right edge; the header's bottom half a header line above
+  the text with a line a quarter line above it, the footer's top half a footer line below the
+  text with a line a quarter line below it. Tests `the_header_and_footer_come_from_config_xml`,
+  `print_options_come_from_config_xml`, `npp_core::print::tests`.
+- Margins (105-122, 170-174, 231-234): the printer's unprintable margins, or, when any of
+  `margeLeft`, `margeTop`, `margeRight` and `margeBottom` is not 0, each side's millimetres where
+  wider; the text then starts one and a half footer lines in from each, the band the header and
+  footer print in (`Settings::text_margins`).
 - macOS prints through AppKit's `NSPrintOperation`, which GPUI does not wrap, on an off-screen
-  `NSTextView` in the editor's buffer font and size, black text, fitted to the paper's width. The
-  panel is a sheet on the window. The job is titled with the file name, "Untitled" for an
-  untitled tab.
-- Departures: no syntax colours (`SCI_SETPRINTCOLOURMODE`, 333), no form-feed page breaks
-  (`formFeedPageBreak`, 414-435) and no print margins from config.xml; long lines wrap at the
-  paper's width.
-- Test `print_takes_the_selection_and_print_now_the_document` (the job, in place of AppKit),
-  `npp_core::print::tests`.
+  `NSTextView` in the editor's buffer font and size, fitted to the paper's width. The panel is a
+  sheet on the window. The job is titled with the file name, "Untitled" for an untitled tab.
+- Departures: long lines wrap at the paper's width, where Scintilla wraps by the view's wrap
+  mode; a style's background covers its characters, not the rest of their line; the line numbers
+  take the widest printed number's width, not Scintilla's five digits.
+- Tests `print_takes_the_selection_and_print_now_the_document` (the job, in place of AppKit),
+  `printed_colours_are_the_documents_styles`, `npp_core::print::tests`.
 
 ## Window > Windows... (WIN-DLG-1)
 

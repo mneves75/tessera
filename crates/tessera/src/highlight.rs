@@ -153,7 +153,6 @@ impl Lexed {
 
     /// The runs of `range` that paint differently from Default Style (STYLE-PAINT-2), styled
     /// first as far as the range's end: the whole lex the tests compare paints with.
-    #[cfg(test)]
     pub fn runs(&mut self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         self.document.style_to(range.end)?;
         self.styled_runs(range)
