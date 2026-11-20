@@ -55,6 +55,7 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 | DL-ROW-2 | The rows are the active view's tabs in order, then the other view's | `src/Notepad_plus.cpp:6018-6042` | `the_document_list_lists_switches_sorts_closes_and_hides` |
 | DL-SORT-1 | A header click on another column sorts it up; on the same column it cycles up, down, and the list's own order; up compares the column's text (`lstrcmp`), down reverses it | vfs:41-56, :434-448, :633-669 | `a_header_click_cycles_up_down_and_the_lists_own_order` |
 | DL-PANEL-1 | View > Document List (`IDM_VIEW_DOCLIST`) shows the panel or hides it; the current document's row is selected; a click switches to the document; a middle click closes it; a right click switches to it and shows the tab context menu, whose Close closes it, asking about unsaved changes as the tab's Close does | `src/NppCommands.cpp:1146-1166`, vfs:305-333, :362-420, :603-631, `src/NppNotification.cpp:1026-1112` | `the_document_list_lists_switches_sorts_closes_and_hides` |
+| DL-COLOUR-1 | A row whose tab holds a colour (VIEW-TABCOL-1) is filled across its columns with that colour as an inactive tab shows it (`getIndividualTabColor(.., false)`), the current row too, which keeps a focus frame; Apply Color and Remove Color redraw the row at once | vfs:169-205, vfslv:272-292, `src/NppCommands.cpp:1307-1325` | `a_coloured_tab_fills_its_row` |
 
 ### Deviations
 

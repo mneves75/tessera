@@ -392,7 +392,8 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   1"–"5" ("Tab color dark mode 1"–"5" for the dark styles, `stylers.model.xml:2019-2028`;
   `initTabCustomColors`, `Parameters.cpp:9361-9426`), else `Parameters.h:1864-1865`'s, converted
   with the shell's 0–240 HLS (`npp_core::theme::Hls`). The colour is kept in session.xml's
-  `tabColourId` (03-editing.md).
+  `tabColourId` (03-editing.md). The Document List fills the tab's row with the inactive hue
+  (07-panels, DL-COLOUR-1); the Windows dialog shows none, as in Notepad++ (WIN-DLG-1).
 - Zed's tab sets its own background, so Tessera vendors `ui` (`Tab::tint`) and `workspace`
   (`Pane::render_tab` asks the `TabTint` global) with one hook each (portability ledger).
 - They are view state: `tessera-cli run` performs them (ADR 0021) and plugins may not
@@ -538,6 +539,10 @@ modal (CMD-DIALOG-1), `crates/tessera/src/commands/window.rs`.
 Deviations: ⌘-click adds or removes a row where Windows uses Ctrl-click; Shift-click ranges,
 ⌘A, ⌘C (copy names or paths), type-to-select and the context menu (`IDM_WINDOW_COPY_NAME`,
 `IDM_WINDOW_COPY_PATH`) are not performed yet; the dialog's size and place are not remembered.
+
+The dialog shows no tab colour: Notepad++ fills its list with the default style's colours only
+(wd:767-775) and its custom draw paints selection and hover alone (`ListView.cpp:76-160`), unlike
+the Document List (07-panels, DL-COLOUR-1).
 
 ## Recent Files (FILE-RECENT-1)
 

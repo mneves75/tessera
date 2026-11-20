@@ -33,6 +33,8 @@ struct Entry {
     item: EntityId,
     row: Row,
     current: bool,
+    /// The row's fill: the tab's colour as an inactive tab shows it.
+    colour: Option<gpui::Hsla>,
 }
 
 struct Menu {
@@ -72,7 +74,7 @@ impl DocumentListPanel {
 
     /// `getTaskListInfo` (Notepad_plus.cpp:6018-6042): the active view's tabs in order, then the
     /// other views'. Each row is built from the document's full path, or its tab title when it
-    /// has none.
+    /// has none, and carries its tab's colour (`TaskLstFnStatus::_docColor`).
     fn entries(&self, cx: &App) -> Vec<Entry> {
         let Some(workspace) = self.workspace.upgrade() else {
             return Vec::new();
@@ -105,6 +107,7 @@ impl DocumentListPanel {
                     item: item.item_id(),
                     row: dl::row(&full),
                     current: pane == active_pane && active == Some(item.item_id()),
+                    colour: crate::commands::tab_colours::tint(item.item_id(), false, cx).0,
                 });
             }
         }
@@ -225,6 +228,7 @@ impl Focusable for DocumentListPanel {
 impl Render for DocumentListPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = cx.theme().colors().element_selected;
+        let focus = cx.theme().colors().border_focused;
         let entries = self.shown(cx);
         v_flex()
             .key_context("DocumentList")
@@ -249,7 +253,13 @@ impl Render for DocumentListPanel {
                         h_flex()
                             .id(("dl-row", ix))
                             .gap_2()
+                            // vfs:169-205: a tab colour fills the row, the current one too,
+                            // which keeps its focus frame.
                             .when(entry.current, |this| this.bg(selected))
+                            .when_some(entry.colour, |this, colour| {
+                                this.bg(colour)
+                                    .when(entry.current, |this| this.border_1().border_color(focus))
+                            })
                             .child(cell(entry.row.name, Column::Name))
                             .child(cell(entry.row.ext, Column::Ext))
                             .child(cell(entry.row.path, Column::Path))
@@ -335,6 +345,8 @@ impl Panel for DocumentListPanel {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::super::command;
     use super::*;
 
@@ -351,12 +363,14 @@ mod tests {
         })
     }
 
-    /// DL-PANEL-1: View > Document List shows every open document with its name, extension and
-    /// folder, the current one marked; a click switches to a document; a header click sorts;
-    /// the context menu's Close closes the document; the command hides the shown panel.
-    #[gpui::test]
-    async fn the_document_list_lists_switches_sorts_closes_and_hides(
+    /// A window holding zeta.rs and alpha.txt from a temporary folder, as `main` opens files.
+    async fn window_with_two_files(
         cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        PathBuf,
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        Entity<Workspace>,
     ) {
         let app_state = crate::tests::real_app_state(cx);
         let folder = tempfile::tempdir().expect("temporary folder");
@@ -384,6 +398,17 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        (folder, folder_path, window, workspace)
+    }
+
+    /// DL-PANEL-1: View > Document List shows every open document with its name, extension and
+    /// folder, the current one marked; a click switches to a document; a header click sorts;
+    /// the context menu's Close closes the document; the command hides the shown panel.
+    #[gpui::test]
+    async fn the_document_list_lists_switches_sorts_closes_and_hides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, folder_path, window, workspace) = window_with_two_files(cx).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
 
         let id = command("IDM_VIEW_DOCLIST");
@@ -470,5 +495,53 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(!workspace.read_with(cx, super::super::is_shown::<DocumentListPanel>));
+    }
+
+    /// DL-COLOUR-1 (`VerticalFileSwitcher.cpp:169-205`, `NppCommands.cpp:1307-1325`): a row is
+    /// filled with its tab's colour as an inactive tab shows it, the current row too; a row whose
+    /// tab has none keeps the panel's look, and Remove Color takes the fill off.
+    #[gpui::test]
+    async fn a_coloured_tab_fills_its_row(cx: &mut gpui::TestAppContext) {
+        let (_folder, _path, window, workspace) = window_with_two_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let weak = workspace.downgrade();
+        let panel = cx.update(|window, cx| cx.new(|cx| DocumentListPanel::new(weak, window, cx)));
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .shown(cx)
+                    .into_iter()
+                    .map(|entry| (entry.row.name, entry.item, entry.current, entry.colour))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let listed = rows(cx);
+        assert!(
+            listed.iter().all(|(.., colour)| colour.is_none()),
+            "{listed:?}"
+        );
+        let (zeta, alpha) = (
+            listed.iter().find(|row| row.0 == "zeta").expect("zeta").1,
+            listed.iter().find(|row| row.0 == "alpha").expect("alpha").1,
+        );
+
+        for item in [zeta, alpha] {
+            cx.update(|_, cx| crate::commands::tab_colours::set_colour(item, Some(2), cx));
+            let fill = cx.update(|_, cx| crate::commands::tab_colours::tint(item, false, cx).0);
+            assert!(fill.is_some());
+            let listed = rows(cx);
+            let row = listed.iter().find(|row| row.1 == item).expect("listed");
+            assert_eq!(row.3, fill, "{listed:?}");
+            cx.update(|_, cx| crate::commands::tab_colours::set_colour(item, None, cx));
+        }
+        assert!(
+            listed.iter().any(|row| row.2),
+            "one row is current: {listed:?}"
+        );
+        let listed = rows(cx);
+        assert!(
+            listed.iter().all(|(.., colour)| colour.is_none()),
+            "{listed:?}"
+        );
     }
 }
