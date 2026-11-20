@@ -1972,7 +1972,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "KeepSessionAbsentFileEntries",
-        "kept, no effect yet: a session entry whose file is gone is left out, as with `no`",
+        "applied: `yes` asks once per session load and keeps each missing file as an empty read-only placeholder the session writes back (VIEW-LAUNCH-2, `missing_session_files_become_placeholders_when_kept`)",
     ),
     (
         "DetectEncoding",

@@ -270,6 +270,14 @@ const PROMPTS: &[(&str, &str, Source)] = {
             M(&["WantToOpenHugeFile"]),
         ),
         (
+            "lifecycle.rs",
+            "Session placeholders for missing files",
+            M(&[
+                "FileInaccessibleUserSession",
+                "FileInaccessibleDefaultSessionXml",
+            ]),
+        ),
+        (
             "documents.rs",
             "Encoding change: save first, lose undo",
             M(&["SaveCurrentModifWarning", "LoseUndoAbilityWarning"]),

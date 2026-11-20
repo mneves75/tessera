@@ -456,6 +456,8 @@ struct Document {
     untitled: Option<usize>,
     /// The name File › Rename gave an untitled tab (`NppIO.cpp:2134-2186`), in place of "new N".
     tab_name: Option<String>,
+    /// The missing file a session placeholder stands for (`newPlaceholderDocument`).
+    placeholder: Option<PathBuf>,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
     format: Option<Format>,
     /// The breaks that differ from the EOL mode, each anchored to its `\n`, so edits elsewhere move
@@ -1732,6 +1734,7 @@ impl Documents {
                 place,
                 untitled: None,
                 tab_name: None,
+                placeholder: None,
                 format,
                 exceptions,
                 read_only,
@@ -1864,6 +1867,7 @@ impl Documents {
                 place: None,
                 untitled: None,
                 tab_name: None,
+                placeholder: None,
                 format: Some(Format {
                     mode,
                     code_page: defaults.code_page,
@@ -1950,6 +1954,28 @@ impl Documents {
                 None => document.tab_name = Some(name.to_owned()),
             }
         }
+    }
+
+    /// A session entry whose file is missing becomes Notepad++'s placeholder
+    /// (`newPlaceholderDocument`, `Buffer.cpp:1861-1905`; `checkFileState`, 492-500): an empty,
+    /// clean untitled document whose tab is the file's name, read-only, and written back to the
+    /// session under the file's path.
+    pub(crate) fn make_placeholder(&self, buffer: EntityId, path: &Path) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer)
+            && document.path.is_none()
+        {
+            document.placeholder = Some(path.to_path_buf());
+            document.tab_name = Some(path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ));
+            document.read_only = Some("the file is missing".to_owned());
+        }
+    }
+
+    /// The missing file `buffer` stands for, when it is a session placeholder.
+    pub(crate) fn placeholder(&self, buffer: EntityId) -> Option<PathBuf> {
+        self.lock().documents.get(&buffer)?.placeholder.clone()
     }
 
     /// A snapshot's draft put back at launch (VIEW-LAUNCH-1): `text` replaces the buffer's and

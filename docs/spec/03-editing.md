@@ -524,7 +524,7 @@ safe_save's `rename_bound_*`.
   `NppIO.cpp:2852-2918`, then `loadSession` with snapshot mode off, `NppIO.cpp:2494-2850`): an
   open panel picks one file. Every listed file that exists opens in this window, with its
   language, code page (`encoding`, through Encoding › Character sets) and selection. A missing
-  file is left out (*KeepSessionAbsentFileEntries* off).
+  file is left out, or kept as a placeholder (VIEW-LAUNCH-2).
 
 Tessera: Save Session writes through the door (`crate::fs::write_chosen`), with safe_save and the
 destination bound in the turn its panel returns. A file any document claims is refused, so a
@@ -696,6 +696,16 @@ missing-backup wording. Closing the last window is Quit and runs the same sequen
 - File missing but its payload exists (snapshot mode): open the payload under the stored name
   (an untitled buffer keeps `new N`).
 - Otherwise: a placeholder when *KeepSessionAbsentFileEntries* is on, else the entry is dropped.
+- **VIEW-LAUNCH-2.** Placeholders (`Parameters.cpp:6227`; NppIO.cpp:2499, 2550-2554, 2703-2706;
+  `newPlaceholderDocument`, `Buffer.cpp:1861-1905`; `checkFileState`, 492-500): with
+  *KeepSessionAbsentFileEntries* `yes`, the first missing file of a load asks once,
+  `FileInaccessibleUserSession` (naming the file) for Load Session, `FileInaccessibleDefaultSessionXml`
+  at launch. Yes makes each missing file of that load an empty, clean, read-only document whose tab
+  is the file's name, with the entry's language; Save refuses it, and the session writes it back
+  under the file's path. No drops them all. Departures: the placeholder takes no code page,
+  bookmarks or position from its entry, and it stays empty when the file comes back (Notepad++'s
+  file check would offer to reload it); reopening the file loads it. Test
+  `missing_session_files_become_placeholders_when_kept`.
 - Then restore language, encoding, user read-only, pinned, RTL, tab colour, bookmarks, folds and
   per-view position; a buffer loaded from a payload is dirty.
 - In snapshot mode the launch check (VIEW-EXT-1) compares the stored original timestamp with the
