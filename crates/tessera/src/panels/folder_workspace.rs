@@ -304,11 +304,72 @@ pub(crate) fn open_folder(window: &mut Window, cx: &mut Context<Workspace>) {
     .detach_and_log_err(cx);
 }
 
+/// File > Open Containing Folder > Folder as Workspace (`IDM_FILE_CONTAININGFOLDERASWORKSPACE`,
+/// NppCommands.cpp:273-295, FAW-PANEL-2): the active document's folder becomes a root and the file
+/// is selected in it (`launchFileBrowser`, Notepad_plus.cpp:7752-7824). A document with no file
+/// does nothing. The panel only reads the folder.
+pub(crate) fn open_containing_folder(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let file = workspace
+        .active_item(cx)
+        .and_then(|item| item.project_path(cx))
+        .and_then(|path| workspace.project().read(cx).absolute_path(&path, cx));
+    let Some((file, folder)) =
+        file.and_then(|file| Some((file.clone(), file.parent()?.to_path_buf())))
+    else {
+        return;
+    };
+    add_folder_selecting(workspace, &folder, Some(file), window, cx);
+}
+
 /// Shows the panel and adds `folder` as a root, as `FileBrowser::addRootFolder` does (fb:1047-1089,
 /// FAW-ROOT-1): a folder inside a root is revealed there, and a folder holding a root is refused.
 pub(crate) fn add_folder(
     workspace: &mut Workspace,
     folder: &Path,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    add_folder_selecting(workspace, folder, None, window, cx);
+}
+
+/// Selects `path` in the panel once its root is scanned (`FileBrowser::selectItemFromPath`).
+fn reveal(project: Entity<project::Project>, path: PathBuf, cx: &mut Context<Workspace>) {
+    cx.spawn(async move |_, cx| {
+        let worktree = project.read_with(cx, |project, cx| {
+            project
+                .find_worktree(&path, cx)
+                .map(|(worktree, _)| worktree)
+        });
+        let scanned = worktree.and_then(|worktree| {
+            worktree.read_with(cx, |worktree, _| {
+                worktree.as_local().map(|local| local.scan_complete())
+            })
+        });
+        if let Some(scanned) = scanned {
+            scanned.await;
+        }
+        project.update(cx, |project, cx| {
+            let entry = project
+                .find_project_path(&path, cx)
+                .and_then(|found| project.entry_for_path(&found, cx))
+                .map(|entry| entry.id);
+            if let Some(entry) = entry {
+                cx.emit(project::Event::RevealInProjectPanel(entry));
+            }
+        });
+    })
+    .detach();
+}
+
+/// [`add_folder`], then `select` selected in the panel when given.
+fn add_folder_selecting(
+    workspace: &mut Workspace,
+    folder: &Path,
+    select: Option<PathBuf>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -326,11 +387,22 @@ pub(crate) fn add_folder(
         .collect();
     match add_root(&roots, &folder.to_string_lossy()) {
         AddRoot::Added(root) => {
-            project
-                .update(cx, |project, cx| {
-                    project.find_or_create_worktree(root, true, cx)
-                })
-                .detach_and_log_err(cx);
+            let added = project.update(cx, |project, cx| {
+                project.find_or_create_worktree(root, true, cx)
+            });
+            cx.spawn(async move |workspace, cx| {
+                added.await?;
+                if let Some(path) = select {
+                    workspace.update(cx, |_, cx| reveal(project, path, cx))?;
+                }
+                anyhow::Ok(())
+            })
+            .detach_and_log_err(cx);
+        }
+        AddRoot::AlreadyRoot | AddRoot::InsideRoot(_) if select.is_some() => {
+            if let Some(path) = select {
+                reveal(project, path, cx);
+            }
         }
         AddRoot::AlreadyRoot => {}
         AddRoot::InsideRoot(_) => {
@@ -1102,6 +1174,85 @@ mod tests {
                 .collect()
         });
         assert!(!opened.contains(&finder), "opened {opened:?}");
+    }
+
+    /// FAW-PANEL-2: File > Open Containing Folder > Folder as Workspace adds the current file's
+    /// folder as a root, shows the panel and selects the file; again, it adds no second root; the
+    /// folder is left as it was; a document with no file adds nothing.
+    #[gpui::test]
+    async fn the_containing_folder_becomes_a_root_with_the_file_selected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical").join("dir");
+        std::fs::create_dir_all(dir.join("sub")).expect("mkdir");
+        let file = dir.join("b.txt");
+        std::fs::write(dir.join("a.txt"), "a\n").expect("write");
+        std::fs::write(&file, "b\n").expect("write");
+        let before = tree(&dir);
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let id = command("IDM_FILE_CONTAININGFOLDERASWORKSPACE");
+        assert_eq!(
+            crate::menus::coverage(id),
+            crate::menus::Coverage::Tessera
+        );
+
+        // An empty window: no file, so no root and no panel.
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+        });
+        cx.run_until_parked();
+        assert!(roots(&workspace, cx).is_empty());
+
+        let open = workspace.update_in(cx, |workspace, window, cx| {
+            let options = OpenOptions {
+                visible: Some(OpenVisible::None),
+                ..Default::default()
+            };
+            workspace.open_abs_path(file.clone(), options, window, cx)
+        });
+        open.await.expect("opened");
+        cx.run_until_parked();
+        assert!(roots(&workspace, cx).is_empty());
+
+        let root = dir.to_string_lossy().into_owned();
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FolderPanel>(cx))
+            .expect("the panel is registered");
+        let inner = panel.read_with(cx, |p, _| p.inner().clone());
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+            });
+            let mut selected = None;
+            for _ in 0..300 {
+                cx.run_until_parked();
+                selected = inner.read_with(cx, |inner, cx| {
+                    let path = inner.selected_entry_project_path(cx)?;
+                    project.read(cx).absolute_path(&path, cx)
+                });
+                if selected.as_deref() == Some(file.as_path()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(selected.as_deref(), Some(file.as_path()));
+            assert_eq!(roots(&workspace, cx), std::slice::from_ref(&root));
+            assert!(workspace.read_with(cx, super::super::is_shown::<FolderPanel>));
+        }
+        assert_eq!(tree(&dir), before, "the folder is read only");
     }
 
     /// Opens a window, adds `root` to Folder as Workspace and draws it once `listed` is scanned.
