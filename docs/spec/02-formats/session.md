@@ -267,14 +267,24 @@ and format of every document an editor shows in any window (`has_unsaved_edits()
 read-only buffer's edits count), and writes on a background thread: a new name is reserved with
 an exclusive rename at 0600 (SES-EX-1). `backup/` is opened once a run, made or set to 0700
 then (MAC-REST-1), and its descriptor is held: every payload write, removal and listing is
-relative to it, so a folder put at `backup` mid-run receives nothing.
+relative to it, so a folder put at `backup` mid-run receives nothing. Residual (threat model O1,
+docs/spec/01-architecture.md): a process of the same user that renames `backup/` mid-run leaves
+`session.xml` naming payloads under the old path; it can already rewrite the session itself.
 Every read, write, removal and permission change of `backup/` and `session.xml` goes through
 the settings door (`safe_save::settings::Root`, 03-editing.md), never by path, so a link there
 is refused and never written through. A moment that finds the previous one still writing is skipped.
 A payload is the document's own bytes (SES-SNAP-1), except a code page
 document's, which is its text as UTF-8 (config.md CFG-DEV-10), and its entry records the
-document's mode and EOL mode in `tesseraFormat` (config.md CFG-DEV-12): a format change alone
-writes the payload again and the session, and restore gives the format back; a payload that would not read back
+document's mode and EOL mode in `tesseraFormat` (config.md CFG-DEV-12), and its `encoding` the
+code page the payload was written for, not the document's now: a format change alone writes a
+new payload and the session, and restore gives the format back. A payload that left the session
+(its document clean again, or replaced by one in a new format) is removed only after a session
+that no longer names it is published, so a crash at any point restores from a session whose
+payloads are all there and in the formats it records. A publication that fails is retried at
+the next moment, though no document changed (`a_format_change_keeps_the_named_payload_until_published`,
+`a_failed_publication_is_retried`, `a_session_entry_names_its_payloads_code_page`). A snapshot
+dropped unfinished, the timer stopped under it, frees the next one, and the timer runs each
+snapshot on its own task (`a_snapshot_dropped_unfinished_never_blocks_the_quit`). A payload that would not read back
 as the document's text is not written, and quit then asks about that document
 (`a_code_page_document_snapshots_and_restores_every_character`,
 `quit_asks_about_a_document_its_payload_would_not_give_back`). When a payload was created or deleted, `session.xml` is rewritten after the payloads are on
