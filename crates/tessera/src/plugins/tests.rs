@@ -1050,7 +1050,9 @@ async fn a_pending_open_never_takes_another_windows_tab(cx: &mut TestAppContext)
     assert_eq!(call(cx, "other", "getText", json!({})), theirs);
     // Upper waits in its own relay, so its claim is read from the mark.
     let tab = second
-        .read_with(cx, |multi, cx| active_buffer(multi.workspace().read(cx), cx))
+        .read_with(cx, |multi, cx| {
+            active_buffer(multi.workspace().read(cx), cx)
+        })
         .expect("window")
         .expect("other's tab");
     let owner = cx.update(|_, cx| cx.global::<Plugins>().marks.get(&tab.entity_id()).cloned());
@@ -1063,10 +1065,18 @@ async fn a_pending_open_never_takes_another_windows_tab(cx: &mut TestAppContext)
     assert_eq!(answered(cx, held), json!({"ok": true}));
     assert_eq!(call(cx, "upper", "getText", json!({})), theirs);
     let read = call(cx, "other", "getText", json!({}));
-    assert_eq!(read, json!({"error": NOT_YOURS}), "other took upper's tab: {read}");
+    assert_eq!(
+        read,
+        json!({"error": NOT_YOURS}),
+        "other took upper's tab: {read}"
+    );
     activate(second, cx);
     let read = call(cx, "upper", "getText", json!({}));
-    assert_eq!(read, json!({"error": NOT_YOURS}), "upper took other's tab: {read}");
+    assert_eq!(
+        read,
+        json!({"error": NOT_YOURS}),
+        "upper took other's tab: {read}"
+    );
 }
 
 /// Final review 3, security reviews of 65bac90 and c715d23 (T2): an `openFile` record ends with

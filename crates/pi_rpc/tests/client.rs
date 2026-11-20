@@ -819,8 +819,18 @@ fn agent_files_drop_inherited_acls() {
             (pi_rpc::extension_path(&agent_at(&dir)), 0o600),
         ] {
             let found = fs::symlink_metadata(&path).expect("written");
-            assert_eq!(found.permissions().mode() & 0o777, mode, "{}", path.display());
-            assert_eq!(acl_entries(&path), 0, "{} kept an inherited ACL", path.display());
+            assert_eq!(
+                found.permissions().mode() & 0o777,
+                mode,
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                acl_entries(&path),
+                0,
+                "{} kept an inherited ACL",
+                path.display()
+            );
         }
     }
 }

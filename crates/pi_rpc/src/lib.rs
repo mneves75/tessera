@@ -742,21 +742,6 @@ fn drain_lines(reader: impl Read, mut each: impl FnMut(&[u8], bool)) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    /// Codex review 4: pi's stderr is read a bounded line at a time. A line with no end keeps
-    /// at most [`super::STDERR_LINE_MAX`] bytes, the rest is read and dropped, and the lines after
-    /// it still come.
-    #[test]
-    fn a_stderr_line_with_no_end_is_cut_and_the_drain_goes_on() {
-        let long = vec![b'a'; 4 * super::STDERR_LINE_MAX];
-        let input = [long.as_slice(), b"\nnext\n"].concat();
-        let mut seen = Vec::new();
-        super::drain_lines(input.as_slice(), |line, cut| seen.push((line.len(), cut)));
-        assert_eq!(seen, vec![(super::STDERR_LINE_MAX, true), (4, false)]);
-    }
-}
-
 fn read_stdout(
     stdout: impl Read,
     stdin: &SharedStdin,
@@ -907,4 +892,19 @@ fn cancel(request: &Value, stdin: &SharedStdin, child: &Mutex<Child>) -> Vec<Eve
         log::debug!("pi_rpc: could not cancel dialog: {e}");
     }
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    /// Codex review 4: pi's stderr is read a bounded line at a time. A line with no end keeps
+    /// at most [`super::STDERR_LINE_MAX`] bytes, the rest is read and dropped, and the lines after
+    /// it still come.
+    #[test]
+    fn a_stderr_line_with_no_end_is_cut_and_the_drain_goes_on() {
+        let long = vec![b'a'; 4 * super::STDERR_LINE_MAX];
+        let input = [long.as_slice(), b"\nnext\n"].concat();
+        let mut seen = Vec::new();
+        super::drain_lines(input.as_slice(), |line, cut| seen.push((line.len(), cut)));
+        assert_eq!(seen, vec![(super::STDERR_LINE_MAX, true), (4, false)]);
+    }
 }
