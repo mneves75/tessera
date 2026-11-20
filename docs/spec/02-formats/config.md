@@ -108,6 +108,10 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   quit asks about unsaved work by default (ADR 0015). A file that says `yes`, Notepad++'s own
   among them, turns snapshots on: quit then asks nothing and the unsaved text is restored at
   launch (VIEW-SNAP-1, VIEW-QUIT-1, VIEW-LAUNCH-1 in [03-editing.md](../03-editing.md)).
+- **CFG-DEV-8.** `URL` and `uriCustomizedSchemes`: a double click opens only http, https, ftp,
+  ftps, sftp and mailto links at once; other links are asked about first, and a `file://` link to
+  a folder, an application or a program is refused (EDIT-URL-1 in [03-editing.md](../03-editing.md)).
+  CFG-DEV-7 is taken on another branch.
 - `DockingManager` is kept as written: Tessera has no docking panels to write it from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.

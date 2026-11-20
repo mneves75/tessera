@@ -802,18 +802,31 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   1 and 3 keep the mark hidden (`INDIC_HIDDEN`, `:3703`); `uriCustomizedSchemes` adds schemes.
 - A plain double click on a link (`SCN_DOUBLECLICK` with no modifier,
   `NppNotification.cpp:376-430`, the range's both ends included) puts the caret where the click
-  was and opens the link with the system (`cx.open_url`, Notepad++'s `ShellExecute`); elsewhere
+  was and opens the link with the system (`cx.open_url`, Notepad++'s `ShellExecute`), subject to
+  CFG-DEV-8 below; elsewhere
   the double click selects the word. A link opens on that click only.
 - Zed's own link finder is off for every editor (vendored `editor`, `NoUrlFinder`): Cmd-hover,
   Cmd-click, a force click and Open URL take no link by Zed's rules. The double click reaches
   Tessera through the vendored editor's `DoubleClickHook` (portability ledger).
+- **CFG-DEV-8** (owner-delegated decision, 2026-11-20). Notepad++ hands every link to
+  `ShellExecute` (`NppNotification.cpp:426`). On macOS a `file://` link to an `.app` bundle or an
+  executable starts it, and a scheme an application registers starts that application, so one
+  double click on a crafted document could run a program. Tessera opens only http, https, ftp,
+  ftps, sftp and mailto links on the click (`npp_core::url::opens_on_click`). Every other link,
+  `file://` and `uriCustomizedSchemes` included, first shows "Open <link>?" with Open and Cancel,
+  and opens only on Open. A `file://` link whose target, after resolving symbolic links, is a
+  folder, lies in a `.app` bundle or has an execute bit is refused with a message and never
+  opened (`links::refused`). A path that cannot be resolved is asked about. The check reads the
+  file's metadata on the UI thread when the link is double clicked.
 - Deviations: the hover style (`INDIC_EXPLORERLINK`, or `INDIC_FULLBOX` for 3 and 4, `:3704`) is
   not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the
   large-file restriction (`allowClickableLink`, `Buffer.cpp:815-819`) is not applied, since
   Tessera has none; the UNC network-path warning (`:399-424`) has no macOS counterpart.
 - Tests: `a_link_notepad_plus_plus_rejects_opens_on_no_click`, `a_double_click_opens_an_accepted_link`,
   `a_click_or_cmd_click_opens_no_link`, `a_disabled_link_is_text`,
-  `a_link_without_underline_still_opens`, `url_modes_follow_the_config_value`,
+  `a_link_without_underline_still_opens`, `a_file_link_to_a_program_is_refused`,
+  `a_custom_scheme_link_asks_first`, `file_links_to_folders_applications_and_programs_are_refused`,
+  `only_web_transfer_and_mail_links_open_on_the_click`, `url_modes_follow_the_config_value`,
   `the_link_at_a_byte_includes_its_end`, `finds_urls_and_trims_what_notepad_plus_plus_trims` and URL-ORACLE-1,
   `notepad_plus_plus_url_detection_tests`: every `u`/`m` pair of `Test/UrlDetection/verifyUrlDetection_1a`
   and `_1b` (148), expecting Notepad++'s recorded mask (the `ko` line where `expected.result`

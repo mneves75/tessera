@@ -86,6 +86,21 @@ pub fn at(text: &str, at: usize, custom_schemes: &str) -> Option<Range<usize>> {
         .find(|range| range.start <= at && at <= range.end)
 }
 
+/// The schemes a double click opens without a question (CFG-DEV-8): the web, file transfer and
+/// mail. Notepad++ hands every link to `ShellExecute` (`NppNotification.cpp:426`); on macOS a
+/// `file://` link to a program, or a scheme an application registers, would start it.
+const OPEN_ON_CLICK: [&str; 6] = [
+    "http://", "https://", "ftp://", "ftps://", "sftp://", "mailto:",
+];
+
+/// Whether `link` opens on the click with no question (CFG-DEV-8); scheme case is ignored.
+pub fn opens_on_click(link: &str) -> bool {
+    OPEN_ON_CLICK.iter().any(|scheme| {
+        link.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 fn is_scheme_start_char(c: u16) -> bool {
     u8::try_from(c).is_ok_and(|b| b.is_ascii_alphabetic())
 }
@@ -398,6 +413,30 @@ mod tests {
         assert_eq!(at(line, 2, DEFAULT_URI_SCHEMES), None);
         assert_eq!(at(line, 18, DEFAULT_URI_SCHEMES), None);
         assert_eq!(at("http://host:abc/x", 5, DEFAULT_URI_SCHEMES), None);
+    }
+
+    #[test]
+    fn only_web_transfer_and_mail_links_open_on_the_click() {
+        for link in [
+            "http://a",
+            "HTTPS://a",
+            "ftp://a",
+            "ftps://a",
+            "sftp://a",
+            "mailto:a@b",
+        ] {
+            assert!(opens_on_click(link), "{link}");
+        }
+        for link in [
+            "file:///bin/sh",
+            "svn://a",
+            "steam://run/1",
+            "smb://a",
+            "http:",
+            "",
+        ] {
+            assert!(!opens_on_click(link), "{link}");
+        }
     }
 
     #[test]

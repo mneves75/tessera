@@ -2,14 +2,15 @@
 //! (`Notepad_plus::addHotSpot`, `Notepad_plus.cpp:3700-3790`; `SCN_DOUBLECLICK`,
 //! `NppNotification.cpp:376-430`) over `npp_core::url`, with config.xml's `URL` and
 //! `uriCustomizedSchemes`. Zed's own finder is off ([`NoUrlFinder`]), so Cmd-click, a force click
-//! and Open URL take no link; only a plain double click opens one.
+//! and Open URL take no link; only a plain double click opens one, and only a web, file transfer
+//! or mail link opens without a question (CFG-DEV-8).
 
 use std::sync::Arc;
 
 use editor::display_map::{DisplayRow, HighlightKey};
 use editor::hover_links::{DoubleClickHook, NoUrlFinder};
 use editor::{DisplayPoint, Editor, EditorEvent, MultiBufferOffset};
-use gpui::{App, Context, HighlightStyle, UnderlineStyle, Window, px};
+use gpui::{App, Context, HighlightStyle, PromptLevel, UnderlineStyle, Window, px};
 use npp_core::url::{self, UrlMode};
 use text::{Bias, Point};
 
@@ -130,8 +131,68 @@ fn double_click(
     editor.change_selections(Default::default(), window, cx, |selections| {
         selections.select_ranges([offset..offset])
     });
-    cx.open_url(&line[link]);
+    let link = line[link].to_string();
+    // CFG-DEV-8: only the web, file transfer and mail open on the click; a link to a folder, an
+    // application or a program is refused; every other link is asked about, naming it in full.
+    if url::opens_on_click(&link) {
+        cx.open_url(&link);
+    } else if let Some(what) = refused(&link) {
+        let detail = format!("{link}\n\nThe link leads to {what}.");
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Tessera does not open this link.",
+            Some(&detail),
+            &["OK"],
+            cx,
+        );
+        cx.background_executor().spawn(answer).detach();
+    } else {
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!("Open {link}?"),
+            None,
+            &["Open", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                cx.update(|cx| cx.open_url(&link));
+            }
+        })
+        .detach();
+    }
     true
+}
+
+/// What a `file://` link leads to when Tessera refuses it: a folder, an application bundle (the
+/// path or a folder above it ends `.app`) or an executable file, after resolving links. A path
+/// that cannot be resolved is not refused here; it is asked about like any other link.
+fn refused(link: &str) -> Option<&'static str> {
+    let rest = link
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("file://"))
+        .map(|_| &link[7..])?;
+    // `file:///path` or `file://host/path`; the query and fragment are not part of the path.
+    let path = &rest[rest.find('/')?..];
+    let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+    let path = urlencoding::decode(path).ok()?;
+    let real = std::fs::canonicalize(&*path).ok()?;
+    let metadata = std::fs::metadata(&real).ok()?;
+    let bundle = real.ancestors().any(|folder| {
+        folder
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+    });
+    use std::os::unix::fs::PermissionsExt as _;
+    if bundle {
+        Some("an application")
+    } else if metadata.is_dir() {
+        Some("a folder")
+    } else if metadata.permissions().mode() & 0o111 != 0 {
+        Some("a program")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -153,9 +214,15 @@ mod tests {
         cx: VisualTestContext,
     }
 
+    /// A document whose first line is `link` followed by 300 `a`s, so the line is one long link.
     async fn link_document(link: &str, url_mode: &str, cx: &mut TestAppContext) -> Opened {
+        line_document(&format!("{link}{}", "a".repeat(300)), url_mode, cx).await
+    }
+
+    /// A document whose first line is `line`, which must be long enough for the editor's middle.
+    async fn line_document(line: &str, url_mode: &str, cx: &mut TestAppContext) -> Opened {
         crate::tests::isolate_zed_folders();
-        let text = format!("{link}{}\nplain words here\n", "a".repeat(300));
+        let text = format!("{line}\nplain words here\n");
         let (folder, _path, window, _buffer) =
             crate::tests::one_document("links.txt", text.as_bytes(), cx).await;
         cx.update(|cx| {
@@ -310,5 +377,94 @@ mod tests {
             cx.opened_url(),
             Some(format!("ftp://example.com/{}", "a".repeat(300)))
         );
+    }
+
+    /// CFG-DEV-8: folders, bundles and executables are refused after links are resolved; a plain
+    /// file, a missing one and another scheme are not.
+    #[test]
+    fn file_links_to_folders_applications_and_programs_are_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let app = root.join("Some App.app");
+        std::fs::create_dir_all(app.join("Contents")).expect("bundle");
+        std::fs::write(app.join("Contents/Info.plist"), "").expect("seed");
+        let (text, program) = (root.join("notes.txt"), root.join("tool"));
+        std::fs::write(&text, "").expect("seed");
+        std::fs::write(&program, "").expect("seed");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&program, &link).expect("symlink");
+        let url = |path: &std::path::Path| {
+            format!(
+                "file://{}",
+                urlencoding::encode(&path.to_string_lossy()).replace("%2F", "/")
+            )
+        };
+        assert_eq!(super::refused(&url(&root)), Some("a folder"));
+        assert_eq!(super::refused(&url(&app)), Some("an application"));
+        assert_eq!(
+            super::refused(&url(&app.join("Contents/Info.plist"))),
+            Some("an application")
+        );
+        assert_eq!(super::refused(&url(&program)), Some("a program"));
+        assert_eq!(
+            super::refused(&url(&link)),
+            Some("a program"),
+            "through a link"
+        );
+        assert_eq!(
+            super::refused(&format!("FILE://localhost{}?x#y", program.display())),
+            Some("a program")
+        );
+        assert_eq!(super::refused(&url(&text)), None);
+        assert_eq!(super::refused(&url(&root.join("gone"))), None);
+        assert_eq!(super::refused("svn://example.com/x"), None);
+    }
+
+    /// CFG-DEV-8: a `file://` link to a program is refused with a message and never opened; on
+    /// macOS opening it would launch it. Notepad++ hands every link to `ShellExecute`.
+    #[gpui::test]
+    async fn a_file_link_to_a_program_is_refused(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let deep = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("d".repeat(200))
+            .join("e".repeat(200));
+        std::fs::create_dir_all(&deep).expect("folders");
+        let program = deep.join("run");
+        std::fs::write(&program, "#!/bin/sh\n").expect("seed");
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut opened = line_document(&format!("file://{}", program.display()), "2", cx).await;
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), None, "the program was opened");
+        assert!(cx.has_pending_prompt(), "the refusal is shown");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+    }
+
+    /// CFG-DEV-8: a link of a scheme other than http, https, ftp, ftps, sftp and mailto (here
+    /// `svn://`, from `uriCustomizedSchemes`) opens only after Tessera's question is answered Open.
+    #[gpui::test]
+    async fn a_custom_scheme_link_asks_first(cx: &mut TestAppContext) {
+        let mut opened = link_document("svn://example.com/", "2", cx).await;
+        let link = format!("svn://example.com/{}", "a".repeat(300));
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), None, "opened without asking");
+        assert!(cx.has_pending_prompt(), "a question first");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        double_click(cx, on_link);
+        assert!(cx.has_pending_prompt(), "asked again");
+        cx.simulate_prompt_answer("Open");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), Some(link));
     }
 }
