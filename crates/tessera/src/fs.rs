@@ -24,7 +24,7 @@ use fs::{
 };
 use futures::{AsyncRead, AsyncReadExt as _, Stream};
 use git::repository::GitRepository;
-use gpui::{App, Entity, EntityId, Task};
+use gpui::{App, AppContext as _, Entity, EntityId, Task};
 use language::{Buffer, DiskState};
 use project::{File, Worktree, buffer_store::BufferWriter};
 use rope::Rope;
@@ -388,6 +388,32 @@ impl Door {
         safe_save::toggle_owner_write_bound(path, &bound).map_err(Refused::Writer)
     }
 
+    /// Renames `buffer`'s document's file `from` to `to`, under the save lock (File › Rename): only
+    /// while no load, Save As or reload claims `from` and no one claims `to`, and only the very
+    /// file the document is bound to, never a file put at its name since
+    /// (`safe_save::rename_bound`, `RENAME_EXCL` through both folders' descriptors). The document
+    /// is rebound to the file at `to` before the lock is let go, as its own Save rebinds it.
+    fn rename(&self, buffer: EntityId, from: &Path, to: &Path) -> Result<(), Refused> {
+        let _one_at_a_time = self.lock();
+        self.documents
+            .renaming(buffer, from, to)
+            .map_err(Refused::Document)?;
+        let bound = (self.documents.binding_of(buffer)).unwrap_or(FileBinding::Unknown);
+        #[cfg(test)]
+        gate::pass(from, gate::Call::Checked);
+        #[cfg(test)]
+        gate::between();
+        let moved = safe_save::rename_bound(from, &bound, to).map_err(|error| match error {
+            SaveError::FileChangedOnDisk { .. } => Refused::Document(Refusal::NotRenamed(
+                from.to_path_buf(),
+                "changed on disk since Tessera last read or saved it",
+            )),
+            other => Refused::Writer(other),
+        })?;
+        self.documents.renamed(buffer, to, moved);
+        Ok(())
+    }
+
     /// Where a file this door trashed was, if `id` is one of them.
     fn trashed_from(&self, id: TrashId) -> Option<PathBuf> {
         self.trashed
@@ -529,6 +555,108 @@ pub fn toggle_owner_write(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<
     };
     let toggling = smol::unblock(move || door.toggle_owner_write(id, &path));
     cx.spawn(async move |_| toggling.await.map_err(for_prompt))
+}
+
+/// File › Save Session (NppIO.cpp:2921-2964): writes `bytes` to the file the user chose through
+/// safe_save, under the save lock. `approved` is the destination as the panel's path named it the
+/// moment the panel returned ([`FileBinding::destination`]): the file the user agreed to replace,
+/// or none, which the write then creates exclusively. A file any document claims is refused
+/// (Save As's rule), so a session never lands on an open document.
+pub fn write_chosen(
+    path: &Path,
+    bytes: Vec<u8>,
+    approved: std::result::Result<FileBinding, SaveError>,
+    cx: &App,
+) -> Task<Result<()>> {
+    let door = match file_door(cx) {
+        Ok(door) => door,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let path = path.to_path_buf();
+    let writing = smol::unblock(move || {
+        let _one_at_a_time = door.lock();
+        let binding = approved.map_err(Refused::Writer)?;
+        if door.documents.claimant(&path, None).is_some() {
+            return Err(Refused::Document(Refusal::Open(path.clone())));
+        }
+        safe_save::write_atomically(&path, &bytes, &binding).map_err(Refused::Writer)?;
+        Ok(())
+    });
+    cx.background_spawn(async move { writing.await.map_err(for_prompt) })
+}
+
+/// File › Rename for a saved file (`NppIO.cpp:2097-2133`, `Buffer.cpp:1212-1237`): moves
+/// `buffer`'s document's file to `to` on disk through the door ([`Door::rename`]), then gives the
+/// buffer its file at `to`, and every other window's buffer on the same file too, whose document
+/// follows only by identity ([`Documents::file_changed`]). The text, its undo and its unsaved
+/// state stay. A name that exists is refused, never replaced (`RENAME_EXCL`; Notepad++'s
+/// `MoveFileEx` replaces it, recorded in docs/spec/03-editing.md, VIEW-RENAME-1).
+pub fn rename(
+    buffer: &Entity<Buffer>,
+    project: &Entity<project::Project>,
+    to: &Path,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let door = match file_door(cx) {
+        Ok(door) => door,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let id = buffer.entity_id();
+    let Some(from) = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx))
+    else {
+        return Task::ready(Err(anyhow::anyhow!(
+            "an untitled document has no file to rename"
+        )));
+    };
+    let to = to.to_path_buf();
+    let (moving_from, moving_to) = (from.clone(), to.clone());
+    let moving = smol::unblock(move || door.rename(id, &moving_from, &moving_to));
+    let mut followers = vec![(buffer.clone(), project.clone())];
+    for window in cx.windows() {
+        let Some(multi) = window.downcast::<workspace::MultiWorkspace>() else {
+            continue;
+        };
+        let Ok(multi) = multi.read(cx) else { continue };
+        for workspace in multi.workspaces() {
+            let project = workspace.read(cx).project().clone();
+            for other in project.read(cx).opened_buffers(cx) {
+                let same = other
+                    .read(cx)
+                    .file()
+                    .and_then(|file| file.as_local())
+                    .is_some_and(|file| file.abs_path(cx) == from);
+                if same && other != *buffer {
+                    followers.push((other, project.clone()));
+                }
+            }
+        }
+    }
+    cx.spawn(async move |cx| {
+        moving.await.map_err(for_prompt)?;
+        for (buffer, project) in followers {
+            let found = project.update(cx, |project, cx| {
+                project.find_or_create_worktree(&to, false, cx)
+            });
+            let (worktree, path) = found.await?;
+            let (fs, is_private) = worktree.read_with(cx, |worktree, _| {
+                let local = worktree.as_local().context("not a local worktree")?;
+                anyhow::Ok((local.fs().clone(), local.is_path_private(&path)))
+            })?;
+            let file =
+                finish_write(worktree.downgrade(), path, to.clone(), is_private, fs, cx).await?;
+            buffer.update(cx, |buffer, cx| buffer.file_updated(file, cx));
+            cx.update(|cx| {
+                if let Some(documents) = crate::documents::global(cx) {
+                    documents.file_changed(&buffer, cx);
+                }
+            });
+        }
+        Ok(())
+    })
 }
 
 /// The door Search › Replace in Files writes the files no document shows through (SRCH-FIF-1),

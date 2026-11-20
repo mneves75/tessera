@@ -166,5 +166,39 @@ pub fn status_text(lang: LangType, user_name: &str) -> String {
     text
 }
 
+/// The Language menu's text for a language, as a session stores it (LANG-SESSION-1,
+/// `getLangFromMenu`, `Notepad_plus.cpp:7387-7404`): the UDL's name for a UDL.
+pub fn session_text(lang: LangType, user_name: &str) -> String {
+    if lang == LangType::User && !user_name.is_empty() {
+        return user_name.to_owned();
+    }
+    command_for(lang)
+        .and_then(menu_label)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The built-in language whose Language menu text `text` is (LANG-SESSION-1); `None` for a UDL's
+/// name or an unknown text, which the caller looks up among its UDLs or keeps as plain text.
+pub fn from_session_text(text: &str) -> Option<LangType> {
+    TABLE
+        .iter()
+        .filter(|(_, _, lang)| *lang != LangType::User)
+        .find(|(_, value, _)| menu_label(*value) == Some(text))
+        .map(|(_, _, lang)| *lang)
+}
+
+/// The label the generated menu bar gives `value`.
+fn menu_label(value: u32) -> Option<&'static str> {
+    fn find(entries: &'static [crate::menu::MenuEntry], value: u32) -> Option<&'static str> {
+        entries.iter().find_map(|entry| match entry {
+            crate::menu::MenuEntry::Popup(_, items) => find(items, value),
+            crate::menu::MenuEntry::Item(label, id) if id.value == value => Some(*label),
+            _ => None,
+        })
+    }
+    find(crate::menu::MAIN_MENU, value)
+}
+
 #[cfg(test)]
 mod tests;

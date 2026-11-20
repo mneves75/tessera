@@ -6,12 +6,14 @@ use workspace::Workspace;
 
 mod binary;
 mod case_fold;
+mod change_history;
 mod column;
 mod comment;
 mod edit;
 mod file;
 mod hash;
 mod help;
+mod instance;
 mod language;
 mod macros;
 mod path_completion;
@@ -109,12 +111,18 @@ type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Don
 /// `tessera-cli run` derives its allowlist from them.
 const MODULES: &[(&[&str], &[&str], Run)] = &[
     (binary::STAYS_IN, binary::REACHES_OUT, binary::run),
+    (
+        change_history::STAYS_IN,
+        change_history::REACHES_OUT,
+        change_history::run,
+    ),
     (column::STAYS_IN, column::REACHES_OUT, column::run),
     (comment::STAYS_IN, comment::REACHES_OUT, comment::run),
     (edit::STAYS_IN, edit::REACHES_OUT, edit::run),
     (file::STAYS_IN, file::REACHES_OUT, file::run),
     (hash::STAYS_IN, hash::REACHES_OUT, hash::run),
     (help::STAYS_IN, help::REACHES_OUT, help::run),
+    (instance::STAYS_IN, instance::REACHES_OUT, instance::run),
     (language::STAYS_IN, language::REACHES_OUT, language::run),
     (macros::STAYS_IN, macros::REACHES_OUT, macros::run),
     (
@@ -132,11 +140,13 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
 ];
 
 pub(crate) use edit::begin_select_mode;
+pub(crate) use instance::apply_command_line;
 pub(crate) use macros::{after_command, before_command};
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use view::always_on_top;
 
 pub(crate) fn init(cx: &mut gpui::App) {
+    change_history::init(cx);
     view::init(cx);
     symbols::init(cx);
     macros::init(cx);

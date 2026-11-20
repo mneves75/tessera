@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod api;
+pub mod change_history;
 #[rustfmt::skip]
 mod char_category_table;
 pub mod char_class;
@@ -10,6 +11,7 @@ mod charclass;
 pub mod clipboard_history;
 pub mod codepage;
 pub mod column_editor;
+pub mod command_line;
 pub mod comment;
 pub mod date_time;
 pub mod doc;

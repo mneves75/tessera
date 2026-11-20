@@ -201,6 +201,9 @@ pub enum SaveError {
         kept_at: PathBuf,
         reason: String,
     },
+    /// A rename's new name is taken; nothing is replaced ([`rename_bound`]).
+    #[error("“{}” already exists.", path.display())]
+    NameTaken { path: PathBuf },
     /// A [`Folder`] met a link: at the file's name, or as the folder a write goes to.
     #[error("“{}” is reached through a link.", path.display())]
     ThroughLink { path: PathBuf },
@@ -1054,6 +1057,85 @@ fn rename_exclusive(
         sys::renameatx(from_directory, from, to_directory, to, libc::RENAME_EXCL)
     });
     if code == 0 { Ok(()) } else { Err(code) }
+}
+
+/// Renames the file `path` names to `to`, only if it is the file `binding` records, and only
+/// while `to` is free (File › Rename, `NppIO.cpp:2097-2133`; K1 for a move). Returns the binding
+/// of the file at its new name.
+///
+/// Both folders are opened by descriptor and nothing is looked up by path after the checks. The
+/// entry at the name, a link not followed, must be the bound file in the bound folder (a link is
+/// refused: renaming it would leave its target where it is). It is renamed with `RENAME_EXCL`,
+/// so a name that exists is never replaced (`NameTaken`), and the entry that arrived is checked
+/// against the one checked: one another program swapped in meanwhile is renamed back and the
+/// move refused (`FileChangedOnDisk`), or left at `to` and named when its old name was taken by
+/// then (`NotPutBack`).
+pub fn rename_bound(
+    path: &Path,
+    binding: &FileBinding,
+    to: &Path,
+) -> Result<FileBinding, SaveError> {
+    let changed = || SaveError::FileChangedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let failure = |code| write_failed(path, code);
+    let FileBinding::File {
+        folder: bound_folder,
+        file: bound_file,
+        permissions,
+        ..
+    } = binding
+    else {
+        return Err(changed());
+    };
+    let seams = &mut Seams::default();
+    let folder = open_folder(path, false, seams).map_err(failure)?;
+    let name = sys::c_bytes(folder.name.as_bytes()).map_err(failure)?;
+    match sys::lstat_at(folder.fd.raw(), &name) {
+        Err(libc::ENOENT) => return Err(changed()),
+        Err(code) => return Err(failure(code)),
+        Ok(info)
+            if info.st_mode & libc::S_IFMT == libc::S_IFLNK
+                || folder.identity != *bound_folder
+                || NodeIdentity::of(&info) != *bound_file =>
+        {
+            return Err(changed());
+        }
+        Ok(_) => {}
+    }
+    let target = open_folder(to, false, seams).map_err(|code| write_failed(to, code))?;
+    let target_name =
+        sys::c_bytes(target.name.as_bytes()).map_err(|code| write_failed(to, code))?;
+    match rename_exclusive(folder.fd.raw(), &name, target.fd.raw(), &target_name, None) {
+        Ok(()) => {}
+        Err(libc::EEXIST) => {
+            return Err(SaveError::NameTaken {
+                path: to.to_path_buf(),
+            });
+        }
+        Err(libc::ENOENT) => return Err(changed()),
+        Err(libc::ENOTSUP) => return Err(write_failed_because(path, NO_EXCLUSIVE_RENAME)),
+        Err(code) => return Err(failure(code)),
+    }
+    match identity_at(target.fd.raw(), &target_name) {
+        Some(moved) if moved == *bound_file => Ok(FileBinding::File {
+            folder: target.identity,
+            file: moved,
+            name: target.name,
+            permissions: permissions.clone(),
+        }),
+        None => Err(changed()),
+        Some(_) => Err(
+            match rename_exclusive(target.fd.raw(), &target_name, folder.fd.raw(), &name, None) {
+                Ok(()) => changed(),
+                Err(_) => SaveError::NotPutBack {
+                    path: path.to_path_buf(),
+                    kept_at: to.to_path_buf(),
+                    reason: "it was found replaced".to_owned(),
+                },
+            },
+        ),
+    }
 }
 
 /// Moves the entry `path` names to the Trash of its volume, only if it is the file `binding`

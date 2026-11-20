@@ -791,3 +791,27 @@ this section). `npp_core::search::chars_in_range` is the pure half.
 
 Unverified until the oracle runs: what Return does on the Mark tab; selected text containing line
 breaks inserted into Find what; SRCH-EXT-NUL bytes for `a\0b` (an exception by design).
+
+## Change History (SRCH-CHG-1)
+
+Search › Change History (`NppCommands.cpp:1980-1988`). Scintilla marks every line changed since
+the document was opened, whether saved since or not (`SC_MARKNUM_HISTORY_MODIFIED`, `_SAVED`,
+`_REVERTED_TO_ORIGIN`, `_REVERTED_TO_MODIFIED`; the mask at `Notepad_plus.cpp:9381-9384`).
+
+- **Go to Next Change** (`changedHistoryGoTo`, `Notepad_plus.cpp:9390-9423`): from the caret's
+  line, the first changed line outside the caret's block of changed lines. If there is none, the
+  first changed line up to and including the caret's.
+- **Go to Previous Change** (`:9424-9440`): the last changed line before the caret's block. If
+  there is none, the last changed line in the document.
+- The caret goes to the start of that line (`SCI_GOTOLINE`). With no changed line, Notepad++ beeps
+  (`:9447-9452`) and Tessera does nothing.
+- **Clear Change History** (`clearChangesHistory`, `:9349-9376`) drops every marker, keeping the
+  caret.
+
+Tessera: `npp_core::change_history` ports the line search. The markers come from the buffer's own
+edits (`edits_since`) since its origin, the text when an editor first showed it or when Clear
+Change History last ran. Every line an edit touches is changed, and a deletion marks the line it
+left. Deviations: Clear does not empty Zed's undo history, as `SCI_EMPTYUNDOBUFFER` does. An edit
+undone back to the origin's text leaves no marker, where Scintilla keeps "reverted to origin".
+Reload from Disk keeps the origin, so the reloaded difference shows as changes. No margin draws
+the markers yet. Tests: `change_history_visits_changed_lines`, npp_core's `change_history` tests.

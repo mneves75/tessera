@@ -391,6 +391,77 @@ whatever the path names at save time): Save stays bound to the file that was ope
 - Tests: `crates/safe_save/src/tests.rs` and the binding tests in `crates/tessera/src/fs.rs`; the
   Save As routes through the prompt gate come with plan tickets 5–7.
 
+## Rename (VIEW-RENAME-1)
+
+File › Rename (`IDM_FILE_RENAME`, `NppCommands.cpp:395`; `Notepad_plus::fileRename`,
+`NppIO.cpp:2097-2210`):
+
+- A document whose file exists on disk (`NppIO.cpp:2111-2133`): a save panel picks the new name,
+  and the file moves there (`FileManager::moveFile`, `Buffer.cpp:1212-1237`). The document keeps
+  its text, undo and unsaved state, and takes the new path.
+- An untitled document (`NppIO.cpp:2134-2186`): the Rename Current Tab dialog names its tab. The
+  name is trimmed. An unchanged name does nothing. An empty name is refused with
+  `The specified name cannot be empty, or it cannot contain only space(s) or TAB(s).`, and a name
+  another tab shows, in either view, with `The specified name is already in use on another tab.`,
+  both titled `Rename failed`.
+
+Tessera: the move goes through the door (`crate::fs::rename`, `Door::rename`), under the save lock,
+with `safe_save::rename_bound`. That opens both folders by descriptor and checks that the entry is
+the very file the document is bound to. It renames with `renameatx_np` `RENAME_EXCL`, then checks
+the entry that arrived. The document is rebound to the file at its new name before the lock is let
+go, as its own Save rebinds it. A load, Save As or reload in flight on the file, or any claim on the
+new name, refuses the rename. Every other window's document on the same file follows by identity
+(`Documents::file_changed`). Its Save then writes to the new name.
+
+Deviation: Notepad++'s save panel asks before replacing a file, and `MoveFileEx` then replaces it
+(`MOVEFILE_REPLACE_EXISTING`). Tessera never replaces an existing name. It refuses with
+`Rename failed` and the reason `“<path>” already exists.`. Notepad++'s elevated retry
+(`#UAC-MOVEFILE#`) has no macOS counterpart. Tests: `rename_moves_a_saved_file_and_the_document_follows`,
+`rename_onto_an_existing_name_is_refused`, `rename_moves_the_same_file_in_another_window`,
+`rename_names_an_untitled_tab`, and safe_save's `rename_bound_*`.
+
+## Load and Save Session (VIEW-SESSION-1)
+
+- **Save Session...** (`IDM_FILE_SAVESESSION`, `NppCommands.cpp:461`; `fileSaveSession`,
+  `NppIO.cpp:2921-2995`): a save panel picks the file. The current session
+  (`getCurrentOpenedFiles`, `Notepad_plus.cpp:6588-6666`) is written there in session.xml's format
+  ([02-formats/session.md](02-formats/session.md)). Each file's `startPos` and `endPos` are the
+  anchor and the caret as Scintilla's byte offsets, every CR counted. `lang` is the Language
+  menu's text (LANG-SESSION-1).
+- **Load Session...** (`IDM_FILE_LOADSESSION`, `NppCommands.cpp:457`; `fileLoadSession`,
+  `NppIO.cpp:2852-2918`, then `loadSession` with snapshot mode off, `NppIO.cpp:2494-2850`): an
+  open panel picks one file. Every listed file that exists opens in this window, with its
+  language, code page (`encoding`, through Encoding › Character sets) and selection. A missing
+  file is left out (*KeepSessionAbsentFileEntries* off).
+
+Tessera: Save Session writes through the door (`crate::fs::write_chosen`), with safe_save and the
+destination bound in the turn its panel returns. A file any document claims is refused, so a
+session never lands on an open document. Not yet carried, in both directions: `firstVisibleLine`
+(the caret is scrolled into view instead), bookmarks, folds, a UDL's name, and the sub view, whose
+files open in the active pane. Notepad++'s multi-instance setting, which can load a session in a
+new instance (`NppIO.cpp:2890-2900`), is VIEW-MOVE-1's. Tests: `save_session_writes_the_open_files`,
+`load_session_opens_the_listed_files`.
+
+## New instance (VIEW-INST-1)
+
+View › Move/Clone Current Document › Move to New Instance and Open in New Instance
+(`IDM_VIEW_GOTO_NEW_INSTANCE`, `IDM_VIEW_LOAD_IN_NEW_INSTANCE`, `NppCommands.cpp:3555-3561`;
+`docOpenInNewInstance`, `Notepad_plus.cpp:5121-5175`):
+
+- An untitled or unsaved document does nothing (`:5125-5126`).
+- Otherwise a second instance starts on the file with `-multiInst -nosession`, `-l<lang>` unless
+  the language is a UDL's, and the caret's 1-based `-n<line>` and `-c<column>` (`:5130-5166`).
+  Move then closes the document here, and the window when it was the last (`:5170-5174`).
+
+Tessera starts the instance the macOS way: `open -n <bundle> --args …` inside the app bundle, the
+same executable otherwise. Tessera reads Notepad++'s options at launch (`npp_core::command_line`;
+`-multiInst`, `-nosession`, `-n`, `-c`, `-l`), so none is opened as a file, and applies `-n`, `-c`
+and `-l` to the front document. Deviation: Move keeps the document open, as Open does, because no
+instance can yet confirm that it opened the file. Closing it first could lose it if the launch
+failed. The confirmation is to come over M9's CLI socket. `-c` counts bytes in the line, not
+Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_document`,
+`an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
+
 ## Snapshots (VIEW-SNAP-1)
 
 `FileManager::backupCurrentBuffer` (`Buffer.cpp:1287–1434`); format and payload naming in
