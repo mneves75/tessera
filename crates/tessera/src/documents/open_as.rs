@@ -28,6 +28,29 @@ pub(super) struct Door {
     /// Files the load door refused to open as documents, until Zed's "could not open" tab for
     /// each is taken away ([`Documents::turned_away`]).
     turned_away: std::collections::HashSet<PathBuf>,
+    /// Paths a plugin's `openFile` is opening, with how many such opens are in flight: they open
+    /// as documents whatever their extension ([`Documents::open_as_document`]).
+    as_document: std::collections::HashMap<PathBuf, usize>,
+}
+
+/// A plugin's open of a path in flight ([`Documents::open_as_document`]); the path is the user's
+/// to open as a session or workspace again once every such open has ended.
+pub(crate) struct AsDocument {
+    documents: std::sync::Arc<Documents>,
+    path: PathBuf,
+}
+
+impl Drop for AsDocument {
+    fn drop(&mut self) {
+        let mut state = self.documents.lock();
+        let opens = &mut state.open_as.as_document;
+        if let Some(count) = opens.get_mut(&self.path) {
+            *count -= 1;
+            if *count == 0 {
+                opens.remove(&self.path);
+            }
+        }
+    }
 }
 
 fn extensions(cx: &App) -> (String, String) {
@@ -86,12 +109,32 @@ impl Documents {
         self.lock().open_as.turned_away.remove(path)
     }
 
+    /// A plugin's `openFile` of `path` opens it as a document, never as a session or workspace,
+    /// until the guard drops: loading a session would open, as the user's, files the user never
+    /// allowed that plugin (review 5, P1; ADR 0020).
+    pub(crate) fn open_as_document(self: &std::sync::Arc<Self>, path: &Path) -> AsDocument {
+        *self
+            .lock()
+            .open_as
+            .as_document
+            .entry(path.to_path_buf())
+            .or_default() += 1;
+        AsDocument {
+            documents: self.clone(),
+            path: path.to_path_buf(),
+        }
+    }
+
     /// The load door's check before it reads a file to open (`NppIO.cpp:332-345`): an existing
-    /// file of a defined extension is not read as a document; it is sent to open as what it is.
+    /// file of a defined extension is not read as a document; it is sent to open as what it is,
+    /// unless a plugin is opening it.
     pub(crate) fn opens_as_other(&self, path: &Path) -> bool {
         let Some(kind) = self.defined_kind(&path.to_string_lossy()) else {
             return false;
         };
+        if self.lock().open_as.as_document.contains_key(path) {
+            return false;
+        }
         if !path.is_file() {
             return false;
         }
@@ -237,6 +280,57 @@ mod tests {
         };
         until(cx, |cx| panel(cx).is_some());
         assert_eq!(panel(cx), Some(file));
+        assert_eq!(tabs(&workspace, cx), (vec!["small.txt".to_owned()], 0));
+    }
+
+    /// Review 5, P2: a session file opened as a file is asked the 2 GB question first, as a
+    /// document is (`Buffer.cpp:2042-2084`); No opens nothing and loads nothing. The file is
+    /// sparse.
+    #[gpui::test]
+    async fn a_2gb_session_file_asks_first(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let small = root.join("small.txt");
+        std::fs::write(&small, "s\n").expect("small");
+        let huge = root.join("huge.tsess");
+        std::fs::File::create(&huge)
+            .and_then(|file| file.set_len(i32::MAX as u64))
+            .expect("sparse");
+        let (window, workspace) = window_on(small, cx).await;
+        prefer("sessionExt", "tsess", cx);
+        open(window, &workspace, huge, cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        let (message, _) = cx.pending_prompt().expect("asked");
+        assert!(message.contains("2GB+"), "{message}");
+        cx.simulate_prompt_answer("No");
+        until(cx, |cx| !cx.has_pending_prompt());
+        assert_eq!(tabs(&workspace, cx), (vec!["small.txt".to_owned()], 0));
+    }
+
+    /// Review 5, P2: a session file opened as a file is read bound with session.xml's byte cap,
+    /// off the UI thread: one past it loads nothing and says the session is not valid.
+    #[gpui::test]
+    async fn a_session_file_past_the_cap_loads_nothing(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let (small, listed) = (root.join("small.txt"), root.join("listed.txt"));
+        std::fs::write(&small, "s\n").expect("small");
+        std::fs::write(&listed, "l\n").expect("listed");
+        let mut session = Session::default();
+        session.main_view.files = vec![FileEntry::new(listed.to_string_lossy())];
+        let mut bytes = SessionFile::from(session).to_bytes().expect("bytes");
+        // Trailing white space keeps it a valid session, one byte past the cap.
+        bytes.resize(crate::lifecycle::SESSION_LIMIT + 1, b' ');
+        let file = root.join("big.tsess");
+        std::fs::write(&file, &bytes).expect("seed");
+        let (window, workspace) = window_on(small, cx).await;
+        prefer("sessionExt", "tsess", cx);
+        open(window, &workspace, file, cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        let (message, _) = cx.pending_prompt().expect("asked");
+        assert!(message.contains("Could not Load Session"), "{message}");
+        cx.simulate_prompt_answer("OK");
+        until(cx, |cx| !cx.has_pending_prompt());
         assert_eq!(tabs(&workspace, cx), (vec!["small.txt".to_owned()], 0));
     }
 }

@@ -348,8 +348,8 @@ impl Door {
     }
 
     /// FILE-BACKUP-1's copy, under the save lock: the bytes of the file at `source`, read bound,
-    /// to `target` through `safe_save`, its folder made owner-only when missing (Notepad++'s
-    /// `SHCreateDirectory`). A file open in Tessera is never the target. No file at `source`
+    /// to `target` through `safe_save` with the source's mode and group, its folder made
+    /// owner-only when missing (Notepad++'s `SHCreateDirectory`). A file open in Tessera is never the target. No file at `source`
     /// has no previous version to keep, so nothing is copied.
     fn backup(&self, source: &Path, target: &Path) -> std::result::Result<(), String> {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -362,7 +362,12 @@ impl Door {
         {
             return Ok(());
         }
-        let (bytes, _) = read_bound(source).map_err(|error| error.to_string())?;
+        let (bytes, read) = read_bound(source).map_err(|error| error.to_string())?;
+        // The copy is as private as the file it copies: never the umask's default, nor an
+        // older backup's mode (review 5, P1).
+        let safe_save::FileBinding::File { permissions, .. } = read else {
+            return Err(format!("{} could not be read", source.display()));
+        };
         if let Some(folder) = target.parent() {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -371,7 +376,7 @@ impl Door {
                 .map_err(|error| error.to_string())?;
         }
         let binding = FileBinding::destination(target).map_err(|error| error.to_string())?;
-        safe_save::write_atomically(target, &bytes, &binding)
+        safe_save::write_atomically_as(target, &bytes, &binding, &permissions)
             .map(drop)
             .map_err(|error| error.to_string())
     }
@@ -980,10 +985,10 @@ impl TesseraFs {
             // its load's remembered file, a reload's as a claim of its document until the buffer
             // adopts it or the reload ends (ADR 0018, Claims).
             let _ownership = door_lock.lock();
-            // A session or workspace file opens as one (`NppIO.cpp:332-345`), and large-file
-            // mode's 2 GB question comes before any byte is read.
+            // Large-file mode's 2 GB question comes before any byte is read, a session or
+            // workspace file's too; then such a file opens as one (`NppIO.cpp:332-345`).
             if let ReadDoor::Open = door
-                && (documents.opens_as_other(&target) || documents.refuses_huge(&target))
+                && (documents.refuses_huge(&target) || documents.opens_as_other(&target))
             {
                 documents.turn_away(&target);
                 anyhow::bail!("{}: {NOT_A_DOCUMENT}", target.display());
@@ -2081,6 +2086,44 @@ mod backup_tests {
             read(&custom.join("a.txt.bak")).as_deref(),
             Some(&b"zyxone\n"[..])
         );
+    }
+
+    /// A backup carries the permissions of the file it copies, never the umask's or an old
+    /// backup's: a `0600` file's copy is `0600` under umask 022, new or over a `0644` one, and a
+    /// `0640` file's copy is `0640` (review 5, P1).
+    #[gpui::test]
+    async fn a_backup_carries_the_source_permissions(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path).expect("stat").permissions().mode() & 0o777
+        };
+        let chmod = |path: &std::path::Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod")
+        };
+        // SAFETY: `umask` takes no pointer; 022 is the usual default every other test assumes.
+        unsafe { libc::umask(0o022) };
+        let (window, _workspace, editor, folder) = crate::find::tests::open(b"one\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        let file = root.join("a.txt");
+        let backup = root.join("a.txt.bak");
+        let read = |path: &std::path::Path| std::fs::read(path).ok();
+        chmod(&file, 0o600);
+        prefer("action", "1", cx);
+        type_and_save(window, &editor, "x", cx);
+        until(cx, |_| read(&file).as_deref() == Some(b"xone\n"));
+        assert_eq!(read(&backup).as_deref(), Some(&b"one\n"[..]));
+        assert_eq!(mode(&backup), 0o600, "a new backup of a 0600 file");
+
+        chmod(&backup, 0o644);
+        type_and_save(window, &editor, "y", cx);
+        until(cx, |_| read(&file).as_deref() == Some(b"yxone\n"));
+        assert_eq!(read(&backup).as_deref(), Some(&b"xone\n"[..]));
+        assert_eq!(mode(&backup), 0o600, "a backup over a 0644 one");
+
+        chmod(&file, 0o640);
+        type_and_save(window, &editor, "z", cx);
+        until(cx, |_| read(&file).as_deref() == Some(b"zyxone\n"));
+        assert_eq!(mode(&backup), 0o640, "a backup of a 0640 file");
     }
 
     /// NppIO.cpp:1862-1875: a copy that cannot be made asks; No saves nothing, Yes saves.

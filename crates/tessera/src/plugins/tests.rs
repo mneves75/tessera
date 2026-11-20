@@ -2747,3 +2747,57 @@ async fn the_current_path_of_an_item_that_is_no_document_is_empty(cx: &mut TestA
         json!({"ok": ""})
     );
 }
+
+/// Review 5, P1 (T2): a plugin's `openFile` of a session or workspace file opens that file as a
+/// document; it never loads the session, whose other files the user did not allow the plugin
+/// (ADR 0020: a plugin reaches only what the user approved).
+#[gpui::test]
+async fn a_plugins_open_of_a_session_file_opens_only_that_file(cx: &mut TestAppContext) {
+    use npp_core::formats::session::{FileEntry, Session, SessionFile};
+    let mut booted = boot(&["upper"], cx).await;
+    let listed = booted.home.join("listed.txt");
+    std::fs::write(&listed, "the listed secret").expect("listed");
+    let mut session = Session::default();
+    session.main_view.files = vec![FileEntry::new(listed.to_string_lossy())];
+    let bytes = SessionFile::from(session).to_bytes().expect("bytes");
+    let file = booted.home.join("work.tsess");
+    std::fs::write(&file, &bytes).expect("session");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| {
+        cx.global_mut::<crate::preferences::Preferences>()
+            .change("sessionExt", None, "tsess")
+    });
+    let asked = relay(cx, "upper", "openFile", json!({"path": file}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    let answer = answered(cx, asked);
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let names: Vec<String> = window
+        .read_with(&*cx, |multi, cx| {
+            multi
+                .workspace()
+                .read(cx)
+                .items(cx)
+                .filter_map(|item| item.act_as::<Editor>(cx))
+                .filter_map(|editor| {
+                    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+                    Some(buffer.read(cx).file()?.file_name(cx).to_owned())
+                })
+                .collect()
+        })
+        .expect("window");
+    assert!(
+        !names.contains(&"listed.txt".to_owned()),
+        "the session's entry opened: {names:?}"
+    );
+    assert_eq!(answer, json!({"ok": true}));
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": String::from_utf8(bytes).expect("text")}),
+        "the session file itself, as a document"
+    );
+}

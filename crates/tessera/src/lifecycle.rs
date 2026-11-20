@@ -47,7 +47,7 @@ const BACKUP: &str = "backup";
 /// MAC-LAUNCH-1: there while a launch loads its session.
 const LAUNCHING: &str = "launching";
 /// The most `session.xml` read (stylers.md STYLE-READ-4's 64 MiB).
-const SESSION_LIMIT: usize = 64 << 20;
+pub(crate) const SESSION_LIMIT: usize = 64 << 20;
 /// The most a payload read: Notepad++ takes no snapshot of a large file (`isLargeFile`,
 /// `Buffer.cpp:1290`), so 4 GiB is far past any.
 const PAYLOAD_LIMIT: usize = 1 << 32;
@@ -1090,14 +1090,20 @@ pub fn save_session(
 }
 
 /// File › Load Session (`fileLoadSession`, NppIO.cpp:2852-2918; `loadSession` with snapshot mode
-/// off, NppIO.cpp:2494-2850): the session file's tabs open in this window.
+/// off, NppIO.cpp:2494-2850): the session file's tabs open in this window. The file is read
+/// bound, at most session.xml's cap, off the UI thread (review 5, P2).
 pub fn load_session(
     path: PathBuf,
     workspace: gpui::WeakEntity<workspace::Workspace>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> Task<Result<()>> {
     cx.spawn(async move |cx| {
-        let (bytes, _) = safe_save::read_bound(&path)?;
+        let read = path.clone();
+        let (bytes, _) = cx
+            .background_spawn(
+                async move { safe_save::read_bound_at_most(&read, SESSION_LIMIT as u64) },
+            )
+            .await?;
         let file = SessionFile::parse(&bytes)
             .map_err(|error| anyhow::anyhow!("{} is not a session: {error}", path.display()))?;
         let browser = file

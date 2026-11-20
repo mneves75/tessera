@@ -229,18 +229,23 @@ Reaction (`Notepad_plus::notifyBufferChanged`, `Notepad_plus.cpp:6808–6935`):
   prompt.
 - Tessera's dialog strings replace "Notepad++" with the product name.
 - Tessera's Yes reloads through Zed's `Buffer::reload`, patched (ADR 0016): text typed while the
-  file is read is kept and the buffer is left in conflict, never overwritten.
+  file is read is kept, never overwritten, and the dirty question is then asked.
 - Tessera's No keeps the buffer dirty in Tessera's registry and acknowledges the new time
   through `Buffer::did_reload` (`buffer.rs:1777`) with the saved version kept, so Zed's own conflict
   state does not ask again (probe `acknowledged_time_silences_zeds_conflict`).
-- Several files that changed are asked about one at a time, in tab order.
+- Several files that changed are asked about one at a time, in tab order. Each file's reaction
+  is decided in its own turn, from whether its buffer is dirty then: text typed into a later
+  file while an earlier one is asked about or reloaded gets the dirty question, never a silent
+  reload, and so does text typed while its own question waited. Notepad++ checks, asks and
+  reloads synchronously, so neither race exists there.
 - Tests: `every_auto_detection_value` and `reactions` (npp_core), and in
   `documents::external_change::tests` one per value or pair of values (`no_never_checks`,
   `yes_asks_and_yes_reloads`, `auto_reloads_clean_and_asks_dirty`,
   `update2end_asks_then_goes_to_the_end`, `auto_update2end_reloads_to_the_end`,
   `old_values_check_every_file`, `yes_old_asks_for_each_file`), plus
-  `tab_activation_checks_that_file`, `a_deleted_file_is_kept_or_closed` and
-  `the_read_only_attribute_follows_the_file`.
+  `tab_activation_checks_that_file`, `a_deleted_file_is_kept_or_closed`,
+  `the_read_only_attribute_follows_the_file`, `a_queued_reload_asks_when_its_buffer_became_dirty`
+  and `an_edit_during_its_own_reload_asks`.
 
 macOS-only rules for these questions. Notepad++'s questions are application-modal message boxes,
 so none of this has an upstream line. Tessera's rules (first written 2026-11-12 for the Swift build,
@@ -518,14 +523,18 @@ is Tessera's writer (`fs.rs`, `Door::backup`).
   `useCustumDir` and a `dir` that is not empty, the copy goes in `dir` instead, `%NAME%` expanded
   from the environment (`ExpandEnvironmentStrings`). A missing folder is made, owner-only.
 - The copy is document bytes: the file is read bound and written with `safe_save`, under the save
-  lock, and a file open in Tessera is never the target.
+  lock, and a file open in Tessera is never the target. The copy takes the source's mode and
+  group, never the umask's or an older copy's, and no ACL: it is staged owner-only, then given
+  that mode (`safe_save::write_atomically_as`). Tessera's
+  addition: another local user never reads a private file through its copy.
 - A copy that cannot be made asks `FileBackupFailed`; No saves nothing, and Zed then reports the
   save as failed, where Notepad++ says nothing more. Yes saves.
 - Deviation: with no file at the path (a deleted file kept in the editor), there is no previous
   version, so nothing is copied and nothing is asked; Notepad++'s `CopyFileEx` fails and asks.
 
 Tests: `reads_the_three_fields`, `names_and_folders`, `expands_known_names_only` (npp_core);
-`a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`.
+`a_save_backs_up_the_file_it_replaces`, `a_backup_carries_the_source_permissions`,
+`a_failed_backup_asks_before_saving`.
 
 ## Rename (VIEW-RENAME-1)
 
