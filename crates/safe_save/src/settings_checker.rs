@@ -1091,3 +1091,61 @@ fn private_files_removal_and_rename_never_follow_a_link() {
         Err(settings::Error::NotAFile(_))
     ));
 }
+
+/// MAC-REST-1: under a folder whose inheritable ACL lets everyone read, the private folder and
+/// every private file, seeded or written, carry no ACL entry and only the owner's mode.
+#[test]
+fn private_folders_and_files_drop_inherited_acls() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let entries = |path: &Path| {
+        let listed = std::process::Command::new("/bin/ls")
+            .arg("-led")
+            .arg(path)
+            .output()
+            .expect("ls runs");
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .skip(1)
+            .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+            .count()
+    };
+    let mode = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let dir = tempfile::tempdir().expect("temp");
+    let settings = dir.path().canonicalize().expect("real").join("settings");
+    let root = Root::open(&settings).expect("root");
+    let status = std::process::Command::new("/bin/chmod")
+        .arg("+a")
+        .arg("everyone allow read,list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit")
+        .arg(&settings)
+        .status()
+        .expect("chmod runs");
+    assert!(status.success(), "chmod +a");
+    let backup = root.open_private_dir(Path::new("backup")).expect("made");
+    backup
+        .seed_private(Path::new("seeded"), SEED)
+        .expect("seeded");
+    backup
+        .write_private(Path::new("written"), NEW)
+        .expect("written");
+    backup
+        .write_private(Path::new("seeded"), NEW)
+        .expect("rewritten");
+    root.write_private(Path::new("session.xml"), NEW)
+        .expect("session");
+    assert!(entries(&settings) > 0, "the inheritable entry is there");
+    for (path, expected) in [
+        (settings.join("backup"), 0o700),
+        (settings.join("backup/seeded"), 0o600),
+        (settings.join("backup/written"), 0o600),
+        (settings.join("session.xml"), 0o600),
+    ] {
+        assert_eq!(mode(&path), expected, "{path:?}");
+        assert_eq!(entries(&path), 0, "{path:?} kept an inherited ACL entry");
+    }
+}
