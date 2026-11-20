@@ -218,6 +218,72 @@ pub fn npp_key_string(combo: KeyCombo) -> String {
     out
 }
 
+/// The key `text` names, written as [`npp_key_string`] writes it (`Ctrl+`, `Alt+`, `Shift+` in
+/// that order, then a `namedKeyArray` name), ignoring case; empty text or `None` is no key. The
+/// Shortcut Mapper's key field takes this text where Notepad++'s dialog has three checkboxes and
+/// a key list (`shortcut.cpp:580-650`).
+pub fn parse_key_string(text: &str) -> Option<KeyCombo> {
+    let mut rest = text.trim();
+    let mut combo = KeyCombo {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        key: 0,
+    };
+    if rest.is_empty() || rest.eq_ignore_ascii_case("none") {
+        return Some(combo);
+    }
+    for (prefix, flag) in [("ctrl+", 0), ("alt+", 1), ("shift+", 2)] {
+        if rest.len() > prefix.len()
+            && rest.is_char_boundary(prefix.len())
+            && rest[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            rest = &rest[prefix.len()..];
+            match flag {
+                0 => combo.ctrl = true,
+                1 => combo.alt = true,
+                _ => combo.shift = true,
+            }
+        }
+    }
+    // Only the names `namedKeyArray` lists; a bare hexadecimal code is not one.
+    combo.key = (1..=255u8).find(|&vk| {
+        let name = npp_key_name(vk);
+        !name.starts_with("0x") && name.eq_ignore_ascii_case(rest)
+    })?;
+    Some(combo)
+}
+
+/// `Shortcut::isValid` (`WinControls/shortcut/shortcut.h:128-138`): a letter, a digit, Space,
+/// Caps Lock, Backspace or Enter needs Ctrl or Alt; no key is valid (disabled).
+pub fn is_valid_key(combo: KeyCombo) -> bool {
+    let needs_modifier = combo.key.is_ascii_uppercase()
+        || combo.key.is_ascii_digit()
+        || matches!(combo.key, 0x20 | 0x14 | 0x08 | 0x0D);
+    combo.key == 0 || !needs_modifier || combo.ctrl || combo.alt
+}
+
+/// The Shortcut Mapper's filter words: the filter lowercased, split on spaces, empty words dropped
+/// (`ShortcutMapper.cpp:364-376`).
+pub fn filter_words(filter: &str) -> Vec<String> {
+    filter
+        .to_lowercase()
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `ShortcutMapper::isFilterValid` (`ShortcutMapper.cpp:231-300`): every word is in the row's
+/// lowercased name or key text.
+pub fn filter_matches(words: &[String], name: &str, keys: &str) -> bool {
+    let name = name.to_lowercase();
+    let keys = keys.to_lowercase();
+    words
+        .iter()
+        .all(|word| name.contains(word.as_str()) || keys.contains(word.as_str()))
+}
+
 /// What ⌥ does on the active keyboard layout's class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionLayout {
@@ -737,6 +803,20 @@ pub fn bindings(
                 .map_or(row.key, |c| c.key);
             Some((row.command, map(key, layout).bound()?))
         });
+    // Then the macros and the Run commands, as `Accelerator::updateShortcuts` adds them after
+    // the menu's rows (`shortcut.cpp:731-776`).
+    let saved = file
+        .macros
+        .iter()
+        .enumerate()
+        .map(|(index, saved)| (crate::shortcuts::macro_command(index), saved.key))
+        .chain(
+            file.user_commands
+                .iter()
+                .enumerate()
+                .map(|(index, saved)| (crate::shortcuts::user_command(index), saved.key)),
+        )
+        .filter_map(|(id, key)| Some((id, map(key, layout).bound()?)));
     // A Scintilla key without ⌘ (Delete, ⌥⌫) is an editing key, which stays macOS's own
     // (plan, open question 3).
     let scintilla = scintilla
@@ -747,7 +827,11 @@ pub fn bindings(
     // key, its main key) can be one keystroke. A later row of another command is reported.
     let mut owner = std::collections::HashMap::new();
     let mut out = Bindings::default();
-    for (id, chord) in menu_rows.chain(scintilla).filter(|(id, _)| performed(*id)) {
+    for (id, chord) in menu_rows
+        .chain(saved)
+        .chain(scintilla)
+        .filter(|(id, _)| performed(*id))
+    {
         let keystroke = chord.keystroke();
         match owner.get(&keystroke) {
             None => {
@@ -784,6 +868,61 @@ mod tests {
 
     const fn chord(control: bool, option: bool, shift: bool, command: bool, key: MacKey) -> Chord {
         Chord::new(control, option, shift, command, key)
+    }
+
+    /// The key field reads back what `Shortcut::toString` writes, for every named key, and
+    /// refuses a name `namedKeyArray` does not list.
+    #[test]
+    fn key_strings_round_trip() {
+        for vk in 1..=255u8 {
+            if npp_key_name(vk).starts_with("0x") {
+                continue;
+            }
+            for (ctrl, alt, shift) in [
+                (false, false, false),
+                (true, true, true),
+                (false, true, false),
+            ] {
+                let combo = combo(ctrl, alt, shift, vk);
+                assert_eq!(parse_key_string(&npp_key_string(combo)), Some(combo));
+            }
+        }
+        assert_eq!(
+            parse_key_string("ctrl+shift+num +"),
+            Some(combo(true, false, true, 0x6B))
+        );
+        assert_eq!(parse_key_string(""), Some(combo(false, false, false, 0)));
+        assert_eq!(
+            parse_key_string("None"),
+            Some(combo(false, false, false, 0))
+        );
+        assert_eq!(parse_key_string("Ctrl+"), None);
+        assert_eq!(parse_key_string("Ctrl+Hyper"), None);
+        assert_eq!(parse_key_string("0x07"), None);
+        assert_eq!(parse_key_string(&"x".repeat(10_000)), None);
+    }
+
+    #[test]
+    fn letters_need_ctrl_or_alt() {
+        assert!(!is_valid_key(combo(false, false, false, b'A')));
+        assert!(!is_valid_key(combo(false, false, true, b'7')));
+        assert!(!is_valid_key(combo(false, false, false, 0x0D)));
+        assert!(is_valid_key(combo(false, true, false, b'A')));
+        assert!(is_valid_key(combo(false, false, false, 0x74)));
+        assert!(is_valid_key(combo(false, false, false, 0)));
+    }
+
+    /// "foo ctrl" and "bar +a" match "foo bar baz" on Ctrl+A; "foo shift" does not
+    /// (`ShortcutMapper.cpp:233-236`).
+    #[test]
+    fn filter_follows_is_filter_valid() {
+        let keys = npp_key_string(combo(true, false, false, b'A'));
+        let matches = |filter: &str| filter_matches(&filter_words(filter), "foo bar baz", &keys);
+        assert!(matches("foo ctrl"));
+        assert!(matches("  BAR   +a "));
+        assert!(matches(""));
+        assert!(!matches("foo shift"));
+        assert!(!matches("quz +a"));
     }
 
     #[test]
@@ -1424,6 +1563,50 @@ mod binding_tests {
             reported(&b)
                 .iter()
                 .all(|(keystroke, ..)| keystroke != "cmd-s")
+        );
+        // Saved macros and Run commands come after the menu's rows (`shortcut.cpp:731-776`): a
+        // macro on Ctrl+S loses ⌘S to Save and is reported; one on a free key is bound by id.
+        let combo = |ctrl, alt, shift, key| KeyCombo {
+            ctrl,
+            alt,
+            shift,
+            key,
+        };
+        let saved = |name: &str, key: KeyCombo| crate::formats::shortcuts::Macro {
+            name: name.into(),
+            key,
+            folder: String::new(),
+            steps: Vec::new(),
+        };
+        let file = Shortcuts {
+            macros: vec![
+                saved("save", combo(true, false, false, b'S')),
+                saved("free", combo(true, false, true, b'J')),
+            ],
+            user_commands: vec![crate::formats::shortcuts::UserCommand {
+                name: "run".into(),
+                key: combo(true, false, true, b'Y'),
+                folder: String::new(),
+                command: "true".into(),
+            }],
+            ..Shortcuts::default()
+        };
+        let b = bindings(OptionLayout::TypesCharacters, &file, |_| true);
+        assert_eq!(names(&b, "cmd-s"), ["IDM_FILE_SAVE"]);
+        assert!(reported(&b).contains(&("cmd-s".to_string(), "IDM_FILE_SAVE", "ID_MACRO")));
+        let bound = |keystroke: &str| {
+            b.bound
+                .iter()
+                .find(|(_, chord)| chord.keystroke() == keystroke)
+                .map(|(id, _)| *id)
+        };
+        assert_eq!(
+            bound("shift-cmd-j"),
+            Some(crate::shortcuts::macro_command(1))
+        );
+        assert_eq!(
+            bound("shift-cmd-y"),
+            Some(crate::shortcuts::user_command(0))
         );
     }
 

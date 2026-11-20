@@ -540,9 +540,95 @@ fn name(value: &str) -> &str {
     &value[..end]
 }
 
+/// `computeHMAC` (`MISC/hmac/hmac.h:11-58`): HMAC-SHA256 of the file's bytes, lowercase hex, as
+/// `config.xml`'s `shortcutsXmlHMAC` holds it (SHORT-TRUST-1). Tessera's key is its Keychain
+/// item's 32 bytes, where Notepad++'s is the Windows `MachineGuid` (ADR 0019).
+pub fn hmac(key: &[u8], bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    const BLOCK: usize = 64;
+    let mut block = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let pad = |byte: u8| block.map(|b| b ^ byte);
+    let inner = Sha256::new()
+        .chain_update(pad(0x36))
+        .chain_update(bytes)
+        .finalize();
+    let outer = Sha256::new()
+        .chain_update(pad(0x5c))
+        .chain_update(inner)
+        .finalize();
+    outer.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MACRO-SAVE-1: a recorded macro appended as `addCurrentMacro` appends it
+    /// (`Notepad_plus.cpp:5952-5991`) is written after the shipped ones and reads back the same,
+    /// with id `ID_MACRO + n`.
+    #[test]
+    fn saved_macro_round_trips() {
+        use crate::macros::{Step, from_file, to_file};
+        let recorded = vec![
+            Step::Text {
+                message: 2170,
+                wparam: 0,
+                text: "a\"<&>".into(),
+            },
+            Step::Command(42024),
+            Step::Message {
+                message: 2300,
+                wparam: 0,
+                lparam: 0,
+            },
+        ];
+        let mut file = ShortcutsFile::shipped();
+        let before = file.shortcuts.macros.len();
+        file.shortcuts.macros.push(Macro {
+            name: "My macro".into(),
+            key: combo(true, true, false, b'M'),
+            folder: String::new(),
+            steps: recorded.iter().map(to_file).collect(),
+        });
+        let bytes = file.changed_bytes().expect("written").expect("changed");
+        let read = ShortcutsFile::parse(&bytes).expect("reads back");
+        let saved = &read.shortcuts.macros[before];
+        assert_eq!(saved.name, "My macro");
+        assert_eq!(saved.key, combo(true, true, false, b'M'));
+        assert_eq!(
+            saved.steps.iter().map(from_file).collect::<Vec<_>>(),
+            recorded
+        );
+        assert_eq!(
+            crate::shortcuts::macro_command(before).value,
+            20000 + before as u32
+        );
+    }
+
+    /// RFC 4231 test cases 1, 2 and 6 (a key longer than the block).
+    #[test]
+    fn hmac_matches_rfc_4231() {
+        assert_eq!(
+            hmac(&[0x0b; 20], b"Hi There"),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        assert_eq!(
+            hmac(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert_eq!(
+            hmac(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            ),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
 
     const fn combo(ctrl: bool, alt: bool, shift: bool, key: u8) -> KeyCombo {
         KeyCombo {

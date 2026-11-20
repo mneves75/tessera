@@ -32,6 +32,7 @@ pub mod run;
 pub mod search;
 #[rustfmt::skip]
 mod shortcut_table;
+pub mod shortcut_mapper;
 pub mod shortcuts;
 pub mod snapshot;
 pub mod sort;
