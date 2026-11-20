@@ -529,14 +529,20 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
   the selected text, if any, in the field, which searches it (`setSearchText`'s `WM_SETTEXT`,
   `FindReplaceDlg.h:590-592`), and shows the bar with the field focused and its text selected
   (`display`, `:6432-6446`). In the app (`crates/tessera/src/incremental.rs`) the bar is a
-  toolbar item of each pane, at the top of the pane (an exception: Notepad++'s sits at the
-  bottom unless `incrementalSearchBarAtTop`, and its ˄/˅ button is not offered). The field turns
+  toolbar item of each pane, below the document unless config.xml's `Searching
+  incrementalSearchBarAtTop` puts it above (`Notepad_plus.cpp:807`, `:2772`); the vendored
+  pane's `ToolbarAtBottom` moves the toolbar, which holds only the bar. Its ˄/˅ button
+  (`IDC_GOUPDOWN_TOGGLE_BUTTON`, `FindReplaceDlg.cpp:6525-6532`) flips the field. Deviation:
+  Notepad++'s rebars span the window, where each pane here has its own bar. The field turns
   red when nothing is found; the highlight is "Incremental highlight all" (`bgColor 0080FF`,
-  `stylers.model.xml:2012`) on the document's active editor. The three boxes start off until
-  M7 reads them from `config.xml`.
+  `stylers.model.xml:2012`) on the document's active editor. The three boxes are
+  `<FindHistory>`'s `incrementalMatchCase`, `incrementalHighlightAll` and `incrementalCount`
+  (`:6507-6509`): each pane's bar takes them when it shows and a click on one writes it
+  (`:6566-6579`).
 - Tests: `npp_core::search::incremental::tests::typing_moves_selection`, `highlight_all_counts`,
   `match_case_off_to_on_drops_a_match_to_its_start`; app: `incremental::tests::typing_moves_selection`,
-  `highlight_all_counts`, `counts_refresh_after_an_edit_or_a_tab_switch`.
+  `highlight_all_counts`, `counts_refresh_after_an_edit_or_a_tab_switch`,
+  `the_bar_follows_config_xml`.
 
 ## SRCH-FINDER-1 — Search results text
 

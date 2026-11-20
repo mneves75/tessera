@@ -2075,7 +2075,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "Searching",
-        "applied: the Find window reads it at each use, the Replace tab's two boxes and Preferences > Searching write it (SRCH-CFG-1; `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`); `incrementalSearchBarAtTop` is the incremental bar's (SRCH-INC-1)",
+        "applied: the Find window reads it at each use, the Replace tab's two boxes and Preferences > Searching write it (SRCH-CFG-1; `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`); `incrementalSearchBarAtTop` puts the incremental bar above the document, else below, and the bar's ˄/˅ button flips it (SRCH-INC-1, `Notepad_plus.cpp:807`; `incremental::tests::the_bar_follows_config_xml`)",
     ),
     (
         "searchEngine",
@@ -2138,17 +2138,17 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "FindHistory",
         Some("incrementalMatchCase"),
-        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+        "applied: the incremental bar's box starts from it each time the bar shows and a click on the box writes it (SRCH-INC-1, `FindReplaceDlg.cpp:6507-6509`, `:6566-6579`; `incremental::tests::the_bar_follows_config_xml`, `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`)",
     ),
     (
         "FindHistory",
         Some("incrementalHighlightAll"),
-        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+        "applied: the incremental bar's box starts from it each time the bar shows and a click on the box writes it (SRCH-INC-1, `FindReplaceDlg.cpp:6507-6509`, `:6566-6579`; `incremental::tests::the_bar_follows_config_xml`, `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`)",
     ),
     (
         "FindHistory",
         Some("incrementalCount"),
-        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+        "applied: the incremental bar's box starts from it each time the bar shows and a click on the box writes it (SRCH-INC-1, `FindReplaceDlg.cpp:6507-6509`, `:6566-6579`; `incremental::tests::the_bar_follows_config_xml`, `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`)",
     ),
     (
         "MISC",

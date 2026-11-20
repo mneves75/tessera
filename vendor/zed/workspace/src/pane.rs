@@ -552,6 +552,11 @@ pub struct TabPeek(
 
 impl gpui::Global for TabPeek {}
 
+/// Tessera: set, each pane draws its toolbar below its active item instead of above it.
+pub struct ToolbarAtBottom;
+
+impl gpui::Global for ToolbarAtBottom {}
+
 /// Tessera: the menu a right click on the tab at an index of a pane opens; unset, the tab menu is
 /// upstream's.
 pub struct TabMenu(
@@ -4803,8 +4808,14 @@ impl Render for Pane {
                                 .v_flex()
                                 .size_full()
                                 .overflow_hidden()
-                                .child(self.toolbar.clone())
-                                .child(item.to_any_view())
+                                // Tessera: the toolbar below the item with ToolbarAtBottom.
+                                .map(|div| {
+                                    if cx.has_global::<ToolbarAtBottom>() {
+                                        div.child(item.to_any_view()).child(self.toolbar.clone())
+                                    } else {
+                                        div.child(self.toolbar.clone()).child(item.to_any_view())
+                                    }
+                                })
                         } else {
                             let placeholder = div
                                 .id("pane_placeholder")
