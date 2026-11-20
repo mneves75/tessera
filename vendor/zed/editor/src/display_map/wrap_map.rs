@@ -114,7 +114,9 @@ impl LineFragmentBuilder {
                 continue;
             }
             let ch_end = offset + ch.len_utf8();
-            if !is_standalone_grapheme(text, offset, ch_end) {
+            if !super::invisibles::is_represented(ch)
+                && !is_standalone_grapheme(text, offset, ch_end)
+            {
                 continue;
             }
             let Some(width) = self.replacement_width(ch) else {
@@ -139,7 +141,10 @@ impl LineFragmentBuilder {
             .or_insert_with(|| {
                 replacement_text
                     .chars()
-                    .map(|c| self.text_system.layout_width(self.font_id, self.font_size, c))
+                    .map(|c| {
+                        self.text_system
+                            .layout_width(self.font_id, self.font_size, c)
+                    })
                     .sum()
             });
         Some(width)

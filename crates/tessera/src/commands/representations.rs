@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use editor::display_map::Representation;
 use gpui::{App, Bounds, Context, Pixels, TextAlign, TextRun, Window, point, px};
-use npp_core::symbols::{Drawn, drawn};
+use npp_core::symbols::{Drawn, always_shown, drawn};
 use theme::ActiveTheme as _;
 use workspace::Workspace;
 
@@ -37,18 +37,22 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(editor::WrapIndicator(Rc::new(paint_wrap_symbol)));
 }
 
+/// A bidi control or tag character is always its label (CFG-DEV-9); otherwise Notepad++'s label
+/// or nothing, and where Tessera draws neither, Zed's own choice, which keeps an invisible
+/// character visible.
 fn represent(c: char) -> Option<Representation> {
-    Some(
-        match drawn(
-            c,
-            NPC.load(Ordering::Relaxed),
-            CC_UNI_EOL.load(Ordering::Relaxed),
-        ) {
-            Drawn::Glyph => Representation::Glyph,
-            Drawn::Hidden => Representation::Hidden,
-            Drawn::Label(label) => Representation::Text(label),
-        },
-    )
+    if let Some(label) = always_shown(c) {
+        return Some(Representation::Text(label));
+    }
+    match drawn(
+        c,
+        NPC.load(Ordering::Relaxed),
+        CC_UNI_EOL.load(Ordering::Relaxed),
+    ) {
+        Drawn::Glyph => None,
+        Drawn::Hidden => Some(Representation::Hidden),
+        Drawn::Label(label) => Some(Representation::Text(label)),
+    }
 }
 
 /// Show Non-Printing Characters' check.
@@ -194,11 +198,16 @@ mod tests {
             .expect("window")
     }
 
+    /// A control, a no-break space, a Unicode line end, a right-to-left override and a tag
+    /// character (one Zed keeps inside the text for emoji tag sequences).
+    const TEXT: &str = "a\u{1}b\u{a0}c\u{2028}d\u{202e}e\u{e0061}f";
+
     /// VIEW-NPC-1 (ScintillaEditView.cpp:3395-3473, Parameters.h:931-936): at Notepad++'s
-    /// defaults a control character and a Unicode line end show their names and a no-break space
-    /// its own glyph (Zed would draw it as a figure space); Show Non-Printing Characters names the
-    /// no-break space; Control Characters & Unicode EOL off hides the controls; the menu checks
-    /// follow, and All Characters turns both on. The commands are view state: performed by
+    /// defaults a control character and a Unicode line end show their names; a no-break space
+    /// keeps Zed's placeholder; a bidi control and a tag character are always drawn visibly
+    /// (CFG-DEV-9, against Trojan Source); Show Non-Printing Characters names the no-break space;
+    /// Control Characters & Unicode EOL off hides the controls; the menu checks follow, and All
+    /// Characters turns both on. The commands are view state: performed by
     /// `tessera-cli run`, never by a plugin.
     #[expect(
         clippy::await_holding_lock,
@@ -210,24 +219,33 @@ mod tests {
     ) {
         let _lock = exclusive();
         let (_folder, _path, window, _) =
-            crate::tests::one_document("npc.txt", "a\u{1}b\u{a0}c\u{2028}d".as_bytes(), cx).await;
+            crate::tests::one_document("npc.txt", TEXT.as_bytes(), cx).await;
         let editor = editor(window, cx);
         let checks = |cx: &mut TestAppContext| {
             cx.run_until_parked();
             cx.read(|cx| crate::menus::shown(cx).map(|state| state.symbols[2..].to_vec()))
         };
-        assert_eq!(replaced(window, &editor, cx), ["SOH", "LS"]);
+        assert_eq!(
+            replaced(window, &editor, cx),
+            ["SOH", "\u{2007}", "LS", "RLO", "TAG"]
+        );
         perform("IDM_VIEW_NPC", window, cx);
-        assert_eq!(replaced(window, &editor, cx), ["SOH", "NBSP", "LS"]);
+        assert_eq!(
+            replaced(window, &editor, cx),
+            ["SOH", "NBSP", "LS", "RLO", "TAG"]
+        );
         assert_eq!(checks(cx), Some(vec![false, true, true, false]));
         perform("IDM_VIEW_NPC_CCUNIEOL", window, cx);
         assert_eq!(
             replaced(window, &editor, cx),
-            ["\u{200b}", "NBSP", "\u{200b}"]
+            ["\u{200b}", "NBSP", "\u{200b}", "RLO", "TAG"]
         );
         assert_eq!(checks(cx), Some(vec![false, true, false, false]));
         perform("IDM_VIEW_ALL_CHARACTERS", window, cx);
-        assert_eq!(replaced(window, &editor, cx), ["SOH", "NBSP", "LS"]);
+        assert_eq!(
+            replaced(window, &editor, cx),
+            ["SOH", "NBSP", "LS", "RLO", "TAG"]
+        );
         assert_eq!(checks(cx), Some(vec![true, true, true, false]));
 
         for name in STAYS_IN {

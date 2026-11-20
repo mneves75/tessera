@@ -52,6 +52,12 @@ fn represent(c: char) -> Option<Representation> {
     REPRESENTATIONS.get().and_then(|hook| hook(c))
 }
 
+/// Tessera: whether the hook answers for `c`; such a character is drawn as its own even inside a
+/// grapheme, as Scintilla's representations are.
+pub fn is_represented(c: char) -> bool {
+    represent(c).is_some()
+}
+
 #[ztracing::instrument(skip_all)]
 pub fn is_invisible(c: char) -> bool {
     if let Some(drawn) = represent(c) {

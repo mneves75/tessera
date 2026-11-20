@@ -194,6 +194,25 @@ pub fn drawn(c: char, npc: bool, cc_uni_eol: bool) -> Drawn {
     }
 }
 
+/// Tessera's departure from Notepad++ (CFG-DEV-9): the label always drawn for a bidi control
+/// (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069; its `g_nonPrintingChars` abbreviation) or
+/// a Unicode tag character (U+E0000-E007F, "TAG"), whatever Show Non-Printing Characters says, so
+/// text that reorders or hides itself cannot pass unseen (Trojan Source, CVE-2021-42574).
+pub fn always_shown(c: char) -> Option<&'static str> {
+    match c {
+        '\u{061C}'
+        | '\u{200E}'
+        | '\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2066}'..='\u{2069}' => {
+            let index = NON_PRINTING.binary_search_by_key(&c, |&(at, _)| at).ok()?;
+            Some(NON_PRINTING[index].1)
+        }
+        '\u{E0000}'..='\u{E007F}' => Some("TAG"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +267,25 @@ mod tests {
         }
         assert!(CC_UNI_EOL.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(NON_PRINTING.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    /// CFG-DEV-9: bidi controls and tag characters are labelled whatever the checks say; other
+    /// characters have no such label.
+    #[test]
+    fn bidi_controls_and_tags_are_always_shown() {
+        for (c, label) in [
+            ('\u{202E}', "RLO"),
+            ('\u{2066}', "LRI"),
+            ('\u{2069}', "PDI"),
+            ('\u{200F}', "RLM"),
+            ('\u{061C}', "ALM"),
+            ('\u{E0001}', "TAG"),
+            ('\u{E0061}', "TAG"),
+        ] {
+            assert_eq!(always_shown(c), Some(label), "{c:?}");
+        }
+        for c in ['a', '\u{A0}', '\u{200B}', '\u{1}', '\u{E0100}'] {
+            assert_eq!(always_shown(c), None, "{c:?}");
+        }
     }
 }

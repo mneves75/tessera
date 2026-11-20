@@ -349,8 +349,12 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   on, and as nothing otherwise (`showCcUniEol`, `:3430-3473`). Defaults: Non-Printing off,
   Control Characters on (`Parameters.h:931-936`). `npp_core::symbols::drawn` holds both tables;
   the vendored `editor`'s representations hook (`invisibles.rs`) asks it before Zed's own choice,
-  so a no-break space is no longer Zed's figure space and a control character shows its name, not
-  Zed's control picture. Tests `characters_are_drawn_as_notepad_plus_plus_represents_them`,
+  so a control character shows its name, not Zed's control picture. A character Tessera draws
+  no label for keeps Zed's choice: an invisible one stays a visible placeholder. Bidi controls
+  and tag characters are always their labels (CFG-DEV-9, `always_shown`), and any character the
+  hook answers for is drawn even inside a grapheme, as Scintilla's representations are. Tests
+  `characters_are_drawn_as_notepad_plus_plus_represents_them`,
+  `bidi_controls_and_tags_are_always_shown`,
   `non_printing_characters_are_drawn_as_notepad_plus_plus_draws_them`.
 - **Show Wrap Symbol** (`NppCommands.cpp:2747-2752`) flips `SC_WRAPVISUALFLAG_END`
   (`ScintillaEditView.h:500-503`): with word wrap on, each row that continues on the next ends in
@@ -360,7 +364,9 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
 - The three are view state: `tessera-cli run` performs them, plugins may not. The checks last the
   session and are the process's (the editor's hooks have no app context).
 - Departures: an abbreviation is drawn as Zed draws an invisible, the label in a hint-coloured
-  box, not Scintilla's blob in the "Non-printing characters custom color" style
+  box, not Scintilla's blob in the "Non-printing characters custom color" style; with
+  Non-Printing off, a no-break space and the other non-printing characters keep Zed's
+  placeholder, not their plain glyph, and bidi controls and tags stay labelled (CFG-DEV-9)
   (`setNpcAndCcUniEOL`, `:1704`); Preferences' Codepoint and Ctrl+Shift+? modes and "Apply to
   C0, C1 & Unicode EOL" (`_npcMode`, `_npcIncludeCcUniEol`) are not read; the wrap mark is ↵,
   where Scintilla draws its own bent arrow.

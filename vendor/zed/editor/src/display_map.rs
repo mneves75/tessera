@@ -1443,7 +1443,8 @@ impl<'a> HighlightedChunk<'a> {
                     continue;
                 }
                 let ch_end = offset + ch.len_utf8();
-                if !is_standalone_grapheme(text, offset, ch_end) {
+                if !invisibles::is_represented(ch) && !is_standalone_grapheme(text, offset, ch_end)
+                {
                     continue;
                 }
                 if offset > 0 {

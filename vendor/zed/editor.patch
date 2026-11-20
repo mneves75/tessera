@@ -1,8 +1,8 @@
 diff --git a/src/display_map/invisibles.rs b/src/display_map/invisibles.rs
-index 23fe79b..318f57e 100644
+index 23fe79b..45cdf31 100644
 --- a/src/display_map/invisibles.rs
 +++ b/src/display_map/invisibles.rs
-@@ -32,8 +32,31 @@
+@@ -32,8 +32,37 @@
  // https://github.com/bits/UTF-8-Unicode-Test-Documents/blob/master/UTF-8_sequence_separated/utf8_sequence_0-0x10ffff_assigned_including-unprintable-asis.txt
  use unicode_segmentation::GraphemeCursor;
  
@@ -26,6 +26,12 @@ index 23fe79b..318f57e 100644
 +    REPRESENTATIONS.get().and_then(|hook| hook(c))
 +}
 +
++/// Tessera: whether the hook answers for `c`; such a character is drawn as its own even inside a
++/// grapheme, as Scintilla's representations are.
++pub fn is_represented(c: char) -> bool {
++    represent(c).is_some()
++}
++
  #[ztracing::instrument(skip_all)]
  pub fn is_invisible(c: char) -> bool {
 +    if let Some(drawn) = represent(c) {
@@ -34,7 +40,7 @@ index 23fe79b..318f57e 100644
      if c <= '\u{1f}' {
          c != '\t' && c != '\n' && c != '\r'
      } else if c >= '\u{7f}' {
-@@ -48,7 +71,13 @@ pub fn is_invisible(c: char) -> bool {
+@@ -48,7 +77,13 @@ pub fn is_invisible(c: char) -> bool {
  // ASCII control characters have fancy unicode glyphs, everything else
  // is replaced by a space - unless it is used in combining characters in
  // which case we need to leave it in the string.
@@ -49,7 +55,7 @@ index 23fe79b..318f57e 100644
      if c <= '\x1f' {
          C0_SYMBOLS.get(c as usize).copied()
      } else if c == '\x7f' {
-@@ -122,15 +151,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
+@@ -122,15 +157,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
      cursor.is_boundary(text, 0) == Ok(true)
  }
  
@@ -71,7 +77,7 @@ index 23fe79b..318f57e 100644
 -const DEL: char = '␡';
 +const DEL: &str = "␡";
 diff --git a/src/display_map/wrap_map.rs b/src/display_map/wrap_map.rs
-index b7501ac..9bb4bfb 100644
+index b7501ac..2813e5a 100644
 --- a/src/display_map/wrap_map.rs
 +++ b/src/display_map/wrap_map.rs
 @@ -93,7 +93,7 @@ struct LineFragmentBuilder {
@@ -83,7 +89,18 @@ index b7501ac..9bb4bfb 100644
  }
  
  impl LineFragmentBuilder {
-@@ -132,13 +132,15 @@ impl LineFragmentBuilder {
+@@ -114,7 +114,9 @@ impl LineFragmentBuilder {
+                 continue;
+             }
+             let ch_end = offset + ch.len_utf8();
+-            if !is_standalone_grapheme(text, offset, ch_end) {
++            if !super::invisibles::is_represented(ch)
++                && !is_standalone_grapheme(text, offset, ch_end)
++            {
+                 continue;
+             }
+             let Some(width) = self.replacement_width(ch) else {
+@@ -132,13 +134,18 @@ impl LineFragmentBuilder {
      }
  
      fn replacement_width(&mut self, ch: char) -> Option<Pixels> {
@@ -98,13 +115,16 @@ index b7501ac..9bb4bfb 100644
 -                    .layout_width(self.font_id, self.font_size, replacement_char)
 +                replacement_text
 +                    .chars()
-+                    .map(|c| self.text_system.layout_width(self.font_id, self.font_size, c))
++                    .map(|c| {
++                        self.text_system
++                            .layout_width(self.font_id, self.font_size, c)
++                    })
 +                    .sum()
              });
          Some(width)
      }
 diff --git a/src/display_map.rs b/src/display_map.rs
-index f4e652c..0e14284 100644
+index f4e652c..d8a5e09 100644
 --- a/src/display_map.rs
 +++ b/src/display_map.rs
 @@ -90,7 +90,7 @@ pub use fold_map::{
@@ -116,6 +136,16 @@ index f4e652c..0e14284 100644
  pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
  
  use collections::{HashMap, HashSet, IndexSet};
+@@ -1443,7 +1443,8 @@ impl<'a> HighlightedChunk<'a> {
+                     continue;
+                 }
+                 let ch_end = offset + ch.len_utf8();
+-                if !is_standalone_grapheme(text, offset, ch_end) {
++                if !invisibles::is_represented(ch) && !is_standalone_grapheme(text, offset, ch_end)
++                {
+                     continue;
+                 }
+                 if offset > 0 {
 diff --git a/src/editor.rs b/src/editor.rs
 index 1be08b3..a6fff3c 100644
 --- a/src/editor.rs
