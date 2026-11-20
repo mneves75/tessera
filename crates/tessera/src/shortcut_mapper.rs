@@ -81,7 +81,8 @@ pub(crate) fn conflicts(
     cx: &App,
 ) -> Vec<String> {
     let file = crate::user_shortcuts::shortcuts(cx);
-    let mut rows = mapper::rows(&file);
+    let plugins = crate::plugins::items(cx);
+    let mut rows = mapper::rows(&file, &plugins);
     let mut proposed = file.clone();
     let index = index.unwrap_or_else(|| {
         let list = &mut rows[tab_index(tab)];
@@ -110,7 +111,7 @@ pub(crate) fn conflicts(
         }
         list.len() - 1
     });
-    mapper::modify(&mut proposed, tab, index, keys, None);
+    mapper::modify(&mut proposed, tab, index, keys, None, &plugins);
     let mut out = Vec::new();
     let mut same_key = false;
     for key in keys.iter().filter(|key| key.key != 0) {
@@ -430,7 +431,10 @@ impl ShortcutMapper {
     }
 
     fn rows(cx: &App) -> [Vec<Entry>; 5] {
-        mapper::rows(&crate::user_shortcuts::shortcuts(cx))
+        mapper::rows(
+            &crate::user_shortcuts::shortcuts(cx),
+            &crate::plugins::items(cx),
+        )
     }
 
     /// The rows the filter shows, as indexes in the tab.
@@ -491,6 +495,7 @@ impl ShortcutMapper {
             return;
         };
         let named = matches!(tab, Tab::Macros | Tab::RunCommands);
+        let plugins = crate::plugins::items(cx);
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
             let _ = workspace.update(cx, |workspace, cx| {
@@ -507,7 +512,9 @@ impl ShortcutMapper {
                     },
                     Box::new(move |name, keys, _, window, cx| {
                         crate::user_shortcuts::change(
-                            move |file| mapper::modify(file, tab, index, &keys, name.as_deref()),
+                            move |file| {
+                                mapper::modify(file, tab, index, &keys, name.as_deref(), &plugins)
+                            },
                             move |workspace, window, cx| {
                                 ShortcutMapper::show(tab, Some(index), workspace, window, cx)
                             },
@@ -528,7 +535,12 @@ impl ShortcutMapper {
         let (tab, Some(index)) = (self.tab, self.selected) else {
             return;
         };
-        self.change(move |file| mapper::clear(file, tab, index), window, cx);
+        let plugins = crate::plugins::items(cx);
+        self.change(
+            move |file| mapper::clear(file, tab, index, &plugins),
+            window,
+            cx,
+        );
     }
 
     /// Delete, after Notepad++'s question (`ShortcutMapper.cpp:1103-1245`).
@@ -637,6 +649,7 @@ impl Render for ShortcutMapper {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
         }));
+        let plugins = crate::plugins::items(cx);
         let list = v_flex()
             .id("mapper-rows")
             .h(rems(18.))
@@ -649,7 +662,12 @@ impl Render for ShortcutMapper {
                     .keys
                     .iter()
                     .any(|key| !find_conflicts(&rows, *key, self.tab, index).is_empty());
-                let category = (self.tab == Tab::MainMenu).then(|| mapper::category(index));
+                // The Category column, or the plugin's module (`ShortcutMapper.cpp:470-492`).
+                let category = match self.tab {
+                    Tab::MainMenu => Some(mapper::category(index)),
+                    Tab::PluginCommands => plugins.get(index).map(|item| item.module.clone()),
+                    _ => None,
+                };
                 h_flex()
                     .id(("mapper-row", index))
                     .px_1()

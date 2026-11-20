@@ -752,41 +752,11 @@ fn display_name(folder: &str, cx: &App) -> String {
 /// `keymap::load` binds them last, so a plugin that stops or is disabled loses its keys when
 /// the keymap is loaded again (red team P3).
 pub(crate) fn bindings(cx: &App) -> Vec<KeyBinding> {
-    let Some(plugins) = cx.try_global::<Plugins>() else {
-        return Vec::new();
-    };
+    let file = crate::user_shortcuts::shortcuts(cx);
     let mut bindings: Vec<KeyBinding> = Vec::new();
-    for slot in &plugins.slots {
-        if let (Run::Running(_), Some(hello)) = (&slot.run, &slot.hello) {
-            item_bindings(&slot.folder, hello, &mut bindings, cx);
-        }
-    }
-    bindings
-}
-
-fn item_bindings(folder: &str, hello: &Hello, bindings: &mut Vec<KeyBinding>, cx: &App) {
-    for (index, item) in hello.items.iter().enumerate() {
-        let FuncItem::Command {
-            shortcut: Some(shortcut),
-            ..
-        } = item
-        else {
-            continue;
-        };
-        let key = match shortcut
-            .key
-            .strip_prefix('F')
-            .and_then(|n| n.parse::<u8>().ok())
-        {
-            Some(n) => 0x70 + n - 1,
-            None => shortcut.key.as_bytes()[0],
-        };
-        let combo = npp_core::shortcuts::KeyCombo {
-            ctrl: shortcut.ctrl,
-            alt: shortcut.alt,
-            shift: shortcut.shift,
-            key,
-        };
+    for item in items(cx) {
+        // The Shortcut Mapper's key for it, else the plugin's own (SHORT-PLUGIN-1).
+        let combo = npp_core::shortcut_mapper::plugin_key(&file, &item);
         let Some(chord) =
             npp_core::keys::map(combo, npp_core::keys::OptionLayout::TypesCharacters).bound()
         else {
@@ -794,8 +764,8 @@ fn item_bindings(folder: &str, hello: &Hello, bindings: &mut Vec<KeyBinding>, cx
         };
         let keystroke = chord.keystroke();
         let action = PluginCommand {
-            folder: folder.to_owned(),
-            index,
+            folder: item.module.clone(),
+            index: item.internal_id as usize,
         };
         let Ok(binding) = KeyBinding::load(&keystroke, Box::new(action), None, false, None, cx)
         else {
@@ -808,11 +778,59 @@ fn item_bindings(folder: &str, hello: &Hello, bindings: &mut Vec<KeyBinding>, cx
             .chain(bindings.iter())
             .any(|other| other.keystrokes() == binding.keystrokes());
         if taken {
-            log::info!("plugins: {folder}'s key {keystroke} belongs to another command");
+            log::info!(
+                "plugins: {}'s key {keystroke} belongs to another command",
+                item.module
+            );
             continue;
         }
         bindings.push(binding);
     }
+    bindings
+}
+
+/// The running plugins' menu commands, as the Shortcut Mapper's Plugin commands tab lists them
+/// (`getPluginCommandList`, `PluginsManager.cpp:580-603`): each with its folder, its index in the
+/// plugin's menu (separators counted) and the key the plugin asks for (no key when it asks none).
+pub(crate) fn items(cx: &App) -> Vec<npp_core::shortcut_mapper::PluginItem> {
+    let Some(plugins) = cx.try_global::<Plugins>() else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for slot in &plugins.slots {
+        let (Run::Running(_), Some(hello)) = (&slot.run, &slot.hello) else {
+            continue;
+        };
+        for (index, item) in hello.items.iter().enumerate() {
+            let FuncItem::Command { name, shortcut, .. } = item else {
+                continue;
+            };
+            let key = shortcut
+                .as_ref()
+                .map_or(npp_core::shortcut_mapper::NO_KEY, |shortcut| {
+                    npp_core::shortcuts::KeyCombo {
+                        ctrl: shortcut.ctrl,
+                        alt: shortcut.alt,
+                        shift: shortcut.shift,
+                        key: match shortcut
+                            .key
+                            .strip_prefix('F')
+                            .and_then(|n| n.parse::<u8>().ok())
+                        {
+                            Some(n) => 0x70 + n - 1,
+                            None => shortcut.key.as_bytes()[0],
+                        },
+                    }
+                });
+            items.push(npp_core::shortcut_mapper::PluginItem {
+                module: slot.folder.clone(),
+                internal_id: index as u32,
+                name: name.clone(),
+                key,
+            });
+        }
+    }
+    items
 }
 
 /// Runs `f` on the active workspace window, or the first one.

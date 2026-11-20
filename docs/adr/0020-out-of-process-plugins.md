@@ -91,7 +91,7 @@ plugin. A run is one start, with an id never reused.
 | `menuCommand` | run a menu command | only an allowlist of commands that edit, select in or fold the active document in memory, on one of its documents, run on that editor entity and never on whatever has focus; saves, renames, Trash, reload, clipboard, other programs and URLs, settings and any app-wide or view toggle (whitespace, end of line, wrap, zoom), tab moves, Plugins Admin, closes and quit are refused by name |
 | `showMessage` | show a prompt | answered at once; titled by Tessera, `Message from plugin "<folder>"`; the plugin's title and text only as secondary text, cleaned of control, format and separator characters (bidi overrides, line breaks) and capped at 64 and 1,024 characters; one dialog per run at a time, another call refused while it is open |
 | notifications (`beNotified`) | learn of opened, saved and activated documents | a document's path only to a run for which it is one of its documents; another run gets `NPPN_BUFFERACTIVATED` with a null path and no `NPPN_FILEOPENED`, `NPPN_FILEBEFORESAVE` or `NPPN_FILESAVED` |
-| keys (`getFuncsArray`) | bind a shortcut to its own item | must have Cmd, Ctrl or Alt, never another command's key; unbound when it stops or is disabled |
+| keys (`getFuncsArray`) | bind a shortcut to its own item | must have Cmd, Ctrl or Alt, never another command's key; the user's key from the Shortcut Mapper (shortcuts.xml's `PluginCommand`) replaces it; unbound when it stops or is disabled |
 
 ### Residual risks
 

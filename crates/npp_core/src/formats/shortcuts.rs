@@ -94,6 +94,28 @@ pub struct ScintillaKey {
     pub keys: Vec<KeyCombo>,
 }
 
+/// A `PluginCommands/PluginCommand` (SHORT-PLUGIN-1): the key of one plugin menu command.
+/// `module` names the plugin: Notepad++ takes the first loaded command whose module name starts
+/// with it, case aside, and has `internal_id`, the item's index in its plugin's menu with
+/// separators counted (`feedPluginCustomizedCmds`, `Parameters.cpp:4203-4234`;
+/// `PluginsManager.cpp:580-603`). Tessera's module name is the plugin's folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginKey {
+    pub module: String,
+    pub internal_id: u32,
+    pub key: KeyCombo,
+}
+
+impl PluginKey {
+    /// Whether this entry is the key of item `internal_id` of the plugin in `folder`.
+    pub fn matches(&self, folder: &str, internal_id: u32) -> bool {
+        self.internal_id == internal_id
+            && folder
+                .get(..self.module.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(&self.module))
+    }
+}
+
 /// What Notepad++ reads from the file, in the order its writer writes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shortcuts {
@@ -101,6 +123,9 @@ pub struct Shortcuts {
     pub commands: Vec<CommandKey>,
     pub macros: Vec<Macro>,
     pub user_commands: Vec<UserCommand>,
+    /// `_pluginCustomizedCmds`: every `PluginCommand` with a module, an id and a key, in file
+    /// order, whether or not its plugin runs.
+    pub plugin_keys: Vec<PluginKey>,
     /// `_scintillaModifiedKeyIndices`: one entry per changed Scintilla command.
     pub scintilla_keys: Vec<ScintillaKey>,
 }
@@ -116,7 +141,11 @@ pub struct ShortcutsFile {
     /// `InternalCommands/Shortcut` elements whose id has no default row: kept and written after
     /// the known ones (Tessera deviation; Notepad++ drops them on its next write).
     unknown_commands: Vec<usize>,
-    /// Every `PluginCommands/PluginCommand`, kept as read (SHORT-PLUGIN-1, Tessera deviation).
+    /// The `PluginCommand` elements read into [`Shortcuts::plugin_keys`], each with its entry: an
+    /// entry still as read is written back as its element was.
+    plugin_nodes: Vec<(PluginKey, usize)>,
+    /// The `PluginCommand` elements with no module, id or key, kept as read (SHORT-PLUGIN-1,
+    /// Tessera deviation).
     plugin_commands: Vec<usize>,
 }
 
@@ -148,6 +177,7 @@ impl ShortcutsFile {
             root,
             bytes: bytes.to_vec(),
             unknown_commands: Vec::new(),
+            plugin_nodes: Vec::new(),
             plugin_commands: Vec::new(),
         };
         file.feed_commands();
@@ -271,6 +301,17 @@ impl ShortcutsFile {
         }
 
         let plugins = section(&mut tree, "PluginCommands");
+        for plugin in &self.shortcuts.plugin_keys {
+            if let Some((_, node)) = self.plugin_nodes.iter().find(|(read, _)| read == plugin) {
+                tree.append_copy(plugins, &self.tree, *node);
+                continue;
+            }
+            // `insertPluginCmd` (`Parameters.cpp:4784-4795`).
+            let element = tree.append_element(Some(plugins), "PluginCommand");
+            tree.set_attribute(element, "moduleName", &plugin.module);
+            tree.set_attribute(element, "internalID", &plugin.internal_id.to_string());
+            key_attributes(&mut tree, element, plugin.key);
+        }
         for &plugin in &self.plugin_commands {
             tree.append_copy(plugins, &self.tree, plugin);
         }
@@ -440,10 +481,33 @@ impl ShortcutsFile {
         }
     }
 
-    /// Every `PluginCommand`, as read (SHORT-PLUGIN-1).
+    /// `feedPluginCustomizedCmds` (`Parameters.cpp:4203-4234`) for every `PluginCommand`, its
+    /// plugin running or not; one without a module, an id or a key is kept as read
+    /// (SHORT-PLUGIN-1).
     fn feed_plugin_commands(&mut self) {
-        if let Some(section) = self.section("PluginCommands") {
-            self.plugin_commands = self.tree.children_named(section, "PluginCommand").collect();
+        let Some(section) = self.section("PluginCommands") else {
+            return;
+        };
+        let elements: Vec<usize> = self.tree.children_named(section, "PluginCommand").collect();
+        for element in elements {
+            let module = self
+                .tree
+                .attribute(element, "moduleName")
+                .map(str::to_owned);
+            let internal_id =
+                u32::try_from(self.tree.int_attribute(element, "internalID", -1)).ok();
+            match (module, internal_id, self.key(element)) {
+                (Some(module), Some(internal_id), Some(key)) => {
+                    let entry = PluginKey {
+                        module,
+                        internal_id,
+                        key,
+                    };
+                    self.shortcuts.plugin_keys.push(entry.clone());
+                    self.plugin_nodes.push((entry, element));
+                }
+                _ => self.plugin_commands.push(element),
+            }
         }
     }
 
@@ -1029,5 +1093,56 @@ mod tests {
         let long = "é".repeat(100);
         assert_eq!(name(&long).len(), 126);
         assert_eq!(name("short"), "short");
+    }
+
+    /// SHORT-PLUGIN-1: a `PluginCommand` with a module, an id and a key is read into the model;
+    /// one still as read is written back as its element was, a changed or new one as
+    /// `insertPluginCmd` writes it (`Parameters.cpp:4784-4795`), and one with no key is kept.
+    #[test]
+    fn plugin_keys_are_read_and_written() {
+        let input = concat!(
+            "<NotepadPlus>\r\n",
+            "\t<PluginCommands>\r\n",
+            "\t\t<PluginCommand moduleName=\"Kept.dll\" internalID=\"1\" Ctrl=\"yes\" Alt=\"no\" Shift=\"no\" Key=\"69\" extra=\"x\" />\r\n",
+            "\t\t<PluginCommand moduleName=\"upper\" internalID=\"0\" Ctrl=\"yes\" Alt=\"no\" Shift=\"yes\" Key=\"74\" />\r\n",
+            "\t\t<PluginCommand moduleName=\"NoKey.dll\" internalID=\"3\" />\r\n",
+            "\t</PluginCommands>\r\n",
+            "</NotepadPlus>\r\n",
+        );
+        let mut file = ShortcutsFile::parse(input.as_bytes()).expect("parses");
+        assert_eq!(
+            file.shortcuts.plugin_keys,
+            [
+                PluginKey {
+                    module: "Kept.dll".into(),
+                    internal_id: 1,
+                    key: combo(true, false, false, 69)
+                },
+                PluginKey {
+                    module: "upper".into(),
+                    internal_id: 0,
+                    key: combo(true, false, true, 74)
+                },
+            ]
+        );
+        assert_eq!(file.changed_bytes(), Ok(None));
+        file.shortcuts.plugin_keys[1].key = combo(true, true, false, 75);
+        file.shortcuts.plugin_keys.push(PluginKey {
+            module: "other".into(),
+            internal_id: 2,
+            key: combo(false, false, false, 0),
+        });
+        let text = String::from_utf8(file.changed_bytes().expect("written").expect("changed"))
+            .expect("UTF-8");
+        for element in [
+            "<PluginCommand moduleName=\"Kept.dll\" internalID=\"1\" Ctrl=\"yes\" Alt=\"no\" Shift=\"no\" Key=\"69\" extra=\"x\" />",
+            "<PluginCommand moduleName=\"upper\" internalID=\"0\" Ctrl=\"yes\" Alt=\"yes\" Shift=\"no\" Key=\"75\" />",
+            "<PluginCommand moduleName=\"other\" internalID=\"2\" Ctrl=\"no\" Alt=\"no\" Shift=\"no\" Key=\"0\" />",
+            "<PluginCommand moduleName=\"NoKey.dll\" internalID=\"3\" />",
+        ] {
+            assert!(text.contains(element), "{element} in {text}");
+        }
+        let again = ShortcutsFile::parse(text.as_bytes()).expect("parses");
+        assert_eq!(again.shortcuts.plugin_keys, file.shortcuts.plugin_keys);
     }
 }

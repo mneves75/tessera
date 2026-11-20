@@ -201,8 +201,10 @@ There is no call that writes a file: a plugin changes a document, which reaches 
 (*Open Plugins Folder...*). With no plugin, Notepad++'s fixed positions put *Plugins Admin...* and
 its separator after the first item. An item's key is bound as Notepad++'s menu keys are mapped
 (CMD-MAC-1, `PluginsManager.cpp:596-603`), unless another command has that key, and only with
-Cmd, Ctrl or Alt: a bare or Shift-only key is ignored. A plugin's keys are unbound when it stops
-or is disabled. Tessera adds its AI submenu last. Tests: the exit test,
+Cmd, Ctrl or Alt: a bare or Shift-only key is ignored. The key the user set in the Shortcut
+Mapper's Plugin commands tab (shortcuts.xml's `PluginCommand`, SHORT-PLUGIN-1) replaces the
+plugin's own, and a cleared one leaves the item without a key. A plugin's keys are unbound when it
+stops or is disabled. Tessera adds its AI submenu last. Tests: the exit test,
 `the_plugins_menu_without_plugins`, `plugin_keys_leave_with_the_plugin`.
 
 ## PLUG-CRASH-1 — Crash or timeout

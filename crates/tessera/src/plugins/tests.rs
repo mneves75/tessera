@@ -1642,3 +1642,116 @@ async fn a_disable_during_enable_wins(cx: &mut TestAppContext) {
         "the dropped approval's copy is deleted"
     );
 }
+
+/// The plugin commands bound to `keystroke` (GPUI's text, as `alt-cmd-k`): folder and index.
+fn plugin_bound_to(keystroke: &str, cx: &mut VisualTestContext) -> Vec<(String, usize)> {
+    cx.update(|_, cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        keymap
+            .bindings()
+            .filter(|binding| {
+                binding.keystrokes().len() == 1
+                    && binding.keystrokes()[0]
+                        .inner()
+                        .unparse(gpui::OperatingSystem::Mac)
+                        == keystroke
+            })
+            .filter_map(|binding| {
+                binding
+                    .action()
+                    .as_any()
+                    .downcast_ref::<PluginCommand>()
+                    .map(|command| (command.folder.clone(), command.index))
+            })
+            .collect()
+    })
+}
+
+/// Item 8 (Shortcut Mapper): the Plugin Commands tab lists the running plugins' commands with
+/// their keys (`ShortcutMapper.cpp:470-492`); Modify writes a `PluginCommand` (moduleName the
+/// plugin's folder, internalID the item's index, `insertPluginCmd`, `Parameters.cpp:4784-4795`)
+/// and rebinds the key; Clear leaves the command without one (`ShortcutMapper.cpp:900-930`).
+#[gpui::test]
+async fn the_shortcut_mapper_maps_plugin_commands(cx: &mut TestAppContext) {
+    use crate::shortcut_mapper::{ShortcutDialog, ShortcutMapper};
+    use npp_core::keys::Tab;
+    let mut booted = boot(&["upper"], cx).await;
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| {
+        crate::user_shortcuts::set_key(&[7; 32], cx);
+        crate::keymap::load(cx);
+    });
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let mapper = |cx: &mut VisualTestContext| {
+        workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<ShortcutMapper>(cx)
+            })
+            .expect("the Shortcut Mapper is open")
+    };
+    let file_text = |cx: &mut VisualTestContext| {
+        let path = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join(crate::user_shortcuts::SHORTCUTS)
+        });
+        std::fs::read_to_string(path).unwrap_or_default()
+    };
+    assert_eq!(
+        plugin_bound_to("cmd-shift-j", cx),
+        [("upper".to_owned(), 0)]
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        ShortcutMapper::show(Tab::PluginCommands, None, workspace, window, cx)
+    });
+    cx.run_until_parked();
+    let visible = mapper(cx).read_with(cx, |dialog, cx| dialog.visible(cx));
+    assert_eq!(
+        visible.first(),
+        Some(&("Uppercase".to_owned(), "Ctrl+Shift+J".to_owned())),
+        "{visible:?}"
+    );
+    mapper(cx).update_in(cx, |dialog, window, cx| {
+        dialog.select(0, cx);
+        dialog.modify(window, cx);
+    });
+    cx.run_until_parked();
+    let shortcut = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<ShortcutDialog>(cx)
+        })
+        .expect("the Shortcut dialog");
+    shortcut.update_in(cx, |shortcut, window, cx| {
+        shortcut.set_fields(None, "Ctrl+Alt+K", window, cx)
+    });
+    cx.run_until_parked();
+    shortcut.update_in(cx, |shortcut, window, cx| {
+        shortcut.confirm(&menu::Confirm, window, cx)
+    });
+    cx.run_until_parked();
+    let text = file_text(cx);
+    assert!(
+        text.contains(
+            r#"<PluginCommand moduleName="upper" internalID="0" Ctrl="yes" Alt="yes" Shift="no" Key="75" />"#
+        ),
+        "{text}"
+    );
+    assert_eq!(plugin_bound_to("alt-cmd-k", cx), [("upper".to_owned(), 0)]);
+    assert!(
+        plugin_bound_to("cmd-shift-j", cx).is_empty(),
+        "the old key is free"
+    );
+
+    mapper(cx).update_in(cx, |dialog, window, cx| {
+        dialog.select(0, cx);
+        dialog.clear(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(file_text(cx).contains(r#"internalID="0" Ctrl="no" Alt="no" Shift="no" Key="0" />"#));
+    assert!(plugin_bound_to("alt-cmd-k", cx).is_empty());
+    assert!(plugin_bound_to("cmd-shift-j", cx).is_empty());
+}
