@@ -1,11 +1,12 @@
 //! File › Close All and Close All but Pinned, through Notepad++'s question loop: every unsaved
 //! document of both views is asked about once, in Notepad++'s order, before anything closes
-//! (ADR 0015 decision 1, VIEW-CLOSE-1). Yes saves through `Pane::save_item`; No removes the tab
-//! with no reload (`Pane::remove_item`).
+//! (ADR 0015 decision 1, VIEW-CLOSE-1). Yes saves as File › Save does (`documents::save_document`,
+//! then `Pane::save_item`), and a document still dirty after it stops the close; No removes the
+//! tab with no reload (`Pane::remove_item`).
 
 use editor::Editor;
 use gpui::{AsyncWindowContext, Context, Entity, PromptLevel, Window};
-use workspace::{Pane, SaveIntent, Workspace, item::ItemHandle};
+use workspace::{Pane, Workspace, item::ItemHandle};
 
 /// Closing is counted with the editor: its only disk write is the user's own answer to the
 /// unsaved-work question (ADR 0021).
@@ -119,15 +120,18 @@ async fn close(
         };
         match answer {
             Answer::Yes | Answer::YesToAll => {
-                let saved = Pane::save_item(
+                // Yes is `fileSave` (`NppIO.cpp:1277`): File › Save's refusals and questions,
+                // then Zed's save. `Pane::save_item` skips a read-only item and reports success,
+                // so the save counts only when the document is no longer dirty.
+                let saved = crate::documents::save_document(
                     project.clone(),
                     pane.clone(),
-                    item.as_ref(),
-                    SaveIntent::Save,
+                    item.boxed_clone(),
                     cx,
                 )
                 .await
-                .unwrap_or(false);
+                .is_ok()
+                    && !cx.update(|_, cx| dirty(item.as_ref(), cx))?;
                 if !saved {
                     // "Abort entire procedure" (`NppIO.cpp:1264`); a given list closes what it
                     // answered so far (`:1427`).
@@ -251,7 +255,8 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::super::file::tests::{
-        active_editor, funnel, strings, type_text, views, window_with_files,
+        active_editor, funnel, reached, strings, type_text, user_folder, views, window_on_disk,
+        window_with_files,
     };
 
     fn answer(cx: &mut TestAppContext, button: &str) {
@@ -333,6 +338,71 @@ mod tests {
             "Cancel ends the close in both views"
         );
         assert_eq!(views(cx, &workspace).0, strings(&[&["a.txt"], &["c.txt"]]));
+    }
+
+    /// Yes on a read-only document with unsaved edits runs `fileSave`, which refuses it in
+    /// Notepad++'s words (`NppIO.cpp:1777-1787`), and the refusal stops the close: "abort
+    /// entire procedure" for Close All (`:1277-1278`), stop at that document for Close All but
+    /// Pinned (`fileCloseAllGiven`, `:1440-1443`). The document never closes dirty (Codex review 5).
+    #[gpui::test]
+    async fn yes_on_a_read_only_edit_refuses_and_keeps_the_tab(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b")]).await;
+        let b = active_editor(cx, &workspace);
+        type_text(cx, window, &b, "y");
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        let unsaved = |cx: &mut TestAppContext| {
+            b.read_with(cx, |editor, cx| {
+                let buffer = editor.buffer().read(cx).as_singleton().expect("a buffer");
+                buffer.read(cx).has_unsaved_edits()
+            })
+        };
+        assert!(unsaved(cx));
+        for close in ["IDM_FILE_CLOSEALL", "IDM_FILE_CLOSEALL_BUT_PINNED"] {
+            funnel(cx, window, &workspace, close);
+            answer(cx, "Yes");
+            assert_eq!(
+                cx.pending_prompt().map(|(message, _)| message).as_deref(),
+                Some("Save Failed - File is Read-Only"),
+                "{close}: Yes is refused"
+            );
+            answer(cx, "OK");
+            assert!(!cx.has_pending_prompt(), "{close}: the close stops");
+            assert_eq!(
+                views(cx, &workspace).0,
+                strings(&[&["a.txt", "b.txt"]]),
+                "{close}: the read-only document stays open"
+            );
+            assert!(unsaved(cx), "{close}: its edit is kept");
+        }
+    }
+
+    /// Yes to all saves every unsaved document to disk through the document door, then closes
+    /// them all (`NppIO.cpp:1291-1296`): the save counts once the document is clean.
+    #[gpui::test]
+    async fn yes_to_all_saves_to_disk_then_closes(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let paths = ["a.txt", "b.txt"].map(|name| root.join(name));
+        for path in &paths {
+            std::fs::write(path, "a\n").expect("write");
+        }
+        let (window, workspace) = window_on_disk(cx, &paths).await;
+        for _ in 0..2 {
+            let editor = active_editor(cx, &workspace);
+            type_text(cx, window, &editor, "x");
+            funnel(cx, window, &workspace, "IDM_VIEW_TAB_PREV");
+        }
+        assert_eq!(views(cx, &workspace).0[0].len(), 2);
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
+        answer(cx, "Yes to all");
+        let closed = |cx: &mut TestAppContext| {
+            let (views, _) = views(cx, &workspace);
+            !views.iter().flatten().any(|title| title.ends_with(".txt"))
+        };
+        assert!(reached(cx, closed), "{:?}", views(cx, &workspace).0);
+        for path in &paths {
+            assert_eq!(std::fs::read(path).expect("read"), b"xa\n", "{path:?}");
+        }
     }
 
     /// A document cloned into both views is one question (`uniqueBuffers`, `NppIO.cpp:1213`).
