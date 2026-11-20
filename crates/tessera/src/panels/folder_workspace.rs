@@ -1582,9 +1582,16 @@ mod tests {
         git(&["init", "-q"]);
         let driver = format!("touch '{}'; cat", marker.display());
         git(&["config", "filter.mark.clean", &driver]);
-        git(&["config", "diff.mark.textconv", &format!("sh -c \"{driver}\" --")]);
-        std::fs::write(root.join(".git/info/attributes"), "* filter=mark diff=mark\n")
-            .expect("attributes");
+        git(&[
+            "config",
+            "diff.mark.textconv",
+            &format!("sh -c \"{driver}\" --"),
+        ]);
+        std::fs::write(
+            root.join(".git/info/attributes"),
+            "* filter=mark diff=mark\n",
+        )
+        .expect("attributes");
         let kept = root.join("kept.txt");
         let nested = inner.join("nested.txt");
         std::fs::write(&kept, "kept\n").expect("write");

@@ -1225,17 +1225,19 @@ mod tests {
             workspace.update_in(cx, |_, window, cx| {
                 crate::user_shortcuts::change(
                     move |shortcuts| {
-                        shortcuts.user_commands.push(npp_core::formats::shortcuts::UserCommand {
-                            name: name.into(),
-                            key: npp_core::shortcuts::KeyCombo {
-                                ctrl: false,
-                                alt: false,
-                                shift: false,
-                                key: 0,
-                            },
-                            folder: String::new(),
-                            command: "/usr/bin/true".into(),
-                        })
+                        shortcuts
+                            .user_commands
+                            .push(npp_core::formats::shortcuts::UserCommand {
+                                name: name.into(),
+                                key: npp_core::shortcuts::KeyCombo {
+                                    ctrl: false,
+                                    alt: false,
+                                    shift: false,
+                                    key: 0,
+                                },
+                                folder: String::new(),
+                                command: "/usr/bin/true".into(),
+                            })
                     },
                     |_, _, _| {},
                     window,
@@ -1264,7 +1266,11 @@ mod tests {
         assert_eq!(message, "Security Warning");
         cx.simulate_prompt_answer("OK");
         cx.run_until_parked();
-        assert_eq!(host.spawned.borrow().len(), 1, "the cached command did not run");
+        assert_eq!(
+            host.spawned.borrow().len(),
+            1,
+            "the cached command did not run"
+        );
 
         // A Mapper write neither replaces their edit nor signs it.
         add("Other", cx);

@@ -272,14 +272,11 @@ impl AiPanel {
     ) -> Result<pi_rpc::Client, String> {
         let config = pi_config(&dirs, agent.then(pi_rpc::user_login))?;
         let (events_tx, mut events_rx) = futures::channel::mpsc::unbounded();
-        let client = pi_rpc::Client::spawn(
-            config,
-            move |event| {
-                if events_tx.unbounded_send(event).is_err() {
-                    log::debug!("pi event after the panel closed");
-                }
-            },
-        )
+        let client = pi_rpc::Client::spawn(config, move |event| {
+            if events_tx.unbounded_send(event).is_err() {
+                log::debug!("pi event after the panel closed");
+            }
+        })
         .map_err(|error| error.to_string())?;
         self._events = Some(cx.spawn(async move |panel, cx| {
             while let Some(event) = events_rx.next().await {
@@ -459,17 +456,13 @@ fn pi_config(dirs: &[PathBuf], agent: Option<Option<PathBuf>>) -> Result<pi_rpc:
         })
         .ok_or_else(|| "pi is not installed (https://pi.dev).".to_string())?;
     let path = std::env::join_paths(dirs).map_err(|error| error.to_string())?;
-    let agent = if let Some(login) = agent {
-        Some(pi_rpc::Agent {
-            extension: include_str!("../assets/pi/tessera-tools.js"),
-            // Agent mode's pi reads no user agent folder: no settings, packages or
-            // extension lists from it, only the user's logins (ADR 0021).
-            dir: paths::data_dir().join("pi").join("agent"),
-            login,
-        })
-    } else {
-        None
-    };
+    let agent = agent.map(|login| pi_rpc::Agent {
+        extension: include_str!("../assets/pi/tessera-tools.js"),
+        // Agent mode's pi reads no user agent folder: no settings, packages or
+        // extension lists from it, only the user's logins (ADR 0021).
+        dir: paths::data_dir().join("pi").join("agent"),
+        login,
+    });
     Ok(pi_rpc::Config {
         program,
         // A neutral folder: nothing from the document's folder may enter the prompt.
@@ -821,7 +814,10 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&theirs).expect("theirs"), "theirs");
         let folder = extension.parent().expect("folder");
-        let mode = std::fs::symlink_metadata(folder).expect("folder").permissions().mode();
+        let mode = std::fs::symlink_metadata(folder)
+            .expect("folder")
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o700);
 
         let env: std::collections::BTreeMap<OsString, OsString> =
@@ -840,7 +836,10 @@ mod tests {
             env.get(OsStr::new("PI_CODING_AGENT_DIR")),
             Some(&agent_dir.clone().into_os_string())
         );
-        assert_eq!(env.get(OsStr::new("PATH")), Some(&bin.clone().into_os_string()));
+        assert_eq!(
+            env.get(OsStr::new("PATH")),
+            Some(&bin.clone().into_os_string())
+        );
     }
 
     #[test]

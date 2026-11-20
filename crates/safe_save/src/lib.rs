@@ -1075,8 +1075,8 @@ impl RenameTarget {
     /// Opens the folder `to` names (its links followed now, once, and never again) and keeps
     /// `to`'s last name; a link at that name is not followed.
     pub fn open(to: &Path) -> Result<RenameTarget, SaveError> {
-        let folder = open_folder(to, false, &mut Seams::default())
-            .map_err(|code| write_failed(to, code))?;
+        let folder =
+            open_folder(to, false, &mut Seams::default()).map_err(|code| write_failed(to, code))?;
         Ok(RenameTarget {
             folder,
             path: to.to_path_buf(),

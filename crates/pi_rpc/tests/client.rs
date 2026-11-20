@@ -151,7 +151,8 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
     let at = args.iter().position(|a| a == "-e").expect("the extension");
     assert_eq!(
         args[at + 1],
-        rig.path("agent/extension/tessera-tools.js").to_string_lossy()
+        rig.path("agent/extension/tessera-tools.js")
+            .to_string_lossy()
     );
     client.shutdown(WAIT).expect("shutdown");
 }

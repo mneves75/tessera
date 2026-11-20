@@ -410,17 +410,15 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
             plugins.watched_buffers.insert(buffer.entity_id());
         });
         // NPPN_FILESAVED (`NppIO.cpp:710`).
-        cx.subscribe(&buffer, |_, buffer, event: &BufferEvent, cx| {
-            match event {
-                BufferEvent::Saved => {
-                    end_claims(&buffer, cx);
-                    if let Some(path) = path_of(&buffer, cx) {
-                        broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
-                    }
+        cx.subscribe(&buffer, |_, buffer, event: &BufferEvent, cx| match event {
+            BufferEvent::Saved => {
+                end_claims(&buffer, cx);
+                if let Some(path) = path_of(&buffer, cx) {
+                    broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
                 }
-                BufferEvent::Reloaded => end_claims(&buffer, cx),
-                _ => {}
             }
+            BufferEvent::Reloaded => end_claims(&buffer, cx),
+            _ => {}
         })
         .detach();
     })
@@ -1266,7 +1264,11 @@ fn open_file(
                     .as_ref()
                     .is_some_and(|buffer| file_identity(buffer, cx) == Some(expected));
                 cx.update_global::<Plugins, _>(|plugins, _| {
-                    if plugins.pending.get(&path).is_some_and(|(run, _)| *run == instance) {
+                    if plugins
+                        .pending
+                        .get(&path)
+                        .is_some_and(|(run, _)| *run == instance)
+                    {
                         plugins.pending.remove(&path);
                     }
                     if let Some(buffer) = buffer.as_ref().filter(|_| same) {

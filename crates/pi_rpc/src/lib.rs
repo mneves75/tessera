@@ -160,10 +160,7 @@ fn c_name(name: &str) -> std::ffi::CString {
 /// `O_NOFOLLOW`), by descriptor: the folder made or opened without following a link, the old file
 /// removed and the new one created `O_EXCL | O_NOFOLLOW`, so a link planted at either name is
 /// never followed. The folder must then hold no link at all.
-fn write_extension(
-    folder: &std::fs::File,
-    agent: &Agent,
-) -> io::Result<(Identity, Identity)> {
+fn write_extension(folder: &std::fs::File, agent: &Agent) -> io::Result<(Identity, Identity)> {
     use std::io::Write as _;
     use std::os::fd::{AsRawFd as _, FromRawFd as _};
     use std::os::unix::fs::PermissionsExt as _;

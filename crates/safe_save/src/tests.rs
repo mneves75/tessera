@@ -2959,7 +2959,10 @@ fn rename_bound_refuses_a_file_replaced_since_its_read() {
     let theirs = write(folder.path(), "theirs.txt", "theirs\n");
     rename(&theirs, &path);
     let to = folder.path().join("b.txt");
-    assert_eq!(rename_bound(&path, &binding, &target(&to)), Err(changed(&path)));
+    assert_eq!(
+        rename_bound(&path, &binding, &target(&to)),
+        Err(changed(&path))
+    );
     assert_eq!(read(&path), "theirs\n");
     assert!(!to.exists());
 }
