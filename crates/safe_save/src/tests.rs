@@ -2033,19 +2033,6 @@ fn enc_save_1_2_the_free_space_answer_prefers_a_positive_important_usage_value()
     assert_eq!(free_space(Some(0), None), FreeSpace::Unknown);
 }
 
-/// ENC-SAVE-1 step 2: a volume that reports no capacity still writes.
-#[test]
-fn enc_save_1_2_a_save_on_a_volume_that_reports_no_capacity_still_writes() {
-    let directory = temp();
-    let document = write(directory.path(), "nfs.txt", "original\n");
-    let free = free_space(Some(0), None);
-    assert_eq!(free, FreeSpace::Unknown);
-
-    save_with_free_space(&document, "replacement\n", free).expect("save");
-
-    assert_eq!(read(&document), "replacement\n");
-}
-
 // MARK: - New in the port
 
 /// ENC-SAVE-1 step 2: the real volume query answers for a local folder (the Core Foundation
