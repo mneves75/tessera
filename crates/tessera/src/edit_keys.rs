@@ -270,6 +270,7 @@ mod tests {
     /// Below and Split Selection into Lines add carets; with `no` none adds one, and Select Next
     /// and Select All Matches select the word at the caret (`Editor.cxx:740-746`).
     #[gpui::test]
+    #[allow(clippy::single_range_in_vec_init)]
     async fn multi_selection_off_adds_no_caret_from_the_keyboard(cx: &mut TestAppContext) {
         let (_folder, path) = file("x.txt", "foo x foo\nfoo bar\n");
         let (window, _, editor) = window_with(path, cx).await;
@@ -316,7 +317,7 @@ mod tests {
         assert_eq!(selections(cx).len(), 2, "on: Add Selection Below adds");
         select(0..12, cx);
         run(
-            Box::new(editor::actions::SplitSelectionIntoLines::default()),
+            Box::<editor::actions::SplitSelectionIntoLines>::default(),
             cx,
         );
         assert_eq!(
@@ -335,14 +336,14 @@ mod tests {
         run(Box::new(editor::actions::SelectAllMatches), cx);
         assert_eq!(selections(cx), [6..9], "off: the word at the caret");
         select(4..9, cx);
-        run(Box::new(editor::actions::SelectPrevious::default()), cx);
+        run(Box::<editor::actions::SelectPrevious>::default(), cx);
         assert_eq!(selections(cx), [6..9], "off: the word at the newest caret");
         select(0..0, cx);
         run(below(), cx);
         assert_eq!(selections(cx), [0..0], "off: Add Selection Below adds none");
         select(0..12, cx);
         run(
-            Box::new(editor::actions::SplitSelectionIntoLines::default()),
+            Box::<editor::actions::SplitSelectionIntoLines>::default(),
             cx,
         );
         assert_eq!(
