@@ -66,6 +66,215 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|workspace, _: &ToggleFolderAsWorkspace, window, cx| {
         super::toggle::<FolderPanel>(workspace, window, cx);
     });
+    let weak = cx.entity().downgrade();
+    let catcher = cx.new(|_| FolderDrop {
+        workspace: weak,
+        dragged: Rc::default(),
+    });
+    workspace.status_bar().update(cx, |status_bar, cx| {
+        status_bar.add_left_item(catcher, window, cx);
+    });
+}
+
+/// What a drop from Finder does (`Notepad_plus::dropFiles`, src/Notepad_plus.cpp:4702-4762).
+#[derive(Debug, PartialEq, Eq)]
+enum Dropped {
+    /// No path at all: nothing.
+    Nothing,
+    /// Files only, or Preferences' "Open all files of folder instead of launching Folder as
+    /// Workspace on folder dropping" (`isFolderDroppedOpenFiles`): the files open.
+    Files(Vec<PathBuf>),
+    /// Folders only: each becomes a root (`launchFileBrowser`, :4776-4781).
+    Folders(Vec<PathBuf>),
+    /// Folders and files together: refused with a message, nothing opens.
+    Mixed,
+}
+
+/// Sorts a drop's paths as `dropFiles` does: a path that is a folder is a folder, anything else a
+/// file. In the "open all files" mode Tessera opens only the files dropped (07-panels,
+/// Deviations).
+fn dropped(paths: &[PathBuf], open_folder_files: bool) -> Dropped {
+    let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
+        paths.iter().cloned().partition(|path| path.is_dir());
+    if files.is_empty() && (folders.is_empty() || open_folder_files) {
+        Dropped::Nothing
+    } else if open_folder_files || folders.is_empty() {
+        Dropped::Files(files)
+    } else if files.is_empty() {
+        Dropped::Folders(folders)
+    } else {
+        Dropped::Mixed
+    }
+}
+
+/// Preferences > Default Directory's "Open all files of folder instead of launching Folder as
+/// Workspace on folder dropping" (`isFolderDroppedOpenFiles`, off by default).
+fn open_folder_files(cx: &App) -> bool {
+    cx.try_global::<crate::preferences::Preferences>()
+        .and_then(|preferences| {
+            preferences
+                .config
+                .value("MISC", Some("isFolderDroppedOpenFiles"))
+        })
+        == Some("yes")
+}
+
+/// Does what [`dropped`] decided for a Finder drop on this window.
+fn apply_drop(workspace: &WeakEntity<Workspace>, drop: Dropped, window: &mut Window, cx: &mut App) {
+    workspace
+        .update(cx, |workspace, cx| match drop {
+            Dropped::Nothing => {}
+            Dropped::Files(files) => {
+                let options = OpenOptions {
+                    visible: Some(OpenVisible::None),
+                    ..Default::default()
+                };
+                workspace
+                    .open_paths(files, options, None, window, cx)
+                    .detach();
+            }
+            Dropped::Folders(folders) => {
+                for folder in folders {
+                    add_folder(workspace, &folder, window, cx);
+                }
+            }
+            Dropped::Mixed => {
+                // src/Notepad_plus.cpp:4744-4751
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Invalid action",
+                    Some(MIXED_DROP),
+                    &["OK"],
+                    cx,
+                );
+                cx.background_spawn(answer).detach();
+            }
+        })
+        .ok();
+}
+
+const MIXED_DROP: &str = "You can only drop files or folders but not both, because you're in \
+dropping Folder as Project mode.\nYou have to enable \"Open all files of folder instead of \
+launching Folder as Workspace on folder dropping\" in \"Default Directory\" section of \
+Preferences dialog to make this operation work.";
+
+/// Catches Finder drops that hold a folder anywhere on the window, before Zed's panes (which
+/// would add the folder as a project root without Folder as Workspace's rules) see them
+/// (FAW-DROP-2). A drop of files only is left to the pane under it, which opens them there, as
+/// `dropFiles` switches to the view it lands on. It lives in the status bar, which every frame
+/// paints; it draws nothing.
+struct FolderDrop {
+    workspace: WeakEntity<Workspace>,
+    /// The paths of the Finder drag in progress, from its last move anywhere on the window.
+    dragged: Rc<RefCell<Vec<PathBuf>>>,
+}
+
+impl Render for FolderDrop {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let moved = self.dragged.clone();
+        div()
+            // A drag-move listener runs in the capture phase wherever the pointer is.
+            .on_drag_move::<ExternalPaths>(move |event, _, cx| {
+                *moved.borrow_mut() = event.drag(cx).paths().to_vec();
+            })
+            .child(DropCatcher {
+                workspace: self.workspace.clone(),
+                dragged: self.dragged.clone(),
+            })
+    }
+}
+
+impl workspace::StatusItemView for FolderDrop {
+    fn set_active_pane_item(
+        &mut self,
+        _: Option<&dyn workspace::ItemHandle>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+
+    fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
+        None
+    }
+}
+
+/// [`FolderDrop`]'s window-wide mouse-up listener, in the capture phase.
+struct DropCatcher {
+    workspace: WeakEntity<Workspace>,
+    dragged: Rc<RefCell<Vec<PathBuf>>>,
+}
+
+impl IntoElement for DropCatcher {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for DropCatcher {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (window.request_layout(gpui::Style::default(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let (workspace, dragged) = (self.workspace.clone(), self.dragged.clone());
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            let paths = std::mem::take(&mut *dragged.borrow_mut());
+            if paths.is_empty() || !cx.has_active_drag() {
+                return;
+            }
+            let drop = dropped(&paths, open_folder_files(cx));
+            if matches!(drop, Dropped::Nothing | Dropped::Files(_)) {
+                return;
+            }
+            if !cx.stop_active_drag(window) {
+                return;
+            }
+            cx.stop_propagation();
+            apply_drop(&workspace, drop, window, cx);
+        });
+    }
 }
 
 /// File > Open Folder as Workspace (`IDM_FILE_OPENFOLDERASWORKSPACE`, NppCommands.cpp:325-359):
@@ -362,21 +571,8 @@ impl Element for Guard {
             cx.stop_propagation();
             // Zed's panel clears its drop highlight when it renders with no drag.
             inner.update(cx, |_, cx| cx.notify());
-            let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
-            if files.is_empty() {
-                return;
-            }
-            workspace
-                .update(cx, |workspace, cx| {
-                    let options = OpenOptions {
-                        visible: Some(OpenVisible::None),
-                        ..Default::default()
-                    };
-                    workspace
-                        .open_paths(files, options, None, window, cx)
-                        .detach();
-                })
-                .ok();
+            let drop = dropped(&paths, open_folder_files(cx));
+            apply_drop(&workspace, drop, window, cx);
         });
         for &refused in self.refused.iter() {
             window.on_action(refused, |_, phase, _, cx| {
@@ -594,6 +790,109 @@ mod tests {
             std::slice::from_ref(&dropped_file),
             "the dropped file opens"
         );
+    }
+
+    /// FAW-DROP-2: `dropFiles` sorts a drop into files, folders or both (src/Notepad_plus.cpp:
+    /// 4702-4762); the "open all files" mode opens only the files.
+    #[test]
+    fn a_drop_is_files_folders_or_refused() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().join("d");
+        std::fs::create_dir(&dir).expect("mkdir");
+        let file = folder.path().join("f.txt");
+        std::fs::write(&file, "f").expect("write");
+        let both = [dir.clone(), file.clone()];
+        assert_eq!(dropped(&[], false), Dropped::Nothing);
+        assert_eq!(
+            dropped(&[file.clone()], false),
+            Dropped::Files(vec![file.clone()])
+        );
+        assert_eq!(
+            dropped(&[dir.clone()], false),
+            Dropped::Folders(vec![dir.clone()])
+        );
+        assert_eq!(dropped(&both, false), Dropped::Mixed);
+        assert_eq!(dropped(&both, true), Dropped::Files(vec![file.clone()]));
+        assert_eq!(dropped(&[dir.clone()], true), Dropped::Nothing);
+    }
+
+    /// FAW-DROP-2: folders dropped from Finder on the editor become roots and show the panel,
+    /// as `launchFileBrowser` adds them (src/Notepad_plus.cpp:4776-4781); a drop of a folder and
+    /// a file together is refused with Notepad++'s message and opens nothing; nothing on disk
+    /// changes.
+    #[gpui::test]
+    async fn folders_dropped_on_the_window_become_roots(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let base = folder.path().canonicalize().expect("canonical");
+        let first = base.join("first");
+        let second = base.join("second");
+        for dir in [&first, &second] {
+            std::fs::create_dir_all(dir).expect("mkdir");
+            std::fs::write(dir.join("x.txt"), "x\n").expect("write");
+        }
+        let loose = base.join("loose.txt");
+        std::fs::write(&loose, "loose\n").expect("write");
+        let before = tree(&base);
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let size = cx.update(|window, _| window.viewport_size());
+        let position = gpui::point(size.width * 0.6, size.height * 0.5);
+        let drop = |paths: Vec<PathBuf>, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(gpui::FileDropEvent::Entered {
+                position,
+                paths: gpui::ExternalPaths(paths.into_iter().collect()),
+            });
+            cx.simulate_event(gpui::FileDropEvent::Submit { position });
+            for _ in 0..50 {
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        drop(vec![first.clone(), loose.clone()], cx);
+        assert!(cx.has_pending_prompt(), "a mixed drop is refused");
+        cx.simulate_prompt_answer("OK");
+        assert!(
+            roots(&workspace, cx).is_empty(),
+            "no root from a mixed drop"
+        );
+        let opened = workspace.read_with(cx, |w, cx| {
+            w.items(cx).filter_map(|item| item.project_path(cx)).count()
+        });
+        assert_eq!(opened, 0, "nothing opens from a mixed drop");
+
+        drop(vec![first.clone(), second.clone()], cx);
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if roots(&workspace, cx).len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut found = roots(&workspace, cx);
+        found.sort();
+        let mut expected = vec![
+            first.to_string_lossy().into_owned(),
+            second.to_string_lossy().into_owned(),
+        ];
+        expected.sort();
+        assert_eq!(found, expected);
+        assert!(
+            workspace.read_with(cx, |w, cx| super::super::is_shown::<FolderPanel>(w, cx)),
+            "the panel shows"
+        );
+        assert_eq!(tree(&base), before, "nothing on disk changes");
     }
 
     /// Every file and folder under `root` with each file's bytes, sorted.
