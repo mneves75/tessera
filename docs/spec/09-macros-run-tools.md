@@ -452,6 +452,17 @@ Tessera (ADR 0019):
   not checked: OK reads the box into a `MAX_PATH` buffer, so at most 259 units, and runs it
   (`RunDlg.cpp:394-411`).
 
+## Run dialog history (RUN-HIST-1)
+
+`RunDlg` keeps its earlier commands only in its combo box, in memory, for the life of the process;
+nothing is written to `config.xml` or `shortcuts.xml`. A run that starts (`ShellExecute` result
+above 32) adds the command (`addTextToCombo`, `RunDlg.cpp:394-406`); one that fails removes it
+(`removeTextFromCombo`, `:407-409`); the browse button adds the picked file, quoted when it holds
+a space (`:459-478`). The combo is `CBS_SORT` (`RunDlg.rc:34`) and `CB_FINDSTRINGEXACT` ignores
+case (`:506-522`), so the list is sorted without case and holds one spelling of each command.
+Model: `npp_core::run::History`, test `run_history_is_a_sorted_combo`. The Run dialog itself is
+wave C's (M5 ticket 9); this base does not have it, so the model is not wired to a dialog yet.
+
 ## Hashing tools (HASH-1)
 
 Tools › MD5, SHA-1, SHA-256, SHA-512 (`NppCommands.cpp:3580-3730`, dialogs in
