@@ -2189,7 +2189,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "TabSetting",
         Some("backspaceUnindent"),
-        "kept, no effect yet: Zed has no backspace-unindent setting",
+        "applied: off, Backspace in leading spaces deletes one space; on, it goes back to the tab stop; a langs.xml language with `tabSettings` uses its own (EDIT-BKSP-1, test `backspace_in_indentation_follows_config_xml`)",
     ),
     (
         "ScintillaPrimaryView",

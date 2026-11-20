@@ -310,6 +310,15 @@ pub const PAGES: &[Page] = &[
             radio(7162, "None", "MaintainIndent", None, "0"),
             radio(7163, "Basic", "MaintainIndent", None, "1"),
             radio(7164, "Advanced", "MaintainIndent", None, "2"),
+            // `preference.rc:344`, the [Default] row's (EDIT-BKSP-1).
+            check(
+                6512,
+                "Backspace key unindents instead of removing single space",
+                "TabSetting",
+                Some("backspaceUnindent"),
+                "yes",
+                "no",
+            ),
         ],
     ),
     page("Highlighting", "Highlighting", &[]),
@@ -625,7 +634,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Indentation", 6510) => {
             "Not performed: a language's indent comes from langs.xml only (CFG-APPLY-1)."
         }
-        ("Indentation", 6512) => config::effect("TabSetting", Some("backspaceUnindent")),
         ("Highlighting", 6352 | 6353) => config::effect("MarkAll", None),
         ("Highlighting", 6326 | 6332 | 6338 | 6339 | 6340) => {
             config::effect("SmartHighLight", None)
@@ -900,8 +908,8 @@ mod tests {
     fn unperformed_controls_carry_notepad_plus_plus_labels() {
         let rows = page_rows(ENGLISH, "Indentation");
         assert!(rows.contains(&Row::Disabled {
-            label: "Backspace key unindents instead of removing single space".to_owned(),
-            tooltip: reason("Indentation", 6512),
+            label: "Use default value".to_owned(),
+            tooltip: reason("Indentation", 6510),
         }));
         assert!(rows.contains(&Row::Heading("Indent Settings".to_owned())));
         assert!(

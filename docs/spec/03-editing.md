@@ -1209,10 +1209,22 @@ Copy copies it (`SCI_COPYALLOWLINE`, `SCI_LINEDELETE`), while `config.xml`'s `Sc
 lineCopyCutWithoutSelection` is `yes`, its default (`Parameters.h:964`); with `no` both do nothing
 (`NppCommands.cpp:495-529`). Preferences' Editing 1 page writes the field (`preference.rc:145`).
 Tessera: Zed's Cut and Copy already take the line; a listener that runs before them stops them
-when the field is `no` and every selection is empty (`line_copy::guard`, test
+when the field is `no` and every selection is empty (`edit_keys::guard`, test
 `cut_without_a_selection_follows_config_xml`). Deviation: Notepad++ also greys Cut and Copy out
 in the menu then (`checkClipboard`, `Notepad_plus.cpp:2711-2735`); Tessera's menu does not
 follow the selection.
+
+## Backspace in indentation (EDIT-BKSP-1)
+
+Scintilla's `SCI_SETBACKSPACEUNINDENTS` decides what Backspace does in a line's leading spaces:
+off, it deletes one character; on, it goes back to the previous tab stop. Notepad++ sets it from
+the document's `langs.xml` language when that language has `tabSettings`, else from `config.xml`'s
+`TabSetting backspaceUnindent`, default `no` (`setTabSettings`, `ScintillaEditView.cpp:4436-4451`;
+`Parameters.h:740`). Zed always goes back to the tab stop, so with the setting off a listener
+that runs before Zed's Backspace deletes one character when every selection is empty and a caret
+is in leading spaces (`edit_keys::guard`, test `backspace_in_indentation_follows_config_xml`).
+Preferences' Indentation page writes the global field (`preference.rc:344`); its per-language
+rows are not in the dialog.
 
 ## Auto-insert (EDIT-PAIR-1)
 

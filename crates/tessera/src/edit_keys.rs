@@ -1,6 +1,13 @@
-//! Cut and Copy with no selection (EDIT-LINECOPY-1): Notepad++ takes the caret's line, as Zed
-//! does, while `config.xml`'s `ScintillaPrimaryView lineCopyCutWithoutSelection` is `yes`, its
-//! default (`Parameters.h:964`); with `no` they do nothing (`NppCommands.cpp:495-529`).
+//! Editing keys Notepad++ shapes with `config.xml` and Zed does its own way; each listener runs
+//! before Zed's and propagates to it unless the setting says otherwise.
+//!
+//! - Cut and Copy with no selection (EDIT-LINECOPY-1): Notepad++ takes the caret's line, as Zed
+//!   does, while `ScintillaPrimaryView lineCopyCutWithoutSelection` is `yes`, its default
+//!   (`Parameters.h:964`); with `no` they do nothing (`NppCommands.cpp:495-529`).
+//! - Backspace in a line's leading spaces (EDIT-BKSP-1): Zed goes back to the previous tab stop,
+//!   Scintilla's `SCI_SETBACKSPACEUNINDENTS` on; Notepad++ sets it from `TabSetting
+//!   backspaceUnindent` (default `no`), or from a `langs.xml` language that has `tabSettings`
+//!   (`setTabSettings`, `ScintillaEditView.cpp:4436-4451`). Off, Backspace deletes one character.
 
 use editor::{Editor, MultiBufferOffset, actions};
 use gpui::{App, WeakEntity, Window};
@@ -12,9 +19,64 @@ pub(crate) fn guard(editor: &mut Editor, weak: WeakEntity<Editor>) {
     editor
         .register_action(move |_: &actions::Cut, window, cx| pass(&cut, window, cx))
         .detach();
+    let copy = weak.clone();
     editor
-        .register_action(move |_: &actions::Copy, window, cx| pass(&weak, window, cx))
+        .register_action(move |_: &actions::Copy, window, cx| pass(&copy, window, cx))
         .detach();
+    editor
+        .register_action(move |_: &actions::Backspace, window, cx| backspace(&weak, window, cx))
+        .detach();
+}
+
+fn backspace(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
+    let Some(editor) = editor.upgrade() else {
+        cx.propagate();
+        return;
+    };
+    let in_spaces = editor.update(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton()?;
+        let snapshot = editor.display_snapshot(cx);
+        let selections = editor.selections.all::<MultiBufferOffset>(&snapshot);
+        let text = buffer.read(cx).snapshot();
+        let in_spaces = selections.iter().all(|selection| selection.is_empty())
+            && selections.iter().any(|selection| {
+                let point = text.offset_to_point(selection.head().0);
+                let indent = text.indent_size_for_line(point.row);
+                indent.kind == language::IndentKind::Space
+                    && point.column > 0
+                    && point.column <= indent.len
+            });
+        in_spaces.then(|| buffer.entity_id())
+    });
+    let Some(buffer) = in_spaces else {
+        cx.propagate();
+        return;
+    };
+    if unindents(buffer, cx) {
+        cx.propagate();
+        return;
+    }
+    editor.update(cx, |editor, cx| {
+        editor.select_left(&actions::SelectLeft, window, cx);
+        editor.backspace(&actions::Backspace, window, cx);
+    });
+}
+
+/// `SCI_SETBACKSPACEUNINDENTS` for `buffer`'s document: its `langs.xml` language's
+/// `backspaceUnindent` when that language has `tabSettings`, else `TabSetting`'s.
+fn unindents(buffer: gpui::EntityId, cx: &App) -> bool {
+    let own = crate::highlight::document_language(buffer, cx).and_then(|(lang, _)| {
+        crate::highlight::langs(cx)
+            .languages
+            .into_iter()
+            .find(|language| language.lang == lang && language.tab.is_some())
+            .map(|language| language.backspace_unindent)
+    });
+    own.unwrap_or_else(|| {
+        cx.try_global::<crate::preferences::Preferences>()
+            .and_then(|p| p.config.value("TabSetting", Some("backspaceUnindent")))
+            == Some("yes")
+    })
 }
 
 fn pass(editor: &WeakEntity<Editor>, _: &mut Window, cx: &mut App) {
@@ -47,6 +109,41 @@ mod tests {
     use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 
     use crate::highlight::tests::{file, window_with};
+
+    /// Backspace in leading spaces deletes one space at Notepad++'s default `backspaceUnindent`
+    /// `no`, and goes back to the previous tab stop with `yes` (`ScintillaEditView.cpp:4449`).
+    #[gpui::test]
+    async fn backspace_in_indentation_follows_config_xml(cx: &mut TestAppContext) {
+        let (_folder, path) = file("x.txt", "        a\n");
+        let (window, _, editor) = window_with(path, cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            let at = MultiBufferOffset(8);
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([at..at])
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, cx| editor.text(cx));
+        cx.dispatch_action(editor::actions::Backspace);
+        cx.run_until_parked();
+        assert_eq!(text(cx), "       a\n", "default: one space");
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "TabSetting",
+                Some("backspaceUnindent"),
+                "yes",
+            )
+        });
+        cx.dispatch_action(editor::actions::Backspace);
+        cx.run_until_parked();
+        let left = text(cx);
+        assert_eq!(
+            left.len() - left.trim_start().len(),
+            4,
+            "yes: to the tab stop: {left:?}"
+        );
+    }
 
     /// `lineCopyCutWithoutSelection="no"`: Cut with nothing selected does nothing; at the
     /// default it cuts the caret's line with its EOL (`NppCommands.cpp:495-512`).

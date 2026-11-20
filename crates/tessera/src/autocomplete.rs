@@ -252,7 +252,7 @@ pub fn init(cx: &mut App) {
             return;
         }
         editor.set_completion_provider(Some(Rc::new(Provider)));
-        crate::line_copy::guard(editor, cx.entity().downgrade());
+        crate::edit_keys::guard(editor, cx.entity().downgrade());
         if let Some(window) = window {
             // Auto-insert runs before the call tip, as `SCN_CHARADDED` orders them
             // (`NppNotification.cpp:216-219`).
