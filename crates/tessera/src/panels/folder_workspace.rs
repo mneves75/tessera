@@ -804,16 +804,16 @@ mod tests {
         let both = [dir.clone(), file.clone()];
         assert_eq!(dropped(&[], false), Dropped::Nothing);
         assert_eq!(
-            dropped(&[file.clone()], false),
+            dropped(std::slice::from_ref(&file), false),
             Dropped::Files(vec![file.clone()])
         );
         assert_eq!(
-            dropped(&[dir.clone()], false),
+            dropped(std::slice::from_ref(&dir), false),
             Dropped::Folders(vec![dir.clone()])
         );
         assert_eq!(dropped(&both, false), Dropped::Mixed);
         assert_eq!(dropped(&both, true), Dropped::Files(vec![file.clone()]));
-        assert_eq!(dropped(&[dir.clone()], true), Dropped::Nothing);
+        assert_eq!(dropped(std::slice::from_ref(&dir), true), Dropped::Nothing);
     }
 
     /// FAW-DROP-2: folders dropped from Finder on the editor become roots and show the panel,
@@ -889,7 +889,7 @@ mod tests {
         expected.sort();
         assert_eq!(found, expected);
         assert!(
-            workspace.read_with(cx, |w, cx| super::super::is_shown::<FolderPanel>(w, cx)),
+            workspace.read_with(cx, super::super::is_shown::<FolderPanel>),
             "the panel shows"
         );
         assert_eq!(tree(&base), before, "nothing on disk changes");
