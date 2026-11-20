@@ -26,7 +26,7 @@ use util::ResultExt as _;
 use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 
 use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
-use crate::find_in_files::{ReplacedIn, Scope};
+use crate::find_in_files::{Listed, ReplacedIn, Scope};
 use crate::menus::{NppCommand, NppMissing};
 use crate::preferences::Preferences;
 use crate::results::{FindAll, InWhat, ResultsPanel};
@@ -85,6 +85,12 @@ fn searching(cx: &App) -> settings::Searching {
         Some(preferences) => settings::Searching::read(&preferences.config),
         None => settings::Searching::read(&Default::default()),
     }
+}
+
+/// What the Find in Files or Find in Projects tab searches.
+enum Where {
+    Folder(Scope),
+    Projects(npp_core::search::filters::Filters),
 }
 
 /// The dialog's state for the session.
@@ -309,6 +315,25 @@ pub(crate) fn open(editor: Option<Entity<Editor>>, tab: Tab, owner: &mut Window,
         }
     });
     cx.defer(move |cx| show(&state, cx));
+}
+
+/// A Project panel's Find in Projects... (`IDM_PROJECT_FINDINPROJECTSWS`,
+/// `ProjectPanel.cpp:1159-1163`, `NPPM_INTERNAL_FINDINPROJECTS`, `NppBigSwitch.cpp:548-559`): the
+/// dialog on its Find in Projects tab with panel `panel` (1-3) alone checked
+/// (`setProjectCheckmarks`, `:4933-4960`).
+pub(crate) fn open_in_projects(
+    panel: usize,
+    editor: Option<Entity<Editor>>,
+    owner: &mut Window,
+    cx: &mut App,
+) {
+    open(editor, Tab::FindInProjects, owner, cx);
+    if let Some(state) = dialog(cx) {
+        state.update(cx, |state, cx| {
+            state.saved.fif_projects = std::array::from_fn(|n| n + 1 == panel);
+            cx.notify();
+        });
+    }
 }
 
 /// The folder of `editor`'s file when it exists (`setWorkingDir`'s `doesDirectoryExist`,
@@ -793,8 +818,13 @@ impl FindWindow {
         });
         let (characters, multiple) = selection.unwrap_or((0, false));
         let threshold = searching(cx).in_selection_threshold;
+        let shown = self.projects_shown(cx);
         state.update(cx, |state, cx| {
             state.dialog.activate(characters, multiple, threshold);
+            // A hidden panel's box is cleared, in the history too (`:4908`, `:4917-4922`).
+            for (checked, shown) in state.saved.fif_projects.iter_mut().zip(shown) {
+                *checked &= shown;
+            }
             cx.notify();
         });
     }
@@ -1030,10 +1060,13 @@ impl FindWindow {
         }
     }
 
-    /// The Find in Files tab's scope: Filters cut at 511 units and parsed (`getAndValidatePatterns`,
-    /// `:4368-4380`; an empty field becomes `*.*`), and the trimmed Directory. None, with the
-    /// Directory field focused, when it is empty (`:2423-2427`).
-    fn files_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Scope> {
+    /// Filters, on the Find in Files and Find in Projects tabs, cut at 511 units and parsed
+    /// (`getAndValidatePatterns`, `:4368-4380`; an empty field becomes `*.*`).
+    fn filters(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> npp_core::search::filters::Filters {
         let filters = field_text(&self.filters_field, cx);
         let units: Vec<u16> = filters.encode_utf16().take(511).collect();
         let filters = String::from_utf16_lossy(&units);
@@ -1047,6 +1080,13 @@ impl FindWindow {
             self.filters_field
                 .update(cx, |field, cx| field.set_text("*.*", window, cx));
         }
+        parsed
+    }
+
+    /// The Find in Files tab's scope: its Filters and the trimmed Directory. None, with the
+    /// Directory field focused, when it is empty (`:2423-2427`).
+    fn files_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Scope> {
+        let parsed = self.filters(window, cx);
         let directory = field_text(&self.directory_field, cx).trim().to_owned();
         if directory.is_empty() {
             window.focus(&self.directory_field.focus_handle(cx), cx);
@@ -1062,6 +1102,56 @@ impl FindWindow {
         })
     }
 
+    /// What the Find in Files or Find in Projects tab searches: its folder, or its Filters over
+    /// the checked Project panels (`findAllIn(FILES_IN_PROJECTS)`, `:2424-2432`), which needs a
+    /// checked panel that is shown, as the buttons do (`enableProjectCheckmarks`, `:4896-4931`).
+    fn files_where(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Where> {
+        match self.state.read(cx).dialog.tab {
+            Tab::FindInFiles => self.files_scope(window, cx).map(Where::Folder),
+            Tab::FindInProjects if self.projects_searchable(cx) => {
+                Some(Where::Projects(self.filters(window, cx)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The files `place` names, read as the search starts; None when the folder does not open
+    /// or no checked Project panel is shown (`createFilelistForProjects`,
+    /// `Notepad_plus.cpp:2023-2045`).
+    fn files(&self, place: Where, cx: &App) -> Option<Vec<Listed>> {
+        match place {
+            Where::Folder(scope) => crate::find_in_files::files_of(&scope),
+            Where::Projects(filters) => {
+                let checked = self.state.read(cx).saved.fif_projects;
+                let multi = self.owner(cx)?.read(cx).ok()?;
+                let paths = crate::panels::project::files_in_projects(
+                    multi.workspace().read(cx),
+                    checked,
+                    &filters,
+                    cx,
+                )?;
+                Some(crate::find_in_files::listed(paths))
+            }
+        }
+    }
+
+    /// Which Project panels the owner shows: a Find in Projects box is enabled only then
+    /// (`enableProjectCheckmarks`, `:4896-4931`).
+    fn projects_shown(&self, cx: &App) -> [bool; 3] {
+        self.owner(cx)
+            .and_then(|owner| owner.read(cx).ok())
+            .map(|multi| crate::panels::project::projects_shown(multi.workspace().read(cx), cx))
+            .unwrap_or_default()
+    }
+
+    /// Find All and Replace in Projects are enabled while a checked panel is shown (`:2902-2904`,
+    /// `:4928-4929`).
+    fn projects_searchable(&self, cx: &App) -> bool {
+        let checked = self.state.read(cx).saved.fif_projects;
+        let shown = self.projects_shown(cx);
+        (0..3).any(|n| checked[n] && shown[n])
+    }
+
     /// The owner window's workspace.
     fn owner(&self, cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
         self.state
@@ -1074,11 +1164,18 @@ impl FindWindow {
     /// files' block goes to the owner's results panel; with a hit the dialog hides. A folder
     /// that does not exist focuses the Directory field.
     fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.read(cx).dialog.tab != Tab::FindInFiles {
+        let tab = self.state.read(cx).dialog.tab;
+        if !matches!(tab, Tab::FindInFiles | Tab::FindInProjects) {
             return;
         }
         self.state.update(cx, |state, _| state.status = None);
-        let Some(scope) = self.files_scope(window, cx) else {
+        let Some(place) = self.files_where(window, cx) else {
+            return;
+        };
+        let Some(paths) = self.files(place, cx) else {
+            if tab == Tab::FindInFiles {
+                window.focus(&self.directory_field.focus_handle(cx), cx);
+            }
             return;
         };
         let text = self.take_query(cx);
@@ -1091,13 +1188,11 @@ impl FindWindow {
             .update(cx, |multi, window, cx| {
                 let workspace = multi.workspace().clone();
                 crate::find_in_files::find_in_files(
-                    &workspace, scope, text, options, grouping, window, cx,
+                    &workspace, paths, text, options, grouping, window, cx,
                 )
             })
-            .log_err()
-            .flatten();
+            .log_err();
         let Some(task) = task else {
-            window.focus(&self.directory_field.focus_handle(cx), cx);
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -1131,19 +1226,30 @@ impl FindWindow {
     /// (`replaceInFilesConfirmCheck`, `:5645-5663`), then every file of the scope is replaced
     /// and the status line counts the occurrences (`Notepad_plus.cpp:2158-2170`).
     fn replace_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.read(cx).dialog.tab != Tab::FindInFiles {
+        if !matches!(
+            self.state.read(cx).dialog.tab,
+            Tab::FindInFiles | Tab::FindInProjects
+        ) {
             return;
         }
         self.state.update(cx, |state, _| state.status = None);
-        let Some(scope) = self.files_scope(window, cx) else {
+        let Some(place) = self.files_where(window, cx) else {
             return;
         };
-        let filters = field_text(&self.filters_field, cx);
-        let message = format!(
-            "Are you sure you want to replace all occurrences in:\n\n{}\n\nFor file type:\n\n{}",
-            scope.folder.display(),
-            if filters.is_empty() { "*.*" } else { &filters }
-        );
+        let message = match &place {
+            Where::Folder(scope) => {
+                let filters = field_text(&self.filters_field, cx);
+                format!(
+                    "Are you sure you want to replace all occurrences in:\n\n{}\n\nFor file type:\n\n{}",
+                    scope.folder.display(),
+                    if filters.is_empty() { "*.*" } else { &filters }
+                )
+            }
+            // `replaceInProjectsConfirmCheck` (`:5665-5675`).
+            Where::Projects(_) => "Do you want to replace all occurrences in all documents in the \
+                selected Project Panel(s)?"
+                .to_owned(),
+        };
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             "Are you sure?",
@@ -1166,12 +1272,13 @@ impl FindWindow {
                     });
                     let options = this.state.read(cx).dialog.options.clone();
                     let owner = this.owner(cx)?;
+                    let paths = this.files(place, cx)?;
                     owner
                         .update(cx, |multi, window, cx| {
                             let workspace = multi.workspace().clone();
                             crate::find_in_files::replace_in_files(
                                 &workspace,
-                                scope,
+                                paths,
                                 text,
                                 replacement,
                                 options,
@@ -1576,7 +1683,8 @@ impl Render for FindWindow {
         let find_previous = dialog.enabled(Control::FindPrevious);
         let replace_tab = dialog.tab == Tab::Replace;
         let mark_tab = dialog.tab == Tab::Mark;
-        let files_tab = dialog.tab == Tab::FindInFiles;
+        let projects_tab = dialog.tab == Tab::FindInProjects;
+        let files_tab = matches!(dialog.tab, Tab::FindInFiles | Tab::FindInProjects);
         let saved = self.state.read(cx).saved.clone();
         let two_buttons = saved.two_buttons;
         let less = self.state.read(cx).position.less_mode;
@@ -1602,6 +1710,7 @@ impl Render for FindWindow {
                 .child(self.tab_button("tab-find", "Find", Tab::Find, cx))
                 .child(self.tab_button("tab-replace", "Replace", Tab::Replace, cx))
                 .child(self.tab_button("tab-files", "Find in Files", Tab::FindInFiles, cx))
+                .child(self.tab_button("tab-projects", "Find in Projects", Tab::FindInProjects, cx))
                 .child(self.tab_button("tab-mark", "Mark", Tab::Mark, cx))
                 .child(self.less_toggle(less, cx)),
         )
@@ -1642,7 +1751,32 @@ impl Render for FindWindow {
                     ),
             )
         })
-        .when(files_tab && !less, |this| {
+        // The Find in Projects tab: Filters and the three panels' boxes
+        // (`enableFindInFilesControls`, `:4345-4360`).
+        .when(projects_tab && !less, |this| {
+            let shown = self.projects_shown(cx);
+            let checked = saved.fif_projects;
+            this.child(field("Filters:", &self.filters_field, cx))
+                .child(h_flex().gap_4().children((0..3).map(|n| {
+                    let state = self.state.clone();
+                    Checkbox::new(
+                        ("project-panel", n),
+                        ToggleState::from(checked[n] && shown[n]),
+                    )
+                    .label(format!("Project Panel {}", n + 1))
+                    .disabled(!shown[n])
+                    .on_click(
+                        move |toggled: &ToggleState, _: &mut Window, cx: &mut App| {
+                            // `_options` and the history together (`:2884-2906`).
+                            state.update(cx, |state, cx| {
+                                state.saved.fif_projects[n] = *toggled == ToggleState::Selected;
+                                cx.notify();
+                            });
+                        },
+                    )
+                })))
+        })
+        .when(files_tab && !projects_tab && !less, |this| {
             let walk = self.state.read(cx).walk;
             let state = self.state.clone();
             let toggle = move |sub: bool| {
@@ -1855,15 +1989,25 @@ impl Render for FindWindow {
                             })
                         })
                         .when(files_tab, |this| {
-                            this.child(Button::new("files-find-all", "Find All").on_click(
-                                cx.listener(|this, _, window, cx| this.find_in_files(window, cx)),
-                            ))
+                            let off = projects_tab && !self.projects_searchable(cx);
+                            let replace = if projects_tab {
+                                "Replace in Projects"
+                            } else {
+                                "Replace in Files"
+                            };
+                            this.child(
+                                Button::new("files-find-all", "Find All")
+                                    .disabled(off)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.find_in_files(window, cx)
+                                    })),
+                            )
                             .child(
-                                Button::new("files-replace", "Replace in Files").on_click(
-                                    cx.listener(|this, _, window, cx| {
+                                Button::new("files-replace", replace)
+                                    .disabled(off)
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.replace_in_files(window, cx)
-                                    }),
-                                ),
+                                    })),
                             )
                         })
                         .when(!less, |this| {
@@ -2511,6 +2655,8 @@ pub(crate) mod tests {
             <Replace name="" /><Replace name="zz" /></FindHistory></NotepadPlus>"#,
             cx,
         );
+        // Project Panel 2 is shown, so activation keeps its box (`enableProjectCheckmarks`).
+        send(window, command("IDM_VIEW_PROJECT_PANEL_2"), cx);
         send(window, command("IDM_SEARCH_FIND"), cx);
         let state = state(cx);
         cx.read(|cx| {

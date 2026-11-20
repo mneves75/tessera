@@ -214,13 +214,14 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 | PRJ-PANEL-3 | A project's or folder's menu renames it (an empty name is refused), adds a folder named Folder Name, adds files, adds a directory's files (PRJ-ADD-2) and removes it, asking when it has content; a file's menu removes it, always asking | pp:1043-1100, :1165-1205, :1288-1393 | same |
 | PRJ-PANEL-5 | Open Workspace with unsaved edits first asks "The current workspace was modified. Do you want to save the current project?" with Yes, No and Cancel: Yes saves (to its file, or through Save As for a new one) and stops if that fails or is cancelled, No goes on without saving, Cancel stops before the file dialog. Tessera's addition, since its file dialog and load do not block the panel: when the load lands, an edit made after the question (or, with no question, after the command) asks the question again, and the tree is replaced only once those edits are saved or answered No; Cancel keeps them | pp:935-962, :1092-1096 | `open_workspace_asks_before_replacing_unsaved_edits`, `an_edit_made_while_loading_is_asked_about` |
 | PRJ-PANEL-4 | A double click on a file opens it | pp:627-653 | not yet tested |
+| PRJ-PANEL-6 | The workspace menu's Find in Projects... opens the Find window on its Find in Projects tab with this panel alone checked (SRCH-FIP-1) | pp:280, :1159-1163; `NppBigSwitch.cpp:548-559` | `find_in_files::tests::find_in_projects_searches_the_checked_panels` |
 
 ### Deviations
 
 - `IDM_VIEW_SWITCHTO_PROJECT_PANEL_1`-`3` are in Notepad++'s shortcut table only
   (`src/Parameters.cpp:391-393`), not in a menu, so they are Tessera actions
   (`tessera::SwitchToProjectPanel1`-`3`) that show and focus the panel, not menu commands.
-- Not yet: Move Up/Down, New Workspace, Reload, Save a Copy As, Find in Projects, Modify File
+- Not yet: Move Up/Down, New Workspace, Reload, Save a Copy As, Modify File
   Path, the invalid-file icon, folding state, drag and drop, and asking to save an unsaved
   workspace when the panel hides (`checkIfNeedSave`, pp:224-254); hiding keeps the tree.
 - Add Folder is refused, and Add Files from Directory stops, where the tree would pass

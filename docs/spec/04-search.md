@@ -445,8 +445,8 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
   are `npp_core::search::settings`. With `fifFilterFollowsDoc`, opening the dialog sets Filters
   to the document language's extensions (`setFindReplaceFolderFilter`, `Notepad_plus.cpp:7222-7255`,
   `NppCommands.cpp:1571`); a user-defined language gives `*.*` (an exception: the highlighter
-  does not hand out a UDL's `ext`). Not done: `fifProjectPanel1..3` are written back as read,
-  since Find in Projects is not built. Tests: `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`,
+  does not hand out a UDL's `ext`). `fifProjectPanel1..3` are the Find in Projects boxes
+  (SRCH-FIP-1). Tests: `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`,
   `the_filter_follows_the_document`; `npp_core::search::settings::tests::*`.
 
 ## SRCH-CFG-1 — Settings and their defaults
@@ -721,7 +721,40 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
 - Tests: `npp_core/tests/files.rs` (`cp1252_file_is_found`, `replace_keeps_the_file_format`,
   `lossy_file_is_not_rewritten`) and `find_in_files::tests::*` (`filters_exclude`,
   `cp1252_file_is_found`, `replace_writes_through_safe_save`, `lossy_file_is_not_rewritten`).
-  Not done yet: the Find in Projects tab (M6), the replace progress window.
+  Not done yet: the replace progress window.
+
+## SRCH-FIP-1 — Find in Projects
+
+- The tab (`FINDINPROJECTS_DLG`, `ScintillaComponent/FindReplaceDlg.cpp:362-368`) shows Find
+  what, Replace with, Filters and three boxes, Project Panel 1-3, where Find in Files shows
+  Directory and its folder boxes (`enableFindInFilesControls`, `:4298-4360`). Its buttons are
+  Find All and Replace in Projects.
+- The boxes are `<FindHistory>`'s `fifProjectPanel1..3`, read when the dialog is created
+  (`fillFindHistory`, `:420`). A click sets the option and the history together
+  (`:2884-2906`), and the exit write saves them (SRCH-CFG-1).
+- A box is enabled while its panel is shown, as its View menu item is checked. Each
+  activation of the dialog clears the box of a panel that is not shown, in the history too
+  (`enableProjectCheckmarks`, `:4896-4931`, called from `WM_ACTIVATE` at `:1908`).
+- Find All and Replace in Projects are enabled, and act, only while a checked panel is shown
+  (`:2424-2432`, `:2902-2904`, `enableFindInProjectsFunc`, `:5480-5494`).
+- The files are each checked and shown panel's, panel 1 first, project after project in tree
+  order (`createFilelistForProjects`, `Notepad_plus.cpp:2023-2045`; `enumWorkSpaceFiles`,
+  `WinControls/ProjectPanel/ProjectPanel.cpp:500-531`). A file is kept when its name passes
+  Filters (`matchInList`, SRCH-FIF-1), and a file in two panels is searched twice.
+- Find All searches that list as Find in Files searches a folder's (`findInProjects` and
+  `findInFilelist`, `Notepad_plus.cpp:2275-2400`): the same options, open documents in their
+  buffers, the same results block and status. Replace in Projects asks "Do you want to
+  replace all occurrences in all documents in the selected Project Panel(s)?"
+  (`replaceInProjectsConfirmCheck`, `:5665-5675`), then replaces as Replace in Files does
+  (`replaceInProjects`, `Notepad_plus.cpp:2065-2074`), through `safe_save`, with the same
+  `Replace in Files: …` status.
+- Each file is read from its folder, opened once by its path. A file whose folder does not
+  open is left out of the count; Notepad++ counts it as searched.
+- A Project panel's workspace menu has Find in Projects... (`IDM_PROJECT_FINDINPROJECTSWS`,
+  `ProjectPanel.cpp:280`, `:1159-1163`). It opens the tab with that panel alone checked
+  (`NPPM_INTERNAL_FINDINPROJECTS`, `NppBigSwitch.cpp:548-559`; `setProjectCheckmarks`,
+  `:4933-4960`).
+- Test: `find_in_files::tests::find_in_projects_searches_the_checked_panels`.
 
 ## SRCH-CHAR-1 — Find Characters in Range
 

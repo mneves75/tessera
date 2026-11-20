@@ -11,6 +11,7 @@ use gpui::{
     Point, PromptLevel, Subscription, Task, WeakEntity, Window, anchored, deferred, prelude::*, px,
 };
 use npp_core::project::{self as prj, Folder, Node};
+use npp_core::search::filters::Filters;
 use safe_save::FileBinding;
 use ui::{ContextMenu, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::{
@@ -168,6 +169,37 @@ impl<const N: usize> ProjectPanel<N> {
     #[cfg(test)]
     pub(crate) fn workspace_file(&self) -> Option<PathBuf> {
         self.file.as_ref().map(|(path, _)| path.clone())
+    }
+
+    /// `enumWorkSpaceFiles` (pp:500-531): every file of the tree, project after project in tree
+    /// order, whose name (its label) passes `filters` (`matchInList`).
+    pub(crate) fn files_matching(&self, filters: &Filters) -> Vec<PathBuf> {
+        fn walk(nodes: &[Node], filters: &Filters, files: &mut Vec<PathBuf>) {
+            for node in nodes {
+                match node {
+                    Node::File(path) if filters.matches_file(prj::label(path)) => {
+                        files.push(PathBuf::from(path));
+                    }
+                    Node::File(_) => {}
+                    Node::Folder(folder) => walk(&folder.children, filters, files),
+                }
+            }
+        }
+        let mut files = Vec::new();
+        for project in &self.projects {
+            walk(&project.children, filters, &mut files);
+        }
+        files
+    }
+
+    /// The workspace menu's Find in Projects... (`IDM_PROJECT_FINDINPROJECTSWS`, pp:1159-1163):
+    /// the Find window on its Find in Projects tab with this panel alone checked.
+    fn find_in_projects(&mut self, _: At, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).active_item_as::<Editor>(cx));
+        crate::find_window::open_in_projects(N, editor, window, cx);
     }
 
     /// Replaces the tree with a loaded workspace, dropping any unsaved edit: the caller has asked.
@@ -691,7 +723,8 @@ impl<const N: usize> ProjectPanel<N> {
                     });
                     let menu = entry(menu, "New Project", |p, _, _, cx| p.new_project(cx));
                     let menu = entry(menu, "Save", |p, _, w, cx| p.prompt_save(false, w, cx));
-                    entry(menu, "Save As...", |p, _, w, cx| p.prompt_save(true, w, cx))
+                    let menu = entry(menu, "Save As...", |p, _, w, cx| p.prompt_save(true, w, cx));
+                    entry(menu, "Find in Projects...", Self::find_in_projects)
                 }
                 Kind::Project | Kind::Folder => {
                     let menu = entry(menu, "Rename", |p, at, w, cx| p.start_rename(at, w, cx));
@@ -886,6 +919,56 @@ impl<const N: usize> Panel for ProjectPanel<N> {
     fn activation_priority(&self) -> u32 {
         10 + N as u32
     }
+}
+
+/// Which Project panels are shown, as their View menu items are checked.
+pub(crate) fn projects_shown(workspace: &Workspace, cx: &gpui::App) -> [bool; 3] {
+    [
+        super::is_shown::<ProjectPanel<1>>(workspace, cx),
+        super::is_shown::<ProjectPanel<2>>(workspace, cx),
+        super::is_shown::<ProjectPanel<3>>(workspace, cx),
+    ]
+}
+
+/// `createFilelistForProjects` (`Notepad_plus.cpp:2023-2045`): the files of each `checked` panel
+/// that is shown, panel 1 first (a file in two panels is searched twice, as there); None when no checked panel is shown.
+pub(crate) fn files_in_projects(
+    workspace: &Workspace,
+    checked: [bool; 3],
+    filters: &Filters,
+    cx: &gpui::App,
+) -> Option<Vec<PathBuf>> {
+    let shown = projects_shown(workspace, cx);
+    let on = |n: usize| checked[n] && shown[n];
+    if !(0..3).any(on) {
+        return None;
+    }
+    let mut files = Vec::new();
+    if on(0) {
+        files.extend(
+            workspace
+                .panel::<ProjectPanel<1>>(cx)?
+                .read(cx)
+                .files_matching(filters),
+        );
+    }
+    if on(1) {
+        files.extend(
+            workspace
+                .panel::<ProjectPanel<2>>(cx)?
+                .read(cx)
+                .files_matching(filters),
+        );
+    }
+    if on(2) {
+        files.extend(
+            workspace
+                .panel::<ProjectPanel<3>>(cx)?
+                .read(cx)
+                .files_matching(filters),
+        );
+    }
+    Some(files)
 }
 
 #[cfg(test)]

@@ -2117,17 +2117,17 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "FindHistory",
         Some("fifProjectPanel1"),
-        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+        "applied: the Find in Projects tab's Project Panel 1 box, cleared at activation while that panel is hidden (SRCH-FIP-1, `find_in_files::tests::find_in_projects_searches_the_checked_panels`)",
     ),
     (
         "FindHistory",
         Some("fifProjectPanel2"),
-        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+        "applied: the Find in Projects tab's Project Panel 2 box, cleared at activation while that panel is hidden (SRCH-FIP-1, `find_in_files::tests::find_in_projects_searches_the_checked_panels`)",
     ),
     (
         "FindHistory",
         Some("fifProjectPanel3"),
-        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+        "applied: the Find in Projects tab's Project Panel 3 box, cleared at activation while that panel is hidden (SRCH-FIP-1, `find_in_files::tests::find_in_projects_searches_the_checked_panels`)",
     ),
     (
         "FindHistory",
