@@ -332,10 +332,11 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
         "IDM_FILE_CLOSEALL_BUT_CURRENT" => plain(Box::new(workspace::CloseInactiveTabsAndPanes {
             save_intent: None,
         })),
-        "IDM_FILE_CLOSEALL_BUT_PINNED" => plain(Box::new(pane::CloseAllItems {
-            save_intent: None,
-            close_pinned: false,
-        })),
+        // Both views (`NppIO.cpp:1512-1544`): Zed's Close All closes every pane's unpinned tabs
+        // (`workspace/src/workspace.rs:4572-4626`).
+        "IDM_FILE_CLOSEALL_BUT_PINNED" => {
+            plain(Box::new(CloseAllItemsAndPanes { save_intent: None }))
+        }
         "IDM_FILE_CLOSEALL_TOLEFT" => {
             plain(Box::new(pane::CloseItemsToTheLeft { close_pinned: true }))
         }

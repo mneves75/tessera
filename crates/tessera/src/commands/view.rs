@@ -623,7 +623,9 @@ mod tests {
     use language::language_settings::AllLanguageSettings;
     use settings::{Settings as _, ShowWhitespaceSetting};
 
-    use super::super::file::tests::{active_editor, run, tabs, window_with_files};
+    use super::super::file::tests::{
+        active_editor, funnel, run, strings, tabs, views, window_with_files,
+    };
     use language::Point;
 
     /// Summary counts the bytes Scintilla would hold: "héllo world\r\nfoo-bar\rbaz" read through
@@ -999,58 +1001,6 @@ mod tests {
         fold_all(cx);
         run(cx, window, &workspace, "IDM_VIEW_UNFOLD_8");
         assert_eq!(shown(cx), folded);
-    }
-
-    /// Runs `name` through the funnel (CMD-FUNNEL-1), as the menu sends it.
-    fn funnel(
-        cx: &mut TestAppContext,
-        window: gpui::WindowHandle<workspace::MultiWorkspace>,
-        workspace: &gpui::Entity<workspace::Workspace>,
-        name: &str,
-    ) {
-        let (_, _, id) = npp_core::menu::commands()
-            .into_iter()
-            .find(|(_, _, id)| id.name == name)
-            .expect("a menu command");
-        window
-            .update(cx, |_, window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    crate::menus::run(workspace, id, window, cx)
-                })
-            })
-            .expect("window");
-        cx.run_until_parked();
-    }
-
-    /// Each pane's tab titles, and which pane is active.
-    fn views(
-        cx: &mut TestAppContext,
-        workspace: &gpui::Entity<workspace::Workspace>,
-    ) -> (Vec<Vec<String>>, usize) {
-        workspace.read_with(cx, |workspace, cx| {
-            let panes = workspace.panes();
-            let titles = panes
-                .iter()
-                .map(|pane| {
-                    pane.read(cx)
-                        .items()
-                        .map(|item| item.tab_content_text(0, cx).to_string())
-                        .collect()
-                })
-                .collect();
-            let active = panes
-                .iter()
-                .position(|pane| pane == workspace.active_pane())
-                .expect("the active pane");
-            (titles, active)
-        })
-    }
-
-    fn strings(views: &[&[&str]]) -> Vec<Vec<String>> {
-        views
-            .iter()
-            .map(|view| view.iter().map(|title| title.to_string()).collect())
-            .collect()
     }
 
     /// Move to Other View sends the document to `otherView()` (`Notepad_plus.cpp:5196`,
