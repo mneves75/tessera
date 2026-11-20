@@ -1203,10 +1203,7 @@ mod tests {
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         let id = command("IDM_FILE_CONTAININGFOLDERASWORKSPACE");
-        assert_eq!(
-            crate::menus::coverage(id),
-            crate::menus::Coverage::Tessera
-        );
+        assert_eq!(crate::menus::coverage(id), crate::menus::Coverage::Tessera);
 
         // An empty window: no file, so no root and no panel.
         cx.update(|window, cx| {

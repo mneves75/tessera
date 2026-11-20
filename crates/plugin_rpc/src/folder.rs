@@ -391,6 +391,62 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut Budget) -> Result<(), FolderEr
     Ok(())
 }
 
+/// One entry of a plugin folder read whole for an import (PLUG-DIR-1), by its path inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeEntry {
+    Folder(PathBuf),
+    File {
+        path: PathBuf,
+        bytes: Vec<u8>,
+        executable: bool,
+    },
+}
+
+/// The plugin folder `dir` read whole for an import, under the enable bounds (10,000 entries,
+/// 512 MiB): each folder before what it holds, each file with its bytes and executable bit. A
+/// link or special file anywhere, `dir` itself included, is refused; nothing is followed.
+pub fn read_tree(dir: &Path) -> Result<Vec<TreeEntry>, FolderError> {
+    real_dir(dir)?;
+    let mut found = Vec::new();
+    read_tree_into(dir, Path::new(""), &mut found, &mut Budget::default())?;
+    Ok(found)
+}
+
+fn read_tree_into(
+    dir: &Path,
+    rel: &Path,
+    found: &mut Vec<TreeEntry>,
+    budget: &mut Budget,
+) -> Result<(), FolderError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (name, is_dir) in tree_entries(&dir.join(rel))? {
+        let path = rel.join(&name);
+        let source = dir.join(&path);
+        if is_dir {
+            budget.take(&source, 0)?;
+            found.push(TreeEntry::Folder(path.clone()));
+            read_tree_into(dir, &path, found, budget)?;
+            continue;
+        }
+        let file = open_no_follow(&source)?;
+        let meta = file.metadata().map_err(io_error(&source))?;
+        budget.take(&source, meta.len())?;
+        let mut bytes = Vec::new();
+        file.take(meta.len() + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io_error(&source))?;
+        if bytes.len() as u64 != meta.len() {
+            return Err(tree_error(&source, "it changed while it was read"));
+        }
+        found.push(TreeEntry::File {
+            path,
+            bytes,
+            executable: meta.permissions().mode() & 0o111 != 0,
+        });
+    }
+    Ok(())
+}
+
 /// The SHA-256 of a tree, lowercase hex: every entry's relative path, kind (folder, file,
 /// executable file) and bytes, in name order. No link is followed.
 pub fn tree_hash(dir: &Path) -> Result<String, FolderError> {
@@ -733,6 +789,45 @@ mod tests {
     }
 
     const GOOD: &str = "protocol = \"tessera-plugin/1\"\nexecutable = \"run\"\n";
+
+    /// PLUG-DIR-1, import: a folder is read whole, each folder before its entries, with the
+    /// executable bit; a link anywhere in it, or the folder itself a link, is refused.
+    #[test]
+    fn a_tree_is_read_whole_and_links_are_refused() {
+        let root = tempfile::tempdir().expect("tmp");
+        let dir = plugin(root.path(), "p", GOOD);
+        fs::create_dir(dir.join("lib")).expect("lib");
+        fs::write(dir.join("lib/data"), "d").expect("data");
+        let tree = read_tree(&dir).expect("read");
+        assert_eq!(
+            tree,
+            [
+                TreeEntry::Folder("lib".into()),
+                TreeEntry::File {
+                    path: "lib/data".into(),
+                    bytes: b"d".to_vec(),
+                    executable: false
+                },
+                TreeEntry::File {
+                    path: "plugin.toml".into(),
+                    bytes: GOOD.as_bytes().to_vec(),
+                    executable: false
+                },
+                TreeEntry::File {
+                    path: "run".into(),
+                    bytes: b"#!/bin/sh\n".to_vec(),
+                    executable: true
+                },
+            ]
+        );
+        symlink("/etc/hosts", dir.join("lib/hosts")).expect("link");
+        assert!(matches!(read_tree(&dir), Err(FolderError::Link(_))));
+        symlink(&dir, root.path().join("alias")).expect("link");
+        assert!(matches!(
+            read_tree(&root.path().join("alias")),
+            Err(FolderError::Link(_))
+        ));
+    }
 
     /// PLUG-DIR-1: one folder per plugin, `Config` and `disabled` skipped, sorted.
     #[test]

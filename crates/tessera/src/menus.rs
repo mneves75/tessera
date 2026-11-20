@@ -1278,10 +1278,6 @@ mod tests {
     fn missing_reason(name: &str) -> Option<String> {
         // The M5 rows, by the ticket of docs/specs/m5-commands/plan.md that takes them.
         const M5: &[(&str, &str)] = &[
-            (
-                "IDM_SETTING_IMPORTPLUGIN",
-                "M8: Notepad++ copies DLLs; a Tessera plugin is installed by copying its folder into Open Plugins Folder (10-plugins.md, PLUG-DIR-1)",
-            ),
             ("IDM_VIEW_IN_FIREFOX", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_CHROME", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_EDGE", "M5 ticket 9 (Run)"),

@@ -1414,3 +1414,113 @@ async fn an_unanswered_prompt_fails_the_call(cx: &mut TestAppContext) {
         "a late answer opened it: {opened:?}"
     );
 }
+
+/// A settings folder with its door, and a plugin folder outside it holding the sample script.
+fn import_rig() -> (
+    tempfile::TempDir,
+    safe_save::settings::Root,
+    PathBuf,
+    PathBuf,
+) {
+    let base = tempfile::tempdir().expect("temp");
+    let real = base.path().canonicalize().expect("real");
+    let settings = real.join("Tessera");
+    let door = safe_save::settings::Root::open(&settings).expect("door");
+    let source = real.join("picked");
+    install_script(&source, "mine", "run");
+    std::fs::create_dir(source.join("mine").join("lib")).expect("lib");
+    std::fs::write(source.join("mine").join("lib").join("data"), "d").expect("data");
+    (base, door, settings, source.join("mine"))
+}
+
+/// PLUG-DIR-1, Import plugin(s): a plugin folder is copied whole into the plugins folder, the
+/// executable bit kept and nothing enabled; a name already there is refused and left as it was;
+/// a folder holding a link, one that is no plugin, or a reserved name writes nothing.
+#[test]
+fn import_copies_a_plugin_folder_and_refuses_links_and_taken_names() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_base, door, settings, source) = import_rig();
+    assert_eq!(import(&door, &source).expect("imported"), "mine");
+    let copy = settings.join("plugins").join("mine");
+    assert_eq!(
+        folder::tree_hash(&copy).expect("copy"),
+        folder::tree_hash(&source).expect("source")
+    );
+    let run = std::fs::metadata(copy.join("run")).expect("run");
+    assert_ne!(run.permissions().mode() & 0o100, 0, "still executable");
+    assert!(folder::read_plugin(&copy).is_ok());
+    assert!(!Enabled::load(&settings.join("plugins")).lists("mine"));
+
+    std::fs::write(source.join("lib").join("data"), "changed").expect("data");
+    let taken = import(&door, &source).expect_err("the name is taken");
+    assert!(taken.to_string().contains("already installed"), "{taken:#}");
+    assert_eq!(
+        std::fs::read(copy.join("lib").join("data")).expect("data"),
+        b"d"
+    );
+
+    let outside = source.parent().expect("picked");
+    std::fs::rename(&source, outside.join("linked")).expect("rename");
+    let linked = outside.join("linked");
+    std::os::unix::fs::symlink("/etc/hosts", linked.join("lib").join("hosts")).expect("link");
+    assert!(import(&door, &linked).is_err());
+    std::fs::create_dir(outside.join("empty")).expect("empty");
+    assert!(import(&door, &outside.join("empty")).is_err());
+    install_script(outside, "Config", "run");
+    assert!(import(&door, &outside.join("Config")).is_err());
+    let mut listed: Vec<_> = std::fs::read_dir(settings.join("plugins"))
+        .expect("plugins")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    listed.sort();
+    assert_eq!(listed, ["mine"], "nothing else was written");
+}
+
+/// PLUG-DIR-1, PLUG-ENABLE-1: an imported plugin is listed disabled and nothing starts, even
+/// with an enable record left for its name; Import plugin(s) is a command that reaches out.
+#[gpui::test]
+async fn an_imported_plugin_is_listed_disabled_and_starts_nothing(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    let picked = booted.home.join("picked");
+    install_as(&picked, "upper2", &build_upper());
+    // A record and a private copy for "upper2" left behind, as when its folder was deleted
+    // outside Tessera while it was enabled.
+    let installed = folder::read_plugin(&picked.join("upper2")).expect("valid");
+    let store = booted_store(cx);
+    cx.update(|_, cx| {
+        cx.update_global::<Plugins, _>(|plugins, _| {
+            let roots: Vec<&Path> = plugin_rpc::SYSTEM_ROOTS.iter().map(Path::new).collect();
+            let approval = folder::approve(&installed, &plugins.store, &roots).expect("approved");
+            plugins.enabled.enable("upper2", approval);
+            plugins.enabled.save(&plugins.root).expect("saved");
+        })
+    });
+    assert!(store.join("upper2").is_dir());
+    let (imported, refused) = cx.update(|_, cx| import_folders(&[picked.join("upper2")], cx));
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(imported, ["upper2"]);
+    cx.run_until_parked();
+    assert_eq!(slot_names(cx), ["upper", "upper2"]);
+    assert!(running(cx, "upper2").is_none());
+    assert!(!cx.update(|_, cx| cx.global::<Plugins>().enabled.lists("upper2")));
+    assert!(!Enabled::load(&booted.root).lists("upper2"));
+    assert!(
+        !store.join("upper2").exists(),
+        "the stale private copy is deleted"
+    );
+    assert!(
+        running(cx, "upper").is_some(),
+        "the enabled one keeps running"
+    );
+    let id = command_value("IDM_SETTING_IMPORTPLUGIN");
+    let command = CommandId {
+        name: "IDM_SETTING_IMPORTPLUGIN",
+        value: id,
+    };
+    assert_eq!(
+        crate::menus::coverage(command),
+        crate::menus::Coverage::Tessera
+    );
+    assert!(!PLUGIN_COMMANDS.contains(&"IDM_SETTING_IMPORTPLUGIN"));
+}

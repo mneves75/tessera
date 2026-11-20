@@ -301,6 +301,8 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - `seed(rel, bytes)` is the same, staged `0600` and given the create mode, with
     `RENAME_EXCL`: an entry that is there, or appears in
     between, is kept (`Seeded::Kept`). A volume without the exclusive rename refuses the seed.
+    `seed_executable(rel, bytes)` adds execute to the create mode wherever it reads, for an
+    imported plugin's programs (10-plugins.md, PLUG-DIR-1).
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.
   - `holds(rel, source)` tells whether the entry, not followed and with one name, is the very
