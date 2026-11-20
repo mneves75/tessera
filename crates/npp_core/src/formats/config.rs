@@ -2102,6 +2102,11 @@ const EFFECTS: &[(&str, &str)] = &[
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "ScintillaPrimaryView",
+        Some("virtualSpace"),
+        "kept, no effect on macOS: Zed's carets are buffer positions that cannot lie past a line's end, where Scintilla keeps a virtual column on every caret (EDIT-VS-1)",
+    ),
+    (
+        "ScintillaPrimaryView",
         Some("lineWrapMethod"),
         "applied: wrapped rows start at the edge, at the line's indent or one level past it (EDIT-WRAP-1, `preferences::tests::line_wrap_method_maps_to_zed`)",
     ),

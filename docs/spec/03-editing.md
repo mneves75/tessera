@@ -1298,3 +1298,15 @@ Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_light
   `same` and `extra_one` do the same, for every language. Deviation: Scintilla falls back to no
   extra indent when fewer than 15 characters would remain on a row; Zed keeps its own rule.
   Test `preferences::tests::line_wrap_method_maps_to_zed`.
+
+## Virtual space (EDIT-VS-1, none on macOS)
+
+- `virtualSpace` (`Parameters.cpp:7273`, `Notepad_plus.cpp:422-425`, `NppBigSwitch.cpp:2030-2036`)
+  adds `SCVS_USERACCESSIBLE | SCVS_NOWRAPLINESTART` to `SCVS_RECTANGULARSELECTION`: the caret may
+  rest past a line's end, and typing there fills the gap with spaces. Tessera reads and writes the
+  field and gives it no effect. Reason: Scintilla keeps a virtual column on every caret and
+  anchor (`SelectionPosition::virtualSpace`), which its motion, editing, clipboard and painting
+  read (`Selection.cxx`, `Editor.cxx`, `EditView.cxx`, about 150 uses); Zed's carets are buffer
+  positions (`text::Selection<Anchor>`, start and end only) that cannot lie past a line's end, so
+  the option would need a new caret type through the `text` crate and every editor path, not one
+  contained vendored hook. Column selections stop at each line's end for the same reason.
