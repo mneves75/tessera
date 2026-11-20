@@ -928,8 +928,8 @@ fn host_call(
         HostCall::ShowMessage { title, text } => {
             // The title is Tessera's, naming the folder the user installed; what the plugin
             // wrote is only the secondary text, cleaned and capped (security review).
-            let heading = format!("Message from plugin \"{}\"", shown_text(folder, NAME_MAX));
-            let title = shown_text(&title, NAME_MAX);
+            let heading = format!("Message from plugin \"{}\"", shown_name(folder, NAME_MAX));
+            let title = shown_name(&title, NAME_MAX);
             let text = shown_text(&text, MESSAGE_MAX);
             let detail = if title.is_empty() {
                 text
@@ -1083,11 +1083,14 @@ fn open_file(
         cx.update_global::<Plugins, _>(|plugins, _| plugins.prompting.insert(instance.clone()));
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("The plugin \"{folder}\" wants to open a file"),
+            &format!(
+                "The plugin \"{}\" wants to open a file",
+                shown_name(folder, NAME_MAX)
+            ),
             Some(&format!(
                 "{}\n\nIt calls itself \"{}\".",
                 path.display(),
-                shown_text(name, NAME_MAX)
+                shown_name(name, NAME_MAX)
             )),
             &["Allow once", "Allow for this session", "Deny"],
             cx,
@@ -1187,6 +1190,12 @@ const NAME_MAX: usize = 64;
 /// The most characters of a plugin's message text [`shown_text`] keeps.
 const MESSAGE_MAX: usize = 1024;
 
+/// A name or title a plugin controls, shown in a prompt (spoofing): printable ASCII, every other
+/// character percent-encoded (`links::ascii_shown`), at most `max` characters.
+fn shown_name(name: &str, max: usize) -> String {
+    crate::links::ascii_shown(name).0.chars().take(max).collect()
+}
+
 /// Text a plugin controls, shown in a prompt (red team P1, spoofing): only [`shown_char`]s, so
 /// no control (a line break included), format (bidirectional overrides among them), separator or
 /// other space character survives; at most `max` characters.
@@ -1196,7 +1205,7 @@ fn shown_text(name: &str, max: usize) -> String {
 
 /// A character a prompt shows as itself: a letter, mark, number, punctuation, symbol or the
 /// plain space (an allowlist, so a new control or format character is never shown).
-pub(crate) fn shown_char(c: char) -> bool {
+fn shown_char(c: char) -> bool {
     use unicode_general_category::{GeneralCategory as G, get_general_category};
     c == ' '
         || matches!(

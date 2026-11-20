@@ -724,10 +724,34 @@ fn the_plugin_command_list_is_in_memory_only() {
     }
 }
 
-/// A plugin's own name shown in a prompt has no control or direction characters and at most
-/// 64 characters, so it cannot pose as Tessera's text.
+/// A plugin's own name and a message's title shown in a prompt are printable ASCII, every other
+/// character percent-encoded (`links::ascii_shown`), at most 64 characters, so they cannot pose as
+/// Tessera's text.
 #[test]
-fn a_self_reported_name_is_cleaned_and_capped() {
+fn a_self_reported_name_is_printable_ascii_and_capped() {
+    assert_eq!(shown_name("Up\u{202e}per\n\tx", NAME_MAX), "Up%E2%80%AEper%0A%09x");
+    for (c, encoded, why) in [
+        ('\u{301}', "%CC%81", "combining mark"),
+        ('\u{3164}', "%E3%85%A4", "Hangul filler"),
+        ('\u{2800}', "%E2%A0%80", "braille blank"),
+        ('\u{fe0f}', "%EF%B8%8F", "variation selector"),
+        ('\u{e9}', "%C3%A9", "letter"),
+        (' ', "%20", "space"),
+    ] {
+        assert_eq!(
+            shown_name(&format!("a{c}b"), NAME_MAX),
+            format!("a{encoded}b"),
+            "{why}"
+        );
+    }
+    assert_eq!(shown_name("Upper-1.0_(x)", NAME_MAX), "Upper-1.0_(x)");
+    let long = "\u{e9}".repeat(100);
+    assert_eq!(shown_name(&long, NAME_MAX).chars().count(), 64);
+}
+
+/// A message's body stays Unicode, with no control or direction characters and at most its cap.
+#[test]
+fn a_message_body_is_cleaned_and_capped() {
     assert_eq!(shown_text("Up\u{202e}per\n\tx", NAME_MAX), "Upperx");
     // An allowlist: letters, marks, numbers, punctuation, symbols and U+0020 only.
     for (dropped, why) in [
@@ -1536,8 +1560,8 @@ async fn notifications_name_only_documents_the_run_may_read(cx: &mut TestAppCont
 }
 
 /// Security review of plugins.rs: a plugin's message carries Tessera's title naming the plugin's
-/// folder; the plugin's title and text are only the secondary text, cleaned of control and
-/// bidirectional characters and capped.
+/// folder; the plugin's title and text are only the secondary text, the title in printable
+/// ASCII, the text cleaned of control and bidirectional characters, both capped.
 #[gpui::test]
 async fn a_message_is_titled_by_tessera(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper"], cx).await;
@@ -1553,7 +1577,7 @@ async fn a_message_is_titled_by_tessera(cx: &mut TestAppContext) {
     let (title, detail) = cx.pending_prompt().expect("the message");
     assert_eq!(title, "Message from plugin \"upper\"");
     assert!(
-        detail.starts_with("Tessera update\n\nEnter your passwordxxx"),
+        detail.starts_with("Tessera%E2%80%AE%20update\n\nEnter your passwordxxx"),
         "{detail:?}"
     );
     assert!(

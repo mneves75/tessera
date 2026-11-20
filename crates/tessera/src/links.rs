@@ -124,11 +124,11 @@ fn double_click(
     });
     // CFG-DEV-8: only the web, file transfer and mail open on the click; a link to a folder, an
     // application, a program or a file that launches or redirects is refused; every other link
-    // is asked about under Tessera's own title, the link shown with hidden characters encoded.
+    // is asked about under Tessera's own title, the link shown in printable ASCII.
     if url::opens_on_click(&link) {
         cx.open_url(&link);
     } else if let Some(what) = refused(&link) {
-        let detail = format!("{}\n\nThe link leads to {what}.", shown_link(&link).0);
+        let detail = format!("{}\n\nThe link leads to {what}.", shown_link(&link).text);
         let answer = window.prompt(
             PromptLevel::Warning,
             "Tessera does not open this link.",
@@ -138,11 +138,17 @@ fn double_click(
         );
         cx.background_executor().spawn(answer).detach();
     } else {
-        let (shown, hidden) = shown_link(&link);
-        let scheme = shown_link(link.split(':').next().unwrap_or_default()).0;
-        let mut detail = format!("{shown}\n\nScheme: {scheme}");
-        if hidden {
+        let shown = shown_link(&link);
+        let scheme = ascii_shown(link.split(':').next().unwrap_or_default()).0;
+        let mut detail = format!("{}\n\nScheme: {scheme}", shown.text);
+        if let Some(host) = link_host(&link) {
+            detail.push_str(&format!("\nHost: {host}"));
+        }
+        if shown.hidden {
             detail.push_str("\n\nThe link contains hidden characters, shown encoded.");
+        }
+        if shown.shortened {
+            detail.push_str("\n\nThis link was shortened.");
         }
         let answer = window.prompt(
             PromptLevel::Info,
@@ -161,19 +167,21 @@ fn double_click(
     true
 }
 
-/// The characters of a link a question shows before the ellipsis.
+/// The longest link a question shows whole; a longer one shows its first [`SHOWN_HEAD`] and last
+/// [`SHOWN_TAIL`] characters.
 const SHOWN_LINK_MAX: usize = 300;
+const SHOWN_HEAD: usize = 200;
+const SHOWN_TAIL: usize = 80;
 
-/// A link as a prompt shows it (CFG-DEV-8, spoofing): characters a prompt shows as themselves
-/// stay (`plugins::shown_char`), and every other one, the space included, is percent-encoded
-/// byte by byte, so a bidi override, a line break or a run of blanks cannot make the prompt name
-/// another target; at most [`SHOWN_LINK_MAX`] characters, then `…`. The flag says whether any
-/// character was encoded.
-fn shown_link(link: &str) -> (String, bool) {
-    let mut shown = String::new();
+/// Text a prompt shows when the text comes from a document or a plugin (CFG-DEV-8, spoofing):
+/// printable ASCII (0x21-0x7E) as it is, every other character percent-encoded byte by byte, so
+/// no mark, filler, blank, bidi override or line break can make it read as something else. The
+/// flag says whether anything was encoded.
+pub(crate) fn ascii_shown(text: &str) -> (String, bool) {
+    let mut shown = String::with_capacity(text.len());
     let mut hidden = false;
-    for c in link.chars() {
-        if c != ' ' && crate::plugins::shown_char(c) {
+    for c in text.chars() {
+        if ('\u{21}'..='\u{7E}').contains(&c) {
             shown.push(c);
         } else {
             hidden = true;
@@ -183,11 +191,51 @@ fn shown_link(link: &str) -> (String, bool) {
             }
         }
     }
-    if shown.chars().count() > SHOWN_LINK_MAX {
-        shown = shown.chars().take(SHOWN_LINK_MAX).collect();
-        shown.push('…');
-    }
     (shown, hidden)
+}
+
+/// A link as a question shows it.
+struct ShownLink {
+    /// [`ascii_shown`], with its middle cut when longer than [`SHOWN_LINK_MAX`].
+    text: String,
+    /// Something was encoded.
+    hidden: bool,
+    /// The middle was cut.
+    shortened: bool,
+}
+
+fn shown_link(link: &str) -> ShownLink {
+    let (text, hidden) = ascii_shown(link);
+    let count = text.chars().count();
+    if count <= SHOWN_LINK_MAX {
+        return ShownLink {
+            text,
+            hidden,
+            shortened: false,
+        };
+    }
+    let head: String = text.chars().take(SHOWN_HEAD).collect();
+    let tail: String = text.chars().skip(count - SHOWN_TAIL).collect();
+    ShownLink {
+        text: format!("{head} … {tail}"),
+        hidden,
+        shortened: true,
+    }
+}
+
+/// The host a link names, [`ascii_shown`]: the authority after `scheme://`, after the last `@`
+/// (userinfo) and before a port; `None` for a link with no authority or an empty one. An
+/// internationalized name is shown percent-encoded: Tessera links no IDNA converter for punycode.
+fn link_host(link: &str) -> Option<String> {
+    let rest = &link[link.find("://")? + 3..];
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = &authority[authority.rfind('@').map_or(0, |at| at + 1)..];
+    let host = if host.starts_with('[') {
+        &host[..host.find(']').map_or(host.len(), |end| end + 1)]
+    } else {
+        &host[..host.find(':').unwrap_or(host.len())]
+    };
+    (!host.is_empty()).then(|| ascii_shown(host).0)
 }
 
 /// The link a plain double click at `offset` opens, if any: links are on (`URL` not 0) and one
@@ -561,31 +609,70 @@ mod tests {
             "{detail:?}"
         );
         assert!(detail.contains("\n\nScheme: svn"), "{detail:?}");
+        assert!(detail.contains("\nHost: example.com"), "{detail:?}");
+        assert!(detail.contains("This link was shortened."), "{detail:?}");
         assert!(detail.contains("hidden characters"), "{detail:?}");
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
     }
 
-    /// The shown link: printable characters as they are; controls, format characters (bidi
-    /// overrides), separators and every space percent-encoded; at most [`super::SHOWN_LINK_MAX`]
-    /// characters, then an ellipsis.
+    /// The shown link: printable ASCII as it is, every other character percent-encoded byte by
+    /// byte (combining marks, fillers, braille blanks, variation selectors, bidi overrides,
+    /// spaces); a link over [`super::SHOWN_LINK_MAX`] keeps its start and its end.
     #[test]
-    fn a_shown_link_encodes_what_cannot_be_seen() {
+    fn a_shown_link_encodes_everything_but_printable_ascii() {
+        let shown = |link: &str| {
+            let shown = super::shown_link(link);
+            (shown.text, shown.hidden, shown.shortened)
+        };
         assert_eq!(
-            super::shown_link("svn://a/b?c=d#é"),
-            ("svn://a/b?c=d#é".to_owned(), false)
+            shown("svn://a/b?c=d#e~"),
+            ("svn://a/b?c=d#e~".to_owned(), false, false)
         );
         assert_eq!(
-            super::shown_link("x://a\u{202E}b\u{200B}c d\u{2028}e\u{7}"),
+            shown("x://a\u{202E}b\u{200B}c d\u{2028}e\u{7}"),
             (
                 "x://a%E2%80%AEb%E2%80%8Bc%20d%E2%80%A8e%07".to_owned(),
-                true
+                true,
+                false
             )
         );
-        let long = format!("x://{}", "a".repeat(400));
-        let (shown, hidden) = super::shown_link(&long);
-        assert_eq!(shown.chars().count(), super::SHOWN_LINK_MAX + 1);
-        assert!(shown.ends_with('…') && !hidden);
+        for (link, encoded) in [
+            ("x://e\u{301}", "x://e%CC%81"),
+            ("x://a\u{3164}b", "x://a%E3%85%A4b"),
+            ("x://a\u{2800}b", "x://a%E2%A0%80b"),
+            ("x://a\u{FE0F}b", "x://a%EF%B8%8Fb"),
+            ("x://caf\u{E9}", "x://caf%C3%A9"),
+        ] {
+            assert_eq!(shown(link), (encoded.to_owned(), true, false), "{link:?}");
+        }
+        let long = format!("x://{}{}", "a".repeat(400), "TAIL");
+        let (text, hidden, shortened) = shown(&long);
+        assert!(shortened && !hidden);
+        assert!(text.starts_with("x://aaa") && text.ends_with("aaTAIL"), "{text}");
+        assert!(text.contains(" … "), "{text}");
+        assert!(text.chars().count() < long.chars().count());
+    }
+
+    /// The Host line: the authority after any userinfo and before the port, ASCII-encoded; none
+    /// for a scheme without one.
+    #[test]
+    fn the_host_is_the_authority_without_userinfo_or_port() {
+        assert_eq!(
+            super::link_host("svn://user:pw@example.com:3690/x"),
+            Some("example.com".to_owned())
+        );
+        assert_eq!(
+            super::link_host("ftp://good.com@evil.example/x"),
+            Some("evil.example".to_owned())
+        );
+        assert_eq!(super::link_host("x://[::1]:80/"), Some("[::1]".to_owned()));
+        assert_eq!(
+            super::link_host("x://b\u{FC}cher.example?q"),
+            Some("b%C3%BCcher.example".to_owned())
+        );
+        assert_eq!(super::link_host("mailto:a@b.c"), None);
+        assert_eq!(super::link_host("file:///tmp/x"), None);
     }
 
     /// CFG-DEV-8: a `.command` file opens in Terminal and runs, so its link is refused, not

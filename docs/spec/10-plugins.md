@@ -155,7 +155,7 @@ bytes (`commands::document_view`); an offset inside a CR LF or off a character b
 | `replaceSelection` | `{text}` | `SCI_REPLACESEL`: one undo step through `Documents::apply_view_edits`, refused for a read-only document; the text's breaks keep their bytes; caret after it |
 | `openFile` | `{path}` (absolute) | `NPPM_DOOPEN` (`Notepad_plus_msgs.h:592`), after the user allows it |
 | `menuCommand` | `{id}` | `NPPM_MENUCOMMAND` (`Notepad_plus_msgs.h:386`), through the command funnel, allowlisted commands only |
-| `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once; titled `Message from plugin "<folder>"`, the plugin's title and text cleaned and capped as secondary text (`a_message_is_titled_by_tessera`); one open per run, another refused meanwhile (`one_message_at_a_time`) |
+| `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once; titled `Message from plugin "<folder>"`, the plugin's title as secondary text in printable ASCII (every other character percent-encoded, 64 at most), its text after it with control, format and separator characters removed, 1024 at most (`a_message_is_titled_by_tessera`, `a_self_reported_name_is_printable_ascii_and_capped`, `a_message_body_is_cleaned_and_capped`); the folder and the plugin's self-reported name in every prompt follow the same ASCII rule; one open per run, another refused meanwhile (`one_message_at_a_time`) |
 
 A plugin is untrusted (ADR 0020): every call is gated so it gets no more than its sandbox allows
 unless the user approves that one action. ADR 0020's authority table is normative; in short:
