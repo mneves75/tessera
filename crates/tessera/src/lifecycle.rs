@@ -680,6 +680,10 @@ async fn open_session(
     // Each view's editors in the session's order: the main view is the first pane, the sub view
     // the second, made when the first sub view entry opens.
     let mut placed: [Vec<Entity<Editor>>; 2] = [Vec::new(), Vec::new()];
+    // The payload each file's document took, and how many other drafts of it came back
+    // untitled: two windows on one file leave two payloads, and neither goes over the other.
+    let mut drafted: HashMap<PathBuf, String> = HashMap::new();
+    let mut recovered: HashMap<PathBuf, usize> = HashMap::new();
     let entries = session
         .main_view
         .files
@@ -691,7 +695,29 @@ async fn open_session(
             .as_deref()
             .and_then(|lifecycle| payload_of(&lifecycle.root, &entry.backup_file_path));
         let file = PathBuf::from(&entry.file_name);
-        let editor = if file.is_absolute() && file.is_file() {
+        let exists = file.is_absolute() && file.is_file();
+        // A second payload of a file whose document already took another is a second draft. The
+        // same payload again is that document shown in both views, cloned below.
+        let draft = match &payload {
+            Some((name, _)) if exists => match drafted.get(&file) {
+                Some(first) if first != name => {
+                    let count = recovered.entry(file.clone()).or_default();
+                    *count += 1;
+                    let base = file.file_name().map_or_else(
+                        || entry.file_name.clone(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    Some(format!("{base} (recovered {count})"))
+                }
+                Some(_) => None,
+                None => {
+                    drafted.insert(file.clone(), name.clone());
+                    None
+                }
+            },
+            _ => None,
+        };
+        let editor = if exists && draft.is_none() {
             let opening = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(file.clone(), Default::default(), window, cx)
             })?;
@@ -705,7 +731,9 @@ async fn open_session(
                 Editor::new_in_workspace(workspace, window, cx)
             })?;
             let editor = creating.await?;
-            let name = if file.is_absolute() {
+            let name = if let Some(draft) = draft {
+                draft
+            } else if file.is_absolute() {
                 file.file_name().map_or_else(
                     || entry.file_name.clone(),
                     |name| name.to_string_lossy().into_owned(),
@@ -1737,6 +1765,82 @@ mod tests {
         rig.relaunch(cx).await;
         assert_eq!(rig.text_of(&path, cx), Some(("€\n✓".into(), true)));
         assert_eq!(rig.code_page_of(&path, cx), Some(1252));
+    }
+
+    /// Every document with no file and its untitled title, text and dirty state.
+    fn untitled_documents(cx: &mut TestAppContext) -> Vec<(String, String, bool)> {
+        cx.update(|cx| {
+            let documents = crate::documents::global(cx).expect("documents");
+            let mut found: Vec<_> = open_buffers(cx)
+                .into_iter()
+                .filter_map(|buffer| {
+                    let title = documents.untitled_title(&buffer)?;
+                    let read = buffer.read(cx);
+                    Some((title, read.text(), read.has_unsaved_edits()))
+                })
+                .collect();
+            found.sort();
+            found
+        })
+    }
+
+    /// Two windows editing one file keep two payloads (SES-EX-1), and both drafts come back:
+    /// the first into the file's document, each other one as its own untitled document named
+    /// after the file with " (recovered N)", so no draft is lost. Notepad++ has one window, so
+    /// one document per file (`loadSession`, NppIO.cpp:2494-2850).
+    #[gpui::test]
+    async fn two_drafts_of_one_file_both_come_back(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        snapshots_on(cx);
+        let path = rig.paths[0].clone();
+        let app_state = cx.update(|cx| workspace::AppState::global(cx));
+        cx.update(|cx| crate::open_in_new_window(vec![path.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let drafts = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                open_buffers(cx)
+                    .into_iter()
+                    .filter(|buffer| {
+                        buffer
+                            .read(cx)
+                            .file()
+                            .and_then(|file| file.as_local())
+                            .is_some_and(|file| file.abs_path(cx) == path)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mut buffers = Vec::new();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            buffers = drafts(cx);
+            if buffers.len() == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            buffers.len(),
+            2,
+            "each window has its own document of a.txt"
+        );
+        append(&buffers[0], "first\n", cx);
+        append(&buffers[1], "second\n", cx);
+        assert!(unasked(cx.update(quit), cx), "the app may quit");
+        assert_eq!(rig.payloads().len(), 2, "{:?}", rig.payloads());
+
+        rig.relaunch(cx).await;
+        let mut texts = vec![rig.text_of(&path, cx).expect("the file is open").0];
+        let untitled = untitled_documents(cx);
+        assert_eq!(untitled.len(), 1, "{untitled:?}");
+        assert_eq!(untitled[0].0, "a.txt (recovered 1)");
+        assert!(untitled[0].2, "the recovered draft is unsaved");
+        texts.push(untitled[0].1.clone());
+        texts.sort();
+        assert_eq!(texts, ["one\nfirst\n", "one\nsecond\n"]);
+        assert_eq!(rig.text_of(&path, cx).map(|(_, dirty)| dirty), Some(true));
+        assert_eq!(std::fs::read(&path).expect("a"), b"one\n");
     }
 
     /// CFG-DEV-6: with the default preferences the timer's moment writes nothing; once the
