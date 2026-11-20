@@ -230,7 +230,7 @@ fn doc_lang(documents: &Documents, id: EntityId) -> Option<DocLang> {
 /// The document language of `buffer` and, for `LangType::User`, its UDL name; `None` for a
 /// buffer that is no document.
 pub(crate) fn document_language(buffer: EntityId, cx: &App) -> Option<(LangType, String)> {
-    doc_lang(&cx.global::<Highlighter>().documents, buffer)
+    doc_lang(&cx.try_global::<Highlighter>()?.documents, buffer)
 }
 
 /// The comment symbols of `buffer`'s document language (EDIT-CMT-1): langs.xml's `commentLine`,

@@ -2192,6 +2192,11 @@ impl Documents {
             .then_some(Refusal::ReadOnlyFile(path))
     }
 
+    /// Whether Save refuses `buffer` (Notepad++'s `isReadOnly`).
+    pub(crate) fn is_read_only(&self, buffer: &Entity<Buffer>, cx: &App) -> bool {
+        self.read_only(buffer, cx).is_some()
+    }
+
     fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Option<Format>, bool)> {
         let snapshot = buffer.read(cx).text_snapshot();
         let state = self.lock();
@@ -3126,6 +3131,65 @@ fn ask_before_save(
         })
     })
     .detach_and_log_err(cx);
+}
+
+/// Saves `item` of `pane` as File > Save saves the active document (`fileSave`): a read-only
+/// document is refused with [`ask_before_save`]'s message, a lossy one asks MAC-SAVE-1's question,
+/// then Zed's save of that item writes through Tessera's `Fs`, and so through safe_save.
+pub(crate) async fn save_document(
+    project: Entity<project::Project>,
+    pane: Entity<workspace::Pane>,
+    item: Box<dyn ItemHandle>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let (refusal, lossy) = cx.update(|_, cx| {
+        let editor = item.act_as::<Editor>(cx);
+        let refusal = editor
+            .as_ref()
+            .and_then(|editor| read_only_refusal(editor, cx));
+        let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+        let lossy = buffer.and_then(|buffer| {
+            let documents = global(cx)?;
+            let lost = documents.lossy(&buffer, cx)?;
+            Some((documents, buffer, lost))
+        });
+        (refusal, lossy)
+    })?;
+    if let Some(refusal) = refusal {
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Save failed - File is Read-Only",
+                Some(&format!("{refusal}.")),
+                &["OK"],
+                cx,
+            )
+        })?;
+        answer.await?;
+        return Ok(());
+    }
+    if let Some((documents, buffer, lost)) = lossy {
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                &lost,
+                None,
+                &["Save Anyway", "Save as UTF-8", "Cancel"],
+                cx,
+            )
+        })?;
+        let answer = answer.await?;
+        cx.update(|_, cx| match answer {
+            0 => documents.confirm_lossy(&buffer, cx),
+            1 => documents.set_format(&buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx),
+            _ => {}
+        })?;
+        if answer > 1 {
+            return Ok(());
+        }
+    }
+    workspace::Pane::save_item(project, pane, item.as_ref(), SaveIntent::Save, cx).await?;
+    Ok(())
 }
 
 /// The status bar's document items: the read-only reason, the encoding and the EOL, in
