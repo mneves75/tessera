@@ -196,6 +196,13 @@ const PROMPTS: &[(&str, &str, Source)] = {
             ]),
         ),
         (
+            "commands/file.rs",
+            "Save Session: Folder as Workspace too",
+            Own(
+                "a checkbox on Notepad++'s save dialog (FAW-SESSION-1); GPUI's save panel takes no extra control",
+            ),
+        ),
+        (
             "commands/help.rs",
             "Command Line Arguments",
             Own("a dialog in Notepad++ (Notepad_plus.rc:1436-1444)"),
@@ -293,6 +300,20 @@ const PROMPTS: &[(&str, &str, Source)] = {
             "Replace All in all opened documents: confirm",
             Own(
                 "MiscStrings `replace-in-open-docs-confirm-*`, not a MessageBox entry (FindReplaceDlg.cpp:5680-5681)",
+            ),
+        ),
+        (
+            "links.rs",
+            "A link Tessera refuses",
+            Own(
+                "Notepad++ opens every link with ShellExecute (NppNotification.cpp:376-430); Tessera refuses a folder, an application or a program (CFG-DEV-8)",
+            ),
+        ),
+        (
+            "links.rs",
+            "A link outside the web, file transfer and mail",
+            Own(
+                "Notepad++ opens it unasked (NppNotification.cpp:376-430); Tessera asks first (CFG-DEV-8)",
             ),
         ),
         (

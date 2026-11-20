@@ -21,6 +21,7 @@ use npp_core::doc::{Applied, Eol, lf_offset};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use plugin_rpc::folder::{self, Enabled, Installed};
 use plugin_rpc::{Exit, FuncItem, Hello, HostCall, Notification, Plugin};
+use safe_save::settings::Root;
 use serde_json::{Value, json};
 use ui::{Button, Label, h_flex, prelude::*, v_flex};
 use workspace::{ModalView, MultiWorkspace, OpenOptions, OpenVisible, Workspace};
@@ -199,6 +200,10 @@ enum Event {
 
 pub(crate) struct Plugins {
     root: PathBuf,
+    /// The settings door on `root`, opened at start-up: the enable record is written through
+    /// its descriptor, never by walking `root` again. The reason when the folder could not be
+    /// opened (a link on its path); Enable and Disable then fail with it.
+    door: Result<Root, String>,
     /// The private copies plugins run from, in Tessera's data folder (red team P2).
     store: PathBuf,
     home: PathBuf,
@@ -209,6 +214,9 @@ pub(crate) struct Plugins {
     /// The login shell's `PATH` once read; `None` until then (ADR 0012).
     login_path: Option<Option<String>>,
     enabled: Enabled,
+    /// The folders whose Enable is approving a copy off the UI thread ([`enable`]), each with
+    /// its attempt's number, so only that attempt may finish it.
+    enabling: HashMap<String, u64>,
     slots: Vec<Slot>,
     events: mpsc::UnboundedSender<Event>,
     window_seen: bool,
@@ -249,6 +257,14 @@ type Instance = (String, u64);
 impl Global for Plugins {}
 
 impl Plugins {
+    /// Writes the enable record through the settings door opened at start-up (PLUG-ENABLE-1).
+    fn save_record(&self) -> anyhow::Result<()> {
+        let door = self.door.as_ref().map_err(|e| anyhow!("{e}"))?;
+        door.create_dir(Path::new("Config"))?;
+        door.write(&Enabled::relative(), &self.enabled.to_bytes())?;
+        Ok(())
+    }
+
     fn rescan(&mut self) {
         self.enabled = Enabled::load(&self.root);
         let found = match folder::discover(&self.root) {
@@ -316,8 +332,13 @@ impl Plugins {
 /// opens. Enabled plugins run from their private copies in `store`.
 pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     let (events, mut received) = mpsc::unbounded();
+    let door = Root::open(&root).map_err(|e| e.to_string());
+    if let Err(e) = &door {
+        log::warn!("plugins: {e}");
+    }
     let mut plugins = Plugins {
         root,
+        door,
         store,
         home: paths::home_dir().clone(),
         sandbox: PathBuf::from(plugin_rpc::SANDBOX_EXEC),
@@ -325,6 +346,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         prompt_max: plugin_rpc::HOLD_MAX,
         login_path: None,
         enabled: Enabled::default(),
+        enabling: HashMap::new(),
         slots: Vec::new(),
         events,
         window_seen: false,
@@ -383,7 +405,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
             if let BufferEvent::Saved = event
                 && let Some(path) = path_of(&buffer, cx)
             {
-                broadcast(&Notification::FileSaved(path), cx);
+                broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
             }
         })
         .detach();
@@ -391,7 +413,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     .detach();
     // NPPN_SHUTDOWN (`NppBigSwitch.cpp:3009`), then each process is stopped.
     cx.on_app_quit(|cx| {
-        broadcast(&Notification::Shutdown, cx);
+        broadcast(&Notification::Shutdown, None, cx);
         let running: Vec<Arc<Plugin>> = cx
             .try_global::<Plugins>()
             .map(|plugins| {
@@ -468,17 +490,18 @@ fn watch(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>)
             match event {
                 // NPPN_BUFFERACTIVATED (`Notepad_plus.cpp:7060`).
                 workspace::Event::ActiveItemChanged => {
-                    let path = active_buffer(workspace, cx).and_then(|buffer| path_of(&buffer, cx));
-                    broadcast(&Notification::BufferActivated(path), cx);
+                    let buffer = active_buffer(workspace, cx);
+                    let path = buffer.as_ref().and_then(|buffer| path_of(buffer, cx));
+                    broadcast(&Notification::BufferActivated(path), buffer.as_ref(), cx);
                 }
                 // NPPN_FILEOPENED (`NppIO.cpp:506`).
                 workspace::Event::ItemAdded { item } => {
-                    if let Some(path) = item
+                    if let Some(buffer) = item
                         .act_as::<Editor>(cx)
                         .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-                        .and_then(|buffer| path_of(&buffer, cx))
+                        && let Some(path) = path_of(&buffer, cx)
                     {
-                        broadcast(&Notification::FileOpened(path), cx);
+                        broadcast(&Notification::FileOpened(path), Some(&buffer), cx);
                     }
                 }
                 _ => {}
@@ -489,21 +512,33 @@ fn watch(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>)
 }
 
 /// NPPN_FILEBEFORESAVE (`NppIO.cpp:700`), from the save door before it encodes the buffer.
-pub(crate) fn before_save(path: &Path, cx: &App) {
+pub(crate) fn before_save(buffer: &Entity<Buffer>, path: &Path, cx: &App) {
     broadcast(
         &Notification::FileBeforeSave(path.to_string_lossy().into_owned()),
+        Some(buffer),
         cx,
     );
 }
 
-fn broadcast(notification: &Notification, cx: &App) {
+/// Sends `notification` to every running plugin. One about a document (`about`) names it only
+/// to a run that may read it ([`may_read`], security review): another run is told the active
+/// document changed with no path, and is not told of the rest.
+fn broadcast(notification: &Notification, about: Option<&Entity<Buffer>>, cx: &App) {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return;
     };
     for slot in &plugins.slots {
-        if let Run::Running(plugin) = &slot.run
-            && let Err(e) = plugin.notify(notification)
-        {
+        let Run::Running(plugin) = &slot.run else {
+            continue;
+        };
+        let told = match about {
+            Some(buffer) if !may_read(&slot.folder, buffer, cx) => match notification {
+                Notification::BufferActivated(_) => Notification::BufferActivated(None),
+                _ => continue,
+            },
+            _ => notification.clone(),
+        };
+        if let Err(e) = plugin.notify(&told) {
             log::debug!("plugins: {} not notified: {e}", slot.folder);
         }
     }
@@ -717,41 +752,11 @@ fn display_name(folder: &str, cx: &App) -> String {
 /// `keymap::load` binds them last, so a plugin that stops or is disabled loses its keys when
 /// the keymap is loaded again (red team P3).
 pub(crate) fn bindings(cx: &App) -> Vec<KeyBinding> {
-    let Some(plugins) = cx.try_global::<Plugins>() else {
-        return Vec::new();
-    };
+    let file = crate::user_shortcuts::shortcuts(cx);
     let mut bindings: Vec<KeyBinding> = Vec::new();
-    for slot in &plugins.slots {
-        if let (Run::Running(_), Some(hello)) = (&slot.run, &slot.hello) {
-            item_bindings(&slot.folder, hello, &mut bindings, cx);
-        }
-    }
-    bindings
-}
-
-fn item_bindings(folder: &str, hello: &Hello, bindings: &mut Vec<KeyBinding>, cx: &App) {
-    for (index, item) in hello.items.iter().enumerate() {
-        let FuncItem::Command {
-            shortcut: Some(shortcut),
-            ..
-        } = item
-        else {
-            continue;
-        };
-        let key = match shortcut
-            .key
-            .strip_prefix('F')
-            .and_then(|n| n.parse::<u8>().ok())
-        {
-            Some(n) => 0x70 + n - 1,
-            None => shortcut.key.as_bytes()[0],
-        };
-        let combo = npp_core::shortcuts::KeyCombo {
-            ctrl: shortcut.ctrl,
-            alt: shortcut.alt,
-            shift: shortcut.shift,
-            key,
-        };
+    for item in items(cx) {
+        // The Shortcut Mapper's key for it, else the plugin's own (SHORT-PLUGIN-1).
+        let combo = npp_core::shortcut_mapper::plugin_key(&file, &item);
         let Some(chord) =
             npp_core::keys::map(combo, npp_core::keys::OptionLayout::TypesCharacters).bound()
         else {
@@ -759,8 +764,8 @@ fn item_bindings(folder: &str, hello: &Hello, bindings: &mut Vec<KeyBinding>, cx
         };
         let keystroke = chord.keystroke();
         let action = PluginCommand {
-            folder: folder.to_owned(),
-            index,
+            folder: item.module.clone(),
+            index: item.internal_id as usize,
         };
         let Ok(binding) = KeyBinding::load(&keystroke, Box::new(action), None, false, None, cx)
         else {
@@ -773,11 +778,59 @@ fn item_bindings(folder: &str, hello: &Hello, bindings: &mut Vec<KeyBinding>, cx
             .chain(bindings.iter())
             .any(|other| other.keystrokes() == binding.keystrokes());
         if taken {
-            log::info!("plugins: {folder}'s key {keystroke} belongs to another command");
+            log::info!(
+                "plugins: {}'s key {keystroke} belongs to another command",
+                item.module
+            );
             continue;
         }
         bindings.push(binding);
     }
+    bindings
+}
+
+/// The running plugins' menu commands, as the Shortcut Mapper's Plugin commands tab lists them
+/// (`getPluginCommandList`, `PluginsManager.cpp:580-603`): each with its folder, its index in the
+/// plugin's menu (separators counted) and the key the plugin asks for (no key when it asks none).
+pub(crate) fn items(cx: &App) -> Vec<npp_core::shortcut_mapper::PluginItem> {
+    let Some(plugins) = cx.try_global::<Plugins>() else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for slot in &plugins.slots {
+        let (Run::Running(_), Some(hello)) = (&slot.run, &slot.hello) else {
+            continue;
+        };
+        for (index, item) in hello.items.iter().enumerate() {
+            let FuncItem::Command { name, shortcut, .. } = item else {
+                continue;
+            };
+            let key = shortcut
+                .as_ref()
+                .map_or(npp_core::shortcut_mapper::NO_KEY, |shortcut| {
+                    npp_core::shortcuts::KeyCombo {
+                        ctrl: shortcut.ctrl,
+                        alt: shortcut.alt,
+                        shift: shortcut.shift,
+                        key: match shortcut
+                            .key
+                            .strip_prefix('F')
+                            .and_then(|n| n.parse::<u8>().ok())
+                        {
+                            Some(n) => 0x70 + n - 1,
+                            None => shortcut.key.as_bytes()[0],
+                        },
+                    }
+                });
+            items.push(npp_core::shortcut_mapper::PluginItem {
+                module: slot.folder.clone(),
+                internal_id: index as u32,
+                name: name.clone(),
+                key,
+            });
+        }
+    }
+    items
 }
 
 /// Runs `f` on the active workspace window, or the first one.
@@ -873,10 +926,15 @@ fn host_call(
             return;
         }
         HostCall::ShowMessage { title, text } => {
-            let title = if title.is_empty() {
-                name.to_owned()
+            // The title is Tessera's, naming the folder the user installed; what the plugin
+            // wrote is only the secondary text, cleaned and capped (security review).
+            let heading = format!("Message from plugin \"{}\"", shown_text(folder, NAME_MAX));
+            let title = shown_text(&title, NAME_MAX);
+            let text = shown_text(&text, MESSAGE_MAX);
+            let detail = if title.is_empty() {
+                text
             } else {
-                title
+                format!("{title}\n\n{text}")
             };
             // One dialog per run at a time (main session decision 6, 2026-11-19); answered at
             // once, so a message left open does not run out the plugin's deadline.
@@ -889,7 +947,8 @@ fn host_call(
                     cx.update_global::<Plugins, _>(|plugins, _| {
                         plugins.messages.insert(run.clone())
                     });
-                    let shown = window.prompt(PromptLevel::Info, &title, Some(&text), &["OK"], cx);
+                    let shown =
+                        window.prompt(PromptLevel::Info, &heading, Some(&detail), &["OK"], cx);
                     cx.spawn(async move |_, cx| {
                         shown.await.ok();
                         cx.update(|cx| {
@@ -1028,7 +1087,7 @@ fn open_file(
             Some(&format!(
                 "{}\n\nIt calls itself \"{}\".",
                 path.display(),
-                self_name(name)
+                shown_text(name, NAME_MAX)
             )),
             &["Allow once", "Allow for this session", "Deny"],
             cx,
@@ -1123,10 +1182,16 @@ fn open_file(
     .detach();
 }
 
-/// A plugin's own name as a prompt's secondary text (red team P1, spoofing): an allowlist of
-/// letters, marks, numbers, punctuation, symbols and the plain space, so no control, format,
-/// separator or other space character survives; at most 64 characters.
-fn self_name(name: &str) -> String {
+/// The most characters of a plugin's name, folder or message title [`shown_text`] keeps.
+const NAME_MAX: usize = 64;
+/// The most characters of a plugin's message text [`shown_text`] keeps.
+const MESSAGE_MAX: usize = 1024;
+
+/// Text a plugin controls, shown in a prompt (red team P1, spoofing): an allowlist of letters,
+/// marks, numbers, punctuation, symbols and the plain space, so no control (a line break
+/// included), format (bidirectional overrides among them), separator or other space character
+/// survives; at most `max` characters.
+fn shown_text(name: &str, max: usize) -> String {
     use unicode_general_category::{GeneralCategory as G, get_general_category};
     let shown = |c: char| {
         c == ' '
@@ -1156,7 +1221,7 @@ fn self_name(name: &str) -> String {
                     | G::OtherSymbol
             )
     };
-    name.chars().filter(|&c| shown(c)).take(64).collect()
+    name.chars().filter(|&c| shown(c)).take(max).collect()
 }
 
 /// The one refusal of a call on a document the plugin may not touch.
@@ -1209,14 +1274,19 @@ fn document_call(
     cx: &mut Context<Workspace>,
 ) -> anyhow::Result<Value> {
     if call == HostCall::GetCurrentPath {
-        // NPPM_GETFULLCURRENTPATH: the file's path, or an untitled tab's name.
+        // NPPM_GETFULLCURRENTPATH: the file's path, or an untitled tab's name. A file's path is
+        // gated like every call on the document; only a tab with no file gives its name ungated.
         let Some(item) = workspace.active_item(cx) else {
             return Ok(json!(""));
         };
-        let path = active_buffer(workspace, cx).and_then(|buffer| path_of(&buffer, cx));
-        return Ok(json!(
-            path.unwrap_or_else(|| item.tab_content_text(0, cx).to_string())
-        ));
+        let buffer = active_buffer(workspace, cx);
+        return match buffer.as_ref().and_then(|buffer| path_of(buffer, cx)) {
+            Some(path) if buffer.is_some_and(|buffer| may_read(folder, &buffer, cx)) => {
+                Ok(json!(path))
+            }
+            Some(_) => Err(anyhow!(NOT_YOURS)),
+            None => Ok(json!(item.tab_content_text(0, cx).to_string())),
+        };
     }
     let editor = workspace
         .active_item_as::<Editor>(cx)
@@ -1363,10 +1433,12 @@ pub(crate) fn run_menu(
     crate::commands::done()
 }
 
-/// Enables `folder`: copies its folder into the private store, records the copy's tree hash
-/// and interpreter, saves the record and starts the copy.
-pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
-    cx.update_global::<Plugins, _>(|plugins, _| {
+/// Enables `folder`: copies its folder into the private store and hashes the copy's tree and
+/// interpreter off the UI thread (bounded by `folder::TREE_MAX` and `TREE_ENTRIES_MAX`), then
+/// saves the record and starts the copy. A Disable while the copy is approved wins: the approval
+/// is dropped. A second Enable meanwhile is refused.
+pub(crate) fn enable(folder: &str, cx: &mut App) -> gpui::Task<anyhow::Result<()>> {
+    let found = cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.rescan();
         let installed = plugins
             .slots
@@ -1374,36 +1446,61 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
             .find(|slot| slot.folder == folder)
             .and_then(|slot| slot.installed.clone().ok())
             .with_context(|| format!("{folder} is not a valid plugin"))?;
+        if plugins.enabling.contains_key(folder) {
+            anyhow::bail!("{folder} is already being enabled");
+        }
+        let attempt = next_run();
+        plugins.enabling.insert(folder.to_owned(), attempt);
+        anyhow::Ok((installed, plugins.store.clone(), attempt))
+    });
+    let (installed, store, attempt) = match found {
+        Ok(found) => found,
+        Err(e) => return gpui::Task::ready(Err(e)),
+    };
+    let copy = store.join(folder);
+    let approving = cx.background_spawn(async move {
         let roots: Vec<&Path> = plugin_rpc::SYSTEM_ROOTS.iter().map(Path::new).collect();
-        let approval = folder::approve(&installed, &plugins.store, &roots)?;
-        plugins.enabled.enable(folder, approval);
-        plugins.enabled.save(&plugins.root)?;
-        anyhow::Ok(())
-    })?;
-    start(folder, cx);
-    Ok(())
+        folder::approve(&installed, &store, &roots)
+    });
+    let folder = folder.to_owned();
+    cx.spawn(async move |cx| {
+        let approval = approving.await;
+        cx.update(|cx| {
+            let started = cx.update_global::<Plugins, _>(|plugins, _| {
+                if plugins.enabling.get(&folder) != Some(&attempt) {
+                    // Disabled meanwhile: the copy just made is not the user's choice any more.
+                    if approval.is_ok() && !plugins.enabling.contains_key(&folder) {
+                        let _store = folder::store_lock();
+                        if let Err(e) = std::fs::remove_dir_all(&copy) {
+                            log::warn!("plugins: {}: {e}", copy.display());
+                        }
+                    }
+                    return Ok(false);
+                }
+                plugins.enabling.remove(&folder);
+                plugins.enabled.enable(&folder, approval?);
+                plugins.save_record()?;
+                anyhow::Ok(true)
+            })?;
+            if started {
+                start(&folder, cx);
+            }
+            Ok(())
+        })
+    })
 }
 
 /// Disables `folder`: the record forgets it, its process is told to shut down and stopped
 /// (unload is a process exit), and its private copy is deleted.
 pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
-    let root = cx
-        .try_global::<Plugins>()
-        .map(|plugins| plugins.root.clone())
-        .context("no plugins")?;
-    disable_at(folder, &folder::open_root(&root)?, cx)
-}
-
-/// [`disable`], writing the record through `root`, the plugins folder's checked descriptor
-/// ([`folder::open_root`]).
-fn disable_at(folder: &str, root: &std::fs::File, cx: &mut App) -> anyhow::Result<()> {
     let copy = cx
         .try_global::<Plugins>()
         .map(|plugins| plugins.store.join(folder));
     let plugin = cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.enabled.disable(folder);
+        plugins.enabling.remove(folder);
         plugins.forget(folder);
-        plugins.enabled.save_at(root, &plugins.root)?;
+        plugins.save_record()?;
         let slot = plugins.slot(folder);
         anyhow::Ok(slot.and_then(|slot| {
             slot.generation = next_run();
@@ -1451,7 +1548,7 @@ pub(crate) fn remove(folder: &str, cx: &mut App) -> gpui::Task<anyhow::Result<Pa
         Ok(dir) => dir,
         Err(e) => return gpui::Task::ready(Err(e.into())),
     };
-    if let Err(e) = disable_at(folder, &dir, cx) {
+    if let Err(e) = disable(folder, cx) {
         return gpui::Task::ready(Err(e));
     }
     let folder = folder.to_owned();
@@ -1553,12 +1650,17 @@ impl Render for Admin {
                 )
                 .disabled(!valid)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let result = if on {
-                        disable(&folder, cx)
-                    } else {
-                        enable(&folder, cx)
-                    };
-                    this.act(result, cx);
+                    if on {
+                        let result = disable(&folder, cx);
+                        this.act(result, cx);
+                        return;
+                    }
+                    let enabling = enable(&folder, cx);
+                    cx.spawn(async move |this, cx| {
+                        let result = enabling.await;
+                        this.update(cx, |this, cx| this.act(result, cx)).ok();
+                    })
+                    .detach();
                 }))
             };
             let remove_button = {

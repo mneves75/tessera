@@ -364,7 +364,11 @@ impl Door {
         // The move is decided; the one-rule checker plays another program here.
         #[cfg(test)]
         gate::between();
-        let moved = safe_save::trash_bound(path, &bound).map_err(|error| match error {
+        #[cfg(not(test))]
+        let moved = safe_save::trash_bound(path, &bound);
+        #[cfg(test)]
+        let moved = safe_save::trash_bound_into(path, &bound, test_trash());
+        let moved = moved.map_err(|error| match error {
             SaveError::FileChangedOnDisk { .. } => Refused::Document(Refusal::NotTrashed(
                 path.to_path_buf(),
                 "changed on disk since Tessera last read or saved it",
@@ -704,8 +708,8 @@ impl FilesDoor {
     }
 }
 
-/// Puts back everything this app's door moved to the Trash when dropped, so a test leaves
-/// nothing in this Mac's Trash even when it fails or panics.
+/// Puts back everything this app's door moved to the test Trash ([`test_trash`]) when dropped,
+/// so a test leaves nothing there even when it fails or panics.
 #[cfg(test)]
 pub(crate) struct TrashRestorer(Door);
 
@@ -715,18 +719,32 @@ impl TrashRestorer {
         Self(cx.update(|cx| file_door(cx).expect("installed")))
     }
 
-    /// Puts back what was trashed so far; returns where each went.
-    pub(crate) fn restore(&self) -> Vec<PathBuf> {
-        let ids: Vec<_> = (self
+    /// Where in the Trash each file this app's door moved there went.
+    pub(crate) fn trashed_at(&self) -> Vec<PathBuf> {
+        (self
             .0
             .trashed
             .lock()
             .unwrap_or_else(PoisonError::into_inner))
         .iter()
-        .map(|(id, _, _)| *id)
+        .map(|(_, _, moved)| moved.at.clone())
+        .collect()
+    }
+
+    /// Puts back what was trashed so far; returns where each went. Fails the test when any of
+    /// it had gone to the user's own Trash ([`in_the_users_trash`]), after putting it back.
+    pub(crate) fn restore(&self) -> Vec<PathBuf> {
+        let trashed: Vec<_> = (self
+            .0
+            .trashed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))
+        .iter()
+        .map(|(id, _, moved)| (*id, moved.at.clone()))
         .collect();
-        ids.into_iter()
-            .filter_map(|id| match self.0.restore(id) {
+        let restored = trashed
+            .iter()
+            .filter_map(|(id, _)| match self.0.restore(*id) {
                 Ok(restored) => Some(restored),
                 Err(error) if std::thread::panicking() => {
                     eprintln!("a trashed test file was not restored: {error:?}");
@@ -734,8 +752,45 @@ impl TrashRestorer {
                 }
                 Err(error) => panic!("a trashed test file was not restored: {error:?}"),
             })
-            .collect()
+            .collect();
+        let reached: Vec<_> = trashed
+            .iter()
+            .map(|(_, at)| at)
+            .filter(|at| in_the_users_trash(at))
+            .collect();
+        if !reached.is_empty() && !std::thread::panicking() {
+            panic!("a test moved a file into the user's own Trash: {reached:?}");
+        }
+        restored
     }
+}
+
+/// The Trash every test's Move to Recycle Bin uses: `tessera-test-Trash` in the temporary
+/// folder, on the volume of the folders the tests' files live in (`safe_save` refuses a stand-in
+/// on another volume). Each test puts back what it moved ([`TrashRestorer`]).
+#[cfg(test)]
+pub(crate) fn test_trash() -> &'static Path {
+    static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FOLDER.get_or_init(|| {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let folder = std::env::temp_dir().join("tessera-test-Trash");
+        match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                panic!("the test Trash {}: {error}", folder.display())
+            }
+            _ => folder.canonicalize().expect("the test Trash resolves"),
+        }
+    })
+}
+
+/// Whether `at` is in this user's own Trash (`~/.Trash`), which no test may touch.
+#[cfg(test)]
+pub(crate) fn in_the_users_trash(at: &Path) -> bool {
+    let Some(home) = std::env::home_dir() else {
+        return false;
+    };
+    let trash = home.join(".Trash");
+    at.starts_with(&trash) || trash.canonicalize().is_ok_and(|real| at.starts_with(real))
 }
 
 #[cfg(test)]
@@ -988,7 +1043,7 @@ fn write_buffer(
     let abs_path = local.absolutize(&path);
     let is_private = local.is_path_private(&path);
     let fs = local.fs().clone();
-    crate::plugins::before_save(&abs_path, cx);
+    crate::plugins::before_save(buffer, &abs_path, cx);
     let ticket = match door.documents.begin_save(buffer, save_as, &abs_path, cx) {
         Ok(ticket) => ticket,
         Err(refusal) => return Task::ready(Err(door.refuse(Refused::Document(refusal)))),

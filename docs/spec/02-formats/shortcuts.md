@@ -129,10 +129,21 @@ dropped (no `parse_ws_pcdata`) and line endings are kept (no `parse_eol`). Ids a
 
 ## PluginCommands (SHORT-PLUGIN-1)
 
-`feedPluginCustomizedCmds` (4203-4234) keeps only entries whose `moduleName` and `internalID` match
-a loaded plugin; the writer writes only those (5071-5077). Tessera loads no Windows plugin, so it
-keeps every `PluginCommand` element inertly, in order, and writes them back unchanged (deviation,
-needed for the round trip; plan ticket 4 `plugin_commands_survive`).
+`feedPluginCustomizedCmds` (4203-4234) applies each entry, in order, to the first loaded plugin
+command whose module name starts with `moduleName` (case aside) and whose index in its plugin's
+menu, separators counted (`PluginsManager.cpp:580-603`), is `internalID`; the writer writes only
+loaded plugins' changed commands (`insertPluginCmd`, 4784-4795; 5071-5077).
+
+Tessera's plugins are folders (ADR 0020), and a plugin's module name is its folder's name. Every
+`PluginCommand` with a module, an id and a key is read into the model (`Shortcuts::plugin_keys`),
+its plugin running or not, and the last one that matches a running plugin's command gives that
+command its key (`shortcut_mapper::plugin_key`). Deviation, needed for the round trip: entries for
+plugins that are not running are kept and written back, an entry still as read is written as its
+element was (unknown attributes kept), and an element with no module, id or key is kept as read.
+A Modify or Clear in the Shortcut Mapper changes the last matching entry, renaming its module to
+the folder, or adds one (CMD-MAP-1). A Windows plugin's entry (`NppExport.dll`) matches no folder
+shorter than its name. Tests: `plugin_commands_survive`, `plugin_keys_are_read_and_written`,
+`plugin_commands_take_the_files_keys`, `the_shortcut_mapper_maps_plugin_commands`.
 
 ## ScintillaKeys (SHORT-SCI-1)
 

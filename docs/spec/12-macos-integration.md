@@ -108,7 +108,8 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   needs through tools.
 - pi gets four tools from Tessera's extension (`crates/tessera/assets/pi/tessera-tools.js`):
   `tessera_list_open_documents`, `tessera_read_document` (64 KiB a call), `tessera_propose_edit`
-  and `tessera_find` (literal text; `npp_regex` is not on this branch yet). Built-ins are off by
+  and `tessera_find` (literal text by decision, ADR 0021: a model-written regex would need a step
+  budget; Find's own regex mode stays the user's). Built-ins are off by
   `--no-builtin-tools` and the `--tools` allowlist; `--no-mcp` and the other ADR 0012 flags stay.
 - pi loads only Tessera's extension: `--no-extensions`, a cleared environment keeping only what pi
   needs (`PI_OFFLINE` and `PI_SKIP_VERSION_CHECK` kept, as they only reduce; every other `PI_*`,

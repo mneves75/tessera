@@ -6400,6 +6400,28 @@ mod tests {
         assert_eq!(std::fs::read(&real).expect("read"), b"a\n");
     }
 
+    /// Guard: a test's Move to Recycle Bin never reaches the user's own Trash (`~/.Trash`); every
+    /// [`crate::fs::TrashRestorer`] fails its test on the same check.
+    #[gpui::test]
+    async fn a_test_trash_never_reaches_the_users_trash(cx: &mut TestAppContext) {
+        let (_folder, path) = user_file("guard.txt", b"a\n");
+        let (_window, _workspace, buffer) = window_with(path.clone(), cx).await;
+        let restorer = crate::fs::TrashRestorer::new(cx);
+        cx.update(|cx| crate::fs::trash(&buffer, cx))
+            .await
+            .expect("trashed");
+        let at = restorer.trashed_at();
+        let reached: Vec<_> = at
+            .iter()
+            .filter(|at| crate::fs::in_the_users_trash(at))
+            .cloned()
+            .collect();
+        assert_eq!(restorer.restore(), std::slice::from_ref(&path));
+        assert_eq!(at.len(), 1, "{at:?}");
+        assert_eq!(reached, Vec::<PathBuf>::new(), "reached the user's Trash");
+        assert!(at[0].starts_with(crate::fs::test_trash()), "{at:?}");
+    }
+
     /// Another claim on the file (a second window loading it) refuses the trash.
     #[gpui::test]
     async fn trash_is_refused_while_another_claims_the_file(cx: &mut TestAppContext) {

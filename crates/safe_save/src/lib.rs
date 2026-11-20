@@ -1154,6 +1154,20 @@ pub fn trash_bound(path: &Path, binding: &FileBinding) -> Result<Trashed, SaveEr
     trash_bound_with(path, binding, &mut Seams::default())
 }
 
+/// [`trash_bound`] into `trash`, a folder this user owns on the file's own volume, in place of
+/// the volume's Trash: a caller's tests move files there, never into the user's Trash.
+pub fn trash_bound_into(
+    path: &Path,
+    binding: &FileBinding,
+    trash: &Path,
+) -> Result<Trashed, SaveError> {
+    let mut seams = Seams {
+        trash: Some(trash.to_path_buf()),
+        ..Seams::default()
+    };
+    trash_bound_with(path, binding, &mut seams)
+}
+
 /// Edit › Read-Only Attribute in Windows on macOS (EDIT-RO-2): flips the owner write bit
 /// (`chmod u±w`) of the file `binding` names and returns whether it is now read-only, i.e. the
 /// bit is clear. The path is resolved as a save resolves it (a link at the name followed); the

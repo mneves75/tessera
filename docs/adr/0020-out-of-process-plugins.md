@@ -68,7 +68,8 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
   the writer thread, not Tessera's UI thread.
 - Forking is not limited per plugin: `RLIMIT_NPROC` counts every process of the user, so a
   plugin-sized limit would starve the user's other programs. The mitigation is the process
-  group: a stop or a kill takes every child of the plugin with it.
+  group: a stop or a kill takes every child of the plugin with it, the kill repeated until the
+  group is empty, since a child being forked can miss the first one.
 - Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), keeping only
   the folders inside the system roots, so a script plugin finds a system interpreter when Tessera
   was opened from Finder.
@@ -83,20 +84,21 @@ plugin. A run is one start, with an id never reused.
 
 | Call | Authority | Gate |
 |---|---|---|
-| `getCurrentPath` | the active tab's path or title | none; a path is not its contents |
+| `getCurrentPath` | the active document's path, or an untitled tab's name | a path only for one of its documents, else refused as `getText` is; a tab with no file gives its name |
 | `getText`, `getSelection` | read the active document | one of its documents, else refused |
 | `setSelection`, `replaceSelection` | change the selection or the text in memory, one undo step | one of its documents; saving stays the user's action |
 | `openFile` | open any file Tessera can, and read it | a prompt naming the plugin by its folder and the resolved path: Allow once (this run gets the document that open reaches, even one another run opened), Allow for this session (the path, this run), or Deny; an answer that comes after the asking run stopped opens nothing |
 | `menuCommand` | run a menu command | only an allowlist of commands that edit, select in or fold the active document in memory, on one of its documents, run on that editor entity and never on whatever has focus; saves, renames, Trash, reload, clipboard, other programs and URLs, settings and any app-wide or view toggle (whitespace, end of line, wrap, zoom), tab moves, Plugins Admin, closes and quit are refused by name |
-| `showMessage` | show a prompt | answered at once; named by the plugin; one dialog per run at a time, another call refused while it is open |
-| keys (`getFuncsArray`) | bind a shortcut to its own item | must have Cmd, Ctrl or Alt, never another command's key; unbound when it stops or is disabled |
+| `showMessage` | show a prompt | answered at once; titled by Tessera, `Message from plugin "<folder>"`; the plugin's title and text only as secondary text, cleaned of control, format and separator characters (bidi overrides, line breaks) and capped at 64 and 1,024 characters; one dialog per run at a time, another call refused while it is open |
+| notifications (`beNotified`) | learn of opened, saved and activated documents | a document's path only to a run for which it is one of its documents; another run gets `NPPN_BUFFERACTIVATED` with a null path and no `NPPN_FILEOPENED`, `NPPN_FILEBEFORESAVE` or `NPPN_FILESAVED` |
+| keys (`getFuncsArray`) | bind a shortcut to its own item | must have Cmd, Ctrl or Alt, never another command's key; the user's key from the Shortcut Mapper (shortcuts.xml's `PluginCommand`) replaces it; unbound when it stops or is disabled |
 
 ### Residual risks
 
 - A plugin reads the system roots and `/private/etc` (world-readable system files), and the
   names in the root folder, which dyld needs.
-- `getCurrentPath` tells a plugin the path, not the contents, of the active document, and
-  notifications name every opened, saved and activated path.
+- A plugin learns when the active document changes, and when the user saves or opens one of
+  its documents, but not the path of any other document (2026-11-20, security review).
 - A plugin may use all the CPU and memory it can, and fork without a per-plugin limit (below).
 - A plugin's edit in memory reaches disk when the user saves; the user sees it in the document and
   can undo it, but may not notice it.

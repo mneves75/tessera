@@ -12,6 +12,8 @@ struct Plugin {
     lines: io::Lines<io::StdinLock<'static>>,
     out: io::Stdout,
     notifications: Vec<String>,
+    /// Each notification's `path`, in the same order (null when it carries none).
+    paths: Vec<Value>,
     queued: VecDeque<Value>,
     next_call: u64,
 }
@@ -60,6 +62,7 @@ impl Plugin {
     fn notified(&mut self, record: &Value) {
         let name = record["params"]["name"].as_str().unwrap_or("?").to_owned();
         self.notifications.push(name);
+        self.paths.push(record["params"]["path"].clone());
     }
 
     fn uppercase(&mut self) -> Result<Value, String> {
@@ -106,7 +109,7 @@ impl Plugin {
                         Err(error) => json!({"error": error}),
                     })
                 }
-                None => Ok(json!({"notifications": self.notifications})),
+                None => Ok(json!({"notifications": self.notifications, "paths": self.paths})),
             },
             _ => Err(format!("unknown method {method}")),
         })
@@ -118,6 +121,7 @@ fn main() {
         lines: io::stdin().lock().lines(),
         out: io::stdout(),
         notifications: Vec::new(),
+        paths: Vec::new(),
         queued: VecDeque::new(),
         next_call: 0,
     };

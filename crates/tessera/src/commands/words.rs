@@ -100,6 +100,12 @@ fn double_click(
         return;
     };
     let delimiters = event.modifiers == Modifiers::command();
+    // A plain double click on a link is the link's: it opens and leaves the caret (EDIT-URL-1).
+    if !event.modifiers.modified()
+        && crate::links::link_at(editor.read(cx), MultiBufferOffset(caret), cx).is_some()
+    {
+        return;
+    }
     cx.set_global(Pending(Some((editor.downgrade(), caret, delimiters))));
 }
 

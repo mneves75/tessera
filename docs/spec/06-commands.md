@@ -250,7 +250,8 @@ Settings › Shortcut Mapper... (`IDM_SETTING_SHORTCUT_MAPPER`, `NppCommands.cpp
 (`IDM_SETTING_SHORTCUT_MAPPER_MACRO`, `_RUN`, `menuCmdID.h:617-618`).
 
 - **Tabs and rows** (`fillOutBabyGrid`, 305-535): Main menu (name, key, category), Macros, Run
-  commands, Plugin commands (empty: Tessera loads no plugins), Scintilla commands (every combo,
+  commands, Plugin commands (the running plugins' commands with their key and module, 470-492;
+  Modify and Clear write SHORT-PLUGIN-1 entries and rebind the key), Scintilla commands (every combo,
   `" / "`-joined). A row with a key conflict is marked (389-513, CMD-CONFLICT-1).
 - **Filter** (`isFilterValid`, 231-303): the text is split at spaces and lowercased; a row shows
   when every word is in its lowercased name or key text.

@@ -1804,9 +1804,12 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "URL",
-        "kept, no effect yet: links are marked as EDIT-URL-1 says",
+        "applied: links are marked and a double click opens them unless 0; 2 and 4 underline (03-editing, EDIT-URL-1)",
     ),
-    ("uriCustomizedSchemes", "kept, no effect yet"),
+    (
+        "uriCustomizedSchemes",
+        "applied: the link schemes after the built-in five (03-editing, EDIT-URL-1)",
+    ),
     (
         "globalOverride",
         "kept, no effect yet: the Style Configurator writes it (M4)",

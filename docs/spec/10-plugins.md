@@ -31,9 +31,13 @@ which Tessera performs, making the folder when missing). Tests: `folder::tests::
 
 A plugin starts only when installed and enabled. Enabling (Plugins Admin) copies the plugin's whole
 folder into a private store, `<data>/plugins/<name>` in Tessera's data folder (0700, this user's;
-a link or special file in the folder is refused; at most 10,000 entries and 512 MiB), then records
-in `plugins/Config/tessera-enabled.json` (folder name → `{tree, interpreter}`, written to a new
-file renamed over the old) the SHA-256 of the copy's tree (each entry's path, kind, executable bit
+a link or special file in the folder is refused; at most 10,000 entries and 512 MiB; the copy and
+its hash run off the UI thread, a Disable meanwhile drops them and a second Enable is refused,
+tests `enable_hashes_off_the_ui_thread`, `a_disable_during_enable_wins`), then records
+in `plugins/Config/tessera-enabled.json` (folder name → `{tree, interpreter}`, written through
+the settings door Tessera opens on the plugins folder at start-up, `safe_save::settings::Root`: a
+new file renamed over the old, by descriptor, so a folder moved in at the path later gets nothing;
+test `the_enable_record_goes_through_the_door_opened_at_start_up`) the SHA-256 of the copy's tree (each entry's path, kind, executable bit
 and bytes), never the original's, and for a script the interpreter its `#!` line names, which must
 be the real absolute path of a file in the system roots (no link in it, never `env`), recorded
 with its device, inode and SHA-256. The plugin runs only from its copy: at each start, under the
@@ -61,7 +65,10 @@ Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_p
   descriptors; default signal handling, empty signal mask.
 - Environment cleared, then `PATH` (the login shell's, ADR 0012, keeping only its folders inside
   the system roots), `HOME`, `LANG`, `TESSERA_PLUGIN_DIR` (the private copy); working folder the
-  private copy; its own process group, so a kill takes its children too.
+  private copy; its own process group, so a kill takes its children too. A child the plugin is
+  forking as the group is killed can miss the signal, so once killed the group is killed again
+  every 10 ms until it is empty (`kill_group_again`; such a child held the output open and the
+  exit never came, the `plugin_rpc` flake of 2026-11-19).
 - A plugin that closes its stdout but keeps running is killed two seconds later.
 - Started when the first window opens (Notepad++ loads plugins at startup, `Notepad_plus.cpp:540`),
   or when enabled; stopped at Disable (stdin closed, killed after 100 ms) and at quit after
@@ -127,6 +134,12 @@ At most 256 records wait for its stdin, and a plugin that lets them pile up is s
 Before-save is a notification only: the save's bytes are taken right after, so an edit a plugin
 makes in reply is not in that save. Test: the exit test.
 
+A notification about a document names it only to a run for which it is one of its documents
+(below, ADR 0020): another run gets `NPPN_BUFFERACTIVATED` with `path: null` and none of
+`NPPN_FILEOPENED`, `NPPN_FILEBEFORESAVE` and `NPPN_FILESAVED`. Notepad++ sends every plugin the
+buffer id (`Notepad_plus.cpp:7060`, `NppIO.cpp:506`), which its plugins turn into a path;
+Tessera's plugins are untrusted. Test: `notifications_name_only_documents_the_run_may_read`.
+
 ## PLUG-HOST-1 — Host calls
 
 A plugin calls Tessera with a JSON-RPC request; an unknown method gets `-32601`, bad params
@@ -135,14 +148,14 @@ bytes (`commands::document_view`); an offset inside a CR LF or off a character b
 
 | Method | Params | Notepad++ |
 |---|---|---|
-| `getCurrentPath` | — | `NPPM_GETFULLCURRENTPATH` (`Notepad_plus_msgs.h:1058`); an untitled tab's name |
+| `getCurrentPath` | — | `NPPM_GETFULLCURRENTPATH` (`Notepad_plus_msgs.h:1058`): the path only of one of its documents, else refused as `getText` is; an untitled tab's name (`the_current_path_is_gated_like_the_text`) |
 | `getText` | — | `SCI_GETTEXT` |
 | `getSelection` | — → `{start, end}` | `SCI_GETSELECTIONSTART`, `SCI_GETSELECTIONEND` (main selection) |
 | `setSelection` | `{start, end}` | `SCI_SETSEL` (anchor, caret) |
 | `replaceSelection` | `{text}` | `SCI_REPLACESEL`: one undo step through `Documents::apply_view_edits`, refused for a read-only document; the text's breaks keep their bytes; caret after it |
 | `openFile` | `{path}` (absolute) | `NPPM_DOOPEN` (`Notepad_plus_msgs.h:592`), after the user allows it |
 | `menuCommand` | `{id}` | `NPPM_MENUCOMMAND` (`Notepad_plus_msgs.h:386`), through the command funnel, allowlisted commands only |
-| `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once; one open per run, another refused meanwhile (`one_message_at_a_time`) |
+| `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once; titled `Message from plugin "<folder>"`, the plugin's title and text cleaned and capped as secondary text (`a_message_is_titled_by_tessera`); one open per run, another refused meanwhile (`one_message_at_a_time`) |
 
 A plugin is untrusted (ADR 0020): every call is gated so it gets no more than its sandbox allows
 unless the user approves that one action. ADR 0020's authority table is normative; in short:
@@ -152,8 +165,8 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   before the open, so the moment Zed shows the tab is already closed to other plugins); a run
   also gets the buffers it was allowed. A buffer with no mark is refused (a run is one start,
   with an id never reused). `getText`, `getSelection`,
-  `setSelection`, `replaceSelection` and `menuCommand` act only on its documents; on any other
-  they are refused with one message.
+  `setSelection`, `replaceSelection`, `menuCommand` and a file's `getCurrentPath` act only on its
+  documents; on any other they are refused with one message.
 - `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
   to 64 allowed characters, only as detail): *Allow once* (this open; the run gets the document
   it reaches, even one another run opened), *Allow for this session* (this path, this run) or
@@ -188,8 +201,10 @@ There is no call that writes a file: a plugin changes a document, which reaches 
 (*Open Plugins Folder...*). With no plugin, Notepad++'s fixed positions put *Plugins Admin...* and
 its separator after the first item. An item's key is bound as Notepad++'s menu keys are mapped
 (CMD-MAC-1, `PluginsManager.cpp:596-603`), unless another command has that key, and only with
-Cmd, Ctrl or Alt: a bare or Shift-only key is ignored. A plugin's keys are unbound when it stops
-or is disabled. Tessera adds its AI submenu last. Tests: the exit test,
+Cmd, Ctrl or Alt: a bare or Shift-only key is ignored. The key the user set in the Shortcut
+Mapper's Plugin commands tab (shortcuts.xml's `PluginCommand`, SHORT-PLUGIN-1) replaces the
+plugin's own, and a cleared one leaves the item without a key. A plugin's keys are unbound when it
+stops or is disabled. Tessera adds its AI submenu last. Tests: the exit test,
 `the_plugins_menu_without_plugins`, `plugin_keys_leave_with_the_plugin`.
 
 ## PLUG-CRASH-1 — Crash or timeout
@@ -204,9 +219,8 @@ Test: the exit test (Hang killed mid-request, the editor still edits).
 Lists every installed folder with its state (Running, Enabled, Disabled, Stopped with the reason,
 Not valid with the reason) and *Enable*/*Disable* and *Remove*. A folder's name is the one in the
 plugins folder's listing, never one taken from an error. Remove asks, opens the plugins folder
-once with no link anywhere in its path before anything is written, disables (the enable record is
-written through that descriptor: `Config` and the new file opened from it, no path walked again)
-and moves the folder to the Trash from the same descriptor (`safe_save::trash_entry`): the Trash
+once with no link anywhere in its path before anything is written, disables (the enable record goes
+through the settings door, as every record write does) and moves the folder to the Trash from the same descriptor (`safe_save::trash_entry`): the Trash
 is opened with no link anywhere in its path, the name must be in the folder's own listing and a
 real folder, and one `renameatx_np(RENAME_EXCL)` moves it, so nothing in the Trash is replaced
 (a taken name gets " 2", " 3"). Tests: `a_folder_is_named_by_the_listing`,

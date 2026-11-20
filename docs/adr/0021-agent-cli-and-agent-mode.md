@@ -66,7 +66,7 @@ entitlement.
 - pi gets only four tools, all defined by Tessera: `tessera_list_open_documents`,
   `tessera_read_document` (bounded), `tessera_propose_edit` (a proposal the user applies or
   rejects; Apply is one undo step through `Documents::apply_view_edits`) and `tessera_find`
-  (read-only; literal text on this branch, `npp_regex` once M3's engine is merged). They carry a `tessera_` prefix because pi has a built-in
+  (read-only; literal text, below). They carry a `tessera_` prefix because pi has a built-in
   `find` tool, and an allowlist naming `find` could enable it.
 - The tools live in a pi extension Tessera ships (`crates/tessera/assets/pi/tessera-tools.js`),
   loaded with `-e`. Each tool's `execute` forwards the call to Tessera as an
@@ -112,6 +112,27 @@ entitlement.
 - Refused by Tessera, whatever pi does: any call while the mode is off; a document that is not
   open, or a path; an edit whose text is not found exactly once, and applying a proposal to a
   document changed since; any tool name Tessera did not define (the request is stopped).
+
+### `tessera_find` stays a literal search (2026-11-20)
+
+M3's engine (`npp_regex`, Notepad++'s Boost wrapper) is merged, and `tessera_find` still matches
+literal text, one line at a time. The pattern of an agent call is written by the model, from text
+that may come from a document, so it is untrusted input to a backtracking engine. Boost's only
+brake is its state budget, `max_state_count`, sized from the text up to
+`BOOST_REGEX_MAX_STATE_COUNT`, 100,000,000 (`perl_matcher_common.hpp:107-182`, `config.hpp:292`): a catastrophic pattern runs
+until that budget is spent and then gives up (`npp_regex::Error::Search`), which on a large
+document is seconds of CPU per call, and the model can call again. Offering regexes would need a
+step or time budget per call (and per request) that Tessera owns, a cancellation path into the
+C++ matcher, and tests for the patterns that blow up; none of that exists, and a literal search
+answers what the agent needs to locate text before reading it with `tessera_read_document`.
+
+The user loses nothing: Find, Replace and Find in Files keep Notepad++'s full regex mode
+(04-search), run by the user on a pattern the user wrote. Revisit when `npp_regex` has a
+cancellable budget of its own.
+
+Rejected: `npp_regex` with Boost's default budget (a model-chosen pattern could keep Tessera busy
+for as long as the budget allows, call after call); Rust's `regex` crate (linear time, but its
+syntax is not Notepad++'s, so the agent's search would differ from the user's Find).
 
 ### Accepted after Codex's final M9 pass (2026-11-19)
 
