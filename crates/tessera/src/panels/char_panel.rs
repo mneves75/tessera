@@ -471,7 +471,7 @@ mod tests {
         let cx = &mut cx;
         select(&editor, 0..1, cx);
         editor.update(cx, |editor, _| editor.set_read_only(true));
-        for byte in [b'\r', b'A'] {
+        for &byte in b"\rA" {
             panel.update_in(cx, |p, window, cx| {
                 p.insert(byte, Column::Character, window, cx)
             });
