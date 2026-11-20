@@ -45,6 +45,7 @@ mod shortcut_mapper;
 mod smart_highlight;
 mod spotlight;
 mod themes;
+mod title;
 mod udl_dialog;
 mod udls;
 mod user_shortcuts;

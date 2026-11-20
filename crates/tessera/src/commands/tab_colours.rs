@@ -39,6 +39,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(workspace::TabTint(Box::new(|item, active, focused, cx| {
         tint(item.item_id(), active, focused, cx)
     })));
+    crate::title::init(cx);
     apply_look(cx);
     cx.observe_global::<crate::preferences::Preferences>(apply_look)
         .detach();
@@ -475,5 +476,54 @@ mod tests {
                 .and_then(|label| label("abcdef.txt"))
         });
         assert_eq!(label.as_deref(), Some("a..."));
+    }
+
+    /// VIEW-TITLE-1: the title is the active document's full path, starred while unsaved, and
+    /// its file name alone with `titleBar short`.
+    #[gpui::test]
+    async fn the_title_follows_title_bar_short(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let path = workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace
+                .active_item_as::<editor::Editor>(cx)
+                .expect("an editor");
+            let buffer = editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("one buffer");
+            buffer
+                .read(cx)
+                .file()
+                .and_then(|file| file.as_local())
+                .expect("a file")
+                .abs_path(cx)
+        });
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.window_title().unwrap_or_default()
+        };
+        assert_eq!(shown(cx), format!("{} - Tessera", path.display()));
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<editor::Editor>(cx)
+                .expect("an editor")
+        });
+        editor.update_in(cx, |editor, window, cx| editor.insert("x", window, cx));
+        assert_eq!(shown(cx), format!("*{} - Tessera", path.display()));
+        cx.update(|_, cx| {
+            cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+                assert!(preferences.change("titleBar", Some("short"), "yes"));
+            })
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace
+                .active_pane()
+                .update(cx, |pane, cx| pane.activate_item(0, true, true, window, cx))
+        });
+        editor.update_in(cx, |editor, window, cx| editor.insert("y", window, cx));
+        assert_eq!(shown(cx), "*a.txt - Tessera");
     }
 }

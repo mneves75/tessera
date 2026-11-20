@@ -450,6 +450,16 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   `the_tab_bar_follows_config_xml`, `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`,
   `closing_the_last_document_quits_when_config_says`, `npp_core::tab_bar` tests.
 
+## The window title (VIEW-TITLE-1)
+
+`Notepad_plus::setTitle` (`Notepad_plus.cpp:4360-4394`): `*` while the active document is
+unsaved, its file name when config.xml's `titleBar short` is yes (`Parameters.cpp:6890`;
+Preferences › MISC. › Show only filename in title bar) and its full path otherwise, then
+` - Tessera` in place of Notepad++'s window class. An untitled document shows its name. The
+vendored workspace asks `title::title` through its `WindowTitle` hook (portability ledger), and
+again when a document turns dirty or clean. Departures: the `[Administrator]` mark and the
+command line's `-titleAdd` have no Tessera counterpart. Test `the_title_follows_title_bar_short`.
+
 ## Tab colours (VIEW-TABCOL-1)
 
 - **View › Tab › Apply Color 1–5** and **Remove Color** (`NppCommands.cpp:1307-1325`) give the

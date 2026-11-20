@@ -929,3 +929,10 @@ mod tests {
         assert_eq!(expand_environment("100%%HOME%", env), "100%/Users/u");
     }
 }
+
+/// `Notepad_plus::setTitle` (`Notepad_plus.cpp:4360-4394`): `*` while the document is unsaved,
+/// what the title shows of it (its file name with `titleBar short`, else its full path), then the
+/// app's name.
+pub fn window_title(dirty: bool, shown: &str) -> String {
+    format!("{}{shown} - Tessera", if dirty { "*" } else { "" })
+}

@@ -2045,7 +2045,10 @@ const EFFECTS: &[(&str, &str)] = &[
         "openSaveDir",
         "applied: the folder the open and save panels start in (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`)",
     ),
-    ("titleBar", "kept, no effect yet: the window title is Zed's"),
+    (
+        "titleBar",
+        "applied: `short` shows the active document's file name in the window title, else its full path, after `*` while unsaved (VIEW-TITLE-1, `Notepad_plus.cpp:4360-4394`; `the_title_follows_title_bar_short`)",
+    ),
     (
         "insertDateTime",
         "applied: the customized format (EDIT-DATE-1) and the short and long order (EDIT-DATE-2)",

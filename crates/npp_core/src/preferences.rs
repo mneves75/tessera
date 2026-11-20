@@ -637,6 +637,15 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            // `preference.rc:661` (VIEW-TITLE-1).
+            check(
+                6331,
+                "Show only filename in title bar",
+                "titleBar",
+                Some("short"),
+                "yes",
+                "no",
+            ),
             // `preference.rc:662`.
             check(
                 6361,
