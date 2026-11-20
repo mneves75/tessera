@@ -982,14 +982,12 @@ fn activate(window: gpui::WindowHandle<MultiWorkspace>, cx: &mut VisualTestConte
 /// alone. Two runs open the same file at once, each in its own window, so each open makes its
 /// own buffer. The one that finishes first does not take the other's pending record with it:
 /// the buffer the other's open then makes is never marked the user's, and a third plugin never
-/// reads the file. (That second window's buffer of a file already open in the first has no
-/// binding of its own, so upper's open is refused as "not the file the user allowed" and the
-/// tab it made is closed.)
+/// reads the file.
 #[gpui::test]
 async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper", "other", "bystander"], cx).await;
     let (_second_folder, _, second, _) =
-        crate::tests::one_document("second.txt", b"second window\n", cx).await;
+        crate::tests::another_window("second.txt", b"second window\n", cx).await;
     let secret = booted.home.join("secret.txt");
     std::fs::write(&secret, "the secret").expect("secret");
     let first = booted.window;
@@ -1021,6 +1019,66 @@ async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppCon
     assert_eq!(users, 0, "no tab of the file is the user's");
 }
 
+/// Codex review 4, P1 (T2): a pending `openFile` claims only a buffer its own window's project
+/// adds. Upper's open waits in the first window while other's opens the same file in the second:
+/// the second window's tab is other's alone, never upper's, before or after upper's own open
+/// lands, and upper's tab in the first window is never other's.
+#[gpui::test]
+async fn a_pending_open_never_takes_another_windows_tab(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let (_second_folder, _, second, _) =
+        crate::tests::another_window("second.txt", b"second window\n", cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let first = booted.window;
+    let cx = &mut booted.cx;
+    activate(first, cx);
+    let release = hold_the_next_open(cx);
+    let held = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    until(cx, "upper's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    activate(second, cx);
+    let asked = relay(cx, "other", "openFile", json!({"path": secret}));
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert!(tab_on(second, &secret, cx), "other's open made its tab");
+    let theirs = json!({"ok": "the secret"});
+    assert_eq!(call(cx, "other", "getText", json!({})), theirs);
+    // Upper waits in its own relay, so its claim is read from the mark.
+    let tab = second
+        .read_with(cx, |multi, cx| {
+            active_buffer(multi.workspace().read(cx), cx)
+        })
+        .expect("window")
+        .expect("other's tab");
+    let owner = cx.update(|_, cx| cx.global::<Plugins>().marks.get(&tab.entity_id()).cloned());
+    assert!(
+        matches!(&owner, Some(Owner::Run(run, _)) if run.0 == "other"),
+        "other's tab is marked {owner:?}"
+    );
+    activate(first, cx);
+    release.send(()).expect("upper's open waits");
+    assert_eq!(answered(cx, held), json!({"ok": true}));
+    assert_eq!(call(cx, "upper", "getText", json!({})), theirs);
+    let read = call(cx, "other", "getText", json!({}));
+    assert_eq!(
+        read,
+        json!({"error": NOT_YOURS}),
+        "other took upper's tab: {read}"
+    );
+    activate(second, cx);
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(
+        read,
+        json!({"error": NOT_YOURS}),
+        "upper took other's tab: {read}"
+    );
+}
+
 /// Final review 3, security reviews of 65bac90 and c715d23 (T2): an `openFile` record ends with
 /// its request on every path. A window closed between the record and the open's end leaves no
 /// record, grant or approval behind. A run that stops mid-open keeps its record, marked stopped,
@@ -1029,7 +1087,7 @@ async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppCon
 async fn an_open_that_never_answers_leaves_no_record(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper", "other"], cx).await;
     let (_second_folder, _, second, _) =
-        crate::tests::one_document("second.txt", b"second window\n", cx).await;
+        crate::tests::another_window("second.txt", b"second window\n", cx).await;
     let secret = booted.home.join("secret.txt");
     std::fs::write(&secret, "the secret").expect("secret");
     let first = booted.window;

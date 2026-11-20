@@ -68,6 +68,9 @@ pub fn agent_flags(extension: &std::path::Path) -> Vec<String> {
 /// [`Event::Failed`]. It holds a whole-document prompt pi echoes back (`agent_end` carries every
 /// message of the run), so it is far above `plugin_rpc::MAX_RECORD`.
 pub const MAX_RECORD: usize = 64 * 1024 * 1024;
+/// The most bytes of one pi stderr line Tessera keeps (it logs only their shape): the rest of a
+/// longer line is read and dropped, so pi never blocks on a full pipe and the drain never grows.
+const STDERR_LINE_MAX: usize = 64 * 1024;
 /// The most records that may wait for pi's stdin: more, and pi is not reading, so the session
 /// ends with [`Error::Stalled`] (as `plugin_rpc` stops a plugin that stopped reading).
 pub const QUEUE_MAX: usize = 256;
@@ -175,47 +178,47 @@ impl AgentFiles {
     }
 }
 
-fn c_name(name: &str) -> std::ffi::CString {
-    std::ffi::CString::new(name).expect("a constant name")
+/// A settings door refusal as an I/O error, its message kept.
+fn door(error: safe_save::settings::Error) -> io::Error {
+    io::Error::other(error.to_string())
 }
 
-/// Writes Tessera's extension into its own 0700 folder in the agent folder `folder` (opened
-/// `O_NOFOLLOW`), by descriptor: the folder made or opened without following a link, the old file
-/// removed and the new one created `O_EXCL | O_NOFOLLOW`, so a link planted at either name is
-/// never followed. The folder must then hold no link at all.
-fn write_extension(folder: &std::fs::File, agent: &Agent) -> io::Result<(Identity, Identity)> {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _};
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = c_name(EXTENSION_FOLDER);
-    // SAFETY: `folder` is an open descriptor and `dir` a NUL-terminated name, for the call.
-    if unsafe { libc::mkdirat(folder.as_raw_fd(), dir.as_ptr(), 0o700) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::EEXIST) {
-            return Err(error);
-        }
-    }
-    // SAFETY: as above; the result is a new descriptor or -1.
-    let fd = unsafe {
-        libc::openat(
-            folder.as_raw_fd(),
-            dir.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fd` was just opened and is owned by nothing else.
-    let extension_folder = unsafe { std::fs::File::from_raw_fd(fd) };
-    extension_folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
-    let written = write_new(
+/// Writes `bytes` as the owner-only file `name` in `folder`: whatever entry is there goes first,
+/// a link never followed, and the new file is staged in a private room of the folder and made
+/// `0600` with an empty ACL before its first byte (the settings door's
+/// [`safe_save::settings::Root::write_private`]), so no other user can read it at any point, an
+/// inheritable ACL above included (Codex review 4, P1).
+fn write_private(
+    folder: &safe_save::settings::Root,
+    name: &str,
+    bytes: &[u8],
+) -> io::Result<Identity> {
+    let name = std::path::Path::new(name);
+    folder.remove(name).map_err(door)?;
+    folder.write_private(name, bytes).map_err(door)?;
+    folder.identity_of(name).map_err(door)
+}
+
+/// Writes Tessera's extension into its own private folder in the agent folder `folder`, by
+/// descriptor: the folder made or opened without following a link and made `0700` with an empty
+/// ACL, the file written as [`write_private`] writes, so a link planted at either name is never
+/// followed. The folder must then hold no link at all.
+fn write_extension(
+    folder: &safe_save::settings::Root,
+    agent: &Agent,
+) -> io::Result<(Identity, Identity)> {
+    let extension_folder = folder
+        .open_private_dir(std::path::Path::new(EXTENSION_FOLDER))
+        .map_err(door)?;
+    let written = write_private(
         &extension_folder,
         EXTENSION_FILE,
         agent.extension.as_bytes(),
     )?;
+    let made = extension_folder.identity().map_err(door)?;
     // The folder holds no link: listed by its path, each entry checked by the descriptor.
     let listed = agent.dir.join(EXTENSION_FOLDER);
-    if identity(&std::fs::metadata(&listed)?) != identity(&extension_folder.metadata()?) {
+    if identity(&std::fs::metadata(&listed)?) != made {
         return Err(io::Error::other(format!(
             "{} changed while Tessera wrote its extension",
             listed.display()
@@ -230,68 +233,28 @@ fn write_extension(folder: &std::fs::File, agent: &Agent) -> io::Result<(Identit
             )));
         }
     }
-    Ok((
-        identity(&extension_folder.metadata()?),
-        identity(&written.metadata()?),
-    ))
+    Ok((made, written))
 }
 
-/// Writes `bytes` as `name` in `folder`, by descriptor: the old entry removed, the new file
-/// created `O_EXCL | O_NOFOLLOW` (0600), so a link planted at the name is never followed.
-fn write_new(folder: &std::fs::File, name: &str, bytes: &[u8]) -> io::Result<std::fs::File> {
-    use std::io::Write as _;
-    use std::os::fd::{AsRawFd as _, FromRawFd as _};
-    let file = c_name(name);
-    // SAFETY: `folder` is an open descriptor borrowed for the call, and `file` is a
-    // NUL-terminated `CString` that outlives it; `unlinkat` only reads the name.
-    if unsafe { libc::unlinkat(folder.as_raw_fd(), file.as_ptr(), 0) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ENOENT) {
-            return Err(error);
-        }
-    }
-    // SAFETY: `folder` and `file` are the same borrowed descriptor and live `CString` as for
-    // `unlinkat` above, and the mode is passed as the `c_uint` the variadic call promotes to;
-    // the result is a new descriptor or -1, checked next.
-    let fd = unsafe {
-        libc::openat(
-            folder.as_raw_fd(),
-            file.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600 as libc::c_uint,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fd` is the non-negative descriptor `openat` just returned; nothing else holds
-    // it, so the `File` takes sole ownership and closes it once.
-    let mut written = unsafe { std::fs::File::from_raw_fd(fd) };
-    written.write_all(bytes)?;
-    Ok(written)
-}
-
-/// Makes agent mode's folder 0700, a folder that already existed included, writes its
-/// `settings.json` ([`AGENT_SETTINGS`]), and points its
+/// Makes agent mode's folder owner-only (`0700`, an empty ACL), a folder that already existed
+/// included, through the settings door: no link on its path, and a new one made private before
+/// it appears. It writes its `settings.json` ([`AGENT_SETTINGS`]) and points its
 /// `auth.json` at the user's login file: a link, never a copy, so pi keeps one login (it locks and
 /// updates the resolved file, pi `core/auth-storage.js`, #11655). Whatever stood there before, in
 /// Tessera's own folder, goes, unless it is the user's login itself: when the user's pi folder is
 /// Tessera's agent folder, or Tessera's `auth.json` is the user's file (same device and inode),
 /// setup refuses and says why, and the user's file stays as it was.
 fn prepare_agent_dir(agent: &Agent) -> io::Result<AgentFiles> {
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&agent.dir)?;
-    // By descriptor, so a link at the folder's name is refused rather than followed.
-    let folder = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(&agent.dir)?;
-    folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
-    let identity = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+    let (Some(parent), Some(name)) = (agent.dir.parent(), agent.dir.file_name()) else {
+        return Err(io::Error::other(format!(
+            "{} cannot be pi's agent folder",
+            agent.dir.display()
+        )));
+    };
+    let folder = safe_save::settings::Root::open(parent)
+        .and_then(|above| above.open_private_dir(std::path::Path::new(name)))
+        .map_err(door)?;
+    let ours = folder.identity().map_err(door)?;
     let link = agent.dir.join("auth.json");
     let existing = match std::fs::symlink_metadata(&link) {
         Ok(meta) => Some(meta),
@@ -300,7 +263,6 @@ fn prepare_agent_dir(agent: &Agent) -> io::Result<AgentFiles> {
     };
     if let Some(login) = &agent.login {
         let refuse = |why: String| Err(io::Error::other(why));
-        let ours = identity(&folder.metadata()?);
         let user_folder = login.parent().and_then(|dir| std::fs::metadata(dir).ok());
         if user_folder.is_some_and(|meta| identity(&meta) == ours) {
             return refuse(format!(
@@ -329,11 +291,11 @@ fn prepare_agent_dir(agent: &Agent) -> io::Result<AgentFiles> {
         std::os::unix::fs::symlink(login, &link)?;
     }
     // pi's settings for this folder: no package to install (final review 2).
-    let settings = write_new(&folder, SETTINGS_FILE, AGENT_SETTINGS.as_bytes())?;
+    let settings = write_private(&folder, SETTINGS_FILE, AGENT_SETTINGS.as_bytes())?;
     let (extension_folder, extension) = write_extension(&folder, agent)?;
     Ok(AgentFiles {
-        folder: identity(&folder.metadata()?),
-        settings: identity(&settings.metadata()?),
+        folder: ours,
+        settings,
         extension_folder,
         extension,
     })
@@ -735,15 +697,46 @@ pub fn redact(bytes: &[u8]) -> String {
 }
 
 fn drain_stderr(stderr: impl Read) {
-    let mut reader = BufReader::new(stderr);
+    drain_lines(stderr, |line, cut| {
+        let cut = if cut { ", the rest dropped" } else { "" };
+        log::debug!("pi stderr: {}{cut}", redact(line));
+    });
+}
+
+/// Reads `reader` to its end, handing each line, LF removed, to `each`: at most
+/// [`STDERR_LINE_MAX`] bytes of it, with `true` when the rest was read and dropped.
+fn drain_lines(reader: impl Read, mut each: impl FnMut(&[u8], bool)) {
+    let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line) {
+        let limit = STDERR_LINE_MAX as u64 + 1;
+        match (&mut reader).take(limit).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
-            Ok(_) => {
-                let line = line.strip_suffix(b"\n").unwrap_or(&line);
-                log::debug!("pi stderr: {}", redact(line));
+            Ok(_) => {}
+        }
+        if let Some(whole) = line.strip_suffix(b"\n") {
+            each(whole, false);
+            continue;
+        }
+        if line.len() <= STDERR_LINE_MAX {
+            // The stream ended without a final LF.
+            each(&line, false);
+            return;
+        }
+        each(&line[..STDERR_LINE_MAX], true);
+        // The rest of the line, up to its LF, is read and dropped without being kept.
+        loop {
+            let (used, ended) = match reader.fill_buf() {
+                Ok([]) | Err(_) => return,
+                Ok(buffer) => match buffer.iter().position(|&byte| byte == b'\n') {
+                    Some(at) => (at + 1, true),
+                    None => (buffer.len(), false),
+                },
+            };
+            reader.consume(used);
+            if ended {
+                break;
             }
         }
     }
@@ -899,4 +892,19 @@ fn cancel(request: &Value, stdin: &SharedStdin, child: &Mutex<Child>) -> Vec<Eve
         log::debug!("pi_rpc: could not cancel dialog: {e}");
     }
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    /// Codex review 4: pi's stderr is read a bounded line at a time. A line with no end keeps
+    /// at most [`super::STDERR_LINE_MAX`] bytes, the rest is read and dropped, and the lines after
+    /// it still come.
+    #[test]
+    fn a_stderr_line_with_no_end_is_cut_and_the_drain_goes_on() {
+        let long = vec![b'a'; 4 * super::STDERR_LINE_MAX];
+        let input = [long.as_slice(), b"\nnext\n"].concat();
+        let mut seen = Vec::new();
+        super::drain_lines(input.as_slice(), |line, cut| seen.push((line.len(), cut)));
+        assert_eq!(seen, vec![(super::STDERR_LINE_MAX, true), (4, false)]);
+    }
 }

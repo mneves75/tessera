@@ -44,7 +44,10 @@ mode, where Tessera grants tools, to Tessera's extension alone). The provider an
 A request is sent only on an explicit user action. Its text is the user's instruction plus the
 context the user chose (the selection, or the document when nothing is selected), with the file
 name and language. Answers stream into the AI panel; applying one to the document is a separate,
-undoable action.
+undoable action. One answer holds at most `pi_rpc::MAX_RECORD` bytes (64 MiB), all its deltas
+together: the largest document a request can carry, since pi echoes the whole prompt in one
+record. The delta that would pass it stops the request, drops the whole answer (never a truncated
+one) and the panel says why (Codex review 4, P2).
 
 Dialog requests from extensions (`extension_ui_request` with `select`, `confirm`, `input`,
 `editor`) are answered with a cancellation; fire-and-forget requests (`notify`, `setStatus`, …)
@@ -71,9 +74,14 @@ are shown in the panel's status line or ignored.
 ## Residual risk: the agent extension is loaded by path (2026-11-20, final review 9)
 
 Agent mode's pi loads Tessera's extension from a path (ADR 0021). On every start `pi_rpc`
-writes it by descriptor into `<data>/pi/agent/extension/tessera-tools.js`: the agent folder and
-the extension's folder are opened `O_NOFOLLOW` and made 0700, the old file is removed and the new
-one created `O_EXCL | O_NOFOLLOW`, and the folder must hold no link. Right before spawn each of
+writes it by descriptor into `<data>/pi/agent/extension/tessera-tools.js`, through the settings
+door (`safe_save::settings::Root`, the one private writer). The agent folder's path holds no link
+(`Root::open` refuses one anywhere on it, so a `TESSERA_DATA_DIR` reached through a link starts no
+agent). The agent folder and the extension's folder are opened without following and made `0700`
+with an empty ACL, a missing one made in a private room first. The old file is removed, and the
+new one is staged in a private room at `0600` with an empty ACL before its first byte and renamed
+in, so an inheritable ACL above never lets another user read it, even briefly (Codex review 4,
+P1, T3). The folder must hold no link. Right before spawn each of
 the three paths is checked again (`lstat`, no link, the identity setup made), and the `-e` path is
 the one inside that folder. pi cannot take the extension any other way: stdin carries the RPC
 records, `-e` takes a path or `builtin:<name>` (`cli/args.js:156`, 1.5.2), and its loader
@@ -90,9 +98,9 @@ Plugin host calls are in-memory edits, `openFile` and `showMessage`. The agent t
 read, find and propose edits. The agent folder's only writer is `pi_rpc`'s setup, with fixed
 content.
 
-- **O1:** an ancestor symlink in Tessera's data folder, or above it, can redirect the agent
-  folder's `settings.json` replacement (`prepare_agent_dir` opens the folder by path) outside
-  Tessera.
+- **O1:** a process of the same user that replaces a folder on the agent folder's path with a
+  link after `Root::open` walked it changes nothing Tessera writes (every write is by the
+  descriptor it opened), but pi, which reads the folder by path, can be pointed elsewhere.
 - **O1:** a `models.json` someone put in Tessera's agent folder can make pi run provider shell
   helpers (pi `core/provider-composer.js:295`). Tessera never writes that file.
 

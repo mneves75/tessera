@@ -147,6 +147,20 @@ impl Root {
         &self.path
     }
 
+    /// The folder's device and inode, from its own descriptor.
+    pub fn identity(&self) -> Result<(u64, u64)> {
+        let info = sys::fstat(self.fd.raw()).map_err(|code| Error::code(&self.path, code))?;
+        Ok((info.st_dev as u64, info.st_ino))
+    }
+
+    /// The device and inode of the entry `rel`, never followed.
+    pub fn identity_of(&self, rel: &Path) -> Result<(u64, u64)> {
+        let path = self.path.join(rel);
+        let (folder, name) = self.folder_of(rel)?;
+        let info = sys::lstat_at(folder.raw(), &name).map_err(|code| Error::code(&path, code))?;
+        Ok((info.st_dev as u64, info.st_ino))
+    }
+
     /// The bytes of the regular file `rel`, at most `limit` of them. It is opened without
     /// waiting (a FIFO would wait for a writer) and its own descriptor decides: anything but a
     /// regular file with one name is refused before a byte is read.

@@ -13,17 +13,20 @@ const WAIT: Duration = Duration::from_secs(10);
 
 struct Rig {
     dir: tempfile::TempDir,
+    /// The temp folder by its real path: agent mode refuses a link on its folder's path, and
+    /// `/var` is one.
+    real: PathBuf,
 }
 
 impl Rig {
     fn new() -> Rig {
-        Rig {
-            dir: tempfile::tempdir().expect("temp dir"),
-        }
+        let dir = tempfile::tempdir().expect("temp dir");
+        let real = dir.path().canonicalize().expect("real path");
+        Rig { dir, real }
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
+        self.real.join(name)
     }
 
     /// Writes an executable stand-in; `$OUT` in the body is a file in the temp dir.
@@ -785,6 +788,73 @@ fn an_existing_agent_folder_is_made_private() {
             .expect("link")
             .is_symlink()
     );
+}
+
+/// Codex review 4, P1 (T3): an inheritable ACL above Tessera's agent folder that lets everyone
+/// read reaches none of what Tessera writes there. The agent folder, the extension folder,
+/// `settings.json` and the extension file are owner-only with no ACL entry, whether the folder is
+/// new or was there before.
+#[test]
+fn agent_files_drop_inherited_acls() {
+    let rig = Rig::new();
+    let above = rig.path("data");
+    fs::create_dir(&above).expect("folder");
+    let status = std::process::Command::new("/bin/chmod")
+        .arg("+a")
+        .arg("everyone allow read,list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit")
+        .arg(&above)
+        .status()
+        .expect("chmod runs");
+    assert!(status.success(), "chmod +a");
+    let login = rig.path("auth.json");
+    fs::write(&login, "{}").expect("login");
+    let dir = above.join("agent");
+    for _ in 0..2 {
+        let client = spawn_agent(&rig, dir.clone(), login.clone()).expect("spawn");
+        client.shutdown(WAIT).expect("shutdown");
+        for (path, mode) in [
+            (dir.clone(), 0o700),
+            (dir.join("settings.json"), 0o600),
+            (dir.join("extension"), 0o700),
+            (pi_rpc::extension_path(&agent_at(&dir)), 0o600),
+        ] {
+            let found = fs::symlink_metadata(&path).expect("written");
+            assert_eq!(
+                found.permissions().mode() & 0o777,
+                mode,
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                acl_entries(&path),
+                0,
+                "{} kept an inherited ACL",
+                path.display()
+            );
+        }
+    }
+}
+
+fn agent_at(dir: &std::path::Path) -> Agent {
+    Agent {
+        extension: "",
+        dir: dir.to_owned(),
+        login: None,
+    }
+}
+
+/// How many ACL entries `ls -le` lists for `path`.
+fn acl_entries(path: &std::path::Path) -> usize {
+    let listed = std::process::Command::new("/bin/ls")
+        .arg("-led")
+        .arg(path)
+        .output()
+        .expect("ls runs");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .skip(1)
+        .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        .count()
 }
 
 /// Agent mode keeps the pi variables that only take network or behavior away: `PI_OFFLINE`
