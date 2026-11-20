@@ -400,12 +400,15 @@ pub fn rows(page: &Page, items: &[(u32, String)]) -> Vec<Row> {
         .filter(|(id, _)| *id != LOCALIZATION && !page.controls.iter().any(|c| c.id == *id))
         .map(|(id, name)| {
             let label = plain(name);
-            if LABEL_IDS.contains(id) && *id != AUTO_UPDATER {
+            let page_label = PAGE_LABELS
+                .iter()
+                .any(|(key, ids)| *key == page.key && ids.contains(id));
+            if (LABEL_IDS.contains(id) && *id != AUTO_UPDATER) || page_label {
                 Row::Heading(label)
             } else {
                 Row::Disabled {
                     label,
-                    tooltip: reason(*id),
+                    tooltip: reason(page.key, *id),
                 }
             }
         })
@@ -416,14 +419,140 @@ pub fn rows(page: &Page, items: &[(u32, String)]) -> Vec<Row> {
 /// drop-down the file names only by its elements: shown as the disabled control.
 const AUTO_UPDATER: u32 = 6365;
 
-/// Why a control is disabled: the auto-updater gives its field's reason, every other control
-/// the general one.
-fn reason(id: u32) -> &'static str {
-    match id {
-        AUTO_UPDATER => config::effect("noUpdate", None),
-        _ => {
-            "Tessera does not perform this control; config.xml keeps its field as Notepad++ wrote it (docs/spec/02-formats/config.md)."
+/// The `IDD_*STATIC*` texts a page's localization lists (`preference_rc.h`), headings like the
+/// `IDC_` statics of [`LABEL_IDS`]; their ids name controls on other pages, so they are per page.
+const PAGE_LABELS: &[(&str, &[u32])] = &[
+    // "Please exit Notepad++…", "Supported extensions:", "Registered extensions:"
+    // (`RegExtDlg.rc`).
+    ("FileAssoc", &[4008, 4009, 4010]),
+    // `IDD_STATIC_RESTARTNOTE`, `IDD_DATETIMEFORMAT_STATIC`.
+    ("MultiInstance", &[6155, 6172]),
+    // `IDD_BACKUPDIR_STATIC`, `IDD_BACKUPDIR_RESTORESESSION_STATIC2`, `…_PATHLABEL_STATIC`.
+    ("Backup", &[6803, 6821, 6822]),
+    // `IDD_AUTOC_GRPSTATIC`, `IDD_AUTOC_STATIC_CHAR`, `IDD_AUTOCINSERT_GRPSTATIC`.
+    ("AutoCompletion", &[6807, 6813, 6851]),
+    // `IDD_SEARCHENGINE_NOTE_STATIC`, the example URL.
+    ("SearchEngine", &[6278]),
+];
+
+/// The reason a control Tessera has no answer for would get; [`reason`] gives every control of
+/// Notepad++'s pages its own (PREF-CTRL-2).
+const UNREASONED: &str = "Tessera does not perform this control; config.xml keeps its field as Notepad++ wrote it (docs/spec/02-formats/config.md).";
+
+/// Why a control on the page `key` is disabled (PREF-CTRL-2): its field's effect
+/// (`config::effect`) when that says why, else the reason written here.
+fn reason(key: &str, id: u32) -> &'static str {
+    const WINDOWS: &str = "Windows only: macOS has no counterpart.";
+    match (key, id) {
+        ("Global", 6122 | 6132) => config::effect("MenuBar", None),
+        ("Global", 6134) => config::effect("StatusBar", None),
+        ("Toolbar", _) => config::effect("ToolBar", None),
+        ("Tabbar", _) => config::effect("TabBar", None),
+        ("Scintillas", 6246) => {
+            "Not performed: Zed's fold commands fold and unfold; they do not toggle."
         }
+        ("Scintillas", 6228..=6230) => {
+            "Not performed: Zed's soft wrap has no indent for wrapped lines."
+        }
+        ("Scintillas", 6234) => "Windows only: works around Windows touchpad drivers.",
+        ("Scintillas", 6215) => "Windows only: ClearType; macOS always smooths fonts.",
+        ("Scintillas", 6236) => "Not performed: Zed's own scrolling past the last line is kept.",
+        ("Scintillas", 6239) => "Not performed: Zed's context menu decides the selection.",
+        ("Scintillas", 6245) => "Not performed: Zed has no virtual space.",
+        ("Scintillas", 6214) => {
+            "Not performed: Zed copies and cuts the line when nothing is selected, always."
+        }
+        ("Scintillas", 6266) => "Not performed: Zed's selection drag stays on.",
+        ("Scintillas", 6225 | 6652..=6654) => {
+            "Not performed: the theme colours the selection and the current line (STYLE-PAINT)."
+        }
+        ("Scintillas2", 6522 | 6523) => {
+            "Not performed: Zed always allows several carets (⌥-click, ⌥-drag)."
+        }
+        ("Scintillas2", 6248..=6259) => {
+            "Not performed: Zed draws control and invisible characters its own way."
+        }
+        ("DarkMode", _) => config::effect("DarkMode", None),
+        ("MarginsBorderEdge", 6202..=6205 | 6226) => {
+            "Not performed: Zed draws its own fold markers."
+        }
+        ("MarginsBorderEdge", 6292 | 6293) => {
+            "Not performed: Zed sizes the line-number gutter itself."
+        }
+        ("MarginsBorderEdge", 6207) => "Not performed: Zed has no bookmark margin to hide.",
+        ("MarginsBorderEdge", 6223 | 6296) => {
+            "Not performed: Zed shows changes in its git gutter only."
+        }
+        ("MarginsBorderEdge", 6213 | 6235) => {
+            "Not performed: the vertical edge is not mapped to Zed's wrap guides."
+        }
+        ("NewDoc", 6406) => {
+            "Not offered: on the UTF-8 code page ANSI reads as UTF-8 with BOM (Parameters.cpp:6540-6547)."
+        }
+        ("NewDoc", 6420) => "Not performed: needs ANSI, which this code page does not have.",
+        ("NewDoc", 6432) => "Not performed: Tessera opens no extra document at launch.",
+        ("NewDoc", 6433) => "Not performed: an untitled tab keeps its \"new N\" name.",
+        ("DefaultDir", 6414 | 6415) => config::effect("openSaveDir", None),
+        ("DefaultDir", 6431) => {
+            "Not performed: a dropped folder opens in Folder as Workspace (FAW)."
+        }
+        ("FileAssoc", _) => {
+            "Windows only: macOS sets file associations in the Finder (Get Info > Open with)."
+        }
+        ("Language", 6507) => config::effect("langsExcluded", None),
+        ("Language", 6335) => "Not performed: the SQL lexer's backslash option is not set.",
+        ("Indentation", 6510) => {
+            "Not performed: a language's indent comes from langs.xml only (CFG-APPLY-1)."
+        }
+        ("Indentation", 6512) => config::effect("TabSetting", Some("backspaceUnindent")),
+        ("Highlighting", 6352 | 6353) => config::effect("MarkAll", None),
+        ("Highlighting", 6326 | 6332 | 6338 | 6339 | 6340) => {
+            config::effect("SmartHighLight", None)
+        }
+        ("Highlighting", 6327 | 6328 | 6330) => config::effect("TagsMatchHighLight", None),
+        ("Print", _) => {
+            "Not performed: macOS's print panel sets these; the header and footer apply (FILE-PRINT-2)."
+        }
+        ("Searching", _) => {
+            "Not performed: the Find window keeps Notepad++'s default here (chapter 04)."
+        }
+        ("Backup", 6309) => config::effect("RememberLastSession", None),
+        ("Backup", 6825) => config::effect("KeepSessionAbsentFileEntries", None),
+        ("Backup", _) => config::effect("Backup", None),
+        ("AutoCompletion", 6869..=6871) => {
+            "Not performed: Zed's completion list takes Tab and Enter both."
+        }
+        ("AutoCompletion", 6872 | 6815) => {
+            "Not performed: the brief list and the parameter hints while typing are not wired (EDIT-AC-1)."
+        }
+        ("AutoCompletion", 6857) => config::effect("auto-insert", None),
+        ("MultiInstance", 6152..=6154) => config::effect("multiInst", None),
+        ("MultiInstance", 6175) => config::effect("insertDateTime", Some("reverseDefaultOrder")),
+        ("MultiInstance", 6182..=6190) => {
+            "Not performed: one instance, and panels do not reopen at launch."
+        }
+        ("Performance", _) => config::effect("largeFileRestriction", None),
+        ("Cloud", 6263 | 6267) => {
+            "Not performed: settings stay in Tessera's own folder; nothing reaches the network (00-overview)."
+        }
+        ("Cloud", 6319 | 6320 | 6350) => config::effect("URL", None),
+        ("SearchEngine", 6274) => {
+            "Retired: Notepad++ shows Bing as DuckDuckGo (preferenceDlg.cpp:7138-7149)."
+        }
+        ("MISC", AUTO_UPDATER | 6313 | 6325) => config::effect("noUpdate", None),
+        ("MISC", 6331) => config::effect("titleBar", None),
+        ("MISC", 6334) => config::effect("DetectEncoding", None),
+        ("MISC", 6114 | 6117) => config::effect("TaskList", None),
+        ("MISC", 6345 | 6346) => {
+            "Not performed: Zed's tab bar has no peek, and there is no document map."
+        }
+        ("MISC", 6360) => "Windows only: Notepad++'s message sounds.",
+        ("MISC", 6361) => config::effect("SaveAllConfirm", None),
+        ("MISC", 6366) => {
+            "Not performed: Folder as Workspace follows Zed's project panel for links."
+        }
+        _ if key == "MISC" => WINDOWS,
+        _ => UNREASONED,
     }
 }
 
@@ -658,7 +787,7 @@ mod tests {
         let rows = page_rows(ENGLISH, "Indentation");
         assert!(rows.contains(&Row::Disabled {
             label: "Backspace key unindents instead of removing single space".to_owned(),
-            tooltip: reason(6512),
+            tooltip: reason("Indentation", 6512),
         }));
         assert!(rows.contains(&Row::Heading("Indent Settings".to_owned())));
         assert!(
@@ -681,6 +810,25 @@ mod tests {
                 .any(|row| row == &Row::Heading("Localization".to_owned())),
             "Localization is performed"
         );
+    }
+
+    /// PREF-CTRL-2: every control Tessera leaves disabled, on every page, says why; none has
+    /// the reason a control nobody looked at would get.
+    #[test]
+    fn every_disabled_control_has_its_own_reason() {
+        let lang = NativeLang::parse(ENGLISH).expect("parses");
+        let mut unreasoned = Vec::new();
+        for page in PAGES {
+            let items = &lang.page(page.key).expect("strings").items;
+            for row in rows(page, items) {
+                if let Row::Disabled { label, tooltip } = row
+                    && (tooltip == UNREASONED || tooltip.ends_with("no effect yet"))
+                {
+                    unreasoned.push(format!("{}: {label}", page.title));
+                }
+            }
+        }
+        assert!(unreasoned.is_empty(), "{unreasoned:#?}");
     }
 
     /// L10N-DLG-1: a translated file names the controls and the disabled rows.

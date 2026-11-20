@@ -1764,17 +1764,26 @@ const EFFECTS: &[(&str, &str)] = &[
         "MaintainIndent",
         "applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` (`Notepad_plus.cpp:3837-3886`)",
     ),
-    ("TagsMatchHighLight", "kept, no effect yet"),
+    (
+        "TagsMatchHighLight",
+        "kept, no effect yet: Zed matches brackets, not tags",
+    ),
     (
         "RememberLastSession",
         "kept, no effect yet: Tessera restores no session (AGENTS.md, `session.restore_unsaved_buffers` off)",
     ),
-    ("KeepSessionAbsentFileEntries", "kept, no effect yet"),
+    (
+        "KeepSessionAbsentFileEntries",
+        "kept, no effect yet: Tessera restores no session",
+    ),
     (
         "DetectEncoding",
         "kept, no effect yet: detection always runs (05-encodings)",
     ),
-    ("SaveAllConfirm", "kept, no effect yet"),
+    (
+        "SaveAllConfirm",
+        "kept, no effect yet: Save All saves without asking",
+    ),
     ("NewDocDefaultSettings", "kept, no effect yet"),
     (
         "langsExcluded",
@@ -1793,14 +1802,20 @@ const EFFECTS: &[(&str, &str)] = &[
         "MRU",
         "kept, no effect on macOS: no Ctrl+Tab document switcher",
     ),
-    ("URL", "kept, no effect yet"),
+    (
+        "URL",
+        "kept, no effect yet: links are marked as EDIT-URL-1 says",
+    ),
     ("uriCustomizedSchemes", "kept, no effect yet"),
     (
         "globalOverride",
         "kept, no effect yet: the Style Configurator writes it (M4)",
     ),
     ("auto-completion", "kept, no effect yet"),
-    ("auto-insert", "kept, no effect yet"),
+    (
+        "auto-insert",
+        "kept, no effect yet: Zed's own bracket and quote closing stays",
+    ),
     ("sessionExt", "kept, no effect yet"),
     ("workspaceExt", "kept, no effect yet"),
     (
@@ -1816,8 +1831,11 @@ const EFFECTS: &[(&str, &str)] = &[
         "openSaveDir",
         "kept, no effect yet: the open and save panels start where macOS left them",
     ),
-    ("titleBar", "kept, no effect yet"),
-    ("insertDateTime", "kept, no effect yet"),
+    ("titleBar", "kept, no effect yet: the window title is Zed's"),
+    (
+        "insertDateTime",
+        "kept, no effect yet: only the customized format applies (EDIT-DATE-1)",
+    ),
     (
         "wordCharList",
         "applied: the word keys, double-click and word commands (EDIT-WORD-1)",
@@ -1847,8 +1865,14 @@ const EFFECTS: &[(&str, &str)] = &[
         "shortcutsXmlHMAC",
         "kept byte for byte: M5's `shortcuts.xml` check reads it",
     ),
-    ("MarkAll", "kept, no effect yet"),
-    ("SmartHighLight", "kept, no effect yet"),
+    (
+        "MarkAll",
+        "kept, no effect yet: Mark All takes the Find window's options",
+    ),
+    (
+        "SmartHighLight",
+        "kept, no effect yet: Zed highlights other occurrences its own way",
+    ),
     (
         "DarkMode",
         "kept, no effect yet: the theme follows the system appearance (M4)",
