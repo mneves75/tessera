@@ -173,6 +173,7 @@ fn paints(
         .numbers
         .iter()
         .map(|range| (range.clone(), number))
+        .chain(printed.symbols.iter().map(|range| (range.clone(), plain)))
         .collect();
     for (piece, source) in &printed.pieces {
         let runs = lexed
@@ -214,12 +215,22 @@ fn in_utf16(
     offsets.dedup();
     let mut units = Vec::with_capacity(offsets.len());
     let (mut byte, mut unit) = (0, 0);
-    for &offset in &offsets {
+    for offset in &mut offsets {
+        // An offset inside a character counts from that character's start.
+        while !printed.text.is_char_boundary(*offset) {
+            *offset -= 1;
+        }
+        let offset = *offset;
         unit += printed.text[byte..offset].encode_utf16().count();
         byte = offset;
         units.push(unit);
     }
-    let at = |offset: usize| units[offsets.binary_search(&offset).unwrap_or(0)];
+    let at = |mut offset: usize| {
+        while !printed.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        units[offsets.binary_search(&offset).unwrap_or(0)]
+    };
     (
         paints
             .into_iter()
@@ -942,6 +953,37 @@ mod tests {
         assert!(settings.header_font.bold && !settings.header_font.italic);
         assert_eq!(settings.footer_font.size, 7.0);
         assert_eq!(settings.margins, [20, 15, 0, 0]);
+    }
+
+    /// A form feed printed as `␌` is three bytes for the document's one: the styles after it
+    /// still land on their own characters (security review of 55f1b06: they landed two bytes
+    /// early, inside a character, and the job panicked).
+    #[gpui::test]
+    async fn styles_after_a_form_feed_symbol_keep_their_place(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "ˇ\u{c}return éé;", cx);
+        cx.update(|_, cx| {
+            let buffer = editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("one");
+            crate::highlight::set_language(&buffer, LangType::Cpp, "", cx);
+        });
+        send("IDM_FILE_PRINTNOW", &workspace, cx);
+        let job = PRINTED.with(|printed| printed.take()).pop().expect("a job");
+        assert_eq!(job.text, "1  \u{240c}return éé;");
+        // INSTRUCTION WORD is bold blue (stylers.xml).
+        let bold: Vec<Range<usize>> = job
+            .paints
+            .iter()
+            .filter(|(_, paint)| paint.bold && paint.fore == [0, 0, 0xff])
+            .map(|(range, _)| range.clone())
+            .collect();
+        // "return" is UTF-16 units 4..10, after "1  " and the symbol.
+        assert_eq!(bold, [4..10], "{:?}", job.paints);
     }
 
     /// `printOption` 0 prints the screen's colours: a C++ keyword in its style (INSTRUCTION WORD, bold blue), the rest in the

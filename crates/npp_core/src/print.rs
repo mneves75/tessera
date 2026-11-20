@@ -18,6 +18,9 @@ pub struct Printed {
     pub pieces: Vec<(Range<usize>, usize)>,
     /// The line numbers' ranges in `text`, printed in the line-number style (`STYLE_LINENUMBER`).
     pub numbers: Vec<Range<usize>>,
+    /// The `␌` that stand for form feeds when they break no page: three bytes in `text` for
+    /// the document's one, so no piece holds them.
+    pub symbols: Vec<Range<usize>>,
 }
 
 /// What one print job prints: `text` is the document with `\n` breaks, `selection` its main
@@ -93,16 +96,22 @@ pub fn printed(
                 out.numbers.push(from..out.text.len());
                 out.text.push_str("  ");
             }
-            if !piece.is_empty() {
-                let from = out.text.len();
-                if form_feed {
-                    out.text.push_str(piece);
-                } else {
-                    out.text.push_str(&piece.replace('\u{c}', "\u{240c}"));
+            // Each piece is the document's bytes as they are, so a style's offsets map through it
+            // one to one; a form feed's symbol sits between pieces.
+            for (index, segment) in piece.split('\u{c}').enumerate() {
+                if index > 0 {
+                    let from = out.text.len();
+                    out.text.push('\u{240c}');
+                    out.symbols.push(from..out.text.len());
+                    at += 1;
                 }
-                out.pieces.push((from..out.text.len(), at));
+                if !segment.is_empty() {
+                    let from = out.text.len();
+                    out.text.push_str(segment);
+                    out.pieces.push((from..out.text.len(), at));
+                }
+                at += segment.len();
             }
-            at += piece.len();
         }
         at += 1;
     }
@@ -378,9 +387,12 @@ mod tests {
             printed("\u{c}a", (0, 0), false, false, true).breaks,
             Vec::<usize>::new()
         );
-        let off = printed("a\u{c}b", (0, 0), false, false, false);
-        assert_eq!(off.text, "a\u{240c}b");
+        let off = printed("a\u{c}éb", (0, 0), false, false, false);
+        assert_eq!(off.text, "a\u{240c}éb");
         assert!(off.breaks.is_empty());
+        // The symbol is no piece: each piece's bytes are the document's at its source.
+        assert_eq!(off.pieces, [(0..1, 0), (4..7, 2)]);
+        assert_eq!(off.symbols, [1..4]);
     }
 
     /// `printOption` (EditView.cxx:2114-2126, 2736-2753).
