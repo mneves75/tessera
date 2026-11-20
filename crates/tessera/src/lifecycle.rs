@@ -76,6 +76,12 @@ pub fn set_no_session(no_session: bool, cx: &App) {
     }
 }
 
+/// Whether this run is under `-nosession`, its own or a later launch's; false before [`init`].
+pub fn no_session(cx: &App) -> bool {
+    cx.try_global::<GlobalLifecycle>()
+        .is_some_and(|global| global.0.no_session.load(Ordering::SeqCst))
+}
+
 /// The timer of VIEW-SNAP-1 (`backupDocument`, `Notepad_plus.cpp:8982-9001`): every
 /// `snapshotBackupTiming` ms while snapshot mode is on. The setting is read at each turn, so a
 /// change in the Preferences dialog takes effect without a restart.

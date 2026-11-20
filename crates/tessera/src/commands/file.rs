@@ -1422,6 +1422,125 @@ pub(super) mod tests {
         );
     }
 
+    /// config.xml with Folder as Workspace's `PluginDlg` (`isVisible` `shown`), "Panel state
+    /// and -nosession"'s `folderAsWorkspace` `keep`, and `<FileBrowser>` with the root `kept`.
+    fn faw_config(
+        shown: &str,
+        keep: &str,
+        kept: &std::path::Path,
+    ) -> npp_core::formats::config::Config {
+        let text = format!(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="multiInst" setting="0" folderAsWorkspace="{keep}" /><GUIConfig name="DockingManager" leftWidth="200" rightWidth="200" topHeight="200" bottomHeight="200"><PluginDlg pluginName="Notepad++::InternalFunction" id="44085" curr="0" prev="-1" isVisible="{shown}" /></GUIConfig></GUIConfigs><FileBrowser latestSelectedItem=""><root foldername="{}" /></FileBrowser></NotepadPlus>"#,
+            kept.to_string_lossy()
+        );
+        npp_core::formats::config::Config::parse(text.as_bytes()).expect("config")
+    }
+
+    /// What a Folder as Workspace test holds: its folders, the root `kept`, and the window.
+    struct FawRig {
+        _folders: (tempfile::TempDir, tempfile::TempDir),
+        kept: std::path::PathBuf,
+        window: WindowHandle<MultiWorkspace>,
+        workspace: Entity<Workspace>,
+    }
+
+    /// A window on disk with lifecycle started (`-nosession` as given) and config.xml as
+    /// [`faw_config`] gives it.
+    async fn faw_rig(shown: &str, keep: &str, no_session: bool, cx: &mut TestAppContext) -> FawRig {
+        let (folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "alpha").expect("seed");
+        let kept = root.join("kept");
+        std::fs::create_dir_all(&kept).expect("folder");
+        let settings = tempfile::tempdir().expect("settings");
+        cx.update(|cx| crate::lifecycle::init(settings.path().to_path_buf(), no_session, cx));
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let config = faw_config(shown, keep, &kept);
+        cx.update(|cx| cx.global_mut::<crate::preferences::Preferences>().config = config);
+        FawRig {
+            _folders: (folder, settings),
+            kept,
+            window,
+            workspace,
+        }
+    }
+
+    fn faw_shown(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> bool {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            crate::panels::is_shown::<crate::panels::folder_workspace::FolderPanel>(workspace, cx)
+        })
+    }
+
+    fn faw_recorded(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .internal_panel_shown(44085)
+        })
+    }
+
+    fn quit_now(cx: &mut TestAppContext) {
+        let quitting = cx.update(crate::lifecycle::quit);
+        cx.run_until_parked();
+        drop(quitting);
+    }
+
+    /// Notepad_plus.cpp:897-933 and Notepad_plus_Window.cpp:311-318: Folder as Workspace open at
+    /// the last exit (`DockingManager`'s `PluginDlg`, `isVisible="yes"`) reopens at launch with
+    /// config.xml's roots, and one closed stays closed; quit records whether it is open
+    /// (`saveDockingParams`, Notepad_plus.cpp:1061-1150), except under `-nosession`, which
+    /// leaves `DockingManager` as read (Parameters.cpp:7636, 8295).
+    #[gpui::test]
+    async fn folder_as_workspace_reopens_at_launch(cx: &mut TestAppContext) {
+        let FawRig {
+            _folders,
+            kept,
+            window,
+            workspace,
+        } = faw_rig("no", "no", false, cx).await;
+        cx.update(crate::panels::folder_workspace::reopen_at_launch);
+        assert!(!faw_shown(cx, &workspace), "closed at the last exit");
+
+        let config = faw_config("yes", "no", &kept);
+        cx.update(|cx| cx.global_mut::<crate::preferences::Preferences>().config = config);
+        cx.update(crate::panels::folder_workspace::reopen_at_launch);
+        until(cx, |cx| {
+            browser_roots(cx, &workspace) == vec![kept.to_string_lossy().into_owned()]
+        });
+        assert!(faw_shown(cx, &workspace), "open at the last exit");
+        cx.update(crate::panels::folder_workspace::reopen_at_launch);
+        assert!(faw_shown(cx, &workspace), "a launched panel stays open");
+
+        run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
+        assert!(!faw_shown(cx, &workspace));
+        quit_now(cx);
+        assert!(!faw_recorded(cx), "closed at quit");
+        run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
+        assert!(faw_shown(cx, &workspace));
+        quit_now(cx);
+        assert!(faw_recorded(cx), "open at quit");
+
+        cx.update(|cx| crate::lifecycle::set_no_session(true, cx));
+        run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
+        assert!(!faw_shown(cx, &workspace));
+        quit_now(cx);
+        assert!(faw_recorded(cx), "-nosession keeps DockingManager as read");
+    }
+
+    /// Notepad_plus.cpp:904-923: under `-nosession` the panel reopens only when "Panel state
+    /// and -nosession" keeps Folder as Workspace's (`multiInst` `folderAsWorkspace`).
+    #[gpui::test]
+    async fn folder_as_workspace_reopens_under_nosession_only_when_kept(cx: &mut TestAppContext) {
+        let rig = faw_rig("yes", "no", true, cx).await;
+        cx.update(crate::panels::folder_workspace::reopen_at_launch);
+        assert!(!faw_shown(cx, &rig.workspace), "not kept");
+        let config = faw_config("yes", "yes", &rig.kept);
+        cx.update(|cx| cx.global_mut::<crate::preferences::Preferences>().config = config);
+        cx.update(crate::panels::folder_workspace::reopen_at_launch);
+        assert!(faw_shown(cx, &rig.workspace), "kept");
+    }
+
     /// NppIO.cpp:2937-2958 and Parameters.cpp:4942-4958: Save Session with "Save Folder as
     /// Workspace" ticked writes the panel's roots in `<FileBrowser>`; the box starts unticked
     /// (CustomFileDialog.cpp:818), so No writes none.

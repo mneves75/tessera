@@ -197,6 +197,10 @@ const TEXT_SH: Rule = Rule::Bool {
 /// The URI schemes `NppGUI::_uriSchemes` starts with (`Parameters.h:804`).
 pub const DEFAULT_URI_SCHEMES: &str = "svn:// cvs:// git:// imap:// irc:// irc6:// ircs:// ldap:// ldaps:// news: telnet:// gopher:// ssh:// sftp:// smb:// skype: snmp:// spotify: steam:// sms: slack:// chrome:// bitcoin:";
 
+/// `NPP_INTERNAL_FUNCTION_STR` (`NppConstants.h:43`): the `pluginName` of Notepad++'s own
+/// docking panels in `DockingManager`, whose `id` is the command that opens them.
+pub const INTERNAL_PANEL: &str = "Notepad++::InternalFunction";
+
 /// `NB_MAX_LRF_FILE` (`NppConstants.h:337`): recent files read and kept.
 pub const MAX_RECENT_FILES: usize = 30;
 /// `NB_MAX_FINDHISTORY_*` (`Parameters.cpp:78-81`).
@@ -208,8 +212,9 @@ pub const MAX_FIND_REPLACES: usize = 30;
 const MAX_CUSTOM_LENGTH: i64 = 259;
 
 /// The entries, in the writer's order (`Parameters.cpp:7670-8291`), then the three root elements.
-/// `DockingManager` is not one: Tessera has no docking panels and keeps it as written
-/// (CFG-WRITE-2), where Notepad++ rewrites it from its model (`:8386-8420`).
+/// `DockingManager` is not one: Tessera keeps it as written (CFG-WRITE-2), where Notepad++
+/// rewrites it from its model (`:8386-8420`), except the `isVisible` of an internal panel set
+/// through [`Config::set_internal_panel_shown`].
 pub const ENTRIES: &[Entry] = &[
     entry("ToolBar", 6061, 7670),
     entry("StatusBar", 6097, 7720),
@@ -954,6 +959,9 @@ pub struct Config {
     pub file_browser: Option<super::session::FileBrowser>,
     /// `auto-insert`'s `<UserDefinePair open close>`, as characters 0–127.
     pub matched_pairs: Vec<(u8, u8)>,
+    /// Internal panels shown or hidden this run, by command id (`saveDockingParams`,
+    /// `Notepad_plus.cpp:1061-1150`); the rest of `DockingManager` is kept as written.
+    panels_shown: BTreeMap<i32, bool>,
     source: Tree,
     layout: Vec<Top>,
     extra: BTreeMap<&'static str, Extra>,
@@ -972,6 +980,7 @@ impl Default for Config {
             column_editor: None,
             file_browser: None,
             matched_pairs: Vec::new(),
+            panels_shown: BTreeMap::new(),
             source: Tree::with_declaration(),
             layout: Vec::new(),
             extra: BTreeMap::new(),
@@ -1579,6 +1588,102 @@ impl Config {
         self.write_extra_children(out, element, "FileBrowser");
     }
 
+    /// Whether the internal panel of command `id` was open at the last exit: its
+    /// `<GUIConfig name="DockingManager">` `PluginDlg`, `pluginName` [`INTERNAL_PANEL`], has
+    /// `isVisible="yes"` (`feedDockingManager`, `Parameters.cpp:7454-7468`, `getBoolAttribute`
+    /// :719-729), or this run set it.
+    pub fn internal_panel_shown(&self, id: i32) -> bool {
+        if let Some(&shown) = self.panels_shown.get(&id) {
+            return shown;
+        }
+        self.docking_manager().is_some_and(|docking| {
+            self.source
+                .children_named(docking, "PluginDlg")
+                .find(|&dlg| self.is_internal_panel(dlg, id))
+                .is_some_and(|dlg| self.source.attribute(dlg, "isVisible") == Some("yes"))
+        })
+    }
+
+    /// Records whether the internal panel of command `id` is open, for the exit write
+    /// (`saveDockingParams`, `Notepad_plus.cpp:1061-1150`; `insertDockingParamNode`,
+    /// `Parameters.cpp:8384-8420`).
+    pub fn set_internal_panel_shown(&mut self, id: i32, shown: bool) {
+        self.panels_shown.insert(id, shown);
+    }
+
+    /// The first `<GUIConfig name="DockingManager">`, the one `feedDockingManager` reads.
+    fn docking_manager(&self) -> Option<usize> {
+        self.unknown_entries.iter().copied().find(|&node| {
+            self.source.element_name(node) == Some("GUIConfig")
+                && self.source.attribute(node, "name") == Some("DockingManager")
+        })
+    }
+
+    /// `PluginDlg` `dlg` of the source is the internal panel of command `id`.
+    fn is_internal_panel(&self, dlg: usize, id: i32) -> bool {
+        self.source.element_name(dlg) == Some("PluginDlg")
+            && self.source.attribute(dlg, "pluginName") == Some(INTERNAL_PANEL)
+            && self.source.int_attribute(dlg, "id", -1) == id
+    }
+
+    /// `DockingManager` as written, each set panel's `isVisible` changed; a set panel it does not
+    /// list is added before `ActiveTabs`, docked left (`curr="0"`, `DWS_DF_CONT_LEFT`,
+    /// `prev="-1"`). With no element to keep, one with `DockingManagerData`'s sizes
+    /// (`DMD_PANEL_WH_DEFAULT`, `Parameters.h:262, 304-307`).
+    fn write_docking_manager(&self, out: &mut Tree, parent: usize, source: Option<usize>) {
+        let yes_no = |shown: bool| if shown { "yes" } else { "no" };
+        let element = out.append_element(Some(parent), "GUIConfig");
+        let children: &[usize] = match source {
+            Some(node) => {
+                for (name, value) in self.source.attributes(node) {
+                    out.set_attribute(element, name, value);
+                }
+                self.source.children(node)
+            }
+            None => {
+                out.set_attribute(element, "name", "DockingManager");
+                for size in ["leftWidth", "rightWidth", "topHeight", "bottomHeight"] {
+                    out.set_attribute(element, size, "200");
+                }
+                &[]
+            }
+        };
+        let mut missing: Vec<(i32, bool)> = self
+            .panels_shown
+            .iter()
+            .filter(|&(&id, _)| {
+                !children
+                    .iter()
+                    .any(|&child| self.is_internal_panel(child, id))
+            })
+            .map(|(&id, &shown)| (id, shown))
+            .collect();
+        let mut add_missing = |out: &mut Tree| {
+            for (id, shown) in missing.drain(..) {
+                let dlg = out.append_element(Some(element), "PluginDlg");
+                out.set_attribute(dlg, "pluginName", INTERNAL_PANEL);
+                out.set_attribute(dlg, "id", &id.to_string());
+                out.set_attribute(dlg, "curr", "0");
+                out.set_attribute(dlg, "prev", "-1");
+                out.set_attribute(dlg, "isVisible", yes_no(shown));
+            }
+        };
+        for &child in children {
+            if self.source.element_name(child) == Some("ActiveTabs") {
+                add_missing(out);
+            }
+            let copy = out.append_copy(element, &self.source, child);
+            let set = self
+                .panels_shown
+                .iter()
+                .find(|&(&id, _)| self.is_internal_panel(child, id));
+            if let Some((_, &shown)) = set {
+                out.set_attribute(copy, "isVisible", yes_no(shown));
+            }
+        }
+        add_missing(out);
+    }
+
     /// `writeColumnEditorSettings` (`Parameters.cpp:5554-5644`).
     fn write_column_editor(&self, out: &mut Tree, root: usize) {
         use crate::column_editor::{Base, Leading};
@@ -1727,8 +1832,16 @@ impl Config {
                     }
                     self.write_extra_children(out, gui, entry.name);
                 }
+                let docking = self.docking_manager();
                 for &node in &self.unknown_entries {
-                    out.append_copy(element, &self.source, node);
+                    if Some(node) == docking && !self.panels_shown.is_empty() {
+                        self.write_docking_manager(out, element, Some(node));
+                    } else {
+                        out.append_copy(element, &self.source, node);
+                    }
+                }
+                if docking.is_none() && !self.panels_shown.is_empty() {
+                    self.write_docking_manager(out, element, None);
                 }
             }
         }
@@ -1983,6 +2096,11 @@ const EFFECTS: &[(&str, &str)] = &[
 /// Effects of single fields, before their entry's: the fields Tessera applies, and how
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "multiInst",
+        Some("folderAsWorkspace"),
+        "applied: under `-nosession`, Folder as Workspace reopens at launch only when `yes` (FAW-CONFIG-2)",
+    ),
     (
         "Print",
         Some("headerLeft"),
@@ -2313,6 +2431,93 @@ mod tests {
                 < written.find("<GUIConfigs").expect("gui"),
             "added after ProjectPanels: {written}"
         );
+    }
+
+    /// `DockingManager`'s internal panels: an `isVisible="yes"` `PluginDlg` of
+    /// [`INTERNAL_PANEL`] with the command's id is shown (`feedDockingManager`,
+    /// `Parameters.cpp:7454-7468`; any other value, plugin or id is not); a panel set this run is
+    /// written in place, one the element lacks is added before `ActiveTabs`, and with no
+    /// element one is added with Notepad++'s default sizes; unset, the element is kept as written.
+    #[test]
+    fn docking_manager_keeps_and_sets_internal_panels() {
+        const FAW: i32 = 44085;
+        let file = br#"<NotepadPlus><GUIConfigs><GUIConfig name="DockingManager" leftWidth="328" rightWidth="200" topHeight="200" bottomHeight="436" k="v"><FloatingWindow cont="4" x="1" y="2" width="3" height="4" /><PluginDlg pluginName="Notepad++::InternalFunction" id="44085" curr="1" prev="-1" isVisible="yes" /><PluginDlg pluginName="Other.dll" id="44085" curr="0" prev="-1" isVisible="no" /><ActiveTabs cont="0" activeTab="-1" /></GUIConfig></GUIConfigs></NotepadPlus>"#;
+        let config = Config::parse(file).expect("parse");
+        assert!(config.internal_panel_shown(FAW));
+        assert!(!config.internal_panel_shown(44070));
+        let kept = String::from_utf8(config.to_bytes()).expect("utf-8");
+        assert!(
+            kept.contains(r#"<PluginDlg pluginName="Notepad++::InternalFunction" id="44085" curr="1" prev="-1" isVisible="yes" />"#),
+            "{kept}"
+        );
+
+        let mut closed = config.clone();
+        closed.set_internal_panel_shown(FAW, false);
+        let written = String::from_utf8(closed.to_bytes()).expect("utf-8");
+        assert_eq!(
+            written,
+            kept.replace(
+                r#"id="44085" curr="1" prev="-1" isVisible="yes""#,
+                r#"id="44085" curr="1" prev="-1" isVisible="no""#
+            ),
+            "only that attribute changes"
+        );
+        assert!(
+            !Config::parse(written.as_bytes())
+                .expect("again")
+                .internal_panel_shown(FAW)
+        );
+
+        // A panel the element does not list goes before ActiveTabs.
+        let mut map = config.clone();
+        map.set_internal_panel_shown(44070, true);
+        let written = String::from_utf8(map.to_bytes()).expect("utf-8");
+        let at = |needle: &str| {
+            written
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} in {written}"))
+        };
+        assert!(at(r#"id="44070" curr="0" prev="-1" isVisible="yes""#) < at("<ActiveTabs"));
+        let again = Config::parse(written.as_bytes()).expect("again");
+        assert!(again.internal_panel_shown(44070) && again.internal_panel_shown(FAW));
+
+        // No element: one with the default sizes.
+        let mut fresh = Config::default();
+        assert!(!fresh.internal_panel_shown(FAW));
+        assert!(
+            !String::from_utf8(fresh.to_bytes())
+                .expect("utf-8")
+                .contains("DockingManager")
+        );
+        fresh.set_internal_panel_shown(FAW, true);
+        let written = String::from_utf8(fresh.to_bytes()).expect("utf-8");
+        assert!(
+            written.contains(r#"<GUIConfig name="DockingManager" leftWidth="200" rightWidth="200" topHeight="200" bottomHeight="200">"#),
+            "{written}"
+        );
+        assert!(
+            Config::parse(written.as_bytes())
+                .expect("again")
+                .internal_panel_shown(FAW)
+        );
+
+        // Only "yes" is shown, only the internal panel's entry counts.
+        for dlg in [
+            r#"<PluginDlg pluginName="Notepad++::InternalFunction" id="44085" isVisible="true" />"#,
+            r#"<PluginDlg pluginName="Notepad++::InternalFunction" id="44086" isVisible="yes" />"#,
+            r#"<PluginDlg pluginName="Other.dll" id="44085" isVisible="yes" />"#,
+            r#"<PluginDlg id="44085" isVisible="yes" />"#,
+        ] {
+            let file = format!(
+                r#"<NotepadPlus><GUIConfigs><GUIConfig name="DockingManager">{dlg}</GUIConfig></GUIConfigs></NotepadPlus>"#
+            );
+            assert!(
+                !Config::parse(file.as_bytes())
+                    .expect("parse")
+                    .internal_panel_shown(FAW),
+                "{dlg}"
+            );
+        }
     }
 
     #[test]

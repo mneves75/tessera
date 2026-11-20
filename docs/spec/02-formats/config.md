@@ -137,7 +137,12 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   RGI_Emoji_Tag_Sequence; `npp_core::symbols::in_emoji_tag_sequence`). Only that list is exempt,
   not every well-formed subdivision code (UTS #51 Annex C): any code drawn invisibly could spell
   hidden text behind the flag, as `abcdef` would, so every other tag run stays labelled.
-- `DockingManager` is kept as written: Tessera has no docking panels to write it from.
+- `DockingManager` is kept as written, except Folder as Workspace's `PluginDlg`
+  (`pluginName="Notepad++::InternalFunction"`, `id="44085"`): a run that launched the panel sets
+  its `isVisible` at exit, or adds the entry before `ActiveTabs` (or the whole element, with
+  Notepad++'s default sizes of 200) when the file lacks it (FAW-CONFIG-2 in
+  [07-panels.md](../07-panels.md); `insertDockingParamNode`, `Parameters.cpp:8384-8420`). Tessera
+  has no other docking panels to write the rest from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.
 
@@ -338,7 +343,7 @@ field changes in Tessera.
 | multiInst | `clipboardHistory` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
 | multiInst | `documentList` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
 | multiInst | `characterPanel` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
-| multiInst | `folderAsWorkspace` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `folderAsWorkspace` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | applied: under `-nosession`, Folder as Workspace reopens at launch only when `yes` (FAW-CONFIG-2) |
 | multiInst | `projectPanels` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
 | multiInst | `documentMap` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
 | multiInst | `fuctionList` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |

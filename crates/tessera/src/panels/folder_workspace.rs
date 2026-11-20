@@ -295,6 +295,46 @@ pub(crate) fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
     }
 }
 
+/// `IDM_VIEW_FILEBROWSER` (`menuCmdID.h:366`): the command, and the `id` of the panel's
+/// `PluginDlg` in config.xml's `DockingManager`.
+const PANEL_ID: i32 = 44085;
+
+/// At launch, after the session (`Notepad_plus_Window.cpp:311-318`, the `_internalFuncIDs` of
+/// `Notepad_plus.cpp:897-933`): a panel open at the last exit (its `PluginDlg` in
+/// `DockingManager` has `isVisible="yes"`) is launched again with config.xml's `<FileBrowser>`,
+/// as View > Folder as Workspace's first launch does. Under `-nosession` only when Preferences'
+/// "Panel state and -nosession" keeps Folder as Workspace's (`multiInst` `folderAsWorkspace`,
+/// `_fileBrowserKeepState`, :904-923). A window whose panel is launched already keeps it.
+pub(crate) fn reopen_at_launch(cx: &mut App) {
+    let Some(config) = cx
+        .try_global::<crate::preferences::Preferences>()
+        .map(|preferences| &preferences.config)
+    else {
+        return;
+    };
+    let kept = config.value("multiInst", Some("folderAsWorkspace")) == Some("yes");
+    if !config.internal_panel_shown(PANEL_ID) || (crate::lifecycle::no_session(cx) && !kept) {
+        return;
+    }
+    let Some(window) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+    else {
+        return;
+    };
+    let reopened = window.update(cx, |multi, window, cx| {
+        multi.workspace().update(cx, |workspace, cx| {
+            if !launched(workspace, cx) {
+                toggle(workspace, window, cx);
+            }
+        })
+    });
+    if let Err(error) = reopened {
+        log::error!("reopening Folder as Workspace: {error:#}");
+    }
+}
+
 /// Whether the panel was launched in this run (Notepad++'s `_pFileBrowser` is set): shown by
 /// View > Folder as Workspace, given a folder, or filled by a session.
 pub(crate) fn launched(workspace: &Workspace, cx: &App) -> bool {
@@ -435,9 +475,10 @@ pub(crate) fn browser(workspace: &Workspace, cx: &App) -> Option<FileBrowser> {
 
 /// At quit, `saveFileBrowserParam` (Notepad_plus.cpp:1048-1058, NppBigSwitch.cpp:2972): the
 /// panel of the front window that launched it this run goes to config.xml's `<FileBrowser>`,
+/// and whether it is open to its `DockingManager` `PluginDlg` (`saveDockingParams`, :1061-1150),
 /// written at exit with the other preferences through the settings door. A run that never
-/// launched the panel leaves config.xml's roots as they were. `-nosession` changes nothing here,
-/// as in Notepad++.
+/// launched the panel leaves both as they were. `-nosession` keeps the roots' write, as in
+/// Notepad++, and leaves `DockingManager` as read (Parameters.cpp:7636-7650, 8295-8298).
 pub(crate) fn before_quit(cx: &mut App) {
     let state = cx
         .windows()
@@ -447,16 +488,21 @@ pub(crate) fn before_quit(cx: &mut App) {
         .flat_map(|multi| multi.workspaces().cloned().collect::<Vec<_>>())
         .find_map(|workspace| {
             let workspace = workspace.read(cx);
+            let shown = super::is_shown::<FolderPanel>(workspace, cx);
             launched(workspace, cx)
                 .then(|| browser(workspace, cx))
                 .flatten()
+                .map(|state| (state, shown))
         });
-    if let Some(state) = state
+    let no_session = crate::lifecycle::no_session(cx);
+    if let Some((state, shown)) = state
         && cx.has_global::<crate::preferences::Preferences>()
     {
-        cx.global_mut::<crate::preferences::Preferences>()
-            .config
-            .file_browser = Some(state);
+        let config = &mut cx.global_mut::<crate::preferences::Preferences>().config;
+        config.file_browser = Some(state);
+        if !no_session {
+            config.set_internal_panel_shown(PANEL_ID, shown);
+        }
     }
 }
 

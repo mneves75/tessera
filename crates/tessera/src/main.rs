@@ -295,6 +295,8 @@ fn main() -> anyhow::Result<()> {
                         cx.update(|cx| lifecycle::restore_at_launch(keep_active, cx))
                             .await;
                     }
+                    // Notepad_plus_Window.cpp:311-318: the panels after the session.
+                    cx.update(panels::folder_workspace::reopen_at_launch);
                     cx.update(|cx| commands::apply_command_line(&command_line, cx))
                 }
                 Err(error) => log::error!("open failed: {error:#}"),
