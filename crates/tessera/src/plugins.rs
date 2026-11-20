@@ -3,8 +3,10 @@
 //! Tessera's notifications reach it, and its host calls are answered here on the main thread.
 //! Plugins Admin enables, disables and removes plugins.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -235,8 +237,9 @@ pub(crate) struct Plugins {
     /// `open_abs_path` and removed at its answer: the buffer made for one is that run's from its
     /// first moment, so the window while Zed shows its tab is closed to other plugins (red team
     /// P1, ownership). One record per request, so a request that finishes never takes another's
-    /// with it (final review 3).
-    pending: HashMap<u64, Opening>,
+    /// with it (final review 3). Each record is removed by its request's [`Recorded`] guard, on
+    /// every way the request ends, and with its run when the run stops.
+    pending: Rc<RefCell<HashMap<u64, Opening>>>,
     /// The last request number [`Plugins::pending`] gave.
     requests: u64,
     /// The buffers each run's allowed `openFile` reached, whoever opened them first: Allow once
@@ -270,6 +273,28 @@ struct Opening {
     /// closed when the open reached another file than the one allowed, never one the user
     /// already had open (final review 2).
     made: Option<EntityId>,
+}
+
+/// An `openFile` request's record in [`Plugins::pending`], removed when this guard goes: at the
+/// request's answer, or when its task ends any other way (a closed window, a dropped task),
+/// so no record outlives its request (security review of 65bac90). It reaches the map through
+/// its own handle, never through the app, so it can drop while the app is borrowed.
+struct Recorded {
+    pending: Rc<RefCell<HashMap<u64, Opening>>>,
+    request: u64,
+}
+
+impl Recorded {
+    /// Removes the record now, returning it; `None` when its run stopped meanwhile.
+    fn take(&self) -> Option<Opening> {
+        self.pending.borrow_mut().remove(&self.request)
+    }
+}
+
+impl Drop for Recorded {
+    fn drop(&mut self) {
+        self.take();
+    }
 }
 
 /// Whose a buffer is ([`Plugins::marks`]).
@@ -354,6 +379,14 @@ impl Plugins {
     fn forget(&mut self, folder: &str) {
         self.approved.retain(|(allowed, _), _| allowed != folder);
         self.granted.retain(|(allowed, _), _| allowed != folder);
+        self.drop_openings(folder);
+    }
+
+    /// Ends the `openFile` records of `folder`'s runs: a stopped run opens nothing.
+    fn drop_openings(&mut self, folder: &str) {
+        self.pending
+            .borrow_mut()
+            .retain(|_, opening| opening.run.0 != folder);
     }
 
     /// The stamp of the save or reload that last ended `path`'s claims; 0 before any.
@@ -394,7 +427,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         watched_buffers: HashSet::new(),
         approved: HashMap::new(),
         marks: HashMap::new(),
-        pending: HashMap::new(),
+        pending: Rc::default(),
         requests: 0,
         granted: HashMap::new(),
         prompting: HashSet::new(),
@@ -508,12 +541,13 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
     let id = buffer.entity_id();
     // Every request pending at the buffer's path, as given or canonical, oldest first.
     let mut openers: Vec<(u64, Opening)> = Vec::new();
-    if !plugins.pending.is_empty()
+    if !plugins.pending.borrow().is_empty()
         && let Some(path) = path_of(buffer, cx).map(PathBuf::from)
     {
         let real = std::fs::canonicalize(&path).ok();
         openers = plugins
             .pending
+            .borrow()
             .iter()
             .filter(|(_, opening)| opening.path == path || Some(&opening.path) == real.as_ref())
             .map(|(request, opening)| (*request, opening.clone()))
@@ -535,11 +569,13 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
         None => None,
     };
     cx.update_global::<Plugins, _>(|plugins, _| {
+        let mut pending = plugins.pending.borrow_mut();
         for (request, _) in &openers {
-            if let Some(opening) = plugins.pending.get_mut(request) {
+            if let Some(opening) = pending.get_mut(request) {
                 opening.made = Some(id);
             }
         }
+        drop(pending);
         match owner {
             Some(owner) => {
                 plugins.marks.insert(id, owner);
@@ -873,6 +909,7 @@ fn failed(folder: &str, why: String, cx: &mut App) {
         if let Some(slot) = plugins.slot(folder) {
             slot.run = Run::Failed(why.clone());
         }
+        plugins.drop_openings(folder);
     });
     // Its keys go with it (red team P3).
     crate::keymap::load(cx);
@@ -1368,11 +1405,15 @@ fn open_file(
                     stamp,
                     made: None,
                 };
-                plugins.pending.insert(plugins.requests, opening);
-                Some(plugins.requests)
+                let request = plugins.requests;
+                plugins.pending.borrow_mut().insert(request, opening);
+                Some(Recorded {
+                    pending: plugins.pending.clone(),
+                    request,
+                })
             })
         });
-        let request = match request {
+        let recorded = match request {
             Ok(Some(request)) => request,
             Ok(None) => {
                 plugin.respond(id, Err(ended()));
@@ -1428,7 +1469,7 @@ fn open_file(
                     .as_ref()
                     .is_some_and(|buffer| file_identity(buffer, cx) == Some(expected));
                 let (made, fresh) = cx.update_global::<Plugins, _>(|plugins, _| {
-                    let opening = plugins.pending.remove(&request);
+                    let opening = recorded.take();
                     let fresh = plugins.ended_at(&path) == stamp;
                     if let Some(buffer) = buffer.as_ref().filter(|_| same) {
                         if fresh {
@@ -1454,6 +1495,7 @@ fn open_file(
                                 .is_some_and(|buffer| buffer.entity_id() == made)
                                 && !plugins
                                     .pending
+                                    .borrow()
                                     .values()
                                     .any(|other| other.made == Some(made))
                         });

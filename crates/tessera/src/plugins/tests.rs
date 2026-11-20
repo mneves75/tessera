@@ -1012,6 +1012,62 @@ async fn concurrent_opens_of_one_file_keep_each_requests_tab(cx: &mut TestAppCon
     assert_eq!(users, 0, "no tab of the file is the user's");
 }
 
+/// Final review 3, security review of 65bac90 (T2): an `openFile` record ends with its request on
+/// every path. A window closed between the record and the open's end leaves no record, grant or
+/// approval behind, and a run that stops mid-open leaves no record either.
+#[gpui::test]
+async fn an_open_that_never_answers_leaves_no_record(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let (_second_folder, _, second, _) =
+        crate::tests::one_document("second.txt", b"second window\n", cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let first = booted.window;
+    let cx = &mut booted.cx;
+    let no_record = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.global::<Plugins>().pending.borrow().is_empty())
+    };
+
+    // The window the open runs in closes while it waits before Zed's open.
+    activate(second, cx);
+    let release = hold_the_next_open(cx);
+    let held = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow for this session");
+    until(cx, "upper's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    assert!(!no_record(cx), "the request is recorded");
+    second
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("window");
+    activate(first, cx);
+    release.send(()).ok();
+    let answer = answered(cx, held);
+    assert!(answer["error"].is_string(), "{answer}");
+    assert!(no_record(cx), "the closed window's request left its record");
+    assert!(nothing_granted(cx), "nothing was granted");
+
+    // A run that crashes while its open waits: its record goes with it.
+    let release = hold_the_next_open(cx);
+    // Its answer never comes: the run is killed below.
+    let _unanswered = running(cx, "other").expect("running").message(
+        json!({"call": "openFile", "params": {"path": secret}}),
+        Duration::from_secs(30),
+    );
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    until(cx, "other's open to wait", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().open.is_none())
+    });
+    assert!(!no_record(cx), "the request is recorded");
+    running(cx, "other").expect("running").kill("test");
+    until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
+    assert!(no_record(cx), "the stopped run left its record");
+    cx.simulate_prompt_answer("OK");
+    drop(release);
+}
+
 /// Final review 3, plugins (T2): two runs opening two files at once each get the tab of the file
 /// they were allowed, and a third plugin reads neither.
 #[gpui::test]
@@ -1157,7 +1213,7 @@ async fn a_fifo_swapped_in_after_consent_never_reaches_zed(cx: &mut TestAppConte
         "{refused}"
     );
     assert!(!tab_on(window, &secret, cx), "Zed opened nothing");
-    let pending = cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty());
+    let pending = cx.update(|_, cx| cx.global::<Plugins>().pending.borrow().is_empty());
     assert!(pending, "no open was started");
 }
 
@@ -1257,6 +1313,7 @@ async fn another_plugin_cannot_read_a_document_while_it_opens(cx: &mut TestAppCo
                     let pending = cx
                         .global::<Plugins>()
                         .pending
+                        .borrow()
                         .values()
                         .any(|opening| opening.path == Path::new(&wanted));
                     watching.borrow_mut().push(("pending", Ok(json!(pending))));
@@ -2062,7 +2119,7 @@ async fn a_consent_answered_after_its_run_stopped_opens_nothing(cx: &mut TestApp
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(
-        cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty()),
+        cx.update(|_, cx| cx.global::<Plugins>().pending.borrow().is_empty()),
         "an open was started for the stopped run"
     );
     let opened = window
@@ -2151,7 +2208,7 @@ async fn an_unanswered_prompt_fails_the_call(cx: &mut TestAppContext) {
         })
         .expect("window");
     assert!(
-        cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty())
+        cx.update(|_, cx| cx.global::<Plugins>().pending.borrow().is_empty())
             && !opened.iter().any(|path| Path::new(path) == secret),
         "a late answer opened it: {opened:?}"
     );
