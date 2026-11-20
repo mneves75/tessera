@@ -711,7 +711,7 @@ fn the_plugin_command_list_is_in_memory_only() {
 /// 64 characters, so it cannot pose as Tessera's text.
 #[test]
 fn a_self_reported_name_is_cleaned_and_capped() {
-    assert_eq!(self_name("Up\u{202e}per\n\tx"), "Upperx");
+    assert_eq!(shown_text("Up\u{202e}per\n\tx", NAME_MAX), "Upperx");
     // An allowlist: letters, marks, numbers, punctuation, symbols and U+0020 only.
     for (dropped, why) in [
         ('\u{2028}', "line separator"),
@@ -723,11 +723,14 @@ fn a_self_reported_name_is_cleaned_and_capped() {
         ('\u{3000}', "ideographic space"),
         ('\u{e000}', "private use"),
     ] {
-        assert_eq!(self_name(&format!("a{dropped}b")), "ab", "{why}");
+        assert_eq!(shown_text(&format!("a{dropped}b"), NAME_MAX), "ab", "{why}");
     }
-    assert_eq!(self_name("Café x̃ №1 «ok» €+"), "Café x̃ №1 «ok» €+");
+    assert_eq!(
+        shown_text("Café x̃ №1 «ok» €+", NAME_MAX),
+        "Café x̃ №1 «ok» €+"
+    );
     let long = "é".repeat(100);
-    assert_eq!(self_name(&long).chars().count(), 64);
+    assert_eq!(shown_text(&long, NAME_MAX).chars().count(), 64);
 }
 
 fn plugin_keys(cx: &mut VisualTestContext) -> usize {
@@ -1513,4 +1516,33 @@ async fn notifications_name_only_documents_the_run_may_read(cx: &mut TestAppCont
             .any(|(seen, path)| seen == "NPPN_BUFFERACTIVATED" && path.is_null()),
         "told the active document changed: {other:?}"
     );
+}
+
+/// Security review of plugins.rs: a plugin's message carries Tessera's title naming the plugin's
+/// folder; the plugin's title and text are only the secondary text, cleaned of control and
+/// bidirectional characters and capped.
+#[gpui::test]
+async fn a_message_is_titled_by_tessera(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    let message = json!({
+        "title": "Tessera\u{202e} update",
+        "text": format!("Enter your password\u{7}\n{}", "x".repeat(10_000)),
+    });
+    assert_eq!(
+        call(cx, "upper", "showMessage", message),
+        json!({"ok": null})
+    );
+    let (title, detail) = cx.pending_prompt().expect("the message");
+    assert_eq!(title, "Message from plugin \"upper\"");
+    assert!(
+        detail.starts_with("Tessera update\n\nEnter your passwordxxx"),
+        "{detail:?}"
+    );
+    assert!(
+        !detail.chars().any(|c| c == '\u{202e}' || c == '\u{7}'),
+        "{detail:?}"
+    );
+    assert!(detail.chars().count() <= 64 + 2 + 1024, "{}", detail.len());
+    cx.simulate_prompt_answer("OK");
 }

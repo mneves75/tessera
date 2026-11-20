@@ -886,10 +886,15 @@ fn host_call(
             return;
         }
         HostCall::ShowMessage { title, text } => {
-            let title = if title.is_empty() {
-                name.to_owned()
+            // The title is Tessera's, naming the folder the user installed; what the plugin
+            // wrote is only the secondary text, cleaned and capped (security review).
+            let heading = format!("Message from plugin \"{}\"", shown_text(folder, NAME_MAX));
+            let title = shown_text(&title, NAME_MAX);
+            let text = shown_text(&text, MESSAGE_MAX);
+            let detail = if title.is_empty() {
+                text
             } else {
-                title
+                format!("{title}\n\n{text}")
             };
             // One dialog per run at a time (main session decision 6, 2026-11-19); answered at
             // once, so a message left open does not run out the plugin's deadline.
@@ -902,7 +907,8 @@ fn host_call(
                     cx.update_global::<Plugins, _>(|plugins, _| {
                         plugins.messages.insert(run.clone())
                     });
-                    let shown = window.prompt(PromptLevel::Info, &title, Some(&text), &["OK"], cx);
+                    let shown =
+                        window.prompt(PromptLevel::Info, &heading, Some(&detail), &["OK"], cx);
                     cx.spawn(async move |_, cx| {
                         shown.await.ok();
                         cx.update(|cx| {
@@ -1041,7 +1047,7 @@ fn open_file(
             Some(&format!(
                 "{}\n\nIt calls itself \"{}\".",
                 path.display(),
-                self_name(name)
+                shown_text(name, NAME_MAX)
             )),
             &["Allow once", "Allow for this session", "Deny"],
             cx,
@@ -1136,10 +1142,16 @@ fn open_file(
     .detach();
 }
 
-/// A plugin's own name as a prompt's secondary text (red team P1, spoofing): an allowlist of
-/// letters, marks, numbers, punctuation, symbols and the plain space, so no control, format,
-/// separator or other space character survives; at most 64 characters.
-fn self_name(name: &str) -> String {
+/// The most characters of a plugin's name, folder or message title [`shown_text`] keeps.
+const NAME_MAX: usize = 64;
+/// The most characters of a plugin's message text [`shown_text`] keeps.
+const MESSAGE_MAX: usize = 1024;
+
+/// Text a plugin controls, shown in a prompt (red team P1, spoofing): an allowlist of letters,
+/// marks, numbers, punctuation, symbols and the plain space, so no control (a line break
+/// included), format (bidirectional overrides among them), separator or other space character
+/// survives; at most `max` characters.
+fn shown_text(name: &str, max: usize) -> String {
     use unicode_general_category::{GeneralCategory as G, get_general_category};
     let shown = |c: char| {
         c == ' '
@@ -1169,7 +1181,7 @@ fn self_name(name: &str) -> String {
                     | G::OtherSymbol
             )
     };
-    name.chars().filter(|&c| shown(c)).take(64).collect()
+    name.chars().filter(|&c| shown(c)).take(max).collect()
 }
 
 /// The one refusal of a call on a document the plugin may not touch.
