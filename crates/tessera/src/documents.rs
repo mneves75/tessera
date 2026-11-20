@@ -488,6 +488,9 @@ struct Document {
     /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
     /// Tessera's own write. Only that reload may keep the format Tessera wrote.
     watched: bool,
+    /// Its latest own write that landed: what the document was bound to just before it, and
+    /// whether it was a Save As to another path ([`Documents::last_write`]).
+    last_write: Option<LastWrite>,
     /// Notepad++'s language for the document (ADR 0017), which decides its colours; Zed's
     /// `Language` is only the mapped built-in. A reload keeps it (`Buffer.cpp:1097`).
     language: LangType,
@@ -497,6 +500,16 @@ struct Document {
     /// The language was picked from the Language menu, so a new name does not decide it again
     /// (LANG-USER-1, `_hasLangBeenSetFromMenu`, `Buffer.cpp:349`).
     picked: bool,
+}
+
+/// A document's latest own write that landed ([`Documents::last_write`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LastWrite {
+    /// The file the document was bound to just before the write; `None` while it was unbound.
+    pub(crate) before: Option<NodeIdentity>,
+    /// A Save As whose path is not the one the document had: the document moves to another file
+    /// the user chose.
+    pub(crate) elsewhere: bool,
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -1195,6 +1208,14 @@ impl Documents {
                 &written.binding,
             );
         }
+        let before = match document.binding.as_ref().map(|bound| &bound.binding) {
+            Some(FileBinding::File { file, .. }) => Some(*file),
+            _ => None,
+        };
+        document.last_write = Some(LastWrite {
+            before,
+            elsewhere: ticket.save_as && ticket.from.as_deref() != Some(ticket.path.as_path()),
+        });
         if document.path.as_deref() == Some(ticket.path.as_path()) {
             document.place = place.clone();
             document.binding = Some(written.clone());
@@ -1289,6 +1310,11 @@ impl Documents {
     /// own file.
     pub(crate) fn copy_binding(&self, copy: &Copy) -> Option<FileBinding> {
         self.binding_of(copy.buffer)
+    }
+
+    /// `buffer`'s document's latest own write that landed, if any.
+    pub(crate) fn last_write(&self, buffer: EntityId) -> Option<LastWrite> {
+        self.lock().documents.get(&buffer)?.last_write
     }
 
     /// What `buffer`'s document is bound to (K1): its own latest adopted read or landed write,
@@ -1583,6 +1609,7 @@ impl Documents {
         let written = previous.and_then(|document| document.written.clone());
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
         let queued = previous.map_or_else(Vec::new, |document| document.queued.clone());
+        let last_write = previous.and_then(|document| document.last_write);
         // A save that landed after this read keeps its binding and place.
         let (place, binding) = match previous {
             Some(document) if !newer(document.binding.as_ref(), &read.binding) => {
@@ -1624,6 +1651,7 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                last_write,
                 language,
                 user_name,
                 picked,
@@ -1748,6 +1776,7 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                last_write: None,
                 language: LangType::Text,
                 user_name: String::new(),
                 picked: false,

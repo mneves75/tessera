@@ -630,6 +630,54 @@ async fn a_reload_onto_another_file_loses_the_grant(cx: &mut TestAppContext) {
     });
     let read = call(cx, "upper", "getText", json!({}));
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+
+    // A Save after that writes over the other file: the lost grant stays lost.
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+    let saving = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+    });
+    until(cx, "the save", |cx| {
+        buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
+    });
+    let _ = saving;
+    assert_eq!(std::fs::read_to_string(&secret).expect("saved"), "xswapped in");
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+}
+
+/// Final review, finding 6 (follow-up): the user's Save As to another path moves the document to
+/// a file the user chose, which the plugin was never allowed: its claim on the document goes.
+#[gpui::test]
+async fn save_as_elsewhere_takes_the_document_from_the_plugin(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    let chosen = booted.home.join("chosen.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, |workspace, cx| active_buffer(workspace, cx))
+        .expect("the opened document");
+    let saving = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_item(workspace::SaveIntent::SaveAs, window, cx)
+    });
+    cx.run_until_parked();
+    let to = chosen.clone();
+    cx.simulate_new_path_selection(move |_| Some(to));
+    until(cx, "the Save As", |cx| {
+        cx.update(|_, cx| path_of(&buffer, cx)) == Some(chosen.to_string_lossy().into_owned())
+    });
+    let _ = saving;
+    assert_eq!(std::fs::read_to_string(&chosen).expect("saved"), "allowed");
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
 }
 
 /// Final review, finding 6 (follow-up): before any consent the path is only looked at (lstat),

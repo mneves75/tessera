@@ -196,8 +196,12 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   `not allowed`, so a plugin learns nothing about the path
   (`open_file_refuses_what_is_not_a_regular_file_before_asking`). The run that opened a
   document, and every run granted it, keep it only while the document is bound to the allowed
-  file: the document's own Save moves the identity to the file it wrote, and a reload onto
-  another file put at the path takes it away (`a_reload_onto_another_file_loses_the_grant`).
+  file: the document's own Save moves the identity to the file it wrote, but only from the file
+  allowed (a claim already lost stays lost; `Documents::last_write` keeps the document's
+  binding from just before the write), and a reload onto another file put at the path takes it
+  away (`a_reload_onto_another_file_loses_the_grant`). A Save As to another path is the user's
+  new file: every run's claim on the document goes
+  (`save_as_elsewhere_takes_the_document_from_the_plugin`).
 - `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit, select in or fold the active
   document in memory, and runs them on that document's editor: a command Zed performs is called
   on the editor entity the gate checked, never dispatched to the focused element (Undo with the

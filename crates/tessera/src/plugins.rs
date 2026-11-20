@@ -564,22 +564,43 @@ fn broadcast(notification: &Notification, about: Option<&Entity<Buffer>>, cx: &A
     }
 }
 
-/// The document's own Save binds it to the file it wrote, a new one (safe_save swaps it in): the
-/// run that opened it, and every run granted it, keep it (final review 6).
+/// The document's own Save binds it to the file it wrote, a new one (safe_save swaps it in). A
+/// run's claim follows only from the file it was allowed: one the document had already lost
+/// before the write (a reload onto another file) stays lost. A Save As to another path is a file
+/// the user chose, never allowed to any plugin: every run's claim on the document goes
+/// (final review 6).
 fn follow_save(buffer: &Entity<Buffer>, cx: &mut App) {
-    let Some(written) = file_identity(buffer, cx) else {
+    let id = buffer.entity_id();
+    let Some(last) = crate::documents::global(cx).and_then(|documents| documents.last_write(id))
+    else {
         return;
     };
-    let id = buffer.entity_id();
+    let written = file_identity(buffer, cx);
     if !cx.has_global::<Plugins>() {
         return;
     }
     cx.update_global::<Plugins, _>(|plugins, _| {
-        if let Some(Owner::Run(_, allowed)) = plugins.marks.get_mut(&id) {
+        if last.elsewhere {
+            if matches!(plugins.marks.get(&id), Some(Owner::Run(..))) {
+                plugins.marks.remove(&id);
+            }
+            for granted in plugins.granted.values_mut() {
+                granted.remove(&id);
+            }
+            return;
+        }
+        let (Some(before), Some(written)) = (last.before, written) else {
+            return;
+        };
+        if let Some(Owner::Run(_, allowed)) = plugins.marks.get_mut(&id)
+            && *allowed == before
+        {
             *allowed = written;
         }
         for granted in plugins.granted.values_mut() {
-            if let Some(allowed) = granted.get_mut(&id) {
+            if let Some(allowed) = granted.get_mut(&id)
+                && *allowed == before
+            {
                 *allowed = written;
             }
         }
