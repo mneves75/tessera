@@ -62,7 +62,11 @@ pub struct FunctionListPanel {
     /// Search text and sort per document, kept across switches (`addInStateArray`,
     /// panel:89-121, restored at :318-334).
     states: HashMap<String, (String, bool)>,
-    marked: Option<Vec<usize>>,
+    /// The selected row: its path among the shown items of parse `generation`.
+    marked: Option<(u64, Vec<usize>)>,
+    /// Raised each time a parse lands, so a row, a click or a selection from an earlier tree is
+    /// told from the current one (FL-PANEL-3).
+    generation: u64,
     active: bool,
     position: DockPosition,
     parsing: Task<()>,
@@ -109,6 +113,7 @@ impl FunctionListPanel {
             sorted: false,
             states: HashMap::new(),
             marked: None,
+            generation: 0,
             active: false,
             position: DockPosition::Right,
             parsing: Task::ready(()),
@@ -191,6 +196,8 @@ impl FunctionListPanel {
                 .update(cx, |panel, cx| {
                     if let Some(parsed) = parsed {
                         panel.parsed = parsed;
+                        panel.generation += 1;
+                        panel.marked = None;
                         panel.stale = false;
                     }
                     cx.notify();
@@ -234,9 +241,15 @@ impl FunctionListPanel {
             .saturating_sub(1)
     }
 
+    /// Selects the caret's entry (`markEntry`, panel:374-436); rows from before a running parse
+    /// are not selected.
     fn mark(&mut self, offset: usize, cx: &mut Context<Self>) {
+        if self.stale {
+            return;
+        }
         let caret = self.line_of(offset);
-        self.marked = fl::mark(&self.shown(cx), caret, |pos| self.line_of(pos));
+        self.marked = fl::mark(&self.shown(cx), caret, |pos| self.line_of(pos))
+            .map(|path| (self.generation, path));
         cx.notify();
     }
 
@@ -257,10 +270,23 @@ impl FunctionListPanel {
         items
     }
 
-    /// `openSelection` (panel:480-505): a leaf with a position moves the caret there and
-    /// centers it; the root and class nodes do nothing.
-    pub(crate) fn open(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        let (false, true, Some(pos)) = (self.stale, item.leaf, item.pos) else {
+    /// Whether a row of parse `generation` can act: it is from the tree on screen and no parse
+    /// is running (FL-PANEL-3).
+    fn live(&self, generation: u64) -> bool {
+        !self.stale && generation == self.generation
+    }
+
+    /// `openSelection` (panel:480-505): a leaf of parse `generation` with a position moves the
+    /// caret there and centers it; the root and class nodes, and rows of any other parse, do
+    /// nothing.
+    pub(crate) fn open(
+        &mut self,
+        generation: u64,
+        item: &Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (true, true, Some(pos)) = (self.live(generation), item.leaf, item.pos) else {
             return;
         };
         let Some(editor) = self.editor.as_ref().and_then(WeakEntity::upgrade) else {
@@ -279,12 +305,36 @@ impl FunctionListPanel {
         });
     }
 
-    /// Enter on the list (panel:543-549): the selected row jumps.
+    /// A click on a row of parse `generation` selects it and focuses the list; a double click
+    /// jumps (panel:532-534). A row of another parse, or any row while a parse runs, refuses
+    /// the click.
+    fn click(
+        &mut self,
+        generation: u64,
+        path: &[usize],
+        item: &Item,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.live(generation) {
+            return;
+        }
+        self.marked = Some((generation, path.to_vec()));
+        window.focus(&self.focus, cx);
+        if click_count >= 2 {
+            self.open(generation, item, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Enter on the list (panel:543-549): the selected row jumps, if it was selected in the tree
+    /// on screen.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut rows = Vec::new();
         self.rows(&self.shown(cx), 1, &mut Vec::new(), &mut rows);
         if let Some(row) = rows.into_iter().find(|row| row.marked) {
-            self.open(&row.item, window, cx);
+            self.open(self.generation, &row.item, window, cx);
         }
     }
 
@@ -294,7 +344,9 @@ impl FunctionListPanel {
             out.push(Row {
                 item: item.clone(),
                 depth,
-                marked: self.marked.as_deref() == Some(path.as_slice()),
+                marked: self.marked.as_ref().is_some_and(|(generation, marked)| {
+                    *generation == self.generation && marked == path
+                }),
                 path: path.clone(),
             });
             self.rows(&item.children, depth + 1, path, out);
@@ -399,6 +451,7 @@ impl Render for FunctionListPanel {
         let mut rows = Vec::new();
         self.rows(&self.shown(cx), 1, &mut Vec::new(), &mut rows);
         let selected = cx.theme().colors().element_selected;
+        let generation = self.generation;
         v_flex()
             .key_context("FunctionList")
             .track_focus(&self.focus)
@@ -463,20 +516,27 @@ impl Render for FunctionListPanel {
                             .debug_selector(move || format!("fl-row-{ix}"))
                             .pl(px(12. * row.depth as f32))
                             .when(row.marked, |this| this.bg(selected))
+                            // A stale row keeps the list's container from taking focus too.
+                            .when(self.stale, |this| {
+                                this.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                            })
                             .child(
                                 Label::new(row.item.label.clone())
                                     .size(LabelSize::Small)
                                     .when(self.stale, |label| label.color(Color::Disabled)),
                             )
-                            // A click selects; a double click jumps (panel:532-534).
                             .on_click(cx.listener(
                                 move |panel, event: &gpui::ClickEvent, window, cx| {
-                                    panel.marked = Some(path.clone());
-                                    window.focus(&panel.focus, cx);
-                                    if event.click_count() >= 2 {
-                                        panel.open(&item, window, cx);
-                                    }
-                                    cx.notify();
+                                    panel.click(
+                                        generation,
+                                        &path,
+                                        &item,
+                                        event.click_count(),
+                                        window,
+                                        cx,
+                                    )
                                 },
                             ))
                     })),
@@ -626,9 +686,10 @@ mod tests {
             editor.insert(moved, window, cx);
         });
         let before = caret(&editor, cx);
+        let old = panel.read_with(cx, |panel, _| panel.generation);
         panel.update_in(cx, |panel, window, cx| {
             panel.reload(window, cx);
-            panel.open(&zeta, window, cx);
+            panel.open(old, &zeta, window, cx);
         });
         assert_eq!(caret(&editor, cx), before, "the old row does not jump");
 
@@ -639,10 +700,104 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        // A row kept from the old tree still does nothing once the new one lands.
+        panel.update_in(cx, |panel, window, cx| panel.open(old, &zeta, window, cx));
+        assert_eq!(caret(&editor, cx), before);
         let zeta = panel.read_with(cx, |panel, cx| panel.shown(cx)[1].clone());
-        panel.update_in(cx, |panel, window, cx| panel.open(&zeta, window, cx));
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open(panel.generation, &zeta, window, cx)
+        });
         let text = format!("{moved}{SOURCE}");
         assert_eq!(caret(&editor, cx), text.find("zeta").expect("in the text"));
+    }
+
+    /// FL-PANEL-3: while a reparse runs, a click on a row of the previous parse neither selects
+    /// nor focuses, so Enter after the new parse lands never jumps to the row now at that index.
+    #[gpui::test]
+    async fn enter_after_a_reparse_never_jumps_by_index(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, panel, mut cx) = shown_list(cx).await;
+        let cx = &mut cx;
+        // Rows: Point, move, zeta, alpha; alpha is at [2].
+        let alpha = panel.read_with(cx, |panel, cx| panel.shown(cx)[2].clone());
+        assert_eq!(alpha.label, "alpha()");
+        // A new function before zeta puts zeta at [2].
+        let at = SOURCE.find("def zeta").expect("in the source");
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(at)..MultiBufferOffset(at)])
+            });
+            editor.insert("def aaa():\n    pass\n\n", window, cx);
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(0)])
+            });
+        });
+        cx.run_until_parked();
+        let old = panel.read_with(cx, |panel, _| panel.generation);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.reload(window, cx);
+            panel.click(old, &[2], &alpha, 1, window, cx);
+            assert!(
+                !panel.focus.is_focused(window),
+                "a stale click does not focus"
+            );
+        });
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if panel.read_with(cx, |p, _| !p.stale) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle(cx), cx)
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(caret(&editor, cx), 0, "nothing jumps");
+    }
+
+    /// FL-PANEL-3: a mouse click or double click on a row while a parse runs neither selects,
+    /// focuses the list nor jumps.
+    #[gpui::test]
+    async fn a_stale_row_refuses_the_mouse(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, panel, mut cx) = shown_list(cx).await;
+        let cx = &mut cx;
+        editor.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx)
+        });
+        // The parse would land as soon as an event parks the executor; the flag stands for it.
+        panel.update(cx, |panel, cx| {
+            panel.marked = None;
+            panel.stale = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let zeta = cx.debug_bounds("fl-row-2").expect("zeta's row").center();
+        let start = caret(&editor, cx);
+        let none = gpui::Modifiers::default();
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: zeta,
+                modifiers: none,
+                button: gpui::MouseButton::Left,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: zeta,
+                modifiers: none,
+                button: gpui::MouseButton::Left,
+                click_count,
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(caret(&editor, cx), start, "nothing jumps");
+        assert!(
+            panel.read_with(cx, |p, _| p.marked.is_none()),
+            "nothing selected"
+        );
+        let focused = panel.update_in(cx, |p, window, cx| p.focus.contains_focused(window, cx));
+        assert!(!focused, "the list takes no focus");
     }
 
     /// FL-PANEL-4: a single click on a row selects it and leaves the caret; a double click
@@ -759,7 +914,9 @@ mod tests {
 
         // A click on "zeta()" puts the caret at its name.
         let zeta = panel.read_with(cx, |panel, cx| panel.shown(cx)[1].clone());
-        panel.update_in(cx, |panel, window, cx| panel.open(&zeta, window, cx));
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open(panel.generation, &zeta, window, cx)
+        });
         cx.run_until_parked();
         let caret = editor.update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);

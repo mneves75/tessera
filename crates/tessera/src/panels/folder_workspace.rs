@@ -1,7 +1,7 @@
 //! Folder as Workspace (07-panels, FAW-*): Zed's project panel, one root per folder added, inside
-//! a guard that refuses the actions that delete files, undo file operations or run git. Every
-//! action it leaves goes through Tessera's `Fs` wrapper (`crate::fs`). Sources: `fileBrowser.cpp`
-//! (`fb:`) and `NppCommands.cpp` at v8.9.9.
+//! a guard that refuses the actions that delete files, undo file operations or run git; the
+//! vendored panel itself moves, copies, renames and creates no entry (FAW-MOVE-1). Sources:
+//! `fileBrowser.cpp` (`fb:`) and `NppCommands.cpp` at v8.9.9.
 
 use std::{
     any::TypeId,
@@ -207,13 +207,20 @@ impl Focusable for FolderPanel {
 
 impl Render for FolderPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let dragged = self.dragged.clone();
-        // A drag's payload is private to GPUI; its moves hand it over, so the last one is kept.
+        let (moved, exited) = (self.dragged.clone(), self.dragged.clone());
+        // A drag's payload is private to GPUI; its moves over the panel hand it over, so the last
+        // one is kept. It is cleared when the drag leaves the panel or the window (a cancel) and
+        // taken by the drop, so a later drop never opens a finished drag's files.
         div()
             .size_full()
             .on_drag_move::<ExternalPaths>(move |event, _, cx| {
-                *dragged.borrow_mut() = event.drag(cx).paths().to_vec();
+                *moved.borrow_mut() = if event.bounds.contains(&event.event.position) {
+                    event.drag(cx).paths().to_vec()
+                } else {
+                    Vec::new()
+                };
             })
+            .on_file_drop_exit(move |_, _, _| exited.borrow_mut().clear())
             .child(Guard {
                 refused: self.refused.clone(),
                 inner: self.inner.clone(),
@@ -589,6 +596,215 @@ mod tests {
         );
     }
 
+    /// Every file and folder under `root` with each file's bytes, sorted.
+    fn tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read_dir") {
+                let path = entry.expect("entry").path();
+                let relative = path.strip_prefix(root).expect("inside").to_path_buf();
+                if path.is_dir() {
+                    pending.push(path);
+                    found.push((relative, None));
+                } else {
+                    found.push((relative, Some(std::fs::read(&path).expect("read"))));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    enum Step {
+        Select(&'static str),
+        Action(&'static str),
+        Type(&'static str),
+        FinderPaths,
+    }
+
+    /// FAW-MOVE-1: no project-panel action moves, copies, renames or creates an entry, whichever
+    /// way it is reached by name: Notepad++'s FileBrowser has no such command (fb:400-448).
+    #[gpui::test]
+    async fn no_project_panel_action_changes_the_folder(cx: &mut gpui::TestAppContext) {
+        use Step::*;
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let base = folder.path().canonicalize().expect("canonical");
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("a")).expect("mkdir");
+        std::fs::create_dir_all(root.join("b")).expect("mkdir");
+        let file = root.join("a").join("x.txt");
+        std::fs::write(&file, "x\n").expect("write");
+        let finder = base.join("finder.txt");
+        std::fs::write(&finder, "from Finder\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &file).await;
+        let cx = &mut cx;
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FolderPanel>(cx))
+            .expect("the panel is registered");
+        let inner = panel.read_with(cx, |p, _| p.inner().clone());
+        let before = tree(&root);
+
+        let cases: &[(&str, &[Step])] = &[
+            (
+                "Cut, Paste",
+                &[
+                    Select("a/x.txt"),
+                    Action("Cut"),
+                    Select("b"),
+                    Action("Paste"),
+                ],
+            ),
+            (
+                "Copy, Paste",
+                &[
+                    Select("a/x.txt"),
+                    Action("Copy"),
+                    Select("b"),
+                    Action("Paste"),
+                ],
+            ),
+            (
+                "Duplicate",
+                &[
+                    Select("a/x.txt"),
+                    Action("Duplicate"),
+                    Action("menu::Confirm"),
+                ],
+            ),
+            (
+                "Rename",
+                &[
+                    Select("a/x.txt"),
+                    Action("Rename"),
+                    Type("renamed.txt"),
+                    Action("menu::Confirm"),
+                ],
+            ),
+            (
+                "New File",
+                &[
+                    Select("a"),
+                    Action("NewFile"),
+                    Type("new.txt"),
+                    Action("menu::Confirm"),
+                ],
+            ),
+            (
+                "New Folder",
+                &[
+                    Select("a"),
+                    Action("NewDirectory"),
+                    Type("new"),
+                    Action("menu::Confirm"),
+                ],
+            ),
+            (
+                "Paste from Finder",
+                &[FinderPaths, Select("b"), Action("Paste")],
+            ),
+        ];
+        for (name, steps) in cases {
+            for step in *steps {
+                match step {
+                    Select(relative) => {
+                        let path = project
+                            .read_with(cx, |p, cx| p.find_project_path(root.join(relative), cx))
+                            .expect("inside the root");
+                        inner.update_in(cx, |inner, window, cx| {
+                            inner.select_path_for_test(path, cx);
+                            window.focus(&inner.focus_handle(cx), cx);
+                        });
+                    }
+                    Action(action) => {
+                        let full = if action.contains("::") {
+                            action.to_string()
+                        } else {
+                            format!("project_panel::{action}")
+                        };
+                        let action = cx
+                            .update(|_, cx| cx.build_action(&full, None))
+                            .expect("a linked action");
+                        cx.update(|window, cx| window.dispatch_action(action, cx));
+                    }
+                    Type(text) => cx.simulate_input(text),
+                    FinderPaths => cx.update(|_, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem {
+                            entries: vec![gpui::ClipboardEntry::ExternalPaths(
+                                gpui::ExternalPaths([finder.clone()].into_iter().collect()),
+                            )],
+                        })
+                    }),
+                }
+                cx.run_until_parked();
+            }
+            // A move lands on the real file system after the executor parks.
+            for _ in 0..30 {
+                cx.run_until_parked();
+                if cx.has_pending_prompt() {
+                    cx.simulate_prompt_answer("Replace");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(tree(&root), before, "{name} changed the folder");
+        }
+    }
+
+    /// FAW-DROP-1: a Finder drag that leaves the window leaves nothing behind, so a later drag of
+    /// a row dropped on the panel opens nothing.
+    #[gpui::test]
+    async fn a_cancelled_finder_drag_opens_nothing_later(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let base = folder.path().canonicalize().expect("canonical");
+        let root = base.join("root");
+        let kept = root.join("a").join("b").join("kept.txt");
+        std::fs::create_dir_all(root.join("a").join("b")).expect("mkdir");
+        std::fs::write(&kept, "kept\n").expect("write");
+        let finder = base.join("finder.txt");
+        std::fs::write(&finder, "from Finder\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &kept).await;
+        let cx = &mut cx;
+        let a = cx
+            .debug_bounds("project_panel_path_component_a")
+            .expect("the folded row is rendered")
+            .center();
+        let b = cx
+            .debug_bounds("project_panel_path_component_b")
+            .expect("the folded row is rendered")
+            .center();
+
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position: a,
+            paths: gpui::ExternalPaths([finder.clone()].into_iter().collect()),
+        });
+        cx.simulate_event(gpui::FileDropEvent::Pending { position: b });
+        cx.simulate_event(gpui::FileDropEvent::Exited);
+        cx.run_until_parked();
+
+        // A row dragged from `b` and dropped on `a`.
+        let none = gpui::Modifiers::default();
+        let left = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(b, left, none);
+        cx.simulate_mouse_move(b + gpui::point(gpui::px(0.), gpui::px(20.)), left, none);
+        cx.simulate_mouse_move(a, left, none);
+        cx.simulate_mouse_up(a, left, none);
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        let opened: Vec<_> = workspace.read_with(cx, |w, cx| {
+            w.items(cx)
+                .filter_map(|item| item.project_path(cx))
+                .filter_map(|path| project.read(cx).absolute_path(&path, cx))
+                .collect()
+        });
+        assert!(!opened.contains(&finder), "opened {opened:?}");
+    }
+
     /// Opens a window, adds `root` to Folder as Workspace and draws it once `listed` is scanned.
     async fn open_root(
         cx: &mut gpui::TestAppContext,
@@ -624,8 +840,9 @@ mod tests {
         (workspace, cx)
     }
 
-    /// FAW-MENU-1: a folder's context menu lists no entry Tessera refuses (Trash, Delete, Undo,
-    /// Redo) and no Open in Terminal, which does nothing without a terminal; Rename stays.
+    /// FAW-MENU-1, FAW-MOVE-1: a folder's context menu lists no entry Tessera refuses (Trash,
+    /// Delete, Undo, Redo), none that moves, copies, renames or creates an entry, and no Open in
+    /// Terminal, which does nothing without a terminal; Copy Path stays.
     #[gpui::test]
     async fn the_context_menu_shows_no_dead_entry(cx: &mut gpui::TestAppContext) {
         let app_state = crate::tests::real_app_state(cx);
@@ -650,7 +867,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(
-            cx.debug_bounds("MENU_ITEM-Rename").is_some(),
+            cx.debug_bounds("MENU_ITEM-Copy Path").is_some(),
             "the menu is open"
         );
         for dead in [
@@ -659,6 +876,13 @@ mod tests {
             "MENU_ITEM-Undo",
             "MENU_ITEM-Redo",
             "MENU_ITEM-Open in Terminal",
+            "MENU_ITEM-New File",
+            "MENU_ITEM-New Folder",
+            "MENU_ITEM-Cut",
+            "MENU_ITEM-Copy",
+            "MENU_ITEM-Duplicate",
+            "MENU_ITEM-Paste",
+            "MENU_ITEM-Rename",
         ] {
             assert!(cx.debug_bounds(dead).is_none(), "{dead}");
         }

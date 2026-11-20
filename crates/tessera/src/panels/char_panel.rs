@@ -87,9 +87,11 @@ impl CharacterPanel {
     }
 }
 
-/// Replaces the selection with one break written as `eol` whatever the document's EOL mode, as
-/// `insertChar`'s `SCI_ADDTEXT` adds the byte itself (ansiCharPanel.cpp:163-194, CHAR-INS-2):
-/// Zed's buffer holds LF breaks only, so the break goes in as an edit of the Notepad++ view.
+/// Replaces every selection with one break written as `eol` whatever the document's EOL mode,
+/// as `insertChar`'s `SCI_ADDTEXT` adds the byte itself (ansiCharPanel.cpp:163-194, CHAR-INS-2)
+/// and as typed text goes to every selection: Zed's buffer holds LF breaks only, so the breaks go
+/// in as one edit of the Notepad++ view, and every caret follows its byte. A locked editor (Edit ›
+/// Read-Only, or an encoding reinterpretation in progress) takes nothing, as typing does not.
 /// `false` when the editor shows no document Tessera keeps a format for.
 fn insert_break(editor: &Entity<Editor>, eol: Eol, window: &mut Window, cx: &mut App) -> bool {
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
@@ -101,38 +103,61 @@ fn insert_break(editor: &Entity<Editor>, eol: Eol, window: &mut Window, cx: &mut
     let Some((Some(format), _)) = documents.format_of(&buffer, cx) else {
         return false;
     };
-    let (start, end) = {
-        let editor = editor.read(cx);
+    if editor.read(cx).read_only(cx) {
+        return true;
+    }
+    // Zed keeps the selections sorted and disjoint.
+    let ranges: Vec<(usize, usize)> = editor.update(cx, |editor, cx| {
+        let display = editor.display_snapshot(cx);
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let selection = editor.selections.newest_anchor();
-        let (a, b) = (
-            selection.start.to_offset(&snapshot).0,
-            selection.end.to_offset(&snapshot).0,
-        );
-        (a.min(b), a.max(b))
+        editor
+            .selections
+            .all_anchors(&display)
+            .iter()
+            .map(|selection| {
+                let (a, b) = (
+                    selection.start.to_offset(&snapshot).0,
+                    selection.end.to_offset(&snapshot).0,
+                );
+                (a.min(b), a.max(b))
+            })
+            .collect()
+    });
+    // Where offset `at` of the old text lands: each selection wholly before it is replaced by
+    // one byte.
+    let moved = |at: usize| {
+        ranges
+            .iter()
+            .filter(|&&(_, end)| end <= at)
+            .fold(at, |at, &(start, end)| at - (end - start) + 1)
     };
     let mode = format.eol.unwrap_or(Eol::Unix);
     let mut exceptions: Vec<(usize, Eol)> = format
         .exceptions
         .iter()
-        .filter(|&&(at, _)| at < start || at >= end)
-        .map(|&(at, ending)| {
-            (
-                if at >= end {
-                    at - (end - start) + 1
-                } else {
-                    at
-                },
-                ending,
-            )
+        .filter(|&&(at, _)| !ranges.iter().any(|&(start, end)| start <= at && at < end))
+        .map(|&(at, ending)| (moved(at), ending))
+        .collect();
+    // Each new break sits where its selection started, after the earlier selections' breaks.
+    let breaks: Vec<usize> = ranges
+        .iter()
+        .scan(0usize, |removed, &(start, end)| {
+            let at = start - *removed;
+            *removed += end - start;
+            Some(at)
         })
+        .enumerate()
+        .map(|(earlier, at)| at + earlier)
         .collect();
     if eol != mode {
-        exceptions.push((start, eol));
+        exceptions.extend(breaks.iter().map(|&at| (at, eol)));
     }
     exceptions.sort_by_key(|&(at, _)| at);
     let applied = Applied {
-        edits: vec![(start..end, "\n".to_owned())],
+        edits: ranges
+            .iter()
+            .map(|&(start, end)| (start..end, "\n".to_owned()))
+            .collect(),
         exceptions,
     };
     let based_on = buffer.read(cx).text_snapshot();
@@ -141,9 +166,11 @@ fn insert_break(editor: &Entity<Editor>, eol: Eol, window: &mut Window, cx: &mut
         return true;
     }
     editor.update(cx, |editor, cx| {
-        let after = MultiBufferOffset(start + 1);
         editor.change_selections(Default::default(), window, cx, |s| {
-            s.select_ranges([after..after])
+            s.select_ranges(breaks.iter().map(|&at| {
+                let after = MultiBufferOffset(at + 1);
+                after..after
+            }))
         });
     });
     true
@@ -385,6 +412,72 @@ mod tests {
                 .0
         });
         assert_eq!(caret, 1, "the caret follows the byte");
+    }
+
+    /// CHAR-INS-2: with several selections, the break byte replaces each, as typed text does,
+    /// each a lone CR, and every caret follows its byte.
+    #[gpui::test]
+    async fn a_break_byte_goes_to_every_selection(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, panel, mut cx) = shown_panel(cx, "xyz\n").await;
+        let cx = &mut cx;
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([
+                    MultiBufferOffset(0)..MultiBufferOffset(0),
+                    MultiBufferOffset(1)..MultiBufferOffset(2),
+                ])
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        panel.update_in(cx, |p, window, cx| {
+            p.insert(b'\r', Column::Character, window, cx)
+        });
+        cx.run_until_parked();
+        let buffer = editor.read_with(cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().expect("one buffer")
+        });
+        let documents = cx.update(|_, cx| crate::documents::global(cx).expect("the registry"));
+        let format = cx
+            .update(|_, cx| documents.format_of(&buffer, cx))
+            .and_then(|(format, _)| format)
+            .expect("a format");
+        assert_eq!(
+            editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "\nx\nz\n"
+        );
+        let mac = npp_core::doc::Eol::Mac;
+        assert_eq!(
+            format.exceptions,
+            [(0, mac), (2, mac)],
+            "each break a lone CR"
+        );
+        let carets = editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor
+                .selections
+                .all_anchors(&editor.display_snapshot(cx))
+                .iter()
+                .map(|s| s.head().to_offset(&snapshot).0)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(carets, [1, 3], "every caret follows its byte");
+    }
+
+    /// CHAR-INS-2: while the editor is locked (an encoding reinterpretation sets the lock),
+    /// neither a break byte nor another character goes in.
+    #[gpui::test]
+    async fn a_locked_editor_takes_no_character(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, panel, mut cx) = shown_panel(cx, "xy\n").await;
+        let cx = &mut cx;
+        select(&editor, 0..1, cx);
+        editor.update(cx, |editor, _| editor.set_read_only(true));
+        for &byte in b"\rA" {
+            panel.update_in(cx, |p, window, cx| {
+                p.insert(byte, Column::Character, window, cx)
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(editor.read_with(cx, |editor, cx| editor.text(cx)), "xy\n");
     }
 
     /// CHAR-INS-3: a click selects a row; Enter inserts its character (ansiCharPanel.cpp:123-135).

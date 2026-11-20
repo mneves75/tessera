@@ -383,9 +383,13 @@ impl Search<'_> {
     /// `searchInTarget` with the function list's flags. A pattern Boost refuses finds nothing:
     /// the negative return ends every loop that reads it (fp:403, :481, :548, :596, :641).
     ///
-    /// Each search spends the bytes it covered, from `from` to the match's end or to `to`, and at
-    /// least one; once the budget is spent or cancelled every search finds nothing, which ends
-    /// every loop, and the parse reports [`Stopped`].
+    /// The budget is checked before the search runs: a search whose range (and at least one
+    /// byte) is more than the bytes left never runs, so no search can read past the budget, and
+    /// a spent budget searches nothing. A search that runs spends the bytes it covered, from
+    /// `from` to the match's end or to `to`, and at least one, so the bytes also bound how many
+    /// searches run; Boost's own state limit bounds the steps of each. Once the budget is spent
+    /// or cancelled every search finds nothing, which ends every loop, and the parse reports
+    /// [`Stopped`].
     fn find(&mut self, pattern: &str, from: usize, to: usize) -> Option<Range<usize>> {
         if self.stopped.is_some() {
             return None;
@@ -397,6 +401,18 @@ impl Search<'_> {
             self.stopped = Some(Stopped::Cancelled);
             return None;
         }
+        let span = |end: usize| {
+            u64::try_from(end.saturating_sub(from))
+                .unwrap_or(u64::MAX)
+                .max(1)
+        };
+        // A narrower target would change what the regex sees (`$`, lookahead), so a range the
+        // budget cannot cover is not searched at all.
+        if span(to) > self.bytes_left {
+            self.bytes_left = 0;
+            self.stopped = Some(Stopped::OverBudget);
+            return None;
+        }
         let flags = FindFlags {
             dot_matches_newline: true,
             ..FindFlags::default()
@@ -406,16 +422,7 @@ impl Search<'_> {
             .find(pattern, from as isize, to as isize, flags)
             .ok()
             .flatten();
-        let reached = hit.as_ref().map_or(to, |hit| hit.end);
-        let cost = u64::try_from(reached.saturating_sub(from))
-            .unwrap_or(u64::MAX)
-            .max(1);
-        if cost > self.bytes_left {
-            self.bytes_left = 0;
-            self.stopped = Some(Stopped::OverBudget);
-            return None;
-        }
-        self.bytes_left -= cost;
+        self.bytes_left -= span(hit.as_ref().map_or(to, |hit| hit.end));
         hit
     }
 
@@ -1105,4 +1112,39 @@ pub fn mark(
     let mut best = None;
     walk(items, caret_line, &line_of, &mut Vec::new(), &mut best);
     best.map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn search(text: &str, bytes_left: u64) -> Search<'_> {
+        Search {
+            doc: SearchDocument::new(text),
+            text,
+            bytes_left,
+            entries: MAX_ENTRIES,
+            cancel: None,
+            stopped: None,
+        }
+    }
+
+    /// FL-RUN-6: the budget is checked before a search runs. A zero budget, or one smaller than
+    /// the search's range, runs no search at all: Boost never matched, so formatting fails.
+    #[test]
+    fn a_search_past_the_remaining_budget_never_runs() {
+        let text = format!("{}def a", " ".repeat(100));
+        for left in [0, 50] {
+            let mut search = search(&text, left);
+            assert_eq!(search.find("def", 0, text.len()), None);
+            assert_eq!(search.stopped, Some(Stopped::OverBudget));
+            assert!(
+                search.doc.format_all("$0").is_err(),
+                "searched with {left} left"
+            );
+        }
+        let mut search = search(&text, text.len() as u64);
+        assert_eq!(search.find("def", 0, text.len()), Some(100..103));
+        assert_eq!(search.bytes_left, (text.len() - 103) as u64);
+    }
 }

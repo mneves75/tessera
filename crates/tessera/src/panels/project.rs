@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use editor::Editor;
+use futures::channel::oneshot;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, Pixels,
     Point, PromptLevel, Subscription, Task, WeakEntity, Window, anchored, deferred, prelude::*, px,
@@ -91,6 +92,13 @@ struct Menu {
     _dismissed: Subscription,
 }
 
+/// A workspace file read and parsed, not yet in the tree.
+struct Loaded {
+    path: PathBuf,
+    projects: Vec<Folder>,
+    binding: FileBinding,
+}
+
 pub struct ProjectPanel<const N: usize> {
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
@@ -98,6 +106,8 @@ pub struct ProjectPanel<const N: usize> {
     file: Option<(PathBuf, FileBinding)>,
     projects: Vec<Folder>,
     dirty: bool,
+    /// Counts the edits, so Open Workspace sees one made after its question.
+    edits: u64,
     renaming: Option<(At, Entity<Editor>)>,
     menu: Option<Menu>,
     position: DockPosition,
@@ -111,6 +121,7 @@ impl<const N: usize> ProjectPanel<N> {
             file: None,
             projects: Vec::new(),
             dirty: false,
+            edits: 0,
             renaming: None,
             menu: None,
             position: DockPosition::Left,
@@ -133,30 +144,29 @@ impl<const N: usize> ProjectPanel<N> {
     }
 
     /// `openWorkSpace` (pp:341-389): reads the file through `safe_save` off the UI thread, at most
-    /// `MAX_FILE_BYTES` (PRJ-FMT-7), and replaces the tree; a file that is not a workspace, or is
-    /// cut short (PRJ-FMT-6), is refused and the tree stays. Only the workspace file is read:
-    /// none of the files it names opens, wherever its paths point (PRJ-FMT-3).
-    pub(crate) fn open_workspace(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<bool> {
-        let load = cx.background_spawn(async move {
+    /// `MAX_FILE_BYTES` (PRJ-FMT-7); a file that is not a workspace, or is cut short (PRJ-FMT-6),
+    /// is refused. Only the workspace file is read: none of the files it names opens, wherever
+    /// its paths point (PRJ-FMT-3).
+    fn load_workspace(path: PathBuf, cx: &mut Context<Self>) -> Task<Option<Loaded>> {
+        cx.background_spawn(async move {
             let (bytes, binding) =
                 safe_save::read_bound_at_most(&path, prj::MAX_FILE_BYTES).ok()?;
             let text = String::from_utf8_lossy(&bytes);
             let projects = prj::parse(&text, &path.to_string_lossy())?;
-            Some((path, projects, binding))
-        });
-        cx.spawn(async move |panel, cx| {
-            let Some((path, projects, binding)) = load.await else {
-                return false;
-            };
-            panel
-                .update(cx, |panel, cx| {
-                    panel.projects = projects;
-                    panel.file = Some((path, binding));
-                    panel.dirty = false;
-                    cx.notify();
-                })
-                .is_ok()
+            Some(Loaded {
+                path,
+                projects,
+                binding,
+            })
         })
+    }
+
+    /// Replaces the tree with a loaded workspace, dropping any unsaved edit: the caller has asked.
+    fn replace(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
+        self.projects = loaded.projects;
+        self.file = Some((loaded.path, loaded.binding));
+        self.dirty = false;
+        cx.notify();
     }
 
     /// `writeWorkSpace` (pp:416-468) to `path` through Tessera's file door (`crate::fs::FilesDoor`,
@@ -211,6 +221,7 @@ impl<const N: usize> ProjectPanel<N> {
 
     fn touch(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
+        self.edits += 1;
         cx.notify();
     }
 
@@ -357,35 +368,30 @@ impl<const N: usize> ProjectPanel<N> {
         cx.notify();
     }
 
+    /// `saveWorkspaceRequest`'s question (pp:935-962).
+    fn ask_to_save(&self, window: &mut Window, cx: &mut App) -> oneshot::Receiver<usize> {
+        window.prompt(
+            PromptLevel::Info,
+            "The current workspace was modified. Do you want to save the current project?",
+            None,
+            &["Yes", "No", "Cancel"],
+            cx,
+        )
+    }
+
     /// `IDM_PROJECT_OPENWS` (pp:1092-1114): with unsaved edits, `saveWorkspaceRequest`
     /// (pp:935-962) asks first: Yes saves (stopping if the save fails or is cancelled), No goes
-    /// on, Cancel stops before the file dialog. Then the chosen file replaces the tree.
+    /// on, Cancel stops before the file dialog. Then the chosen file replaces the tree, unless
+    /// the tree was edited after the question (during the dialog or the load): then the question
+    /// is asked again, and the tree is replaced only once those edits are saved or answered No.
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let question = self.dirty.then(|| {
-            window.prompt(
-                PromptLevel::Info,
-                "The current workspace was modified. Do you want to save the current project?",
-                None,
-                &["Yes", "No", "Cancel"],
-                cx,
-            )
-        });
+        let mut asked_at = self.edits;
+        let question = self.dirty.then(|| self.ask_to_save(window, cx));
         cx.spawn_in(window, async move |panel, cx| {
-            if let Some(question) = question {
-                match question.await {
-                    Ok(0) => {
-                        let Ok(saving) =
-                            panel.update_in(cx, |panel, window, cx| panel.save(false, window, cx))
-                        else {
-                            return;
-                        };
-                        if !saving.await {
-                            return;
-                        }
-                    }
-                    Ok(1) => {}
-                    _ => return,
-                }
+            if let Some(question) = question
+                && !Self::settle(question, &panel, cx).await
+            {
+                return;
             }
             let Ok(paths) = cx.update(|_, cx| {
                 cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -406,28 +412,70 @@ impl<const N: usize> ProjectPanel<N> {
             else {
                 return;
             };
-            let Ok(opening) = panel.update(cx, |panel, cx| panel.open_workspace(path.clone(), cx))
+            let Ok(loading) = panel.update(cx, |_, cx| Self::load_workspace(path.clone(), cx))
             else {
                 return;
             };
-            if opening.await {
+            let Some(loaded) = loading.await else {
+                panel
+                    .update_in(cx, |_, window, cx| {
+                        // pp:1092-1114
+                        let name = path.display().to_string();
+                        drop(window.prompt(
+                            PromptLevel::Warning,
+                            "The workspace could not be opened.\nIt seems the file to open is not a valid project file.",
+                            Some(&name),
+                            &["OK"],
+                            cx,
+                        ));
+                    })
+                    .ok();
                 return;
+            };
+            let mut loaded = Some(loaded);
+            loop {
+                let Ok(question) = panel.update_in(cx, |panel, window, cx| {
+                    if !panel.dirty || panel.edits == asked_at {
+                        if let Some(loaded) = loaded.take() {
+                            panel.replace(loaded, cx);
+                        }
+                        return None;
+                    }
+                    asked_at = panel.edits;
+                    Some(panel.ask_to_save(window, cx))
+                }) else {
+                    return;
+                };
+                let Some(question) = question else {
+                    return;
+                };
+                if !Self::settle(question, &panel, cx).await {
+                    return;
+                }
             }
-            panel
-                .update_in(cx, |_, window, cx| {
-                    // pp:1092-1114
-                    let name = path.display().to_string();
-                    drop(window.prompt(
-                        PromptLevel::Warning,
-                        "The workspace could not be opened.\nIt seems the file to open is not a valid project file.",
-                        Some(&name),
-                        &["OK"],
-                        cx,
-                    ));
-                })
-                .ok();
         })
         .detach();
+    }
+
+    /// Acts on the answer to `ask_to_save`: Yes saves, No goes on, Cancel stops. Resolves to
+    /// whether the caller goes on.
+    async fn settle(
+        question: oneshot::Receiver<usize>,
+        panel: &WeakEntity<Self>,
+        cx: &mut gpui::AsyncWindowContext,
+    ) -> bool {
+        match question.await {
+            Ok(0) => {
+                let Ok(saving) =
+                    panel.update_in(cx, |panel, window, cx| panel.save(false, window, cx))
+                else {
+                    return false;
+                };
+                saving.await
+            }
+            Ok(1) => true,
+            _ => false,
+        }
     }
 
     fn prompt_save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -755,6 +803,23 @@ impl<const N: usize> Panel for ProjectPanel<N> {
 mod tests {
     use super::*;
 
+    /// Loads `path` and replaces the tree with it, as Open Workspace does once it has asked.
+    fn open_workspace<const N: usize>(
+        _: &mut ProjectPanel<N>,
+        path: PathBuf,
+        cx: &mut Context<ProjectPanel<N>>,
+    ) -> Task<bool> {
+        let loading = ProjectPanel::<N>::load_workspace(path, cx);
+        cx.spawn(async move |panel, cx| {
+            let Some(loaded) = loading.await else {
+                return false;
+            };
+            panel
+                .update(cx, |panel, cx| panel.replace(loaded, cx))
+                .is_ok()
+        })
+    }
+
     fn labels<const N: usize>(
         panel: &Entity<ProjectPanel<N>>,
         cx: &mut gpui::VisualTestContext,
@@ -827,7 +892,7 @@ mod tests {
         let items =
             |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |w, cx| w.items(cx).count());
         let before = items(cx);
-        let opening = panel.update(cx, |p, cx| p.open_workspace(far.clone(), cx));
+        let opening = panel.update(cx, |p, cx| open_workspace(p, far.clone(), cx));
         assert!(opening.await);
         assert_eq!(
             labels(&panel, cx),
@@ -844,7 +909,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(items(cx), before, "no file the workspace names opens");
 
-        let opening = panel.update(cx, |p, cx| p.open_workspace(ws.clone(), cx));
+        let opening = panel.update(cx, |p, cx| open_workspace(p, ws.clone(), cx));
         assert!(opening.await);
         assert_eq!(labels(&panel, cx), ["site.workspace", "  Web", "    a.txt"]);
 
@@ -889,13 +954,13 @@ mod tests {
         );
         assert_eq!(labels(&panel, cx)[0], "site.workspace");
 
-        let opening = panel.update(cx, |p, cx| p.open_workspace(bad.clone(), cx));
+        let opening = panel.update(cx, |p, cx| open_workspace(p, bad.clone(), cx));
         assert!(!opening.await);
         // A file past the cap is refused before it is read (PRJ-FMT-7).
         let huge = dir.join("huge.workspace");
         let file = std::fs::File::create(&huge).expect("create");
         file.set_len(prj::MAX_FILE_BYTES + 1).expect("grow");
-        let opening = panel.update(cx, |p, cx| p.open_workspace(huge.clone(), cx));
+        let opening = panel.update(cx, |p, cx| open_workspace(p, huge.clone(), cx));
         assert!(!opening.await);
         assert_eq!(labels(&panel, cx)[1], "  Web");
 
@@ -941,7 +1006,7 @@ mod tests {
         let panel = workspace
             .read_with(cx, |w, cx| w.panel::<ProjectPanel<1>>(cx))
             .expect("registered");
-        let opening = panel.update(cx, |p, cx| p.open_workspace(ws.clone(), cx));
+        let opening = panel.update(cx, |p, cx| open_workspace(p, ws.clone(), cx));
         assert!(opening.await);
         panel.update(cx, |p, cx| p.new_folder(&[0], cx));
 
@@ -987,7 +1052,7 @@ mod tests {
         let panel = workspace
             .read_with(cx, |w, cx| w.panel::<ProjectPanel<1>>(cx))
             .expect("registered");
-        let opening = panel.update(cx, |p, cx| p.open_workspace(ws.clone(), cx));
+        let opening = panel.update(cx, |p, cx| open_workspace(p, ws.clone(), cx));
         assert!(opening.await);
         panel.update(cx, |p, cx| p.new_project(cx));
         let edited = ["one.workspace *", "  One", "  Project Name"];
@@ -1034,5 +1099,65 @@ mod tests {
             labels(&panel, cx),
             ["two.workspace", "  Two", "  Project Name"]
         );
+    }
+
+    /// PRJ-PANEL-5: an edit made after the question, while the chosen file loads, is never
+    /// dropped: the question is asked again, Cancel keeps the edit, and No replaces it.
+    #[gpui::test]
+    async fn an_edit_made_while_loading_is_asked_about(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let other = dir.join("two.workspace");
+        std::fs::write(
+            &other,
+            "<NotepadPlus><Project name=\"Two\" /></NotepadPlus>",
+        )
+        .expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        workspace.update_in(cx, |w, window, cx| {
+            super::super::toggle::<ProjectPanel<1>>(w, window, cx)
+        });
+        cx.run_until_parked();
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<ProjectPanel<1>>(cx))
+            .expect("registered");
+
+        // A clean tree asks nothing before the file dialog; the edit lands before the load.
+        panel.update_in(cx, |p, window, cx| p.prompt_open(window, cx));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        let chosen = other.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+        panel.update(cx, |p, cx| p.new_project(cx));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "asked about the edit");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(labels(&panel, cx), ["Workspace *", "  Project Name"]);
+
+        // Asked first and answered No; a second edit lands before the load: asked again.
+        panel.update_in(cx, |p, window, cx| p.prompt_open(window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        let chosen = other.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+        panel.update(cx, |p, cx| p.new_project(cx));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "asked again");
+        assert_eq!(labels(&panel, cx).len(), 3, "the edit is still there");
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert_eq!(labels(&panel, cx), ["two.workspace", "  Two"]);
     }
 }
