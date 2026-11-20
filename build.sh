@@ -53,9 +53,9 @@ toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")"
 cd "$repo"
 
 if [[ "$profile" == "release" ]]; then
-	rustup run "$toolchain" cargo build --release -p tessera -p tessera_cli
+	rustup run "$toolchain" cargo build --locked --release -p tessera -p tessera_cli
 else
-	rustup run "$toolchain" cargo build -p tessera -p tessera_cli
+	rustup run "$toolchain" cargo build --locked -p tessera -p tessera_cli
 fi
 binary="$CARGO_TARGET_DIR/$profile/tessera"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
