@@ -53,6 +53,7 @@ const PAYLOAD_LIMIT: usize = 1 << 32;
 
 /// One document's payload: its name in `backup/`, the text it holds and the document's format
 /// it was written in, which `session.xml` records (CFG-DEV-12).
+#[derive(Clone)]
 struct Payload {
     name: String,
     written: BufferSnapshot,
@@ -81,6 +82,9 @@ struct Lifecycle {
     payloads: Mutex<HashMap<EntityId, Payload>>,
     /// A snapshot is writing: a moment meanwhile is skipped, so no document gets two payloads.
     busy: AtomicBool,
+    /// Quit is checking and writing the session: no snapshot but quit's own registers a payload,
+    /// so the session it commits names exactly the payloads it read back.
+    quitting: AtomicBool,
     /// The command-line flag `-nosession`: no session is restored or written, and no snapshot
     /// taken. A later launch that hands files over sets it to its own (`set_no_session`).
     no_session: AtomicBool,
@@ -135,6 +139,7 @@ pub fn init(settings: PathBuf, no_session: bool, cx: &mut App) {
         dont_reopen: AtomicBool::new(false),
         payloads: Mutex::default(),
         busy: AtomicBool::new(false),
+        quitting: AtomicBool::new(false),
     })));
 }
 
@@ -157,7 +162,7 @@ pub fn no_session(cx: &App) -> bool {
 /// `snapshotBackupTiming` ms while snapshot mode is on. The setting is read at each turn, so a
 /// change in the Preferences dialog takes effect without a restart.
 pub fn start_timer(cx: &mut App) {
-    cx.spawn(async move |cx| {
+    let timer = cx.spawn(async move |cx| {
         loop {
             let period = cx.update(|cx| mode(cx).period);
             cx.background_executor().timer(period).await;
@@ -165,8 +170,20 @@ pub fn start_timer(cx: &mut App) {
                 log::error!("snapshot: {error:#}");
             }
         }
-    })
-    .detach();
+    });
+    cx.set_global(SnapshotTimer(Some(timer)));
+}
+
+/// The running timer of [`start_timer`]; dropping its task stops it.
+struct SnapshotTimer(Option<Task<()>>);
+
+impl Global for SnapshotTimer {}
+
+/// Stops the timer; whether one was running.
+fn stop_timer(cx: &mut App) -> bool {
+    cx.try_global::<SnapshotTimer>()
+        .is_some_and(|timer| timer.0.is_some())
+        && cx.global_mut::<SnapshotTimer>().0.take().is_some()
 }
 
 /// The timer moment of VIEW-SNAP-1: a snapshot, in snapshot mode only.
@@ -208,24 +225,34 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
         .map(|global| global.0.clone());
     cx.spawn(async move |cx| {
         let mut then = Some(then);
+        let mut timer_was_running = false;
         if mode.snapshot
             && let Some(lifecycle) = &lifecycle
         {
+            // Snapshots freeze: the timer stops and no other snapshot registers a payload until
+            // quit is cancelled.
+            timer_was_running = cx.update(stop_timer);
+            lifecycle.quitting.store(true, Ordering::SeqCst);
             for _ in 0..QUIT_ROUNDS {
                 while lifecycle.busy.load(Ordering::SeqCst) {
                     cx.background_executor()
                         .timer(Duration::from_millis(10))
                         .await;
                 }
-                if let Err(error) = cx.update(snapshot).await {
+                if let Err(error) = cx.update(|cx| take_snapshot(true, cx)).await {
                     log::error!("snapshot at quit: {error:#}");
                 }
-                if !cx.update(payloads_hold_every_text).await {
+                // The exact payloads the session below names: checked, read back and written.
+                let frozen = lock(&lifecycle.payloads).clone();
+                if !cx
+                    .update(|cx| payloads_hold_every_text(lifecycle, &frozen, cx))
+                    .await
+                {
                     break;
                 }
                 #[cfg(test)]
                 cx.update(tests::after_readback);
-                let session = cx.update(|cx| current_session(Some(lifecycle), cx));
+                let session = cx.update(|cx| current_session(Some((lifecycle, &frozen)), cx));
                 let disk = lifecycle.clone();
                 if let Err(error) = cx
                     .background_spawn(async move { write_session(&disk.root, session) })
@@ -235,7 +262,7 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                     break;
                 }
                 let held = cx.update(|cx| {
-                    let held = payloads_are_current(lifecycle, cx);
+                    let held = payloads_are_current(&frozen, cx);
                     if held && let Some(then) = then.take() {
                         then(cx);
                     }
@@ -256,6 +283,13 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 .collect()
         });
         if !workspace::prepare_windows_to_quit(&windows, cx).await {
+            // Cancelled: snapshots go on.
+            if let Some(lifecycle) = &lifecycle {
+                lifecycle.quitting.store(false, Ordering::SeqCst);
+            }
+            if timer_was_running {
+                cx.update(start_timer);
+            }
             return false;
         }
         if let (Some(session), Some(lifecycle)) = (session, &lifecycle) {
@@ -274,13 +308,12 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
     })
 }
 
-/// Whether every dirty document has a payload of its current version, as the session written
-/// names it.
-fn payloads_are_current(lifecycle: &Lifecycle, cx: &App) -> bool {
+/// Whether every dirty document has a payload in `payloads` of its current version and format,
+/// as the session written from them names it.
+fn payloads_are_current(payloads: &HashMap<EntityId, Payload>, cx: &App) -> bool {
     let Some(documents) = crate::documents::global(cx) else {
         return false;
     };
-    let payloads = lock(&lifecycle.payloads);
     open_buffers(cx).into_iter().all(|buffer| {
         !buffer.read(cx).has_unsaved_edits()
             || payloads
@@ -289,22 +322,23 @@ fn payloads_are_current(lifecycle: &Lifecycle, cx: &App) -> bool {
     })
 }
 
-/// Whether every dirty document has a payload of its current text whose bytes read back.
-fn payloads_hold_every_text(cx: &mut App) -> Task<bool> {
-    let (Some(lifecycle), Some(documents)) = (
-        cx.try_global::<GlobalLifecycle>()
-            .map(|global| global.0.clone()),
-        crate::documents::global(cx),
-    ) else {
+/// Whether every dirty document has a payload in `payloads` of its current text whose bytes
+/// read back.
+fn payloads_hold_every_text(
+    lifecycle: &Arc<Lifecycle>,
+    payloads: &HashMap<EntityId, Payload>,
+    cx: &mut App,
+) -> Task<bool> {
+    let Some(documents) = crate::documents::global(cx) else {
         return Task::ready(false);
     };
+    let lifecycle = lifecycle.clone();
     let mut expected = Vec::new();
     for buffer in open_buffers(cx) {
         let read = buffer.read(cx);
         if !read.has_unsaved_edits() {
             continue;
         }
-        let payloads = lock(&lifecycle.payloads);
         let Some(payload) = payloads
             .get(&buffer.entity_id())
             .filter(|payload| payload.holds(&buffer, &documents, cx))
@@ -512,8 +546,13 @@ struct Job {
 /// One snapshot moment: every dirty document changed since its payload gets its payload written,
 /// and every clean one loses its payload (`FileManager::backupCurrentBuffer`, `Buffer.cpp:1287-1434`,
 /// for every document per SES-EX-3). `session.xml` is rewritten when a payload was created or
-/// deleted, once the payloads it names are on disk.
+/// deleted, once the payloads it names are on disk. While quit runs, none is taken.
 pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
+    take_snapshot(false, cx)
+}
+
+/// [`snapshot`]; `for_quit` is quit's own, the only one taken while quit runs.
+fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
     let (Some(lifecycle), Some(documents)) = (
         cx.try_global::<GlobalLifecycle>()
             .map(|global| global.0.clone()),
@@ -521,6 +560,9 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
     ) else {
         return Task::ready(Ok(()));
     };
+    if !for_quit && lifecycle.quitting.load(Ordering::SeqCst) {
+        return Task::ready(Ok(()));
+    }
     if lifecycle.busy.swap(true, Ordering::SeqCst) {
         return Task::ready(Ok(()));
     }
@@ -623,7 +665,10 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
             }
         }
         let result = if changed {
-            let session = cx.update(|cx| current_session(Some(&lifecycle), cx));
+            let session = cx.update(|cx| {
+                let payloads = lock(&lifecycle.payloads).clone();
+                current_session(Some((&lifecycle, &payloads)), cx)
+            });
             let disk = lifecycle.clone();
             cx.background_spawn(async move { write_session(&disk.root, session) })
                 .await
@@ -699,14 +744,17 @@ fn views(cx: &App) -> Views {
 /// The current session (`getCurrentOpenedFiles`, `Notepad_plus.cpp:6588-6666`): the first pane of
 /// each window is the main view, any other the sub view, and an empty clean untitled document is
 /// left out. With more than one window every window's tabs are in it, so no payload is orphaned.
-fn current_session(lifecycle: Option<&Lifecycle>, cx: &mut App) -> Session {
+fn current_session(
+    payloads: Option<(&Lifecycle, &HashMap<EntityId, Payload>)>,
+    cx: &mut App,
+) -> Session {
     let mut session = Session::default();
     let Some(documents) = crate::documents::global(cx) else {
         return session;
     };
-    let none = Mutex::default();
-    let payloads = lock(lifecycle.map_or(&none, |lifecycle| &lifecycle.payloads));
-    let backup = lifecycle.map(|lifecycle| lifecycle.root.path().join(BACKUP));
+    let none = HashMap::new();
+    let backup = payloads.map(|(lifecycle, _)| lifecycle.root.path().join(BACKUP));
+    let payloads = payloads.map_or(&none, |(_, payloads)| payloads);
     for (panes, active_view) in views(cx) {
         for (index, (editors, active)) in panes.into_iter().enumerate() {
             let view = if index == 0 {
@@ -824,7 +872,15 @@ pub fn save_session(
     let lifecycle = cx
         .try_global::<GlobalLifecycle>()
         .map(|global| global.0.clone());
-    let mut session = current_session(lifecycle.as_deref(), cx);
+    let payloads = lifecycle
+        .as_deref()
+        .map(|lifecycle| (lifecycle, lock(&lifecycle.payloads).clone()));
+    let mut session = current_session(
+        payloads
+            .as_ref()
+            .map(|(lifecycle, payloads)| (*lifecycle, payloads)),
+        cx,
+    );
     session.file_browser = file_browser;
     match SessionFile::from(session).to_bytes() {
         Ok(bytes) => crate::fs::write_chosen(path, bytes, approved, cx),
@@ -3082,5 +3138,67 @@ mod tests {
             )]
         );
         assert_eq!(std::fs::read(&a).expect("a"), b"one\n");
+    }
+
+    /// Quit freezes snapshots: a timer snapshot that would register between quit's readback
+    /// and its session write is refused, so the session quit agrees on names a read-back
+    /// payload of every dirty document, the one edited at that moment included. The race
+    /// depends on the scheduler, so every seed of 64 runs (seed 4 failed before the freeze).
+    #[gpui::test(iterations = 64)]
+    async fn a_timer_snapshot_during_the_quit_is_refused(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n"), ("b.txt", b"b\n")], cx).await;
+        snapshots_on(cx);
+        append(&rig.buffer(0, cx), "two\n", cx);
+        let late = rig.buffer(1, cx);
+        AFTER_READBACK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |cx: &mut App| {
+                late.update(cx, |buffer, cx| {
+                    let end = buffer.len();
+                    buffer.edit([(end..end, "late\n")], None, cx);
+                });
+                moment(cx).detach();
+                false
+            }))
+        });
+        let session_file = rig.session_file();
+        let committed = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = committed.clone();
+        let quitting = cx.update(|cx| {
+            quit_then(
+                move |_| *into.borrow_mut() = Some(std::fs::read(&session_file).expect("session")),
+                cx,
+            )
+        });
+        assert!(unasked(quitting, cx), "the app may quit");
+        let bytes = committed.borrow_mut().take().expect("quit ran");
+        let session = SessionFile::parse(&bytes).expect("parses").session;
+        let b = rig.paths[1].to_string_lossy();
+        let entry = session
+            .main_view
+            .files
+            .iter()
+            .find(|entry| entry.file_name == b)
+            .expect("b in the session");
+        assert_eq!(
+            std::fs::read(&entry.backup_file_path).expect("b's payload"),
+            b"b\nlate\n"
+        );
+    }
+
+    /// A cancelled quit takes snapshots again: the moment after it writes a payload.
+    #[gpui::test]
+    async fn a_cancelled_quit_snapshots_again(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"x\n"), ("b.txt", b"b\n")], cx).await;
+        snapshots_on(cx);
+        // A leading U+FEFF has no payload that reads back, so quit asks.
+        rig.buffer(0, cx).update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "\u{FEFF}")], None, cx);
+        });
+        answering(cx.update(quit), "Cancel", cx);
+        append(&rig.buffer(1, cx), "c\n", cx);
+        cx.update(moment).await.ok();
+        let payloads = rig.payloads();
+        assert_eq!(payloads.len(), 1, "{payloads:?}");
+        assert_eq!(std::fs::read(&payloads[0]).expect("payload"), b"b\nc\n");
     }
 }
