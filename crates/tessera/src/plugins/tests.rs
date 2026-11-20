@@ -703,6 +703,103 @@ async fn a_reload_onto_another_file_ends_the_grant(cx: &mut TestAppContext) {
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
 }
 
+/// Final review 2, plugins (rule of 2026-11-20, ADR 0020): "Allow for this session" ends with the
+/// document's next save or reload too, even one that leaves the same file (same inode) at the
+/// path: the plugin is refused and the next `openFile` asks again.
+#[gpui::test]
+async fn a_reload_ends_the_session_approval_of_the_same_file(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow for this session");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let before = std::fs::metadata(&secret).expect("secret");
+    // Changed in place: the same file, so the session approval's identity still matches.
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&secret)
+            .expect("open in place");
+        file.write_all(b"changed in place").expect("write");
+    }
+    let after = std::fs::metadata(&secret).expect("secret");
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    }
+    let _reloading = workspace.update(cx, |workspace, cx| {
+        workspace.project().update(cx, |project, cx| {
+            project.reload_buffers([buffer.clone()].into_iter().collect(), false, cx)
+        })
+    });
+    until(cx, "the reload", |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text() == "changed in place")
+    });
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+    let approved = cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .approved
+            .values()
+            .all(|paths| paths.is_empty())
+    });
+    assert!(approved, "the session approval ended with the reload");
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Deny");
+    assert!(answered(cx, asked)["error"].is_string());
+}
+
+/// Final review 2, plugins (rule of 2026-11-20, ADR 0020): a save ends "Allow for this session"
+/// for the saved document's path.
+#[gpui::test]
+async fn a_save_ends_the_session_approval(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow for this session");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let done = call(cx, "upper", "replaceSelection", json!({"text": "still "}));
+    assert!(done.get("error").is_none(), "{done}");
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let _saving = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+    });
+    until(cx, "the save", |cx| {
+        buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
+    });
+    let approved = cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .approved
+            .values()
+            .all(|paths| paths.is_empty())
+    });
+    assert!(approved, "the session approval ended with the save");
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+}
+
 /// Final review, finding 6 (rule of 2026-11-20, ADR 0020): the user's Save As to another path
 /// ends the plugin's claim on the document, like any save.
 #[gpui::test]
@@ -754,6 +851,117 @@ async fn open_file_refuses_what_is_not_a_regular_file_before_asking(cx: &mut Tes
         assert_eq!(answer, json!({"error": NOT_ALLOWED}), "{path:?}");
         assert!(cx.pending_prompt().is_none(), "{path:?}");
     }
+}
+
+/// Whether any pane of `window` holds an editor on `path`.
+fn tab_on(
+    window: gpui::WindowHandle<MultiWorkspace>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> bool {
+    let wanted = path.to_string_lossy().into_owned();
+    window
+        .read_with(cx, |multi, cx| {
+            let workspace = multi.workspace().read(cx);
+            workspace.panes().iter().any(|pane| {
+                pane.read(cx).items().any(|item| {
+                    item.act_as::<Editor>(cx)
+                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                        .and_then(|buffer| path_of(&buffer, cx))
+                        .is_some_and(|path| path == wanted)
+                })
+            })
+        })
+        .expect("window")
+}
+
+/// Final review 2, plugins (main-session decision 2): after consent and before Zed's open, the
+/// path is opened `O_NOFOLLOW | O_NONBLOCK` and must be the regular file the user allowed. A FIFO
+/// swapped in after the pre-consent `lstat` is refused there, before Zed touches it.
+#[gpui::test]
+async fn a_fifo_swapped_in_after_consent_never_reaches_zed(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    std::fs::remove_file(&secret).expect("remove");
+    let c_path = std::ffi::CString::new(secret.as_os_str().as_encoded_bytes()).expect("path");
+    // SAFETY: `c_path` is a valid NUL-terminated path for the whole call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
+    cx.simulate_prompt_answer("Allow once");
+    let refused = answered(cx, asked);
+    assert_eq!(
+        refused["error"],
+        json!(format!(
+            "{} is not the file the user allowed: it changed on disk since",
+            secret.display()
+        )),
+        "{refused}"
+    );
+    assert!(!tab_on(window, &secret, cx), "Zed opened nothing");
+    let pending = cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty());
+    assert!(pending, "no open was started");
+}
+
+/// Final review 2, plugins (main-session decision 2): a file swapped in after the descriptor
+/// check, which Zed's open then reads, is refused, and the buffer the plugin's request made is
+/// closed.
+#[gpui::test]
+async fn a_swap_during_the_open_closes_what_the_request_opened(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let at = secret.clone();
+    cx.update(|_, cx| {
+        cx.set_global(BeforeOpen(Box::new(move || {
+            let staged = at.with_extension("incoming");
+            std::fs::write(&staged, "swapped in").expect("write");
+            std::fs::rename(&staged, &at).expect("swapped in");
+        })))
+    });
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    let refused = answered(cx, asked);
+    assert!(refused["error"].is_string(), "{refused}");
+    until(cx, "the request's tab to close", |cx| {
+        !tab_on(window, &secret, cx)
+    });
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_ne!(read, json!({"ok": "swapped in"}), "{read}");
+}
+
+/// Final review 2, plugins (main-session decision 2): a mismatch on a document the user already
+/// had open is refused and the user's tab stays.
+#[gpui::test]
+async fn a_mismatch_never_closes_the_users_document(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let path = booted.path.clone();
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    assert!(tab_on(window, &path, cx), "the user's document is open");
+    // Unsaved work, so Zed keeps the document bound to the file it read.
+    booted
+        .buffer
+        .update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+    // Another file at the path the user's tab still shows, not reloaded.
+    let staged = path.with_extension("incoming");
+    std::fs::write(&staged, "theirs").expect("write");
+    std::fs::rename(&staged, &path).expect("swapped in");
+    let asked = relay(cx, "upper", "openFile", json!({"path": path}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    let refused = answered(cx, asked);
+    assert!(refused["error"].is_string(), "{refused}");
+    cx.run_until_parked();
+    assert!(tab_on(window, &path, cx), "the user's tab stays");
+    let text = booted.buffer.read_with(cx, |buffer, _| buffer.text());
+    assert!(text.starts_with("mine "), "the user's edit stays: {text:?}");
 }
 
 /// Red team P1 (ownership): a document a plugin's openFile opens is that run's from the moment

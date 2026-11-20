@@ -97,6 +97,18 @@ pub struct Agent {
     pub login: Option<PathBuf>,
 }
 
+/// Agent mode's `settings.json`, written over whatever is there on every start. pi 1.5.2
+/// installs every package `packages` declares in the agent folder's `settings.json` and in the
+/// project's `.pi/settings.json` (`core/package-manager.js:732-746`, installs at `1113-1176`),
+/// from `ResourceLoader::reload` before `--no-extensions` filters what loads
+/// (`core/resource-loader.js:383,424`). This file declares none; the project's is not read under
+/// `--no-approve` (`cli/args.js:232`, `main.js:651-655`, `core/settings-manager.js:258`), and
+/// `PI_CODING_AGENT_DIR` is the only way pi finds its agent folder (`config.js:510-516`).
+pub const AGENT_SETTINGS: &str = "{\n  \"packages\": []\n}\n";
+
+/// Its name in the agent folder (`core/settings-manager.js:123`).
+const SETTINGS_FILE: &str = "settings.json";
+
 /// The folder in the agent folder that holds only Tessera's extension, and the extension's name.
 const EXTENSION_FOLDER: &str = "extension";
 const EXTENSION_FILE: &str = "tessera-tools.js";
@@ -118,6 +130,7 @@ fn identity(meta: &std::fs::Metadata) -> Identity {
 /// extension file. [`AgentFiles::still_there`] checks them again right before pi starts.
 struct AgentFiles {
     folder: Identity,
+    settings: Identity,
     extension_folder: Identity,
     extension: Identity,
 }
@@ -129,8 +142,10 @@ impl AgentFiles {
     fn still_there(&self, agent: &Agent) -> io::Result<()> {
         let extension_folder = agent.dir.join(EXTENSION_FOLDER);
         let extension = extension_folder.join(EXTENSION_FILE);
+        let settings = agent.dir.join(SETTINGS_FILE);
         let checks = [
             (&agent.dir, self.folder, true),
+            (&settings, self.settings, false),
             (&extension_folder, self.extension_folder, true),
             (&extension, self.extension, false),
         ];
@@ -161,7 +176,6 @@ fn c_name(name: &str) -> std::ffi::CString {
 /// removed and the new one created `O_EXCL | O_NOFOLLOW`, so a link planted at either name is
 /// never followed. The folder must then hold no link at all.
 fn write_extension(folder: &std::fs::File, agent: &Agent) -> io::Result<(Identity, Identity)> {
-    use std::io::Write as _;
     use std::os::fd::{AsRawFd as _, FromRawFd as _};
     use std::os::unix::fs::PermissionsExt as _;
     let dir = c_name(EXTENSION_FOLDER);
@@ -186,29 +200,11 @@ fn write_extension(folder: &std::fs::File, agent: &Agent) -> io::Result<(Identit
     // SAFETY: `fd` was just opened and is owned by nothing else.
     let extension_folder = unsafe { std::fs::File::from_raw_fd(fd) };
     extension_folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
-    let file = c_name(EXTENSION_FILE);
-    // SAFETY: `extension_folder` is open and `file` NUL-terminated, for the call.
-    if unsafe { libc::unlinkat(extension_folder.as_raw_fd(), file.as_ptr(), 0) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ENOENT) {
-            return Err(error);
-        }
-    }
-    // SAFETY: as above; the result is a new descriptor or -1.
-    let fd = unsafe {
-        libc::openat(
-            extension_folder.as_raw_fd(),
-            file.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600 as libc::c_uint,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fd` was just opened and is owned by nothing else.
-    let mut written = unsafe { std::fs::File::from_raw_fd(fd) };
-    written.write_all(agent.extension.as_bytes())?;
+    let written = write_new(
+        &extension_folder,
+        EXTENSION_FILE,
+        agent.extension.as_bytes(),
+    )?;
     // The folder holds no link: listed by its path, each entry checked by the descriptor.
     let listed = agent.dir.join(EXTENSION_FOLDER);
     if identity(&std::fs::metadata(&listed)?) != identity(&extension_folder.metadata()?) {
@@ -232,7 +228,43 @@ fn write_extension(folder: &std::fs::File, agent: &Agent) -> io::Result<(Identit
     ))
 }
 
-/// Makes agent mode's folder 0700, a folder that already existed included, and points its
+/// Writes `bytes` as `name` in `folder`, by descriptor: the old entry removed, the new file
+/// created `O_EXCL | O_NOFOLLOW` (0600), so a link planted at the name is never followed.
+fn write_new(folder: &std::fs::File, name: &str, bytes: &[u8]) -> io::Result<std::fs::File> {
+    use std::io::Write as _;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    let file = c_name(name);
+    // SAFETY: `folder` is an open descriptor borrowed for the call, and `file` is a
+    // NUL-terminated `CString` that outlives it; `unlinkat` only reads the name.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), file.as_ptr(), 0) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOENT) {
+            return Err(error);
+        }
+    }
+    // SAFETY: `folder` and `file` are the same borrowed descriptor and live `CString` as for
+    // `unlinkat` above, and the mode is passed as the `c_uint` the variadic call promotes to;
+    // the result is a new descriptor or -1, checked next.
+    let fd = unsafe {
+        libc::openat(
+            folder.as_raw_fd(),
+            file.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is the non-negative descriptor `openat` just returned; nothing else holds
+    // it, so the `File` takes sole ownership and closes it once.
+    let mut written = unsafe { std::fs::File::from_raw_fd(fd) };
+    written.write_all(bytes)?;
+    Ok(written)
+}
+
+/// Makes agent mode's folder 0700, a folder that already existed included, writes its
+/// `settings.json` ([`AGENT_SETTINGS`]), and points its
 /// `auth.json` at the user's login file: a link, never a copy, so pi keeps one login (it locks and
 /// updates the resolved file, pi `core/auth-storage.js`, #11655). Whatever stood there before, in
 /// Tessera's own folder, goes, unless it is the user's login itself: when the user's pi folder is
@@ -288,9 +320,12 @@ fn prepare_agent_dir(agent: &Agent) -> io::Result<AgentFiles> {
     if let Some(login) = &agent.login {
         std::os::unix::fs::symlink(login, &link)?;
     }
+    // pi's settings for this folder: no package to install (final review 2).
+    let settings = write_new(&folder, SETTINGS_FILE, AGENT_SETTINGS.as_bytes())?;
     let (extension_folder, extension) = write_extension(&folder, agent)?;
     Ok(AgentFiles {
         folder: identity(&folder.metadata()?),
+        settings: identity(&settings.metadata()?),
         extension_folder,
         extension,
     })

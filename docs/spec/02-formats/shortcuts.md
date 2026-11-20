@@ -220,7 +220,11 @@ were parsed, read once, so the file cannot change between check and use
 trust check and each write first reads the file on disk again: when it no longer holds the parsed
 bytes (edited outside Tessera during the session, replaced or deleted), the cached macros and Run
 commands do not run, nothing is written or signed, and the Security Warning asks for Validate
-(final review 8; `an_edit_outside_tessera_mid_session_blocks_runs_and_writes`). A write signs only
+(final review 8; `an_edit_outside_tessera_mid_session_blocks_runs_and_writes`). That read comes
+after every wait of the check (a signing in progress, the Keychain), in the same update that runs
+the saved macro or Run command, which is the one parsed from those bytes, not the cached model; an
+edit made while the check waited for the Keychain runs nothing (final review 2;
+`an_edit_during_the_keychain_wait_runs_nothing`). A write signs only
 the bytes it wrote, over a file it has just read and found unchanged; an edit landing between that
 read and the settings door's atomic replace is lost (residual, same-user).
 

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use futures::FutureExt as _;
 use futures::future::Shared;
-use gpui::{App, BorrowAppContext as _, Context, Global, PromptLevel, Task, TaskExt as _, Window};
+use gpui::{
+    App, AsyncApp, BorrowAppContext as _, Context, Global, PromptLevel, Task, TaskExt as _, Window,
+};
 use npp_core::formats::shortcuts::{self as format, SHIPPED_FILE, Shortcuts, ShortcutsFile};
 use safe_save::settings::Root;
 use workspace::{OpenOptions, OpenVisible, Workspace};
@@ -235,6 +237,14 @@ fn new_key() -> Vec<u8> {
 /// is an error, which the trust check counts as untrusted.
 fn key(cx: &App) -> Task<anyhow::Result<Vec<u8>>> {
     if let Some(key) = cx.try_global::<TrustKey>() {
+        #[cfg(test)]
+        if let Some(gate) = cx.try_global::<KeyGate>() {
+            let (gate, key) = (gate.0.clone(), key.0.clone());
+            return cx.spawn(async move |_| {
+                gate.await.ok();
+                Ok(key)
+            });
+        }
         return Task::ready(Ok(key.0.clone()));
     }
     let url = credential_url(cx);
@@ -260,6 +270,18 @@ pub(crate) fn set_key(key: &[u8], cx: &mut App) {
     cx.set_global(TrustKey(key.to_vec()));
 }
 
+/// Tests: the key is handed out only once `gate` resolves, as a Keychain read would be.
+#[cfg(test)]
+struct KeyGate(Shared<futures::channel::oneshot::Receiver<()>>);
+
+#[cfg(test)]
+impl Global for KeyGate {}
+
+#[cfg(test)]
+pub(crate) fn gate_key(gate: futures::channel::oneshot::Receiver<()>, cx: &mut App) {
+    cx.set_global(KeyGate(gate.shared()));
+}
+
 /// What the trust check found (`NppCommands.cpp:4330-4375`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust {
@@ -270,66 +292,114 @@ pub enum Trust {
     Tampered,
 }
 
-/// Compares the HMAC of the bytes Tessera parsed with `config.xml`'s, once the file on disk is
-/// read again and still holds those bytes: one changed outside Tessera since it was read is
-/// `Tampered` until Validate reads it (final review 8). The shipped file is trusted
-/// without one: it is Tessera's own constant, written on first run, where Notepad++ stores its
-/// HMAC at that write (`Parameters.cpp:1689-1699`) and Tessera does not ask the Keychain at launch.
+/// The trust check's waits, none of which decides anything: a signing in progress, then the
+/// key when the file Tessera parsed needs one (the Keychain; not for the shipped file, nor when
+/// `config.xml` holds no HMAC). [`trusted_now`] decides afterwards, from the file read then.
+async fn prepare(cx: &AsyncApp) -> Option<anyhow::Result<Vec<u8>>> {
+    let pending = cx.update(|cx| cx.try_global::<Signing>().and_then(|s| s.0.clone()));
+    if let Some(pending) = pending {
+        pending.await;
+    }
+    let needs_key = cx.update(|cx| {
+        cx.try_global::<UserShortcuts>()
+            .is_some_and(|user| user.0.bytes() != SHIPPED_FILE.as_bytes())
+            && !stored_hmac(cx).is_empty()
+    });
+    if needs_key {
+        Some(cx.update(|cx| key(cx)).await)
+    } else {
+        None
+    }
+}
+
+/// `config.xml`'s HMAC of `shortcuts.xml`, empty when there is none.
+fn stored_hmac(cx: &App) -> String {
+    cx.try_global::<Preferences>()
+        .and_then(|p| p.config.value(HMAC_ENTRY, Some("value")))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The trust check's decision, with no await in it, so the caller acts in the same update: reads
+/// `shortcuts.xml` once, through the settings door, and trusts those bytes when they are the ones
+/// Tessera parsed (`Tampered` otherwise: changed outside Tessera since it was read, final
+/// review 8) and their HMAC is `config.xml`'s under `key`. The shipped file is trusted without
+/// one: it is Tessera's own constant, written on first run, where Notepad++ stores its HMAC at
+/// that write (`Parameters.cpp:1689-1699`) and Tessera does not ask the Keychain at launch. The
+/// model returned is parsed from those same bytes, never taken from the cache (final review 2).
+/// Without a file there is no saved macro or command: Notepad++'s defaults.
+fn trusted_now(key: Option<&anyhow::Result<Vec<u8>>>, cx: &App) -> Result<Shortcuts, Trust> {
+    let Some(user) = cx.try_global::<UserShortcuts>() else {
+        return Ok(Shortcuts::default());
+    };
+    let Some(root) = cx.try_global::<Themes>().and_then(|t| t.root.as_ref()) else {
+        return Err(Trust::Tampered);
+    };
+    let Ok(bytes) = root.read(Path::new(SHORTCUTS), format::MAX_BYTES + 1) else {
+        return Err(Trust::Tampered);
+    };
+    if bytes != user.0.bytes() {
+        return Err(Trust::Tampered);
+    }
+    let parsed = || {
+        ShortcutsFile::parse(&bytes)
+            .map(|file| file.shortcuts)
+            .map_err(|_| Trust::Tampered)
+    };
+    if bytes == SHIPPED_FILE.as_bytes() {
+        return parsed();
+    }
+    let stored = stored_hmac(cx);
+    if stored.is_empty() {
+        return Err(Trust::Missing);
+    }
+    match key {
+        Some(Ok(key)) if format::hmac(key, &bytes) == stored => parsed(),
+        _ => Err(Trust::Tampered),
+    }
+}
+
+/// Whether `shortcuts.xml` is trusted now (`NppCommands.cpp:4330-4375`): [`prepare`], then
+/// [`trusted_now`].
 pub fn check(cx: &App) -> Task<Trust> {
-    let pending = cx.try_global::<Signing>().and_then(|s| s.0.clone());
     cx.spawn(async move |cx| {
-        if let Some(pending) = pending {
-            pending.await;
-        }
-        let (bytes, unchanged, stored) = cx.update(|cx| {
-            let bytes = cx
-                .try_global::<UserShortcuts>()
-                .map(|user| user.0.bytes().to_vec());
-            let unchanged = unchanged_on_disk(cx);
-            let stored = cx
-                .try_global::<Preferences>()
-                .and_then(|p| p.config.value(HMAC_ENTRY, Some("value")))
-                .unwrap_or_default()
-                .to_string();
-            (bytes, unchanged, stored)
-        });
-        // Without a file there is no saved macro or command to run.
-        let Some(bytes) = bytes else {
-            return Trust::Trusted;
-        };
-        if !unchanged {
-            return Trust::Tampered;
-        }
-        if bytes == SHIPPED_FILE.as_bytes() {
-            return Trust::Trusted;
-        }
-        if stored.is_empty() {
-            return Trust::Missing;
-        }
-        match cx.update(|cx| key(cx)).await {
-            Ok(key) if format::hmac(&key, &bytes) == stored => Trust::Trusted,
-            _ => Trust::Tampered,
-        }
+        let key = prepare(cx).await;
+        cx.update(|cx| match trusted_now(key.as_ref(), cx) {
+            Ok(_) => Trust::Trusted,
+            Err(refused) => refused,
+        })
     })
 }
 
-/// Runs `run` once the file is trusted. Otherwise, as Notepad++ does, opens `shortcuts.xml`
-/// read-only for review and says why nothing ran (`NppCommands.cpp:4330-4375`,
-/// `NppBigSwitch.cpp:1683-1730`).
+/// Runs `run` once the file is trusted, with the model parsed from the bytes the check read in
+/// that same update, right before `run`, after every await (final review 2). Otherwise, as
+/// Notepad++ does, opens `shortcuts.xml` read-only for review and says why nothing ran
+/// (`NppCommands.cpp:4330-4375`, `NppBigSwitch.cpp:1683-1730`).
 pub(crate) fn guarded(
     window: &mut Window,
     cx: &mut Context<Workspace>,
-    run: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> crate::commands::Done
+    run: impl FnOnce(
+        Shortcuts,
+        &mut Workspace,
+        &mut Window,
+        &mut Context<Workspace>,
+    ) -> crate::commands::Done
     + 'static,
 ) -> crate::commands::Done {
-    let trust = check(cx);
-    cx.spawn_in(window, async move |workspace, cx| match trust.await {
-        Trust::Trusted => workspace.update_in(cx, run)?.await,
-        refused => {
-            workspace.update_in(cx, |workspace, window, cx| {
-                warn(refused, workspace, window, cx)
-            })?;
-            Ok(())
+    cx.spawn_in(window, async move |workspace, cx| {
+        let key = prepare(cx).await;
+        let done = workspace.update_in(cx, |workspace, window, cx| {
+            match trusted_now(key.as_ref(), cx) {
+                Ok(shortcuts) => Some(run(shortcuts, workspace, window, cx)),
+                Err(refused) => {
+                    warn(refused, workspace, window, cx);
+                    None
+                }
+            }
+        })?;
+        match done {
+            Some(done) => done.await,
+            None => Ok(()),
         }
     })
 }

@@ -194,10 +194,20 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   What is allowed is the file
   the prompt names, by identity (device and inode, read when the prompt is shown, a link at the
   last name not followed): the open is granted only when the document it reaches is bound to that
-  file. Another file at the path by then is refused, granted to no run, and nothing the user has
-  open is closed (final review 6; `consent_grants_only_the_file_the_user_allowed`). A path allowed
+  file. After the answer and before Zed's open, the path is opened `O_RDONLY | O_NOFOLLOW |
+  O_NONBLOCK` and `fstat`ed: it must be that regular file, and the descriptor is held until Zed's
+  open completes, so a FIFO or device swapped in after the `lstat` is refused before Zed touches
+  it (final review 2; `a_fifo_swapped_in_after_consent_never_reaches_zed`). The identity is
+  checked again once Zed has opened the path. Another file at the path by then is refused and
+  granted to no run; the tab the plugin's request made is closed, and a document the user already
+  had open stays (final review 6 and 2; `consent_grants_only_the_file_the_user_allowed`,
+  `a_swap_during_the_open_closes_what_the_request_opened`,
+  `a_mismatch_never_closes_the_users_document`). A path allowed
   for the session keeps the identity it was allowed with, and is asked again once another file is
-  at the path. Before the prompt the path is only
+  at the path, and once any document at that path is saved, saved as (the path it left and the
+  one it wrote) or reloaded, even when the same file stays there (final review 2;
+  `a_reload_ends_the_session_approval_of_the_same_file`, `a_save_ends_the_session_approval`).
+  Before the prompt the path is only
   looked at (`lstat`), never opened: anything but a regular file (a FIFO, a device, a socket, a
   link), or a path that does not resolve, is refused without a prompt, always with the same
   `not allowed`, so a plugin learns nothing about the path

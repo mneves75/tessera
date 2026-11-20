@@ -95,6 +95,21 @@ entitlement.
   dropped, `pi_rpc::child_env`), and
   `PI_CODING_AGENT_DIR` set to Tessera's own `<data>/pi/agent`. Chat mode keeps the user's pi
   setup (ADR 0012).
+- pi installs packages before it filters extensions: `ResourceLoader::reload` calls
+  `packageManager.resolve()` (P `core/resource-loader.js:383`), which installs every npm or git
+  source the `packages` setting declares in the agent folder's `settings.json` and in the
+  project's `.pi/settings.json` that is not installed yet (P `core/package-manager.js:732-746`,
+  `1113-1176`), and only then does `--no-extensions` drop what loads (`:424`). So at every
+  agent start Tessera writes its own `settings.json` into the agent folder by descriptor (the
+  old entry removed, the new one created `O_EXCL | O_NOFOLLOW`, 0600), with `"packages": []`
+  and nothing else (`pi_rpc::AGENT_SETTINGS`), and checks it again with the extension right
+  before spawn. pi finds its agent folder only through `PI_CODING_AGENT_DIR` (P
+  `config.js:510-516`), the one `PI_*` variable Tessera sets after clearing the environment, so
+  the user's `~/.pi/agent/settings.json` is never read; `--no-approve` makes the project
+  untrusted, and an untrusted project's settings load as empty (P `cli/args.js:232`,
+  `main.js:651-655`, `core/settings-manager.js:258`). Any setting of pi's own written there
+  during a run is replaced at the next start (2026-11-20, final review 2;
+  `ai_panel::tests::agent_mode_spawns_pi_with_the_apps_flags_and_cleaned_environment`).
 - Agent mode keeps the user's logins. pi has no option or variable for its login file; it is
   always `auth.json` in the agent folder (P `config.js` `getAuthPath`, 1.5.2), and logins (`pi
   login`, OAuth and saved keys) live only there (`models.json` defines providers, not logins). At

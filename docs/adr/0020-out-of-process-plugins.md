@@ -105,7 +105,18 @@ plugin. A run is one start, with an id never reused.
   save wrote raced with reloads and other writes, and each fix added a case; ending it has no
   race. The cost: a plugin that opened a document loses it at the user's next save, is not told
   its path in that save's `NPPN_FILESAVED`, and must ask again (a new prompt) to read it; a
-  session approval of the path is asked again too, since the save put another file there.
+  "Allow for this session" of the path ends too, at a save, Save As (both paths) or reload of a
+  document there, even one that leaves the same file at the path (2026-11-20, final review 2).
+- `openFile` binds the user's consent to a file's identity, not to the open Zed makes: Zed opens
+  by path. Tessera narrows the window: after the answer it opens the path `O_RDONLY | O_NOFOLLOW
+  | O_NONBLOCK`, requires the allowed regular file by `fstat`, and holds that descriptor until
+  Zed's open completes; afterwards it checks the document's bound file again, and on a mismatch
+  refuses and closes the tab the request made (never one the user had open). What remains
+  (2026-11-20, final review 2): a process of the same user that swaps a FIFO or device in after
+  the descriptor check and before Zed's own open can make that open block or touch the device,
+  and a regular file swapped in then is read into memory before the refusal closes it; no plugin
+  is granted it. Such a process already has the user's file access. Zed's `Fs` takes paths, so the
+  open cannot be bound to the checked descriptor without patching Zed's buffer loading.
 - A plugin's edit in memory reaches disk when the user saves; the user sees it in the document and
   can undo it, but may not notice it.
 - Another program running as the user can change a plugin's private copy or its interpreter: the
