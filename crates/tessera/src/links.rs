@@ -292,9 +292,9 @@ fn refused(link: &str) -> Option<&'static str> {
     let metadata = std::fs::metadata(&real).ok()?;
     let typed = |types: &[&str]| {
         real.ancestors().any(|folder| {
-            folder.extension().is_some_and(|extension| {
-                types.iter().any(|t| extension.eq_ignore_ascii_case(t))
-            })
+            folder
+                .extension()
+                .is_some_and(|extension| types.iter().any(|t| extension.eq_ignore_ascii_case(t)))
         })
     };
     use std::os::unix::fs::PermissionsExt as _;
@@ -647,7 +647,10 @@ mod tests {
         let long = format!("x://{}{}", "a".repeat(400), "TAIL");
         let (text, hidden, shortened) = shown(&long);
         assert!(shortened && !hidden);
-        assert!(text.starts_with("x://aaa") && text.ends_with("aaTAIL"), "{text}");
+        assert!(
+            text.starts_with("x://aaa") && text.ends_with("aaTAIL"),
+            "{text}"
+        );
         assert!(text.contains(" … "), "{text}");
         assert!(text.chars().count() < long.chars().count());
     }
@@ -658,9 +661,8 @@ mod tests {
     #[test]
     fn the_scheme_and_host_are_what_the_url_parser_reads() {
         let parts = |link: &str| super::link_parts(link);
-        let some = |scheme: &str, host: Option<&str>| {
-            Some((scheme.to_owned(), host.map(str::to_owned)))
-        };
+        let some =
+            |scheme: &str, host: Option<&str>| Some((scheme.to_owned(), host.map(str::to_owned)));
         assert_eq!(
             parts("http://evil.example\\@good.example/"),
             some("http", Some("evil.example"))

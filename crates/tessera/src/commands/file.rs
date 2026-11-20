@@ -1282,7 +1282,11 @@ pub(super) mod tests {
 
     /// Selects `path` in the panel as a click on it does, its folders expanded to show it, once
     /// the panel's scan has it.
-    fn select_in_browser(cx: &mut TestAppContext, workspace: &Entity<Workspace>, path: &std::path::Path) {
+    fn select_in_browser(
+        cx: &mut TestAppContext,
+        workspace: &Entity<Workspace>,
+        path: &std::path::Path,
+    ) {
         let entry = |cx: &mut TestAppContext| {
             workspace.read_with(cx, |workspace, cx| {
                 let project = workspace.project().read(cx);
@@ -1299,7 +1303,9 @@ pub(super) mod tests {
                 cx.emit(project::Event::RevealInProjectPanel(id))
             })
         });
-        until(cx, |cx| browser_view(cx, workspace).0.as_deref() == Some(path));
+        until(cx, |cx| {
+            browser_view(cx, workspace).0.as_deref() == Some(path)
+        });
     }
 
     /// Parameters.cpp:3785-3830, NppCommands.cpp:1214-1225 and Notepad_plus.cpp:7797-7826: the
@@ -1324,27 +1330,36 @@ pub(super) mod tests {
         let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
         let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
         cx.update(|cx| {
-            cx.global_mut::<crate::preferences::Preferences>().config.file_browser =
-                Some(FileBrowser {
-                    selected_item: text(&chosen),
-                    roots: vec![BrowserRoot {
-                        folder: text(&kept),
-                        expanded: vec![text(&kept), text(&open)],
-                        ..BrowserRoot::default()
-                    }],
-                });
+            cx.global_mut::<crate::preferences::Preferences>()
+                .config
+                .file_browser = Some(FileBrowser {
+                selected_item: text(&chosen),
+                roots: vec![BrowserRoot {
+                    folder: text(&kept),
+                    expanded: vec![text(&kept), text(&open)],
+                    ..BrowserRoot::default()
+                }],
+            });
         });
         run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
         until(cx, |cx| browser_roots(cx, &workspace) == vec![text(&kept)]);
-        until(cx, |cx| browser_view(cx, &workspace).0.as_deref() == Some(chosen.as_path()));
+        until(cx, |cx| {
+            browser_view(cx, &workspace).0.as_deref() == Some(chosen.as_path())
+        });
         let (_, expanded) = browser_view(cx, &workspace);
-        assert!(expanded.contains(&open) && !expanded.contains(&closed), "{expanded:?}");
+        assert!(
+            expanded.contains(&open) && !expanded.contains(&closed),
+            "{expanded:?}"
+        );
 
         add_browser_root(cx, window, &workspace, &other);
         run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
         run(cx, window, &workspace, "IDM_VIEW_FILEBROWSER");
         cx.run_until_parked();
-        assert_eq!(browser_roots(cx, &workspace), vec![text(&kept), text(&other)]);
+        assert_eq!(
+            browser_roots(cx, &workspace),
+            vec![text(&kept), text(&other)]
+        );
     }
 
     /// NppBigSwitch.cpp:2972 and Notepad_plus.cpp:1048-1058: quit puts Folder as Workspace's
@@ -1375,7 +1390,9 @@ pub(super) mod tests {
             })
         };
         cx.update(|cx| {
-            cx.global_mut::<crate::preferences::Preferences>().config.file_browser = before.clone();
+            cx.global_mut::<crate::preferences::Preferences>()
+                .config
+                .file_browser = before.clone();
         });
         let quit = |cx: &mut TestAppContext| {
             let quitting = cx.update(crate::lifecycle::quit);
@@ -1504,12 +1521,16 @@ pub(super) mod tests {
         // Notepad_plus.cpp:7803-7820: the listed folders expanded, every other folded, the
         // selected item selected.
         assert!(
-            reached(cx, |cx| browser_view(cx, &workspace).0.as_deref() == Some(chosen.as_path())),
+            reached(cx, |cx| browser_view(cx, &workspace).0.as_deref()
+                == Some(chosen.as_path())),
             "{:?}",
             browser_view(cx, &workspace)
         );
         let (_, expanded) = browser_view(cx, &workspace);
-        assert!(expanded.contains(&open) && !expanded.contains(&closed), "{expanded:?}");
+        assert!(
+            expanded.contains(&open) && !expanded.contains(&closed),
+            "{expanded:?}"
+        );
     }
 
     /// NppIO.cpp:2494-2850 with snapshot mode off: Load Session opens every listed file that

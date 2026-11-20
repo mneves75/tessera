@@ -359,7 +359,8 @@ pub(crate) fn launch(
         .flat_map(|root| &root.expanded)
         .map(PathBuf::from)
         .collect();
-    let selected = (!browser.selected_item.is_empty()).then(|| PathBuf::from(&browser.selected_item));
+    let selected =
+        (!browser.selected_item.is_empty()).then(|| PathBuf::from(&browser.selected_item));
     let Some(panel) = workspace.panel::<FolderPanel>(cx) else {
         return;
     };

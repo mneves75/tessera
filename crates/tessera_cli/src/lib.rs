@@ -652,8 +652,14 @@ mod tests {
     /// running app's request, and after `--` it is a file.
     #[test]
     fn nosession_is_a_launch_option() {
-        assert_eq!(launch(&["a.txt", "-nosession"]), Launch { no_session: true });
-        assert_eq!(launch(&["wait", "-nosession", "a"]), Launch { no_session: true });
+        assert_eq!(
+            launch(&["a.txt", "-nosession"]),
+            Launch { no_session: true }
+        );
+        assert_eq!(
+            launch(&["wait", "-nosession", "a"]),
+            Launch { no_session: true }
+        );
         assert_eq!(launch(&["a.txt"]), Launch::default());
         assert_eq!(launch(&["--", "-nosession"]), Launch::default());
         assert_eq!(launch(&["list"]), Launch::default());
@@ -674,7 +680,14 @@ mod tests {
         let cli = Path::new("/A/Tessera.app/Contents/MacOS/tessera-cli");
         assert_eq!(
             words(&start_command(quiet, cli, None)),
-            ["/usr/bin/open", "-g", "-a", "/A/Tessera.app", "--args", "-nosession"]
+            [
+                "/usr/bin/open",
+                "-g",
+                "-a",
+                "/A/Tessera.app",
+                "--args",
+                "-nosession"
+            ]
         );
         assert_eq!(
             words(&start_command(Launch::default(), cli, None)),

@@ -1193,7 +1193,11 @@ const MESSAGE_MAX: usize = 1024;
 /// A name or title a plugin controls, shown in a prompt (spoofing): printable ASCII, every other
 /// character percent-encoded (`links::ascii_shown`), at most `max` characters.
 fn shown_name(name: &str, max: usize) -> String {
-    crate::links::ascii_shown(name).0.chars().take(max).collect()
+    crate::links::ascii_shown(name)
+        .0
+        .chars()
+        .take(max)
+        .collect()
 }
 
 /// Text a plugin controls, shown in a prompt (red team P1, spoofing): only [`shown_char`]s, so

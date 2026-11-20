@@ -2268,7 +2268,11 @@ mod tests {
         };
         assert_eq!(config.file_browser, Some(read.clone()));
         let written = String::from_utf8(config.to_bytes()).expect("utf-8");
-        let at = |needle: &str| written.find(needle).unwrap_or_else(|| panic!("{needle} in {written}"));
+        let at = |needle: &str| {
+            written
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} in {written}"))
+        };
         assert!(at("<History") < at("<FileBrowser") && at("<FileBrowser") < at("<GUIConfigs"));
         assert!(
             written.contains(r#"<FileBrowser latestSelectedItem="/w/a/x.txt" k="v">"#),
@@ -2282,7 +2286,9 @@ mod tests {
         );
         assert!(written.contains("<other />"), "{written}");
         assert_eq!(
-            Config::parse(written.as_bytes()).expect("again").file_browser,
+            Config::parse(written.as_bytes())
+                .expect("again")
+                .file_browser,
             Some(FileBrowser {
                 roots: vec![root("/w/a", &["/W/A/b", "/w/a/z"]), root("/w/c", &[])],
                 ..read
@@ -2291,7 +2297,11 @@ mod tests {
 
         // No roots: an empty element, no `latestSelectedItem` (`:5697`).
         let mut fresh = Config::default();
-        assert!(!String::from_utf8(fresh.to_bytes()).expect("utf-8").contains("FileBrowser"));
+        assert!(
+            !String::from_utf8(fresh.to_bytes())
+                .expect("utf-8")
+                .contains("FileBrowser")
+        );
         fresh.file_browser = Some(FileBrowser {
             selected_item: "/gone".into(),
             roots: Vec::new(),
@@ -2299,7 +2309,8 @@ mod tests {
         let written = String::from_utf8(fresh.to_bytes()).expect("utf-8");
         assert!(written.contains("<FileBrowser />"), "{written}");
         assert!(
-            written.find("<FileBrowser").expect("added") < written.find("<GUIConfigs").expect("gui"),
+            written.find("<FileBrowser").expect("added")
+                < written.find("<GUIConfigs").expect("gui"),
             "added after ProjectPanels: {written}"
         );
     }

@@ -729,7 +729,10 @@ fn the_plugin_command_list_is_in_memory_only() {
 /// Tessera's text.
 #[test]
 fn a_self_reported_name_is_printable_ascii_and_capped() {
-    assert_eq!(shown_name("Up\u{202e}per\n\tx", NAME_MAX), "Up%E2%80%AEper%0A%09x");
+    assert_eq!(
+        shown_name("Up\u{202e}per\n\tx", NAME_MAX),
+        "Up%E2%80%AEper%0A%09x"
+    );
     for (c, encoded, why) in [
         ('\u{301}', "%CC%81", "combining mark"),
         ('\u{3164}', "%E3%85%A4", "Hangul filler"),
