@@ -1986,7 +1986,10 @@ const EFFECTS: &[(&str, &str)] = &[
         "langsExcluded",
         "kept, no effect yet: the Language menu shows every language",
     ),
-    ("Print", "kept, no effect yet: File > Print uses the macOS print panel's settings (FILE-PRINT-1)"),
+    (
+        "Print",
+        "kept, no effect yet: File > Print uses the macOS print panel's settings (FILE-PRINT-1)",
+    ),
     (
         "Backup",
         "kept, no effect yet: Tessera keeps no backup copy on save",
@@ -2055,7 +2058,10 @@ const EFFECTS: &[(&str, &str)] = &[
         "MISC",
         "kept, no effect yet, or none on macOS (Windows rendering and dialogs)",
     ),
-    ("Searching", "kept, no effect yet: the Find window keeps its own defaults"),
+    (
+        "Searching",
+        "kept, no effect yet: the Find window keeps its own defaults",
+    ),
     (
         "searchEngine",
         "kept; used only when the user runs Search on Internet, never on its own",
