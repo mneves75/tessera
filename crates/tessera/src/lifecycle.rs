@@ -2725,7 +2725,10 @@ mod tests {
         );
         assert_eq!(rig.text_of(&a, cx), None, "the session did not load");
         cx.update(|cx| set_no_session(false, cx));
-        assert!(cx.update(|cx| no_session(cx)), "the choice holds for the run");
+        assert!(
+            cx.update(|cx| no_session(cx)),
+            "the choice holds for the run"
+        );
         let x = rig.buffer(0, cx);
         append(&x, "y\n", cx);
         cx.update(moment).await.expect("moment");
