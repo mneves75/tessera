@@ -18,6 +18,12 @@ pub enum Kind {
     /// A text box: the field takes what is typed, at most `max` characters (the `WM_GETTEXT`
     /// buffer less its NUL).
     Text { max: usize },
+    /// A radio button picked while the number in the field is above 0; a click sets `default`
+    /// when it is not ("Customize Maximum Length", `preferenceDlg.cpp:4296-4309`).
+    Custom { default: i64 },
+    /// A one-character box whose field keeps the character's number (`EM_LIMITTEXT` 1 and
+    /// `static_cast<char>`, `preferenceDlg.cpp:6547-6552`, `:6640-6653`).
+    Char,
 }
 
 /// A control Tessera performs: it changes one `config.xml` field.
@@ -167,7 +173,57 @@ pub const PAGES: &[Page] = &[
         ],
     ),
     page("Default Directory", "DefaultDir", &[]),
-    page("Recent Files History", "RecentFilesHistory", &[]),
+    // `preference.rc` Recent Files History, `RecentFilesHistorySubDlg::run_dlgProc`
+    // (`preferenceDlg.cpp:4085-4313`): the max at most 30 (`NB_MAX_LRF_FILE`), "Don't check"
+    // the opposite of `CheckHistoryFiles`, the length -1 (full path), 0 (file name) or 1–259.
+    page(
+        "Recent Files History",
+        "RecentFilesHistory",
+        &[
+            number(
+                6306,
+                "Max. number of entries:",
+                "History",
+                Some("nbMaxFile"),
+                0,
+                30,
+            ),
+            check(
+                6305,
+                "Don't check at launch time",
+                "CheckHistoryFiles",
+                None,
+                "no",
+                "yes",
+            ),
+            check(
+                6424,
+                "In Submenu",
+                "History",
+                Some("inSubMenu"),
+                "yes",
+                "no",
+            ),
+            radio(6425, "Only File Name", "History", Some("customLength"), "0"),
+            radio(
+                6426,
+                "Full File Name Path",
+                "History",
+                Some("customLength"),
+                "-1",
+            ),
+            Control {
+                id: 6427,
+                label: "Customize Maximum Length:",
+                entry: "History",
+                attr: Some("customLength"),
+                kind: Kind::Custom {
+                    default: crate::recent_files::DEFAULT_CUSTOM_LENGTH,
+                },
+            },
+            number(6463, "", "History", Some("customLength"), 1, 259),
+        ],
+    ),
     page("File Association", "FileAssoc", &[]),
     page("Language", "Language", &[]),
     // `preference.rc:339-349`: Indent size, Indent using, Auto-indent.
@@ -233,7 +289,59 @@ pub const PAGES: &[Page] = &[
         ],
     ),
     page("Multi-Instance & Date", "MultiInstance", &[]),
-    page("Delimiter", "Delimiter", &[]),
+    // `preference.rc:557-576`, `DelimiterSubDlg::run_dlgProc` (`preferenceDlg.cpp:6529-6705`):
+    // the word characters (EDIT-WORD-1) and Ctrl+double-click's delimiters. The two delimiter
+    // boxes take the ids of their labels, "Open" and "Close", which name them.
+    page(
+        "Delimiter",
+        "Delimiter",
+        &[
+            radio(
+                6162,
+                "Use default Word character list as it is",
+                "wordCharList",
+                Some("useDefault"),
+                "yes",
+            ),
+            radio(
+                6163,
+                "Add your character as part of word",
+                "wordCharList",
+                Some("useDefault"),
+                "no",
+            ),
+            Control {
+                id: 6164,
+                label: "",
+                entry: "wordCharList",
+                attr: Some("charsAdded"),
+                // `GetDlgItemTextA(…, MAX_PATH-1)`: at most 258 characters.
+                kind: Kind::Text { max: 258 },
+            },
+            Control {
+                id: 6252,
+                label: "Open",
+                entry: "delimiterSelection",
+                attr: Some("leftmostDelimiter"),
+                kind: Kind::Char,
+            },
+            Control {
+                id: 6255,
+                label: "Close",
+                entry: "delimiterSelection",
+                attr: Some("rightmostDelimiter"),
+                kind: Kind::Char,
+            },
+            check(
+                6256,
+                "Allow on several lines",
+                "delimiterSelection",
+                Some("delimiterSelectionOnEntireDocument"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     page("Performance", "Performance", &[]),
     page("Cloud & Link", "Cloud", &[]),
     // `preference.rc:603-609`, `SearchEngineSubDlg::run_dlgProc` (`preferenceDlg.cpp:7131-7232`):
@@ -292,12 +400,15 @@ pub fn rows(page: &Page, items: &[(u32, String)]) -> Vec<Row> {
         .filter(|(id, _)| *id != LOCALIZATION && !page.controls.iter().any(|c| c.id == *id))
         .map(|(id, name)| {
             let label = plain(name);
-            if LABEL_IDS.contains(id) && *id != AUTO_UPDATER {
+            let page_label = PAGE_LABELS
+                .iter()
+                .any(|(key, ids)| *key == page.key && ids.contains(id));
+            if (LABEL_IDS.contains(id) && *id != AUTO_UPDATER) || page_label {
                 Row::Heading(label)
             } else {
                 Row::Disabled {
                     label,
-                    tooltip: reason(*id),
+                    tooltip: reason(page.key, *id),
                 }
             }
         })
@@ -308,14 +419,140 @@ pub fn rows(page: &Page, items: &[(u32, String)]) -> Vec<Row> {
 /// drop-down the file names only by its elements: shown as the disabled control.
 const AUTO_UPDATER: u32 = 6365;
 
-/// Why a control is disabled: the auto-updater gives its field's reason, every other control
-/// the general one.
-fn reason(id: u32) -> &'static str {
-    match id {
-        AUTO_UPDATER => config::effect("noUpdate", None),
-        _ => {
-            "Tessera does not perform this control; config.xml keeps its field as Notepad++ wrote it (docs/spec/02-formats/config.md)."
+/// The `IDD_*STATIC*` texts a page's localization lists (`preference_rc.h`), headings like the
+/// `IDC_` statics of [`LABEL_IDS`]; their ids name controls on other pages, so they are per page.
+const PAGE_LABELS: &[(&str, &[u32])] = &[
+    // "Please exit Notepad++…", "Supported extensions:", "Registered extensions:"
+    // (`RegExtDlg.rc`).
+    ("FileAssoc", &[4008, 4009, 4010]),
+    // `IDD_STATIC_RESTARTNOTE`, `IDD_DATETIMEFORMAT_STATIC`.
+    ("MultiInstance", &[6155, 6172]),
+    // `IDD_BACKUPDIR_STATIC`, `IDD_BACKUPDIR_RESTORESESSION_STATIC2`, `…_PATHLABEL_STATIC`.
+    ("Backup", &[6803, 6821, 6822]),
+    // `IDD_AUTOC_GRPSTATIC`, `IDD_AUTOC_STATIC_CHAR`, `IDD_AUTOCINSERT_GRPSTATIC`.
+    ("AutoCompletion", &[6807, 6813, 6851]),
+    // `IDD_SEARCHENGINE_NOTE_STATIC`, the example URL.
+    ("SearchEngine", &[6278]),
+];
+
+/// The reason a control Tessera has no answer for would get; [`reason`] gives every control of
+/// Notepad++'s pages its own (PREF-CTRL-2).
+const UNREASONED: &str = "Tessera does not perform this control; config.xml keeps its field as Notepad++ wrote it (docs/spec/02-formats/config.md).";
+
+/// Why a control on the page `key` is disabled (PREF-CTRL-2): its field's effect
+/// (`config::effect`) when that says why, else the reason written here.
+fn reason(key: &str, id: u32) -> &'static str {
+    const WINDOWS: &str = "Windows only: macOS has no counterpart.";
+    match (key, id) {
+        ("Global", 6122 | 6132) => config::effect("MenuBar", None),
+        ("Global", 6134) => config::effect("StatusBar", None),
+        ("Toolbar", _) => config::effect("ToolBar", None),
+        ("Tabbar", _) => config::effect("TabBar", None),
+        ("Scintillas", 6246) => {
+            "Not performed: Zed's fold commands fold and unfold; they do not toggle."
         }
+        ("Scintillas", 6228..=6230) => {
+            "Not performed: Zed's soft wrap has no indent for wrapped lines."
+        }
+        ("Scintillas", 6234) => "Windows only: works around Windows touchpad drivers.",
+        ("Scintillas", 6215) => "Windows only: ClearType; macOS always smooths fonts.",
+        ("Scintillas", 6236) => "Not performed: Zed's own scrolling past the last line is kept.",
+        ("Scintillas", 6239) => "Not performed: Zed's context menu decides the selection.",
+        ("Scintillas", 6245) => "Not performed: Zed has no virtual space.",
+        ("Scintillas", 6214) => {
+            "Not performed: Zed copies and cuts the line when nothing is selected, always."
+        }
+        ("Scintillas", 6266) => "Not performed: Zed's selection drag stays on.",
+        ("Scintillas", 6225 | 6652..=6654) => {
+            "Not performed: the theme colours the selection and the current line (STYLE-PAINT)."
+        }
+        ("Scintillas2", 6522 | 6523) => {
+            "Not performed: Zed always allows several carets (⌥-click, ⌥-drag)."
+        }
+        ("Scintillas2", 6248..=6259) => {
+            "Not performed: Zed draws control and invisible characters its own way."
+        }
+        ("DarkMode", _) => config::effect("DarkMode", None),
+        ("MarginsBorderEdge", 6202..=6205 | 6226) => {
+            "Not performed: Zed draws its own fold markers."
+        }
+        ("MarginsBorderEdge", 6292 | 6293) => {
+            "Not performed: Zed sizes the line-number gutter itself."
+        }
+        ("MarginsBorderEdge", 6207) => "Not performed: Zed has no bookmark margin to hide.",
+        ("MarginsBorderEdge", 6223 | 6296) => {
+            "Not performed: Zed shows changes in its git gutter only."
+        }
+        ("MarginsBorderEdge", 6213 | 6235) => {
+            "Not performed: the vertical edge is not mapped to Zed's wrap guides."
+        }
+        ("NewDoc", 6406) => {
+            "Not offered: on the UTF-8 code page ANSI reads as UTF-8 with BOM (Parameters.cpp:6540-6547)."
+        }
+        ("NewDoc", 6420) => "Not performed: needs ANSI, which this code page does not have.",
+        ("NewDoc", 6432) => "Not performed: Tessera opens no extra document at launch.",
+        ("NewDoc", 6433) => "Not performed: an untitled tab keeps its \"new N\" name.",
+        ("DefaultDir", 6414 | 6415) => config::effect("openSaveDir", None),
+        ("DefaultDir", 6431) => {
+            "Not performed: a dropped folder opens in Folder as Workspace (FAW)."
+        }
+        ("FileAssoc", _) => {
+            "Windows only: macOS sets file associations in the Finder (Get Info > Open with)."
+        }
+        ("Language", 6507) => config::effect("langsExcluded", None),
+        ("Language", 6335) => "Not performed: the SQL lexer's backslash option is not set.",
+        ("Indentation", 6510) => {
+            "Not performed: a language's indent comes from langs.xml only (CFG-APPLY-1)."
+        }
+        ("Indentation", 6512) => config::effect("TabSetting", Some("backspaceUnindent")),
+        ("Highlighting", 6352 | 6353) => config::effect("MarkAll", None),
+        ("Highlighting", 6326 | 6332 | 6338 | 6339 | 6340) => {
+            config::effect("SmartHighLight", None)
+        }
+        ("Highlighting", 6327 | 6328 | 6330) => config::effect("TagsMatchHighLight", None),
+        ("Print", _) => {
+            "Not performed: macOS's print panel sets these; the header and footer apply (FILE-PRINT-2)."
+        }
+        ("Searching", _) => {
+            "Not performed: the Find window keeps Notepad++'s default here (chapter 04)."
+        }
+        ("Backup", 6309) => config::effect("RememberLastSession", None),
+        ("Backup", 6825) => config::effect("KeepSessionAbsentFileEntries", None),
+        ("Backup", _) => config::effect("Backup", None),
+        ("AutoCompletion", 6869..=6871) => {
+            "Not performed: Zed's completion list takes Tab and Enter both."
+        }
+        ("AutoCompletion", 6872 | 6815) => {
+            "Not performed: the brief list and the parameter hints while typing are not wired (EDIT-AC-1)."
+        }
+        ("AutoCompletion", 6857) => config::effect("auto-insert", None),
+        ("MultiInstance", 6152..=6154) => config::effect("multiInst", None),
+        ("MultiInstance", 6175) => config::effect("insertDateTime", Some("reverseDefaultOrder")),
+        ("MultiInstance", 6182..=6190) => {
+            "Not performed: one instance, and panels do not reopen at launch."
+        }
+        ("Performance", _) => config::effect("largeFileRestriction", None),
+        ("Cloud", 6263 | 6267) => {
+            "Not performed: settings stay in Tessera's own folder; nothing reaches the network (00-overview)."
+        }
+        ("Cloud", 6319 | 6320 | 6350) => config::effect("URL", None),
+        ("SearchEngine", 6274) => {
+            "Retired: Notepad++ shows Bing as DuckDuckGo (preferenceDlg.cpp:7138-7149)."
+        }
+        ("MISC", AUTO_UPDATER | 6313 | 6325) => config::effect("noUpdate", None),
+        ("MISC", 6331) => config::effect("titleBar", None),
+        ("MISC", 6334) => config::effect("DetectEncoding", None),
+        ("MISC", 6114 | 6117) => config::effect("TaskList", None),
+        ("MISC", 6345 | 6346) => {
+            "Not performed: Zed's tab bar has no peek, and there is no document map."
+        }
+        ("MISC", 6360) => "Windows only: Notepad++'s message sounds.",
+        ("MISC", 6361) => config::effect("SaveAllConfirm", None),
+        ("MISC", 6366) => {
+            "Not performed: Folder as Workspace follows Zed's project panel for links."
+        }
+        _ if key == "MISC" => WINDOWS,
+        _ => UNREASONED,
     }
 }
 
@@ -346,7 +583,8 @@ pub fn is_set(control: &Control, value: &str) -> bool {
         // Any value but `off` is checked: a blink rate of 250 is on, as `autoCAction` 2 is.
         Kind::Check { off, .. } => value != off,
         Kind::Radio { value: v } => value == v,
-        Kind::Number { .. } | Kind::Text { .. } => false,
+        Kind::Custom { .. } => value.trim().parse::<i64>().is_ok_and(|n| n > 0),
+        Kind::Number { .. } | Kind::Text { .. } | Kind::Char => false,
     }
 }
 
@@ -354,7 +592,28 @@ pub fn is_set(control: &Control, value: &str) -> bool {
 pub fn typed(control: &Control, text: &str) -> String {
     match control.kind {
         Kind::Text { max } => text.chars().take(max).collect(),
+        // The first character's low byte, as `static_cast<char>` keeps it; none is NUL, which
+        // the next read drops for the default (`Parameters.cpp:6909-6914`).
+        Kind::Char => text
+            .chars()
+            .next()
+            .map_or(0, |c| (c as u32) & 0xFF)
+            .to_string(),
         _ => text.to_owned(),
+    }
+}
+
+/// What a box shows for the field's `value`: a [`Kind::Char`] box its character.
+pub fn shown(control: &Control, value: &str) -> String {
+    match control.kind {
+        Kind::Char => value
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|&b| b != 0)
+            .map(|b| char::from(b).to_string())
+            .unwrap_or_default(),
+        _ => value.to_owned(),
     }
 }
 
@@ -399,7 +658,14 @@ pub fn clicked(control: &Control, value: &str, step: i64) -> String {
             let now: i64 = value.parse().unwrap_or(min);
             (now + step).clamp(min, max).to_string()
         }
-        Kind::Text { .. } => value.to_owned(),
+        Kind::Text { .. } | Kind::Char => value.to_owned(),
+        Kind::Custom { default } => {
+            if is_set(control, value) {
+                value.to_owned()
+            } else {
+                default.to_string()
+            }
+        }
     }
 }
 
@@ -408,6 +674,42 @@ mod tests {
     use super::*;
     use crate::formats::config::{Config, field_index};
     use crate::formats::native_lang::NativeLang;
+
+    /// The delimiter boxes keep a character's number, as `static_cast<char>` does; an empty box
+    /// is NUL.
+    #[test]
+    fn delimiter_boxes_keep_numbers() {
+        let page = PAGES
+            .iter()
+            .find(|page| page.key == "Delimiter")
+            .expect("page");
+        let open = page.controls.iter().find(|c| c.id == 6252).expect("open");
+        assert_eq!(typed(open, "["), "91");
+        assert_eq!(typed(open, ""), "0");
+        assert_eq!(shown(open, "40"), "(");
+        assert_eq!(shown(open, "0"), "");
+    }
+
+    /// "Customize Maximum Length" is picked while the length is above 0, and a click from the
+    /// full path or the file name sets 100 (`preferenceDlg.cpp:4296-4309`), keeping a length
+    /// already set.
+    #[test]
+    fn custom_length_radio() {
+        let page = PAGES
+            .iter()
+            .find(|page| page.key == "RecentFilesHistory")
+            .expect("page");
+        let custom = page.controls.iter().find(|c| c.id == 6427).expect("radio");
+        assert!(!is_set(custom, "-1") && !is_set(custom, "0") && is_set(custom, "40"));
+        assert_eq!(clicked(custom, "-1", 0), "100");
+        assert_eq!(clicked(custom, "40", 0), "40");
+        let dont_check = page.controls.iter().find(|c| c.id == 6305).expect("check");
+        assert!(
+            is_set(dont_check, "no"),
+            "Don't check is CheckHistoryFiles off"
+        );
+        assert_eq!(clicked(dont_check, "no", 0), "yes");
+    }
 
     /// PREF-PAGE-1: Notepad++'s 24 pages, in its order (`preferenceDlg.cpp:313-336`).
     #[test]
@@ -485,7 +787,7 @@ mod tests {
         let rows = page_rows(ENGLISH, "Indentation");
         assert!(rows.contains(&Row::Disabled {
             label: "Backspace key unindents instead of removing single space".to_owned(),
-            tooltip: reason(6512),
+            tooltip: reason("Indentation", 6512),
         }));
         assert!(rows.contains(&Row::Heading("Indent Settings".to_owned())));
         assert!(
@@ -508,6 +810,25 @@ mod tests {
                 .any(|row| row == &Row::Heading("Localization".to_owned())),
             "Localization is performed"
         );
+    }
+
+    /// PREF-CTRL-2: every control Tessera leaves disabled, on every page, says why; none has
+    /// the reason a control nobody looked at would get.
+    #[test]
+    fn every_disabled_control_has_its_own_reason() {
+        let lang = NativeLang::parse(ENGLISH).expect("parses");
+        let mut unreasoned = Vec::new();
+        for page in PAGES {
+            let items = &lang.page(page.key).expect("strings").items;
+            for row in rows(page, items) {
+                if let Row::Disabled { label, tooltip } = row
+                    && (tooltip == UNREASONED || tooltip.ends_with("no effect yet"))
+                {
+                    unreasoned.push(format!("{}: {label}", page.title));
+                }
+            }
+        }
+        assert!(unreasoned.is_empty(), "{unreasoned:#?}");
     }
 
     /// L10N-DLG-1: a translated file names the controls and the disabled rows.

@@ -312,30 +312,41 @@ impl<const N: usize> ProjectPanel<N> {
     /// `IDM_PROJECT_DELETEFOLDER` and `IDM_PROJECT_DELETEFILE` (pp:1165-1205): a file always
     /// asks, a project or folder asks when it has content.
     fn confirm_remove(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        // `ProjectPanelRemoveFileFromProject` and `…RemoveFolderFromProject` (pp:1172, pp:1199).
+        const FOLDER: (&str, &str, &str) = (
+            "ProjectPanelRemoveFolderFromProject",
+            "Remove folder from project",
+            "All the sub-items will be removed.\nAre you sure you want to remove this folder from the project?",
+        );
         let question = match self.node(&at) {
-            Some(Node::File(_)) => {
-                Some("Are you sure you want to remove this file from the project?")
-            }
-            Some(Node::Folder(folder)) if !folder.children.is_empty() => Some(
-                "All the sub-items will be removed.\nAre you sure you want to remove this folder from the project?",
-            ),
+            Some(Node::File(_)) => Some((
+                "ProjectPanelRemoveFileFromProject",
+                "Remove file from project",
+                "Are you sure you want to remove this file from the project?",
+            )),
+            Some(Node::Folder(folder)) if !folder.children.is_empty() => Some(FOLDER),
             None if at.len() == 1
                 && self
                     .projects
                     .get(at[0])
                     .is_some_and(|p| !p.children.is_empty()) =>
             {
-                Some(
-                    "All the sub-items will be removed.\nAre you sure you want to remove this folder from the project?",
-                )
+                Some(FOLDER)
             }
             _ => None,
         };
-        let Some(question) = question else {
+        let Some((key, title, text)) = question else {
             self.remove(&at, cx);
             return;
         };
-        let answer = window.prompt(PromptLevel::Warning, question, None, &["Yes", "No"], cx);
+        let (title, text) = crate::localization::message(cx, key, title, text, 0, None);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&text),
+            &["Yes", "No"],
+            cx,
+        );
         cx.spawn_in(window, async move |panel, cx| {
             if answer.await == Ok(0) {
                 panel.update(cx, |panel, cx| panel.remove(&at, cx)).ok();
@@ -370,10 +381,18 @@ impl<const N: usize> ProjectPanel<N> {
 
     /// `saveWorkspaceRequest`'s question (pp:935-962).
     fn ask_to_save(&self, window: &mut Window, cx: &mut App) -> oneshot::Receiver<usize> {
+        let (title, text) = crate::localization::message(
+            cx,
+            "ProjectPanelOpenDoSaveDirtyWsOrNot",
+            "Open Workspace",
+            "The current workspace was modified. Do you want to save the current project?",
+            0,
+            None,
+        );
         window.prompt(
             PromptLevel::Info,
-            "The current workspace was modified. Do you want to save the current project?",
-            None,
+            &title,
+            Some(&text),
             &["Yes", "No", "Cancel"],
             cx,
         )
@@ -419,12 +438,20 @@ impl<const N: usize> ProjectPanel<N> {
             let Some(loaded) = loading.await else {
                 panel
                     .update_in(cx, |_, window, cx| {
-                        // pp:1092-1114
-                        let name = path.display().to_string();
+                        // `ProjectPanelOpenFailed` (pp:1105-1110), with the file named.
+                        let (title, text) = crate::localization::message(
+                            cx,
+                            "ProjectPanelOpenFailed",
+                            "Open Workspace",
+                            "The workspace could not be opened.\nIt seems the file to open is not a valid project file.",
+                            0,
+                            None,
+                        );
+                        let detail = format!("{text}\n\n{}", path.display());
                         drop(window.prompt(
                             PromptLevel::Warning,
-                            "The workspace could not be opened.\nIt seems the file to open is not a valid project file.",
-                            Some(&name),
+                            &title,
+                            Some(&detail),
                             &["OK"],
                             cx,
                         ));
@@ -515,16 +542,27 @@ impl<const N: usize> ProjectPanel<N> {
         })
     }
 
-    /// pp:448-462: a failed write says so; the workspace is not saved.
+    /// `ProjectPanelSaveError` (pp:448-462): a failed write says so, titled with the workspace
+    /// file's name or the panel's; the workspace is not saved.
     fn report(&self, error: &anyhow::Error, window: &mut Window, cx: &mut Context<Self>) {
-        let detail = error.to_string();
-        drop(window.prompt(
-            PromptLevel::Critical,
-            "An error occurred while writing your workspace file.\nYour workspace has not been saved.",
-            Some(&detail),
-            &["OK"],
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|(path, _)| path.file_name())
+            .map_or_else(
+                || format!("Project Panel {N}"),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        let (title, text) = crate::localization::message(
             cx,
-        ));
+            "ProjectPanelSaveError",
+            "$STR_REPLACE$",
+            "An error occurred while writing your workspace file.\nYour workspace has not been saved.",
+            0,
+            Some(&name),
+        );
+        let detail = format!("{text}\n\n{error}");
+        drop(window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx));
     }
 
     fn prompt_files(

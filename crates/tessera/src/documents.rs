@@ -30,7 +30,7 @@ use npp_core::{
     formats::langs::{DETECT_BLOCK_BYTES, LangType, lang_from_text_beginning},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
-use safe_save::{FileBinding, FileId, NodeIdentity, SaveError, within::Folder};
+use safe_save::{FileBinding, FileId, NodeIdentity, SaveError, within::FolderMaker};
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -230,7 +230,7 @@ impl Unmade {
                 reason: format!("its folder could not be created: {error}"),
             },
         };
-        let mut folder = Folder::open(&self.ancestor, self.folder).map_err(refused)?;
+        let mut folder = FolderMaker::open(&self.ancestor, self.folder).map_err(refused)?;
         let mut made = self.ancestor.clone();
         for step in self.missing.components() {
             folder = folder.make(step.as_os_str()).map_err(refused)?;
@@ -2501,14 +2501,31 @@ fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<Entity
 /// It names the file, or the tab of an untitled one, and has no final period, as Zed's prompt adds
 /// one. A clean document is never refused: `fileSave` does nothing for it (`1775`).
 pub fn read_only_refusal(editor: &Entity<Editor>, cx: &App) -> Option<String> {
+    read_only_path(editor, cx).map(|path| Refusal::ReadOnlyFile(path).to_string())
+}
+
+/// The path, or the title while untitled, of `editor`'s document when `fileSave` refuses it as
+/// read-only (`NppIO.cpp:1777-1787`).
+fn read_only_path(editor: &Entity<Editor>, cx: &App) -> Option<PathBuf> {
     let multi = editor.read(cx).buffer().read(cx);
     let buffer = multi.as_singleton()?;
     let read = buffer.read(cx);
     if read.capability() == Capability::ReadWrite || !read.is_dirty() {
         return None;
     }
-    let path = abs_path(&buffer, cx).unwrap_or_else(|| PathBuf::from(multi.title(cx).as_ref()));
-    Some(Refusal::ReadOnlyFile(path).to_string())
+    Some(abs_path(&buffer, cx).unwrap_or_else(|| PathBuf::from(multi.title(cx).as_ref())))
+}
+
+/// `ReadOnlyFileCannotBeSaved` (`NppIO.cpp:1777-1786`) for the document at `path`.
+fn read_only_message(path: &Path, cx: &App) -> (String, String) {
+    crate::localization::message(
+        cx,
+        "ReadOnlyFileCannotBeSaved",
+        "Save Failed - File is Read-Only",
+        "\"$STR_REPLACE$\"\rThe file is read-only and cannot be saved.\rPlease remove read-only then save your file.",
+        0,
+        Some(&path.display().to_string()),
+    )
 }
 
 /// The name a refusal gives a document: its path, or "new N" while it is untitled.
@@ -2807,12 +2824,16 @@ pub fn run_encoding(
             let _unlock = Unlock(buffer.entity_id(), gpui::AsyncApp::clone(cx));
             cx.update(|_, cx| lock(&editors_of(buffer.entity_id(), cx), true, cx))?;
             async {
-                let ask = async |cx: &mut gpui::AsyncWindowContext, title: &str| {
+                // `SaveCurrentModifWarning` and `LoseUndoAbilityWarning`
+                // (`NppCommands.cpp:3042-3070`).
+                let ask = async |cx: &mut gpui::AsyncWindowContext, key: &str, title: &str| {
                     let answer = cx.update(|window, cx| {
+                        let (title, text) =
+                            crate::localization::message(cx, key, title, SAVE_FIRST, 0, None);
                         window.prompt(
                             PromptLevel::Warning,
-                            title,
-                            Some(SAVE_FIRST),
+                            &title,
+                            Some(&text),
                             &["Yes", "No"],
                             cx,
                         )
@@ -2820,7 +2841,7 @@ pub fn run_encoding(
                     anyhow::Ok(answer.await? == 0)
                 };
                 if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
-                    if !ask(cx, "Save Current Modification").await? {
+                    if !ask(cx, "SaveCurrentModifWarning", "Save Current Modification").await? {
                         return Ok(());
                     }
                     // `fileSave` refuses a read-only document, untitled or not (`NppIO.cpp:1777-1792`).
@@ -2847,7 +2868,7 @@ pub fn run_encoding(
                     cx.update(|_, cx| forget_history(&buffer, cx))?;
                 }
                 if cx.update(|_, cx| buffer.read(cx).peek_undo_stack().is_some())?
-                    && !ask(cx, "Lose Undo Ability Warning").await?
+                    && !ask(cx, "LoseUndoAbilityWarning", "Lose Undo Ability Warning").await?
                 {
                     return Ok(());
                 }
@@ -2927,13 +2948,15 @@ pub fn register(workspace: &mut Workspace) {
             {
                 // `NppIO.cpp:2079-2087`: say so, show the document that has it, save nothing.
                 let said = cx.update(|window, cx| {
-                    window.prompt(
-                        PromptLevel::Critical,
-                        "The file is already opened.",
-                        None,
-                        &["OK"],
+                    let (_, text) = crate::localization::message(
                         cx,
-                    )
+                        "FileAlreadyOpenedInNpp",
+                        "",
+                        "The file is already opened in Notepad++.",
+                        0,
+                        None,
+                    );
+                    window.prompt(PromptLevel::Critical, &text, None, &["OK"], cx)
                 });
                 answer.send(None).ok();
                 if let Ok(said) = said {
@@ -3126,17 +3149,12 @@ fn ask_before_save(
     cx: &mut Context<Workspace>,
 ) {
     let editor = workspace.active_item_as::<Editor>(cx);
-    if let Some(refusal) = editor
+    if let Some(path) = editor
         .as_ref()
-        .and_then(|editor| read_only_refusal(editor, cx))
+        .and_then(|editor| read_only_path(editor, cx))
     {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Save failed - File is Read-Only",
-            Some(&format!("{refusal}.")),
-            &["OK"],
-            cx,
-        );
+        let (title, text) = read_only_message(&path, cx);
+        let answer = window.prompt(PromptLevel::Warning, &title, Some(&text), &["OK"], cx);
         cx.spawn_in(window, async move |_, _| answer.await.map(drop))
             .detach_and_log_err(cx);
         return;
@@ -3187,7 +3205,8 @@ pub(crate) async fn save_document(
         let editor = item.act_as::<Editor>(cx);
         let refusal = editor
             .as_ref()
-            .and_then(|editor| read_only_refusal(editor, cx));
+            .and_then(|editor| read_only_path(editor, cx))
+            .map(|path| read_only_message(&path, cx));
         let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
         let lossy = buffer.and_then(|buffer| {
             let documents = global(cx)?;
@@ -3196,15 +3215,9 @@ pub(crate) async fn save_document(
         });
         (refusal, lossy)
     })?;
-    if let Some(refusal) = refusal {
+    if let Some((title, text)) = refusal {
         let answer = cx.update(|window, cx| {
-            window.prompt(
-                PromptLevel::Warning,
-                "Save failed - File is Read-Only",
-                Some(&format!("{refusal}.")),
-                &["OK"],
-                cx,
-            )
+            window.prompt(PromptLevel::Warning, &title, Some(&text), &["OK"], cx)
         })?;
         answer.await?;
         return Ok(());
@@ -5609,7 +5622,9 @@ mod tests {
         let (_folder, paths, window, _workspace, buffer) =
             edited_then_read_only(&["a.txt"], cx).await;
         cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
-        let text = answer(cx, "Save failed - File is Read-Only", "OK");
+        // English is the message box's own default (`NppIO.cpp:1782`), not english.xml's
+        // "Save failed" (L10N-MSG-1).
+        let text = answer(cx, "Save Failed - File is Read-Only", "OK");
         assert!(
             text.contains("a.txt")
                 && text.contains("The file is read-only and cannot be saved.")

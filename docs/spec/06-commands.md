@@ -474,6 +474,47 @@ Deviations: ⌘-click adds or removes a row where Windows uses Ctrl-click; Shift
 ⌘A, ⌘C (copy names or paths), type-to-select and the context menu (`IDM_WINDOW_COPY_NAME`,
 `IDM_WINDOW_COPY_PATH`) are not performed yet; the dialog's size and place are not remembered.
 
+## Recent Files (FILE-RECENT-1)
+
+`LastRecentFileList` (`P/lastRecentFileList.cpp`), model `npp_core::recent_files`, app
+`crates/tessera/src/recent.rs`.
+
+- **The list.** Newest first, at most `History nbMaxFile` (0–30). A file joins the front when its
+  last tab closes (`doClose`, `P/NppIO.cpp:950-953`), moving up when it is listed already
+  (`add`, `lastRecentFileList.cpp:160-185`), the oldest dropped past the max; it leaves when it is
+  opened again (`doOpen`, `NppIO.cpp:297`). Save As puts the name it leaves in front and takes the
+  new one off (`NppIO.cpp:2056-2066`); Rename leaves the list alone (`fileRename`). Paths match
+  exactly (`wcscmp`). A lower max drops the oldest at once (`setUserMaxNbLRF`, `:248-266`).
+- **config.xml.** `<History>` keeps the files oldest first (`saveLRFL`, `:269-279`); the load adds
+  them in the file's order, so the last is the newest, and with `CheckHistoryFiles` drops a file
+  that is gone (`Notepad_plus.cpp:676-691`). The list is written at quit with the other
+  preferences through the settings door (`NppBigSwitch.cpp:3019-3026`). At quit with
+  `RememberLastSession` off, the open files join it in `fileCloseAll`'s order, the other panes' tabs
+  right to left, then the active pane's (`NppIO.cpp:1388-1398`); with it on the list is locked
+  while they close (`NppBigSwitch.cpp:2958-2970`).
+- **The menu** (`updateMenu`, `:84-157`), before Exit (`IDM_FILEMENU_EXISTCMDPOSITION`):
+  nothing while the list is empty; else the files, a separator, Restore Recent Closed File, Open
+  All Recent Files, Empty Recent Files List and a separator. With `inSubMenu` a "Recent Files"
+  submenu (nativeLang `file-recentFiles`) holds the three commands, a separator and the files.
+  Labels are `BuildMenuFileName` (`MISC/Common/Common.cpp:650-710`): "n: " and the full path
+  (`customLength` -1), the file name (0) or the path cut to that many characters (1–259); a name
+  of 260 characters or more keeps its first 127 and last 130 around "...". Deviations: no `&`
+  mnemonic (macOS menus have none); the cut follows `PathCompactPathEx`'s documented shape (path
+  start, "...", the separator and file name), a Windows function with no source in Notepad++.
+- **Commands** (`NppCommands.cpp:4070-4089`, `:4279-4288`, `:4302-4310`), through the funnel:
+  Restore Recent Closed File (⌃⇧T) opens the newest; Open All Recent Files opens them oldest
+  first, the newest shown; Empty Recent Files List clears it; a file's item opens it. They are not
+  in `Notepad_plus.rc`'s menu, so the coverage table does not count them.
+- **Preferences > Recent Files History** (`preferenceDlg.cpp:4085-4313`): Max. number of entries
+  (0–30), Don't check at launch time (`CheckHistoryFiles` off), In Submenu, Only File Name (0),
+  Full File Name Path (-1), Customize Maximum Length (picked while the length is above 0; a click
+  from the others sets 100, `NB_DEFAULT_LRF_CUSTOMLENGTH`) and its length (1–259). Each applies at
+  once. Deviation: the length box steps from the current value even when another radio is picked,
+  which picks the custom one; Notepad++ ignores the box then.
+- Tests: `npp_core::recent_files::tests::*`, `preferences::tests::custom_length_radio`,
+  `recent::tests::closed_files_are_listed_and_restored`, `recent::tests::preferences_shape_the_list`,
+  `rename_moves_a_saved_file_and_the_document_follows`.
+
 ## Edge cases
 
 - An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.

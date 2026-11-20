@@ -939,4 +939,30 @@ mod tests {
         send(window, command("IDM_FOCUS_ON_FOUND_RESULTS"), cx);
         assert!(focused(cx));
     }
+
+    /// Next and Previous Search Result go through the funnel (CMD-FUNNEL-1) from their keys, F4
+    /// and Shift+F4, and a macro being recorded keeps no step for them, as in Notepad++: neither
+    /// is in `Notepad_plus::command`'s list of recorded commands (`NppCommands.cpp:4417-4612`),
+    /// and `gotoNextFoundResult` moves the selection with `SCI_SETSEL` (`FindReplaceDlg.cpp:
+    /// 959`), which Scintilla does not record.
+    #[gpui::test]
+    async fn search_result_keys_run_through_the_funnel_unrecorded(cx: &mut TestAppContext) {
+        let (window, _workspace, editor, _folder) =
+            find_all_of(b"ab\r\nx ab ab\r\n", "ab", cx).await;
+        cx.update(|cx| {
+            crate::keymap::load(cx);
+        });
+        send(window, command("IDM_MACRO_STARTRECORDINGMACRO"), cx);
+        cx.simulate_keystrokes(window.into(), "f4");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 0..2, "F4 is Next Search Result");
+        cx.simulate_keystrokes(window.into(), "f4 shift-f4");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 0..2, "Shift+F4 is Previous");
+        send(window, command("IDM_MACRO_STOPRECORDINGMACRO"), cx);
+        assert!(
+            cx.read(crate::commands::recorded_steps).is_empty(),
+            "no step recorded"
+        );
+    }
 }

@@ -481,7 +481,11 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
   (`:6597-6601`). Typing searches from the selection start (up: from its end), so each letter
   lengthens the match in place (`FirstIncremental`, `:3036-3048`). Next and Previous search from
   the selection start + 1, or up from its end − 1 (`NextIncremental`, `:3049-3060`). Return is
-  Next, Shift+Return Previous; F3 and Shift+F3 in the bar too (`:6542-6563`).
+  Next, Shift+Return Previous; F3 and Shift+F3 in the bar too (`:6542-6563`): the keys of Find
+  Next and Find Previous, whichever they are, reach the bar as `IDM_SEARCH_FINDNEXT` and
+  `FINDPREV` and are its own Next and Previous, never the menu's Find Next (`:6552-6563`), and are
+  not recorded in a macro. Deviation: a menu click while the field has the focus does the same,
+  where Notepad++ sends it to the main window. Test: `incremental::tests::f3_in_the_bar_is_the_bars_next`.
 - An empty field finds nothing and reports found, so the status is empty (`:2975-2979`). Not found
   leaves the selection and turns the field red (`:6453-6479`). When Match case turns the selected
   match into none, the selection collapses to its start (`:6638-6642`).
@@ -563,7 +567,11 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   (`IDM_SEARCH_GOTONEXTFOUND`, `GOTOPREVFOUND`, `NppCommands.cpp:1671-1681`) walk occurrence by
   occurrence inside the caret's search only, wrapping there and skipping titles
   (`gotoNextFoundResult`, `:903-1085`, `getCurrentPosInLineInfo`, `:815-879`,
-  `anchorWithNoHeaderLines`, `:881-901`). Search Results Window (`IDM_FOCUS_ON_FOUND_RESULTS`,
+  `anchorWithNoHeaderLines`, `:881-901`). Both go through the funnel (CMD-FUNNEL-1), and a macro
+  being recorded keeps no step for them, as in Notepad++: neither is in the list of recorded
+  commands (`NppCommands.cpp:4417-4612`) and `gotoNextFoundResult` moves with `SCI_SETSEL`
+  (`:959`), which Scintilla does not record. Test:
+  `results::tests::search_result_keys_run_through_the_funnel_unrecorded`. Search Results Window (`IDM_FOCUS_ON_FOUND_RESULTS`,
   `:1683-1690`) focuses the panel, or the document when the panel has the focus.
 - Tessera half (`crates/tessera/src/results.rs`): a bottom dock panel with a read-only editor
   over the block text (its CR LF shown as Zed's line breaks; columns are unchanged). A
@@ -748,8 +756,11 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   (SRCH-FIND-1 step 2); Escape closes the window; Down and Up step through Find what's history.
   These are the `FindWindow` groups of the keymap's base layer (`keymap-base.json`). The menu
   keys are Notepad++'s through CMD-KEY-1 ([06-commands.md](06-commands.md)): Find ⌘F, Replace ⌃H,
-  Find Next F3 and Find Previous ⇧F3, also inside the Find window, where they reach the menu
-  command (⌘G is Go To Line, the coordinator's decision there). Tests:
+  Find Next F3 and Find Previous ⇧F3 (⌘G is Go To Line, the coordinator's decision there). Inside
+  the Find window, F3 and ⇧F3 are the dialog's own Find Next and Find Previous buttons on the Find
+  and Replace tabs, so Find what joins the history (SRCH-HIST-1), and do nothing on the other
+  tabs or for an upward regex search it refuses (`FindReplaceDlg.cpp:2093-2126`, the accelerator
+  with `HIWORD` 1). Test: `f3_in_the_find_window_adds_to_the_history`. Tests:
   `cmd_f_opens_the_find_window_and_return_finds`, `search_replace_opens_the_replace_tab`.
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
   loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never

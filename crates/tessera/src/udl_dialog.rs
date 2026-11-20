@@ -698,10 +698,19 @@ impl UdlDialog {
     }
 
     fn ask_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // `UDLRemoveCurrentLang` (`UserDefineDialog.cpp:1263-1267`).
+        let (title, text) = crate::localization::message(
+            cx,
+            "UDLRemoveCurrentLang",
+            "Remove the current language",
+            "Are you sure?",
+            0,
+            None,
+        );
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Remove the current language",
-            Some("Are you sure?"),
+            &title,
+            Some(&text),
             &["Yes", "No"],
             cx,
         );

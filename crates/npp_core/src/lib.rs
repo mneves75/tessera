@@ -31,6 +31,7 @@ pub mod path_completion;
 pub mod preferences;
 pub mod print;
 pub mod project;
+pub mod recent_files;
 pub mod run;
 pub mod search;
 #[rustfmt::skip]

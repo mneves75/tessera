@@ -539,10 +539,19 @@ impl ShortcutMapper {
         let (tab, Some(index)) = (self.tab, self.selected) else {
             return;
         };
+        // `SCMapperDoDeleteOrNot` (`ShortcutMapper.cpp:1109-1113`).
+        let (title, text) = crate::localization::message(
+            cx,
+            "SCMapperDoDeleteOrNot",
+            "Are you sure?",
+            "Are you sure you want to delete this shortcut?",
+            0,
+            None,
+        );
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Are you sure?",
-            Some("Are you sure you want to delete this shortcut?"),
+            &title,
+            Some(&text),
             &["OK", "Cancel"],
             cx,
         );

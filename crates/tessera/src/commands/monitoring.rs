@@ -50,16 +50,23 @@ pub(crate) fn run(
         .and_then(|file| file.as_local())
         .map(|file| file.abs_path(cx))
         .filter(|path| path.exists());
-    // NppCommands.cpp:2916-2944: the file must exist, and the document must be saved.
+    // NppCommands.cpp:2916-2944: the file must exist (`DocNoExistToMonitor`), and the document
+    // must be saved (`DocTooDirtyToMonitor`).
     let refusal = match &path {
-        None => Some("The file should exist to be monitored."),
-        Some(_) if buffer.read(cx).has_unsaved_edits() => {
-            Some("The document is dirty. Please save the modification before monitoring it.")
-        }
+        None => Some((
+            "DocNoExistToMonitor",
+            "The file should exist to be monitored.",
+        )),
+        Some(_) if buffer.read(cx).has_unsaved_edits() => Some((
+            "DocTooDirtyToMonitor",
+            "The document is dirty. Please save the modification before monitoring it.",
+        )),
         Some(_) => None,
     };
-    if let Some(message) = refusal {
-        let answer = window.prompt(PromptLevel::Warning, message, None, &["OK"], cx);
+    if let Some((key, text)) = refusal {
+        let (title, text) =
+            crate::localization::message(cx, key, "Monitoring problem", text, 0, None);
+        let answer = window.prompt(PromptLevel::Warning, &title, Some(&text), &["OK"], cx);
         return cx.spawn(async move |_, _| {
             answer.await.ok();
             Ok(())
@@ -252,7 +259,8 @@ mod tests {
         assert!(!cx.read(|cx| super::monitored(buffer.entity_id(), cx)));
     }
 
-    /// NppCommands.cpp:2920-2926: a dirty document is refused with Notepad++'s message.
+    /// NppCommands.cpp:2920-2926: a dirty document is refused with Notepad++'s message
+    /// (`DocTooDirtyToMonitor`).
     #[gpui::test]
     async fn a_dirty_document_is_not_monitored(cx: &mut TestAppContext) {
         let (_folder, _path, window, buffer) =
@@ -260,9 +268,10 @@ mod tests {
         buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
         run(cx, window);
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let (message, _) = cx.pending_prompt().expect("a message");
+        let (title, text) = cx.pending_prompt().expect("a message");
+        assert_eq!(title, "Monitoring problem");
         assert_eq!(
-            message,
+            text,
             "The document is dirty. Please save the modification before monitoring it."
         );
         cx.simulate_prompt_answer("OK");

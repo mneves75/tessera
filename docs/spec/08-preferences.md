@@ -43,11 +43,17 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   raw to `ShellExecute`). It opens the browser only on the user's command.
 - **PREF-CTRL-2.** Every other item of the page, in the order of the localization file's
   `<Dialog><Preference><page>` (L10N-DLG-1), shows with Notepad++'s own label: a group box or
-  static text (the `IDC_*` names with `STATIC` or `GB` in `preference_rc.h`) as a heading, any
-  other control disabled with a tooltip. The tooltip says Tessera does not perform the control
-  and `config.xml` keeps its field (the per-field effects are in 02-formats/config.md); the
-  auto-updater (`IDC_AUTOUPDATE_STATIC`, `preference_rc.h:293`) says Tessera has no updater and
-  reaches no network. A drop-down's own entries (`<ComboBox>`) are not listed.
+  static text as a heading (the `IDC_*` names with `STATIC` or `GB` in `preference_rc.h`, and per
+  page the `IDD_*STATIC*` texts, whose ids other pages reuse), any other control disabled with a
+  tooltip saying why. Each control has its own reason (`npp_core::preferences::reason`): its
+  field's effect where that says why (02-formats/config.md, `config::effect`), else a written
+  one: Windows only (touchpad workaround, ClearType, file associations, sounds), no macOS
+  counterpart (toolbar, menu bar, tray, document switcher), Zed draws it its own way (fold
+  markers, invisible characters, gutter widths), or not performed yet and what stands instead.
+  The auto-updater and its two checks (`IDC_AUTOUPDATE_STATIC`, `preference_rc.h:293`) say Tessera
+  has no updater and reaches no network. A drop-down's own entries (`<ComboBox>`) are not
+  listed. Test: `every_disabled_control_has_its_own_reason` (no row may carry the unreasoned
+  text or a bare "no effect yet").
 - **PREF-CTRL-3.** General's Localization group is performed as the language list
   (L10N-SWITCH-1, chapter 13).
 - Settings menu: Preferences... and Edit Popup ContextMenu are performed; the latter opens

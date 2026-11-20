@@ -228,7 +228,7 @@ fn unwrapped_view(
 
 /// Apply sequential model edits without opening/finalizing a transaction: playback owns the
 /// batch and its undo boundary.
-fn play_model(
+pub(crate) fn play_model(
     name: &str,
     editor: &Entity<Editor>,
     window: &mut Window,
@@ -264,6 +264,7 @@ fn play_model(
         let options = model::Options {
             tab_width: settings.tab_size.get() as usize,
             use_tabs: settings.hard_tabs,
+            words: crate::preferences::word_chars(cx),
             ..Default::default()
         };
         let text = editor.text(cx);
@@ -813,7 +814,11 @@ fn record(cx: &mut App, f: impl FnOnce(&mut Vec<Step>)) {
 
 /// The active pane editor of the window, when it holds focus; the search bar, pickers and prompts
 /// are not pane editors (MACRO-REC-1).
-fn focused_pane_editor(workspace: &Workspace, window: &Window, cx: &App) -> Option<Entity<Editor>> {
+pub(crate) fn focused_pane_editor(
+    workspace: &Workspace,
+    window: &Window,
+    cx: &App,
+) -> Option<Entity<Editor>> {
     workspace
         .active_item_as::<Editor>(cx)
         .filter(|editor| editor.focus_handle(cx).contains_focused(window, cx))
@@ -870,7 +875,7 @@ pub(crate) fn after_command(id: CommandId, cx: &mut App) {
 /// The Scintilla message a base-layer editor action sends in Notepad++, by what it does: Zed's
 /// Home stops at the indent and at soft wraps, as `SCI_VCHOMEWRAP` does. Transpose, the kill ring
 /// and the character palette have no Scintilla message and are not recorded.
-fn scintilla_message(action: &dyn Action) -> Option<&'static str> {
+pub(crate) fn scintilla_message(action: &dyn Action) -> Option<&'static str> {
     use editor::actions::{
         MoveToBeginningOfLine, MoveToEndOfLine, SelectToBeginningOfLine, SelectToEndOfLine,
     };
@@ -1753,6 +1758,30 @@ mod tests {
         select(&editor, 0, 0, cx);
         play(cx.update(|_, cx| recorded(cx)), cx);
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), recorded_text);
+    }
+
+    /// The word keys, which Tessera performs (EDIT-WORD-1, `words::word_key`), still record as
+    /// their Scintilla messages, and the recording replays them.
+    #[gpui::test]
+    async fn word_keys_record_and_replay(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("one two three four", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        select(&editor, 18, 18, cx);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.simulate_keystrokes("alt-left alt-left alt-backspace");
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        assert_eq!(
+            cx.update(|_, cx| recorded(cx)),
+            [
+                sci("SCI_WORDLEFT"),
+                sci("SCI_WORDLEFT"),
+                sci("SCI_DELWORDLEFT")
+            ]
+        );
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "one three four");
+        select(&editor, 14, 14, cx);
+        play(cx.update(|_, cx| recorded(cx)), cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "three four");
     }
 
     /// One Undo reverts a whole multi-step macro (`NppCommands.cpp:83-153`): typed text, Enter,

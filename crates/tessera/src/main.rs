@@ -29,6 +29,7 @@ mod plugins;
 mod preferences;
 mod preferences_dialog;
 mod quit_event;
+mod recent;
 mod results;
 #[cfg(test)]
 mod scale;
@@ -225,6 +226,7 @@ fn main() -> anyhow::Result<()> {
             let Some(window) = window else { return };
             menus::register(workspace);
             menus::watch(workspace, window, cx);
+            recent::watch(workspace, window, cx);
             workspace.register_action(|_, _: &menus::About, window, cx| {
                 let detail = format!(
                     "Version {}\nA Notepad++-compatible editor built on Zed's editor. GPL-3.0-or-later.",
@@ -243,6 +245,7 @@ fn main() -> anyhow::Result<()> {
             ai_panel::register(workspace, window, cx);
             themes::show_notices(window, cx);
             results::register(workspace, window, cx);
+            commands::words::register(workspace);
             incremental::register(workspace, window, cx);
             panels::register(workspace, window, cx);
         })
@@ -971,12 +974,14 @@ mod tests {
             super::never_empty(cx);
             cx.observe_new(|workspace: &mut Workspace, window, cx| {
                 crate::menus::register(workspace);
+                crate::commands::words::register(workspace);
                 if let Some(window) = window {
                     crate::highlight::add_status_item(workspace, window, cx);
                     crate::documents::add_status_item(workspace, window, cx);
                     crate::results::register(workspace, window, cx);
                     crate::incremental::register(workspace, window, cx);
                     crate::panels::register(workspace, window, cx);
+                    crate::recent::watch(workspace, window, cx);
                 }
             })
             .detach();
