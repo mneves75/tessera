@@ -2057,7 +2057,10 @@ const EFFECTS: &[(&str, &str)] = &[
         "MISC",
         "kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher)",
     ),
-    ("Searching", "kept, no effect yet: the find bar (M3)"),
+    (
+        "Searching",
+        "applied: the Find window reads it at each use, the Replace tab's two boxes and Preferences > Searching write it (SRCH-CFG-1; `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`); `incrementalSearchBarAtTop` is the incremental bar's (SRCH-INC-1)",
+    ),
     (
         "searchEngine",
         "kept; used only when the user runs Search on Internet, never on its own",
