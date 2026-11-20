@@ -301,11 +301,43 @@ and `UserDefineDialog.rc` below). Tessera's is `crates/tessera/src/udl_dialog.rs
     start (`:1394-1395`).
   - A file is written only when one of its languages changed; Notepad++ also marks it changed
     when a language is merely selected (`updateDlg`, `:1010-1015`).
-- UDL-DLG-6. Not built: the Styler buttons and their dialog (`StylerDlg`, `:1818-2119`), so the
-  dialog keeps each style as the file gave it; the online help link (`:180-183`). Styles Zed
-  cannot express: a style's `fontName` and `fontSize` are kept in the file and not painted,
-  because Zed's highlight (`HighlightStyle`) sets colour, weight, slant and underline per run but
-  no font family or size.
+- UDL-DLG-6. The Styler (`StylerDlg`, `:1818-2119`; `IDD_STYLER_POPUP_DLG`,
+  `UserDefineDialog.rc:253-295`), tested by `styler_edits_a_style_and_rehighlights`:
+  - Each tab has a Styler button for every style next to its group (`UserDefineDialog.rc:28-198`;
+    handlers `:194-214`, `:341-386`, `:497-513`, `:706-758`): Default, the three folding styles,
+    Keywords 1-8, Comment line, Comment, Number, Operators, Delimiters 1-8. All 24 styles are
+    covered.
+  - It opens on that style of the shown language. An unset colour becomes black (foreground) or
+    white (background) (`:1880-1884`).
+  - Foreground and background colour, their Transparent boxes (`colorStyle`), Bold, Italic and
+    Underline (`fontStyle`) and the nesting boxes edit the style at once and re-highlight open
+    documents in that language (`CPN_COLOURPICKED`, `:2005-2097`). Each change reads the font
+    style and nesting back from the boxes: an unset `fontStyle` (−1) becomes the checked bits, and
+    nesting keeps only the 21 bits a box sets (`nestingMapper`, `UserDefineDialog.h:178-198`;
+    `:2076-2090`).
+  - Nesting boxes are enabled only for the Comment, Comment line and Delimiter styles (the
+    constructor's default `enabledNesters` −1, `UserDefineDialog.h:440`). Every other button
+    passes `SCE_USER_MASK_NESTING_NONE` (`:1908`).
+  - OK keeps the edits. Cancel, Escape or closing the UDL dialog while the Styler is open restores
+    the style (`:2007-2025`, `:2101-2113`). The style reaches its UDL file through the settings
+    door with the dialog's other edits (UDL-DLG-5).
+  - Font name and size are shown disabled, and the file's values are kept and written back
+    unchanged. Zed cannot set a font per run: its highlight (`HighlightStyle`) sets colour,
+    weight, slant and underline but no font family or size, so those controls could change
+    nothing on screen.
+
+  **Deviations:**
+  - The Styler replaces the UDL dialog's controls until it is closed. In Notepad++ it is a modal
+    popup.
+  - A colour is typed as six hexadecimal digits `RRGGBB` in place of the colour picker, as in
+    the Style Configurator (STYLE-CONF-7). Typing a colour does not change Transparent
+    (`ColourPicker.cpp:176-185`).
+  - Not ported: the first Styler on the unnamed language, or on a language created from it and
+    never loaded from a file, does not reset every style to the theme's default colours with a
+    transparent background (`_isUnset`, `startAtTheme`, `:1838-1844`;
+    `Parameters.cpp:9572-9596`). Those styles keep black on white until edited.
+
+  Not built: the online help link (`:180-183`).
 
 ## Which language a file gets
 

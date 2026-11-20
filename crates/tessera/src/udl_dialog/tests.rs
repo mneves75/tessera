@@ -83,8 +83,8 @@ async fn created_udl_is_written_and_lexes(cx: &mut TestAppContext) {
         shipped,
         "a blank name adds nothing"
     );
-    // The Styler is not built (UDL-DLG-6): Keywords1 gets a colour as a file would give it, so
-    // its runs differ from the default style and are painted.
+    // Keywords1 gets a colour as a file would give it, so its runs differ from the default style
+    // and are painted (the Styler's own test is below).
     dialog.update(cx, |dialog, _| dialog.unnamed.styles[4].fg = 0x00_00FF);
     act(window, &dialog, cx, |dialog, window, cx| {
         dialog.add("Foo", false, window, cx)
@@ -240,4 +240,160 @@ async fn created_udl_is_written_and_lexes(cx: &mut TestAppContext) {
             .read_with(cx, |workspace, cx| workspace.active_modal::<UdlDialog>(cx))
             .is_none()
     );
+}
+
+/// The highlight style `id` paints in `editor` now.
+fn painted_style(
+    editor: &Entity<editor::Editor>,
+    id: u8,
+    cx: &mut TestAppContext,
+) -> Option<gpui::HighlightStyle> {
+    editor.update(cx, |editor, cx| {
+        editor
+            .text_highlights(
+                editor::HighlightKey::ConsoleAnsiHighlight(usize::from(id)),
+                cx,
+            )
+            .map(|(style, _)| style)
+    })
+}
+
+fn style_of(lang: &UserLang, id: u8) -> udl::Style {
+    lang.styles
+        .iter()
+        .find(|style| style.id == id)
+        .cloned()
+        .expect("every style id")
+}
+
+/// UDL-DLG-6: a style row's Styler opens Notepad++'s Styler dialog on that style. Foreground and
+/// background colour, Transparent, Bold, Italic, Underline and the nesting boxes edit the style at
+/// once and re-highlight the document in that language; Cancel puts the style back; OK keeps it,
+/// and the dialog's close writes it to the UDL file through the settings door. Font name and size
+/// are shown disabled and kept as the file gave them. Nesting boxes are enabled only for the
+/// comment and delimiter styles (`StylerDlg(..., SCE_USER_MASK_NESTING_NONE)` elsewhere).
+#[gpui::test]
+async fn styler_edits_a_style_and_rehighlights(cx: &mut TestAppContext) {
+    use super::styler::{BOLD, ITALIC, NESTING_KEYWORD1, UNDERLINE};
+
+    let (_folder, path) = file("notes.txt", "Alpha alpha\n");
+    let (window, workspace, editor) = window_with(path, cx).await;
+    menu(command("IDM_LANG_USER_DLG"), window, &workspace, cx);
+    let dialog = workspace
+        .read_with(cx, |workspace, cx| workspace.active_modal::<UdlDialog>(cx))
+        .expect("the dialog opens");
+    dialog.update(cx, |dialog, _| {
+        let keywords1 = &mut dialog.unnamed.styles[4];
+        // A colour of its own, so its runs differ from the default style and are painted.
+        keywords1.fg = 0x00_8000;
+        keywords1.font_name = "Consolas".to_owned();
+        keywords1.font_size = 12;
+    });
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.add("Foo", false, window, cx)
+    });
+    let buffer = buffer_of(&editor, cx);
+    cx.update(|cx| crate::highlight::set_language(&buffer, LangType::User, "Foo", cx));
+    cx.run_until_parked();
+    type_into(window, &dialog, Slot::List(19), "alpha", cx);
+    assert_eq!(keyword_runs(&editor, cx), vec![6..11]);
+    let before = painted_style(&editor, 4, cx).expect("Keywords1 is painted");
+
+    // Cancel puts the style back and repaints.
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.open_styler(4, window, cx)
+    });
+    let styler = dialog.read_with(cx, |dialog, cx| dialog.styler_state(cx));
+    let styler = styler.expect("the Styler opens");
+    assert!(!styler.font_enabled, "font name and size are disabled");
+    assert_eq!(styler.font_name, "Consolas");
+    assert_eq!(styler.font_size, "12");
+    assert_eq!(styler.enabled_nesters, 0, "Keywords1 nests nothing");
+    let fg = dialog
+        .read_with(cx, |dialog, _| dialog.styler_field(true))
+        .expect("the foreground field");
+    window
+        .update(cx, |_, window, cx| {
+            fg.update(cx, |editor, cx| editor.set_text("0000AB", window, cx))
+        })
+        .expect("window");
+    cx.run_until_parked();
+    let blue: gpui::Hsla = gpui::rgb(0x0000AB).into();
+    assert_eq!(
+        painted_style(&editor, 4, cx).and_then(|s| s.color),
+        Some(blue),
+        "a colour repaints at once"
+    );
+    act(window, &dialog, cx, |dialog, _, cx| {
+        dialog.toggle_nesting(NESTING_KEYWORD1, cx)
+    });
+    assert_eq!(
+        style_of(&dialog.read_with(cx, |d, _| d.lang().clone()), 4).nesting,
+        0,
+        "a disabled nesting box does nothing"
+    );
+    act(window, &dialog, cx, |dialog, _, cx| {
+        dialog.styler_cancel(cx)
+    });
+    assert!(dialog.read_with(cx, |dialog, cx| dialog.styler_state(cx).is_none()));
+    assert_eq!(
+        painted_style(&editor, 4, cx),
+        Some(before),
+        "Cancel restores"
+    );
+
+    // OK keeps the edits; closing the dialog writes them.
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.open_styler(4, window, cx)
+    });
+    let fg = dialog
+        .read_with(cx, |dialog, _| dialog.styler_field(true))
+        .expect("the foreground field");
+    window
+        .update(cx, |_, window, cx| {
+            fg.update(cx, |editor, cx| editor.set_text("0000AB", window, cx))
+        })
+        .expect("window");
+    cx.run_until_parked();
+    for bit in [BOLD, ITALIC, UNDERLINE] {
+        act(window, &dialog, cx, |dialog, _, cx| {
+            dialog.toggle_font_style(bit, cx)
+        });
+    }
+    act(window, &dialog, cx, |dialog, _, cx| {
+        dialog.toggle_transparent(false, cx)
+    });
+    let painted = painted_style(&editor, 4, cx).expect("painted");
+    assert_eq!(painted.color, Some(blue));
+    assert_eq!(painted.font_weight, Some(gpui::FontWeight::BOLD));
+    assert_eq!(painted.font_style, Some(gpui::FontStyle::Italic));
+    assert!(painted.underline.is_some(), "underlined");
+    act(window, &dialog, cx, |dialog, _, cx| dialog.styler_ok(cx));
+    assert!(dialog.read_with(cx, |dialog, cx| dialog.styler_state(cx).is_none()));
+
+    // A delimiter style nests.
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.open_styler(16, window, cx)
+    });
+    let styler = dialog
+        .read_with(cx, |dialog, cx| dialog.styler_state(cx))
+        .expect("the Styler opens");
+    assert_eq!(
+        styler.enabled_nesters, -1,
+        "Delimiter 1 may nest every kind"
+    );
+    act(window, &dialog, cx, |dialog, _, cx| {
+        dialog.toggle_nesting(NESTING_KEYWORD1, cx)
+    });
+    act(window, &dialog, cx, |dialog, _, cx| dialog.styler_ok(cx));
+
+    act(window, &dialog, cx, |dialog, _, cx| dialog.close(cx));
+    let foo = on_disk(cx).into_iter().next().expect("Foo");
+    let keywords1 = style_of(&foo, 4);
+    assert_eq!(keywords1.fg, 0x00_00AB);
+    assert_eq!(keywords1.font_style, BOLD | ITALIC | UNDERLINE);
+    assert_eq!(keywords1.color_style, 1, "the background is transparent");
+    assert_eq!(keywords1.font_name, "Consolas", "font name is kept");
+    assert_eq!(keywords1.font_size, 12, "font size is kept");
+    assert_eq!(style_of(&foo, 16).nesting, NESTING_KEYWORD1);
 }

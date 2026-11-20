@@ -109,6 +109,8 @@ pub(crate) struct UdlDialog {
     tab: Tab,
     fields: Vec<Field>,
     naming: Option<(Naming, Entity<Editor>)>,
+    /// The Styler while it is open (UDL-DLG-6).
+    styler: Option<styler::Styler>,
     message: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -119,6 +121,8 @@ impl ModalView for UdlDialog {
     /// Notepad++ writes the files at exit (`writeNeed2SaveUDL`, `Notepad_plus.cpp:1170`); Tessera
     /// writes them when the dialog closes (UDL-DLG-5).
     fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
+        // Closing the Styler puts its style back (`WM_CLOSE`, `UserDefineDialog.cpp:2101-2113`).
+        self.styler_cancel(cx);
         self.flush(cx);
         DismissDecision::Dismiss(true)
     }
@@ -263,6 +267,7 @@ impl UdlDialog {
             tab: Tab::Folder,
             fields: built,
             naming: None,
+            styler: None,
             message: None,
             _subscriptions: subscriptions,
         }
@@ -762,6 +767,9 @@ impl Render for UdlDialog {
         if !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
+        if let Some(styler) = self.styler_panel(cx) {
+            return styler;
+        }
         let named = self.selected > 0;
         let mut combo = h_flex().flex_wrap().gap_1().child(
             dialog::choice("udl-lang-0", UNNAMED, self.selected == 0).on_click(
@@ -954,6 +962,7 @@ impl Render for UdlDialog {
             }
             Tab::Keywords | Tab::Operators => {}
         }
+        body = body.child(self.styler_buttons(cx));
         v_flex()
             .key_context("UdlDialog")
             .track_focus(&self.focus)
@@ -981,8 +990,11 @@ impl Render for UdlDialog {
                 ),
             )
             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| this.close(cx)))
+            .into_any_element()
     }
 }
+
+mod styler;
 
 #[cfg(test)]
 mod tests;
