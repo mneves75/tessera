@@ -113,6 +113,12 @@ pub(crate) struct FindDialog {
     /// `monospacedFontFindDlg` as read when the dialog was created: the fields take the
     /// buffer font (`FindReplaceDlg.cpp`'s `_hMonospaceFont`, read once, "Need to restart").
     monospaced: bool,
+    /// `<GUIConfig name="FindWindowPosition">` as read, and as the window last stood: its frame
+    /// (`_findWindowPos`) and less mode (`_findWindowLessMode`, `Parameters.cpp:6473-6504`).
+    pub(crate) position: settings::WindowPosition,
+    /// The window's frame when it last moved or resized, kept after it closes as Notepad++
+    /// keeps the hidden dialog's.
+    frame: Option<Bounds<gpui::Pixels>>,
     /// The status line, set only while the window is open (`setStatusbarMessage`, `:4433-4484`).
     pub(crate) status: Option<Line>,
     /// The workspace window the dialog acts on.
@@ -165,6 +171,8 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
         },
         saved,
         monospaced: settings::Searching::read(&config).monospaced_font,
+        position: settings::WindowPosition::read(&config),
+        frame: None,
         status: None,
         owner: None,
         window: None,
@@ -184,7 +192,18 @@ pub(crate) fn before_quit(cx: &mut App) {
     if !cx.has_global::<Preferences>() {
         return;
     }
+    let open = state.read(cx).window;
+    let frame = open
+        .and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok())
+        .or(state.read(cx).frame);
     let state = state.read(cx);
+    let mut position = state.position.clone();
+    if let Some(frame) = frame {
+        position.left = frame.origin.x.as_f32() as i32;
+        position.top = frame.origin.y.as_f32() as i32;
+        position.right = position.left + frame.size.width.as_f32() as i32;
+        position.bottom = position.top + frame.size.height.as_f32() as i32;
+    }
     let mut saved = state.saved.clone();
     saved.history = state.dialog.history.clone();
     saved.fif_recursive = state.walk.sub_folders;
@@ -210,6 +229,7 @@ pub(crate) fn before_quit(cx: &mut App) {
     saved.incremental = settings::FindHistory::read(config).incremental;
     saved.write(config);
     config.find_lists = lists;
+    position.write(config);
 }
 
 /// The incremental bar's Match case, Highlight all and Count boxes as `config.xml` holds them
@@ -318,6 +338,44 @@ fn document_extensions(editor: &Entity<Editor>, cx: &App) -> Option<String> {
         .map(|language| language.ext)
 }
 
+/// The window's height, shorter in less mode (`_lesssModeHeight`, `FindReplaceDlg.cpp:1463`).
+fn window_height(less: bool) -> gpui::Pixels {
+    px(if less { 150. } else { 300. })
+}
+
+/// Where the window opens (`FindReplaceDlg.cpp:379-391`): at its last frame this session, else
+/// at `FindWindowPosition`'s left and top with its width when the saved height is not 0, kept
+/// on a screen (`getViewablePositionRect`); otherwise centred. The height is the window's own.
+fn opening_frame(state: &FindDialog, cx: &App) -> Bounds<gpui::Pixels> {
+    let height = window_height(state.position.less_mode);
+    let saved = match state.frame {
+        Some(frame) => Some((
+            frame.origin.x.as_f32() as i32,
+            frame.origin.y.as_f32() as i32,
+            frame.size.width.as_f32() as i32,
+        )),
+        None => state.position.origin_and_width(),
+    };
+    let Some((left, top, width)) = saved else {
+        return Bounds::centered(None, size(px(560.), height), cx);
+    };
+    let screens: Vec<[i32; 4]> = cx
+        .displays()
+        .iter()
+        .map(|display| {
+            let area = display.visible_bounds();
+            [area.left(), area.top(), area.right(), area.bottom()].map(|at| at.as_f32() as i32)
+        })
+        .collect();
+    let bottom = top + height.as_f32() as i32;
+    let [left, top, right, _] =
+        settings::WindowPosition::viewable([left, top, left + width, bottom], &screens);
+    Bounds::new(
+        gpui::point(px(left as f32), px(top as f32)),
+        size(px((right - left) as f32), height),
+    )
+}
+
 /// Shows the window, opening it when it is not, with Find what's text selected and focused.
 fn show(state: &Entity<FindDialog>, cx: &mut App) {
     if !state.read(cx).is_open(cx) {
@@ -327,11 +385,7 @@ fn show(state: &Entity<FindDialog>, cx: &mut App) {
                 title: Some("Find".into()),
                 ..Default::default()
             }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(560.), px(300.)),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(opening_frame(state.read(cx), cx))),
             ..Default::default()
         };
         let state = state.clone();
@@ -675,6 +729,10 @@ impl FindWindow {
                     this.activate(cx);
                 }
                 this.apply_alpha(active, window, cx);
+            }),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let frame = window.bounds();
+                this.state.update(cx, |state, _| state.frame = Some(frame));
             }),
         ];
         let (menu_actions, several) = menu_actions_by_type();
@@ -1328,6 +1386,26 @@ impl FindWindow {
 }
 
 impl FindWindow {
+    /// The less-mode button (`IDD_RESIZE_TOGGLE_BUTTON`, `:2937-2957`): `˄` shrinks the window
+    /// to its top rows, hiding the match, mode and transparency groups and each tab's others
+    /// (`hideOrShowCtrl4reduceOrNormalMode`, `:5289-5356`, `FindReplaceDlg.h:512-524`); `˅`
+    /// brings them back. The width and position stay.
+    fn less_toggle(&self, less: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("less-mode", if less { "˅" } else { "˄" })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_less(window, cx)))
+    }
+
+    fn toggle_less(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let less = self.state.update(cx, |state, cx| {
+            state.position.less_mode = !state.position.less_mode;
+            cx.notify();
+            state.position.less_mode
+        });
+        let width = window.bounds().size.width;
+        window.resize(size(width, window_height(less)));
+        cx.notify();
+    }
+
     /// The Transparency group (`IDC_TRANSPARENT_*`, `IDC_PERCENTAGE_SLIDER`): the check box, On
     /// losing focus and Always, and the slider as a value stepped by 10 within 20-200.
     fn transparency(&self, saved: &settings::FindHistory, cx: &mut Context<Self>) -> gpui::Div {
@@ -1493,6 +1571,7 @@ impl Render for FindWindow {
         let files_tab = dialog.tab == Tab::FindInFiles;
         let saved = self.state.read(cx).saved.clone();
         let two_buttons = saved.two_buttons;
+        let less = self.state.read(cx).position.less_mode;
         let status = self.state.read(cx).status.clone();
         let field = |label: &'static str, editor: &Entity<Editor>, cx: &App| {
             h_flex()
@@ -1515,7 +1594,8 @@ impl Render for FindWindow {
                 .child(self.tab_button("tab-find", "Find", Tab::Find, cx))
                 .child(self.tab_button("tab-replace", "Replace", Tab::Replace, cx))
                 .child(self.tab_button("tab-files", "Find in Files", Tab::FindInFiles, cx))
-                .child(self.tab_button("tab-mark", "Mark", Tab::Mark, cx)),
+                .child(self.tab_button("tab-mark", "Mark", Tab::Mark, cx))
+                .child(self.less_toggle(less, cx)),
         )
         .child(field("Find what:", &self.find_what, cx))
         .when(replace_tab || files_tab, |this| {
@@ -1523,7 +1603,7 @@ impl Render for FindWindow {
         })
         // `IDC_REPLACEANDSTOP` and `IDC_CONFIRMREPLACEOPENDOCS` write the Searching setting
         // directly (`:2347-2351`, `:2510-2514`); their labels are their tooltips (`:1722-1726`).
-        .when(replace_tab, |this| {
+        .when(replace_tab && !less, |this| {
             let searching = searching(cx);
             let toggle = |attr: &'static str| {
                 move |toggled: &ToggleState, _: &mut Window, cx: &mut App| {
@@ -1554,7 +1634,7 @@ impl Render for FindWindow {
                     ),
             )
         })
-        .when(files_tab, |this| {
+        .when(files_tab && !less, |this| {
             let walk = self.state.read(cx).walk;
             let state = self.state.clone();
             let toggle = move |sub: bool| {
@@ -1592,55 +1672,70 @@ impl Render for FindWindow {
             h_flex()
                 .gap_4()
                 .items_start()
-                .child(
-                    v_flex()
-                        .gap_1()
-                        // The Mark tab's own boxes (`IDC_MARKLINE_CHECK`, `IDC_PURGE_CHECK`,
-                        // `enableMarkAllControls`, `:4286-4296`).
-                        .when(mark_tab, |this| {
-                            this.child(self.check(
-                                "bookmark-line",
-                                "Bookmark line",
-                                Check::BookmarkLine,
+                .when(!less, |this| {
+                    this.child(
+                        v_flex()
+                            .gap_1()
+                            .debug_selector(|| "find-match-group".to_owned())
+                            // The Mark tab's own boxes (`IDC_MARKLINE_CHECK`, `IDC_PURGE_CHECK`,
+                            // `enableMarkAllControls`, `:4286-4296`).
+                            .when(mark_tab, |this| {
+                                this.child(self.check(
+                                    "bookmark-line",
+                                    "Bookmark line",
+                                    Check::BookmarkLine,
+                                    cx,
+                                ))
+                                .child(self.check(
+                                    "purge",
+                                    "Purge for each search",
+                                    Check::Purge,
+                                    cx,
+                                ))
+                            })
+                            .child(self.check(
+                                "backward",
+                                "Backward direction",
+                                Check::Backward,
                                 cx,
                             ))
                             .child(self.check(
-                                "purge",
-                                "Purge for each search",
-                                Check::Purge,
+                                "whole-word",
+                                "Match whole word only",
+                                Check::WholeWord,
                                 cx,
                             ))
-                        })
-                        .child(self.check("backward", "Backward direction", Check::Backward, cx))
-                        .child(self.check(
-                            "whole-word",
-                            "Match whole word only",
-                            Check::WholeWord,
-                            cx,
-                        ))
-                        .child(self.check("match-case", "Match case", Check::MatchCase, cx))
-                        .child(self.check("wrap", "Wrap around", Check::Wrap, cx))
-                        .child(self.check("in-selection", "In selection", Check::InSelection, cx)),
-                )
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(Label::new("Search Mode").size(LabelSize::Small))
-                        .child(self.mode("normal", "Normal", Mode::Normal, cx))
-                        .child(self.mode(
-                            "extended",
-                            "Extended (\\n, \\r, \\t, \\0, \\x...)",
-                            Mode::Extended,
-                            cx,
-                        ))
-                        .child(self.mode("regex", "Regular expression", Mode::Regex, cx))
-                        .child(self.check(
-                            "dot-newline",
-                            ". matches newline",
-                            Check::DotMatchesNewline,
-                            cx,
-                        )),
-                )
+                            .child(self.check("match-case", "Match case", Check::MatchCase, cx))
+                            .child(self.check("wrap", "Wrap around", Check::Wrap, cx))
+                            .child(self.check(
+                                "in-selection",
+                                "In selection",
+                                Check::InSelection,
+                                cx,
+                            )),
+                    )
+                })
+                .when(!less, |this| {
+                    this.child(
+                        v_flex()
+                            .gap_1()
+                            .child(Label::new("Search Mode").size(LabelSize::Small))
+                            .child(self.mode("normal", "Normal", Mode::Normal, cx))
+                            .child(self.mode(
+                                "extended",
+                                "Extended (\\n, \\r, \\t, \\0, \\x...)",
+                                Mode::Extended,
+                                cx,
+                            ))
+                            .child(self.mode("regex", "Regular expression", Mode::Regex, cx))
+                            .child(self.check(
+                                "dot-newline",
+                                ". matches newline",
+                                Check::DotMatchesNewline,
+                                cx,
+                            )),
+                    )
+                })
                 .child(
                     v_flex()
                         .gap_1()
@@ -1696,47 +1791,60 @@ impl Render for FindWindow {
                                 Button::new("clear-marks", "Clear all marks")
                                     .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx))),
                             )
-                            .child(
-                                Button::new("copy-marked", "Copy Marked Text")
-                                    .on_click(cx.listener(|this, _, _, cx| this.copy_marked(cx))),
-                            )
+                            .when(!less, |this| {
+                                this.child(
+                                    Button::new("copy-marked", "Copy Marked Text").on_click(
+                                        cx.listener(|this, _, _, cx| this.copy_marked(cx)),
+                                    ),
+                                )
+                            })
                         })
                         .when(!replace_tab && !mark_tab && !files_tab, |this| {
                             this.child(
                                 Button::new("count", "Count")
                                     .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
                             )
-                            .child(
-                                Button::new("find-all-current", "Find All in Current Document")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.find_all(InWhat::CurrentDocument, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("find-all-opened", "Find All in All Opened Documents")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.find_all(InWhat::OpenDocuments, window, cx)
-                                    })),
-                            )
+                            .when(!less, |this| {
+                                this.child(
+                                    Button::new("find-all-current", "Find All in Current Document")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.find_all(InWhat::CurrentDocument, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new(
+                                        "find-all-opened",
+                                        "Find All in All Opened Documents",
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.find_all(InWhat::OpenDocuments, window, cx)
+                                        },
+                                    )),
+                                )
+                            })
                         })
                         .when(replace_tab, |this| {
                             this.child(
                                 Button::new("replace", "Replace")
                                     .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                             )
-                            .child(
-                                Button::new("replace-all", "Replace All")
-                                    .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
-                            )
-                            .child(
-                                Button::new(
-                                    "replace-opened",
-                                    "Replace All in All Opened Documents",
+                            .when(!less, |this| {
+                                this.child(
+                                    Button::new("replace-all", "Replace All").on_click(
+                                        cx.listener(|this, _, _, cx| this.replace_all(cx)),
+                                    ),
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| this.replace_in_opened(window, cx),
-                                )),
-                            )
+                                .child(
+                                    Button::new(
+                                        "replace-opened",
+                                        "Replace All in All Opened Documents",
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.replace_in_opened(window, cx),
+                                    )),
+                                )
+                            })
                         })
                         .when(files_tab, |this| {
                             this.child(Button::new("files-find-all", "Find All").on_click(
@@ -1750,14 +1858,14 @@ impl Render for FindWindow {
                                 ),
                             )
                         })
-                        .child(
-                            Button::new("close", "Close").on_click(
+                        .when(!less, |this| {
+                            this.child(Button::new("close", "Close").on_click(
                                 cx.listener(|this, _, window, cx| this.close(window, cx)),
-                            ),
-                        ),
+                            ))
+                        }),
                 ),
         )
-        .child(self.transparency(&saved, cx))
+        .when(!less, |this| this.child(self.transparency(&saved, cx)))
         .when_some(status, |this, line| {
             let color = match line.kind {
                 Kind::NotFound => Color::Error,
@@ -2281,6 +2389,76 @@ pub(crate) mod tests {
                 .unwrap_or_default()
                 .to_owned()
         })
+    }
+
+    /// `FindWindowPosition`: the window opens at the saved left and top with the saved width
+    /// (`FindReplaceDlg.cpp:379-391`) and in less mode, whose button shows the hidden groups
+    /// again (`:2937-2957`); the exit write saves its frame and mode (`Notepad_plus.cpp:1005-1013`).
+    /// A zero height is no frame: the window is centred.
+    #[gpui::test]
+    async fn the_window_opens_where_it_was_and_in_its_mode(cx: &mut TestAppContext) {
+        let (window, _editor, _folder) = setup(b" one\n", cx).await;
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="FindWindowPosition" left="100"
+            top="120" right="700" bottom="400" isLessModeOn="yes" /></GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let bounds = |cx: &mut TestAppContext| {
+            find_window(cx)
+                .update(cx, |_, window, _| window.bounds())
+                .expect("the Find window")
+        };
+        let shown = |cx: &mut TestAppContext| {
+            let mut visual = gpui::VisualTestContext::from_window(find_window(cx).into(), cx);
+            visual.run_until_parked();
+            visual.debug_bounds("find-match-group").is_some()
+        };
+        let opened = bounds(cx);
+        assert_eq!(
+            (opened.origin.x, opened.origin.y, opened.size.width),
+            (gpui::px(100.), gpui::px(120.), gpui::px(600.))
+        );
+        assert_eq!(opened.size.height, super::window_height(true));
+        assert!(!shown(cx), "less mode hides the match group");
+        find_window(cx)
+            .update(cx, |find, window, cx| find.toggle_less(window, cx))
+            .expect("the Find window");
+        assert!(shown(cx));
+        assert_eq!(bounds(cx).size.height, super::window_height(false));
+        cx.update(super::before_quit);
+        for (attr, value) in [
+            ("left", "100"),
+            ("top", "120"),
+            ("right", "700"),
+            ("bottom", "420"),
+            ("isLessModeOn", "no"),
+        ] {
+            assert_eq!(
+                config_value("FindWindowPosition", attr, cx),
+                value,
+                "{attr}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_zero_height_position_opens_centred(cx: &mut TestAppContext) {
+        let (window, _editor, _folder) = setup(b" one\n", cx).await;
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="FindWindowPosition" left="100"
+            top="120" right="700" bottom="120" /></GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let opened = find_window(cx)
+            .update(cx, |_, window, _| window.bounds())
+            .expect("the Find window");
+        assert_ne!(
+            (opened.origin.x, opened.origin.y),
+            (gpui::px(100.), gpui::px(120.))
+        );
+        assert_eq!(opened.size.width, gpui::px(560.));
     }
 
     /// The dialog is created from `<FindHistory>` (`fillFindHistory`, `:402-488`): its boxes,

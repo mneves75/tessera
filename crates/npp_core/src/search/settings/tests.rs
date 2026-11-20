@@ -176,6 +176,34 @@ fn window_position_restores_only_a_height() {
 }
 
 #[test]
+fn a_frame_off_every_screen_is_centred_on_the_nearest() {
+    let screens = [[0, 25, 1440, 900], [1440, 0, 3360, 1080]];
+    let seen = [100, 120, 660, 420];
+    assert_eq!(WindowPosition::viewable(seen, &screens), seen);
+    assert_eq!(
+        WindowPosition::viewable([1500, 100, 2060, 400], &screens),
+        [1500, 100, 2060, 400],
+        "the second screen shows it"
+    );
+    // The title bar above the usable area (under the menu bar): centred on that screen.
+    assert_eq!(
+        WindowPosition::viewable([100, 0, 660, 300], &screens),
+        [440, 312, 1000, 612]
+    );
+    // Off every screen, nearest the first: centred there.
+    assert_eq!(
+        WindowPosition::viewable([-3000, 200, -2440, 500], &screens),
+        [440, 312, 1000, 612]
+    );
+    // Only a sliver inside the right edge: not two title bars' width.
+    assert_eq!(
+        WindowPosition::viewable([3340, 100, 3900, 400], &screens),
+        [2120, 390, 2680, 690]
+    );
+    assert_eq!(WindowPosition::viewable(seen, &[]), seen);
+}
+
+#[test]
 fn finder_toggles_write_their_fields() {
     let mut config = Config::default();
     let mut finder = Finder::read(&config);

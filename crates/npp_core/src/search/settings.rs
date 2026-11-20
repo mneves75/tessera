@@ -353,6 +353,53 @@ impl WindowPosition {
         (self.bottom - self.top != 0).then_some((self.left, self.top, self.right - self.left))
     }
 
+    /// Where a saved frame `[left, top, right, bottom]` opens on screens whose usable areas are
+    /// `screens` (`getViewablePositionRect`, `StaticDialog.cpp:173-225`): unchanged when a screen
+    /// it overlaps shows its title bar (the top within the area, a title bar's height above the
+    /// bottom, and two title bars' width inside either side); otherwise centred on that screen,
+    /// or on the nearest one when it overlaps none. The macOS title bar is 28 points.
+    pub fn viewable(frame: [i32; 4], screens: &[[i32; 4]]) -> [i32; 4] {
+        const MARGIN: i32 = 28;
+        let [left, top, right, bottom] = frame;
+        let overlaps = |s: &[i32; 4]| left < s[2] && right > s[0] && top < s[3] && bottom > s[1];
+        let distance = |s: &[i32; 4]| {
+            let dx = (left.max(s[0]) - right.min(s[2])).max(0) as i64;
+            let dy = (top.max(s[1]) - bottom.min(s[3])).max(0) as i64;
+            dx * dx + dy * dy
+        };
+        let Some(screen) = screens
+            .iter()
+            .find(|s| overlaps(s))
+            .or_else(|| screens.iter().min_by_key(|s| distance(s)))
+        else {
+            return frame;
+        };
+        let [s_left, s_top, s_right, s_bottom] = *screen;
+        if overlaps(screen)
+            && top >= s_top
+            && top + MARGIN <= s_bottom
+            && right - MARGIN * 2 > s_left
+            && left + MARGIN * 2 < s_right
+        {
+            return frame;
+        }
+        let (width, height) = (right - left, bottom - top);
+        let (screen_width, screen_height) = (s_right - s_left, s_bottom - s_top);
+        let new_left = s_left
+            + if width < screen_width {
+                (screen_width - width) / 2
+            } else {
+                0
+            };
+        let new_top = s_top
+            + if height < screen_height {
+                (screen_height - height) / 2
+            } else {
+                0
+            };
+        [new_left, new_top, new_left + width, new_top + height]
+    }
+
     /// `saveGUIParams` takes the window's frame (`Notepad_plus.cpp:1005-1013`) and the
     /// writer writes it with less mode (`Parameters.cpp:7786-7791`).
     pub fn write(&self, config: &mut Config) {

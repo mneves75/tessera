@@ -606,7 +606,7 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   then (`Notepad_plus.cpp:700-701`). Exceptions: the `searchResult` styles (per-file group colours)
   and folding of search and file headers are not done yet; Search Results Window does nothing
   until a search has run.
-- `FinderConfig` (SRCH-FINDER-2, `Parameters.cpp:6505-6512`): the panel starts with
+- `FinderConfig` (`Parameters.cpp:6505-6512`): the panel starts with
   `wrappedLines` (Zed's soft wrap at the editor's width) and `purgeBeforeEverySearch` as the
   Finder is made (`FindReplaceDlg.cpp:3919-3925`); its right-click menu has Notepad++'s two
   configuration items, Word wrap long lines and Purge for every search (`:6366-6383`), which
@@ -810,6 +810,19 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   adaptation: GPUI's `ui` has no slider). Test: `transparency_follows_focus_and_the_controls`.
 - Two-buttons mode (`isSearch2ButtonsMode`, `:2076-2084`): off, the tab shows Find Next (`IDOK`,
   the dialog's direction); on, ▲ and ▼ Find Next (`:1734-1735`). Its box writes the history.
+- Position (`FindWindowPosition`, `Parameters.cpp:6473-6504`): the window opens where it last
+  stood this session, else at the saved left and top with the saved width when the saved height
+  is not 0, and centred otherwise; its height is its own (`FindReplaceDlg.cpp:379-391`). A frame
+  whose title bar no screen shows is centred on the screen it overlaps or the nearest
+  (`getViewablePositionRect`, `StaticDialog.cpp:173-225`, with the 28-point macOS title bar).
+  The values are macOS points from the top left of the main screen, not Windows pixels, so a
+  config.xml copied from Windows opens at the same numbers on a different scale (an adaptation).
+  The exit write saves the frame when the window was opened this session
+  (`Notepad_plus.cpp:1005-1013`). Less mode (`isLessModeOn`): the `˄` button beside the tabs
+  shrinks the window to 150 points and hides the match, mode and transparency groups and each
+  tab's others (`:2937-2957`, `:5289-5356`, `FindReplaceDlg.h:512-524`); `˅` restores them.
+  Tests: `the_window_opens_where_it_was_and_in_its_mode`, `a_zero_height_position_opens_centred`,
+  `npp_core` `a_frame_off_every_screen_is_centred_on_the_nearest`.
 - The zero-length calltip is a one-line block under the match's line at its column, since Zed's
   editor has no call tip over the text (an exception: the lines below move down while it shows).
   Scintilla cancels a call tip on most key commands and on clicks (`ScintillaBase.cxx:185-201`,
