@@ -428,3 +428,18 @@ sleep 60
         "the host saw only the first 64"
     );
 }
+
+/// Main session decision 8 (2026-11-19): a plugin that closes its output but keeps running is
+/// killed after two seconds. The reader called `kill` while it held the child lock `kill` takes,
+/// and hung (as did dropping the plugin after).
+#[test]
+fn a_plugin_that_closes_its_output_is_killed() {
+    let rig = rig("#!/bin/sh\nexec 1>&-\nsleep 30\n");
+    let (plugin, _, exits) = start(&rig.config);
+    let exit = exits.recv_timeout(Duration::from_secs(10));
+    assert!(
+        matches!(exit, Ok(Exit::Killed(ref why)) if why.contains("closed its output")),
+        "{exit:?}"
+    );
+    assert!(plugin.is_done());
+}

@@ -557,7 +557,10 @@ fn read_stdout(
     // Its output is closed: a plugin still running after that cannot be talked to.
     let deadline = Instant::now() + Duration::from_secs(2);
     let code = loop {
-        match lock(&shared.child).try_wait() {
+        // Taken and dropped before `kill`, which takes the same lock (main session decision 8,
+        // 2026-11-19): matching on the guard itself held it through the arm and deadlocked.
+        let status = lock(&shared.child).try_wait();
+        match status {
             Ok(Some(status)) => break status.code(),
             Ok(None) if Instant::now() >= deadline => {
                 shared.kill("it closed its output but kept running".into());
