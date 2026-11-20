@@ -274,6 +274,12 @@ Settings › Shortcut Mapper... (`IDM_SETTING_SHORTCUT_MAPPER`, `NppCommands.cpp
   renumbers the ones after it.
 - **Info line** (`BGN_ROWCHANGED`, 1328-1386): the selected row's conflict report, or "No shortcut
   conflicts for this item.".
+- **Right-click menu** (`BGN_CELLRCLICKED`, 1256-1306): a right click selects the row under the
+  mouse (BabyGrid's `WM_RBUTTONUP` moves the cursor row, `BabyGrid.cpp:2120-2135`) and shows
+  Modify, Delete and Clear (nativeLang `ModifyContextMenu`, `DeleteContextMenu`,
+  `ClearContextMenu`), which act as the buttons do. With no row all three are disabled; otherwise
+  Modify is on, Clear is on except on the Scintilla commands tab, and Delete is on only on the
+  Macros and Run commands tabs. The grid has no column sorting: no header click sorts it.
 
 Tessera (`crates/tessera/src/shortcut_mapper.rs`, rows and edits in
 `npp_core::shortcut_mapper`): every change is written to `shortcuts.xml` at once through the
@@ -284,10 +290,13 @@ binding the chord hides (`keymap::hides`, CMD-KEY-2), and, when Notepad++ finds 
 menu command that takes the same Mac keystroke after mapping (`keymap::menu_layer`); a conflicting
 key is bound to one command only. Deviation: the key is one text field in Notepad++'s own form
 (`Ctrl+Alt+Shift+F5`, several `" / "`-separated for a Scintilla command; `keys::parse_key_string`)
-instead of three checkboxes and a key list; the Mapper's right-click menu and column sorting are
-not kept. Tests `five_tabs_list_their_commands`, `filter_keeps_rows_matching_every_word`,
-`modify_clear_and_delete_change_the_model`, `key_strings_round_trip`, `letters_need_ctrl_or_alt`
-(`npp_core`), `modify_writes_file_and_rebinds`, `conflict_shown_not_bound`.
+instead of three checkboxes and a key list; the right-click menu's labels are English only, as
+the rest of the Mapper is. Wave C1's report listed column sorting as left out; that was a mistake,
+since Notepad++ v8.9.9's Mapper has none, so Tessera adds none. Tests
+`five_tabs_list_their_commands`, `filter_keeps_rows_matching_every_word`,
+`modify_clear_and_delete_change_the_model`, `key_strings_round_trip`, `letters_need_ctrl_or_alt`,
+`right_click_menu_follows_the_tab` (`npp_core`), `modify_writes_file_and_rebinds`,
+`conflict_shown_not_bound`, `right_click_menu_offers_modify_delete_clear`.
 
 ## Modal dialogs (CMD-DIALOG-1)
 

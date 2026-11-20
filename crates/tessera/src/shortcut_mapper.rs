@@ -7,8 +7,8 @@
 
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel,
-    SharedString, Subscription, WeakEntity, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, Pixels,
+    Point, PromptLevel, SharedString, Subscription, WeakEntity, Window, anchored, deferred,
 };
 use npp_core::keys::{
     Entry, Mapping, OptionLayout, Tab, Unbound, conflict_report, find_conflicts, is_valid_key, map,
@@ -17,7 +17,9 @@ use npp_core::keys::{
 use npp_core::menu::CommandId;
 use npp_core::shortcut_mapper::{self as mapper, NO_KEY};
 use npp_core::shortcuts::{DEFAULT_SHORTCUTS, KeyCombo, SCINTILLA_COMMANDS};
-use ui::{Button, Color, Label, LabelSize, h_flex, prelude::*, v_flex};
+use ui::{
+    Button, Color, ContextMenu, ContextMenuEntry, Label, LabelSize, h_flex, prelude::*, v_flex,
+};
 use workspace::{ModalView, Workspace};
 
 use crate::dialog;
@@ -396,6 +398,16 @@ pub(crate) struct ShortcutMapper {
     selected: Option<usize>,
     workspace: WeakEntity<Workspace>,
     _filter_edits: Subscription,
+    /// The rows' right-click menu, while open.
+    menu: Option<RowMenu>,
+}
+
+struct RowMenu {
+    menu: Entity<ContextMenu>,
+    position: Point<Pixels>,
+    #[cfg(test)]
+    items: mapper::Buttons,
+    _dismissed: Subscription,
 }
 
 impl ShortcutMapper {
@@ -421,6 +433,7 @@ impl ShortcutMapper {
                 selected,
                 workspace: weak,
                 _filter_edits: edits,
+                menu: None,
             };
             if this.selected.is_none() {
                 this.selected = this.shown(cx).first().copied();
@@ -619,6 +632,83 @@ impl ShortcutMapper {
     pub(crate) fn info_text(&self, cx: &App) -> String {
         self.info(cx)
     }
+
+    /// A right click on a row selects it, as BabyGrid's `WM_RBUTTONUP` moves the cursor row, and
+    /// opens Modify, Delete and Clear, each enabled as `BGN_CELLRCLICKED` enables it
+    /// (`ShortcutMapper.cpp:1256-1306`).
+    pub(crate) fn deploy_menu(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(index, cx);
+        let rows = Self::rows(cx)[tab_index(self.tab)].len();
+        let items = mapper::context_menu(self.tab, rows);
+        let this = cx.entity().downgrade();
+        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            [
+                ("Modify", MenuItem::Modify, items.modify),
+                ("Delete", MenuItem::Delete, items.delete),
+                ("Clear", MenuItem::Clear, items.clear),
+            ]
+            .into_iter()
+            .fold(menu, |menu, (label, item, enabled)| {
+                let this = this.clone();
+                menu.item(ContextMenuEntry::new(label).disabled(!enabled).handler(
+                    move |window, cx| {
+                        this.update(cx, |this, cx| this.menu_action(item, window, cx))
+                            .ok();
+                    },
+                ))
+            })
+        });
+        window.focus(&menu.focus_handle(cx), cx);
+        let dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        self.menu = Some(RowMenu {
+            menu,
+            position,
+            #[cfg(test)]
+            items,
+            _dismissed: dismissed,
+        });
+        cx.notify();
+    }
+
+    /// The open right-click menu's items.
+    #[cfg(test)]
+    pub(crate) fn menu_items(&self) -> Option<mapper::Buttons> {
+        self.menu.as_ref().map(|menu| menu.items)
+    }
+
+    /// A right-click menu item: the menu closes and the item acts on the selected row as its
+    /// button does (`IDM_BABYGRID_MODIFY`, `_DELETE`, `_CLEAR`).
+    pub(crate) fn menu_action(
+        &mut self,
+        item: MenuItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        match item {
+            MenuItem::Modify => self.modify(window, cx),
+            MenuItem::Delete => self.delete(window, cx),
+            MenuItem::Clear => self.clear(window, cx),
+        }
+        cx.notify();
+    }
+}
+
+/// The right-click menu's items, in its order (`ShortcutMapper.cpp:1267-1269`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuItem {
+    Modify,
+    Delete,
+    Clear,
 }
 
 impl EventEmitter<DismissEvent> for ShortcutMapper {}
@@ -667,6 +757,12 @@ impl Render for ShortcutMapper {
                         row.bg(cx.theme().colors().element_selected)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.deploy_menu(index, event.position, window, cx)
+                        }),
+                    )
                     .child(div().w(rems(14.)).child(
                         Label::new(entry.name.clone()).color(if marked {
                             Color::Error
@@ -712,5 +808,9 @@ impl Render for ShortcutMapper {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     ),
             )
+            .children(self.menu.as_ref().map(|menu| {
+                deferred(anchored().position(menu.position).child(menu.menu.clone()))
+                    .with_priority(1)
+            }))
     }
 }
