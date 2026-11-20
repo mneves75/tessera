@@ -21,6 +21,9 @@ pub enum Kind {
     /// A radio button picked while the number in the field is above 0; a click sets `default`
     /// when it is not ("Customize Maximum Length", `preferenceDlg.cpp:4296-4309`).
     Custom { default: i64 },
+    /// A one-character box whose field keeps the character's number (`EM_LIMITTEXT` 1 and
+    /// `static_cast<char>`, `preferenceDlg.cpp:6547-6552`, `:6640-6653`).
+    Char,
 }
 
 /// A control Tessera performs: it changes one `config.xml` field.
@@ -286,7 +289,59 @@ pub const PAGES: &[Page] = &[
         ],
     ),
     page("Multi-Instance & Date", "MultiInstance", &[]),
-    page("Delimiter", "Delimiter", &[]),
+    // `preference.rc:557-576`, `DelimiterSubDlg::run_dlgProc` (`preferenceDlg.cpp:6529-6705`):
+    // the word characters (EDIT-WORD-1) and Ctrl+double-click's delimiters. The two delimiter
+    // boxes take the ids of their labels, "Open" and "Close", which name them.
+    page(
+        "Delimiter",
+        "Delimiter",
+        &[
+            radio(
+                6162,
+                "Use default Word character list as it is",
+                "wordCharList",
+                Some("useDefault"),
+                "yes",
+            ),
+            radio(
+                6163,
+                "Add your character as part of word",
+                "wordCharList",
+                Some("useDefault"),
+                "no",
+            ),
+            Control {
+                id: 6164,
+                label: "",
+                entry: "wordCharList",
+                attr: Some("charsAdded"),
+                // `GetDlgItemTextA(…, MAX_PATH-1)`: at most 258 characters.
+                kind: Kind::Text { max: 258 },
+            },
+            Control {
+                id: 6252,
+                label: "Open",
+                entry: "delimiterSelection",
+                attr: Some("leftmostDelimiter"),
+                kind: Kind::Char,
+            },
+            Control {
+                id: 6255,
+                label: "Close",
+                entry: "delimiterSelection",
+                attr: Some("rightmostDelimiter"),
+                kind: Kind::Char,
+            },
+            check(
+                6256,
+                "Allow on several lines",
+                "delimiterSelection",
+                Some("delimiterSelectionOnEntireDocument"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     page("Performance", "Performance", &[]),
     page("Cloud & Link", "Cloud", &[]),
     // `preference.rc:603-609`, `SearchEngineSubDlg::run_dlgProc` (`preferenceDlg.cpp:7131-7232`):
@@ -400,7 +455,7 @@ pub fn is_set(control: &Control, value: &str) -> bool {
         Kind::Check { off, .. } => value != off,
         Kind::Radio { value: v } => value == v,
         Kind::Custom { .. } => value.trim().parse::<i64>().is_ok_and(|n| n > 0),
-        Kind::Number { .. } | Kind::Text { .. } => false,
+        Kind::Number { .. } | Kind::Text { .. } | Kind::Char => false,
     }
 }
 
@@ -408,7 +463,28 @@ pub fn is_set(control: &Control, value: &str) -> bool {
 pub fn typed(control: &Control, text: &str) -> String {
     match control.kind {
         Kind::Text { max } => text.chars().take(max).collect(),
+        // The first character's low byte, as `static_cast<char>` keeps it; none is NUL, which
+        // the next read drops for the default (`Parameters.cpp:6909-6914`).
+        Kind::Char => text
+            .chars()
+            .next()
+            .map_or(0, |c| (c as u32) & 0xFF)
+            .to_string(),
         _ => text.to_owned(),
+    }
+}
+
+/// What a box shows for the field's `value`: a [`Kind::Char`] box its character.
+pub fn shown(control: &Control, value: &str) -> String {
+    match control.kind {
+        Kind::Char => value
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|&b| b != 0)
+            .map(|b| char::from(b).to_string())
+            .unwrap_or_default(),
+        _ => value.to_owned(),
     }
 }
 
@@ -453,7 +529,7 @@ pub fn clicked(control: &Control, value: &str, step: i64) -> String {
             let now: i64 = value.parse().unwrap_or(min);
             (now + step).clamp(min, max).to_string()
         }
-        Kind::Text { .. } => value.to_owned(),
+        Kind::Text { .. } | Kind::Char => value.to_owned(),
         Kind::Custom { default } => {
             if is_set(control, value) {
                 value.to_owned()
@@ -469,6 +545,21 @@ mod tests {
     use super::*;
     use crate::formats::config::{Config, field_index};
     use crate::formats::native_lang::NativeLang;
+
+    /// The delimiter boxes keep a character's number, as `static_cast<char>` does; an empty box
+    /// is NUL.
+    #[test]
+    fn delimiter_boxes_keep_numbers() {
+        let page = PAGES
+            .iter()
+            .find(|page| page.key == "Delimiter")
+            .expect("page");
+        let open = page.controls.iter().find(|c| c.id == 6252).expect("open");
+        assert_eq!(typed(open, "["), "91");
+        assert_eq!(typed(open, ""), "0");
+        assert_eq!(shown(open, "40"), "(");
+        assert_eq!(shown(open, "0"), "");
+    }
 
     /// "Customize Maximum Length" is picked while the length is above 0, and a click from the
     /// full path or the file name sets 100 (`preferenceDlg.cpp:4296-4309`), keeping a length

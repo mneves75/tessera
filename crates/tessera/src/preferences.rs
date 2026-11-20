@@ -256,6 +256,41 @@ pub struct AutoCompletion {
     pub ignore_numbers: bool,
 }
 
+/// The views' word characters: `wordCharList useDefault` and `charsAdded`
+/// (`ScintillaEditView::setWordChars`, `ScintillaEditView.cpp:1646-1654`), applied at once as
+/// `NPPM_INTERNAL_SETWORDCHARS` applies them (`NppBigSwitch.cpp:2088-2095`).
+pub fn word_chars(cx: &App) -> npp_core::char_class::WordChars {
+    let Some(config) = cx.try_global::<Preferences>().map(|p| &p.config) else {
+        return npp_core::char_class::WordChars::default();
+    };
+    npp_core::char_class::WordChars::from_config(
+        field(config, "wordCharList", Some("useDefault")) != "no",
+        field(config, "wordCharList", Some("charsAdded")),
+    )
+}
+
+/// Ctrl+double-click's delimiters and whether they may span lines (`delimiterSelection`,
+/// `Parameters.cpp:6907-6922`), `(` and `)` when absent.
+pub fn delimiters(cx: &App) -> (u8, u8, bool) {
+    let Some(config) = cx.try_global::<Preferences>().map(|p| &p.config) else {
+        return (b'(', b')', false);
+    };
+    let byte = |attr, default: u8| {
+        field(config, "delimiterSelection", Some(attr))
+            .parse::<u8>()
+            .unwrap_or(default)
+    };
+    (
+        byte("leftmostDelimiter", b'('),
+        byte("rightmostDelimiter", b')'),
+        field(
+            config,
+            "delimiterSelection",
+            Some("delimiterSelectionOnEntireDocument"),
+        ) == "yes",
+    )
+}
+
 pub fn auto_completion(cx: &App) -> AutoCompletion {
     let config = cx
         .try_global::<Preferences>()

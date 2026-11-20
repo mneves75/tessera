@@ -27,6 +27,7 @@ mod symbols;
 mod tools;
 mod view;
 mod window;
+pub(crate) mod words;
 
 /// A command's completion. For a recordable command the task resolves when its effect is done,
 /// prompts answered included, and macro playback waits for it (MACRO-STEP-1); the menu path

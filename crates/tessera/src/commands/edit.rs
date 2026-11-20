@@ -19,7 +19,7 @@ use language::Capability;
 use language::language_settings::LanguageSettings;
 use workspace::Workspace;
 
-use npp_core::char_class::{Class, class as char_class};
+use npp_core::char_class::{Class, WordChars, class_in};
 
 use crate::autocomplete;
 
@@ -870,7 +870,7 @@ fn set_read_only_for_all(workspace: &Workspace, read_only: bool, cx: &mut Contex
 fn current_word(doc: &Doc) -> &str {
     let (mut start, mut end) = doc.main_range();
     if start == end {
-        (start, end) = word_at(&doc.text, doc.main().1);
+        (start, end) = word_at(&doc.text, doc.main().1, doc.words);
     }
     &doc.text[start..end]
 }
@@ -1034,6 +1034,8 @@ struct Doc {
     tab: usize,
     /// Zed's `hard_tabs`, Notepad++'s `SCI_GETUSETABS`.
     hard_tabs: bool,
+    /// The view's word characters (`wordCharList`, `ScintillaEditView::setWordChars`).
+    words: WordChars,
 }
 
 /// A command's edits, in the document's offsets, and the selections afterwards, in the new text's
@@ -1068,6 +1070,7 @@ impl Doc {
             starts,
             tab: tab.max(1),
             hard_tabs: false,
+            words: WordChars::default(),
         }
     }
 
@@ -1095,6 +1098,7 @@ impl Doc {
             doc.order = (0..all.len()).collect();
             doc.order.sort_by_key(|&i| all[i].id);
             doc.hard_tabs = settings.hard_tabs;
+            doc.words = crate::preferences::word_chars(cx);
             Some(doc)
         })
     }
@@ -1259,8 +1263,8 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
 }
 
 /// The word around `pos` (`Document::ExtendWordSelect` with only word characters).
-fn word_at(text: &str, pos: usize) -> (usize, usize) {
-    let is_word = |c: char| char_class(c) == Class::Word;
+fn word_at(text: &str, pos: usize, words: WordChars) -> (usize, usize) {
+    let is_word = |c: char| class_in(c, words) == Class::Word;
     let start = text[..pos]
         .char_indices()
         .rev()
@@ -1277,7 +1281,8 @@ fn word_at(text: &str, pos: usize) -> (usize, usize) {
 /// `Document::IsWordAt` (scintilla/src/Document.cxx:2282): `IsWordStartAt` and `IsWordEndAt`
 /// (:2248, :2265), each an edge from a word or punctuation character to another class, the
 /// document's ends counting as a space.
-fn is_word_at(text: &str, start: usize, end: usize) -> bool {
+fn is_word_at(text: &str, start: usize, end: usize, words: WordChars) -> bool {
+    let char_class = |c| class_in(c, words);
     let edge = |inside: Class, outside: Class| {
         inside != outside && matches!(inside, Class::Word | Class::Punctuation)
     };
@@ -1299,6 +1304,7 @@ fn find_text(
     to: usize,
     match_case: bool,
     whole_word: bool,
+    words: WordChars,
 ) -> Option<(usize, usize)> {
     let needle = if match_case {
         needle.to_string()
@@ -1323,7 +1329,8 @@ fn find_text(
             rest = rest.strip_prefix(folded.as_str())?;
             end = start + at + c.len_utf8();
         }
-        (rest.is_empty() && (!whole_word || is_word_at(text, start, end))).then_some((start, end))
+        (rest.is_empty() && (!whole_word || is_word_at(text, start, end, words)))
+            .then_some((start, end))
     })
 }
 
@@ -1428,13 +1435,13 @@ fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change
     let mut sels = in_creation_order(&doc.sels, doc);
     let main = sels.len() - 1;
     if each && sels[main].0 == sels[main].1 {
-        let word = word_at(&doc.text, sels[main].1);
+        let word = word_at(&doc.text, sels[main].1, doc.words);
         if word.0 != word.1 {
             sels[main] = word;
         }
     }
     if sels.iter().all(|(anchor, caret)| anchor == caret) {
-        let word = word_at(&doc.text, sels[main].1);
+        let word = word_at(&doc.text, sels[main].1, doc.words);
         trim_others(&mut sels, word);
         *sels.last_mut()? = word;
         return done(sels);
@@ -1459,8 +1466,9 @@ fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change
     // other selections first, so none overlaps it and `apply` has nothing to merge.
     for (from, to) in ranges {
         let mut from = from;
-        while let Some((at, found)) = find_text(&doc.text, needle, from, to, match_case, whole_word)
-        {
+        while let Some((at, found)) = find_text(
+            &doc.text, needle, from, to, match_case, whole_word, doc.words,
+        ) {
             trim_others(&mut sels, (at, found));
             sels.push((at, found));
             if !each {
@@ -3063,12 +3071,14 @@ pub(super) const MODELLED: &[&str] =
     &["SCI_DELWORDLEFT", "SCI_DELWORDRIGHT", "SCI_DELWORDRIGHTEND"];
 
 /// Performs the [`MODELLED`] message `name` on `editor`'s document.
-pub(super) fn play_message(name: &str, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+pub(crate) fn play_message(name: &str, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     let Some(doc) = Doc::read(editor, cx) else {
         return;
     };
     let change = match name {
-        "SCI_DELWORDLEFT" | "SCI_DELWORDRIGHT" | "SCI_DELWORDRIGHTEND" => del_word(&doc, name),
+        "SCI_DELWORDLEFT" | "SCI_DELWORDRIGHT" | "SCI_DELWORDRIGHTEND" => {
+            del_word(&doc, name, crate::preferences::word_chars(cx))
+        }
         _ => return,
     };
     apply(editor, change, window, cx);
@@ -3079,7 +3089,7 @@ pub(super) fn play_message(name: &str, editor: &Entity<Editor>, window: &mut Win
 /// its caret to `NextWordStart` back, `NextWordStart` forward or `NextWordEnd` forward, whatever
 /// it selects, a rightward one collapsing its selection to the caret first; the other positions move as `DeleteChars` moves them. Notepad++ keeps additional
 /// selections (`SCI_SETADDITIONALSELECTIONTYPING`, Notepad_plus.cpp:418), so all of them act.
-fn del_word(doc: &Doc, name: &str) -> Change {
+fn del_word(doc: &Doc, name: &str, words: npp_core::char_class::WordChars) -> Change {
     use npp_core::char_class::{next_word_end, next_word_start};
     let mut live = Doc::new(doc.text.clone(), doc.sels.clone(), doc.main, doc.tab);
     live.hard_tabs = doc.hard_tabs;
@@ -3090,9 +3100,9 @@ fn del_word(doc: &Doc, name: &str) -> Change {
             live.sels[r] = (caret, caret);
         }
         let (start, end) = match name {
-            "SCI_DELWORDLEFT" => (next_word_start(&live.text, caret, false), caret),
-            "SCI_DELWORDRIGHT" => (caret, next_word_start(&live.text, caret, true)),
-            _ => (caret, next_word_end(&live.text, caret, true)),
+            "SCI_DELWORDLEFT" => (next_word_start(&live.text, caret, false, words), caret),
+            "SCI_DELWORDRIGHT" => (caret, next_word_start(&live.text, caret, true, words)),
+            _ => (caret, next_word_end(&live.text, caret, true, words)),
         };
         live.delete(start, end - start);
     }

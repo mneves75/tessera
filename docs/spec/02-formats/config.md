@@ -126,6 +126,7 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
 | `auto-completion autoCAction`, `autoCBrief` | what typing lists: nothing, keywords, words, both | `AutoCompletion.cpp:1074-1082` |
 | `auto-completion triggerFromNbChar` | the word length that opens the list | `AutoCompletion.cpp:1072` |
 | `auto-completion autoCIgnoreNumbers` | EDIT-AC-1's "Ignore numbers" | `AutoCompletion.cpp:474` |
+| `wordCharList useDefault`, `charsAdded`; `delimiterSelection` | Word edges and ⌘+double-click (EDIT-WORD-1, chapter 03) | `ScintillaEditView.cpp:1610-1654`, `NppNotification.cpp:230-375` |
 | `History nbMaxFile`, `inSubMenu`, `customLength`, `<File>`; `CheckHistoryFiles` | File > Recent Files (FILE-RECENT-1, chapter 06) | `lastRecentFileList.cpp`, `Notepad_plus.cpp:676-691` |
 
 - The tab, indent and wrap values go to every Zed language Tessera maps a Notepad++ language to
@@ -135,8 +136,8 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
   language maps to; a language Tessera paints as Plain Text in Zed gets the global values (gap:
   Zed has no per-buffer tab setting).
 - Not applied yet, each kept as read: the caret's line width and blink period (Zed has one of
-  each), `backspaceUnindent`, `codepage`, Backup and snapshots, session restore,
-  `delimiterSelection`, and MISC.
+  each), `backspaceUnindent`, `codepage`, Backup and snapshots, session restore, and MISC
+  (each Preferences control's reason, PREF-CTRL-2).
 
 ## Fields (CFG-FIELD-1)
 
@@ -286,11 +287,11 @@ field changes in Tessera.
 | titleBar | `short` | `yes`/`no`, else no | `no` | `Parameters.cpp:6890` | `:8077` | kept, no effect yet |
 | insertDateTime | `customizedFormat` | string, absent `` | `yyyy-MM-dd HH:mm:ss` | `Parameters.cpp:6895` | `:8084` | applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1) |
 | insertDateTime | `reverseDefaultOrder` | `yes`/`no`, else no | `no` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet |
-| wordCharList | `useDefault` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6901` | `:8092` | kept, no effect yet |
-| wordCharList | `charsAdded` | string, absent `` | "" | `Parameters.cpp:6901` | `:8092` | kept, no effect yet |
-| delimiterSelection | `leftmostDelimiter` | see CFG-READ | `40` | `Parameters.cpp:6907` | `:8100` | kept, no effect yet: Zed's Select Around Delimiters takes brackets only |
-| delimiterSelection | `rightmostDelimiter` | see CFG-READ | `41` | `Parameters.cpp:6907` | `:8100` | kept, no effect yet: Zed's Select Around Delimiters takes brackets only |
-| delimiterSelection | `delimiterSelectionOnEntireDocument` | `yes`/`no`, else no | `no` | `Parameters.cpp:6907` | `:8100` | kept, no effect yet: Zed's Select Around Delimiters takes brackets only |
+| wordCharList | `useDefault` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6901` | `:8092` | applied: the word keys, double-click and word commands (EDIT-WORD-1) |
+| wordCharList | `charsAdded` | string, absent `` | "" | `Parameters.cpp:6901` | `:8092` | applied: the word keys, double-click and word commands (EDIT-WORD-1) |
+| delimiterSelection | `leftmostDelimiter` | see CFG-READ | `40` | `Parameters.cpp:6907` | `:8100` | applied: ⌘+double-click selects between the delimiters (EDIT-WORD-1) |
+| delimiterSelection | `rightmostDelimiter` | see CFG-READ | `41` | `Parameters.cpp:6907` | `:8100` | applied: ⌘+double-click selects between the delimiters (EDIT-WORD-1) |
+| delimiterSelection | `delimiterSelectionOnEntireDocument` | `yes`/`no`, else no | `no` | `Parameters.cpp:6907` | `:8100` | applied: ⌘+double-click selects between the delimiters (EDIT-WORD-1) |
 | largeFileRestriction | `fileSizeMB` | 1–4096, else kept | `200` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
 | largeFileRestriction | `isEnabled` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
 | largeFileRestriction | `allowAutoCompletion` | `yes`/`no`, else no | `no` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |

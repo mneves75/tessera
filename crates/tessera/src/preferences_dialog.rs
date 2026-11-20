@@ -60,10 +60,10 @@ impl PreferencesDialog {
             let mut fields = Vec::new();
             let mut subscriptions = Vec::new();
             for control in PAGES.iter().flat_map(|page| page.controls) {
-                if !matches!(control.kind, Kind::Text { .. }) {
+                if !matches!(control.kind, Kind::Text { .. } | Kind::Char) {
                     continue;
                 }
-                let value = field(control, cx);
+                let value = preferences::shown(control, &field(control, cx));
                 let editor = crate::dialog::field(&value, window, cx);
                 subscriptions.push(cx.subscribe(
                     &editor,
@@ -214,10 +214,19 @@ impl Render for PreferencesDialog {
                         ))
                         .into_any_element()
                 }
-                Kind::Text { .. } => {
-                    match self.fields.iter().find(|(c, _)| std::ptr::eq(*c, control)) {
+                Kind::Text { .. } | Kind::Char => {
+                    let input = match self.fields.iter().find(|(c, _)| std::ptr::eq(*c, control)) {
                         Some((_, editor)) => crate::dialog::boxed(editor, cx).into_any_element(),
                         None => Label::new(value).into_any_element(),
+                    };
+                    if label.is_empty() {
+                        input
+                    } else {
+                        h_flex()
+                            .gap_1()
+                            .child(Label::new(label).size(LabelSize::Small))
+                            .child(input)
+                            .into_any_element()
                     }
                 }
             };

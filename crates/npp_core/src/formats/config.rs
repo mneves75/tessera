@@ -1818,10 +1818,13 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     ("titleBar", "kept, no effect yet"),
     ("insertDateTime", "kept, no effect yet"),
-    ("wordCharList", "kept, no effect yet"),
+    (
+        "wordCharList",
+        "applied: the word keys, double-click and word commands (EDIT-WORD-1)",
+    ),
     (
         "delimiterSelection",
-        "kept, no effect yet: Zed's Select Around Delimiters takes brackets only",
+        "applied: ⌘+double-click selects between the delimiters (EDIT-WORD-1)",
     ),
     (
         "largeFileRestriction",

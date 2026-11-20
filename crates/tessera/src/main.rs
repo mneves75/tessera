@@ -233,6 +233,7 @@ fn main() -> anyhow::Result<()> {
             ai_panel::register(workspace, window, cx);
             themes::show_notices(window, cx);
             results::register(workspace, window, cx);
+            commands::words::register(workspace);
             incremental::register(workspace, window, cx);
             panels::register(workspace, window, cx);
         })
@@ -941,6 +942,7 @@ mod tests {
             super::never_empty(cx);
             cx.observe_new(|workspace: &mut Workspace, window, cx| {
                 crate::menus::register(workspace);
+                crate::commands::words::register(workspace);
                 if let Some(window) = window {
                     crate::highlight::add_status_item(workspace, window, cx);
                     crate::documents::add_status_item(workspace, window, cx);
