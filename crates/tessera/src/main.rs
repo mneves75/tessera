@@ -36,8 +36,10 @@ mod scale;
 mod seams;
 #[cfg(test)]
 mod search_seams;
+mod shortcut_mapper;
 mod themes;
 mod udls;
+mod user_shortcuts;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -176,6 +178,7 @@ fn main() -> anyhow::Result<()> {
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
         highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
         preferences::init(cx);
+        user_shortcuts::init(cx);
         localization::init(cx);
         context_menu::init(cx);
         autocomplete::init(cx);
@@ -938,6 +941,7 @@ mod tests {
                 cx,
             );
             crate::preferences::init(cx);
+            crate::user_shortcuts::init(cx);
             crate::localization::init(cx);
             crate::context_menu::init(cx);
             crate::autocomplete::init(cx);

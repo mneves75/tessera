@@ -305,6 +305,134 @@ pub fn verdict(step: &Step) -> Verdict {
     }
 }
 
+/// A step as `shortcuts.xml` holds it (`getActions`, `Parameters.cpp:4094-4173`): the type picks
+/// which fields count. A type-2 step's command is its `wParam` (`shortcut.cpp:1062-1065`).
+pub fn from_file(step: &crate::formats::shortcuts::MacroStep) -> Step {
+    let message = step.message as u32;
+    match step.kind {
+        0 => Step::Message {
+            message,
+            wparam: step.wparam,
+            lparam: step.lparam,
+        },
+        1 => Step::Text {
+            message,
+            wparam: step.wparam,
+            text: step.sparam.clone(),
+        },
+        2 => Step::Command(step.wparam as u32),
+        _ => Step::SavedSearch {
+            message,
+            wparam: step.wparam,
+            lparam: step.lparam,
+            text: step.sparam.clone(),
+        },
+    }
+}
+
+/// `step` as `insertMacro` writes it (`Parameters.cpp:4736-4763`), every field spelled out; a
+/// text step's `lParam` and a command's `message` are 0, as `recordedMacroStep` sets them
+/// (`shortcut.h:289-297`).
+pub fn to_file(step: &Step) -> crate::formats::shortcuts::MacroStep {
+    use crate::formats::shortcuts::MacroStep;
+    match step {
+        Step::Message {
+            message,
+            wparam,
+            lparam,
+        } => MacroStep {
+            kind: 0,
+            message: *message as i32,
+            wparam: *wparam,
+            lparam: *lparam,
+            sparam: String::new(),
+        },
+        Step::Text {
+            message,
+            wparam,
+            text,
+        } => MacroStep {
+            kind: 1,
+            message: *message as i32,
+            wparam: *wparam,
+            lparam: 0,
+            sparam: text.clone(),
+        },
+        Step::Command(id) => MacroStep {
+            kind: 2,
+            message: 0,
+            wparam: u64::from(*id),
+            lparam: 0,
+            sparam: String::new(),
+        },
+        Step::SavedSearch {
+            message,
+            wparam,
+            lparam,
+            text,
+        } => MacroStep {
+            kind: 3,
+            message: *message as i32,
+            wparam: *wparam,
+            lparam: *lparam,
+            sparam: text.clone(),
+        },
+    }
+}
+
+/// Run a Macro Multiple Times' "Run until the end of file" (MACRO-MULTI-1,
+/// `NppBigSwitch.cpp:1769-1799`): the state kept between runs, with Notepad++'s names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntilEof {
+    counter: usize,
+    last_line: isize,
+    curr_line: isize,
+    delta_last_line: isize,
+    delta_curr_line: isize,
+    cursor_moved_up: bool,
+}
+
+impl UntilEof {
+    /// Before the first run: the last line's index and the caret's line (1749-1750).
+    pub fn new(line_count: usize, caret_line: usize) -> Self {
+        Self {
+            counter: 0,
+            last_line: line_count as isize - 1,
+            curr_line: caret_line as isize,
+            delta_last_line: 0,
+            delta_curr_line: 0,
+            cursor_moved_up: false,
+        }
+    }
+
+    /// After a run, with the document's line count and the caret's line then: whether to run
+    /// again. The steps in Notepad++'s order, the first check on the deltas of the run before.
+    pub fn again(&mut self, line_count: usize, caret_line: usize) -> bool {
+        self.counter += 1;
+        if self.counter > 2
+            && self.cursor_moved_up != (self.delta_curr_line < 0)
+            && self.delta_last_line >= 0
+        {
+            return false;
+        }
+        self.cursor_moved_up = self.delta_curr_line < 0;
+        self.delta_last_line = line_count as isize - 1 - self.last_line;
+        self.delta_curr_line = caret_line as isize - self.curr_line;
+        if self.delta_curr_line == 0 && self.delta_last_line >= 0 {
+            return false;
+        }
+        if self.delta_last_line < self.delta_curr_line {
+            self.last_line += self.delta_last_line;
+        }
+        self.curr_line += self.delta_curr_line;
+        !(self.curr_line > self.last_line
+            || self.curr_line < 0
+            || (self.delta_curr_line == 0
+                && self.curr_line == 0
+                && (self.delta_last_line >= 0 || self.cursor_moved_up)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -566,5 +694,60 @@ mod tests {
             assert!(matches!(play(name), Verdict::Refuse(_)), "{name}");
         }
         assert!(!needs_unwrapped_view("SCI_LINEEND"));
+    }
+
+    /// MACRO-MULTI-1 (`NppBigSwitch.cpp:1769-1799`), driven with the line count and caret line
+    /// each run leaves, as three macros would leave them.
+    #[test]
+    fn run_to_eof_stops_as_notepad() {
+        // Each run moves the caret down a line: it stops once the caret stays on the last line.
+        let mut eof = UntilEof::new(5, 0);
+        let runs = 1 + (1..=4).take_while(|&line| eof.again(5, line)).count();
+        assert_eq!(runs, 5);
+        assert!(!eof.again(5, 4));
+        // Each run deletes the caret's line, which stays 0: it stops when no line is removed.
+        let mut eof = UntilEof::new(3, 0);
+        assert!(eof.again(2, 0));
+        assert!(eof.again(1, 0));
+        assert!(!eof.again(1, 0));
+        // The caret goes down, up, then down: from the third run a change of direction stops it.
+        let mut eof = UntilEof::new(10, 5);
+        assert!(eof.again(10, 6));
+        assert!(eof.again(10, 5));
+        assert!(!eof.again(10, 6));
+        // Moving up to line 0 runs once more, then stops when the caret stays there.
+        let mut eof = UntilEof::new(10, 1);
+        assert!(eof.again(10, 0));
+        assert!(!eof.again(10, 0));
+    }
+
+    /// A saved macro's steps read back as the steps that were recorded (`saved_macro_round_trips`
+    /// covers the file; this, the step mapping).
+    #[test]
+    fn steps_map_to_file_actions_and_back() {
+        let steps = [
+            Step::Message {
+                message: 2300,
+                wparam: 0,
+                lparam: u64::MAX,
+            },
+            Step::Text {
+                message: SCI_REPLACESEL,
+                wparam: 0,
+                text: "é\r\n<".into(),
+            },
+            Step::Command(42024),
+            Step::SavedSearch {
+                message: 1,
+                wparam: 2,
+                lparam: 3,
+                text: "x".into(),
+            },
+        ];
+        for step in &steps {
+            assert_eq!(from_file(&to_file(step)), *step);
+        }
+        assert_eq!(to_file(&Step::Command(42024)).kind, 2);
+        assert_eq!(to_file(&Step::Command(42024)).wparam, 42024);
     }
 }

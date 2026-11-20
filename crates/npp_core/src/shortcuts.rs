@@ -51,6 +51,28 @@ pub struct ShippedShortcut {
     pub key: KeyCombo,
 }
 
+/// `ID_MACRO` and `ID_USER_CMD` (`resource.h:433`, 445): a saved macro's command id is
+/// `ID_MACRO` plus its position in `shortcuts.xml`, a Run command's `ID_USER_CMD` plus its
+/// position (SHORT-MACRO-1, SHORT-RUN-1).
+pub const ID_MACRO: u32 = 20000;
+pub const ID_USER_CMD: u32 = 21000;
+
+/// The command of the saved macro at `index`.
+pub fn macro_command(index: usize) -> CommandId {
+    CommandId {
+        name: "ID_MACRO",
+        value: ID_MACRO + index as u32,
+    }
+}
+
+/// The command of the Run command at `index`.
+pub fn user_command(index: usize) -> CommandId {
+    CommandId {
+        name: "ID_USER_CMD",
+        value: ID_USER_CMD + index as u32,
+    }
+}
+
 pub use crate::shortcut_table::{
     DEFAULT_SHORTCUTS, RECORDABLE_COMMANDS, SCINTILLA_COMMANDS, SHIPPED_FILE_SHORTCUTS,
 };

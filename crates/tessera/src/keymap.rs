@@ -105,6 +105,33 @@ pub fn notify_once(shadowed: Vec<Shadowed>, cx: &mut App) {
     .detach();
 }
 
+/// Whether a binding's command runs: a saved macro or Run command always does.
+fn performed(id: npp_core::menu::CommandId) -> bool {
+    matches!(id.name, "ID_MACRO" | "ID_USER_CMD") || coverage(id) != Coverage::Missing
+}
+
+/// The menu layer `file` gives, for the Shortcut Mapper's conflict check: which command loses a
+/// keystroke to which (CMD-MAC-1, step 5).
+pub fn menu_layer(file: &npp_core::formats::shortcuts::Shortcuts) -> npp_core::keys::Bindings {
+    bindings(OptionLayout::TypesCharacters, file, performed)
+}
+
+/// The base bindings `chord` would hide as a menu key, found as [`load`] finds them (CMD-KEY-2).
+pub fn hides(chord: npp_core::keys::Chord, cx: &App) -> Vec<Shadowed> {
+    let id = npp_core::menu::CommandId { name: "", value: 0 };
+    match KeyBinding::load(
+        &chord.keystroke(),
+        Box::new(NppCommand { id }),
+        None,
+        false,
+        None,
+        cx,
+    ) {
+        Ok(binding) => shadowed(&base(cx), &[binding]),
+        Err(_) => Vec::new(),
+    }
+}
+
 fn base(cx: &App) -> Vec<KeyBinding> {
     match load_base(cx) {
         KeymapFileLoadResult::Success { key_bindings } => key_bindings,
@@ -136,12 +163,10 @@ fn defaults(cx: &App) -> Vec<KeyBinding> {
         .unwrap_or_default();
     // A missing command is left out before the keystrokes are shared out, so it never takes one
     // from a command Tessera performs.
-    let layer = bindings(OptionLayout::TypesCharacters, &file, |id| {
-        coverage(id) != Coverage::Missing
-    });
+    let layer = bindings(OptionLayout::TypesCharacters, &file, performed);
     for conflict in &layer.conflicts {
-        // The Shortcut Mapper marks these rows (ShortcutMapper.h:103-109); until it exists the
-        // log says which command lost the keystroke.
+        // The Shortcut Mapper reports these when a key is modified; the log says which command
+        // lost the keystroke at load.
         log::warn!(
             "keymap: {} is {}'s; {} is not bound to it",
             conflict.keystroke,

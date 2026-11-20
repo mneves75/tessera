@@ -19,8 +19,6 @@ mod macros;
 mod monitoring;
 mod path_completion;
 mod print;
-// Run has no menu entry yet: the Run dialog and saved commands (ticket 4) call it.
-#[allow(dead_code)]
 mod run;
 mod search;
 mod settings;
@@ -143,6 +141,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
         crate::plugins::run_menu,
     ),
     (print::STAYS_IN, print::REACHES_OUT, print::run),
+    (run::STAYS_IN, run::REACHES_OUT, run::run),
     (search::STAYS_IN, search::REACHES_OUT, search::run),
     (settings::STAYS_IN, settings::REACHES_OUT, settings::run),
     (symbols::STAYS_IN, symbols::REACHES_OUT, symbols::run),
@@ -154,8 +153,9 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
 
 pub(crate) use edit::begin_select_mode;
 pub(crate) use instance::apply_command_line;
-pub(crate) use macros::{after_command, before_command};
+pub(crate) use macros::{after_command, before_command, macro_saved, play_saved_macro};
 pub(crate) use monitoring::monitored;
+pub(crate) use run::run_saved_command;
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use sync::checks as sync_checks;
 pub(crate) use view::always_on_top;
