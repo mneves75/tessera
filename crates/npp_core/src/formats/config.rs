@@ -1936,7 +1936,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "FindWindowPosition",
-        "kept, no effect on macOS: Tessera's find bar is in the window",
+        "applied: the Find window opens at the saved left, top and width when the height is not 0, else centred, kept on a screen, and in less mode; the exit write saves its frame in macOS points and the mode (SRCH-MAC-1; `find_window::tests::the_window_opens_where_it_was_and_in_its_mode`, `find_window::tests::a_zero_height_position_opens_centred`)",
     ),
     (
         "FinderConfig",
