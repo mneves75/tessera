@@ -30,7 +30,7 @@ use npp_core::{
     formats::langs::{DETECT_BLOCK_BYTES, LangType, lang_from_text_beginning},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
-use safe_save::{FileBinding, FileId, NodeIdentity, SaveError, within::Folder};
+use safe_save::{FileBinding, FileId, NodeIdentity, SaveError, within::FolderMaker};
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -203,7 +203,7 @@ impl Unmade {
                 reason: format!("its folder could not be created: {error}"),
             },
         };
-        let mut folder = Folder::open(&self.ancestor, self.folder).map_err(refused)?;
+        let mut folder = FolderMaker::open(&self.ancestor, self.folder).map_err(refused)?;
         let mut made = self.ancestor.clone();
         for step in self.missing.components() {
             folder = folder.make(step.as_os_str()).map_err(refused)?;
