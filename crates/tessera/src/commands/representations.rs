@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use editor::Editor;
 use editor::display_map::Representation;
 use gpui::{App, Bounds, Context, Entity, Pixels, TextAlign, TextRun, Window, point, px};
-use npp_core::symbols::{Drawn, always_shown, drawn};
+use npp_core::symbols::{Drawn, always_shown, drawn, in_emoji_tag_sequence};
 use theme::ActiveTheme as _;
 use workspace::{MultiWorkspace, Workspace};
 
@@ -32,9 +32,10 @@ static NPC: AtomicBool = AtomicBool::new(false);
 static CC_UNI_EOL: AtomicBool = AtomicBool::new(true);
 static WRAP_SYMBOL: AtomicBool = AtomicBool::new(false);
 
-/// Installs both hooks.
+/// Installs the hooks.
 pub(crate) fn init(cx: &mut App) {
     editor::display_map::set_representations(represent);
+    editor::display_map::set_drawn_alone(drawn_alone);
     cx.set_global(editor::WrapIndicator(Rc::new(paint_wrap_symbol)));
 }
 
@@ -54,6 +55,15 @@ fn represent(c: char) -> Option<Representation> {
         Drawn::Hidden => Some(Representation::Hidden),
         Drawn::Label(label) => Some(Representation::Text(label)),
     }
+}
+
+/// A character Tessera represents is drawn as its own even inside a grapheme, as Scintilla draws
+/// each one, except a tag of a valid emoji tag sequence, which draws as the emoji (CFG-DEV-9).
+fn drawn_alone(text: &str, offset: usize) -> bool {
+    text[offset..]
+        .chars()
+        .next()
+        .is_some_and(|c| represent(c).is_some() && !in_emoji_tag_sequence(text, offset))
 }
 
 /// Show Non-Printing Characters' check.
@@ -392,5 +402,23 @@ mod tests {
         );
         perform("IDM_VIEW_NPC_CCUNIEOL", window, cx);
         assert_eq!(rows(cx), shown);
+    }
+
+    /// CFG-DEV-9 (VIEW-NPC-1): the Scotland flag, a valid emoji tag sequence, draws as the emoji,
+    /// its tags unlabelled; a tag after a letter and the tags of a sequence with no cancel tag
+    /// stay labelled.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
+    #[gpui::test]
+    async fn an_emoji_tag_sequence_draws_as_its_emoji(cx: &mut TestAppContext) {
+        let _lock = exclusive();
+        let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+        let text = format!("{scotland} a\u{E0061} \u{1F3F4}\u{E0067}\u{E0062}\n");
+        let (_folder, _path, window, _) =
+            crate::tests::one_document("flags.txt", text.as_bytes(), cx).await;
+        let editor = editor(window, cx);
+        assert_eq!(replaced(window, &editor, cx), ["TAG", "TAG", "TAG"]);
     }
 }

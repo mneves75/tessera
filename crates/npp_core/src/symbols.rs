@@ -197,7 +197,8 @@ pub fn drawn(c: char, npc: bool, cc_uni_eol: bool) -> Drawn {
 /// Tessera's departure from Notepad++ (CFG-DEV-9): the label always drawn for a bidi control
 /// (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069; its `g_nonPrintingChars` abbreviation) or
 /// a Unicode tag character (U+E0000-E007F, "TAG"), whatever Show Non-Printing Characters says, so
-/// text that reorders or hides itself cannot pass unseen (Trojan Source, CVE-2021-42574).
+/// text that reorders or hides itself cannot pass unseen (Trojan Source, CVE-2021-42574). The
+/// one exception is drawn by the app: a tag of a valid emoji tag sequence ([`in_emoji_tag_sequence`]).
 pub fn always_shown(c: char) -> Option<&'static str> {
     match c {
         '\u{061C}'
@@ -211,6 +212,49 @@ pub fn always_shown(c: char) -> Option<&'static str> {
         '\u{E0000}'..='\u{E007F}' => Some("TAG"),
         _ => None,
     }
+}
+
+/// Whether the character at byte `offset` of `text` is a tag of a valid emoji tag sequence,
+/// which draws as one emoji: the black flag U+1F3F4, a subdivision code in tag characters (two
+/// letters, then one to four letters or digits), and the cancel tag U+E007F (UTS #51 ED-14a and
+/// Annex C, its only valid tag base; Scotland is `🏴` + "gbsct" + U+E007F). Any other tag stays
+/// labelled (CFG-DEV-9), so tags cannot hide text behind an emoji.
+pub fn in_emoji_tag_sequence(text: &str, offset: usize) -> bool {
+    const BASE: char = '\u{1F3F4}';
+    const CANCEL: char = '\u{E007F}';
+    let spec = |c: char| ('\u{E0020}'..='\u{E007E}').contains(&c);
+    let Some(at) = text.get(offset..).and_then(|rest| rest.chars().next()) else {
+        return false;
+    };
+    if !spec(at) && at != CANCEL {
+        return false;
+    }
+    // The tag spec runs from the base to the cancel tag, which must close it.
+    let head = text[..offset].trim_end_matches(spec);
+    if !head.ends_with(BASE) {
+        return false;
+    }
+    let mut code = Vec::new();
+    for c in text[head.len()..].chars() {
+        if c == CANCEL {
+            return is_subdivision(&code);
+        }
+        if !spec(c) {
+            return false;
+        }
+        code.push(char::from_u32(c as u32 - 0xE0000).unwrap_or('\0'));
+    }
+    false
+}
+
+/// A Unicode subdivision code as its tags spell it: two lowercase letters, then one to four
+/// lowercase letters or digits (UTS #51 Annex C, `unicode_subdivision_id`).
+fn is_subdivision(code: &[char]) -> bool {
+    (3..=6).contains(&code.len())
+        && code[..2].iter().all(char::is_ascii_lowercase)
+        && code[2..]
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -287,5 +331,47 @@ mod tests {
         for c in ['a', '\u{A0}', '\u{200B}', '\u{1}', '\u{E0100}'] {
             assert_eq!(always_shown(c), None, "{c:?}");
         }
+    }
+
+    /// CFG-DEV-9: the tags of a valid emoji tag sequence draw as the emoji (England, Scotland,
+    /// Wales, and any subdivision code's form); a tag outside one, or in a sequence with a wrong
+    /// base, no cancel tag, or a tag spec that is not a subdivision code, stays labelled.
+    #[test]
+    fn only_a_valid_emoji_tag_sequence_hides_its_tags() {
+        fn tags(spec: &str) -> String {
+            spec.chars()
+                .map(|c| char::from_u32(0xE0000 + c as u32).expect("a tag"))
+                .collect()
+        }
+        let cancel = '\u{E007F}';
+        let in_sequence = |text: &str| -> Vec<bool> {
+            text.char_indices()
+                .filter(|(_, c)| ('\u{E0000}'..='\u{E007F}').contains(c))
+                .map(|(offset, _)| in_emoji_tag_sequence(text, offset))
+                .collect()
+        };
+        for spec in ["gbeng", "gbsct", "gbwls", "usca", "fr75", "us1234"] {
+            let flag = format!("x\u{1F3F4}{}{cancel}y", tags(spec));
+            assert!(in_sequence(&flag).iter().all(|&hid| hid), "{spec}");
+            assert_eq!(in_sequence(&flag).len(), spec.len() + 1);
+        }
+        for text in [
+            format!("a{}{cancel}", tags("gbsct")),
+            format!("\u{1F600}{}{cancel}", tags("gbsct")),
+            format!("\u{1F3F4}{}", tags("gbsct")),
+            format!("\u{1F3F4}{}{cancel}", tags("hidden text")),
+            format!("\u{1F3F4}{}{cancel}", tags("GBSCT")),
+            format!("\u{1F3F4}{}{cancel}", tags("g")),
+            format!("\u{1F3F4}{}{cancel}", tags("gbscotland")),
+            format!("\u{1F3F4}{}{cancel}", tags("1bsct")),
+            format!("\u{1F3F4}{cancel}"),
+            format!("\u{1F3F4}\u{E0001}{}{cancel}", tags("gbsct")),
+        ] {
+            assert!(in_sequence(&text).iter().all(|&hid| !hid), "{text:?}");
+        }
+        let two = format!("{}{cancel}{}", tags("gb"), "\u{1F3F4}");
+        assert!(in_sequence(&two).iter().all(|&hid| !hid));
+        assert!(!in_emoji_tag_sequence("\u{1F3F4}", 0));
+        assert!(!in_emoji_tag_sequence("ab", 1));
     }
 }

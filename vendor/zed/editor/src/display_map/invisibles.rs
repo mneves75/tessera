@@ -58,6 +58,22 @@ pub fn is_represented(c: char) -> bool {
     represent(c).is_some()
 }
 
+static DRAWN_ALONE: std::sync::OnceLock<fn(&str, usize) -> bool> = std::sync::OnceLock::new();
+
+/// Tessera: decides, from the text around it, whether the character at a byte offset is drawn as
+/// its own even inside a grapheme; set once. Unset, every character the hook answers for is.
+pub fn set_drawn_alone(hook: fn(&str, usize) -> bool) {
+    DRAWN_ALONE.set(hook).ok();
+}
+
+/// Tessera: whether `c`, at `offset` in `text`, is drawn as its own even inside a grapheme.
+pub fn is_drawn_alone(text: &str, offset: usize, c: char) -> bool {
+    match DRAWN_ALONE.get() {
+        Some(hook) => hook(text, offset),
+        None => is_represented(c),
+    }
+}
+
 #[ztracing::instrument(skip_all)]
 pub fn is_invisible(c: char) -> bool {
     if let Some(drawn) = represent(c) {

@@ -361,7 +361,10 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   so a control character shows its name, not Zed's control picture. A character Tessera draws
   no label for keeps Zed's choice: an invisible one stays a visible placeholder. Bidi controls
   and tag characters are always their labels (CFG-DEV-9, `always_shown`), and any character the
-  hook answers for is drawn even inside a grapheme, as Scintilla's representations are. Tests
+  hook answers for is drawn even inside a grapheme, as Scintilla's representations are, except a
+  tag of a valid emoji tag sequence, which draws as its emoji (the vendored editor's drawn-alone
+  hook asks `in_emoji_tag_sequence`). Tests `an_emoji_tag_sequence_draws_as_its_emoji`,
+  `only_a_valid_emoji_tag_sequence_hides_its_tags`,
   `characters_are_drawn_as_notepad_plus_plus_represents_them`,
   `bidi_controls_and_tags_are_always_shown`,
   `non_printing_characters_are_drawn_as_notepad_plus_plus_draws_them`.

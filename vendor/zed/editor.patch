@@ -1,8 +1,8 @@
 diff --git a/src/display_map/invisibles.rs b/src/display_map/invisibles.rs
-index 23fe79b..45cdf31 100644
+index 23fe79b..e97380b 100644
 --- a/src/display_map/invisibles.rs
 +++ b/src/display_map/invisibles.rs
-@@ -32,8 +32,37 @@
+@@ -32,8 +32,53 @@
  // https://github.com/bits/UTF-8-Unicode-Test-Documents/blob/master/UTF-8_sequence_separated/utf8_sequence_0-0x10ffff_assigned_including-unprintable-asis.txt
  use unicode_segmentation::GraphemeCursor;
  
@@ -32,6 +32,22 @@ index 23fe79b..45cdf31 100644
 +    represent(c).is_some()
 +}
 +
++static DRAWN_ALONE: std::sync::OnceLock<fn(&str, usize) -> bool> = std::sync::OnceLock::new();
++
++/// Tessera: decides, from the text around it, whether the character at a byte offset is drawn as
++/// its own even inside a grapheme; set once. Unset, every character the hook answers for is.
++pub fn set_drawn_alone(hook: fn(&str, usize) -> bool) {
++    DRAWN_ALONE.set(hook).ok();
++}
++
++/// Tessera: whether `c`, at `offset` in `text`, is drawn as its own even inside a grapheme.
++pub fn is_drawn_alone(text: &str, offset: usize, c: char) -> bool {
++    match DRAWN_ALONE.get() {
++        Some(hook) => hook(text, offset),
++        None => is_represented(c),
++    }
++}
++
  #[ztracing::instrument(skip_all)]
  pub fn is_invisible(c: char) -> bool {
 +    if let Some(drawn) = represent(c) {
@@ -40,7 +56,7 @@ index 23fe79b..45cdf31 100644
      if c <= '\u{1f}' {
          c != '\t' && c != '\n' && c != '\r'
      } else if c >= '\u{7f}' {
-@@ -48,7 +77,13 @@ pub fn is_invisible(c: char) -> bool {
+@@ -48,7 +93,13 @@ pub fn is_invisible(c: char) -> bool {
  // ASCII control characters have fancy unicode glyphs, everything else
  // is replaced by a space - unless it is used in combining characters in
  // which case we need to leave it in the string.
@@ -55,7 +71,7 @@ index 23fe79b..45cdf31 100644
      if c <= '\x1f' {
          C0_SYMBOLS.get(c as usize).copied()
      } else if c == '\x7f' {
-@@ -122,15 +157,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
+@@ -122,15 +173,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
      cursor.is_boundary(text, 0) == Ok(true)
  }
  
@@ -77,7 +93,7 @@ index 23fe79b..45cdf31 100644
 -const DEL: char = '␡';
 +const DEL: &str = "␡";
 diff --git a/src/display_map/wrap_map.rs b/src/display_map/wrap_map.rs
-index b7501ac..2813e5a 100644
+index b7501ac..e2a4351 100644
 --- a/src/display_map/wrap_map.rs
 +++ b/src/display_map/wrap_map.rs
 @@ -93,7 +93,7 @@ struct LineFragmentBuilder {
@@ -94,7 +110,7 @@ index b7501ac..2813e5a 100644
              }
              let ch_end = offset + ch.len_utf8();
 -            if !is_standalone_grapheme(text, offset, ch_end) {
-+            if !super::invisibles::is_represented(ch)
++            if !super::invisibles::is_drawn_alone(text, offset, ch)
 +                && !is_standalone_grapheme(text, offset, ch_end)
 +            {
                  continue;
@@ -124,24 +140,27 @@ index b7501ac..2813e5a 100644
          Some(width)
      }
 diff --git a/src/display_map.rs b/src/display_map.rs
-index f4e652c..d8a5e09 100644
+index f4e652c..038cc20 100644
 --- a/src/display_map.rs
 +++ b/src/display_map.rs
-@@ -90,7 +90,7 @@ pub use fold_map::{
+@@ -90,7 +90,9 @@ pub use fold_map::{
  };
  pub use inlay_map::{InlayOffset, InlayPoint};
  use invisibles::is_standalone_grapheme;
 -pub use invisibles::{is_invisible, replacement};
-+pub use invisibles::{Representation, is_invisible, replacement, set_representations};
++pub use invisibles::{
++    Representation, is_invisible, replacement, set_drawn_alone, set_representations,
++};
  pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
  
  use collections::{HashMap, HashSet, IndexSet};
-@@ -1443,7 +1443,8 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1443,7 +1445,9 @@ impl<'a> HighlightedChunk<'a> {
                      continue;
                  }
                  let ch_end = offset + ch.len_utf8();
 -                if !is_standalone_grapheme(text, offset, ch_end) {
-+                if !invisibles::is_represented(ch) && !is_standalone_grapheme(text, offset, ch_end)
++                if !invisibles::is_drawn_alone(text, offset, ch)
++                    && !is_standalone_grapheme(text, offset, ch_end)
 +                {
                      continue;
                  }

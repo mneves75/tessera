@@ -114,7 +114,7 @@ impl LineFragmentBuilder {
                 continue;
             }
             let ch_end = offset + ch.len_utf8();
-            if !super::invisibles::is_represented(ch)
+            if !super::invisibles::is_drawn_alone(text, offset, ch)
                 && !is_standalone_grapheme(text, offset, ch_end)
             {
                 continue;
