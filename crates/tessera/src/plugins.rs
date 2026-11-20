@@ -1082,17 +1082,27 @@ fn open_file(
     let prompt_max = cx.global::<Plugins>().prompt_max;
     let asked = (!allowed).then(|| {
         cx.update_global::<Plugins, _>(|plugins, _| plugins.prompting.insert(instance.clone()));
+        // CFG-DEV-8: the path as the link prompt shows a link, so a bidi override or filler in a
+        // file name cannot make it read as another file.
+        let shown = crate::links::shown(&path.to_string_lossy());
+        let mut detail = shown.text;
+        if shown.hidden {
+            detail.push_str("\n\nThe path contains hidden characters, shown encoded.");
+        }
+        if shown.shortened {
+            detail.push_str("\n\nThis path was shortened.");
+        }
+        detail.push_str(&format!(
+            "\n\nIt calls itself \"{}\".",
+            shown_name(name, NAME_MAX)
+        ));
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!(
                 "The plugin \"{}\" wants to open a file",
                 shown_name(folder, NAME_MAX)
             ),
-            Some(&format!(
-                "{}\n\nIt calls itself \"{}\".",
-                path.display(),
-                shown_name(name, NAME_MAX)
-            )),
+            Some(&detail),
             &["Allow once", "Allow for this session", "Deny"],
             cx,
         );

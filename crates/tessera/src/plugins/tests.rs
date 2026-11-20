@@ -441,6 +441,53 @@ fn active_editor(booted: &mut Booted) -> Entity<Editor> {
         .expect("editor")
 }
 
+/// CFG-DEV-8 (spoofing): an `openFile` prompt shows the plugin's path as the link prompt shows a
+/// link: printable ASCII as it is, every other character percent-encoded, a line saying it holds
+/// hidden characters, and its start and end with the middle cut when it is long.
+#[gpui::test]
+async fn the_open_prompt_shows_the_path_in_printable_ascii(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let hidden = booted.home.join("invoice\u{202E}fdp.exe");
+    std::fs::write(&hidden, "x").expect("hidden");
+    let folder = booted.home.join("y".repeat(200));
+    std::fs::create_dir(&folder).expect("folder");
+    let long = folder.join(format!("{}.txt", "z".repeat(150)));
+    std::fs::write(&long, "x").expect("long");
+    let cx = &mut booted.cx;
+    let ask = |path: &std::path::Path, cx: &mut VisualTestContext| {
+        let asked = relay(cx, "upper", "openFile", json!({"path": path}));
+        let mut detail = String::new();
+        until(cx, "the open prompt", |cx| {
+            cx.pending_prompt()
+                .map(|(_, shown)| detail = shown)
+                .is_some()
+        });
+        cx.simulate_prompt_answer("Deny");
+        assert!(answered(cx, asked)["error"].is_string());
+        detail
+    };
+
+    let detail = ask(&hidden, cx);
+    assert!(detail.contains("invoice%E2%80%AEfdp.exe"), "{detail:?}");
+    assert!(!detail.contains('\u{202E}'), "{detail:?}");
+    assert!(detail.contains("hidden characters"), "{detail:?}");
+    assert!(!detail.contains("shortened"), "{detail:?}");
+
+    let detail = ask(&long, cx);
+    let shown_path = detail.lines().next().expect("the path line");
+    assert!(
+        shown_path.ends_with(&format!("{}.txt", "z".repeat(75))),
+        "{shown_path:?}"
+    );
+    assert!(shown_path.contains(" … "), "{shown_path:?}");
+    assert!(
+        !shown_path.contains(&"z".repeat(150)),
+        "the middle is cut: {shown_path:?}"
+    );
+    assert!(detail.contains("shortened"), "{detail:?}");
+    assert!(!detail.contains("hidden characters"), "{detail:?}");
+}
+
 /// Red team P1: a plugin opens a path only after the user allows it, once per path for the
 /// session, and reads only the documents the user opened or allowed for that plugin.
 #[gpui::test]

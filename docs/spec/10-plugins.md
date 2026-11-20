@@ -185,7 +185,12 @@ unless the user approves that one action. ADR 0020's authority table is normativ
 - `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
   to 64 allowed characters, only as detail): *Allow once* (this open; the run gets the document
   it reaches, even one another run opened), *Allow for this session* (this path, this run) or
-  *Deny*. An answer given after the asking run stopped opens nothing.
+  *Deny*. An answer given after the asking run stopped opens nothing. The resolved path is
+  shown as the link prompt shows a link (CFG-DEV-8, `links::shown`): printable ASCII as it is,
+  every other character percent-encoded byte by byte, a line saying the path holds hidden
+  characters when any was encoded, and past 300 characters its first 200 and last 80 with the
+  middle cut and a line saying so, so a bidi override (U+202E) or filler in a file name cannot
+  make it read as another file. Test `the_open_prompt_shows_the_path_in_printable_ascii`.
 - `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit, select in or fold the active
   document in memory, and runs them on that document's editor: a command Zed performs is called
   on the editor entity the gate checked, never dispatched to the focused element (Undo with the

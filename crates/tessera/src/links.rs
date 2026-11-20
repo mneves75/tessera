@@ -128,7 +128,7 @@ fn double_click(
     if url::opens_on_click(&link) {
         cx.open_url(&link);
     } else if let Some(what) = refused(&link) {
-        let detail = format!("{}\n\nThe link leads to {what}.", shown_link(&link).text);
+        let detail = format!("{}\n\nThe link leads to {what}.", shown(&link).text);
         let answer = window.prompt(
             PromptLevel::Warning,
             "Tessera does not open this link.",
@@ -138,7 +138,7 @@ fn double_click(
         );
         cx.background_executor().spawn(answer).detach();
     } else {
-        let shown = shown_link(&link);
+        let shown = shown(&link);
         let mut detail = shown.text;
         match link_parts(&link) {
             Some((scheme, host)) => {
@@ -172,9 +172,9 @@ fn double_click(
     true
 }
 
-/// The longest link a question shows whole; a longer one shows its first [`SHOWN_HEAD`] and last
-/// [`SHOWN_TAIL`] characters.
-const SHOWN_LINK_MAX: usize = 300;
+/// The longest link or path a question shows whole; a longer one shows its first [`SHOWN_HEAD`]
+/// and last [`SHOWN_TAIL`] characters.
+const SHOWN_MAX: usize = 300;
 const SHOWN_HEAD: usize = 200;
 const SHOWN_TAIL: usize = 80;
 
@@ -199,21 +199,21 @@ pub(crate) fn ascii_shown(text: &str) -> (String, bool) {
     (shown, hidden)
 }
 
-/// A link as a question shows it.
-struct ShownLink {
-    /// [`ascii_shown`], with its middle cut when longer than [`SHOWN_LINK_MAX`].
-    text: String,
+/// A link, or a path a plugin names, as a question shows it.
+pub(crate) struct Shown {
+    /// [`ascii_shown`], with its middle cut when longer than [`SHOWN_MAX`].
+    pub(crate) text: String,
     /// Something was encoded.
-    hidden: bool,
+    pub(crate) hidden: bool,
     /// The middle was cut.
-    shortened: bool,
+    pub(crate) shortened: bool,
 }
 
-fn shown_link(link: &str) -> ShownLink {
+pub(crate) fn shown(link: &str) -> Shown {
     let (text, hidden) = ascii_shown(link);
     let count = text.chars().count();
-    if count <= SHOWN_LINK_MAX {
-        return ShownLink {
+    if count <= SHOWN_MAX {
+        return Shown {
             text,
             hidden,
             shortened: false,
@@ -221,7 +221,7 @@ fn shown_link(link: &str) -> ShownLink {
     }
     let head: String = text.chars().take(SHOWN_HEAD).collect();
     let tail: String = text.chars().skip(count - SHOWN_TAIL).collect();
-    ShownLink {
+    Shown {
         text: format!("{head} … {tail}"),
         hidden,
         shortened: true,
@@ -616,11 +616,11 @@ mod tests {
 
     /// The shown link: printable ASCII as it is, every other character percent-encoded byte by
     /// byte (combining marks, fillers, braille blanks, variation selectors, bidi overrides,
-    /// spaces); a link over [`super::SHOWN_LINK_MAX`] keeps its start and its end.
+    /// spaces); a link over [`super::SHOWN_MAX`] keeps its start and its end.
     #[test]
     fn a_shown_link_encodes_everything_but_printable_ascii() {
         let shown = |link: &str| {
-            let shown = super::shown_link(link);
+            let shown = super::shown(link);
             (shown.text, shown.hidden, shown.shortened)
         };
         assert_eq!(
