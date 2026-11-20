@@ -332,6 +332,12 @@ impl AiPanel {
                 self.status = Some(format!("pi refused {command}: {error}"));
             }
             Event::Malformed(line) => log::debug!("pi sent a line that is not JSON: {line}"),
+            // pi_rpc stopped pi (a record over its cap): the session is over, and says why.
+            Event::Failed(why) => {
+                self.client = None;
+                self.running = false;
+                self.status = Some(format!("pi was stopped: {why}."));
+            }
             Event::Exited(code) => {
                 self.client = None;
                 if self.running {

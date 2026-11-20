@@ -414,6 +414,74 @@ fn abort_writes_the_abort_command() {
     assert_eq!(sent, serde_json::json!({"type": "abort"}));
 }
 
+/// Final review 3 (standards): a record from pi longer than `MAX_RECORD` is not read into
+/// memory to its end or cut short: the session ends with an error saying why, pi is stopped,
+/// and `Exited` follows. A record of `MAX_RECORD` bytes or fewer is read as usual.
+#[test]
+fn a_record_over_the_cap_ends_the_session() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(
+        r#"{MARKER}
+head -c {} /dev/zero | tr '\0' x
+printf '\n'
+{MARKER}
+sleep 30"#,
+        pi_rpc::MAX_RECORD + 1
+    ));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    let events = collect_until(&rx, is_exited);
+    let shown: Vec<_> = events
+        .iter()
+        .map(|event| match event {
+            Event::Malformed(line) => Event::Malformed(line.chars().take(40).collect()),
+            event => event.clone(),
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            Event::Status("marker".into()),
+            Event::Failed(format!(
+                "pi sent a record over {} bytes",
+                pi_rpc::MAX_RECORD
+            )),
+            Event::Exited(None),
+        ],
+        "the over-long record ended the session and the marker after it was never read"
+    );
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+/// Final review 3 (standards): the records waiting for pi's stdin are bounded by `QUEUE_MAX`. When
+/// pi stops reading, the next record past the bound is refused with `Stalled`, pi is stopped,
+/// and `Exited` follows; nothing is dropped silently.
+#[test]
+fn a_full_write_queue_ends_the_session() {
+    let rig = Rig::new();
+    let program = rig.script(&format!("{MARKER}\nexec sleep 30"));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    collect_until(&rx, marker);
+    // Each fills a pipe buffer, so the writer thread blocks on the first one.
+    let record = "x".repeat(64 * 1024);
+    let mut sent = 0;
+    let refused = loop {
+        match client.prompt(&record) {
+            Ok(()) => sent += 1,
+            Err(error) => break error,
+        }
+        assert!(sent <= pi_rpc::QUEUE_MAX + 4, "{sent} records queued");
+    };
+    assert!(matches!(refused, Error::Stalled), "{refused:?}");
+    assert!(sent >= pi_rpc::QUEUE_MAX, "only {sent} records were queued");
+    let events = collect_until(&rx, is_exited);
+    assert!(
+        matches!(events.last(), Some(Event::Exited(_))),
+        "pi was stopped: {events:?}"
+    );
+    assert!(matches!(client.prompt("late"), Err(Error::Closed)));
+    client.shutdown(WAIT).expect("shutdown");
+}
+
 #[test]
 fn shutdown_terminates_a_child_that_ignores_stdin_eof() {
     let rig = Rig::new();
