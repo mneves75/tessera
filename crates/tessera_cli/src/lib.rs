@@ -73,11 +73,52 @@ pub const USAGE: &str =
        tessera run <IDM_* name or id>
        tessera text <file>";
 
-/// What the command line asks for: a request, or the usage text.
+/// What the command line asks for: a request and how to start the app if none answers, or the
+/// usage text.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {
-    Request(Request),
+    Request(Request, Launch),
     Help,
+}
+
+/// The options for an app this CLI starts; a running app never sees them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// `-nosession` (`winmain.cpp:345, 733`): the started app neither loads the last session nor
+    /// saves it at exit (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`). Notepad++
+    /// copies the flag into a running instance it hands files to (`NppBigSwitch.cpp:941`);
+    /// Tessera does not (12-macos-integration, MAC-CLI-1).
+    pub no_session: bool,
+}
+
+/// How the CLI at `me` starts the app (`app` is `TESSERA_APP`): that program, else the bundle the
+/// CLI sits in through `open -g -a` (so Launch Services owns it), else the `tessera` binary beside
+/// it; with `-nosession` passed on.
+pub fn start_command(
+    launch: Launch,
+    me: &Path,
+    app: Option<std::ffi::OsString>,
+) -> std::process::Command {
+    use std::process::Command;
+    let bundle = me
+        .ancestors()
+        .find(|a| a.extension().is_some_and(|e| e == "app"));
+    let mut command = match (app, bundle) {
+        (Some(app), _) => Command::new(app),
+        (None, Some(bundle)) => {
+            let mut open = Command::new("/usr/bin/open");
+            open.arg("-g").arg("-a").arg(bundle);
+            if launch.no_session {
+                open.arg("--args");
+            }
+            open
+        }
+        (None, None) => Command::new(me.parent().unwrap_or(Path::new(".")).join("tessera")),
+    };
+    if launch.no_session {
+        command.arg("-nosession");
+    }
+    command
 }
 
 /// Parses the arguments after the program name. Relative paths are made absolute against `cwd`.
@@ -119,14 +160,18 @@ pub fn parse(args: &[String], cwd: &Path) -> Result<Parsed, String> {
             },
             _ => return Err("text needs one file".into()),
         },
-        _ => open(rest, cwd, command == "wait")?,
+        _ => {
+            let (request, launch) = open(rest, cwd, command == "wait")?;
+            return Ok(Parsed::Request(request, launch));
+        }
     };
-    Ok(Parsed::Request(request))
+    Ok(Parsed::Request(request, Launch::default()))
 }
 
-fn open(args: &[String], cwd: &Path, wait: bool) -> Result<Request, String> {
+fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), String> {
     let (mut line, mut column, mut language) = (None, None, None);
     let (mut read_only, mut new_window) = (false, false);
+    let mut launch = Launch::default();
     let mut paths = Vec::new();
     let mut args = args.iter().peekable();
     let mut switches = true;
@@ -139,7 +184,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<Request, String> {
             "--" => switches = false,
             "-multiInst" => new_window = true,
             "-ro" => read_only = true,
-            "-nosession" => {}
+            "-nosession" => launch.no_session = true,
             _ => {
                 let (flag, value) = arg[1..].split_at(1);
                 let value = match (value.is_empty(), args.peek()) {
@@ -160,15 +205,18 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<Request, String> {
     if wait && paths.is_empty() {
         return Err("wait needs at least one file".into());
     }
-    Ok(Request::Open {
-        paths,
-        line,
-        column,
-        language,
-        read_only,
-        new_window,
-        wait,
-    })
+    Ok((
+        Request::Open {
+            paths,
+            line,
+            column,
+            language,
+            read_only,
+            new_window,
+            wait,
+        },
+        launch,
+    ))
 }
 
 fn number(arg: Option<&String>, error: &str) -> Result<u32, String> {
@@ -563,7 +611,7 @@ mod tests {
 
     fn parsed(list: &[&str]) -> Request {
         match parse(&args(list), Path::new("/work")).expect("parses") {
-            Parsed::Request(request) => request,
+            Parsed::Request(request, _) => request,
             Parsed::Help => panic!("help"),
         }
     }
@@ -590,6 +638,60 @@ mod tests {
                 new_window: true,
                 wait: false,
             }
+        );
+    }
+
+    fn launch(list: &[&str]) -> Launch {
+        match parse(&args(list), Path::new("/work")).expect("parses") {
+            Parsed::Request(_, launch) => launch,
+            Parsed::Help => panic!("help"),
+        }
+    }
+
+    /// `-nosession` (`winmain.cpp:345, 733`) is for the app the CLI starts; it never reaches a
+    /// running app's request, and after `--` it is a file.
+    #[test]
+    fn nosession_is_a_launch_option() {
+        assert_eq!(launch(&["a.txt", "-nosession"]), Launch { no_session: true });
+        assert_eq!(launch(&["wait", "-nosession", "a"]), Launch { no_session: true });
+        assert_eq!(launch(&["a.txt"]), Launch::default());
+        assert_eq!(launch(&["--", "-nosession"]), Launch::default());
+        assert_eq!(launch(&["list"]), Launch::default());
+    }
+
+    /// A CLI launch with `-nosession` starts the app with `-nosession`, so it neither loads nor
+    /// saves the session (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`), whichever
+    /// way it is started; without the flag the app starts plainly.
+    #[test]
+    fn a_nosession_launch_starts_the_app_with_nosession() {
+        let words = |command: &std::process::Command| {
+            std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|w| w.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let quiet = Launch { no_session: true };
+        let cli = Path::new("/A/Tessera.app/Contents/MacOS/tessera-cli");
+        assert_eq!(
+            words(&start_command(quiet, cli, None)),
+            ["/usr/bin/open", "-g", "-a", "/A/Tessera.app", "--args", "-nosession"]
+        );
+        assert_eq!(
+            words(&start_command(Launch::default(), cli, None)),
+            ["/usr/bin/open", "-g", "-a", "/A/Tessera.app"]
+        );
+        let bare = Path::new("/build/debug/tessera-cli");
+        assert_eq!(
+            words(&start_command(quiet, bare, None)),
+            ["/build/debug/tessera", "-nosession"]
+        );
+        assert_eq!(
+            words(&start_command(quiet, bare, Some("/x/tessera".into()))),
+            ["/x/tessera", "-nosession"]
+        );
+        assert_eq!(
+            words(&start_command(Launch::default(), bare, None)),
+            ["/build/debug/tessera"]
         );
     }
 

@@ -87,7 +87,18 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   tab size 4), `-lLANG` (`winmain.cpp:267–273`; the Language menu command `IDM_LANG_<LANG>` when
   Tessera performs it), `-ro` (`winmain.cpp:342, 730`; Edit › Read-Only on the files opened),
   `-multiInst` (`winmain.cpp:340, 722`; Tessera is one process, so a new window), `-nosession`
-  (`winmain.cpp:345, 733`; accepted, as Tessera restores no session). The value is attached as in
+  (`winmain.cpp:345, 733`): when the CLI starts the app, it starts it with `-nosession`
+  (`open -g -a <bundle> --args -nosession`, or the binary with the flag), and that run neither
+  loads the last session nor writes `session.xml` at quit nor takes snapshots
+  (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:997, 3040`; `Parameters.h:871`). With
+  the app already running the flag changes nothing. Deviation: Notepad++ copies the flag of a
+  later launch that hands files to the running instance into that instance
+  (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:941`, sent only with files, `winmain.cpp:902-919`), so a
+  later plain open turns its exit save back on and a later `-nosession` turns it off. Tessera
+  keeps the flag its own launch had: a later open must not undo "Don't Reopen Documents"
+  (MAC-LAUNCH-1), which keeps `session.xml` byte-identical for the next launch
+  (`tessera_cli::Launch`; tests `nosession_is_a_launch_option`,
+  `a_nosession_launch_starts_the_app_with_nosession`). The value is attached as in
   Notepad++ (`getParamVal`, `winmain.cpp:229–243`); `-n 12` apart is also taken. `--` ends switches,
   and an unknown flag is ignored, as Notepad++ ignores it.
 - With no app answering, the tool starts the bundle it sits in (`open -g -a`) or the `tessera`
