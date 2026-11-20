@@ -30,14 +30,17 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   settings turn off telemetry, language servers, formatters (Prettier), git integration and edit
   predictions; the binary answers Zed's `--printenv` re-invocation as Zed's does. AI goes to pi in a
   child process, only on request (ADR 0012).
-- **Local side effects Tessera keeps.** The login-shell environment capture (`--printenv`), and
-  `git` on a repository enclosing a file opened from File > Open (invisible worktrees). A visible
-  folder (Folder as Workspace, a folder opened from Finder) tracks no repository, so Zed's git
-  store starts no `git` there (`project::git_store::NoVisibleWorktreeRepositories`, set in
-  `confine_folders`; 07-panels, FAW-GIT-1). The process sets `GIT_NO_LAZY_FETCH=1` before
-  anything else, and so does the environment it prints for `--printenv`, so the `git` that remains
-  never fetches a partial clone's missing objects from its remote. Adding a folder starts Zed's
-  worktree scan and file watcher: reads only.
+- **Local side effects Tessera keeps.** The login-shell environment capture (`--printenv`).
+  `git` is not one (removed 2026-11-20, final review 10): Notepad++ has no git features, so
+  Tessera turns Zed's git integration off entirely. Zed's git store tracks no repository any
+  worktree finds, a file's, a Folder as Workspace root's or an enclosing one
+  (`project::git_store::NoRepositories`, set in `confine_folders`; vendored `project`, portability
+  ledger; 07-panels, FAW-GIT-1), so no `Repository` is made and no `git` process starts, and a
+  repository's configured filter or textconv driver never runs (`a_repository_runs_no_filter_driver`).
+  `git.disable_git` alone only hides status and diffs. `GIT_NO_LAZY_FETCH=1` stays set before
+  anything else, and in the environment printed for `--printenv`, for any `git` a later Zed path
+  might start. Adding a folder starts Zed's worktree scan and file watcher: reads only (the scan
+  reads `.git` files to find repositories, and runs nothing).
 - **Side effects the user starts (Wave C1, 2026-11-19).** Run › Run... starts a program, or opens
   a document or URL, only when the user presses Run in its dialog or chooses a saved Run command
   from the Run menu or its key; nothing runs at launch, while typing in the dialog, on Save..., or
@@ -74,7 +77,7 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
 | Memory, two small files open | 180 MB RSS after 50 s |
 | Sockets open during the first 40 s (lsof every second, `.rs` and `.json` open) | none |
 | Network attempts seen in the log | telemetry (refused by `BlockedHttpClient`), Prettier install through Node (no Node), JSON and Rust language servers (no download directory) |
-| Local side effects seen | login-shell environment capture (`zsh -l` re-running the binary with `--printenv`), `git` on the enclosing repository; Tessera later added one of its own, the same capture on the first AI request ([ADR 0012](0012-pi-over-rpc.md)); M5 adds two more, a Run command's child process, started directly with an argv and no shell, when the user runs one (with a login-shell `PATH` capture before each), Terminal opened by `open -a Terminal` from File › Open Containing Folder › cmd or PowerShell, the saved file opened by `open -a <browser> <file>` from View › View Current File in, with a Launch Services lookup of the three browsers at each menu rebuild, and one Keychain item read or created on the first macro or Run command ([ADR 0019](0019-run-processes-and-keychain-key.md)); Wave A adds a second Tessera process, started by `open -n <bundle> --args` (or the executable itself outside a bundle) from View › Move/Clone Current Document › Move to or Open in New Instance (03-editing VIEW-INST-1); M8 adds each enabled plugin's process, started under `sandbox-exec` when the first window opens, with a login-shell `PATH` capture before it, Plugins Admin's writes to `plugins/Config/tessera-enabled.json`, an enabled plugin's private copy written under `<data>/plugins` (deleted at Disable), and a removed plugin's folder moved to the Trash by descriptor ([ADR 0020](0020-out-of-process-plugins.md)) |
+| Local side effects seen | login-shell environment capture (`zsh -l` re-running the binary with `--printenv`), `git` on the enclosing repository (removed 2026-11-20: no repository is tracked); Tessera later added one of its own, the same capture on the first AI request ([ADR 0012](0012-pi-over-rpc.md)); M5 adds two more, a Run command's child process, started directly with an argv and no shell, when the user runs one (with a login-shell `PATH` capture before each), Terminal opened by `open -a Terminal` from File › Open Containing Folder › cmd or PowerShell, the saved file opened by `open -a <browser> <file>` from View › View Current File in, with a Launch Services lookup of the three browsers at each menu rebuild, and one Keychain item read or created on the first macro or Run command ([ADR 0019](0019-run-processes-and-keychain-key.md)); Wave A adds a second Tessera process, started by `open -n <bundle> --args` (or the executable itself outside a bundle) from View › Move/Clone Current Document › Move to or Open in New Instance (03-editing VIEW-INST-1); M8 adds each enabled plugin's process, started under `sandbox-exec` when the first window opens, with a login-shell `PATH` capture before it, Plugins Admin's writes to `plugins/Config/tessera-enabled.json`, an enabled plugin's private copy written under `<data>/plugins` (deleted at Disable), and a removed plugin's folder moved to the Trash by descriptor ([ADR 0020](0020-out-of-process-plugins.md)) |
 | Window | tabs, line numbers, folding, split, status bar: Zed's workspace rendered by our binary |
 | Upgrade probe: the same spike against `v1.29.1-pre` (next week's release) | compiled unchanged in 2 min 33 s; the target directory grew to 13 GB holding both tags |
 

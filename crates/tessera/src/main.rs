@@ -495,11 +495,12 @@ fn open_in_new_window(
 /// wait, so they cannot turn back on what Tessera's settings turn off (spec R4, R7). Zed creates
 /// this store in its `zed` crate, which Tessera does not link; without it Zed trusts every folder.
 ///
-/// No repository in a visible folder (Folder as Workspace, a folder opened from Finder) is
-/// tracked, so Zed's git store runs no `git` there: Tessera has no git UI (07-panels, FAW-GIT-1).
+/// No repository is tracked, whatever opened it (a file, Folder as Workspace, a folder from
+/// Finder), so Zed's git store runs no `git`: Notepad++ has no git features and Tessera none
+/// (07-panels, FAW-GIT-1; ADR 0011).
 fn confine_folders(cx: &mut gpui::App) {
     project::trusted_worktrees::init(Default::default(), cx);
-    cx.set_global(project::git_store::NoVisibleWorktreeRepositories);
+    cx.set_global(project::git_store::NoRepositories);
 }
 
 /// A `git` Zed still runs on a repository enclosing an opened file never fetches the objects a
