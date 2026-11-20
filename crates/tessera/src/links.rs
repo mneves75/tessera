@@ -123,11 +123,12 @@ fn double_click(
         selections.select_ranges([offset..offset])
     });
     // CFG-DEV-8: only the web, file transfer and mail open on the click; a link to a folder, an
-    // application, a program or a file that launches or redirects is refused; every other link is asked about, naming it in full.
+    // application, a program or a file that launches or redirects is refused; every other link
+    // is asked about under Tessera's own title, the link shown with hidden characters encoded.
     if url::opens_on_click(&link) {
         cx.open_url(&link);
     } else if let Some(what) = refused(&link) {
-        let detail = format!("{link}\n\nThe link leads to {what}.");
+        let detail = format!("{}\n\nThe link leads to {what}.", shown_link(&link).0);
         let answer = window.prompt(
             PromptLevel::Warning,
             "Tessera does not open this link.",
@@ -137,10 +138,16 @@ fn double_click(
         );
         cx.background_executor().spawn(answer).detach();
     } else {
+        let (shown, hidden) = shown_link(&link);
+        let scheme = shown_link(link.split(':').next().unwrap_or_default()).0;
+        let mut detail = format!("{shown}\n\nScheme: {scheme}");
+        if hidden {
+            detail.push_str("\n\nThe link contains hidden characters, shown encoded.");
+        }
         let answer = window.prompt(
             PromptLevel::Info,
-            &format!("Open {link}?"),
-            None,
+            "Open this link?",
+            Some(&detail),
             &["Open", "Cancel"],
             cx,
         );
@@ -152,6 +159,35 @@ fn double_click(
         .detach();
     }
     true
+}
+
+/// The characters of a link a question shows before the ellipsis.
+const SHOWN_LINK_MAX: usize = 300;
+
+/// A link as a prompt shows it (CFG-DEV-8, spoofing): characters a prompt shows as themselves
+/// stay (`plugins::shown_char`), and every other one, the space included, is percent-encoded
+/// byte by byte, so a bidi override, a line break or a run of blanks cannot make the prompt name
+/// another target; at most [`SHOWN_LINK_MAX`] characters, then `…`. The flag says whether any
+/// character was encoded.
+fn shown_link(link: &str) -> (String, bool) {
+    let mut shown = String::new();
+    let mut hidden = false;
+    for c in link.chars() {
+        if c != ' ' && crate::plugins::shown_char(c) {
+            shown.push(c);
+        } else {
+            hidden = true;
+            let mut bytes = [0; 4];
+            for byte in c.encode_utf8(&mut bytes).bytes() {
+                shown.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    if shown.chars().count() > SHOWN_LINK_MAX {
+        shown = shown.chars().take(SHOWN_LINK_MAX).collect();
+        shown.push('…');
+    }
+    (shown, hidden)
 }
 
 /// The link a plain double click at `offset` opens, if any: links are on (`URL` not 0) and one
@@ -507,6 +543,49 @@ mod tests {
         std::fs::write(root.join("plain.txt"), "").expect("seed");
         std::os::unix::fs::symlink(root.join("plain.txt"), &named).expect("symlink");
         assert_eq!(super::refused(&url(&named)), None, "the target decides");
+    }
+
+    /// CFG-DEV-8: the question's title is Tessera's own; the link is detail, with a bidi override
+    /// percent-encoded so it cannot reverse what the user reads, its scheme named on a line of
+    /// its own, and a line saying it holds hidden characters.
+    #[gpui::test]
+    async fn the_open_question_shows_hidden_characters_encoded(cx: &mut TestAppContext) {
+        let mut opened = link_document("svn://example.com/\u{202E}gpj.exe/", "2", cx).await;
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        double_click(cx, on_link);
+        let (message, detail) = cx.pending_prompt().expect("a question");
+        assert_eq!(message, "Open this link?");
+        assert!(!detail.contains('\u{202E}'), "{detail:?}");
+        assert!(
+            detail.starts_with("svn://example.com/%E2%80%AEgpj.exe/aaa"),
+            "{detail:?}"
+        );
+        assert!(detail.contains("\n\nScheme: svn"), "{detail:?}");
+        assert!(detail.contains("hidden characters"), "{detail:?}");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+    }
+
+    /// The shown link: printable characters as they are; controls, format characters (bidi
+    /// overrides), separators and every space percent-encoded; at most [`super::SHOWN_LINK_MAX`]
+    /// characters, then an ellipsis.
+    #[test]
+    fn a_shown_link_encodes_what_cannot_be_seen() {
+        assert_eq!(
+            super::shown_link("svn://a/b?c=d#é"),
+            ("svn://a/b?c=d#é".to_owned(), false)
+        );
+        assert_eq!(
+            super::shown_link("x://a\u{202E}b\u{200B}c d\u{2028}e\u{7}"),
+            (
+                "x://a%E2%80%AEb%E2%80%8Bc%20d%E2%80%A8e%07".to_owned(),
+                true
+            )
+        );
+        let long = format!("x://{}", "a".repeat(400));
+        let (shown, hidden) = super::shown_link(&long);
+        assert_eq!(shown.chars().count(), super::SHOWN_LINK_MAX + 1);
+        assert!(shown.ends_with('…') && !hidden);
     }
 
     /// CFG-DEV-8: a `.command` file opens in Terminal and runs, so its link is refused, not

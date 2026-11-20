@@ -1187,41 +1187,43 @@ const NAME_MAX: usize = 64;
 /// The most characters of a plugin's message text [`shown_text`] keeps.
 const MESSAGE_MAX: usize = 1024;
 
-/// Text a plugin controls, shown in a prompt (red team P1, spoofing): an allowlist of letters,
-/// marks, numbers, punctuation, symbols and the plain space, so no control (a line break
-/// included), format (bidirectional overrides among them), separator or other space character
-/// survives; at most `max` characters.
+/// Text a plugin controls, shown in a prompt (red team P1, spoofing): only [`shown_char`]s, so
+/// no control (a line break included), format (bidirectional overrides among them), separator or
+/// other space character survives; at most `max` characters.
 fn shown_text(name: &str, max: usize) -> String {
+    name.chars().filter(|&c| shown_char(c)).take(max).collect()
+}
+
+/// A character a prompt shows as itself: a letter, mark, number, punctuation, symbol or the
+/// plain space (an allowlist, so a new control or format character is never shown).
+pub(crate) fn shown_char(c: char) -> bool {
     use unicode_general_category::{GeneralCategory as G, get_general_category};
-    let shown = |c: char| {
-        c == ' '
-            || matches!(
-                get_general_category(c),
-                G::UppercaseLetter
-                    | G::LowercaseLetter
-                    | G::TitlecaseLetter
-                    | G::ModifierLetter
-                    | G::OtherLetter
-                    | G::NonspacingMark
-                    | G::SpacingMark
-                    | G::EnclosingMark
-                    | G::DecimalNumber
-                    | G::LetterNumber
-                    | G::OtherNumber
-                    | G::ConnectorPunctuation
-                    | G::DashPunctuation
-                    | G::OpenPunctuation
-                    | G::ClosePunctuation
-                    | G::InitialPunctuation
-                    | G::FinalPunctuation
-                    | G::OtherPunctuation
-                    | G::MathSymbol
-                    | G::CurrencySymbol
-                    | G::ModifierSymbol
-                    | G::OtherSymbol
-            )
-    };
-    name.chars().filter(|&c| shown(c)).take(max).collect()
+    c == ' '
+        || matches!(
+            get_general_category(c),
+            G::UppercaseLetter
+                | G::LowercaseLetter
+                | G::TitlecaseLetter
+                | G::ModifierLetter
+                | G::OtherLetter
+                | G::NonspacingMark
+                | G::SpacingMark
+                | G::EnclosingMark
+                | G::DecimalNumber
+                | G::LetterNumber
+                | G::OtherNumber
+                | G::ConnectorPunctuation
+                | G::DashPunctuation
+                | G::OpenPunctuation
+                | G::ClosePunctuation
+                | G::InitialPunctuation
+                | G::FinalPunctuation
+                | G::OtherPunctuation
+                | G::MathSymbol
+                | G::CurrencySymbol
+                | G::ModifierSymbol
+                | G::OtherSymbol
+        )
 }
 
 /// The one refusal of a call on a document the plugin may not touch.
