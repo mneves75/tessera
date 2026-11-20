@@ -1520,9 +1520,11 @@ Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_light
 - EDIT-SEL-4: `selectedTextForegroundSingleColor` (`Parameters.cpp:7282`,
   `ScintillaEditView.cpp:3213-3218`, `NppBigSwitch.cpp:2055-2070`) draws every selection's text
   in *Selected text colour*'s `fgColor` (black where the styles set none), a text layer
-  `highlight::refresh_selection_text` sets on each selection change. Deviation: the Style
-  Configurator does not grey that style's foreground while the option is off
-  (`WordStyleDlg.cpp:214`). Test `preferences::tests::selected_text_takes_one_colour_when_asked`.
+  `highlight::refresh_selection_text` sets on each selection change. The Style Configurator
+  greys that style's foreground well while the option is off and enables it while it is on, read
+  each time the style is shown (`WordStyleDlg.cpp:211-215`, `:1243-1251`, STYLE-CONF-1). Tests
+  `preferences::tests::selected_text_takes_one_colour_when_asked`,
+  `configurator::tests::the_selected_text_foreground_follows_its_preference`.
 
 ## Wrap indent (EDIT-WRAP-1)
 

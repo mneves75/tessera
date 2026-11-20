@@ -134,12 +134,29 @@ impl Session {
         }
     }
 
-    fn panel(&self) -> Option<Panel> {
+    /// The controls for the selected style; config.xml's `selectedTextForegroundSingleColor` is
+    /// read each time, so Preferences' box takes effect at once (`syncWithSelFgSingleColorCtrl`,
+    /// `WordStyleDlg.cpp:1183-1195`).
+    fn panel(&self, cx: &App) -> Option<Panel> {
+        let selected_fg_single =
+            cx.try_global::<crate::preferences::Preferences>()
+                .and_then(|preferences| {
+                    preferences.config.value(
+                        "ScintillaPrimaryView",
+                        Some("selectedTextForegroundSingleColor"),
+                    )
+                })
+                == Some("yes");
         let style = self.styles().get(self.style)?;
         let lexer = self
             .current_lexer()
             .map(|index| &self.working.lexers[index]);
-        Some(style_config::panel(style, lexer, &self.langs))
+        Some(style_config::panel(
+            style,
+            lexer,
+            &self.langs,
+            selected_fg_single,
+        ))
     }
 
     /// Applies `edit` to the selected style; whether that changed it. A box refilled from the
@@ -373,7 +390,7 @@ impl StyleConfigurator {
 
     /// The boxes from the selected style (`setVisualFromStyleList`, `:1198-1354`).
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.session.panel();
+        let panel = self.session.panel(cx);
         let style = self.session.styles().get(self.session.style).cloned();
         let hex = |colour: Option<[u8; 3]>| {
             colour.map_or(String::new(), |[r, g, b]| format!("{r:02X}{g:02X}{b:02X}"))
@@ -420,7 +437,7 @@ impl StyleConfigurator {
     /// `WM_COMMAND`, `:526-560`): the style changes and every view repaints.
     fn edited(&mut self, which: Field, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor(which).read(cx).text(cx);
-        let panel = self.session.panel();
+        let panel = self.session.panel(cx);
         let changed = match which {
             Field::Fg | Field::Bg => {
                 let fore = which == Field::Fg;
@@ -615,7 +632,7 @@ impl ModalView for StyleConfigurator {
 
 impl Render for StyleConfigurator {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.session.panel();
+        let panel = self.session.panel(cx);
         let lexers =
             self.lexer_names()
                 .into_iter()
@@ -847,6 +864,44 @@ mod tests {
             })
             .expect("window");
         cx.run_until_parked();
+    }
+
+    /// EDIT-SEL-4 in the dialog: *Selected text colour*'s foreground well is greyed while
+    /// `selectedTextForegroundSingleColor` is off, its default, and enabled while it is on
+    /// (`WordStyleDlg.cpp:211-215`, `:1243-1251`).
+    #[gpui::test]
+    async fn the_selected_text_foreground_follows_its_preference(cx: &mut TestAppContext) {
+        let (_folder, path) = file("a.txt", "a\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        let dialog = open(window, &workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.select_lexer(0, window, cx);
+                    let selected = dialog
+                        .style_names()
+                        .iter()
+                        .position(|name| name == "Selected text colour")
+                        .expect("a global style");
+                    dialog.select_style(selected, window, cx);
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let enabled = |cx: &mut TestAppContext| {
+            dialog.read_with(cx, |dialog, cx| {
+                dialog.session.panel(cx).expect("a style").fg.enabled
+            })
+        };
+        assert!(!enabled(cx), "off: greyed");
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "ScintillaPrimaryView",
+                Some("selectedTextForegroundSingleColor"),
+                "yes",
+            );
+        });
+        assert!(enabled(cx), "on: enabled");
     }
 
     /// The light styles painted now.

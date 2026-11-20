@@ -2322,7 +2322,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "ScintillaPrimaryView",
         Some("selectedTextForegroundSingleColor"),
-        "applied: selected text takes *Selected text colour*'s foreground (EDIT-SEL-4, `preferences::tests::selected_text_takes_one_colour_when_asked`)",
+        "applied: selected text takes *Selected text colour*'s foreground, and the Style Configurator enables that well only then (EDIT-SEL-4, `preferences::tests::selected_text_takes_one_colour_when_asked`, `configurator::tests::the_selected_text_foreground_follows_its_preference`)",
     ),
     (
         "ScintillaPrimaryView",
