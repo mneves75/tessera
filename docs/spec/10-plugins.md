@@ -130,6 +130,12 @@ At most 256 records wait for its stdin, and a plugin that lets them pile up is s
 Before-save is a notification only: the save's bytes are taken right after, so an edit a plugin
 makes in reply is not in that save. Test: the exit test.
 
+A notification about a document names it only to a run for which it is one of its documents
+(below, ADR 0020): another run gets `NPPN_BUFFERACTIVATED` with `path: null` and none of
+`NPPN_FILEOPENED`, `NPPN_FILEBEFORESAVE` and `NPPN_FILESAVED`. Notepad++ sends every plugin the
+buffer id (`Notepad_plus.cpp:7060`, `NppIO.cpp:506`), which its plugins turn into a path;
+Tessera's plugins are untrusted. Test: `notifications_name_only_documents_the_run_may_read`.
+
 ## PLUG-HOST-1 — Host calls
 
 A plugin calls Tessera with a JSON-RPC request; an unknown method gets `-32601`, bad params
@@ -138,14 +144,14 @@ bytes (`commands::document_view`); an offset inside a CR LF or off a character b
 
 | Method | Params | Notepad++ |
 |---|---|---|
-| `getCurrentPath` | — | `NPPM_GETFULLCURRENTPATH` (`Notepad_plus_msgs.h:1058`); an untitled tab's name |
+| `getCurrentPath` | — | `NPPM_GETFULLCURRENTPATH` (`Notepad_plus_msgs.h:1058`): the path only of one of its documents, else refused as `getText` is; an untitled tab's name (`the_current_path_is_gated_like_the_text`) |
 | `getText` | — | `SCI_GETTEXT` |
 | `getSelection` | — → `{start, end}` | `SCI_GETSELECTIONSTART`, `SCI_GETSELECTIONEND` (main selection) |
 | `setSelection` | `{start, end}` | `SCI_SETSEL` (anchor, caret) |
 | `replaceSelection` | `{text}` | `SCI_REPLACESEL`: one undo step through `Documents::apply_view_edits`, refused for a read-only document; the text's breaks keep their bytes; caret after it |
 | `openFile` | `{path}` (absolute) | `NPPM_DOOPEN` (`Notepad_plus_msgs.h:592`), after the user allows it |
 | `menuCommand` | `{id}` | `NPPM_MENUCOMMAND` (`Notepad_plus_msgs.h:386`), through the command funnel, allowlisted commands only |
-| `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once; one open per run, another refused meanwhile (`one_message_at_a_time`) |
+| `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once; titled `Message from plugin "<folder>"`, the plugin's title and text cleaned and capped as secondary text (`a_message_is_titled_by_tessera`); one open per run, another refused meanwhile (`one_message_at_a_time`) |
 
 A plugin is untrusted (ADR 0020): every call is gated so it gets no more than its sandbox allows
 unless the user approves that one action. ADR 0020's authority table is normative; in short:
@@ -155,8 +161,8 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   before the open, so the moment Zed shows the tab is already closed to other plugins); a run
   also gets the buffers it was allowed. A buffer with no mark is refused (a run is one start,
   with an id never reused). `getText`, `getSelection`,
-  `setSelection`, `replaceSelection` and `menuCommand` act only on its documents; on any other
-  they are refused with one message.
+  `setSelection`, `replaceSelection`, `menuCommand` and a file's `getCurrentPath` act only on its
+  documents; on any other they are refused with one message.
 - `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
   to 64 allowed characters, only as detail): *Allow once* (this open; the run gets the document
   it reaches, even one another run opened), *Allow for this session* (this path, this run) or
