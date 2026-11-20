@@ -75,12 +75,8 @@ pub(crate) fn run_saved_command(
     window: &mut gpui::Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
-    crate::user_shortcuts::guarded(window, cx, move |workspace, window, cx| {
-        let Some(saved) = crate::user_shortcuts::shortcuts(cx)
-            .user_commands
-            .into_iter()
-            .nth(index)
-        else {
+    crate::user_shortcuts::guarded(window, cx, move |trusted, workspace, window, cx| {
+        let Some(saved) = trusted.user_commands.into_iter().nth(index) else {
             return super::done();
         };
         let host = host(cx);
@@ -1295,6 +1291,73 @@ mod tests {
         // Validate, the user's review, trusts it.
         super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
         assert_eq!(trust(cx), crate::user_shortcuts::Trust::Trusted);
+    }
+
+    /// Final review 2, shortcuts (main-session decision 3): an edit made while the trust check
+    /// waits for the Keychain is caught by the read right before the run, and neither the edit
+    /// nor the cached command runs.
+    #[gpui::test]
+    async fn an_edit_during_the_keychain_wait_runs_nothing(cx: &mut TestAppContext) {
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let host = std::rc::Rc::new(Recorder::default());
+        cx.update(|_, cx| {
+            cx.set_global(RunHost(host.clone()));
+            crate::user_shortcuts::set_key(&[6u8; 32], cx);
+        });
+        let file = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join("shortcuts.xml")
+        });
+        workspace.update_in(cx, |_, window, cx| {
+            crate::user_shortcuts::change(
+                |shortcuts| {
+                    shortcuts
+                        .user_commands
+                        .push(npp_core::formats::shortcuts::UserCommand {
+                            name: "True".into(),
+                            key: npp_core::shortcuts::KeyCombo {
+                                ctrl: false,
+                                alt: false,
+                                shift: false,
+                                key: 0,
+                            },
+                            folder: String::new(),
+                            command: "/usr/bin/true".into(),
+                        })
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let written = std::fs::read_to_string(&file).expect("shortcuts.xml");
+        let index = cx.update(|_, cx| crate::user_shortcuts::shortcuts(cx).user_commands.len()) - 1;
+        let saved = crate::menus::NppCommand {
+            id: npp_core::shortcuts::user_command(index),
+        };
+
+        // The check is waiting for the key when the file is edited outside Tessera.
+        let (open, gate) = futures::channel::oneshot::channel();
+        cx.update(|_, cx| crate::user_shortcuts::gate_key(gate, cx));
+        cx.dispatch_action(saved);
+        cx.run_until_parked();
+        assert!(host.spawned.borrow().is_empty(), "waiting for the key");
+        let theirs = written.replace("/usr/bin/true", "/usr/bin/false");
+        std::fs::write(&file, &theirs).expect("write");
+        open.send(()).expect("the check waits");
+        cx.run_until_parked();
+        let (message, _) = cx.pending_prompt().expect("the warning");
+        assert_eq!(message, "Security Warning");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert!(
+            host.spawned.borrow().is_empty(),
+            "nothing ran: {:?}",
+            host.spawned.borrow()
+        );
     }
 
     /// RUN-HIST-1: the combo lists the earlier commands that started, sorted without case and

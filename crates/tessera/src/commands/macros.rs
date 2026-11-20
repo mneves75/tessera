@@ -738,12 +738,8 @@ pub(crate) fn play_saved_macro(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
-    crate::user_shortcuts::guarded(window, cx, move |workspace, window, cx| {
-        let Some(saved) = crate::user_shortcuts::shortcuts(cx)
-            .macros
-            .into_iter()
-            .nth(index)
-        else {
+    crate::user_shortcuts::guarded(window, cx, move |trusted, workspace, window, cx| {
+        let Some(saved) = trusted.macros.into_iter().nth(index) else {
             return super::done();
         };
         let steps = saved
@@ -1276,30 +1272,33 @@ impl RunMacroDialog {
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
             let _ = workspace.update(cx, |_, cx| {
-                crate::user_shortcuts::guarded(window, cx, move |workspace, window, cx| {
-                    if recording(cx) {
-                        return super::done();
-                    }
-                    let (steps, refused) = match saved {
-                        None => (
-                            recorded(cx),
-                            cx.try_global::<Recorder>().and_then(|r| r.refused),
-                        ),
-                        Some(index) => match crate::user_shortcuts::shortcuts(cx).macros.get(index)
-                        {
-                            Some(saved) => (
-                                saved
-                                    .steps
-                                    .iter()
-                                    .map(npp_core::macros::from_file)
-                                    .collect(),
-                                None,
+                crate::user_shortcuts::guarded(
+                    window,
+                    cx,
+                    move |trusted, workspace, window, cx| {
+                        if recording(cx) {
+                            return super::done();
+                        }
+                        let (steps, refused) = match saved {
+                            None => (
+                                recorded(cx),
+                                cx.try_global::<Recorder>().and_then(|r| r.refused),
                             ),
-                            None => return super::done(),
-                        },
-                    };
-                    play_steps(steps, refused, times, workspace, window, cx)
-                })
+                            Some(index) => match trusted.macros.get(index) {
+                                Some(saved) => (
+                                    saved
+                                        .steps
+                                        .iter()
+                                        .map(npp_core::macros::from_file)
+                                        .collect(),
+                                    None,
+                                ),
+                                None => return super::done(),
+                            },
+                        };
+                        play_steps(steps, refused, times, workspace, window, cx)
+                    },
+                )
                 .detach_and_log_err(cx);
             });
         });
