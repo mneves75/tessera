@@ -92,7 +92,9 @@ const TESSERA_SETTINGS: &str = r#"{
 }"#;
 
 fn main() -> anyhow::Result<()> {
-    // Zed captures a login shell's environment by running this binary with `--printenv`.
+    forbid_git_lazy_fetch();
+    // Zed captures a login shell's environment by running this binary with `--printenv`, so the
+    // variable above is in that environment too, which Zed's `git` commands are given.
     if std::env::args().nth(1).as_deref() == Some("--printenv") {
         util::shell_env::print_env();
         return Ok(());
@@ -514,6 +516,13 @@ fn open_in_new_window(
 fn confine_folders(cx: &mut gpui::App) {
     project::trusted_worktrees::init(Default::default(), cx);
     cx.set_global(project::git_store::NoRepositories);
+}
+
+/// A `git` Zed still runs on a repository enclosing an opened file never fetches the objects a
+/// partial clone left out from its remote (ADR 0011). Called before any other thread starts.
+fn forbid_git_lazy_fetch() {
+    // SAFETY: `main` calls this before it starts a thread, so nothing reads the environment.
+    unsafe { std::env::set_var("GIT_NO_LAZY_FETCH", "1") };
 }
 
 #[cfg(test)]

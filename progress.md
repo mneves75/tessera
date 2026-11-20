@@ -107,5 +107,5 @@ Integration branch: `feat/integration`. Milestone branches merge into it in orde
 - Session snapshots and backup are implemented but off by default (CFG-DEV); session.xml file restore follows rememberLastSession.
 - Plugins are untrusted. The host API is gated by per-path consent and a command allowlist, and runs a private hashed copy.
 - The CLI's `run` is editor-only; agent mode uses `--no-extensions` and only the user's pi `auth.json`.
-- Folder as Workspace moves no file and starts no git process (Zed's git store tracks no repository).
+- Folder as Workspace moves no file and starts no git process (`GIT_NO_LAZY_FETCH=1`).
 - Left with reasons (5 of 480): View in IE, the updater and its proxy (Windows only), and RTL/LTR (GPUI text layout). View in Firefox, Chrome and Edge are performed.
