@@ -352,10 +352,12 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   hides marked lines again after Unfold All (2702); a click on the placeholder reveals that
   section, as the margin arrows do (4211). A view command: `tessera-cli run` performs it, plugins
   may not. Tests `hidden_lines_stay_hidden_until_revealed`,
-  `an_edit_beside_hidden_lines_removes_one_character`. Departures: a section shows as one line
-  holding "⋯", where Scintilla removes the lines and marks the lines around them in the margin;
-  lines with no text at all cannot be folded and stay shown; sections last the session and are
-  not written to `session.xml`.
+  `an_edit_beside_hidden_lines_removes_one_character`, `a_section_of_empty_lines_is_hidden`.
+  Empty lines hide as any others: `hideLines` marks the lines around the selection whatever they
+  hold (4173-4206). Departures: a section shows as one line holding "⋯", where Scintilla removes
+  the lines and marks the lines around them in the margin; a section of one empty line has no
+  text for Zed to fold, so Tessera folds the line break before it and the "⋯" ends the line above;
+  sections last the session and are not written to `session.xml`.
 
 ### MAC-CHROME-3 — Status bar (M2a chrome)
 

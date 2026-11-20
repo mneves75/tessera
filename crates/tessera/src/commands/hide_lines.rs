@@ -29,9 +29,17 @@ pub(crate) const REACHES_OUT: &[&str] = &[];
 /// The type tag of a hidden section's fold, so merging or revealing removes only these.
 struct HiddenLines;
 
-/// Each editor's hidden sections, from the first hidden line's start to the last one's end.
+/// A hidden section's fold: from the first hidden line's start to the last one's end, or, for one
+/// empty line, which has no text to fold, the line break before it (`behind`).
+#[derive(Clone)]
+struct Section {
+    range: Range<Anchor>,
+    behind: bool,
+}
+
+/// Each editor's hidden sections.
 #[derive(Default)]
-struct Sections(HashMap<EntityId, Vec<Range<Anchor>>>);
+struct Sections(HashMap<EntityId, Vec<Section>>);
 
 impl Global for Sections {}
 
@@ -53,8 +61,8 @@ pub(crate) fn run(
 /// `ScintillaEditView::hideLines` (`ScintillaEditView.cpp:4126-4209`): the lines from the
 /// selection's start to its end, never the first or the last line of the document (nothing in a
 /// document of fewer than three lines); a section touching or overlapping another one becomes one
-/// with it, as Notepad++ merges a section whose markers meet another's (4170-4202). Lines with no
-/// text at all cannot be folded and stay shown.
+/// with it, as Notepad++ merges a section whose markers meet another's (4170-4202). Empty lines
+/// hide as any others; one empty line alone folds the line break before it.
 fn hide(editor: &Entity<Editor>, cx: &mut App) {
     let id = editor.entity_id();
     if !cx.default_global::<Sections>().0.contains_key(&id) {
@@ -82,31 +90,33 @@ fn hide(editor: &Entity<Editor>, cx: &mut App) {
         if start > end {
             return;
         }
-        let rows = |range: &Range<Anchor>| {
-            (
-                range.start.to_point(buffer).row,
-                range.end.to_point(buffer).row,
-            )
+        let rows = |section: &Section| {
+            let (first, last) = (
+                section.range.start.to_point(buffer).row,
+                section.range.end.to_point(buffer).row,
+            );
+            (if section.behind { last } else { first }, last)
         };
         let (mut kept, mut merged) = (sections, Vec::new());
         let mut changed = true;
         while changed {
             changed = false;
-            kept.retain(|range| {
-                let (first, last) = rows(range);
+            kept.retain(|section| {
+                let (first, last) = rows(section);
                 let touches = first <= end + 1 && last + 1 >= start;
                 if touches {
                     (start, end) = (start.min(first), end.max(last));
-                    merged.push(range.clone());
+                    merged.push(section.range.clone());
                     changed = true;
                 }
                 !touches
             });
         }
-        let from = Point::new(start, 0);
+        let mut from = Point::new(start, 0);
         let to = buffer.clip_point(Point::new(end, u32::MAX), Bias::Left);
-        if from == to {
-            return;
+        let behind = from == to;
+        if behind {
+            from = buffer.clip_point(Point::new(start - 1, u32::MAX), Bias::Left);
         }
         let range = buffer.anchor_after(from)..buffer.anchor_before(to);
         let tag = TypeId::of::<HiddenLines>();
@@ -114,7 +124,7 @@ fn hide(editor: &Entity<Editor>, cx: &mut App) {
             map.remove_folds_with_type(merged, tag, cx);
             map.fold(vec![Crease::simple(range.clone(), placeholder(weak))], cx);
         });
-        kept.push(range);
+        kept.push(Section { range, behind });
         cx.global_mut::<Sections>().0.insert(id, kept);
         cx.notify();
     });
@@ -139,10 +149,11 @@ fn rehide(editor: &Entity<Editor>, cx: &mut App) {
         let tag = Some(TypeId::of::<HiddenLines>());
         let live: Vec<_> = sections
             .into_iter()
-            .filter(|range| range.start.cmp(&range.end, buffer).is_lt())
+            .filter(|section| section.range.start.cmp(&section.range.end, buffer).is_lt())
             .collect();
         let open: Vec<_> = live
             .iter()
+            .map(|section| &section.range)
             .filter(|range| {
                 !display
                     .folds_in_range(range.start..range.end)
@@ -167,8 +178,8 @@ fn reveal(editor: &Entity<Editor>, range: Range<Anchor>, cx: &mut App) {
         let buffer = display.buffer_snapshot();
         if let Some(sections) = cx.global_mut::<Sections>().0.get_mut(&id) {
             sections.retain(|section| {
-                section.end.cmp(&range.start, buffer).is_lt()
-                    || section.start.cmp(&range.end, buffer).is_gt()
+                section.range.end.cmp(&range.start, buffer).is_lt()
+                    || section.range.start.cmp(&range.end, buffer).is_gt()
             });
         }
         let tag = TypeId::of::<HiddenLines>();
@@ -295,5 +306,66 @@ mod tests {
             Some(crate::menus::Reach::Editor)
         );
         assert!(!crate::plugins::PLUGIN_COMMANDS.contains(&"IDM_VIEW_HIDELINES"));
+    }
+
+    /// VIEW-HIDE-1 (ScintillaEditView.cpp:4126-4209): Notepad++ hides empty lines as it hides any
+    /// others. Two empty lines fold behind one placeholder; one empty line folds the break before
+    /// it, so the placeholder ends the line above; Unfold All leaves both hidden, a section
+    /// between them merges all three, and revealing shows every line again.
+    #[gpui::test]
+    async fn a_section_of_empty_lines_is_hidden(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("e.txt", "a\n\n\nd\n\nf")]).await;
+        let editor = active_editor(cx, &workspace);
+        let hide = |rows: Range<u32>, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([Point::new(rows.start, 0)..Point::new(rows.end, 0)])
+                        })
+                    })
+                })
+                .expect("window");
+            run(cx, window, &workspace, "IDM_VIEW_HIDELINES");
+        };
+        let shown = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            editor.update(cx, |editor, cx| editor.display_text(cx))
+        };
+        let sections = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                cx.try_global::<Sections>()
+                    .and_then(|sections| sections.0.get(&editor.entity_id()))
+                    .map_or(0, Vec::len)
+            })
+        };
+
+        hide(1..2, cx);
+        assert_eq!(shown(cx), "a\n⋯\nd\n\nf");
+        hide(4..4, cx);
+        assert_eq!(shown(cx), "a\n⋯\nd⋯\nf");
+        assert_eq!(sections(cx), 2);
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.unfold_all(&editor::actions::UnfoldAll, window, cx)
+                })
+            })
+            .expect("window");
+        assert_eq!(shown(cx), "a\n⋯\nd⋯\nf");
+
+        // Line 3 touches both sections: one section from line 1 to line 4.
+        hide(3..3, cx);
+        assert_eq!(shown(cx), "a\n⋯\nf");
+        assert_eq!(sections(cx), 1);
+
+        let all = editor.read_with(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.anchor_after(Point::new(1, 0))..snapshot.anchor_before(Point::new(4, 0))
+        });
+        cx.update(|cx| reveal(&editor, all, cx));
+        assert_eq!(shown(cx), "a\n\n\nd\n\nf");
+        assert_eq!(sections(cx), 0);
     }
 }
