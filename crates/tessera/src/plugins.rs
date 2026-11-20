@@ -1235,6 +1235,14 @@ fn plugin_command(
             "IDM_EDIT_MULTISELECTUNDO" => {
                 editor.undo_selection(&zed::UndoSelection, window, cx);
             }
+            // EDIT-SEL-2: with `multiSelection` off these add no selection.
+            "IDM_EDIT_MULTISELECTALL"
+            | "IDM_EDIT_MULTISELECTNEXT"
+            | "IDM_EDIT_MULTISELECTSSKIP"
+                if cx.has_global::<editor::NoMultipleSelection>() =>
+            {
+                crate::edit_keys::select_word_at_newest(editor, window, cx);
+            }
             "IDM_EDIT_MULTISELECTALL" => {
                 return Some(editor.select_all_matches(&zed::SelectAllMatches, window, cx));
             }

@@ -194,7 +194,8 @@ fn perform(
     };
     if let Some((flags, each)) = multi_select_flags(name) {
         cx.set_global(flags);
-        if let Some(change) = multi_select(&doc, flags, each) {
+        let multiple = !cx.has_global::<editor::NoMultipleSelection>();
+        if let Some(change) = multi_select(&doc, flags, each, multiple) {
             apply(&editor, change, window, cx);
         }
         return;
@@ -216,6 +217,7 @@ fn perform(
             cx.try_global::<MultiSelectFlags>()
                 .copied()
                 .unwrap_or_default(),
+            !cx.has_global::<editor::NoMultipleSelection>(),
         ),
         name if name.starts_with("IDM_EDIT_SORTLINES_DECIMAL") => {
             let (change, failed) = sort(name, &doc, 0);
@@ -1389,8 +1391,8 @@ fn multi_select_flags(name: &str) -> Option<(MultiSelectFlags, bool)> {
 /// IDM_EDIT_MULTISELECTSSKIP (NppCommands.cpp:2375-2384): Add Next with the last flags, then
 /// the selection made before the newest is dropped (`SCI_DROPSELECTIONN`, n - 2), even when
 /// Add Next found nothing.
-fn skip(doc: &Doc, flags: MultiSelectFlags) -> Option<Change> {
-    let mut change = multi_select(doc, flags, false)?;
+fn skip(doc: &Doc, flags: MultiSelectFlags, multiple: bool) -> Option<Change> {
+    let mut change = multi_select(doc, flags, false, multiple)?;
     if let Some(sels) = change.sels.as_mut()
         && sels.len() > 1
     {
@@ -1442,7 +1444,7 @@ fn trim_others(sels: &mut Vec<(usize, usize)>, range: (usize, usize)) {
 /// its word (`expandWordSelection`, NppCommands.cpp:2341, ScintillaEditView.cpp:3899, which
 /// moves the main selection only). When every selection is empty, the main one becomes its word
 /// (`TrimAndSetSelection`, Editor.cxx:4731) and nothing is searched.
-fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change> {
+fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool, multiple: bool) -> Option<Change> {
     let MultiSelectFlags {
         match_case,
         whole_word,
@@ -1461,7 +1463,9 @@ fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change
             sels[main] = word;
         }
     }
-    if sels.iter().all(|(anchor, caret)| anchor == caret) {
+    // With `multiSelection` off (EDIT-SEL-2), only the word at the main caret is selected
+    // (`if (SelectionEmpty() || !multipleSelection)`, Editor.cxx:741).
+    if !multiple || sels.iter().all(|(anchor, caret)| anchor == caret) {
         let word = word_at(&doc.text, sels[main].1, doc.words);
         trim_others(&mut sels, word);
         *sels.last_mut()? = word;
@@ -3802,6 +3806,38 @@ pub(super) mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         check(MULTI_SELECT_CASES, cx).await;
+    }
+
+    /// EDIT-SEL-2: with `multiSelection` off, Multi-select All, Next and Skip select the word at
+    /// the main caret and add nothing (`MultipleSelectAdd`'s `!multipleSelection`,
+    /// Editor.cxx:741-746).
+    #[gpui::test]
+    async fn multi_select_adds_nothing_while_multi_selection_is_off(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| crate::preferences::set_view_field("multiSelection", "no", cx));
+        for (idm, before, after) in [
+            ("IDM_EDIT_MULTISELECTALL", "ˇfoo foo foo", "«fooˇ» foo foo"),
+            (
+                "IDM_EDIT_MULTISELECTALL",
+                "fo«o fˇ»oo foo",
+                "foo «fooˇ» foo",
+            ),
+            (
+                "IDM_EDIT_MULTISELECTNEXT",
+                "«fooˇ» foo foo",
+                "«fooˇ» foo foo",
+            ),
+            (
+                "IDM_EDIT_MULTISELECTSSKIP",
+                "«fooˇ» foo foo",
+                "«fooˇ» foo foo",
+            ),
+        ] {
+            set_marked(&editor, before, cx);
+            send(idm, &workspace, cx);
+            assert_eq!(marked(&editor, cx), after, "{idm} on {before:?}");
+        }
     }
 
     /// Clicks the menu item of `idm`: dispatches the action `menus.rs` gives it.

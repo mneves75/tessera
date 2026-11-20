@@ -2312,7 +2312,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "ScintillaPrimaryView",
         Some("multiSelection"),
-        "applied: off, a modifier click places one caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`)",
+        "applied: off, a modifier click places one caret and no command adds a selection, the multi-select ones selecting the word at the caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`, `edit_keys::tests::multi_selection_off_adds_no_caret_from_the_keyboard`)",
     ),
     (
         "ScintillaPrimaryView",
