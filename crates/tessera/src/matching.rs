@@ -4,15 +4,28 @@
 //! `NppNotification.cpp:469`), by `npp_core::brace`. Zed's own bracket highlight is off
 //! ([`NoMatchingBracketHighlight`]). Search › Go to Matching Brace and Select All Between
 //! Matching Braces take the same brace (`NppCommands.cpp:1943-1962`).
+//!
+//! Tag matching (EDIT-TAG-1) runs right after, as `NppNotification.cpp:471-475` does: with
+//! `TagsMatchHighLight` on, in XML, HTML, PHP, ASP and JSP, the tag at the caret and its match
+//! paint in *Tags match highlighting* (indicator 27) and, with `TagAttrHighLight`, its attributes
+//! in *Tags attribute* (26), by `npp_core::xml_tags`.
 
 use std::ops::Range;
 
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset, NoMatchingBracketHighlight};
 use editor::{SelectionEffects, scroll::Autoscroll};
-use gpui::{App, Context, Entity, HighlightStyle, Window};
+use gpui::{App, Context, Entity, HighlightStyle, Hsla, Window};
 use language::Buffer;
 use npp_core::brace::{self, Styled};
+use npp_core::search::marks::LAYERS;
+use npp_core::xml_tags;
 use workspace::Workspace;
+
+use crate::preferences::Preferences;
+
+/// The background layers tag matching paints: after the edge's (`edge::KEY`).
+pub(crate) const TAG_KEY: HighlightKey = HighlightKey::HighlightsTreeView(LAYERS + 3);
+pub(crate) const ATTR_KEY: HighlightKey = HighlightKey::HighlightsTreeView(LAYERS + 4);
 
 /// `STYLE_BRACELIGHT` and `STYLE_BRACEBAD` (`Scintilla.h`).
 const BRACE_LIGHT: u8 = 34;
@@ -120,9 +133,10 @@ fn fallback_styles(cx: &App) -> [HighlightStyle; 2] {
 /// `braceMatch`: `SCI_BRACEHIGHLIGHT` on a matched pair, `SCI_BRACEBADLIGHT` on a lone brace,
 /// nothing without one.
 pub(crate) fn refresh(editor: &Entity<Editor>, cx: &mut App) {
-    let Some((_, at, opposite, [light, bad])) = find(editor, cx) else {
+    let Some((caret, at, opposite, [light, bad])) = find(editor, cx) else {
         return;
     };
+    refresh_tags(editor, caret, cx);
     let one = |at: usize| at..at + 1;
     let (ranges, style): (Vec<Range<usize>>, _) = match (at, opposite) {
         (Some(at), Some(opposite)) => (vec![one(at), one(opposite)], light),
@@ -144,6 +158,80 @@ pub(crate) fn refresh(editor: &Entity<Editor>, cx: &mut App) {
             .collect();
         editor.highlight_text(HighlightKey::MatchingBracket, anchors, style, cx);
     });
+}
+
+/// *Tags match highlighting* and *Tags attribute*'s `bgColor`, drawn as round boxes with alpha
+/// 100 of 255 (`ScintillaEditView.cpp:446-458`); `8000FF` and yellow where the styles set none
+/// (`:1780-1788`).
+pub(crate) fn tag_colours(cx: &App) -> [Hsla; 2] {
+    [
+        ("Tags match highlighting", [0x80, 0x00, 0xFF]),
+        ("Tags attribute", [0xFF, 0xFF, 0x00]),
+    ]
+    .map(|(name, default)| {
+        let [r, g, b] = crate::highlight::widget(name, cx)
+            .and_then(|style| style.bg.rgb())
+            .unwrap_or(default);
+        gpui::rgba(u32::from_be_bytes([r, g, b, 100])).into()
+    })
+}
+
+/// `tagMatch(doHiliteAttr)`: what `npp_core::xml_tags` lights at `caret`, nothing with
+/// `TagsMatchHighLight` off, in another language, or while the styles lag the text.
+fn tags_at(editor: &Entity<Editor>, caret: usize, cx: &App) -> xml_tags::Lit {
+    let lit = || {
+        let config = &cx.try_global::<Preferences>()?.config;
+        if config.value("TagsMatchHighLight", None) != Some("yes") {
+            return None;
+        }
+        let attributes =
+            config.value("TagsMatchHighLight", Some("TagAttrHighLight")) == Some("yes");
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+        let (lang, _) = crate::highlight::document_language(buffer.entity_id(), cx)?;
+        let name = buffer
+            .read(cx)
+            .file()
+            .map(|file| file.file_name(cx).to_owned())
+            .unwrap_or_default();
+        let match_case = xml_tags::matches_case(lang, &name)?;
+        crate::highlight::with_mirror(&buffer, [], cx, |lexed, []| {
+            xml_tags::tag_match(lexed, caret, lang, match_case, attributes)
+        })
+    };
+    lit().unwrap_or_default()
+}
+
+fn refresh_tags(editor: &Entity<Editor>, caret: usize, cx: &mut App) {
+    let lit = tags_at(editor, caret, cx);
+    let [tag, attribute] = tag_colours(cx);
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        for (key, ranges, colour) in [
+            (TAG_KEY, &lit.tags, tag),
+            (ATTR_KEY, &lit.attributes, attribute),
+        ] {
+            if ranges.is_empty() {
+                editor.clear_background_highlights(key, cx);
+                continue;
+            }
+            let anchors: Vec<_> = ranges
+                .iter()
+                .map(|range| {
+                    snapshot.anchor_after(MultiBufferOffset(range.start))
+                        ..snapshot.anchor_before(MultiBufferOffset(range.end))
+                })
+                .collect();
+            editor.highlight_background(key, &anchors, move |_, _| colour, cx);
+        }
+    });
+}
+
+/// Every open editor again, after `config.xml` changed: turning tag matching off clears it
+/// (`NPPM_INTERNAL_CLEARINDICATORTAGMATCH`, `preferenceDlg.cpp:5198-5214`).
+pub(crate) fn refresh_all(cx: &mut App) {
+    for editor in crate::edge::editors(cx) {
+        refresh(&editor, cx);
+    }
 }
 
 pub(crate) fn run(

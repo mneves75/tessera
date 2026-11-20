@@ -123,3 +123,67 @@ async fn the_commands_take_the_brace_beside_the_caret(cx: &mut TestAppContext) {
         "no brace beside the caret: nothing"
     );
 }
+
+/// The ranges painted in `colour`, as buffer offsets.
+fn painted(
+    window: WindowHandle<MultiWorkspace>,
+    editor: &Entity<Editor>,
+    colour: gpui::Hsla,
+    cx: &mut TestAppContext,
+) -> Vec<Range<usize>> {
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                editor
+                    .all_text_background_highlights(window, cx)
+                    .into_iter()
+                    .filter(|(_, painted)| *painted == colour)
+                    .map(|(range, _)| {
+                        let start = range.start.to_offset(&snapshot, text::Bias::Left).0;
+                        let end = range.end.to_offset(&snapshot, text::Bias::Left).0;
+                        start..end
+                    })
+                    .collect()
+            })
+        })
+        .expect("window")
+}
+
+/// EDIT-TAG-1 (`NppNotification.cpp:471-475`): in HTML the tag at the caret and its match paint
+/// in indicator 27, its attributes in 26; not in a text file; `TagAttrHighLight` off drops the
+/// attributes and `TagsMatchHighLight` off clears both.
+#[gpui::test]
+async fn the_tag_at_the_caret_lights_with_its_match(cx: &mut TestAppContext) {
+    let text = "<p id=\"a\">x</p>\n";
+    let (_folder, window, editor) = editing("a.html", text, cx).await;
+    let [tag, attribute] = cx.update(|cx| super::tag_colours(cx));
+    caret(window, &editor, 1, cx);
+    assert_eq!(painted(window, &editor, tag, cx), [0..2, 9..10, 11..15]);
+    assert_eq!(painted(window, &editor, attribute, cx), [3..9]);
+    let set = |attr: Option<&str>, raw: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("TagsMatchHighLight", attr, raw));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+    };
+    set(Some("TagAttrHighLight"), "no", cx);
+    caret(window, &editor, 12, cx);
+    assert_eq!(painted(window, &editor, tag, cx), [0..2, 9..10, 11..15]);
+    assert!(painted(window, &editor, attribute, cx).is_empty());
+    set(None, "no", cx);
+    assert!(
+        painted(window, &editor, tag, cx).is_empty(),
+        "off clears at once"
+    );
+
+    let (_folder, window, editor) = editing("b.txt", text, cx).await;
+    set(None, "yes", cx);
+    caret(window, &editor, 1, cx);
+    assert!(
+        painted(window, &editor, tag, cx).is_empty(),
+        "not in a text file"
+    );
+}

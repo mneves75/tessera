@@ -50,3 +50,4 @@ pub mod theme;
 pub mod udl;
 pub mod url;
 pub mod view_style;
+pub mod xml_tags;

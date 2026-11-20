@@ -1237,3 +1237,31 @@ these in `preferences::zed_settings` and `preferences::apply`:
 
 Tests: `preferences::tests::view_fields_map_to_zed`, `current_line_frame_follows_config`,
 `edge::tests`, `view::tests::padding_narrows_the_text`.
+
+## Tag matching (EDIT-TAG-1)
+
+Right after brace matching, on each selection change or edit (`NppNotification.cpp:469-475`),
+with `TagsMatchHighLight` on, `XmlMatchedTagsHighlighter::tagMatch`
+(`PowerEditor/src/ScintillaComponent/xmlMatchedTagsHighlighter.cpp:592-680`) lights the tag at
+the caret and its match, ported function by function in `npp_core::xml_tags` over the hypertext
+lexer's styles:
+
+- Only in XML, HTML, PHP, ASP and JSP (`:601`); in PHP inside `<? … ?>`, and in ASP and JSP inside
+  `<% … %>`, nothing (`:605-621`). XML, and HTML in a `.xhtml` file, match tag names by case
+  (`:575`); the others fold case as Scintilla's search does.
+- The caret must lie after a `<` with no `>` between them; a `<` or `>` in a string or comment is
+  skipped and a CDATA `<` is no tag (`getXmlMatchedTagsPos`, `:137-388`). In an open tag the
+  search runs forward for its close tag, counting nested tags of the same name; in a close tag,
+  back for its open tag. A self-closed tag lights alone.
+- Indicator 27 (*Tags match highlighting*, default `8000FF`) covers the close tag, `<name` and the
+  open tag's `>` (or `/>`); with `TagAttrHighLight`, indicator 26 (*Tags attribute*, default
+  yellow) covers each `key`, `key=value` or quoted value (`getAttributesPos`, `:29-133`). Both are
+  round boxes with alpha 100 under the text (`ScintillaEditView.cpp:446-469`), Tessera's
+  background layers `matching::TAG_KEY` and `ATTR_KEY`.
+- Turning either option off clears its paint at once (`preferenceDlg.cpp:5198-5214`).
+- `HighLightNonHtmlZone` is read and written (`Parameters.cpp:6297`, `:7888`) and used nowhere in
+  Notepad++ 8.9.9; Tessera keeps it the same way.
+- Deviation: the indent guide highlight between a multi-line pair (`:661-674`) is Zed's own active
+  indent guide.
+
+Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_lights_with_its_match`.

@@ -1963,7 +1963,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "TagsMatchHighLight",
-        "kept, no effect yet: Zed matches brackets, not tags",
+        "applied: the tag at the caret and its match light in XML, HTML, PHP, ASP and JSP, and with `TagAttrHighLight` its attributes (EDIT-TAG-1, `matching::tests::the_tag_at_the_caret_lights_with_its_match`)",
     ),
     (
         "RememberLastSession",
@@ -2100,6 +2100,11 @@ const EFFECTS: &[(&str, &str)] = &[
 /// Effects of single fields, before their entry's: the fields Tessera applies, and how
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "TagsMatchHighLight",
+        Some("HighLightNonHtmlZone"),
+        "kept, no effect in Notepad++ either: 8.9.9 reads and writes it (`Parameters.cpp:6297`, `:7888`) and nothing uses it",
+    ),
     (
         "multiInst",
         Some("folderAsWorkspace"),

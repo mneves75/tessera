@@ -160,6 +160,7 @@ pub fn apply(cx: &mut App) {
     });
     cx.refresh_windows();
     crate::edge::refresh_all(cx);
+    crate::matching::refresh_all(cx);
     crate::commands::apply_view_state(cx);
 }
 

@@ -41,16 +41,19 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// Paints every open editor again, after `config.xml` changed.
-pub(crate) fn refresh_all(cx: &mut App) {
-    let editors: Vec<Entity<Editor>> = cx
-        .windows()
+/// Every open document editor, in every window.
+pub(crate) fn editors(cx: &App) -> Vec<Entity<Editor>> {
+    cx.windows()
         .into_iter()
         .filter_map(|window| window.downcast::<MultiWorkspace>())
         .filter_map(|window| window.read(cx).ok())
         .flat_map(|multi| multi.workspace().read(cx).items_of_type::<Editor>(cx))
-        .collect();
-    for editor in editors {
+        .collect()
+}
+
+/// Paints every open editor again, after `config.xml` changed.
+pub(crate) fn refresh_all(cx: &mut App) {
+    for editor in editors(cx) {
         paint(&editor, cx);
     }
 }
