@@ -264,10 +264,12 @@ suffix; `crates/tessera/src/lifecycle.rs` runs the moments, in snapshot mode onl
 and at quit, it takes, on the main thread, the text
 and format of every document an editor shows in any window (`has_unsaved_edits()`, so a
 read-only buffer's edits count), and writes on a background thread: a new name is reserved with
-an exclusive create at 0600 (SES-EX-1), the bytes go through `safe_save`, and `backup/` is set to
-0700 each time (MAC-REST-1). A moment that finds the previous one still writing is skipped.
+an exclusive rename at 0600 (SES-EX-1), and `backup/` is set to 0700 each time (MAC-REST-1).
+Every read, write, removal and permission change of `backup/` and `session.xml` goes through
+the settings door (`safe_save::settings::Root`, 03-editing.md), never by path, so a link there
+is refused and never written through. A moment that finds the previous one still writing is skipped.
 When a payload was created or deleted, `session.xml` is rewritten after the payloads are on
-disk, through SES-EX-2's step 1 and `safe_save`. The rebuilt session names each window's first
+disk, through SES-EX-2's step 1 and the door. The rebuilt session names each window's first
 pane the main view and any other the sub view. Its entries carry no origin, so per-entry
 unknown XML is dropped (open: launch restore does not pass origins through). The settings
 folder is `~/Library/Application Support/Tessera/`, or the `npp` folder of a throwaway

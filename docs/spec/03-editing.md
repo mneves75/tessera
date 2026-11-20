@@ -305,6 +305,15 @@ whatever the path names at save time): Save stays bound to the file that was ope
     imported plugin's programs (10-plugins.md, PLUG-DIR-1).
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.
+  - Snapshots and `session.xml` (`crate::lifecycle`) use the door too. `write_private` and
+    `seed_private` leave the staged file's `0600` and copy no ACL. `create_private_dir(rel)`
+    makes the folder and sets it to `0700` through its own descriptor, opened without following.
+    `remove(rel)` unlinks a file or a link as an entry, never its target, and refuses a folder.
+    `rename(from, to)` moves a regular file inside the folder (SES-EX-2's quarantine) and refuses
+    a link at `from`. A linked `backup` or `session.xml` is refused, and the snapshot fails, so
+    quit asks instead (`private_files_removal_and_rename_never_follow_a_link`,
+    `a_linked_backup_or_session_is_never_written_through`,
+    `sessions_and_snapshots_reach_disk_only_through_the_door`).
   - `holds(rel, source)` tells whether the entry, not followed and with one name, is the very
     file an import read. A hard-linked destination is no shortcut, as reads refuse one: the
     import copies the bytes in under a name of its own.

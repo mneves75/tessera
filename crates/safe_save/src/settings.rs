@@ -234,15 +234,28 @@ impl Root {
     /// synced, renamed over the name. An entry there that is a link, a folder or anything but a
     /// regular file is refused; a regular one gives the new file its permission bits.
     pub fn write(&self, rel: &Path, bytes: &[u8]) -> Result<()> {
+        self.write_mode(rel, bytes, false)
+    }
+
+    /// [`Root::write`] for a file only its owner may read (a snapshot's payload, MAC-REST-1):
+    /// the new file is `0600` with no ACL entry of the old one's, whatever was there.
+    pub fn write_private(&self, rel: &Path, bytes: &[u8]) -> Result<()> {
+        self.write_mode(rel, bytes, true)
+    }
+
+    fn write_mode(&self, rel: &Path, bytes: &[u8], private: bool) -> Result<()> {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
         let (folder, name) = self.folder_of(rel)?;
         let staged = Staged::new(&folder, bytes, &path, rel)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
+            Err(libc::ENOENT) if private => Ok(()),
             Err(libc::ENOENT) => staged.chmod(create_mode(&folder).map_err(refused)?),
             Err(code) => return Err(refused(code)),
             Ok(info) => match info.st_mode & libc::S_IFMT {
+                // The staged file is already `0600` and has no ACL entry.
+                libc::S_IFREG if private => Ok(()),
                 libc::S_IFREG => {
                     // The destination's explicit ACL, from its own descriptor, never followed.
                     let original = Fd::open_at(
@@ -267,26 +280,34 @@ impl Root {
     /// `bytes` as the file `rel` only when no entry is there: the new file goes in with an
     /// exclusive rename, so an entry that appears meanwhile, of any kind, is kept.
     pub fn seed(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
-        self.seed_mode(rel, bytes, false)
+        self.seed_mode(rel, bytes, Mode::Plain)
+    }
+
+    /// [`Root::seed`] for a file only its owner may read: it goes in at `0600`.
+    pub fn seed_private(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
+        self.seed_mode(rel, bytes, Mode::Private)
     }
 
     /// [`Root::seed`] for a program (an imported plugin's, PLUG-DIR-1): the create mode with
     /// execute added wherever it reads.
     pub fn seed_executable(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
-        self.seed_mode(rel, bytes, true)
+        self.seed_mode(rel, bytes, Mode::Executable)
     }
 
-    fn seed_mode(&self, rel: &Path, bytes: &[u8], executable: bool) -> Result<Seeded> {
+    fn seed_mode(&self, rel: &Path, bytes: &[u8], kind: Mode) -> Result<Seeded> {
         let path = self.path.join(rel);
         let (folder, name) = self.folder_of(rel)?;
         let staged = Staged::new(&folder, bytes, &path, rel)?;
-        let mut mode = create_mode(&folder).map_err(|code| Error::code(&path, code))?;
-        if executable {
-            mode |= (mode & 0o444) >> 2;
+        // A private file keeps the staged file's `0600`.
+        if kind != Mode::Private {
+            let mut mode = create_mode(&folder).map_err(|code| Error::code(&path, code))?;
+            if kind == Mode::Executable {
+                mode |= (mode & 0o444) >> 2;
+            }
+            staged
+                .chmod(mode)
+                .map_err(|code| Error::code(&path, code))?;
         }
-        staged
-            .chmod(mode)
-            .map_err(|code| Error::code(&path, code))?;
         at(Step::Rename, rel);
         match staged.rename(&name, libc::RENAME_EXCL) {
             Ok(()) => Ok(Seeded::Written),
@@ -310,6 +331,68 @@ impl Root {
             },
             Err(code) => Err(Error::code(&path, code)),
         }
+    }
+
+    /// [`Root::create_dir`], then the folder, opened without following, set to `0700`: an
+    /// earlier run may have left it wider (MAC-REST-1). A link there is refused and its target
+    /// keeps its mode.
+    pub fn create_private_dir(&self, rel: &Path) -> Result<()> {
+        let path = self.path.join(rel);
+        self.create_dir(rel)?;
+        let opened = Fd::open_at(self.fd.raw(), &plain(rel)?, FOLDER, 0)
+            .map_err(|code| Error::code(&path, code))?;
+        at(Step::Check, rel);
+        // SAFETY: `fchmod` on an open descriptor.
+        sys::check(unsafe { libc::fchmod(opened.raw(), 0o700) })
+            .map_err(|code| Error::code(&path, code))
+    }
+
+    /// Removes the entry `rel` when it is a file or a link, never following it: a link goes and
+    /// its target stays. Whether there was one; a folder there is refused.
+    pub fn remove(&self, rel: &Path) -> Result<bool> {
+        let path = self.path.join(rel);
+        let (folder, name) = self.folder_of(rel)?;
+        at(Step::Check, rel);
+        match sys::lstat_at(folder.raw(), &name) {
+            Err(libc::ENOENT) => return Ok(false),
+            Err(code) => return Err(Error::code(&path, code)),
+            Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFDIR => {
+                return Err(Error::NotAFile(path));
+            }
+            Ok(_) => {}
+        }
+        at(Step::Rename, rel);
+        // SAFETY: `name` is a valid NUL-terminated string in the open folder; without
+        // `AT_REMOVEDIR` a folder raced in is refused (EPERM), never removed.
+        match sys::check(unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), 0) }) {
+            Ok(()) => Ok(true),
+            Err(libc::ENOENT) => Ok(false),
+            Err(code) => Err(Error::code(&path, code)),
+        }
+    }
+
+    /// Renames the regular file `from` to `to`, both in the settings folder, replacing an entry at
+    /// `to` and following neither. A link or anything but a regular file at `from` is refused.
+    pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
+        let path = self.path.join(from);
+        let refused = |code| Error::code(&path, code);
+        let (from_folder, from_name) = self.folder_of(from)?;
+        let (to_folder, to_name) = self.folder_of(to)?;
+        at(Step::Check, from);
+        let info = sys::lstat_at(from_folder.raw(), &from_name).map_err(refused)?;
+        match info.st_mode & libc::S_IFMT {
+            libc::S_IFREG => {}
+            libc::S_IFLNK => return Err(Error::Link(path)),
+            _ => return Err(Error::NotAFile(path)),
+        }
+        at(Step::Rename, from);
+        let code = sys::renameatx(from_folder.raw(), &from_name, to_folder.raw(), &to_name, 0);
+        if code != 0 {
+            return Err(refused(code));
+        }
+        // SAFETY: `fsync` on an open descriptor; the rename is durable.
+        unsafe { libc::fsync(to_folder.raw()) };
+        Ok(())
     }
 
     /// Whether the entry `rel`, not followed, is the very file `source` was read from.
@@ -376,6 +459,17 @@ fn create_mode(folder: &Fd) -> std::result::Result<libc::mode_t, c_int> {
     // SAFETY: `name` is a valid NUL-terminated string in the open folder.
     unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), 0) };
     mode
+}
+
+/// The mode a seed gives its file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// What a plain create gives.
+    Plain,
+    /// A plain create's, with execute wherever it reads.
+    Executable,
+    /// `0600`.
+    Private,
 }
 
 /// A new file of the door's own in a settings folder, holding the bytes, removed unless renamed.
