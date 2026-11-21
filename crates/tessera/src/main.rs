@@ -2,6 +2,7 @@
 
 mod agent;
 mod ai_panel;
+mod app_position;
 mod autocomplete;
 mod chars_in_range;
 mod cli_server;
@@ -309,6 +310,8 @@ fn main() -> anyhow::Result<()> {
         services::start(app_state.clone(), cx);
         // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
         let shift = shift_held();
+        // VIEW-POS-1: AppPosition, before the first window.
+        app_position::init(cx);
         let opening = open_in_new_window_with(paths, command_line.recursive, app_state, cx);
         cx.spawn(async move |cx| {
             match opening.await {

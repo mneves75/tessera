@@ -1931,7 +1931,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "AppPosition",
-        "kept, no effect on macOS: Zed restores window bounds itself",
+        "applied: the first window opens at the frame, maximized when `isMaximized`, moved onto the nearest screen only when off every one, and the exit write takes the front window's normal frame, in macOS points on its display (VIEW-POS-1, `Notepad_plus_Window.cpp:129-153`, `Notepad_plus.cpp:995-1003`; `app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`, `a_frame_off_every_screen_moves_to_the_nearest`)",
     ),
     (
         "FindWindowPosition",

@@ -678,6 +678,33 @@ failed. The confirmation is to come over M9's CLI socket. `-c` counts bytes in t
 Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_document`,
 `an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
 
+## Window position (VIEW-POS-1)
+
+`<GUIConfig name="AppPosition" x y width height isMaximized>` (`Parameters.cpp:6441-6470`, an
+all-or-nothing group for the four numbers; written at `:7775-7784`; defaults `0 0 1024 700`,
+`Parameters.h:751`):
+
+- The main window opens at that frame, maximized when `isMaximized="yes"`
+  (`Notepad_plus_Window.cpp:135-153`, `:201`).
+- Notepad++ checks no screen itself. It hands the frame to `SetWindowPlacement`, which "will take
+  care of situations, where saved position was in no longer available monitor" (`:152`). Windows
+  moves a frame only when it would be completely off the screen, onto the nearest monitor.
+- At exit `saveGUIParams` takes the window's normal frame (`GetWindowPlacement`'s
+  `rcNormalPosition`, kept while maximized) and whether it is maximized
+  (`Notepad_plus.cpp:995-1003`).
+
+Tessera (`app_position.rs`, `npp_core::app_position`): before the first window opens,
+AppPosition becomes the bounds Zed opens a window at when it has none of its own (Zed's
+`default_window_bounds` record), so only the first window takes it, as only Notepad++'s main
+window does; later windows keep Zed's rule, the last bounds a window had. A frame overlapping
+no part of the primary display's visible area moves into it, cut to its size. The exit write
+takes the front window's normal frame and whether it is maximized or full screen, as the window
+last stood, also after it closed. Adaptations: the numbers are macOS points from the top left of
+the window's display, not Windows virtual-screen pixels, and the window opens on the primary
+display, since AppPosition names no display. Notepad++'s `-x`/`-y` launch options are not read.
+Tests: `app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`,
+npp_core's `app_position_is_read_and_written`, `a_frame_off_every_screen_moves_to_the_nearest`.
+
 ## Synchronized views (VIEW-SYNC-1)
 
 View › Synchronize Vertical Scrolling and Synchronize Horizontal Scrolling (`IDM_VIEW_SYNSCROLLV`,
