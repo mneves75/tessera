@@ -96,17 +96,30 @@ pub(crate) fn init(cx: &mut App) {
 /// 35 paint in.
 type Found = (usize, Option<usize>, Option<usize>, [HighlightStyle; 2]);
 
-/// What [`Found`] holds, at the newest caret.
-fn find(editor: &Entity<Editor>, cx: &mut App) -> Option<Found> {
-    let buffer: Entity<Buffer> = editor.read(cx).buffer().read(cx).as_singleton()?;
-    let caret = editor.update(cx, |editor, cx| {
+#[cfg(test)]
+thread_local! {
+    /// How many times [`find`] scanned a document, for the tests.
+    pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The newest caret's buffer offset.
+fn caret(editor: &Entity<Editor>, cx: &mut App) -> usize {
+    editor.update(cx, |editor, cx| {
         let display = editor.display_snapshot(cx);
         editor
             .selections
             .newest::<MultiBufferOffset>(&display)
             .head()
             .0
-    });
+    })
+}
+
+/// What [`Found`] holds, at the newest caret.
+fn find(editor: &Entity<Editor>, cx: &mut App) -> Option<Found> {
+    let buffer: Entity<Buffer> = editor.read(cx).buffer().read(cx).as_singleton()?;
+    #[cfg(test)]
+    SCANS.with(|scans| scans.set(scans.get() + 1));
+    let caret = caret(editor, cx);
     let styled =
         crate::highlight::with_mirror(&buffer, [BRACE_LIGHT, BRACE_BAD], cx, |lexed, styles| {
             let (at, opposite) = brace::find(lexed, caret);
@@ -139,32 +152,26 @@ fn fallback_styles(cx: &App) -> [HighlightStyle; 2] {
 }
 
 /// `braceMatch`: `SCI_BRACEHIGHLIGHT` on a matched pair, `SCI_BRACEBADLIGHT` on a lone brace,
-/// nothing without one.
+/// nothing without one. A document whose `allowBraceMach` is off (VIEW-LARGE-1) is not scanned
+/// at all: `braceMatch` returns first (`Notepad_plus.cpp:3221-3223`). Tag matching is not gated
+/// (`NppNotification.cpp:469-475`).
 pub(crate) fn refresh(editor: &Entity<Editor>, cx: &mut App) {
     crate::highlight::refresh_selection_text(editor, cx);
-    let Some((caret, at, opposite, [light, bad])) = find(editor, cx) else {
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    refresh_tags(editor, caret, cx);
-    // `allowBraceMach` (VIEW-LARGE-1, `Notepad_plus.cpp:3222`); tag matching above is not gated.
-    let allowed = editor
-        .read(cx)
-        .buffer()
-        .read(cx)
-        .as_singleton()
-        .is_none_or(|buffer| {
-            crate::documents::large_file::allows(
-                buffer.entity_id(),
-                crate::documents::Documents::allow_brace_match,
-                cx,
-            )
-        });
+    refresh_tags(editor, caret(editor, cx), cx);
+    let allowed = crate::documents::large_file::allows(
+        buffer.entity_id(),
+        crate::documents::Documents::allow_brace_match,
+        cx,
+    );
+    let found = allowed.then(|| find(editor, cx)).flatten();
     let one = |at: usize| at..at + 1;
-    let (ranges, style): (Vec<Range<usize>>, _) = match (at, opposite) {
-        _ if !allowed => (Vec::new(), light),
-        (Some(at), Some(opposite)) => (vec![one(at), one(opposite)], light),
-        (Some(at), None) => (vec![one(at)], bad),
-        _ => (Vec::new(), light),
+    let (ranges, style): (Vec<Range<usize>>, _) = match found {
+        Some((_, Some(at), Some(opposite), [light, _])) => (vec![one(at), one(opposite)], light),
+        Some((_, Some(at), None, [_, bad])) => (vec![one(at)], bad),
+        _ => (Vec::new(), HighlightStyle::default()),
     };
     editor.update(cx, |editor, cx| {
         editor.clear_highlights(HighlightKey::MatchingBracket, cx);

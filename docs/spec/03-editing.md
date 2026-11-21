@@ -1440,9 +1440,10 @@ Tessera deviations. A document whose style mirror lags its text (between an edit
 repaint) is matched with every brace counting, as past the end-styled mark. Notepad++ also lights
 the indent guide at the pair's column (`SCI_SETHIGHLIGHTGUIDE`) and greys the two commands when
 there is no match (`:3247-3249`); Tessera does neither (Zed draws its own active indent guide;
-the menu's enabled state is the menu table's). In a large document `matching::refresh` lights
-no brace unless `largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`; VIEW-LARGE-1); tag
-matching is not gated, as `NppNotification.cpp:469-475` calls `tagMatch` without asking.
+the menu's enabled state is the menu table's). In a large document `matching::refresh` neither
+scans for nor lights a brace unless `largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`;
+VIEW-LARGE-1): `braceMatch` returns before `findMatchingBracePos` (`Notepad_plus.cpp:3218-3250`,
+the check at `:3221-3223`). Tag matching is not gated, as `NppNotification.cpp:469-475` calls `tagMatch` without asking.
 
 ## Margins, current line, edge, scrolling and padding (EDIT-LINE-1, EDIT-EDGE-1, EDIT-PAD-1)
 
