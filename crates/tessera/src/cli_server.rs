@@ -12,7 +12,7 @@ use std::{
 use editor::Editor;
 use futures::StreamExt as _;
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, WindowHandle};
-use language::{Buffer, Capability, Point};
+use language::{Buffer, Point};
 use tessera_cli::{Document, Incoming, Reply, Request};
 use workspace::{AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible};
 
@@ -426,6 +426,7 @@ fn find_column(line: &str, column: usize) -> usize {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+    use language::Capability;
 
     async fn request(request: Request, cx: &mut TestAppContext) -> gpui::Task<Reply> {
         let app_state = cx.update(|cx| {
