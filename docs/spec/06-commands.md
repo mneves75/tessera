@@ -112,8 +112,9 @@ Deviations: Zed keeps one read-only flag, so Read-Only is not greyed for a syste
 (`:2776`); Copy is not kept enabled for the Find window's field (`allowCopyAction`, `:2722-2727`);
 a document too large for brace matching (VIEW-LARGE-1) keeps the brace items enabled, where
 Notepad++ keeps whatever state they had (`braceMatch` returns before `enableCommand`,
-`:3222-3223`); ANSI is not greyed for a UTF-8 system code page
-(`Notepad_plus.cpp:727-731`), which has no macOS counterpart; opening a menu rechecks nothing,
+`:3222-3223`); Encode in ANSI and Convert to ANSI, which Notepad++ greys for good on a UTF-8 system
+code page (`Notepad_plus.cpp:726-731`), stay enabled because Tessera performs them in this Mac's
+ANSI code page (CFG-DEV-7, [05-encodings.md](05-encodings.md)); opening a menu rechecks nothing,
 since GPUI keeps its one `menuWillOpen` callback for itself
 (`gpui/src/platform/app_menu.rs:331-338` at v1.28.1) and fixes the items at `set_menus`, so a copy
 made elsewhere while a Tessera menu is open shows at the next caret move or activation.
