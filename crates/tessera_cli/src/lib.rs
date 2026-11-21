@@ -190,8 +190,7 @@ pub fn start_command(
         (None, Some(bundle)) => {
             let mut open = Command::new("/usr/bin/open");
             open.arg("-g").arg("-a").arg(bundle);
-            if launch.no_session || !launch.args.is_empty() || !launch.workspace.is_empty()
-            {
+            if launch.no_session || !launch.args.is_empty() || !launch.workspace.is_empty() {
                 open.arg("--args");
             }
             open
@@ -1161,7 +1160,10 @@ mod tests {
     #[test]
     fn a_multibyte_flag_is_unknown_and_ignored() {
         let Request::Open {
-            paths, line, language, ..
+            paths,
+            line,
+            language,
+            ..
         } = parsed(&["-é", "-ñ12", "-日本語", "-", "é", "a.txt"])
         else {
             panic!("open")
