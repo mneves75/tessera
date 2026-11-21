@@ -313,6 +313,7 @@ fn editor_part(editor: &gpui::Entity<Editor>, can_paste: bool, cx: &App) -> menu
         can_undo: history(false),
         can_redo: history(true),
         wrapped: !matches!(read.soft_wrap_mode(cx), editor::SoftWrap::None),
+        brace_matched: crate::matching::matched(editor.entity_id(), cx),
     }
 }
 
@@ -621,8 +622,9 @@ pub fn watch_selections(cx: &mut App) {
 }
 
 /// [`watch_selections`]' caret path: once the event's effects are done, `editor`, when it is the
-/// front window's active editor, is read alone and compared with the shown state.
-fn editor_changed(editor: gpui::Entity<Editor>, cx: &mut App) {
+/// front window's active editor, is read alone and compared with the shown state. The brace scan
+/// calls it too when its match changes (`matching::matched`), as it may finish after this read.
+pub(crate) fn editor_changed(editor: gpui::Entity<Editor>, cx: &mut App) {
     cx.defer(move |cx| {
         let Some(document) = shown(cx).and_then(|state| state.document) else {
             return refresh(cx);
@@ -2040,6 +2042,37 @@ mod tests {
         assert_eq!(built, before.1 + 1, "a selection rebuilds the bar");
         assert!(gathered > before.0);
         assert!(!greyed_in(&shown_state(cx), "IDM_EDIT_DELETE"));
+    }
+
+    /// CMD-STATE-1: Go to Matching Brace and Select All In-between are enabled only with the
+    /// caret beside a brace that has a match (`braceMatch`, `Notepad_plus.cpp:3246-3248`), the
+    /// brace before the caret first (`findMatchingBracePos`, `:3199-3213`).
+    #[gpui::test]
+    async fn the_brace_items_follow_the_caret(cx: &mut gpui::TestAppContext) {
+        use editor::MultiBufferOffset;
+        let (window, workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "(a) b [c\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let greyed_at = |at: usize, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(at)..MultiBufferOffset(at)])
+                });
+            });
+            let state = shown_state(cx);
+            let go = greyed_in(&state, "IDM_SEARCH_GOTOMATCHINGBRACE");
+            assert_eq!(go, greyed_in(&state, "IDM_SEARCH_SELECTMATCHINGBRACES"));
+            go
+        };
+        assert!(greyed_at(4, cx), "off a brace");
+        assert!(!greyed_at(3, cx), "after the closing brace");
+        assert!(greyed_at(5, cx), "off a brace again");
+        assert!(!greyed_at(0, cx), "before the opening brace");
+        assert!(greyed_at(7, cx), "an unmatched brace");
     }
 
     /// CMD-CHECK-1: the check marks Notepad++ sets with `checkMenuItem` follow Tessera's state:

@@ -22,6 +22,8 @@ pub struct Editor {
     pub can_redo: bool,
     /// Word wrap is on in the active view (`checkMenuItem(IDM_VIEW_WRAP, …)`, `:5381`).
     pub wrapped: bool,
+    /// The caret is beside a brace that has a match (`braceMatch`, `Notepad_plus.cpp:3246`).
+    pub brace_matched: bool,
 }
 
 /// What the menu bar reads of the active document.
@@ -128,6 +130,8 @@ pub fn greys(name: &str, document: &Document) -> bool {
         | "IDM_EDIT_INVERTCASE"
         | "IDM_EDIT_RANDOMCASE" => !e.selection,
         "IDM_EDIT_REDACT_SELECTION" => d.read_only || !e.selection,
+        // `braceMatch`, `:3246-3248`: off a brace, or beside one with no match.
+        "IDM_SEARCH_GOTOMATCHINGBRACE" | "IDM_SEARCH_SELECTMATCHINGBRACES" => !e.brace_matched,
         _ => false,
     }
 }
@@ -288,6 +292,22 @@ mod tests {
         d.editor.selection = false;
         d.editor.line_copy_cut = true;
         assert!(!greys("IDM_EDIT_CUT", &d), "line copy and cut");
+    }
+
+    /// CMD-STATE-1: `braceMatch` (`Notepad_plus.cpp:3246-3248`) greys Go to Matching Brace and
+    /// Select All In-between unless the caret is beside a brace with a match.
+    #[test]
+    fn brace_items_follow_the_match() {
+        let mut d = on_disk();
+        for name in [
+            "IDM_SEARCH_GOTOMATCHINGBRACE",
+            "IDM_SEARCH_SELECTMATCHINGBRACES",
+        ] {
+            assert!(greys(name, &d), "{name} off a brace");
+            d.editor.brace_matched = true;
+            assert!(!greys(name, &d), "{name} at a matched brace");
+            d.editor.brace_matched = false;
+        }
     }
 
     /// CMD-CHECK-1: the Encoding menu's radio mark (`checkUnicodeMenuItems`, `:5406-5457`).

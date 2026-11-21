@@ -10,11 +10,12 @@
 //! paint in *Tags match highlighting* (indicator 27) and, with `TagAttrHighLight`, its attributes
 //! in *Tags attribute* (26), by `npp_core::xml_tags`.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset, NoMatchingBracketHighlight};
 use editor::{SelectionEffects, scroll::Autoscroll};
-use gpui::{App, Context, Entity, HighlightStyle, Hsla, Window};
+use gpui::{App, Context, Entity, EntityId, Global, HighlightStyle, Hsla, Window};
 use language::Buffer;
 use npp_core::brace::{self, Styled};
 use npp_core::search::marks::LAYERS;
@@ -72,12 +73,36 @@ impl Styled for Unstyled<'_> {
     }
 }
 
+/// Each full editor's last `braceMatch` result: whether the caret was beside a brace with a match,
+/// which enables Go to Matching Brace and Select All In-between (`Notepad_plus.cpp:3246-3248`,
+/// CMD-STATE-1). A document whose `allowBraceMach` is off leaves it as it was, as `braceMatch`
+/// returns before `enableCommand`.
+#[derive(Default)]
+struct Matched(HashMap<EntityId, bool>);
+
+impl Global for Matched {}
+
+/// Whether the menu bar enables the brace items for `editor` (CMD-STATE-1): enabled, as the
+/// resource file has them, until [`refresh`] has scanned it.
+pub(crate) fn matched(editor: EntityId, cx: &App) -> bool {
+    cx.try_global::<Matched>()
+        .and_then(|matched| matched.0.get(&editor).copied())
+        .unwrap_or(true)
+}
+
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(NoMatchingBracketHighlight);
     cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() || editor.buffer().read(cx).as_singleton().is_none() {
             return;
         }
+        let id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<Matched>() {
+                cx.global_mut::<Matched>().0.remove(&id);
+            }
+        })
+        .detach();
         cx.subscribe_self(|_, event: &EditorEvent, cx| {
             if matches!(
                 event,
@@ -167,6 +192,14 @@ pub(crate) fn refresh(editor: &Entity<Editor>, cx: &mut App) {
         cx,
     );
     let found = allowed.then(|| find(editor, cx)).flatten();
+    if allowed {
+        let now = matches!(found, Some((_, Some(_), Some(_), _)));
+        let id = editor.entity_id();
+        let was = cx.default_global::<Matched>().0.insert(id, now);
+        if was.unwrap_or(true) != now {
+            crate::menus::editor_changed(editor.clone(), cx);
+        }
+    }
     let one = |at: usize| at..at + 1;
     let (ranges, style): (Vec<Range<usize>>, _) = match found {
         Some((_, Some(at), Some(opposite), [light, _])) => (vec![one(at), one(opposite)], light),
