@@ -288,7 +288,7 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
         // (`NppBigSwitch.cpp:2964-2971`), which asks nothing in snapshot mode: there the
         // workspaces are asked first, and Cancel stops the quit before any snapshot.
         let workspaces_asked = mode.snapshot;
-        if workspaces_asked && !crate::panels::project::ask_at_quit(&windows, cx).await {
+        if workspaces_asked && !crate::panels::project::ask_at_exit(&windows, cx).await {
             return false;
         }
         if mode.snapshot
@@ -359,7 +359,7 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
         let asked = crate::commands::close::close_all_windows(&windows, mode.snapshot, cx).await;
         // `saveProjectPanelsParams` runs whatever `fileCloseAll` answered (`:2971`).
         let workspaces =
-            workspaces_asked || crate::panels::project::ask_at_quit(&windows, cx).await;
+            workspaces_asked || crate::panels::project::ask_at_exit(&windows, cx).await;
         if !asked || !workspaces || !workspace::prepare_windows_to_quit(&windows, cx).await {
             // Cancelled: snapshots go on.
             if let Some(lifecycle) = &lifecycle {

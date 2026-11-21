@@ -1712,14 +1712,14 @@ pub(crate) fn projects_shown(workspace: &Workspace, cx: &gpui::App) -> [bool; 3]
     ]
 }
 
-/// `saveProjectPanelsParams` at quit (`Notepad_plus.cpp:1026-1046`, from WM_CLOSE at
-/// `NppBigSwitch.cpp:2971`): each window's Project Panels 1, 2 and 3 in turn ask
-/// `checkIfNeedSave`'s question about unsaved edits, shown or hidden (a hide answered No keeps
-/// them); Yes saves through the file door, No goes on, and Cancel, or a save that fails, stops the
-/// quit before any later panel is asked. Once all have answered, each panel's workspace file
-/// goes to config.xml (PRJ-CONFIG-2, [`record_workspace_files`]). Resolves to whether the quit
-/// may go on.
-pub(crate) async fn ask_at_quit(
+/// `saveProjectPanelsParams` as an instance exits (`Notepad_plus.cpp:1026-1046`, from WM_CLOSE at
+/// `NppBigSwitch.cpp:2971`): at quit over every window, at a window's close over that window.
+/// Each window's Project Panels 1, 2 and 3 in turn ask `checkIfNeedSave`'s question about
+/// unsaved edits, shown or hidden (a hide answered No keeps them); Yes saves through the file
+/// door, No goes on, and Cancel, or a save that fails, stops the exit before any later panel is
+/// asked. Once all have answered, each panel's workspace file goes to config.xml (PRJ-CONFIG-2,
+/// [`record_workspace_files`]). Resolves to whether the exit may go on.
+pub(crate) async fn ask_at_exit(
     windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
     cx: &mut gpui::AsyncApp,
 ) -> bool {
@@ -1762,7 +1762,10 @@ pub(crate) async fn ask_at_quit(
 /// `<ProjectPanels>`, written at exit with the other preferences through the settings door
 /// (`writeProjectPanelsSettings`, `Parameters.cpp:5646-5672`); a panel never launched leaves the
 /// file read. Tessera's addition, as it has several windows: the first window, in `windows`'
-/// order, that launched the panel gives it.
+/// order, that launched the panel gives it. Each Notepad++ instance writes its own
+/// `<ProjectPanels>` as it exits (`saveConfig_xml`, `NppBigSwitch.cpp:3026`), so the last to
+/// exit names the files: a window closed before quit records its panels here when it closes, and
+/// the windows left at quit record theirs over it, for the panels they launched.
 fn record_workspace_files(windows: &[gpui::WindowHandle<workspace::MultiWorkspace>], cx: &mut App) {
     fn file<const N: usize>(workspaces: &[Entity<Workspace>], cx: &App) -> Option<String> {
         workspaces.iter().find_map(|workspace| {
@@ -3129,5 +3132,101 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(second.read_with(cx, |p, _| p.workspace_file()), Some(web));
         assert_eq!(shown(&second, cx), ["web.workspace", "  Web"]);
+    }
+
+    /// Closes `window` with its close button and answers each question in turn; returns the
+    /// questions asked, and fails on a question past `answers`.
+    fn close_answering(
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        answers: &[&str],
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<String> {
+        gpui::VisualTestContext::from_window(window.into(), cx).simulate_close();
+        let mut asked = Vec::new();
+        let mut quiet = 0;
+        while quiet < 20 {
+            cx.run_until_parked();
+            if let Some((message, _)) = cx.pending_prompt() {
+                let answer = answers
+                    .get(asked.len())
+                    .unwrap_or_else(|| panic!("asked once more: {message}; before: {asked:?}"));
+                asked.push(message);
+                cx.simulate_prompt_answer(answer);
+                quiet = 0;
+                continue;
+            }
+            quiet += 1;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        asked
+    }
+
+    /// PRJ-QUIT-1 at a window close: a window that is not the last closes as a Notepad++
+    /// instance exits (`WM_CLOSE`, `NppBigSwitch.cpp:2964-2989`), so after `fileCloseAll`'s
+    /// questions, whatever they answered, `saveProjectPanelsParams` (`Notepad_plus.cpp:1026-1046`)
+    /// asks about each of that window's unsaved workspaces; Cancel keeps the window. Its launched
+    /// panels then name their files in config.xml's `<ProjectPanels>`, as the exiting instance
+    /// writes its own (PRJ-CONFIG-2); a window that never launched the panel leaves that file.
+    #[gpui::test]
+    async fn closing_a_window_asks_about_its_unsaved_workspaces(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let (gone, other) = (dir.join("gone.workspace"), dir.join("other.workspace"));
+        seed_workspace(&other, "Other");
+        let (first, mut vcx) = launch_with([&gone, &gone, &gone], &[], cx).await;
+        vcx.run_until_parked();
+        let (_b_folder, b, b_window, b_buffer) =
+            crate::tests::another_window("b.txt", b"b\n", cx).await;
+        let second = b_window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let mut bcx = gpui::VisualTestContext::from_window(b_window.into(), cx);
+        second.update_in(&mut bcx, toggle::<1>);
+        bcx.run_until_parked();
+        let panel = panel_of::<1>(&second, &mut bcx);
+        panel.update_in(&mut bcx, |p, window, cx| {
+            p.open(Some(other.clone()), window, cx)
+        });
+        bcx.run_until_parked();
+        panel.update(&mut bcx, |p, cx| p.new_project(cx));
+        b_buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        let windows = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter(|w| w.downcast::<workspace::MultiWorkspace>().is_some())
+                    .count()
+            })
+        };
+        let document = format!("Save file \"{}\" ?", b.display());
+
+        let asked = close_answering(b_window, &["No", "Cancel"], cx);
+        assert_eq!(
+            asked,
+            [document.as_str(), "other.workspace"],
+            "the documents first, then the workspace"
+        );
+        assert_eq!(windows(cx), 2, "the workspace's Cancel keeps the window");
+
+        let asked = close_answering(b_window, &["No"], cx);
+        assert_eq!(asked, ["other.workspace"]);
+        assert_eq!(windows(cx), 1, "No closes the window");
+        let named = |path: &Path| path.to_string_lossy().into_owned();
+        assert_eq!(
+            cx.update(|cx| cx
+                .global::<crate::preferences::Preferences>()
+                .config
+                .workspace_files
+                .clone()),
+            [named(&other), named(&gone), named(&gone)],
+            "the closed window's launched panel names its file"
+        );
+
+        let (config, _) = quit_and_read_config(&first, &mut vcx).await;
+        assert_eq!(
+            config.workspace_files,
+            [named(&other), named(&gone), named(&gone)],
+            "a window that never launched panel 1 leaves the file"
+        );
     }
 }

@@ -385,14 +385,19 @@ fn close_windows(cx: &mut gpui::App) {
     .detach();
 }
 
-/// A window that is not the last closes as a Notepad++ instance exits, without its session:
-/// `fileCloseAll`'s questions over its documents, Yes to all and No to all while more than one is
-/// unsaved, and every tab closes once they are all answered
-/// ([`crate::commands::close::close_all_windows`]). Zed's `close_window` follows, asks again about
-/// any document still unsaved, and removes the window.
+/// A window that is not the last closes as a Notepad++ instance exits (`WM_CLOSE`,
+/// `NppBigSwitch.cpp:2964-2989`), without its session: `fileCloseAll`'s questions over its
+/// documents, Yes to all and No to all while more than one is unsaved, and every tab closes once
+/// they are all answered ([`crate::commands::close::close_all_windows`]); then, whatever those
+/// answered, `saveProjectPanelsParams` asks about its unsaved workspaces and records its panels'
+/// files (PRJ-QUIT-1, [`crate::panels::project::ask_at_exit`]). A Cancel in either keeps the
+/// window. Zed's `close_window` follows, asks again about any document still unsaved, and
+/// removes the window.
 fn close_window(handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
-        if crate::commands::close::close_all_windows(&[handle], false, cx).await {
+        let documents = crate::commands::close::close_all_windows(&[handle], false, cx).await;
+        let workspaces = crate::panels::project::ask_at_exit(&[handle], cx).await;
+        if documents && workspaces {
             handle
                 .update(cx, |multi_workspace, window, cx| {
                     multi_workspace.close_window(&workspace::CloseWindow, window, cx)
