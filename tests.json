@@ -1,7 +1,7 @@
 {
-  "commit": "779945120c7829a7c12eb514dd5ff01ccb289b8d",
+  "commit": "7b91c6550329fd4115cd123907ec22a28755e695",
   "dirtyTree": false,
-  "ranAt": "2026-11-21T16:48:33Z",
+  "ranAt": "2026-11-21T17:06:24Z",
   "checks": [
     {
       "name": "fmt",
@@ -12,31 +12,114 @@
     {
       "name": "clippy",
       "status": "pass",
-      "seconds": 13,
-      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.05s"
+      "seconds": 3,
+      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.85s"
     },
     {
       "name": "test",
       "status": "pass",
-      "seconds": 415,
-      "last": "Workspace totals: 1844 passed; 0 failed; 6 ignored"
+      "seconds": 328,
+      "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    },
+    {
+      "name": "release-build",
+      "status": "pass",
+      "seconds": 2,
+      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 1.56s"
+    },
+    {
+      "name": "menu-table",
+      "status": "pass",
+      "seconds": 0,
+      "last": "menu table matches Notepad_plus.rc v8.9.9"
+    },
+    {
+      "name": "shortcut-table",
+      "status": "pass",
+      "seconds": 0,
+      "last": "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
+    },
+    {
+      "name": "char-category",
+      "status": "pass",
+      "seconds": 0,
+      "last": "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"
+    },
+    {
+      "name": "udl-expected",
+      "status": "pass",
+      "seconds": 0,
+      "last": "expected Markdown UDL model matches the shipped fixture"
+    },
+    {
+      "name": "search-tables",
+      "status": "pass",
+      "seconds": 0,
+      "last": "search tables match Scintilla v8.9.9"
+    },
+    {
+      "name": "vendor-zed",
+      "status": "pass",
+      "seconds": 4,
+      "last": "vendor/zed/workspace matches Zed v1.28.1 (e8bc16a) plus workspace.patch"
+    },
+    {
+      "name": "vendor-zed-test",
+      "status": "pass",
+      "seconds": 34,
+      "last": "OK"
+    },
+    {
+      "name": "sign-args",
+      "status": "pass",
+      "seconds": 0,
+      "last": "-"
+    },
+    {
+      "name": "scripts",
+      "status": "pass",
+      "seconds": 2,
+      "last": "OK"
+    },
+    {
+      "name": "apple-tests",
+      "status": "pass",
+      "seconds": 1,
+      "last": "ok  the service name is the one Info.plist.in declares"
+    },
+    {
+      "name": "diff-check",
+      "status": "pass",
+      "seconds": 0,
+      "last": ""
+    },
+    {
+      "name": "app",
+      "status": "pass",
+      "seconds": 9,
+      "last": "built /Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/buildroot-ve/app/Tessera.app"
+    },
+    {
+      "name": "archive",
+      "status": "pass",
+      "seconds": 116,
+      "last": "diff-check             pass  "
+    },
+    {
+      "name": "advisories",
+      "status": "pass",
+      "seconds": 1,
+      "last": "warning: 14 allowed warnings found"
     }
   ],
-  "scope": "Pruning baseline. Release build, packaging, archive and advisory stages also passed, with source edits underway after the workspace test stage. An exact-tree release proof is pending.",
-  "followup": {
-    "commit": "1e2cfe6c1361e53adfc131b1eca7229551fe15e2",
-    "checks": [
-      {
-        "name": "tessera cli_server tests",
-        "status": "pass",
-        "passed": 29,
-        "failed": 0
-      },
-      {
-        "name": "tessera clippy",
-        "status": "pass",
-        "last": "Warnings denied"
-      }
-    ]
+  "command": "./init.sh --app --archive --advisories",
+  "workspaceTests": {
+    "passed": 1845,
+    "failed": 0,
+    "ignored": 6
+  },
+  "appExecutableSha256": {
+    "tessera": "7a6f2b8f16cc7a486b5e15500c735efa11afb044bd7e8ddc74978c4ddbe6b4d9",
+    "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
   }
 }

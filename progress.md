@@ -228,9 +228,13 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
 - [x] Record the green pruning baseline at `7799451`: 1,844 Rust tests passed, six ignored.
   The app and Swift archive also built during this run. Source edits started after the Rust
   test stage, so a fresh run must prove the exact release candidate.
+- [x] Run `./init.sh --app --archive --advisories` at clean `7b91c65`. All 18 checks passed.
+  The workspace recorded 1,845 passes, zero failures and six ignored. The app passed strict
+  deep signature verification. See `tests.json` for the executable hashes.
 - [ ] Apply the proposed cuts after the owner confirms the scope, then rerun the retained tests.
 - [ ] Run all 13 live criteria on the final build and audit the frozen release tree. The provisional
-  app passed the File > New tab placement check. A locked screen blocked the active-row retest.
+  builds passed File > New tab placement and Document List keyboard navigation after clicking
+  the active row. The latter also preserved both fixture files byte for byte.
 - [ ] Merge, tag, install, verify, and clean the release's unused worktrees and build products.
 
 ### Test pruning candidates before edits
