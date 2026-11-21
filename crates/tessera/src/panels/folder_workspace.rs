@@ -2187,9 +2187,8 @@ mod tests {
         cx.update(|window, cx| run_extra(Extra::CopyFileName, &kept, false, window, cx));
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("kept.txt"));
-        let items = |cx: &mut gpui::VisualTestContext| {
-            workspace.read_with(cx, |w, cx| w.items(cx).count())
-        };
+        let items =
+            |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |w, cx| w.items(cx).count());
         let before = items(cx);
         cx.update(|window, cx| run_extra(Extra::Open, &gone, false, window, cx));
         cx.run_until_parked();
