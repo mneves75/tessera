@@ -222,6 +222,9 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
 - [x] Prove both concurrent-start fixes. The signed app handled two direct CLI launches with one
   process, opened both documents once, and left the losing launch's settings and data absent.
   The app-side test sends a file and stdin during startup and confirms both use the first window.
+- [x] Remove raw plugin output from debug logs for stderr, malformed records and rejected
+  shortcuts. The 28 plugin RPC tests and Clippy with warnings denied passed. Independent source
+  review confirmed stderr still drains and protocol errors still reach the caller.
 - [x] Record the green pruning baseline at `7799451`: 1,844 Rust tests passed, six ignored.
   The app and Swift archive also built during this run. Source edits started after the Rust
   test stage, so a fresh run must prove the exact release candidate.

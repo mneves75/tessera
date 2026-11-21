@@ -211,13 +211,13 @@ fn parse_shortcut(value: &Value) -> Option<Shortcut> {
             .and_then(|n| n.parse::<u8>().ok())
             .is_some_and(|n| (1..=24).contains(&n));
     if !valid {
-        log::debug!("plugin_rpc: ignoring shortcut key {key:?}");
+        log::debug!("plugin_rpc: ignoring an invalid shortcut key");
         return None;
     }
     let flag = |name: &str| value.get(name).and_then(Value::as_bool).unwrap_or(false);
     // A key without Cmd (`ctrl`, CMD-MAC-1) or Alt would take typing from every document.
     if !flag("ctrl") && !flag("alt") {
-        log::debug!("plugin_rpc: ignoring shortcut {key:?} without Cmd, Ctrl or Alt");
+        log::debug!("plugin_rpc: ignoring a shortcut without Cmd, Ctrl or Alt");
         return None;
     }
     Some(Shortcut {

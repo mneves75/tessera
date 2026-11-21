@@ -85,6 +85,8 @@ Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_p
   every 10 ms until it is empty (`kill_group_again`; such a child held the output open and the
   exit never came, the `plugin_rpc` flake of 2026-11-19).
 - A plugin that closes its stdout but keeps running is killed two seconds later.
+- Stderr is drained and only its byte count is logged. Debug logs for malformed protocol records
+  and rejected shortcut keys omit the submitted text.
 - Started when the first window opens (Notepad++ loads plugins at startup, `Notepad_plus.cpp:540`),
   or when enabled; stopped at Disable (stdin closed, killed after 100 ms) and at quit after
   NPPN_SHUTDOWN.

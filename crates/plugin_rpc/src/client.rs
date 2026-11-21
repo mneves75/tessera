@@ -508,18 +508,11 @@ fn write_stdin(mut pipe: File, queue: mpsc::Receiver<Out>, shared: &Shared) {
     }
 }
 
-fn drain_stderr(stderr: impl Read) {
-    let mut reader = BufReader::new(stderr);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => log::debug!(
-                "plugin stderr: {}",
-                String::from_utf8_lossy(&line).trim_end()
-            ),
-        }
+fn drain_stderr(mut stderr: impl Read) {
+    if let Ok(bytes) = io::copy(&mut stderr, &mut io::sink())
+        && bytes > 0
+    {
+        log::debug!("plugin stderr: {bytes} bytes");
     }
 }
 
@@ -606,7 +599,7 @@ fn read_stdout(
 
 fn handle(record: &[u8], shared: &Shared, on_call: &mut impl FnMut(Value, HostCall)) {
     let Ok(value) = serde_json::from_slice::<Value>(record) else {
-        log::debug!("plugin_rpc: not JSON: {}", String::from_utf8_lossy(record));
+        log::debug!("plugin_rpc: invalid JSON record ({} bytes)", record.len());
         return;
     };
     let id = value.get("id").cloned().unwrap_or(Value::Null);

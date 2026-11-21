@@ -303,9 +303,11 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   `-openFoldersAsWorkspace` with its folders (CLI-TOOL-1).
 - Overlapping `tessera-cli` launches keep each invocation's files. A cold launch applies its
   quote after opening its files, and a first-window failure returns a nonzero exit status
-  (CLI-TOOL-1).
+  (CLI-TOOL-1). Piped input and navigation commands wait for the first window during startup.
 
 ### Security
+
+- Plugin debug logs record byte counts for stderr and malformed protocol records.
 
 The reviews of this release (Codex rounds 1–5; chapter 01's threat model) drove these:
 
