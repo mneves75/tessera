@@ -283,3 +283,15 @@ fn a_files_label_edit_renames_the_name_in_its_path() {
         r"C:\w\b.txt"
     );
 }
+
+/// PRJ-PATH-1: Modify File Path's box gives at most `MAX_PATH - 1` UTF-16 units, cut before a
+/// surrogate pair the limit would split (pp:1446-1448).
+#[test]
+fn the_path_box_gives_at_most_259_utf16_units() {
+    let long = "a".repeat(300);
+    assert_eq!(npp_core::project::edit_box_text(&long).len(), 259);
+    assert_eq!(npp_core::project::edit_box_text("/w/a.txt"), "/w/a.txt");
+    let pair = format!("{}\u{1F600}", "a".repeat(258));
+    assert_eq!(npp_core::project::edit_box_text(&pair), "a".repeat(258));
+    assert_eq!(npp_core::project::edit_box_text(""), "");
+}

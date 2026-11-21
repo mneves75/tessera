@@ -169,8 +169,6 @@ enum Edit {
     Name,
     /// A file's label, the name at the end of its path (F2).
     Label,
-    /// Modify File Path's full path.
-    Path,
 }
 
 struct Menu {
@@ -550,15 +548,12 @@ impl<const N: usize> ProjectPanel<N> {
     }
 
     /// Modify File Path's end (`IDM_PROJECT_MODIFYFILEPATH`, pp:1214-1245): the file node takes
-    /// the new full path and its icon follows whether the file exists; the same path, or an
-    /// empty one, changes nothing.
+    /// the new full path, an empty one too, and its icon follows whether the file exists; the
+    /// same path changes nothing.
     pub(crate) fn modify_path(&mut self, at: &[usize], path: &str, cx: &mut Context<Self>) {
         let Some((last, parent)) = at.split_last() else {
             return;
         };
-        if path.is_empty() {
-            return;
-        }
         let Some(Node::File(current)) = self
             .folder_mut(parent)
             .and_then(|folder| folder.children.get_mut(*last))
@@ -799,7 +794,6 @@ impl<const N: usize> ProjectPanel<N> {
             let text = editor.read(cx).text(cx);
             match self.edit {
                 Edit::Name => self.rename(&at, &text, cx),
-                Edit::Path => self.modify_path(&at, &text, cx),
                 // An empty label is refused, as an empty name is.
                 Edit::Label if text.is_empty() => {}
                 Edit::Label => {
@@ -866,22 +860,33 @@ impl<const N: usize> ProjectPanel<N> {
         }
     }
 
-    /// Modify File Path (`FileRelocalizerDlg`, pp:1214-1245): an edit field holding the file's
-    /// full path in place of its label; Enter applies it, Escape keeps the path.
+    /// Modify File Path (`IDM_PROJECT_MODIFYFILEPATH`, pp:1214-1245): `FileRelocalizerDlg`
+    /// (pp:1392-1466), a modal dialog whose one box holds the file's full path; OK applies the
+    /// box's text, Cancel keeps the path. The file node is the one the dialog opened on: a tree
+    /// that changed under it is left alone.
     fn start_modify(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Node::File(path)) = self.node(&at).cloned() else {
             return;
         };
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_text(path, window, cx);
-            editor.select_all(&editor::actions::SelectAll, window, cx);
-            editor
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let panel = cx.entity().downgrade();
+        let shown = path.clone();
+        let apply = move |text: String, cx: &mut App| {
+            panel
+                .update(cx, |panel, cx| {
+                    if panel.node(&at) == Some(&Node::File(path)) {
+                        panel.modify_path(&at, &text, cx);
+                    }
+                })
+                .ok();
+        };
+        workspace.update(cx, |workspace, cx| {
+            crate::dialog::open(workspace, window, cx, |window, cx| {
+                FileRelocalizer::new(&shown, Box::new(apply), window, cx)
+            });
         });
-        window.focus(&editor.focus_handle(cx), cx);
-        self.renaming = Some((at, editor));
-        self.edit = Edit::Path;
-        cx.notify();
     }
 
     /// `saveWorkspaceRequest`'s question (pp:935-962).
@@ -1327,6 +1332,90 @@ impl<const N: usize> ProjectPanel<N> {
             }
         }
         out
+    }
+}
+
+/// `FileRelocalizerDlg` (pp:1392-1466, `ProjectPanel.rc:30-39`): "Change file full path name",
+/// one box holding the path, OK and Cancel. OK hands the box's text, as `GetDlgItemText` reads
+/// it into a `MAX_PATH` buffer (`npp_core::project::edit_box_text`), to the panel.
+pub(crate) struct FileRelocalizer {
+    field: Entity<Editor>,
+    apply: Option<Box<dyn FnOnce(String, &mut App)>>,
+}
+
+impl FileRelocalizer {
+    fn new(
+        path: &str,
+        apply: Box<dyn FnOnce(String, &mut App)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let field = crate::dialog::field(path, window, cx);
+        // The dialog opens with the box focused, its text selected.
+        field.update(cx, |field, cx| {
+            field.select_all(&editor::actions::SelectAll, window, cx)
+        });
+        Self {
+            field,
+            apply: Some(apply),
+        }
+    }
+
+    /// The box's text, as the panel will take it.
+    #[cfg(test)]
+    pub(crate) fn text(&self, cx: &App) -> String {
+        crate::dialog::text(&self.field, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_text(&self, text: &str, window: &mut Window, cx: &mut App) {
+        self.field
+            .update(cx, |field, cx| field.set_text(text, window, cx));
+    }
+
+    /// OK (`IDOK`, pp:1444-1451).
+    fn confirm(&mut self, _: &menu::Confirm, _: &mut Window, cx: &mut Context<Self>) {
+        let text = prj::edit_box_text(&crate::dialog::text(&self.field, cx)).to_owned();
+        if let Some(apply) = self.apply.take() {
+            apply(text, cx);
+        }
+        cx.emit(DismissEvent);
+    }
+
+    /// Cancel (`IDCANCEL`, pp:1453-1455).
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+}
+
+impl EventEmitter<DismissEvent> for FileRelocalizer {}
+
+impl workspace::ModalView for FileRelocalizer {}
+
+impl Focusable for FileRelocalizer {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.field.focus_handle(cx)
+    }
+}
+
+impl Render for FileRelocalizer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::dialog::frame("FileRelocalizer", "Change file full path name", cx)
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .child(crate::dialog::boxed(&self.field, cx))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        ui::Button::new("relocalizer-cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    )
+                    .child(ui::Button::new("relocalizer-ok", "OK").on_click(
+                        cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                    )),
+            )
     }
 }
 
@@ -2638,5 +2727,67 @@ mod tests {
             ["one.workspace *"],
             "Enter folds the root"
         );
+    }
+
+    /// PRJ-PATH-1: Modify File Path opens `FileRelocalizerDlg`, a modal whose box holds the
+    /// file's full path; Cancel keeps the path, OK applies the box, an empty one too, marking
+    /// the workspace unsaved and the icon following the new path (pp:1214-1245, :1392-1466).
+    #[gpui::test]
+    async fn modify_file_path_asks_in_a_dialog(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(dir.join("b.txt"), "b\n").expect("write");
+        std::fs::write(
+            &ws,
+            "<NotepadPlus><Project name=\"P\"><File name=\"a.txt\" /></Project></NotepadPlus>",
+        )
+        .expect("write");
+        let (workspace, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+        let old = dir.join("a.txt").to_string_lossy().into_owned();
+        let dialog = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |w, cx| w.active_modal::<FileRelocalizer>(cx))
+        };
+        let file = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |p, _| match p.node(&[0, 0]) {
+                Some(Node::File(path)) => path.clone(),
+                _ => panic!("a file"),
+            })
+        };
+
+        panel.update_in(cx, |p, window, cx| p.start_modify(vec![0, 0], window, cx));
+        cx.run_until_parked();
+        let open = dialog(cx).expect("the dialog is open");
+        assert_eq!(open.read_with(cx, |d, cx| d.text(cx)), old);
+        assert!(
+            panel.read_with(cx, |p, _| p.renaming.is_none()),
+            "no edit in the tree"
+        );
+        cx.update(|window, cx| window.dispatch_action(Box::new(menu::Cancel), cx));
+        cx.run_until_parked();
+        assert!(dialog(cx).is_none());
+        assert_eq!(file(cx), old, "Cancel keeps the path");
+        assert!(panel.read_with(cx, |p, _| !p.dirty));
+
+        let moved = dir.join("b.txt").to_string_lossy().into_owned();
+        panel.update_in(cx, |p, window, cx| p.start_modify(vec![0, 0], window, cx));
+        cx.run_until_parked();
+        let open = dialog(cx).expect("open again");
+        open.update_in(cx, |d, window, cx| d.set_text(&moved, window, cx));
+        cx.update(|window, cx| window.dispatch_action(Box::new(menu::Confirm), cx));
+        cx.run_until_parked();
+        assert!(dialog(cx).is_none());
+        assert_eq!(file(cx), moved, "OK applies the box");
+        assert!(panel.read_with(cx, |p, _| p.dirty && !p.missing.contains(&moved)));
+
+        panel.update_in(cx, |p, window, cx| p.start_modify(vec![0, 0], window, cx));
+        cx.run_until_parked();
+        let open = dialog(cx).expect("open again");
+        open.update_in(cx, |d, window, cx| d.set_text("", window, cx));
+        cx.update(|window, cx| window.dispatch_action(Box::new(menu::Confirm), cx));
+        cx.run_until_parked();
+        assert_eq!(file(cx), "", "an empty box is taken, as Notepad++ takes it");
+        assert!(panel.read_with(cx, |p, _| p.missing.contains("")));
     }
 }
