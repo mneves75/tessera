@@ -62,7 +62,7 @@ Milestones M0–M9 are merged ([15-roadmap.md](15-roadmap.md)). Counts from the 
 - Notepad++'s own oracles run as tests (`TESSERA_NPP_ORACLE`): the FunctionList cases,
   UrlDetection, the xmlValidator schemas against the files Tessera writes, and the shipped model
   files' round trips ([14-conformance.md](14-conformance.md)).
-- Not yet: `-settingsDir=` (the settings folder is always Tessera's), App Intents and Quick Look
+- Not yet: App Intents and Quick Look
   ([12-macos-integration.md](12-macos-integration.md)). The release's gaps are listed in
   `CHANGELOG.md` under Known gaps.
 

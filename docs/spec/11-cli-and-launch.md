@@ -22,10 +22,13 @@ does not read, and a malformed number, are skipped.
 | `-n<line>` | `getNumberFromParam('n')`, `winmain.cpp:284-294, 759`; applied at `Notepad_plus.cpp:7162-7187` | the front document's caret goes to the line once the session is restored (`commands::apply_command_line`) |
 | `-c<column>` | `getNumberFromParam('c')`, `winmain.cpp:760` | the column on that line, counted in bytes, not Scintilla's `SCI_FINDCOLUMN` with tabs expanded (VIEW-INST-1) |
 | `-l<lang>` | `getLangTypeFromParam`, `winmain.cpp:267-273` | the front document's language, by its `langs.xml` name |
+| `-settingsDir=<path>` | `FLAG_SETTINGS_DIR`, `winmain.cpp:357, 769-778`; `Parameters.cpp:1405-1423` | the settings folder for the run: the first one given, enclosing quotes stripped, an empty one ignored; a path that is no folder gets the "Invalid directory" message and the default folder (01-architecture.md, Settings location) |
 
 New instances get `-multiInst -nosession`, `-l`, `-n` and `-c` (`npp_core::command_line::new_instance`,
-VIEW-INST-1). Tests: npp_core's `options_are_read_and_never_taken_for_files` and
-`a_new_instance_gets_notepad_plus_plus_arguments`.
+VIEW-INST-1). Tests: npp_core's `options_are_read_and_never_taken_for_files`,
+`settings_dir_is_read` and `a_new_instance_gets_notepad_plus_plus_arguments`; the app's
+`settings_dir_moves_the_settings_tree_for_the_run` and
+`an_invalid_settings_dir_is_said_in_the_first_window`.
 
 ## tessera-cli (CLI-TOOL-1)
 
@@ -42,6 +45,6 @@ its checks are MAC-CLI-1's.
 Every other `FLAG_*` of `winmain.cpp:340-362` (`-noPlugin`, `-fullReadOnly`,
 `-fullReadOnlySavingForbidden`, `-notabbar`, `-systemtray`, `-loadingTime`, `--help`,
 `-alwaysOnTop`, `-openSession`, `-r`, `-export=functionList`, `-quickPrint`,
-`-notepadStyleCmdline`, `-openFoldersAsWorkspace`, `-settingsDir=`, `-titleAdd=`, `-udl=`,
+`-notepadStyleCmdline`, `-openFoldersAsWorkspace`, `-titleAdd=`, `-udl=`,
 `-pluginMessage=`, `-monitor`, `-monitoringMode`) and the one-letter `-p`, `-x`, `-y` and `-L`
-(`winmain.cpp:761-763`, `:275-282`) are skipped by the app. `-settingsDir` is M7's (windows-mapping.md).
+(`winmain.cpp:761-763`, `:275-282`) are skipped by the app.

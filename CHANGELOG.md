@@ -62,7 +62,8 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   columns), Blank Operations, every case conversion, Redact Selection, Insert Date Time (short,
   long and customized, with `reverseDefaultOrder`), clipboard paths, Comment and Uncomment with
   the document language's symbols, Copy, Cut and Paste Binary Content, Paste HTML and RTF
-  content, Read-Only Attribute in Windows (the owner write bit), Split Lines, Multi-select All
+  content, Read-Only Attribute in Windows (the owner write bit), Split Lines (at the edge column
+  when one is set), Multi-select All
   and Next, Begin/End Select, the Column Editor (its fields kept in `config.xml`).
 - Auto-completion from Notepad++'s `autoCompletion/` files: words, keywords, Function Completion
   and call tips, with `autoCAction`, `triggerFromNbChar`, `autoCIgnoreNumbers` and how Enter and
@@ -163,6 +164,8 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 - `tessera-cli`, bundled in Tessera.app, takes Notepad++'s command-line flags and talks to the
   running app over a 0600 user socket: open, list, goto, run, text and wait (MAC-CLI-1).
   `-nosession` starts without the session.
+- `-settingsDir=<path>` makes that folder Notepad++'s settings tree for the run; a path that is
+  no folder gets Notepad++'s "Invalid directory" message and the default folder.
 - A question before reopening after an interrupted launch (MAC-LAUNCH-1).
 - An "Index recent files in Spotlight" preference, off by default (MAC-SPOT-1).
 - Open Containing Folder's cmd and PowerShell items open Terminal; View Current File in
@@ -287,7 +290,6 @@ Other gaps:
 
 - App Intents (MAC-INT-2) and Quick Look previews (MAC-QL-1) are deferred, with their reasons in
   chapter 12.
-- `-settingsDir=` is not honored: the settings folder is always Tessera's own.
 - `tessera-cli` does not read standard input as an untitled document, and installs no man page.
 - The agent's `tessera_find` is a literal search by decision (ADR 0021).
 - Overlapping selections an indent makes are merged (Zed cannot hold them apart); Sort Lines In

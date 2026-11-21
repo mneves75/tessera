@@ -50,7 +50,10 @@ mod udl_dialog;
 mod udls;
 mod user_shortcuts;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use assets::Assets;
@@ -112,27 +115,21 @@ fn main() -> anyhow::Result<()> {
         .parse_default_env()
         .init();
 
-    // Before anything reads a Zed path: Zed's state lives under Tessera's folder, so the user's
-    // own Zed settings, keymap and database are never read or written (ADR 0011).
-    // Notepad++'s settings tree (`session.xml`, `backup/`, `stylers.xml`, `themes/`) is Tessera's
-    // folder; a throwaway `TESSERA_DATA_DIR` keeps it in its `npp` folder, so a test run never
-    // touches the user's files.
-    let (data_dir, settings_dir) = match std::env::var_os("TESSERA_DATA_DIR") {
-        Some(dir) => (PathBuf::from(&dir), PathBuf::from(dir).join("npp")),
-        None => {
-            let tessera = paths::home_dir().join("Library/Application Support/Tessera");
-            (tessera.join("zed"), tessera)
-        }
-    };
-    paths::set_custom_data_dir(&data_dir.to_string_lossy());
-    // Notepad++'s settings tree's `plugins` folder holds the plugins (PLUG-DIR-1); under a
-    // throwaway `TESSERA_DATA_DIR` that tree is its `npp` folder (01-architecture.md, Settings
-    // location).
-    let plugins_root = settings_dir.join("plugins");
-
-    // Notepad++'s options (`-multiInst`, `-nosession`, `-n`, `-c`, `-l`) are read, never opened
-    // as files (VIEW-INST-1).
+    // Notepad++'s options (`-multiInst`, `-nosession`, `-n`, `-c`, `-l`, `-settingsDir=`) are
+    // read, never opened as files (VIEW-INST-1).
     let command_line = npp_core::command_line::parse(std::env::args().skip(1));
+    // Before anything reads a Zed path (ADR 0011).
+    let Folders {
+        data: data_dir,
+        settings: settings_dir,
+        plugins: plugins_root,
+        invalid_settings_dir,
+    } = folders(
+        std::env::var_os("TESSERA_DATA_DIR").map(PathBuf::from),
+        &paths::home_dir(),
+        command_line.settings_dir.as_deref(),
+    );
+    paths::set_custom_data_dir(&data_dir.to_string_lossy());
     let paths = command_line
         .files
         .iter()
@@ -154,6 +151,10 @@ fn main() -> anyhow::Result<()> {
     });
 
     app.run(move |cx| {
+        if let Some(message) = invalid_settings_dir {
+            log::error!("{message}");
+            cx.set_global(InvalidSettingsDir(message));
+        }
         let version = release_channel::AppVersion::load(env!("CARGO_PKG_VERSION"), None, None);
         release_channel::init(version, cx);
         cx.set_global(db::AppDatabase::new());
@@ -254,6 +255,7 @@ fn main() -> anyhow::Result<()> {
             });
             ai_panel::register(workspace, window, cx);
             themes::show_notices(window, cx);
+            show_invalid_settings_dir(window, cx);
             results::register(workspace, window, cx);
             commands::words::register(workspace);
             incremental::register(workspace, window, cx);
@@ -531,6 +533,88 @@ fn confine_folders(cx: &mut gpui::App) {
     cx.set_global(project::git_store::NoRepositories);
 }
 
+/// The folders a run uses (01-architecture.md, Settings location).
+#[derive(Debug, PartialEq)]
+struct Folders {
+    /// Zed's state: never the user's own Zed folders (ADR 0011).
+    data: PathBuf,
+    /// Notepad++'s settings tree (`config.xml`, `session.xml`, `backup/`, `stylers.xml`,
+    /// `themes/`, `shortcuts.xml`, …), every read and write through the settings door.
+    settings: PathBuf,
+    /// The plugins (PLUG-DIR-1).
+    plugins: PathBuf,
+    /// Notepad++'s "Invalid directory" message, when `-settingsDir=` named no folder.
+    invalid_settings_dir: Option<String>,
+}
+
+/// The folders for `TESSERA_DATA_DIR` (`data_env`), the home folder and `-settingsDir=`.
+///
+/// Tessera's folder holds Zed's state in `zed` and is Notepad++'s settings tree; a throwaway
+/// `TESSERA_DATA_DIR` holds Zed's state and that tree in its `npp` folder, so a test run never
+/// touches the user's files. `-settingsDir=` is the settings tree for the whole run when it is a
+/// folder (`Parameters.cpp:1405-1423`: `_userPath`, and `_sessionPath` with it, so every file of
+/// the tree and the default backup folder, `Buffer.cpp:1314`); a missing path, or one that is no
+/// folder, gets Notepad++'s message and the default tree (`:1410-1417`). Only existence is
+/// checked, as `doesDirectoryExist` does: a folder Tessera cannot write is still used, and each
+/// write that fails says so as it does for the default folder. The path is resolved once, so
+/// that the settings door, which refuses a link on its path, opens the folder a link such as
+/// `/tmp` names. Zed's state and the plugins stay put: Notepad++'s plugins are in its install
+/// folder and their `Config` under `%APPDATA%`, both set before `-settingsDir` is read and not
+/// moved by it (`:1333-1365`).
+fn folders(data_env: Option<PathBuf>, home: &Path, settings_dir: Option<&str>) -> Folders {
+    let (data, default) = match data_env {
+        Some(dir) => (dir.clone(), dir.join("npp")),
+        None => {
+            let tessera = home.join("Library/Application Support/Tessera");
+            (tessera.join("zed"), tessera)
+        }
+    };
+    let plugins = default.join("plugins");
+    let (settings, invalid_settings_dir) = match settings_dir {
+        None => (default, None),
+        Some(given) => {
+            let folder = std::fs::metadata(given)
+                .ok()
+                .filter(|meta| meta.is_dir())
+                .and_then(|_| std::fs::canonicalize(given).ok());
+            match folder {
+                Some(folder) => (folder, None),
+                None => (
+                    default,
+                    Some(npp_core::command_line::invalid_settings_dir(given)),
+                ),
+            }
+        }
+    };
+    Folders {
+        data,
+        settings,
+        plugins,
+        invalid_settings_dir,
+    }
+}
+
+/// Notepad++'s "Invalid directory" message box (`Parameters.cpp:1410-1417`), in the first window.
+struct InvalidSettingsDir(String);
+
+impl gpui::Global for InvalidSettingsDir {}
+
+fn show_invalid_settings_dir(window: &mut Window, cx: &mut gpui::App) {
+    let Some(InvalidSettingsDir(message)) = cx.try_global::<InvalidSettingsDir>() else {
+        return;
+    };
+    let message = message.clone();
+    cx.remove_global::<InvalidSettingsDir>();
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        "Invalid directory",
+        Some(&message),
+        &["OK"],
+        cx,
+    );
+    cx.background_spawn(answer).detach();
+}
+
 /// Defense in depth: Zed's git store tracks no repository, but should any other path start
 /// `git`, it never fetches the objects a partial clone left out from its remote (ADR 0011).
 fn forbid_git_lazy_fetch() {
@@ -556,6 +640,71 @@ mod tests {
             let folder = tempfile::tempdir().expect("temporary folder").keep();
             paths::set_custom_data_dir(&folder.to_string_lossy());
         });
+    }
+
+    /// `-settingsDir=` names the settings tree for the run when it is a folder, resolved to its
+    /// real path for the settings door; Zed's state and the plugins stay with the default tree
+    /// (`Parameters.cpp:1333-1365`, `:1405-1423`). A missing path or a file gets Notepad++'s
+    /// "Invalid directory" message and the default tree; an empty or absent one is no change.
+    #[test]
+    fn settings_dir_moves_the_settings_tree_for_the_run() {
+        use super::{Folders, folders};
+        let scratch = tempfile::tempdir().expect("temporary folder");
+        let real = scratch.path().canonicalize().expect("real");
+        let home = real.join("home");
+        let chosen = real.join("chosen settings");
+        std::fs::create_dir(&chosen).expect("folder");
+        let a_file = real.join("file");
+        std::fs::write(&a_file, b"x").expect("file");
+        let tessera = home.join("Library/Application Support/Tessera");
+        let default = Folders {
+            data: tessera.join("zed"),
+            settings: tessera.clone(),
+            plugins: tessera.join("plugins"),
+            invalid_settings_dir: None,
+        };
+        assert_eq!(folders(None, &home, None), default);
+        let moved = folders(None, &home, chosen.to_str());
+        assert_eq!(
+            moved,
+            Folders {
+                settings: chosen.clone(),
+                ..default
+            }
+        );
+        // A link on the path (`/tmp` on macOS) is resolved; the door refuses links.
+        let link = real.join("link");
+        std::os::unix::fs::symlink(&chosen, &link).expect("link");
+        assert_eq!(folders(None, &home, link.to_str()).settings, chosen);
+        for bad in [real.join("missing"), a_file] {
+            let given = bad.to_str().expect("utf-8");
+            let ignored = folders(None, &home, Some(given));
+            assert_eq!(ignored.settings, tessera, "{given}");
+            assert_eq!(
+                ignored.invalid_settings_dir,
+                Some(npp_core::command_line::invalid_settings_dir(given))
+            );
+        }
+        // A throwaway `TESSERA_DATA_DIR` keeps Zed's state and the plugins.
+        let throwaway = real.join("data");
+        let under = folders(Some(throwaway.clone()), &home, chosen.to_str());
+        assert_eq!(under.data, throwaway);
+        assert_eq!(under.plugins, throwaway.join("npp/plugins"));
+        assert_eq!(under.settings, chosen);
+    }
+
+    /// The "Invalid directory" message shows in the first window, once.
+    #[gpui::test]
+    async fn an_invalid_settings_dir_is_said_in_the_first_window(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(super::InvalidSettingsDir("the message".into())));
+        let window = cx.add_empty_window();
+        window.update(|window, cx| super::show_invalid_settings_dir(window, cx));
+        let (title, detail) = window.pending_prompt().expect("a prompt");
+        assert_eq!(title, "Invalid directory");
+        assert_eq!(detail, "the message");
+        window.simulate_prompt_answer("OK");
+        window.update(|window, cx| super::show_invalid_settings_dir(window, cx));
+        assert!(window.pending_prompt().is_none(), "said once");
     }
 
     /// Every key Tessera sets survives a round trip through Zed's own settings type. Serde ignores
