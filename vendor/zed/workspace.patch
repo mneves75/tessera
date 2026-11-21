@@ -1,3 +1,41 @@
+diff --git a/src/dock.rs b/src/dock.rs
+--- a/src/dock.rs
++++ b/src/dock.rs
+@@ -823,28 +823,15 @@ impl Dock {
+         index
+     }
+ 
++    /// Tessera: restores nothing. Which panel a window shows is config.xml's DockingManager
++    /// (Notepad_plus.cpp:897-933, Tessera's PANEL-KEEP-1), so neither the dock state Zed saves for
++    /// a workspace nor the `default_dock_state` it saves for an empty one opens a panel.
+     pub(crate) fn restore_serialized_state(
+         &mut self,
+-        serialized: DockData,
+-        window: &mut Window,
+-        cx: &mut Context<Self>,
++        _serialized: DockData,
++        _window: &mut Window,
++        _cx: &mut Context<Self>,
+     ) {
+-        match &mut self.restoration {
+-            DockRestoreState::Restoring { pending } => {
+-                *pending = Some(serialized);
+-                self.replay_pending_serialized_state(window, cx);
+-            }
+-            DockRestoreState::Finished => {
+-                let active_panel_missing = serialized
+-                    .active_panel
+-                    .as_deref()
+-                    .filter(|_| serialized.visible)
+-                    .is_some_and(|name| self.panel_index_for_persistent_name(name, cx).is_none());
+-                if !active_panel_missing {
+-                    self.apply_serialized_state(&serialized, window, cx);
+-                }
+-            }
+-        }
+     }
+ 
+     fn replay_pending_serialized_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 diff --git a/src/pane.rs b/src/pane.rs
 --- a/src/pane.rs
 +++ b/src/pane.rs

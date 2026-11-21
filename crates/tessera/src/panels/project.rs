@@ -2943,9 +2943,7 @@ mod tests {
 
     /// Hides every dock (a launched panel hidden is recorded as a shown one is, as Notepad++
     /// records every panel it created), quits, then writes config.xml through the settings door
-    /// as the app's quit does (`crate::preferences::save`), and reads it back. The docks go first
-    /// because quit serializes Zed's empty workspace, docks included, into the test process's
-    /// shared Zed folder, where the next test's empty window would find them open.
+    /// as the app's quit does (`crate::preferences::save`), and reads it back.
     async fn quit_and_read_config(
         workspace: &Entity<Workspace>,
         cx: &mut gpui::VisualTestContext,

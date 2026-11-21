@@ -269,4 +269,7 @@ panels and `projectPanels` for the three Projects (`src/Parameters.cpp:6948-6961
 is recorded in its `PluginDlg` and written with config.xml; under `-nosession` DockingManager
 stays as read (`src/Notepad_plus.cpp:1061-1150`, `src/Parameters.cpp:8295-8298`). Departure: a
 Zed dock shows one panel at a time, so of two panels kept in one dock the later opens in front.
-Tests `panels_open_at_the_last_exit_reopen_at_launch`, `panels_reopen_under_nosession_only_when_kept`.
+DockingManager alone decides: the dock state Zed saves for a workspace, and its
+`default_dock_state` for an empty one, are not restored (vendored `Dock::restore_serialized_state`).
+Tests `panels_open_at_the_last_exit_reopen_at_launch`, `panels_reopen_under_nosession_only_when_kept`,
+`a_new_window_does_not_take_zeds_saved_docks`.
