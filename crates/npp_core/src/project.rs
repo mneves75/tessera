@@ -39,6 +39,18 @@ pub fn label(path: &str) -> &str {
     path.rfind(['/', '\\']).map_or(path, |at| &path[at + 1..])
 }
 
+/// A file's label edited to `new` (F2, `TVN_ENDLABELEDIT`, pp:690-722): the label's last
+/// occurrence in the path (`rfind`, the name at its end) is replaced by `new`, so the node names
+/// another file in the same folder. The file on disk is not touched.
+#[must_use]
+pub fn relabel(path: &str, new: &str) -> String {
+    let old = label(path);
+    match path.rfind(old) {
+        Some(at) => format!("{}{new}{}", &path[..at], &path[at + old.len()..]),
+        None => path.to_owned(),
+    }
+}
+
 /// The workspace file's folder (`PathRemoveFileSpec`): everything before its last `/`.
 fn folder_of(workspace: &str) -> &str {
     workspace.rfind('/').map_or("", |at| &workspace[..at])

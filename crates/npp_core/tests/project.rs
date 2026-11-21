@@ -263,3 +263,23 @@ fn a_drop_moves_a_node_into_a_project_or_folder() {
     let mut projects = vec![folder("p", vec![deep, Node::Folder(folder("t", vec![]))])];
     assert_eq!(drop_node(&mut projects, &[0, 0], &[0, 1]), None);
 }
+
+/// PRJ-KEY-1: F2 on a file edits its label, which replaces the name at the end of its path
+/// (pp:690-722); a path with no separator is all label.
+#[test]
+fn a_files_label_edit_renames_the_name_in_its_path() {
+    assert_eq!(
+        npp_core::project::relabel("/w/src/a.txt", "b.rs"),
+        "/w/src/b.rs"
+    );
+    assert_eq!(
+        npp_core::project::relabel("/w/a.txt/a.txt", "c"),
+        "/w/a.txt/c",
+        "the last occurrence"
+    );
+    assert_eq!(npp_core::project::relabel("a.txt", "b.txt"), "b.txt");
+    assert_eq!(
+        npp_core::project::relabel(r"C:\w\a.txt", "b.txt"),
+        r"C:\w\b.txt"
+    );
+}

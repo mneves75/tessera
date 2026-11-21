@@ -83,7 +83,9 @@ are bound to each editor after `SCI_CLEARALLCMDKEYS`, last row first so the top 
 Tessera's keymap (plan, Decisions › Keymap): Zed's defaults are cleared, then two layers are
 loaded: Tessera's base (pickers, Tessera's search dialogs, native text editing; no multi-key chords), then
 Notepad++'s menu keys through CMD-MAC-1, with the user's `shortcuts.xml` applied to them before
-they are mapped (below), so a key the file moves leaves its default chord free. The menus show the
+they are mapped (below), so a key the file moves leaves its default chord free. Running plugins'
+keys follow, then the Project panels' tree keys in their own context (PRJ-KEY-1), which win only
+while a panel has the focus. The menus show the
 resulting keys. Macro and Run command keys from the file are not bound yet: their commands have no
 menu items until the file is read from the settings folder.
 

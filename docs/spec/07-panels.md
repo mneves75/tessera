@@ -62,6 +62,7 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 | DL-GROUP-1 | With groups, each view's group opens with a header whose chevron folds and unfolds its rows | vfslv:61-75 (`LVGS_COLLAPSIBLE`) | same |
 | DL-SEL-1 | The list selects several rows: a plain click selects the row alone and switches to it; Command (Notepad++'s Ctrl) toggles a row and Shift selects from the selection mark to it, neither switching; a new current document is selected alone | vfs:362-381, vfslv:36-39, :319-335 | `clicks_select_one_toggle_or_extend_from_the_mark`, `several_rows_select_and_the_multi_file_menu_acts_on_them` |
 | DL-KEY-1 | Enter switches to the selection mark's document | vfs:473-488 | `one_row_has_the_tab_menu_enter_switches_and_the_empty_area_opens_a_document` |
+| DL-KEY-2 | Up and Down, the list view's own keys (Notepad++'s `LVN_KEYDOWN` takes Enter alone), select the row before or after the selection mark among the rows shown (a folded group's are not), alone, and mark it, clamped at the ends; with no mark shown either takes the first row; nothing switches until Enter. The list has no Move Up or Move Down, F2 or Delete, so those keys do nothing there | vfs:473-488 | `npp_core` `arrow_keys_step_from_the_mark_and_stop_at_the_ends`; `one_row_has_the_tab_menu_enter_switches_and_the_empty_area_opens_a_document` |
 | DL-NEW-1 | A double click on the empty area opens a new document (`IDM_FILE_NEW`) | vfs:351-360 | same |
 | DL-MENU-1 | A right click on a row outside the selection selects it alone; with one row selected it switches to that document and shows the tab's whole context menu (VIEW-TABCM-1, `tabContextMenu.xml` or Notepad++'s built-in one) | vfs:383-420, `src/NppNotification.cpp:1062-1151` | same, `the_document_list_lists_switches_sorts_closes_and_hides` |
 | DL-MENU-2 | With several rows selected the menu is Close Selected files, Close Other files, Copy Selected Names and Copy Selected Pathnames: the closes are `fileCloseAllGiven` of the selected rows or of the others, in the list's order, asking about unsaved ones; the copies put each file name or full path on the clipboard followed by CR LF (`buf2Clipboard`) | `src/NppNotification.cpp:1066-1082`, `src/NppCommands.cpp:366-392`, `src/MISC/Common/Common.cpp:1061-1080` | `several_rows_select_and_the_multi_file_menu_acts_on_them`, `copied_names_end_with_crlf` |
@@ -74,8 +75,8 @@ exception is the parse itself, checked against Notepad++'s own expected results 
   toggles of the header's context menu are not built; Preferences sets them.
 - **Sort order** approximates `lstrcmp`'s word sort: case-insensitive, lowercase first on a tie.
   The `MAX_PATH` text buffers of `ListViewCompareProc` are not modeled.
-- **Icons** are Zed's (file, dot, lock, eye), not Notepad++'s bitmaps; arrow keys do not move
-  the selection (a list view's own keys).
+- **Icons** are Zed's (file, dot, lock, eye), not Notepad++'s bitmaps. Shift with Up or Down
+  does not extend the selection, as a list view's would.
 - **Groups** fold only by their chevron; the empty-area menu of column and group toggles
   (`_hGlobalMenu`, vfs:512-520) is not built.
 
@@ -238,6 +239,7 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 | PRJ-PATH-1 | Modify File Path replaces a file's label with an edit field holding its full path; Enter applies it (an empty or unchanged path changes nothing), the icon follows whether the new path exists, and the workspace is marked unsaved; Escape keeps the path | pp:1214-1245, :1398, :1463 | same |
 | PRJ-HIDE-1 | Hiding a panel (its View command) with unsaved edits asks `checkIfNeedSave`'s "The workspace was modified. Do you want to save it?", titled with the workspace file's name or the panel's: Yes saves and hides once saved, No hides with the edits kept, Cancel keeps the panel shown; a clean panel hides without asking | pp:224-254; `src/NppCommands.cpp:1176-1190` | `hiding_an_unsaved_workspace_asks_to_save_it` |
 | PRJ-QUIT-1 | Quit asks `checkIfNeedSave`'s question (PRJ-HIDE-1) of each window's Project Panels 1, 2 and 3 in turn, shown or hidden, after `fileCloseAll`'s questions and whatever they answered; Yes saves through the file door, No goes on, and Cancel or a failed save stops the quit before the next panel is asked. In snapshot mode, where `fileCloseAll` asks nothing, the workspaces are asked before the snapshot, and Cancel writes no session | `src/NppBigSwitch.cpp:2964-2989`, `src/Notepad_plus.cpp:1026-1046`, pp:224-254 | `quit_asks_about_each_unsaved_workspace_after_the_documents`, `snapshot_quit_asks_about_unsaved_workspaces` |
+| PRJ-KEY-1 | A click or right click selects a node and gives the tree the keys. Up and Down move the selection through the rows shown (the tree view's own keys; with none selected, the root). Command+Up and Command+Down (Notepad++'s Ctrl, `ProjectPanel.h:56-57`) are Move Up and Move Down (PRJ-MOVE-1), the selection following the node; Enter opens a file (PRJ-PANEL-4) and folds or unfolds a project, folder or the root; Delete (either Mac delete key) is the menu's Remove of a project, folder or file, asking as it asks; F2 renames a project or folder and edits a file's label, which replaces the name at the end of its path (an empty label is refused), the icon following whether the new path exists; the root takes neither Delete nor F2 (its label edit is dropped, pp:685-686). The keys are a layer loaded after the menu keys in the panels' context, so they win while a panel has the focus, as Notepad++ hands a docked panel its key before its accelerator table (F2 is Next Bookmark there) | pp:747-787, :1049-1051, :681-724; `src/Notepad_plus_Window.cpp:456-473`, `src/winmain.cpp:990-992` | `npp_core` `a_files_label_edit_renames_the_name_in_its_path`; `the_tree_takes_notepad_plus_pluss_keys` |
 | PRJ-PANEL-6 | The workspace menu's Find in Projects... opens the Find window on its Find in Projects tab with this panel alone checked (SRCH-FIP-1) | pp:280, :1159-1163; `NppBigSwitch.cpp:548-559` | `find_in_files::tests::find_in_projects_searches_the_checked_panels` |
 
 ### Deviations
@@ -247,8 +249,6 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
   (`tessera::SwitchToProjectPanel1`-`3`) that show and focus the panel, not menu commands.
 - Modify File Path edits the path in place, where Notepad++ opens `FileRelocalizerDlg` with an
   edit box (pp:1395-1470); the dialog's only control is that box.
-- Move Up and Move Down are menu entries without Notepad++'s Ctrl+Up and Ctrl+Down
-  (`ProjectPanel.h:56-57`): the tree has no keyboard selection to move.
 - The invalid-file icon is Zed's warning icon, and the folder icons are Zed's, where Notepad++
   draws its own bitmaps (pp:98-101).
 - Add Folder is refused, and Add Files from Directory stops, where the tree would pass
