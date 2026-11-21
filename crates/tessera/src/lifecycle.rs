@@ -2001,6 +2001,52 @@ mod tests {
             .expect("a buffer of that file")
         }
 
+        /// Waits for each file's tab, then orders the view's tabs as `order` (indexes into
+        /// `paths`) with Move Tab Backward (`Pane::swap_item_left`). Zed's `open_paths` adds a
+        /// tab when its file has loaded, so the opening leaves the tabs in no fixed order.
+        fn tabs_in(&self, order: &[usize], cx: &mut TestAppContext) {
+            let window = cx
+                .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+                .expect("a window");
+            let pane = window
+                .read_with(cx, |multi, cx| {
+                    multi.workspace().read(cx).active_pane().clone()
+                })
+                .expect("a pane");
+            let tabs = |cx: &mut TestAppContext| -> Vec<PathBuf> {
+                pane.read_with(cx, |pane, cx| {
+                    pane.items()
+                        .filter_map(|item| item.project_path(cx))
+                        .filter_map(|path| self.project.read(cx).absolute_path(&path, cx))
+                        .collect()
+                })
+            };
+            for _ in 0..400 {
+                cx.run_until_parked();
+                if tabs(cx).len() == self.paths.len() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let wanted: Vec<PathBuf> = order.iter().map(|&i| self.paths[i].clone()).collect();
+            for (to, path) in wanted.iter().enumerate() {
+                let from =
+                    (tabs(cx).iter().position(|tab| tab == path)).expect("a tab of the file");
+                window
+                    .update(cx, |_, window, cx| {
+                        pane.update(cx, |pane, cx| {
+                            pane.activate_item(from, false, false, window, cx);
+                            for _ in to..from {
+                                pane.swap_item_left(&workspace::pane::SwapItemLeft, window, cx);
+                            }
+                        })
+                    })
+                    .expect("the window");
+            }
+            cx.run_until_parked();
+            assert_eq!(tabs(cx), wanted);
+        }
+
         fn backup(&self) -> PathBuf {
             self.settings
                 .path()
@@ -2860,10 +2906,11 @@ mod tests {
     /// `NoBackupDoSaveFile` about each unsaved document, with Yes, No and Cancel only, never Yes
     /// to all or No to all (`MB_YESNOCANCEL`, `NppIO.cpp:1229-1254`), and never Zed's question.
     /// Cancel keeps the app; Yes saves (`fileSave`, `:1246-1249`), No leaves the file, and the
-    /// app quits with nothing more asked.
+    /// app quits with nothing more asked. The questions follow the tabs, here b's first.
     #[gpui::test]
     async fn quit_without_trusted_payloads_asks_no_backup_do_save_file(cx: &mut TestAppContext) {
         let rig = rig(&[("a.txt", b"a\n"), ("b.txt", b"b\n")], cx).await;
+        rig.tabs_in(&[1, 0], cx);
         snapshots_on(cx);
         // `backup` is a file, so no payload can be made in it.
         std::fs::write(rig.backup(), b"not a folder").expect("block");
@@ -2885,7 +2932,7 @@ mod tests {
         }
         assert_eq!(
             cx.pending_prompt().map(|(message, _)| message),
-            Some(no_backup(&rig.paths[0]))
+            Some(no_backup(&rig.paths[1]))
         );
         let offered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             cx.simulate_prompt_answer("Yes to all")
@@ -2907,18 +2954,19 @@ mod tests {
             "Cancel keeps the app"
         );
         assert_eq!(rig.buffer(0, cx).read_with(cx, |b, _| b.text()), "a\nx\n");
+        assert_eq!(rig.buffer(1, cx).read_with(cx, |b, _| b.text()), "b\ny\n");
 
         let (quits, asked) = answered(cx.update(quit), &["Yes", "No"], cx);
         assert!(quits, "the app may quit");
-        assert_eq!(asked, [no_backup(&rig.paths[0]), no_backup(&rig.paths[1])]);
+        assert_eq!(asked, [no_backup(&rig.paths[1]), no_backup(&rig.paths[0])]);
         assert_eq!(
-            std::fs::read(&rig.paths[0]).expect("a"),
-            b"a\nx\n",
+            std::fs::read(&rig.paths[1]).expect("b"),
+            b"b\ny\n",
             "Yes saves"
         );
         assert_eq!(
-            std::fs::read(&rig.paths[1]).expect("b"),
-            b"b\n",
+            std::fs::read(&rig.paths[0]).expect("a"),
+            b"a\n",
             "No leaves the file"
         );
     }
@@ -2984,18 +3032,18 @@ mod tests {
     /// Zed's question. Cancel stops the quit (`:1264`): every text stays, no file changes and no
     /// session is written (`NppBigSwitch.cpp:2972-2989`). No to all quits with nothing saved, and
     /// Zed's question after it asks nothing; the session, collected before the questions
-    /// (`:2955`), names both files.
+    /// (`:2955`), names both files. The first question is the first tab's, here b's.
     #[gpui::test]
     async fn quit_asks_notepad_s_question_about_every_unsaved_document(cx: &mut TestAppContext) {
         let rig = rig(&[("a.txt", b"a\n"), ("b.txt", b"b\n")], cx).await;
+        rig.tabs_in(&[1, 0], cx);
         append(&rig.buffer(0, cx), "x\n", cx);
         append(&rig.buffer(1, cx), "y\n", cx);
-        let questions = [save_file(&rig.paths[0]), save_file(&rig.paths[1])];
+        let first = [save_file(&rig.paths[1])];
 
         let (quits, asked) = answered(cx.update(quit), &["Cancel"], cx);
         assert!(!quits, "Cancel keeps the app");
-        assert_eq!(asked.len(), 1, "{asked:?}");
-        assert!(questions.contains(&asked[0]), "{asked:?}");
+        assert_eq!(asked, first);
         assert_eq!(rig.buffer(0, cx).read_with(cx, |b, _| b.text()), "a\nx\n");
         assert_eq!(rig.buffer(1, cx).read_with(cx, |b, _| b.text()), "b\ny\n");
         assert!(
@@ -3005,8 +3053,7 @@ mod tests {
 
         let (quits, asked) = answered(cx.update(quit), &["No to all"], cx);
         assert!(quits, "No to all quits");
-        assert_eq!(asked.len(), 1, "No to all asks no more: {asked:?}");
-        assert!(questions.contains(&asked[0]), "{asked:?}");
+        assert_eq!(asked, first, "No to all asks no more");
         assert_eq!(std::fs::read(&rig.paths[0]).expect("a"), b"a\n");
         assert_eq!(std::fs::read(&rig.paths[1]).expect("b"), b"b\n");
         let named: Vec<_> = (rig.session().main_view.files.iter())
@@ -3022,29 +3069,25 @@ mod tests {
 
     /// Yes saves the document it asks about and No leaves the other unsaved, then the app quits
     /// (`NppIO.cpp:1259-1266`). The second question counts the unsaved documents again
-    /// (`getNbDirtyBuffers`, `:1270`): one is left, so it is the plain Yes, No and Cancel.
+    /// (`getNbDirtyBuffers`, `:1270`): one is left, so it is the plain Yes, No and Cancel. The
+    /// questions follow the tabs (`NppIO.cpp:1215-1217`), here b's first.
     #[gpui::test]
     async fn quit_yes_saves_and_no_leaves_the_file(cx: &mut TestAppContext) {
         let rig = rig(&[("a.txt", b"a\n"), ("b.txt", b"b\n")], cx).await;
+        rig.tabs_in(&[1, 0], cx);
         append(&rig.buffer(0, cx), "x\n", cx);
         append(&rig.buffer(1, cx), "y\n", cx);
         let (quits, asked) = answered(cx.update(quit), &["Yes", "No"], cx);
         assert!(quits, "the app may quit");
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        let first = usize::from(asked[0] != save_file(&rig.paths[0]));
-        let second = 1 - first;
-        assert_eq!(asked[0], save_file(&rig.paths[first]));
-        assert_eq!(asked[1], save_file(&rig.paths[second]));
-        let edited: [&[u8]; 2] = [b"a\nx\n", b"b\ny\n"];
-        let original: [&[u8]; 2] = [b"a\n", b"b\n"];
+        assert_eq!(asked, [save_file(&rig.paths[1]), save_file(&rig.paths[0])]);
         assert_eq!(
-            std::fs::read(&rig.paths[first]).expect("saved"),
-            edited[first],
+            std::fs::read(&rig.paths[1]).expect("saved"),
+            b"b\ny\n",
             "Yes saves"
         );
         assert_eq!(
-            std::fs::read(&rig.paths[second]).expect("left"),
-            original[second],
+            std::fs::read(&rig.paths[0]).expect("left"),
+            b"a\n",
             "No leaves the file"
         );
     }
