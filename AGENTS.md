@@ -31,7 +31,7 @@ shell running cargo by hand puts the pinned toolchain first, as below. Build pro
 the repository.
 
 ```bash
-./init.sh [--app] [--archive] [--json PATH] [--print-plan]  # every check; results in tests.json
+./init.sh [--app] [--archive] [--advisories] [--json PATH] [--print-plan]  # every check; results in tests.json
 export CARGO_TARGET_DIR=~/Library/Developer/Tessera/cargo-target
 export RUSTC="$(rustup which --toolchain 1.98.1 rustc)" PATH="$(dirname "$(rustup which --toolchain 1.98.1 rustc)"):$PATH"
 rustup run 1.98.1 cargo test -p safe_save -p pi_rpc -p npp_core   # the pure crates, in seconds

@@ -5,6 +5,7 @@
 #                           vendored Zed, sign args, diff check
 #   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
 #   ./init.sh --archive     also the archived Swift build's own checks (archive/swift/init.sh)
+#   ./init.sh --advisories  also cargo-audit on Cargo.lock, cached database only (tools/check-advisories.sh)
 #   ./init.sh --json PATH   writes the results to PATH instead of the default
 #   ./init.sh --print-plan  prints the commands it would run and runs nothing
 #
@@ -17,15 +18,17 @@
 set -u
 
 repo="${0:A:h}"
-usage="usage: $0 [--app] [--archive] [--json path] [--print-plan]"
+usage="usage: $0 [--app] [--archive] [--advisories] [--json path] [--print-plan]"
 with_app=0
 with_archive=0
+with_advisories=0
 json=""
 print_plan=0
 while (( $# )); do
 	case "$1" in
 		--app) with_app=1 ;;
 		--archive) with_archive=1 ;;
+		--advisories) with_advisories=1 ;;
 		# Made absolute before the script moves into the repository.
 		--json) json="${${2:?$usage}:a}"; shift ;;
 		--print-plan) print_plan=1 ;;
@@ -113,6 +116,10 @@ if (( with_app )); then
 fi
 if (( with_archive )); then
 	check archive    archive/swift/init.sh --json "$root/archive-tests.json"
+fi
+# Opt-in, and never a fetch: a plain ./init.sh needs no network and no extra tool.
+if (( with_advisories )); then
+	check advisories tools/check-advisories.sh --no-fetch
 fi
 
 (( print_plan )) && exit 0
