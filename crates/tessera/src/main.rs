@@ -370,7 +370,7 @@ fn close_windows(cx: &mut gpui::App) {
 /// any document still unsaved, and removes the window.
 fn close_window(handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
-        if crate::commands::close::close_all_windows(&[handle], true, cx).await {
+        if crate::commands::close::close_all_windows(&[handle], cx).await {
             handle
                 .update(cx, |multi_workspace, window, cx| {
                     multi_workspace.close_window(&workspace::CloseWindow, window, cx)
@@ -1529,6 +1529,55 @@ mod tests {
         cx.simulate_prompt_answer("Yes");
         assert!(wait(cx, &|cx| windows(cx) == 1), "Yes closes the window");
         assert_eq!(std::fs::read(&c).expect("c"), b"xc\n", "Yes saves");
+    }
+
+    /// A window that is not the last closes as a Notepad++ instance exits: its closes keep off
+    /// the recent list while *Remember current session* is on (`_lastRecentFileList.setLock`,
+    /// `NppBigSwitch.cpp:2958-2962`; a second instance runs with `-nosession`,
+    /// `winmain.cpp:843-849`, and the lock does not look at it), and join it with the option off
+    /// (`doClose`, `NppIO.cpp:950-953`).
+    #[gpui::test]
+    async fn closing_a_window_locks_the_recent_list_only_with_the_session(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_a_folder, _a, _a_window, _) = one_document("a.txt", b"a\n", cx).await;
+        let (_b_folder, _b, b_window, _) = another_window("b.txt", b"b\n", cx).await;
+        let windows = |cx: &mut gpui::TestAppContext| cx.update(|cx| super::workspace_windows(cx));
+        let close = |window: gpui::WindowHandle<workspace::MultiWorkspace>,
+                     cx: &mut gpui::TestAppContext| {
+            gpui::VisualTestContext::from_window(window.into(), cx).simulate_close();
+            for _ in 0..400 {
+                cx.run_until_parked();
+                assert!(!cx.has_pending_prompt(), "a clean window asks nothing");
+                if cx.update(|cx| super::workspace_windows(cx)) == 1 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the window never closed");
+        };
+        let recent = |cx: &mut gpui::TestAppContext| cx.update(|cx| crate::recent::menu(cx).0);
+        assert_eq!(windows(cx), 2);
+        close(b_window, cx);
+        assert!(
+            recent(cx).is_empty(),
+            "locked with the session: {:?}",
+            recent(cx)
+        );
+
+        cx.update(|cx| {
+            gpui::BorrowAppContext::update_global::<crate::preferences::Preferences, _>(
+                cx,
+                |preferences, _| assert!(preferences.change("RememberLastSession", None, "no")),
+            )
+        });
+        let (_c_folder, _c, c_window, _) = another_window("c.txt", b"c\n", cx).await;
+        close(c_window, cx);
+        let labels = recent(cx);
+        assert!(
+            labels.len() == 1 && labels[0].ends_with("c.txt"),
+            "the closed file joins the list without the session: {labels:?}"
+        );
     }
 
     /// Opens `bytes` as `name` in a new window and returns its buffer, once the registry has it.

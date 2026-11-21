@@ -90,7 +90,6 @@ fn close_all(workspace: &Workspace, cx: &gpui::App) -> Plan {
 /// ([`ClosingOnQuit`]). Resolves to whether every question was answered.
 pub(crate) async fn close_all_windows(
     windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
-    lock_recent: bool,
     cx: &mut gpui::AsyncApp,
 ) -> bool {
     let mut plans = Vec::new();
@@ -149,7 +148,10 @@ pub(crate) async fn close_all_windows(
         }
         closes.push((window, plan.closes));
     }
-    cx.update(|cx| cx.set_global(ClosingOnQuit { lock_recent }));
+    cx.update(|cx| {
+        let lock_recent = crate::recent::locked_at_exit(cx);
+        cx.set_global(ClosingOnQuit { lock_recent })
+    });
     for (window, tabs) in closes {
         window
             .update(cx, |_, window, cx| remove(tabs, window, cx))
@@ -162,7 +164,7 @@ pub(crate) async fn close_all_windows(
 /// `_isAttemptingCloseOnQuit` (`Notepad_plus.h:380`), set while quit's or a window close's
 /// [`close_all_windows`] closes the tabs: the last tab's close does not quit (`NppIO.cpp:960`),
 /// and with `lock_recent` the closed files stay off the recent list
-/// (`_lastRecentFileList.setLock`, `NppBigSwitch.cpp:2958-2962`, while the session is remembered).
+/// ([`crate::recent::locked_at_exit`]).
 pub(crate) struct ClosingOnQuit {
     pub(crate) lock_recent: bool,
 }

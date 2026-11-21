@@ -775,10 +775,17 @@ restarts the timer (`a_timer_snapshot_during_the_quit_is_refused`,
 `a_cancelled_quit_snapshots_again`). Deviation: a payload that is missing or does not read
 back sends quit through Zed's questions, in Zed's words, not the missing-backup wording.
 While quit closes the tabs, `_isAttemptingCloseOnQuit` holds (`commands::close::ClosingOnQuit`):
-closing the last tab does not quit (`NppIO.cpp:960`), and with *Remember current session* on the
-recent list is locked (`NppBigSwitch.cpp:2958-2962`); with it off each closed file joins it
-(`quit_s_closes_keep_off_the_recent_list_with_the_session`,
-`quit_s_closes_join_the_recent_list_without_the_session`). Closing the last window is Quit and runs the same sequence. Tests:
+closing the last tab does not quit (`NppIO.cpp:960`), and
+with *Remember current session* on the recent list is locked (`NppBigSwitch.cpp:2958-2962`); with
+it off each closed file joins it (`doClose`, `NppIO.cpp:950-953`), in close order, before the list
+is written (`saveLRFL`, `NppBigSwitch.cpp:3021`). The lock reads the option alone
+(`getBoolChildTextNode`, `Parameters.cpp:6224`), so `-nosession` keeps it, and a window that is
+not the last closes as a second Notepad++ instance exits (`-nosession`, `winmain.cpp:843-849`),
+with the same lock. A file the next launch's session reopens leaves the list again (`doOpen`,
+`NppIO.cpp:297`). Tests: `quit_s_closes_keep_off_the_recent_list_with_the_session`,
+`quit_s_closes_join_the_recent_list_without_the_session`,
+`quit_s_closes_keep_off_the_recent_list_under_nosession`,
+`closing_a_window_locks_the_recent_list_only_with_the_session`. Closing the last window is Quit and runs the same sequence. Tests:
 `quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,
 `quit_with_a_payload_it_cannot_write_asks`, `quit_writes_the_session_only_when_remembered`,
 `closing_the_last_window_runs_the_quit_sequence`.

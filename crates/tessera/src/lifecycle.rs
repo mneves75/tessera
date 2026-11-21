@@ -348,8 +348,7 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
         // before it is written (`:3031`). Zed's close sequence follows and asks only about a
         // document still unsaved; in snapshot mode it alone asks about the documents whose
         // payload did not hold.
-        let asked = mode.snapshot
-            || crate::commands::close::close_all_windows(&windows, mode.remember, cx).await;
+        let asked = mode.snapshot || crate::commands::close::close_all_windows(&windows, cx).await;
         if !asked || !workspace::prepare_windows_to_quit(&windows, cx).await {
             // Cancelled: snapshots go on.
             if let Some(lifecycle) = &lifecycle {
@@ -3017,6 +3016,24 @@ mod tests {
         assert!(
             labels.len() == 1 && labels[0].ends_with("a.txt"),
             "the closed file joins the list: {labels:?}"
+        );
+    }
+
+    /// The lock follows *Remember current session* alone (`_rememberLastSession`,
+    /// `NppBigSwitch.cpp:2958-2962`), not whether this run writes the session: with `-nosession`
+    /// quit writes none (`:3040`), and its closes still keep off the recent list.
+    #[gpui::test]
+    async fn quit_s_closes_keep_off_the_recent_list_under_nosession(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        cx.update(|cx| set_no_session(true, cx));
+        append(&rig.buffer(0, cx), "x\n", cx);
+        let (quits, _) = answered(cx.update(quit), &["No"], cx);
+        assert!(quits);
+        assert!(!rig.session_file().exists(), "-nosession writes no session");
+        let (labels, _) = cx.update(|cx| crate::recent::menu(cx));
+        assert!(
+            labels.is_empty(),
+            "locked while the session is remembered: {labels:?}"
         );
     }
 

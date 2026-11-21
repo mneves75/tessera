@@ -49,8 +49,8 @@ questions, wording and reloads:
    unsaved. No prompt builder rewords Zed's question: `App::set_prompt_builder` is called only by
    the probe `zed_close_question_shows_notepad_wording`, never by the app. While the tabs close,
    `ClosingOnQuit` stands for `_isAttemptingCloseOnQuit`: closing the last tab does not quit
-   (`NppIO.cpp:960`), and quit's closes keep off the recent list while the session is remembered
-   (`NppBigSwitch.cpp:2958-2962`).
+   (`NppIO.cpp:960`), and quit's and a window close's closes keep off the recent list while
+   *Remember current session* is on, `-nosession` or not (`NppBigSwitch.cpp:2958-2962`).
 4. **External change.** Tessera runs its own `stat` on window activation
    (`Context::observe_window_activation`, `gpui/src/app/context.rs:410`) and on
    `pane::Event::ActivateItem` (`pane.rs:329`). The rules are pure functions in `npp_core`, after
