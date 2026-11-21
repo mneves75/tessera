@@ -518,7 +518,9 @@ fn open_in_front_window(paths: Vec<PathBuf>, app_state: Arc<AppState>, cx: &mut 
     let front: Option<WindowHandle<MultiWorkspace>> = cx
         .windows()
         .into_iter()
-        .find_map(|window| window.downcast::<MultiWorkspace>());
+        .find_map(|window| window.downcast::<MultiWorkspace>())
+        // VIEW-INST-2: "Always in multi-instance mode" opens a new window.
+        .filter(|_| !commands::launch_is_new_instance(cx));
     if let Some(window) = front {
         let opened = window.update(cx, |multi_workspace, window, cx| {
             multi_workspace.workspace().update(cx, |workspace, cx| {

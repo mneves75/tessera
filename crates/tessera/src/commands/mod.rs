@@ -182,7 +182,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
 ];
 
 pub(crate) use edit::begin_select_mode;
-pub(crate) use instance::apply_command_line;
+pub(crate) use instance::{apply_command_line, launch_is_new_instance};
 pub(crate) use macros::{after_command, before_command, macro_saved, play_saved_macro};
 pub(crate) use monitoring::monitored;
 #[cfg(test)]

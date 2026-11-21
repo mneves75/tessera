@@ -678,6 +678,32 @@ failed. The confirmation is to come over M9's CLI socket. `-c` counts bytes in t
 Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_document`,
 `an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
 
+## Multi-instance setting (VIEW-INST-2)
+
+Preferences › Multi-Instance & Date's choice, `<GUIConfig name="multiInst" setting>` (0
+mono-instance, 1 "Open session in a new instance", 2 "Always in multi-instance mode";
+`Parameters.cpp:6948-6951`, `MISC/Common/NppConstants.h:214-219`):
+
+- 2 makes every launch an instance of its own (`winmain.cpp:841-849`): it never hands its files
+  to the running instance (`:871`), and only the first instance remembers the session.
+- 1 and 2: Load Session, and opening a session file (`doOpen`, `NppIO.cpp:332-336`), start a new
+  instance with `-multiInst -nosession -openSession <file>` unless this instance is empty, one
+  clean untitled tab per view (`fileLoadSession`, `NppIO.cpp:2880-2901`). Under 1 a session
+  loaded into an empty instance is also written back at exit (`:2912-2913`,
+  `NppBigSwitch.cpp:3046-3048`).
+
+Tessera is one process, and a window stands for an instance, as Open in New Instance's `-multiInst`
+makes a window when the CLI hands it on (MAC-CLI-1). So under 2 a Finder open (`main.rs`'s
+`open_in_front_window`) and a command-line open (`cli_server.rs`) make a new window, and that
+open does not change the running app's `-nosession`; a session file named that way loads in a
+new window. Under 1 and 2 Load Session and opening a session file load it in a new window when
+this one is not empty (`commands::file::load_session_in_new_window`). Deviations: the one process
+writes one `session.xml` from every window, where Notepad++'s later instances write none, and the
+write-back of a session loaded into an empty instance under 1 is not done. Tests:
+`commands::instance::tests::a_finder_open_makes_a_window_when_always_multi_instance`,
+`commands::file::tests::load_session_opens_a_new_window_under_multi_instance`, npp_core's
+`the_setting_decides_where_launches_and_sessions_open`.
+
 ## Window position (VIEW-POS-1)
 
 `<GUIConfig name="AppPosition" x y width height isMaximized>` (`Parameters.cpp:6441-6470`, an

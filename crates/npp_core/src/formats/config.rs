@@ -2064,7 +2064,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "multiInst",
-        "kept, no effect on macOS: one instance, as a macOS app",
+        "per field (VIEW-INST-2, PANEL-KEEP-1)",
     ),
     (
         "MISC",
@@ -2598,6 +2598,16 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "multiInst",
         Some("folderAsWorkspace"),
         "applied: under `-nosession`, Folder as Workspace reopens at launch only when `yes` (FAW-CONFIG-2)",
+    ),
+    (
+        "multiInst",
+        Some("setting"),
+        "applied: a window is an instance; under 2 a Finder open or a command-line launch makes a new window and leaves the running one's `-nosession` as it was, and under 1 and 2 Load Session or opening a session file in a window that is not empty loads it in a new window (VIEW-INST-2, `winmain.cpp:841-849`, `NppIO.cpp:2880-2901`; `a_finder_open_makes_a_window_when_always_multi_instance`, `load_session_opens_a_new_window_under_multi_instance`)",
+    ),
+    (
+        "multiInst",
+        Some("pluginPanels"),
+        "kept, no effect on macOS: it reopens plugins' docked panels under `-nosession` (`Notepad_plus.cpp:924`), and a Tessera plugin runs in its own process and docks no panel (ADR 0020)",
     ),
     (
         "Print",

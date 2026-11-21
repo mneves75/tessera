@@ -33,6 +33,7 @@ pub mod large_file;
 pub mod lexer_setup;
 pub mod macros;
 pub mod menu;
+pub mod multi_inst;
 #[rustfmt::skip]
 mod menu_table;
 pub mod path_completion;
