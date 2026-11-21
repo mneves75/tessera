@@ -319,8 +319,8 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   and, unlike Notepad++'s, closes the alert. Tests `debug_info_lists_notepad_plus_plus_lines_macos_has`,
   `debug_info_and_arguments_show_their_text`.
 - **Command Line Arguments...** (`NppCommands.cpp:3804-3808`, `AboutDlg.cpp:706-760`): Notepad++
-  shows its own usage; Tessera shows the arguments it parses, which are only files that must
-  exist (`crates/tessera/src/main.rs`). Tests `command_line_help_lists_only_files`,
+  shows its own usage, and so does Tessera: `COMMAND_ARG_HELP` with "Tessera" and macOS example
+  paths; 11-cli-and-launch.md says what each flag does. Tests `command_line_help_is_notepad_plus_plus_usage`,
   `debug_info_and_arguments_show_their_text`.
 
 ## Show Symbol (VIEW-SYM-1)
