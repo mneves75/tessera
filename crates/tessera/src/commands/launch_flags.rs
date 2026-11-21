@@ -62,7 +62,7 @@ pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut As
     };
     // The document flags act on the files the command line opens, and the loading time counts
     // their opening as Notepad++'s `loadCommandlineParams` (`Notepad_plus_Window.cpp:323-327`).
-    if line.position.is_some() || line.loading_time {
+    if line.position.is_some() || line.loading_time || line.export_function_list {
         wait_for_files(&line.files, front, cx).await;
     }
     front
@@ -106,7 +106,54 @@ pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut As
             })
             .ok();
     }
+    // NPPM_INTERNAL_EXPORTFUNCLISTANDQUIT (`NppBigSwitch.cpp:788-797`), then File > Exit.
+    if line.export_function_list {
+        let job = front
+            .read_with(cx, |multi, cx| {
+                let editor = multi.workspace().read(cx).active_item_as::<Editor>(cx)?;
+                crate::panels::function_list::export(&editor, cx)
+            })
+            .ok()
+            .flatten();
+        if let Some((out, json)) = job {
+            let json = json.await;
+            let written = cx
+                .background_executor()
+                .spawn(async move { write_export(&out, json.as_bytes()) })
+                .await;
+            if let Err(error) = written {
+                log::error!("-export=functionList: {error}");
+            }
+        }
+        end_launch(cx);
+        quit(cx);
+        return;
+    }
     end_launch(cx);
+}
+
+/// The export goes to disk through safe_save (ENC-SAVE-1), over a file already there as
+/// Notepad++'s `std::ofstream` replaces it.
+fn write_export(path: &std::path::Path, bytes: &[u8]) -> Result<(), safe_save::SaveError> {
+    let binding = safe_save::FileBinding::destination(path)?;
+    safe_save::write_atomically(path, bytes, &binding).map(drop)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times the launch quit, in place of quitting the tests.
+    static QUITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn quit(_: &mut AsyncApp) {
+    QUITS.with(|quits| quits.set(quits.get() + 1));
+}
+
+/// File > Exit (`IDM_FILE_EXIT`), as Notepad++ posts it after exporting or printing.
+#[cfg(not(test))]
+fn quit(cx: &mut AsyncApp) {
+    cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
 }
 
 fn end_launch(cx: &mut AsyncApp) {
@@ -371,6 +418,34 @@ mod tests {
         cx.simulate_prompt_answer("OK");
         cx.run_until_parked();
         assert!(launched.is_ready());
+    }
+
+    /// `-export=functionList` (`NppBigSwitch.cpp:788-797`, panel:174-238): the front document's
+    /// function list goes to `<path>.result.json`, over what was there, and the app quits.
+    #[gpui::test]
+    async fn export_writes_the_function_list_beside_the_file_and_quits(cx: &mut TestAppContext) {
+        let source = "class Point:\n    def move(self, dx):\n        pass\n\ndef zeta():\n    pass\n\ndef alpha():\n    pass\n";
+        let (_folder, path, _window, _buffer) =
+            crate::tests::one_document("shapes.py", source.as_bytes(), cx).await;
+        let out = path.with_file_name("shapes.py.result.json");
+        std::fs::write(&out, b"old").expect("an earlier export");
+        let now = std::time::Instant::now();
+        let file = path.to_string_lossy().into_owned();
+        cx.update(|cx| super::init(&line(&["-export=functionList", &file]), now, cx));
+        let launched = cx.spawn(async move |mut cx| super::after_launch(now, now, &mut cx).await);
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if launched.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(launched.is_ready());
+        assert_eq!(
+            std::fs::read_to_string(&out).expect("written"),
+            r#"{"leaves":["zeta()","alpha()"],"nodes":[{"leaves":["move(self, dx)"],"name":"Point"}],"root":"shapes.py"}"#
+        );
+        assert_eq!(super::QUITS.with(|quits| quits.take()), 1);
     }
 
     /// `-notabbar` hides every tab bar for the run (`NPPM_HIDETABBAR`,

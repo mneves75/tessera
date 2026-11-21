@@ -606,6 +606,65 @@ pub struct Item {
     pub leaf: bool,
 }
 
+/// `-export=functionList`'s JSON (`FunctionListPanel::serialize`, panel:174-238): `root` is the
+/// document's file name, `leaves` the functions without a class and `nodes` one `{leaves, name}`
+/// per class in the order first found, each list made only when it gets an entry. nlohmann's
+/// default object sorts its keys and `file << j` writes it compactly, as here; names are UTF-8,
+/// where Notepad++ converts them to the ANSI code page.
+pub fn export_json(root: &str, found: &[Found]) -> String {
+    // nlohmann's `dump` escapes `"`, `\`, `\b \f \n \r \t` and the other C0 controls as `\u00xx`
+    // (json.hpp `serializer::dump_escaped`), the rest as is.
+    let string = |text: &str| {
+        let mut out = String::with_capacity(text.len() + 2);
+        out.push('"');
+        for c in text.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{8}' => out.push_str("\\b"),
+                '\u{c}' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    };
+    let list = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|name| string(name)).collect();
+        format!("[{}]", names.join(","))
+    };
+    let mut leaves: Vec<&str> = Vec::new();
+    let mut nodes: Vec<(&str, Vec<&str>)> = Vec::new();
+    for entry in found {
+        if entry.class.is_empty() {
+            leaves.push(&entry.name);
+        } else if let Some((_, names)) = nodes.iter_mut().find(|(class, _)| *class == entry.class) {
+            names.push(&entry.name);
+        } else {
+            nodes.push((&entry.class, vec![&entry.name]));
+        }
+    }
+    let mut fields = Vec::new();
+    if !leaves.is_empty() {
+        fields.push(format!("\"leaves\":{}", list(&leaves)));
+    }
+    if !nodes.is_empty() {
+        let nodes: Vec<String> = nodes
+            .iter()
+            .map(|(class, names)| {
+                format!("{{\"leaves\":{},\"name\":{}}}", list(names), string(class))
+            })
+            .collect();
+        fields.push(format!("\"nodes\":[{}]", nodes.join(",")));
+    }
+    fields.push(format!("\"root\":{}", string(root)));
+    format!("{{{}}}", fields.join(","))
+}
+
 /// `TVITEM.cchTextMax = MAX_PATH` (`TreeView.cpp:284-305`): a class name is compared with at most
 /// 259 UTF-16 units of the node's label, so a longer one never finds its node again.
 const MAX_PATH_UNITS: usize = 259;
@@ -1024,6 +1083,35 @@ pub fn mark(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// panel:174-238: sorted keys, compact, a class node per name in first-found order, and no
+    /// list that would be empty.
+    #[test]
+    fn the_export_is_notepad_plus_plus_json() {
+        let found = |name: &str, class: &str| Found {
+            name: name.into(),
+            class: class.into(),
+            ..Found::default()
+        };
+        assert_eq!(
+            export_json(
+                "a \"b\".py",
+                &[
+                    found("move", "Point"),
+                    found("zeta", ""),
+                    found("grow", "Box"),
+                    found("scale", "Point"),
+                    found("é\t", ""),
+                ]
+            ),
+            r#"{"leaves":["zeta","é\t"],"nodes":[{"leaves":["move","scale"],"name":"Point"},{"leaves":["grow"],"name":"Box"}],"root":"a \"b\".py"}"#
+        );
+        assert_eq!(export_json("x.txt", &[]), r#"{"root":"x.txt"}"#);
+        assert_eq!(
+            export_json("x", &[found("f", "")]),
+            r#"{"leaves":["f"],"root":"x"}"#
+        );
+    }
 
     fn search(text: &str, bytes_left: u64) -> Search<'_> {
         Search {
