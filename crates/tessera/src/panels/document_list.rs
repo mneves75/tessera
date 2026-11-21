@@ -283,6 +283,7 @@ impl DocumentListPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        window.focus(&self.focus, cx);
         let shown = self.shown(cx);
         let order: Vec<EntityId> = shown.iter().map(|entry| entry.item).collect();
         let selected: Vec<EntityId> = self
@@ -313,6 +314,13 @@ impl DocumentListPanel {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+        if workspace
+            .read(cx)
+            .active_item(cx)
+            .is_some_and(|item| item.item_id() == entry.item)
+        {
+            return;
+        }
         let Some(item) = pane
             .read(cx)
             .items()
@@ -1029,6 +1037,40 @@ mod tests {
 
     fn active_index(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> usize {
         workspace.read_with(cx, |w, cx| w.active_pane().read(cx).active_item_index())
+    }
+
+    #[gpui::test]
+    async fn clicking_the_current_row_keeps_document_list_keyboard_navigation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, _path, window, workspace) = window_with_two_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let id = command("IDM_VIEW_DOCLIST");
+        cx.update(|window, cx| {
+            drop(crate::keymap::load(cx));
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx);
+        });
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            let shown = panel.shown(cx);
+            panel.click(&shown[0], false, false, window, cx);
+        });
+        cx.run_until_parked();
+        let before = active_index(&workspace, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            let shown = panel.shown(cx);
+            assert!(shown[0].current, "the first row is current");
+            panel.click(&shown[0], false, false, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_ne!(
+            active_index(&workspace, cx),
+            before,
+            "the list activates the second document"
+        );
     }
 
     /// DL-ICON-1, DL-TIP-1 and DL-GROUP-1: each row carries its document's status (vfslv:247)

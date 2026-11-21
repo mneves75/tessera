@@ -287,6 +287,8 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   name inside a multi-byte character.
 - Several files from the command line, File > Open or a drop open as tabs in the order given,
   not sorted or in the order they finished loading (VIEW-OPEN-1).
+- File > New and Open append tabs to the active view when an earlier tab is active (VIEW-TAB-1).
+- Clicking the current row in Document List keeps keyboard navigation in the list (DL-KEY-1).
 - With brace matching off (a large document's gate), no brace scan runs (EDIT-BRACE-1).
 - Hovering the tab of a huge one-line document reads only the peek's first 100 characters
   (VIEW-PEEK-1).
