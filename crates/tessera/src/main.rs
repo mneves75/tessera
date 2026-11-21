@@ -1580,6 +1580,50 @@ mod tests {
         );
     }
 
+    /// `_isAttemptingCloseOnQuit` (`NppIO.cpp:957-964`): with `TabBar quitOnEmpty` on, quit's
+    /// closes empty the window, and that last close sends no second File > Exit.
+    #[gpui::test]
+    async fn quit_s_last_close_does_not_quit_again(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let file = folder.path().join("a.txt");
+        std::fs::write(&file, "text\n").expect("write");
+        let (window, _) = launch(vec![file], cx).await;
+        let quits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = quits.clone();
+        cx.update(|cx| {
+            cx.on_action(move |_: &crate::menus::Quit, _| count.set(count.get() + 1));
+            gpui::BorrowAppContext::update_global::<crate::preferences::Preferences, _>(
+                cx,
+                |preferences, _| assert!(preferences.change("TabBar", Some("quitOnEmpty"), "yes")),
+            );
+        });
+        let quitting = cx.update(crate::lifecycle::quit);
+        let done = std::rc::Rc::new(std::cell::Cell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| into.set(Some(quitting.await)))
+            .detach();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done.get().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(done.get(), Some(true), "the app may quit");
+        let tabs = window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .items(cx)
+                    .filter_map(|item| item.project_path(cx))
+                    .count()
+            })
+            .expect("window");
+        assert_eq!(tabs, 0, "quit closed the file's tab");
+        assert_eq!(quits.get(), 0, "quit's own closes send no File > Exit");
+    }
+
     /// Opens `bytes` as `name` in a new window and returns its buffer, once the registry has it.
     pub(crate) async fn one_document(
         name: &str,

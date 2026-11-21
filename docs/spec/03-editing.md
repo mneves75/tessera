@@ -775,7 +775,7 @@ restarts the timer (`a_timer_snapshot_during_the_quit_is_refused`,
 `a_cancelled_quit_snapshots_again`). Deviation: a payload that is missing or does not read
 back sends quit through Zed's questions, in Zed's words, not the missing-backup wording.
 While quit closes the tabs, `_isAttemptingCloseOnQuit` holds (`commands::close::ClosingOnQuit`):
-closing the last tab does not quit (`NppIO.cpp:960`), and
+closing the last tab does not quit (`NppIO.cpp:960`; `quit_s_last_close_does_not_quit_again`), and
 with *Remember current session* on the recent list is locked (`NppBigSwitch.cpp:2958-2962`); with
 it off each closed file joins it (`doClose`, `NppIO.cpp:950-953`), in close order, before the list
 is written (`saveLRFL`, `NppBigSwitch.cpp:3021`). The lock reads the option alone
