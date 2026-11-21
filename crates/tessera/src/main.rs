@@ -837,11 +837,10 @@ mod tests {
             .expect("window")
     }
 
+    /// File › Close, as its menu item sends it.
     fn close_active_tab(cx: &mut gpui::VisualTestContext) {
-        cx.dispatch_action(workspace::pane::CloseActiveItem {
-            save_intent: None,
-            close_pinned: false,
-        });
+        cx.dispatch_action(crate::find::tests::command("IDM_FILE_CLOSE"));
+        cx.run_until_parked();
     }
 
     /// A launch with no file shows one untitled document (R1), never Zed's welcome page.

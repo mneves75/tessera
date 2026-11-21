@@ -27,7 +27,7 @@ use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, EntityId, Focusable as _, Task, WeakEntity,
     Window,
 };
-use workspace::{SaveIntent, Workspace, pane::CloseActiveItem};
+use workspace::{SaveIntent, Workspace};
 
 /// An edit Tessera performs on a pane editor with its own model.
 pub(crate) type ModelEdit = dyn Fn(&Entity<Editor>, &mut Window, &mut App) -> Result<()>;
@@ -59,20 +59,9 @@ impl Step {
         }))
     }
 
-    /// File › Close of the active document.
+    /// File › Close of the active document, with Notepad++'s question (`fileClose`).
     pub(crate) fn close() -> Self {
-        Step::Command(Box::new(|workspace, window, cx| {
-            workspace.active_pane().update(cx, |pane, cx| {
-                pane.close_active_item(
-                    &CloseActiveItem {
-                        save_intent: None,
-                        close_pinned: false,
-                    },
-                    window,
-                    cx,
-                )
-            })
-        }))
+        Step::Command(Box::new(crate::commands::close::close_active))
     }
 
     /// File › New: Zed adds the new editor asynchronously (`editor/src/editor.rs:3017-3035`).

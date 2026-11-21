@@ -380,7 +380,7 @@ mod tests {
         let a_text = a.to_string_lossy().into_owned();
         assert!(shown(cx).is_empty());
 
-        cx.dispatch_action(window.into(), workspace::CloseActiveItem::default());
+        send(window, crate::find::tests::command("IDM_FILE_CLOSE"), cx);
         assert_eq!(shown(cx), [format!("1: {a_text}")]);
         assert_eq!(saved(cx), std::slice::from_ref(&a_text));
 
@@ -430,7 +430,7 @@ mod tests {
     #[gpui::test]
     async fn preferences_shape_the_list(cx: &mut TestAppContext) {
         let (window, _workspace, _editor, _folder) = open(b"a\n", cx).await;
-        cx.dispatch_action(window.into(), workspace::CloseActiveItem::default());
+        send(window, crate::find::tests::command("IDM_FILE_CLOSE"), cx);
         assert_eq!(shown(cx).len(), 1);
         cx.update(|cx| {
             let preferences = cx.global_mut::<crate::preferences::Preferences>();

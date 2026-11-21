@@ -30,16 +30,20 @@ questions, wording and reloads:
    (payload deletion, recent files) hang on `pane::Event::RemovedItem` (`pane.rs:336`).
 2. **Quit** (`NppBigSwitch.cpp:2927–3041`, `crate::lifecycle::quit`). Snapshot mode is off by
    default (owner decision 2026-11-19, config.md CFG-DEV-6), so quit asks about every unsaved
-   document: the session is collected first, Zed's close sequence asks with Notepad++'s wording,
+   document: the session is collected first, Zed's close sequence asks in Zed's wording (decision 3),
    and `session.xml` is written once it agreed, when *Remember current session* is on. With
    snapshots on (`config.xml`'s `isSnapshotMode="yes"`), quit snapshots every dirty document
    changed since its payload (SES-EX-3), reads each payload back, writes `session.xml` and asks
    nothing; launch restores the payloads' text (VIEW-LAUNCH-1). A payload that is missing or does
    not read back sends quit through the questions, in place of Notepad++'s missing-backup question
    (`NppIO.cpp:1241`). Closing the last window is Quit.
-3. **Zed's own questions are reworded (R).** `App::set_prompt_builder` (`gpui/src/app.rs:3102`)
-   replaces GPUI's platform prompt for every question. Tessera renders each one in the workspace
-   window and gives Zed's close question Notepad++'s wording and `new N` names.
+3. **Every close of documents is Tessera's (revised 2026-11-20, fix N).** File › Close, ⌘W, the
+   tab menu's Close and macro playback run `commands::close` (`IDM_FILE_CLOSE`); the tab's close
+   button, middle click and double click reach it through `TabBarLook`'s close hook in the
+   vendored pane (`TCN_TABDELETE`). Quit and window close keep Zed's question and wording, with
+   no rewording: `App::set_prompt_builder` is called only by the probe
+   `zed_close_question_shows_notepad_wording`, never by the app. The rewording planned here was
+   never built.
 4. **External change.** Tessera runs its own `stat` on window activation
    (`Context::observe_window_activation`, `gpui/src/app/context.rs:410`) and on
    `pane::Event::ActivateItem` (`pane.rs:329`). The rules are pure functions in `npp_core`, after
@@ -53,21 +57,19 @@ questions, wording and reloads:
 
 ## Consequences
 
-- Every prompt, Zed's included, is drawn by Tessera, not by `NSAlert`
-  (`gpui_macos/src/window.rs:1804`). The prompt builder has to cover every button layout Zed
-  passes.
+- Every prompt is GPUI's `NSAlert` sheet (`gpui_macos/src/window.rs:1804`); Tessera installs no
+  prompt builder.
 - Zed's `session.restore_unsaved_buffers` stays off. Tessera's own session and snapshots are the
   only restore, at launch when *Remember current session* is on and `-nosession` was not given.
 - The default keeps every quit question. A user who turns snapshots on trades them for restore at
   launch, as in Notepad++.
-- The tab close button stays and is reworded (plan open question 7).
+- The tab close button stays and asks Notepad++'s question (plan open question 7).
 
 ## Rejected
 
-- **A vendored `workspace` crate (55,096 lines) with a hook in `Pane::save_item`.** It would own
-  every close path without rewording. It is the fallback, taken only if ticket 2's probes
-  (`zed_close_question_shows_notepad_wording`, `remove_item_discards_without_reload`) fail. Its
-  rebase cost at each Zed tag is far above ADR 0016's single hunk.
+- **A hook in `Pane::save_item`.** It would own every close path's save. `workspace` is vendored
+  since M5 (its tab hooks), and the tab's closes now go through a hook in `Pane::render_tab`
+  instead, which keeps Zed's save path as it is.
 - **Zed's quit question as it is.** Its wording is wrong, and it has no snapshot mode.
 - **Zed's `DiskState` for detection.** It follows the watcher and lags it.
 - **`SaveIntent::Overwrite` everywhere to silence Zed's conflict state.** The saves Zed owns would

@@ -142,18 +142,29 @@ Close All and Close All But Pinned ask over both views before closing (`crates/t
 
 Tessera (R), by close path:
 
-- The File menu's closes, Quit and window close run Tessera's close sequence. A dirty buffer asks
-  Notepad++'s question (`doSaveOrNot`, `Notepad_plus.cpp:2585`, the string at `:2613`). Yes saves
+- Every close of one document, the File menu's other closes, Quit and window close run Tessera's
+  close sequence, except as the last bullets say. A dirty buffer asks Notepad++'s question (`doSaveOrNot`, `Notepad_plus.cpp:2585`, the string at `:2613`). Yes saves
   through `Pane::save_item` (`workspace/src/pane.rs:2256`); No removes the tab through
   `Pane::remove_item` (`pane.rs:2106`), which does not reload; Cancel stops the sequence.
 - Dirty means `Buffer::has_unsaved_edits()` (`language/src/buffer.rs:2518`), not `is_dirty()`:
   that one is false for any read-only buffer (`buffer.rs:2534–2537`), so edits made before
   Read-Only would be closed unasked.
-- Zed owns three closes: the tab's close button, middle click and the tab context menu call
-  `Pane::close_item_by_id` with `SaveIntent::Close` (`pane.rs:2982`, `:3066`, `:3176`) and reach
-  Zed's own question. Tessera's prompt builder (`App::set_prompt_builder`, `gpui/src/app.rs:3102`)
-  rewords that question into the one above; Zed names a buffer without a path "untitled"
-  (`pane.rs:1937–1951`), which becomes its `new N`. Probe: `zed_close_question_shows_notepad_wording`.
+- One document's close is `fileClose` (`NppIO.cpp:1139-1185`) on every path
+  (`commands::close`): File › Close and its ⌘W (`IDM_FILE_CLOSE`, `NppCommands.cpp:394-397`), the
+  tab menu's Close (which sends `IDM_FILE_CLOSE`), and macro playback of it; the tab's close
+  button, middle click and double click are `TCN_TABDELETE` (`TabBar.cpp:1120-1132`,
+  `:1204-1229`; `NppNotification.cpp:858-877`), which the vendored pane hands to Tessera through
+  the `TabBarLook` close hook. The unsaved tab is shown first, Yes on a read-only document is
+  refused in ENC-RO-1's words and keeps the tab, and a pinned tab closes too, since neither
+  `fileClose` nor `TCN_TABDELETE` checks the pin. Zed's `CloseActiveItem` is no longer sent by
+  any Tessera path. Tests: `file_close_asks_notepad_s_question`, `cmd_w_asks_notepad_s_question`,
+  `the_close_button_asks_notepad_s_question`, `a_middle_click_asks_notepad_s_question`,
+  `the_tab_menu_s_close_asks_notepad_s_question`, `closing_a_read_only_tab_asks`.
+- Quit and window close keep Zed's `SaveIntent` questions where they ask (`prepare_windows_to_quit`,
+  `close_window`): Zed's own wording ("This buffer contains unsaved edits…", "save all changes"),
+  with Save, Don't Save and Cancel. No prompt builder rewords them: `App::set_prompt_builder`
+  (`gpui/src/app.rs:3102`) is called only by the probe `zed_close_question_shows_notepad_wording`
+  (`seams.rs`), which shows it could.
 - Zed's *Don't Save* reloads the buffer before closing (`SaveIntent::Skip`, `pane.rs:2268–2276`).
   Tessera's No never does, and text typed while such a reload reads the file keeps the tab
   (`dont_save_then_typing_during_its_reload_keeps_the_tab`, plan ticket 6).
@@ -255,9 +266,8 @@ so none of this has an upstream line. Tessera's rules (first written 2026-11-12 
 after verification round 6's A10 event, where a question destroyed without an answer held the gate
 and refused New, Close, Save and Quit until Force Quit):
 
-- Every question is shown in the workspace window by Tessera's prompt builder
-  (`App::set_prompt_builder`, `gpui/src/app.rs:3102`), which replaces GPUI's `NSAlert` sheet
-  (`gpui_macos/src/window.rs:1804`) for every prompt, Zed's own included. Open and Save panels are
+- Every question is GPUI's window prompt (`Window::prompt`), an `NSAlert` sheet
+  (`gpui_macos/src/window.rs:1804`); Tessera installs no prompt builder. Open and Save panels are
   GPUI's (`App::prompt_for_paths`, `prompt_for_new_path`, `gpui/src/app.rs:2032`, `:2045`).
 - Questions and panels pass one prompt gate and begin one at a time; GPUI refuses a second prompt
   while one is being built in a window (`gpui/src/window.rs:6970`). An error alert is not a
@@ -1094,9 +1104,9 @@ ADR 0015 records these with their rejected alternatives.
   Rejected: Zed's N panes, since the session has two views.
 - **Tab bars** are Zed's pane tab bars, with no macOS window tabbing.
 - **Reload** is Zed's, with the vendored `language` patch of ADR 0016.
-- **Questions** are Tessera's: its close and quit sequence for the paths it owns, and
-  `set_prompt_builder` for Zed's (VIEW-CLOSE-1). Fallback, taken only if a probe fails: a vendored
-  `workspace` crate with a hook in `Pane::save_item`.
+- **Questions** are Tessera's close sequence on every close of one or more documents; the tab's
+  own closes reach it through a hook in the vendored `workspace` crate's pane (VIEW-CLOSE-1).
+  Quit and window close keep Zed's question and wording.
 
 ## Fixtures to capture (M2)
 

@@ -226,7 +226,7 @@ Tests: `toggle_blocks_edits_and_restores`, `unwritable_file_opens_read_only`,
 `save_refuses_a_file_made_unwritable`, `character_set_does_not_save_a_read_only_edit`,
 `quit_asks_about_a_read_only_edit`, `window_close_asks_about_a_read_only_edit`,
 `window_close_with_dont_save_closes`, `closing_a_read_only_tab_asks`,
-`closing_a_read_only_tab_saves_as_the_chosen_file`.
+`window_close_saves_a_read_only_edit_as_the_chosen_file`.
 
 ## Code page tables (ENC-CP-1)
 
@@ -452,13 +452,14 @@ and the unlock enumerates the editors again however the command ends, so a split
   clean against other bytes. Tests: `reloading_own_save_keeps_the_document`,
   `explicit_reload_takes_the_format_from_disk`,
   `unfinished_watcher_reload_never_keeps_a_later_conversion`, `abandoned_reload_keeps_the_document`.
-- ENC-EX-9 — Save chosen when a close or a quit asks about a read-only document opens the Save
-  As panel. Notepad++ refuses it with ENC-RO-1's message and keeps the tab, or stops the quit
+- ENC-EX-9 — Save chosen when a window close or a quit asks about a read-only document opens the
+  Save As panel. A close of one tab follows Notepad++: Yes is refused in ENC-RO-1's words and the
+  tab stays (`closing_a_read_only_tab_asks`). Notepad++ refuses it and stops the quit
   (`NppIO.cpp:1165-1166`, `1277-1278`). Zed offers Save As for an item it cannot save
   (`Editor::can_save`, `editor/src/items.rs:949-952`; `pane.rs:2474-2493`), and matching
   Notepad++ would need a vendored `workspace` or `editor`. Cancelling the panel keeps the
-  document and stops the close or the quit, and a file chosen there receives the edit, so nothing
-  is lost (ENC-RO-1's close and quit tests).
+  document and stops the window close or the quit, and a file chosen there receives the edit, so
+  nothing is lost (ENC-RO-1's window close and quit tests).
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
