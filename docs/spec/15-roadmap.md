@@ -26,11 +26,10 @@ each milestone.
 
 ## State (2026-11-21)
 
-M0 shipped as 0.3.0 (tag v0.3.0, 031c829). M1–M9 are merged into `feat/integration` for 0.4.0,
-which is not released; the release report records its review and verification. After 587b93b
-the fix rounds L to T, the improve waves, the macOS, CLI, panels and gaps waves, the Project
-Panels config, menu-state and open-order merges landed, up to f22d546
-([CHANGELOG.md](../../CHANGELOG.md)).
+M0 shipped as 0.3.0 (tag v0.3.0, 031c829). The 0.4.0 release brings together M1–M9. The
+[changelog](../../CHANGELOG.md) lists the changes and remaining differences from Notepad++.
+[Progress](../../progress.md) and [test results](../../tests.json) record the integration,
+review and verification.
 
 | # | Merged into `feat/integration` | Left open |
 |---|---|---|

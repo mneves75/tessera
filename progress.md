@@ -252,10 +252,14 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
   with 1,839 Rust passes and six ignored, plus 390 archived Swift tests. The independent build
   and suite build have identical Mach-O bytes before the signature. No repository tests were
   added for the panel correction (`cccc` measured cognitive complexity 3 and 2).
-- [ ] Run all 13 live criteria on the final build and audit the frozen release tree. The provisional
-  builds passed File > New tab placement and Document List keyboard navigation after clicking
-  the active row. The latter also preserved both fixture files byte for byte.
-- [ ] Merge, tag, install, verify, and clean the release's unused worktrees and build products.
+- [x] Independently exercise the panel corrections on the signed `a5825bd` bundle. Up and Down
+  selected both Function List symbols with no caret move until Return. The search field kept its
+  own keys. Folder as Workspace opened the selected file, expanded a selected directory, and
+  confirmed the selected item when a context menu held focus.
+
+The final verdicts and installation evidence live outside the tracked release tree. The security
+decision at `.scratch/security-gate/<release-commit>/production.json` binds the audited tree
+and names the owner-approved exceptions for this Mac-only release.
 
 The owner approved the SEC-23 AI spend and rate cap waiver on 2026-11-21 for this release on
 his Mac. Tessera uses the account and model provider configured in pi. The waiver expires

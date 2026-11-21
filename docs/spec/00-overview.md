@@ -49,7 +49,7 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 - Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
   from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
 
-## Status (0.4.0, unreleased)
+## Status (0.4.0)
 
 Milestones M0–M9 are merged ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
 

@@ -7,7 +7,7 @@ crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and AI requests
 [pi](https://pi.dev). It reads and writes Notepad++'s settings, themes, user-defined languages,
 shortcuts, macros and sessions, and edits, searches and converts encodings as Notepad++ does.
 
-## What it does today (0.4.0, unreleased)
+## What it does today (0.4.0)
 
 - **Commands:** 475 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 417
   by Tessera code that follows Notepad++'s source). The other 5 are shown disabled with their
@@ -36,7 +36,8 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
   sessions, and App Intents and a Services entry open text in Tessera; the AI panel asks pi, and
   an opt-in agent mode lets pi read and propose edits to open documents
   ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)).
-- Nothing reaches the network unless you ask pi or open a link.
+- Tessera keeps editing and search local. Asking pi, opening a link or launching a command can
+  contact an external service.
 
 The [changelog](CHANGELOG.md) lists the changes and the known gaps; the
 [roadmap](docs/spec/15-roadmap.md) lists the milestones.

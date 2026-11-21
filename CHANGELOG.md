@@ -4,7 +4,7 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
-## 0.4.0 — unreleased
+## 0.4.0 — 2026-11-21
 
 Milestones M1 to M9 of the [roadmap](docs/spec/15-roadmap.md) on top of 0.3.0's walking skeleton,
 merged on `feat/integration` with review rounds against Codex. Counts, from the generated docs:
@@ -339,8 +339,8 @@ The reviews of this release (Codex rounds 1–5; chapter 01's threat model) drov
 - **Install Command Line Tool** writes only at the place the save panel picked and replaces only
   that entry, never a folder or what a link points to.
 - **Dependency advisories.** Each RustSec advisory in `Cargo.lock` has a recorded verdict; none
-  is reachable. `SECURITY.md` and `docs/security/data-at-rest.md` describe the Rust app; the
-  latter is pending the owner's sign-off.
+  is reachable. `SECURITY.md` and `docs/security/data-at-rest.md` describe the Rust app. The
+  owner approved the data disclosure for the release on his Mac.
 - `tessera-cli run` performs only commands that stay inside the editor, so Exit is refused.
   `shortcuts.xml` is trusted by its HMAC in `config.xml`, and a command runs from bytes rechecked
   right before the run.
@@ -401,9 +401,9 @@ Other gaps:
 - A system read-only file cannot be told apart from Tessera's read-only, so Read-Only is not
   greyed for it; macOS menus cannot check a submenu, so the parents Notepad++ checks carry no
   mark (CMD-STATE-1, CMD-CHECK-1).
-- Some menu items stay enabled where Notepad++ greys them: Go to Matching Brace and Select All
-  In-between off a brace, and Change History's three items with both change-history displays
-  off. Copy is not kept enabled while the Find window's field has the focus (CMD-STATE-1).
+- Go to Matching Brace and Select All In-between stay enabled when large-file mode skips brace
+  matching. Copy is not kept enabled while the Find field has focus. A pasteboard change made in
+  another app is picked up at the next caret move or activation (CMD-STATE-1).
 - The first window always opens on the primary display, since `AppPosition` names no display.
 - Under `multiInst`, Tessera writes one `session.xml` from every window, where Notepad++'s later
   instances write none. Under `multiInst` 1, a session loaded into an empty window is not written
