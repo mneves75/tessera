@@ -100,6 +100,13 @@ pub struct HideLinks;
 
 impl gpui::Global for HideLinks {}
 
+/// Tessera (07-panels, FAW-MENU-2): appends Notepad++'s FileBrowser entries to an entry's menu,
+/// given the entry's absolute path, whether it is a root and whether it is a folder
+/// (`fileBrowser.cpp:400-448`).
+pub struct ExtraMenu(pub std::rc::Rc<dyn Fn(ContextMenu, &Path, bool, bool) -> ContextMenu>);
+
+impl gpui::Global for ExtraMenu {}
+
 const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
 
 struct VisibleEntriesForWorktree {
@@ -1191,6 +1198,8 @@ impl ProjectPanel {
                 (has_git_repo, has_history)
             };
 
+            let abs_path = worktree.absolutize(&entry.path);
+            let extra = cx.try_global::<ExtraMenu>().map(|extra| extra.0.clone());
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
@@ -1206,13 +1215,9 @@ impl ProjectPanel {
                     } else {
                         // Tessera (FAW-MOVE-1): no New File or New Folder; Notepad++'s
                         // FileBrowser creates no entry (fileBrowser.cpp:400-448).
+                        // Tessera (FAW-MENU-2): no Reveal in Finder here; ExtraMenu adds
+                        // Notepad++'s Explorer here in its place.
                         menu.when(is_local, |menu| {
-                                menu.action(
-                                    ui::utils::reveal_in_file_manager_label(is_remote),
-                                    Box::new(RevealInFileManager),
-                                )
-                            })
-                            .when(is_local, |menu| {
                                 menu.action("Open in Default App", Box::new(OpenWithSystem))
                             })
                             // Tessera (FAW-MENU-1): no Open in Terminal; Tessera links no terminal.
@@ -1301,6 +1306,11 @@ impl ProjectPanel {
                                 menu.separator()
                                     .action("Expand All", Box::new(ExpandAllEntries))
                                     .action("Collapse All", Box::new(CollapseAllEntries))
+                            })
+                            // Tessera (FAW-MENU-2): Notepad++'s FileBrowser entries.
+                            .map(|menu| match &extra {
+                                Some(extra) => extra(menu, &abs_path, is_root, is_dir),
+                                None => menu,
                             })
                     }
                 })
