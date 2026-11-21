@@ -67,10 +67,13 @@ applies it as `loadCommandlineParams` does (`NppBigSwitch.cpp:946-963`): folders
 open their files, the one session file loads, and with `-openFoldersAsWorkspace` nothing opens,
 as a running Notepad++ drops the names `loadCommandlineParams` returns (only a starting one
 launches the panel). `-fullReadOnly`, `-fullReadOnlySavingForbidden` and `-monitoringMode` are
-not sent to a running app; they go to the app `tessera-cli` starts (`Launch::modes`). `-z` and
+not sent to a running app; they go to the app `tessera-cli` starts (`Launch::modes`), and so
+does `-openFoldersAsWorkspace` with its folders (`Launch::workspace`), so a started app launches
+Folder as Workspace as a first Notepad++ instance does. `-z` and
 `-notepadStyleCmdline` are read in the CLI before anything is sent, as `winmain.cpp:712-718`
 reads them in the sending process. `-ro` applies only to the named files the request opened.
-Tests: `the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them`, and the app's
+Tests: `the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them`,
+`a_started_app_gets_open_folders_as_workspace_with_the_folders`, and the app's
 `a_folder_or_a_wildcard_opens_the_files_it_matches`, `more_than_two_hundred_files_are_asked_about`,
 `udl_and_monitor_apply_to_the_files_named` and
 `a_running_app_loads_a_session_file_and_opens_no_folder`.

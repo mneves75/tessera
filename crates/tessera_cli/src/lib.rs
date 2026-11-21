@@ -134,7 +134,7 @@ pub enum Parsed {
 }
 
 /// The options for an app this CLI starts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     /// `-nosession` (`winmain.cpp:345, 733`): the started app neither loads the last session nor
     /// saves it at exit (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`). A running
@@ -142,6 +142,10 @@ pub struct Launch {
     pub no_session: bool,
     /// Passed on to the started app; a running one never reads them.
     pub modes: Modes,
+    /// `-openFoldersAsWorkspace` with its folders: a started app launches Folder as Workspace
+    /// with them (`Notepad_plus_Window.cpp:330-336`); a running one opens nothing
+    /// (`NppBigSwitch.cpp:962`).
+    pub workspace: Vec<PathBuf>,
 }
 
 /// How the CLI at `me` starts the app (`app` is `TESSERA_APP`): that program, else the bundle the
@@ -161,7 +165,10 @@ pub fn start_command(
         (None, Some(bundle)) => {
             let mut open = Command::new("/usr/bin/open");
             open.arg("-g").arg("-a").arg(bundle);
-            if launch.no_session || launch.modes.args().next().is_some() {
+            if launch.no_session
+                || launch.modes.args().next().is_some()
+                || !launch.workspace.is_empty()
+            {
                 open.arg("--args");
             }
             open
@@ -172,6 +179,11 @@ pub fn start_command(
         command.arg("-nosession");
     }
     command.args(launch.modes.args());
+    if !launch.workspace.is_empty() {
+        command
+            .arg("-openFoldersAsWorkspace")
+            .args(&launch.workspace);
+    }
     command
 }
 
@@ -280,6 +292,9 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
     }
     if wait && paths.is_empty() {
         return Err("wait needs at least one file".into());
+    }
+    if opening.folders_as_workspace {
+        launch.workspace = paths.clone();
     }
     Ok((
         Request::Open {
@@ -786,7 +801,7 @@ mod tests {
         };
         let cli = Path::new("/A/Tessera.app/Contents/MacOS/tessera-cli");
         assert_eq!(
-            words(&start_command(quiet, cli, None)),
+            words(&start_command(quiet.clone(), cli, None)),
             [
                 "/usr/bin/open",
                 "-g",
@@ -802,11 +817,15 @@ mod tests {
         );
         let bare = Path::new("/build/debug/tessera-cli");
         assert_eq!(
-            words(&start_command(quiet, bare, None)),
+            words(&start_command(quiet.clone(), bare, None)),
             ["/build/debug/tessera", "-nosession"]
         );
         assert_eq!(
-            words(&start_command(quiet, bare, Some("/x/tessera".into()))),
+            words(&start_command(
+                quiet.clone(),
+                bare,
+                Some("/x/tessera".into())
+            )),
             ["/x/tessera", "-nosession"]
         );
         assert_eq!(
@@ -877,6 +896,25 @@ mod tests {
                 "-monitoringMode"
             ]
         );
+    }
+
+    /// `-openFoldersAsWorkspace` (`winmain.cpp:356, 739`): an app the CLI starts reads it from
+    /// its own command line with the folders, as a first Notepad++ instance does
+    /// (`Notepad_plus_Window.cpp:330-336`); a running one is only sent the request.
+    #[test]
+    fn a_started_app_gets_open_folders_as_workspace_with_the_folders() {
+        let started = launch(&["-openFoldersAsWorkspace", "d", "/e"]);
+        let cli = Path::new("/build/debug/tessera-cli");
+        let words: Vec<_> = start_command(started, cli, None)
+            .get_args()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(words, ["-openFoldersAsWorkspace", "/work/d", "/e"]);
+        let plain: Vec<_> = start_command(launch(&["d"]), cli, None)
+            .get_args()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert!(plain.is_empty(), "{plain:?}");
     }
 
     #[test]
