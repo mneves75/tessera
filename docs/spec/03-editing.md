@@ -705,6 +705,37 @@ display, since AppPosition names no display. Notepad++'s `-x`/`-y` launch option
 Tests: `app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`,
 npp_core's `app_position_is_read_and_written`, `a_frame_off_every_screen_moves_to_the_nearest`.
 
+## Document switcher (VIEW-SWITCH-1)
+
+Switch to Next Document and Switch to Previous Document, Ctrl+Tab and Ctrl+Shift+Tab
+(`IDC_NEXT_DOC`, `IDC_PREV_DOC`, `Parameters.cpp:356-357`; `NppCommands.cpp:4037-4068`), do
+nothing with one tab in the visible views. Preferences' "Enable document switcher" (`TaskList`)
+and "Enable MRU behaviour" (`MRU`, both on by default, `Parameters.cpp:6301-6308`) decide:
+
+- `TaskList` off: `activateNextDoc` (`Notepad_plus.cpp:4397-4422`) activates the current view's
+  next or previous tab; past its end the other view's first tab when that view is visible, before
+  its start the other view's last, otherwise it wraps in the view.
+- `TaskList` on: the document switcher (`TaskListDlg`) lists the current view's tabs, then the
+  other view's (`getTaskListInfo`, `Notepad_plus.cpp:6018-6042`). With `MRU` they are sorted by
+  last use, most recent first, and the current row is the first; without it the current row is
+  the active tab (`NppBigSwitch.cpp:1322-1362`). The list opens one row past the current one, or
+  before it for Ctrl+Shift+Tab, wrapping (`TaskListDlg.cpp:82-88`). While Ctrl is held, Tab and
+  Shift+Tab move the selection (`TaskList.cpp:279-289`); releasing Ctrl activates the selected row
+  (`:239-244`, `TaskListDlg.cpp:194-201`), as a click does; Escape dismisses it.
+- `MRU` also decides which tab a close activates (CLOSE rule 5).
+
+Tessera (`commands/switcher.rs`, `npp_core::doc_switch`): the chord is ⌃Tab, since ⌘Tab is the
+app switcher (CMD-MAC-2). The current view is the active pane, the other views the window's other
+panes; last use is Zed's pane activation history, one counter for every pane. The switcher is a
+modal list of full paths (the untitled tab's name otherwise) with `*` on unsaved ones; releasing
+⌃ and ⌘ picks, ↑ and ↓ move, Return picks, and the window losing focus dismisses it, as
+Notepad++ dismisses it on activation. Zed's own `tab_switcher` was not used: it is a fuzzy picker
+in last-use order only, one pane or all panes merged by path, with no tab-order mode. `MRU` sets
+Zed's `tabs.activate_on_close` (`history`, or `neighbour` when off). Tests:
+`commands::switcher::tests::the_task_list_opens_in_mru_order_and_picks`,
+`without_the_task_list_ctrl_tab_goes_to_the_next_tab`, `preferences::tests::mru_chooses_the_tab_a_close_activates`,
+npp_core's `next_doc_crosses_into_the_other_view`, `the_switcher_lists_both_views_in_tab_or_mru_order`.
+
 ## Synchronized views (VIEW-SYNC-1)
 
 View › Synchronize Vertical Scrolling and Synchronize Horizontal Scrolling (`IDM_VIEW_SYNSCROLLV`,

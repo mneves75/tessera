@@ -1999,11 +1999,11 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "TaskList",
-        "kept, no effect on macOS: no Ctrl+Tab document switcher",
+        "applied: Ctrl+Tab and Ctrl+Shift+Tab (⌃Tab on macOS) open the document switcher of both views when `yes`, else activate the next or previous tab (VIEW-SWITCH-1, `NppCommands.cpp:4037-4068`; `the_task_list_opens_in_mru_order_and_picks`, `without_the_task_list_ctrl_tab_goes_to_the_next_tab`)",
     ),
     (
         "MRU",
-        "kept, no effect on macOS: no Ctrl+Tab document switcher",
+        "applied: the document switcher lists by last use, opening on the document used before, and a close activates the view's most recently used tab; `no` lists in tab order and a close activates the neighbour (VIEW-SWITCH-1, `NppBigSwitch.cpp:1344-1362`, `Notepad_plus.cpp:4995-5020`; `the_task_list_opens_in_mru_order_and_picks`, `mru_chooses_the_tab_a_close_activates`)",
     ),
     (
         "URL",

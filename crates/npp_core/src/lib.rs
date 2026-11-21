@@ -21,6 +21,7 @@ pub mod dark_mode;
 pub mod date_time;
 pub mod doc;
 pub mod doc_list;
+pub mod doc_switch;
 pub mod file_browser;
 pub mod file_state;
 pub mod formats;

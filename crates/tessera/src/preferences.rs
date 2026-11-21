@@ -470,6 +470,14 @@ fn tab_and_status_bars(config: &Config, content: &mut settings::SettingsContent)
     });
     content.status_bar.get_or_insert_default().show =
         Some(field(config, "StatusBar", None) != "hide");
+    // `MRU`: closing the active tab activates the view's most recently used other tab, else
+    // its neighbour (`Notepad_plus.cpp:4995-5020`; VIEW-SWITCH-1).
+    content.tabs.get_or_insert_default().activate_on_close =
+        Some(if field(config, "MRU", None) == "no" {
+            settings::ActivateOnClose::Neighbour
+        } else {
+            settings::ActivateOnClose::History
+        });
 }
 
 /// Whether `config.xml`'s `StatusBar` shows the status bar; leaving Post-It gives it back only then.
@@ -672,6 +680,24 @@ mod tests {
             .1,
             Some(Hidden)
         );
+    }
+
+    /// `Notepad_plus.cpp:4995-5020`: `MRU` on, closing the active tab goes to the most recently
+    /// used one; off, to the tab now at its index.
+    #[test]
+    fn mru_chooses_the_tab_a_close_activates() {
+        let read = |raw: Option<&str>| {
+            let mut config = Config::default();
+            if let Some(raw) = raw {
+                config.set("MRU", None, raw);
+            }
+            let mut content = settings::SettingsContent::default();
+            tab_and_status_bars(&config, &mut content);
+            content.tabs.and_then(|tabs| tabs.activate_on_close)
+        };
+        use settings::ActivateOnClose::{History, Neighbour};
+        assert_eq!(read(None), Some(History));
+        assert_eq!(read(Some("no")), Some(Neighbour));
     }
 
     #[test]
