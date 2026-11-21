@@ -91,7 +91,7 @@ fn record(window: &Window, cx: &mut App) {
         WindowBounds::Fullscreen(frame) | WindowBounds::Maximized(frame) => (frame, true),
         WindowBounds::Windowed(frame) if window.is_maximized() => (
             // A zoomed window's own frame is the screen's; its normal frame is the last one.
-            previous.map_or(frame, |previous| bounds_of(previous)),
+            previous.map_or(frame, bounds_of),
             true,
         ),
         WindowBounds::Windowed(frame) => (frame, false),
