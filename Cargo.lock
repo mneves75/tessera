@@ -10000,6 +10000,7 @@ dependencies = [
 name = "tessera_cli"
 version = "0.4.0"
 dependencies = [
+ "hex",
  "libc",
  "serde",
  "serde_json",

@@ -97,6 +97,10 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             })
         }),
         Request::Run { command } => cx.update(|cx| run(&command, cx)),
+        Request::Untitled { bytes } => match untitled(bytes, app_state, cx).await {
+            Ok(()) => Reply::default(),
+            Err(error) => Reply::refused(format!("{error:#}")),
+        },
         Request::Open {
             paths,
             line,
@@ -168,6 +172,63 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             Reply::default()
         }
     }
+}
+
+/// `tessera -` (MAC-CLI-1, fixture MAC-06): standard input becomes a new untitled document of
+/// the front window, or of a new one, decoded as a file's bytes are (`doc::load` with the
+/// documents' load options, ENC-LOAD-3) and unsaved, as a snapshot's draft is put back. Bytes no
+/// file could load as text are refused before any document opens.
+async fn untitled(
+    bytes: Vec<u8>,
+    app_state: Arc<AppState>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    let loaded = cx.update(|cx| {
+        let options = crate::documents::global(cx).map_or_else(
+            || crate::documents::load_options(npp_core::doc::Encoding::Undecided),
+            |documents| documents.load_options(npp_core::doc::Encoding::Undecided),
+        );
+        npp_core::doc::load(&bytes, &options)
+    });
+    let loaded = loaded
+        .map_err(|error| anyhow::anyhow!("standard input cannot be opened as text: {error}"))?;
+    let creating = match cx.update(|cx| front_window(cx)) {
+        Some(window) => window.update(cx, |multi, window, cx| {
+            window.activate_window();
+            multi.workspace().update(cx, |workspace, cx| {
+                Editor::new_in_workspace(workspace, window, cx)
+            })
+        })?,
+        None => {
+            let (creating_tx, creating_rx) = futures::channel::oneshot::channel();
+            cx.update(|cx| {
+                workspace::open_new(
+                    OpenOptions::default(),
+                    app_state,
+                    cx,
+                    move |w, window, cx| {
+                        creating_tx
+                            .send(Editor::new_in_workspace(w, window, cx))
+                            .ok();
+                    },
+                )
+            })
+            .await?;
+            creating_rx.await?
+        }
+    };
+    let editor = creating.await?;
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    cx.update(|cx| {
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+        let (Some(buffer), Some(documents)) = (buffer, crate::documents::global(cx)) else {
+            anyhow::bail!("the new document has no buffer");
+        };
+        documents.restore_draft(&buffer, loaded.text, loaded.format, cx);
+        Ok(())
+    })
 }
 
 type Opened = (AnyWindowHandle, Vec<Entity<Editor>>, Vec<String>);
@@ -837,6 +898,78 @@ mod tests {
                 .map(|(name, _)| name)
                 .collect()
         })
+    }
+
+    /// MAC-06: `… | tessera -` opens standard input as a new untitled document, unsaved, decoded
+    /// as a file's bytes are: a UTF-16 LE BOM and mixed breaks come back as the file's format and
+    /// its own breaks. Bytes that cannot be text are refused and open nothing.
+    #[gpui::test]
+    async fn standard_input_opens_as_an_unsaved_untitled_document(cx: &mut TestAppContext) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"first\n", cx).await;
+        let before = open_names(cx);
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend("h\r\ni\nj".encode_utf16().flat_map(u16::to_le_bytes));
+        let r = reply(Request::Untitled { bytes }, cx).await;
+        assert_eq!(r.error, None);
+        let added: Vec<String> = open_names(cx)
+            .into_iter()
+            .filter(|name| !before.contains(name))
+            .collect();
+        let [name] = &added[..] else {
+            panic!("one new document: {added:?}");
+        };
+        assert!(name.starts_with("new "), "{name}");
+        let buffer = window
+            .read_with(cx, |multi, cx| {
+                let editor = multi.workspace().read(cx).active_item_as::<Editor>(cx);
+                editor
+                    .expect("editor")
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+            })
+            .expect("window")
+            .expect("the new document is active");
+        let (dirty, format) = cx.update(|cx| {
+            let documents = crate::documents::global(cx).expect("documents");
+            (
+                buffer.read(cx).has_unsaved_edits(),
+                documents.format(buffer.entity_id()),
+            )
+        });
+        assert!(dirty, "piped text is unsaved");
+        let format = format.expect("a format");
+        assert_eq!(format.mode, npp_core::doc::UniMode::Utf16Le);
+        assert_eq!(format.eol, Some(npp_core::doc::Eol::Windows));
+        let text = reply(Request::Text { path: name.into() }, cx).await;
+        assert_eq!(text.text.as_deref(), Some("h\r\ni\nj"));
+
+        let before = open_names(cx);
+        let r = reply(
+            Request::Untitled {
+                bytes: vec![0xEF, 0xBB, 0xBF, 0xFF],
+            },
+            cx,
+        )
+        .await;
+        let error = r.error.expect("invalid UTF-8 after a BOM is refused");
+        assert!(error.contains("standard input"), "{error}");
+        assert_eq!(open_names(cx), before, "a refusal opens nothing");
+
+        let r = reply(Request::Untitled { bytes: Vec::new() }, cx).await;
+        assert_eq!(r.error, None);
+        let list = reply(Request::List, cx).await;
+        let added: Vec<&Document> = list
+            .documents
+            .iter()
+            .filter(|d| !before.contains(&d.name))
+            .collect();
+        assert!(
+            matches!(&added[..], [d] if !d.dirty && d.name.starts_with("new ")),
+            "empty input opens one clean new document: {added:?}"
+        );
     }
 
     /// VIEW-OPEN-1.2 (`NppIO.cpp:364-396`): `tessera-cli open` of a path that names no file, in a

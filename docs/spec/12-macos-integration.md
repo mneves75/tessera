@@ -129,8 +129,20 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   and an unknown flag is ignored, as Notepad++ ignores it.
 - With no app answering, the tool starts the bundle it sits in (`open -g -a`) or the `tessera`
   binary beside it, and waits up to 60 s for the socket.
-- Not yet: standard input as an untitled buffer (fixture MAC-06), the install menu item and
-  `tessera.1`. The symlink is never installed system-wide by Tessera.
+- `tessera -` (alone; anything after it is refused) reads standard input, at most 8 MiB: one
+  byte more is refused, naming the limit, and nothing opens. The bytes become a new untitled
+  document of the front window, or of a new one, decoded as a file's bytes are (`doc::load` with
+  the documents' load options, ENC-LOAD-3: BOM, uchardet unless `DetectEncoding` is off, the
+  UTF-8 check, the default code page; the first break's ending is the EOL mode and the others are
+  kept), and unsaved, as a snapshot's draft is put back (`Documents::restore_draft`). Bytes no
+  file could load as text (invalid UTF-8 after a BOM, malformed UTF-16) are refused before any
+  document opens. Empty input opens an empty, clean new document. A `-` among files, or after
+  `open`, is still a file named `-`. The bytes travel as hex in the one request line, whose
+  bound is twice the limit plus 1 MiB (fixture MAC-06, tests `a_lone_dash_reads_standard_input`,
+  `standard_input_past_the_cap_is_refused`, `standard_input_at_the_cap_reaches_the_app`,
+  `standard_input_opens_as_an_unsaved_untitled_document`).
+- Not yet: the install menu item and `tessera.1`. The symlink is never installed system-wide by
+  Tessera.
 - Tests: `crates/tessera_cli` (parsing, 0600 socket, stale socket, a file or link at the path and
   an open or linked folder refused, a folder swapped in after the check keeps its entry, a client
   that never reads, the reply-writer cap, refusals, start), and
