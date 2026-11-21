@@ -3011,6 +3011,11 @@ async fn a_twin_adopting_a_reload_leaves_the_other_bound(cx: &mut TestAppContext
 /// the clean buffer writes the same bytes as K. The text does not change, so the reload is
 /// adopted, but its binding is older than the save's and must not replace it: the next save
 /// lands.
+///
+/// Zed's watcher sees the save's write under the clean buffer and reloads A again
+/// (`buffer.rs:1809`) on a thread the executor does not drive. Its read waits before the door
+/// until A is edited, so it files no read while the reload's are counted, and cannot rebind A to
+/// K before the next save; once released, the edit makes Zed abandon it.
 #[gpui::test]
 async fn a_reload_read_before_a_save_does_not_rebind_over_it(cx: &mut TestAppContext) {
     let (_app_state, _window, project) = window(cx).await;
@@ -3032,12 +3037,13 @@ async fn a_reload_read_before_a_save_does_not_rebind_over_it(cx: &mut TestAppCon
     run_until(cx, |_| decode.reached() >= 1);
     let before = documents.1.handled();
     let save = project.update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    let watcher = gate::hold_reads(&p);
     // The save's write waits on the door the held read holds; it lands before the main thread
     // runs again, so before the reload is adopted.
     decode.open();
     door_handled(&documents, before, 1);
     save.await.expect("the save lands as K");
-    reload.await.ok();
+    reload.await.expect("the reload is adopted");
     cx.run_until_parked();
     assert_eq!(documents.pending_reloads(), 0, "the reload was adopted");
 
@@ -3045,6 +3051,8 @@ async fn a_reload_read_before_a_save_does_not_rebind_over_it(cx: &mut TestAppCon
         let end = a.len();
         a.edit([(end..end, "two\n")], None, cx);
     });
+    watcher.open();
+    run_until(cx, |cx| !a.read_with(cx, |a, _| a.is_reloading()));
     project
         .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
         .await

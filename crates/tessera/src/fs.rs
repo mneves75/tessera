@@ -1586,6 +1586,11 @@ pub(crate) mod gate {
         held(path, &[Call::Write])
     }
 
+    /// Holds only the reads of `path`, before the door's lock: writes still land meanwhile.
+    pub fn hold_reads(path: &Path) -> Held {
+        held(path, &[Call::Read])
+    }
+
     /// Holds reads of `path` after their bytes are read and before the registry decodes them.
     pub fn hold_decodes(path: &Path) -> Held {
         held(path, &[Call::Decode])
