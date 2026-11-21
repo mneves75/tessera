@@ -4116,7 +4116,7 @@ impl Workspace {
     #[allow(clippy::type_complexity)]
     pub fn open_paths(
         &mut self,
-        mut abs_paths: Vec<PathBuf>,
+        abs_paths: Vec<PathBuf>,
         options: OpenOptions,
         pane: Option<WeakEntity<Pane>>,
         window: &mut Window,
@@ -4124,14 +4124,16 @@ impl Workspace {
     ) -> Task<Vec<Option<anyhow::Result<Box<dyn ItemHandle>>>>> {
         let fs = self.app_state.fs.clone();
 
-        let caller_ordered_abs_paths = abs_paths.clone();
-
         // Sort the paths to ensure we add worktrees for parents before their children.
-        abs_paths.sort_unstable();
+        // Tessera: the files load at once, but their tabs are added, and the results given, in
+        // the caller's order, as Notepad++ opens them (VIEW-OPEN-1 rule 5).
+        let mut sorted: Vec<usize> = (0..abs_paths.len()).collect();
+        sorted.sort_by(|&a, &b| abs_paths[a].cmp(&abs_paths[b]));
         cx.spawn_in(window, async move |workspace, cx| {
-            let mut tasks = Vec::with_capacity(abs_paths.len());
+            let mut loads: Vec<Option<Task<_>>> = abs_paths.iter().map(|_| None).collect();
 
-            for abs_path in &abs_paths {
+            for index in sorted {
+                let abs_path = &abs_paths[index];
                 let visible = match options.visible.as_ref().unwrap_or(&OpenVisible::None) {
                     OpenVisible::All => Some(true),
                     OpenVisible::None => Some(false),
@@ -4190,30 +4192,43 @@ impl Workspace {
                         // We'll select/reveal a deterministic final entry after all paths finish opening.
                         None
                     } else {
-                        Some(
-                            workspace
-                                .update_in(cx, |workspace, window, cx| {
-                                    workspace.open_path(
-                                        project_path,
-                                        pane,
-                                        options.focus.unwrap_or(true),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .ok()?
-                                .await,
-                        )
+                        let (destination, load) = workspace
+                            .update_in(cx, |workspace, window, cx| {
+                                let destination = workspace.open_destination(pane, cx);
+                                (
+                                    destination,
+                                    workspace.load_path(project_path.clone(), window, cx),
+                                )
+                            })
+                            .ok()?;
+                        Some((destination, project_path, load.await))
                     }
                 });
-                tasks.push(task);
+                loads[index] = Some(task);
             }
 
-            let results = futures::future::join_all(tasks).await;
+            let mut results = Vec::with_capacity(loads.len());
+            for load in loads.into_iter().flatten() {
+                let result = match load.await {
+                    None => None,
+                    Some((_, _, Err(error))) => Some(Err(error)),
+                    Some((destination, project_path, Ok(loaded))) => Some(Self::add_loaded_path(
+                        &workspace,
+                        destination,
+                        project_path,
+                        loaded,
+                        options.focus.unwrap_or(true),
+                        false,
+                        true,
+                        cx,
+                    )),
+                };
+                results.push(result);
+            }
 
             // Determine the winner using the fake/abstract FS metadata, not `Path::is_dir`.
             let mut winner: Option<(PathBuf, bool)> = None;
-            for abs_path in caller_ordered_abs_paths.into_iter().rev() {
+            for abs_path in abs_paths.into_iter().rev() {
                 if let Some(Some(metadata)) = fs.metadata(&abs_path).await.log_err() {
                     if !metadata.is_dir {
                         winner = Some((abs_path, false));
@@ -5175,6 +5190,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+        let destination = self.open_destination(pane, cx);
+        let workspace = self.weak_self.clone();
+        let project_path = path.into();
+        let task = self.load_path(project_path.clone(), window, cx);
+        window.spawn(cx, async move |cx| {
+            let loaded = task.await?;
+            Self::add_loaded_path(
+                &workspace,
+                destination,
+                project_path,
+                loaded,
+                focus_item,
+                allow_preview,
+                activate,
+                cx,
+            )
+        })
+    }
+
+    /// Tessera: the pane `open_path_preview` asks for, and whether an open item may be revealed
+    /// in another, taken before the load as upstream takes them.
+    fn open_destination(
+        &self,
+        pane: Option<WeakEntity<Pane>>,
+        cx: &App,
+    ) -> (WeakEntity<Pane>, bool) {
         let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
         let requested_pane = pane.unwrap_or_else(|| {
             self.last_active_center_pane.clone().unwrap_or_else(|| {
@@ -5184,43 +5225,52 @@ impl Workspace {
                     .downgrade()
             })
         });
+        (requested_pane, reveal_if_open)
+    }
 
-        let workspace = self.weak_self.clone();
-        let project_path = path.into();
-        let task = self.load_path(project_path.clone(), window, cx);
-        window.spawn(cx, async move |cx| {
-            let (project_entry_id, build_item) = task.await?;
-            let pane = if reveal_if_open {
-                workspace
-                    .read_with(cx, |workspace, cx| {
-                        workspace.pane_containing_project_item(
-                            &requested_pane,
-                            project_entry_id,
-                            &project_path,
-                            cx,
-                        )
-                    })
-                    .ok()
-                    .flatten()
-                    .map(|pane| pane.downgrade())
-                    .unwrap_or(requested_pane)
-            } else {
-                requested_pane
-            };
+    /// Tessera: `open_path_preview`'s step after the load, apart so `open_paths` can load its
+    /// files at once and add their tabs in the order given (VIEW-OPEN-1 rule 5).
+    #[allow(clippy::too_many_arguments)]
+    fn add_loaded_path(
+        workspace: &WeakEntity<Self>,
+        (requested_pane, reveal_if_open): (WeakEntity<Pane>, bool),
+        project_path: ProjectPath,
+        (project_entry_id, build_item): (Option<ProjectEntryId>, WorkspaceItemBuilder),
+        focus_item: bool,
+        allow_preview: bool,
+        activate: bool,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<Box<dyn ItemHandle>> {
+        let pane = if reveal_if_open {
+            workspace
+                .read_with(cx, |workspace, cx| {
+                    workspace.pane_containing_project_item(
+                        &requested_pane,
+                        project_entry_id,
+                        &project_path,
+                        cx,
+                    )
+                })
+                .ok()
+                .flatten()
+                .map(|pane| pane.downgrade())
+                .unwrap_or(requested_pane)
+        } else {
+            requested_pane
+        };
 
-            pane.update_in(cx, |pane, window, cx| {
-                pane.open_item(
-                    project_entry_id,
-                    project_path,
-                    focus_item,
-                    allow_preview,
-                    activate,
-                    None,
-                    window,
-                    cx,
-                    build_item,
-                )
-            })
+        pane.update_in(cx, |pane, window, cx| {
+            pane.open_item(
+                project_entry_id,
+                project_path,
+                focus_item,
+                allow_preview,
+                activate,
+                None,
+                window,
+                cx,
+                build_item,
+            )
         })
     }
 

@@ -110,6 +110,17 @@ arrives unpinned at the end of the other view's tab bar. Tests:
 3. If the target view has exactly one tab and its buffer is untitled and not dirty, the opened
    buffer takes that tab and the untitled buffer is closed (`Notepad_plus.cpp:4931–4952`).
 4. Opening a session file or workspace file from the open path is deferred to M6.
+5. Several files open one after another in the order given, each tab after the one before, and
+   the last is active: the command line (`loadCommandlineParams`, `Notepad_plus.cpp:7141-7146`),
+   File > Open's choice (`fileOpen`, `NppIO.cpp:2400-2404`) and a drop
+   (`Notepad_plus.cpp:4754-4766`) call `doOpen` per file in that order. Tessera loads the files
+   at once but adds their tabs in the order given, not in the order their loads finish
+   (`Workspace::open_paths`, vendored; portability ledger), for the launch, File > Open, Finder
+   (`application:openFiles:`), a drop on a pane and `tessera-cli open`. A file already open
+   keeps its tab where it is (rule 1). Tests: `the_launch_opens_the_files_in_the_order_given`,
+   `finder_opens_the_files_in_the_order_given`, `file_open_opens_the_files_in_the_order_chosen`,
+   `a_drop_opens_the_files_in_the_order_dropped` and
+   `tessera_cli_opens_the_files_in_the_order_given` (`open_order_tests.rs`).
 
 Files reach this path from File > Open, the Dock, Finder (Open With, drag onto the icon or window)
 and command-line arguments; all of them go through VIEW-OPEN-1.

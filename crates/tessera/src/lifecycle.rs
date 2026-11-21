@@ -2002,8 +2002,8 @@ mod tests {
         }
 
         /// Waits for each file's tab, then orders the view's tabs as `order` (indexes into
-        /// `paths`) with Move Tab Backward (`Pane::swap_item_left`). Zed's `open_paths` adds a
-        /// tab when its file has loaded, so the opening leaves the tabs in no fixed order.
+        /// `paths`) with Move Tab Backward (`Pane::swap_item_left`), for an order other than
+        /// the one the files were opened in (VIEW-OPEN-1 rule 5).
         fn tabs_in(&self, order: &[usize], cx: &mut TestAppContext) {
             let window = cx
                 .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
