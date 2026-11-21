@@ -110,16 +110,30 @@ open their files, the one session file loads, and with `-openFoldersAsWorkspace`
 as a running Notepad++ drops the names `loadCommandlineParams` returns (only a starting one
 launches the panel). Every flag a first Notepad++ reads from its own command line and
 `CmdLineParamsDTO` does not carry is not sent to a running app (`winmain.cpp:883-940` sends the
-DTO and the file names only); it goes to the app `tessera-cli` starts, as given and in order
-(`Launch::args`): `-multiInst`, `-noPlugin`, `-notabbar`, `-systemtray`, `-loadingTime`,
-`--help`, `-alwaysOnTop`, `-fullReadOnly`, `-fullReadOnlySavingForbidden`, `-monitoringMode`,
-`-x`, `-y`, `-L`, `-titleAdd=`, `-settingsDir=`, `-qn=`, `-qt=`, `-qf=` and `-qSpeed`
-(`winmain.cpp:722-791`). `-settingsDir=` and `-qf=` are made absolute against the CLI's folder,
-their enclosing quotes stripped as the app strips them (a lone `"` leaves nothing, test
-`a_lone_quote_path_is_empty_as_the_app_reads_it`), since the started app runs in another folder and Notepad++ reads
-both against the folder it was started in (`winmain.cpp:323, 769-778`). So does
-`-openFoldersAsWorkspace` with its folders (`Launch::workspace`), so a started app launches
-Folder as Workspace as a first Notepad++ instance does. `-z` and
+DTO and the file names only): `-multiInst`, `-noPlugin`, `-notabbar`, `-systemtray`,
+`-loadingTime`, `--help`, `-alwaysOnTop`, `-fullReadOnly`, `-fullReadOnlySavingForbidden`,
+`-monitoringMode`, `-x`, `-y`, `-L`, `-titleAdd=`, `-settingsDir=`, `-qn=`, `-qt=`, `-qf=` and
+`-qSpeed` (`winmain.cpp:722-791`).
+
+With no app answering, `tessera-cli` starts one with the whole command line, as a first
+Notepad++ reads its own (`winmain.cpp:638-830`; `loadCommandlineParams`,
+`Notepad_plus.cpp:7098-7206`): the files and every flag Tessera reads, the ones above and the
+DTO's, in the order given (`Launch::args`), `-n 12` as `-n12`, `-z`'s rest as its one file, an
+unknown flag left out. The files, `-settingsDir=` and `-qf=` are made absolute against the CLI's
+folder, the last two with their enclosing quotes stripped as the app strips them (a lone `"`
+leaves nothing, test `a_lone_quote_path_is_empty_as_the_app_reads_it`), since the started app
+runs in another folder and Notepad++ reads them against the folder it was started in
+(`winmain.cpp:323, 769-778`). So the started app opens the files as its launch's own and
+applies their flags in its launch order (CLI-APP-1), and its quote is typed into a new document
+after them (CLI-APP-3), with `-openFoldersAsWorkspace` launching Folder as Workspace as a first
+Notepad++ instance does. The CLI then sends `launched` in place of the open
+(`tessera_cli::after_start`), which the app answers once its launch has opened its files and,
+for `wait`, once each of them is closed (`launch_flags::opened`): no second open races the
+launch, so the tab order and the quote are the same in every run (an open sent beside a started
+app's own launch lost the quote in 4 of 9 runs and moved the file's tab). Tests:
+`a_started_app_gets_the_files_and_how_they_open`, and the app's
+`a_started_app_types_the_quote_after_its_file`, which sends `launched` at ten points of the
+launch. `-z` and
 `-notepadStyleCmdline` are read in the CLI before anything is sent, as `winmain.cpp:712-718`
 reads them in the sending process. `-ro` applies only to the named files the request opened.
 Tests: `the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them`,

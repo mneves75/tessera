@@ -18,6 +18,8 @@ use workspace::{AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible};
 
 /// How often `wait` looks whether its documents are still open.
 const WAIT_POLL: Duration = Duration::from_millis(200);
+/// How often `launched` looks whether the launch has opened its files.
+const LAUNCH_POLL: Duration = Duration::from_millis(50);
 /// Notepad++'s default tab size, which `SCI_FINDCOLUMN` counts a tab to.
 pub(crate) const TAB: usize = 4;
 
@@ -211,20 +213,38 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                         .filter_map(|buffer| abs_path(&buffer, cx))
                         .collect()
                 });
-                loop {
-                    let still_open = cx.update(|cx| {
-                        open_documents(cx)
-                            .iter()
-                            .any(|(name, _)| names.iter().any(|path| Path::new(name) == path))
-                    });
-                    if !still_open {
-                        break;
-                    }
-                    cx.background_executor().timer(WAIT_POLL).await;
-                }
+                until_closed(&names, cx).await;
             }
             Reply::default()
         }
+        // The CLI started this app with the open's command line, which the launch opens.
+        Request::Launched { wait } => {
+            let names = loop {
+                if let Some(names) = cx.update(|cx| crate::commands::launch_flags::opened(cx)) {
+                    break names;
+                }
+                cx.background_executor().timer(LAUNCH_POLL).await;
+            };
+            if wait {
+                until_closed(&names, cx).await;
+            }
+            Reply::default()
+        }
+    }
+}
+
+/// Resolves once no document of `names` is open.
+async fn until_closed(names: &[PathBuf], cx: &mut AsyncApp) {
+    loop {
+        let still_open = cx.update(|cx| {
+            open_documents(cx)
+                .iter()
+                .any(|(name, _)| names.iter().any(|path| Path::new(name) == path))
+        });
+        if !still_open {
+            return;
+        }
+        cx.background_executor().timer(WAIT_POLL).await;
     }
 }
 
@@ -916,6 +936,121 @@ mod tests {
         )
         .await;
         assert!(r.error.is_some(), "{} is refused", missing.name);
+    }
+
+    /// Which step of the launch the CLI's request comes at, one per iteration of the test below.
+    static REQUEST_STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    const REQUEST_STEPS: [usize; 10] = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55];
+
+    /// `tessera-cli -nosession "-qt=quote and file 9" <file>` with no app running, as the
+    /// verifier ran it: the CLI starts the app with that command line and, once the socket
+    /// answers, sends its request, which may come at any point of the launch. A first Notepad++
+    /// opens its file, then types the quote into a new document after it
+    /// (`Notepad_plus_Window.cpp:323-327, 361-416`): one window, the file then "new 1" with the
+    /// whole quote, whenever the request comes.
+    #[gpui::test(iterations = 10)]
+    async fn a_started_app_types_the_quote_after_its_file(cx: &mut TestAppContext) {
+        let step = REQUEST_STEPS
+            [REQUEST_STEP.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % REQUEST_STEPS.len()];
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("started.txt");
+        std::fs::write(&file, b"started one\n").expect("seed");
+        const QUOTE: &str = "quote and file 9";
+
+        // The CLI: what it starts the app with, and what it sends once the socket answers.
+        let given = [
+            "-nosession".to_owned(),
+            format!("-qt={QUOTE}"),
+            file.display().to_string(),
+        ];
+        let tessera_cli::Parsed::Request(request, launch) =
+            tessera_cli::parse(&given, folder.path()).expect("parses")
+        else {
+            panic!("an open");
+        };
+        let started = tessera_cli::start_command(
+            launch,
+            Path::new("/x/tessera-cli"),
+            Some("/x/tessera".into()),
+        );
+        let argv = started
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned());
+        let request = tessera_cli::after_start(request, true);
+
+        // The app, as `main` launches it.
+        let line = npp_core::command_line::parse(argv);
+        let now = std::time::Instant::now();
+        cx.update(|cx| {
+            crate::commands::launch_flags::init(&line, now, cx);
+            crate::command_line::init(&line, cx);
+        });
+        let paths = crate::launch_paths(&line.files, folder.path());
+        let (tabs, named) = (crate::command_line::tabs(&line, &paths), paths);
+        let launch_state = app_state.clone();
+        let launched = cx.spawn(async move |mut cx| {
+            let (opening, files) = cx.update(|cx| {
+                crate::open_in_new_window_with(tabs, line.recursive, launch_state, cx)
+            });
+            opening.await.expect("the first window");
+            crate::commands::launch_flags::after_launch(now, now, named, files, Vec::new(), &mut cx)
+                .await;
+        });
+        let mut reply = None;
+        for at in 0..400 {
+            if at == step {
+                let (request, app_state) = (request.clone(), app_state.clone());
+                reply =
+                    Some(cx.spawn(async move |mut cx| handle(request, app_state, &mut cx).await));
+            }
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(launched.is_ready(), "the launch ended");
+        let reply = reply.expect("sent");
+        assert!(reply.is_ready(), "answered");
+        assert_eq!(reply.await.error, None);
+
+        let windows: Vec<_> = cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|w| w.downcast::<MultiWorkspace>())
+                .collect()
+        });
+        assert_eq!(windows.len(), 1, "one window (request at step {step})");
+        let tabs = windows[0]
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .items_of_type::<Editor>(cx)
+                    .map(|editor| {
+                        let buffer = editor
+                            .read(cx)
+                            .buffer()
+                            .read(cx)
+                            .as_singleton()
+                            .expect("one");
+                        let buffer = buffer.read(cx);
+                        (buffer.file().map(|_| ()).is_some(), buffer.text())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .expect("window");
+        assert_eq!(
+            tabs,
+            [
+                (true, "started one\n".to_owned()),
+                (false, QUOTE.to_owned())
+            ],
+            "the file, then the quote's document (request at step {step})"
+        );
     }
 
     /// `run` acts on the front window's active document when no Tessera window is key: nothing in

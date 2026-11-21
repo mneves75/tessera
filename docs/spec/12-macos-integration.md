@@ -137,7 +137,10 @@ below, where the user picks.
   Notepad++ (`getParamVal`, `winmain.cpp:229–243`); `-n 12` apart is also taken. `--` ends switches,
   and an unknown flag is ignored, as Notepad++ ignores it.
 - With no app answering, the tool starts the bundle it sits in (`open -g -a`) or the `tessera`
-  binary beside it, and waits up to 60 s for the socket.
+  binary beside it with the whole command line, files included (CLI-TOOL-1, `Launch::args`), as
+  a first Notepad++ reads its own, and waits up to 60 s for the socket; it then sends `launched`
+  in place of the open, answered once the launch has opened its files (and, for `wait`, once
+  they are closed), so the started app's own launch opens them and nothing races it.
 - `tessera -` (alone; anything after it is refused) reads standard input, at most 8 MiB: one
   byte more is refused, naming the limit, and nothing opens. The bytes become a new untitled
   document of the front window, or of a new one, decoded as a file's bytes are (`doc::load` with

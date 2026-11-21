@@ -30,9 +30,20 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // An app this CLI starts opens the request's files from its own command line, so the CLI
+    // then only waits on that launch (`tessera_cli::after_start`).
+    let mut started = false;
     let result = tessera_cli::socket_path()
-        .and_then(|path| tessera_cli::connect_or_start(&path, || start_app(launch), START_LIMIT))
-        .and_then(|stream| tessera_cli::call(stream, &request));
+        .and_then(|path| {
+            let start = || {
+                started = true;
+                start_app(launch)
+            };
+            tessera_cli::connect_or_start(&path, start, START_LIMIT)
+        })
+        .and_then(|stream| {
+            tessera_cli::call(stream, &tessera_cli::after_start(request.clone(), started))
+        });
     match result {
         Ok(reply) => {
             if let Some(error) = reply.error {

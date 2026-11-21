@@ -17,6 +17,8 @@ pub(crate) struct Launch {
     started: Instant,
     /// Set once [`after_launch`] is done: a plugin started later is not part of the launch.
     ended: bool,
+    /// The files the launch opened, once they have and their flags are applied (`opened`).
+    files: Option<Vec<PathBuf>>,
 }
 
 impl Global for Launch {}
@@ -27,7 +29,18 @@ pub(crate) fn init(line: &CommandLine, started: Instant, cx: &mut App) {
         line: line.clone(),
         started,
         ended: false,
+        files: None,
     });
+}
+
+/// The files the launch opened as tabs, once every one has loaded and taken the command line's
+/// flags (`loadCommandlineParams`, `Notepad_plus_Window.cpp:323-327`): none while that goes on,
+/// an empty list for a launch that ended without opening any, and for a run with no launch.
+pub(crate) fn opened(cx: &App) -> Option<Vec<PathBuf>> {
+    let Some(launch) = cx.try_global::<Launch>() else {
+        return Some(Vec::new());
+    };
+    launch.files.clone().or_else(|| launch.ended.then(Vec::new))
 }
 
 /// The run's command line; none in tests that do not set it.
@@ -82,6 +95,16 @@ pub(crate) async fn after_launch(
     // finish, however long, and take the documents the loads gave.
     let editors = files.await.unwrap_or_default();
     crate::command_line::after_launch(&line, &named, &editors, &session, cx).await;
+    cx.update(|cx| {
+        let files = editors
+            .iter()
+            .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+            .filter_map(|buffer| Some(buffer.read(cx).file()?.as_local()?.abs_path(cx)))
+            .collect();
+        if cx.has_global::<Launch>() {
+            cx.global_mut::<Launch>().files = Some(files);
+        }
+    });
     // Notepad_plus_Window.cpp:361-416: the quote, once the plugins are told the app is ready.
     super::quote::start(&line, front, cx);
     let handled = Instant::now();
@@ -182,7 +205,8 @@ fn quit(cx: &mut AsyncApp) {
     cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
 }
 
-fn end_launch(cx: &mut AsyncApp) {
+/// The launch is over: also when its first window could not open.
+pub(crate) fn end_launch(cx: &mut AsyncApp) {
     cx.update(|cx| {
         if cx.has_global::<Launch>() {
             cx.global_mut::<Launch>().ended = true;

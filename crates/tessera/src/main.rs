@@ -342,7 +342,10 @@ fn main() -> anyhow::Result<()> {
                     )
                     .await;
                 }
-                Err(error) => log::error!("open failed: {error:#}"),
+                Err(error) => {
+                    log::error!("open failed: {error:#}");
+                    commands::launch_flags::end_launch(cx);
+                }
             }
         })
         .detach();

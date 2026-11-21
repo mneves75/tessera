@@ -45,6 +45,10 @@ pub enum Request {
     Run { command: String },
     /// The text of an open document, as the editor holds it; never read from disk.
     Text { path: PathBuf },
+    /// Sent in place of an open by a CLI that started the app with that open's whole command line
+    /// ([`after_start`]): the reply comes once the launch has opened its files, and with `wait`
+    /// once every one of them is closed.
+    Launched { wait: bool },
     /// `tessera -`: standard input as a new untitled document, its bytes decoded as a file's are
     /// (MAC-CLI-1, fixture MAC-06). At most [`MAX_STDIN`] bytes, sent as hex.
     Untitled {
@@ -161,19 +165,26 @@ pub struct Launch {
     /// saves it at exit (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`). A running
     /// app takes it from the open request instead (`Request::Open::no_session`, MAC-CLI-1).
     pub no_session: bool,
-    /// The flags only a starting Notepad++ reads, which `COPYDATA_PARAMS` does not carry
-    /// (`CmdLineParamsDTO`, `Parameters.h:222-258`): passed on to the started app in the order
-    /// given; a running one never reads them.
+    /// The started app's command line, as a first Notepad++ reads its own (`winmain.cpp:638-830`,
+    /// `loadCommandlineParams`, `Notepad_plus.cpp:7098-7206`): every flag Tessera reads, in the
+    /// order given, the paths made absolute against the CLI's folder (the files, `-settingsDir=`,
+    /// `-qf=`), `-n 12` as `-n12`. The app opens the files and applies the flags in its own
+    /// launch order, the quote after the files (CLI-APP-3), so nothing races a second request.
     pub args: Vec<String>,
-    /// `-openFoldersAsWorkspace` with its folders: a started app launches Folder as Workspace
-    /// with them (`Notepad_plus_Window.cpp:330-336`); a running one opens nothing
-    /// (`NppBigSwitch.cpp:962`).
-    pub workspace: Vec<PathBuf>,
+}
+
+/// What to send once the socket answers: the request, or [`Request::Launched`] for an open when
+/// this CLI `started` the app, whose command line already holds that open ([`Launch::args`]).
+pub fn after_start(request: Request, started: bool) -> Request {
+    match request {
+        Request::Open { wait, .. } if started => Request::Launched { wait },
+        request => request,
+    }
 }
 
 /// How the CLI at `me` starts the app (`app` is `TESSERA_APP`): that program, else the bundle the
 /// CLI sits in through `open -g -a` (so Launch Services owns it), else the `tessera` binary beside
-/// it; with `-nosession` passed on.
+/// it; with `-nosession` and [`Launch::args`] passed on.
 pub fn start_command(
     launch: Launch,
     me: &Path,
@@ -188,7 +199,7 @@ pub fn start_command(
         (None, Some(bundle)) => {
             let mut open = Command::new("/usr/bin/open");
             open.arg("-g").arg("-a").arg(bundle);
-            if launch.no_session || !launch.args.is_empty() || !launch.workspace.is_empty() {
+            if launch.no_session || !launch.args.is_empty() {
                 open.arg("--args");
             }
             open
@@ -199,11 +210,6 @@ pub fn start_command(
         command.arg("-nosession");
     }
     command.args(&launch.args);
-    if !launch.workspace.is_empty() {
-        command
-            .arg("-openFoldersAsWorkspace")
-            .args(&launch.workspace);
-    }
     command
 }
 
@@ -266,7 +272,9 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
     let mut switches = true;
     while let Some(arg) = args.next() {
         if !switches || !arg.starts_with('-') || arg == "-" {
-            paths.push(absolute(arg, cwd));
+            let path = absolute(arg, cwd);
+            launch.args.push(path.to_string_lossy().into_owned());
+            paths.push(path);
             continue;
         }
         if let Some(name) = arg.strip_prefix("-udl=") {
@@ -274,6 +282,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             if params.udl.is_none() {
                 params.udl = Some(unquoted(name).to_owned());
             }
+            launch.args.push(arg.clone());
             continue;
         }
         match arg.as_str() {
@@ -282,12 +291,18 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
                 new_window = true;
                 launch.args.push(arg.clone());
             }
-            "-ro" => read_only = true,
             "-nosession" => launch.no_session = true,
-            "-r" => params.recursive = true,
-            "-openFoldersAsWorkspace" => params.folders_as_workspace = true,
-            "-openSession" => params.session = true,
-            "-monitor" => params.monitor = true,
+            // What `CmdLineParamsDTO` carries to a running app, which a starting one reads too.
+            "-ro" | "-r" | "-openFoldersAsWorkspace" | "-openSession" | "-monitor" => {
+                match arg.as_str() {
+                    "-ro" => read_only = true,
+                    "-r" => params.recursive = true,
+                    "-openFoldersAsWorkspace" => params.folders_as_workspace = true,
+                    "-openSession" => params.session = true,
+                    _ => params.monitor = true,
+                }
+                launch.args.push(arg.clone());
+            }
             // Only a starting app reads these (`winmain.cpp:722-791`, none in `CmdLineParamsDTO`);
             // `isInList` and `getParamValFromString` take them before the one-letter flags.
             "-fullReadOnly"
@@ -323,6 +338,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             _ if arg.starts_with("-pluginMessage=") => {
                 let text = unquoted(&arg["-pluginMessage=".len()..]);
                 params.plugin_message.get_or_insert_with(|| text.to_owned());
+                launch.args.push(arg.clone());
             }
             // winmain.cpp:823-828: these never go to a running instance.
             "-export=functionList" | "-quickPrint" => {
@@ -345,23 +361,22 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
                 match flag {
                     'n' => line = Some(number(Some(&value), "-n needs a line number")?),
                     'c' => column = Some(number(Some(&value), "-c needs a column number")?),
-                    'l' if !value.is_empty() => language = Some(value),
+                    'l' if !value.is_empty() => language = Some(value.clone()),
                     // `getNumberFromParam('x'/'y')` and `-L` (`winmain.cpp:744, 762-763`).
-                    'x' | 'y' | 'L' => launch.args.push(arg.clone()),
+                    'x' | 'y' | 'L' => {}
                     'p' => {
                         let position = value.parse().map_err(|_| "-p needs a byte position")?;
                         params.position = Some(position);
                     }
-                    _ => {}
+                    _ => continue,
                 }
+                // Attached, as the app reads it (`getParamVal`, `winmain.cpp:229-243`).
+                launch.args.push(format!("-{flag}{value}"));
             }
         }
     }
     if wait && paths.is_empty() {
         return Err("wait needs at least one file".into());
-    }
-    if params.folders_as_workspace {
-        launch.workspace = paths.clone();
     }
     Ok((
         Request::Open {
@@ -817,22 +832,17 @@ mod tests {
     /// carries it to a running app (`NppBigSwitch.cpp:941`); after `--` it is a file.
     #[test]
     fn nosession_is_a_launch_option() {
+        let with = |no_session: bool, file: &str| Launch {
+            no_session,
+            args: vec![file.to_owned()],
+        };
+        assert_eq!(launch(&["a.txt", "-nosession"]), with(true, "/work/a.txt"));
+        assert_eq!(launch(&["wait", "-nosession", "a"]), with(true, "/work/a"));
+        assert_eq!(launch(&["a.txt"]), with(false, "/work/a.txt"));
         assert_eq!(
-            launch(&["a.txt", "-nosession"]),
-            Launch {
-                no_session: true,
-                ..Launch::default()
-            }
+            launch(&["--", "-nosession"]),
+            with(false, "/work/-nosession")
         );
-        assert_eq!(
-            launch(&["wait", "-nosession", "a"]),
-            Launch {
-                no_session: true,
-                ..Launch::default()
-            }
-        );
-        assert_eq!(launch(&["a.txt"]), Launch::default());
-        assert_eq!(launch(&["--", "-nosession"]), Launch::default());
         assert_eq!(launch(&["list"]), Launch::default());
     }
 
@@ -932,7 +942,8 @@ mod tests {
             [
                 "-fullReadOnly",
                 "-fullReadOnlySavingForbidden",
-                "-monitoringMode"
+                "-monitoringMode",
+                "/work/a"
             ]
         );
         let cli = Path::new("/build/debug/tessera-cli");
@@ -946,7 +957,8 @@ mod tests {
             [
                 "-fullReadOnly",
                 "-fullReadOnlySavingForbidden",
-                "-monitoringMode"
+                "-monitoringMode",
+                "/work/a"
             ]
         );
     }
@@ -967,7 +979,75 @@ mod tests {
             .get_args()
             .map(|w| w.to_string_lossy().into_owned())
             .collect();
-        assert!(plain.is_empty(), "{plain:?}");
+        assert_eq!(plain, ["/work/d"], "a folder alone opens its files");
+    }
+
+    /// An app the CLI starts reads the files and how they open from its own command line, as a
+    /// first Notepad++ does (`loadCommandlineParams`, `Notepad_plus.cpp:7098-7206`), so the
+    /// launch opens them before its quote (`Notepad_plus_Window.cpp:323-327, 361-416`) and no
+    /// second request races it: each flag as the app reads it, in the order given, the files made
+    /// absolute, `-n 12` attached, `-z`'s rest one file, an unknown flag left out. The CLI then
+    /// sends `launched` in place of the open, keeping `wait`; any other request goes as it is.
+    #[test]
+    fn a_started_app_gets_the_files_and_how_they_open() {
+        let given = [
+            "-nosession",
+            "a.txt",
+            "-n",
+            "12",
+            "-c3",
+            "-lpython",
+            "-ro",
+            "-p40",
+            "-udl=\"My Lang\"",
+            "-monitor",
+            "-r",
+            "-openSession",
+            "-pluginMessage=\"hi there\"",
+            "-qt=quote and file 9",
+            "-é",
+            "/b",
+            "--",
+            "-c",
+        ];
+        let started = launch(&given);
+        assert!(started.no_session);
+        assert_eq!(
+            started.args,
+            [
+                "/work/a.txt",
+                "-n12",
+                "-c3",
+                "-lpython",
+                "-ro",
+                "-p40",
+                "-udl=\"My Lang\"",
+                "-monitor",
+                "-r",
+                "-openSession",
+                "-pluginMessage=\"hi there\"",
+                "-qt=quote and file 9",
+                "/b",
+                "/work/-c",
+            ]
+        );
+        assert_eq!(
+            launch(&["-z", "/Applications/TextEdit.app", "my", "file.txt"]).args,
+            ["/work/my file.txt"]
+        );
+        let request = |list: &[&str]| parsed(list);
+        let open = request(&["a.txt"]);
+        assert_eq!(
+            after_start(open.clone(), false),
+            open,
+            "a running app gets the open"
+        );
+        assert_eq!(after_start(open, true), Request::Launched { wait: false });
+        assert_eq!(
+            after_start(request(&["wait", "a.txt"]), true),
+            Request::Launched { wait: true }
+        );
+        assert_eq!(after_start(Request::List, true), Request::List);
     }
 
     /// A first Notepad++ reads every flag from its own command line; a running one gets only what
@@ -1023,6 +1103,7 @@ mod tests {
                 "-qf=/work/quote.txt",
                 "-qSpeed3",
                 "-fullReadOnly",
+                "/work/a.txt",
             ]
         );
         let Request::Open {
