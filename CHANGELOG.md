@@ -390,9 +390,16 @@ Other gaps:
 - A system read-only file cannot be told apart from Tessera's read-only, so Read-Only is not
   greyed for it; macOS menus cannot check a submenu, so the parents Notepad++ checks carry no
   mark (CMD-STATE-1, CMD-CHECK-1).
+- Some menu items stay enabled where Notepad++ greys them: Go to Matching Brace and Select All
+  In-between off a brace, and Change History's three items with both change-history displays
+  off. Copy is not kept enabled while the Find window's field has the focus (CMD-STATE-1).
 - The first window always opens on the primary display, since `AppPosition` names no display.
 - Under `multiInst`, Tessera writes one `session.xml` from every window, where Notepad++'s later
-  instances write none.
+  instances write none. Under `multiInst` 1, a session loaded into an empty window is not written
+  back to its file at exit (VIEW-INST-2).
+- In snapshot mode, quit asks about unsaved Project Panel workspaces before it snapshots the
+  documents, where Notepad++ backs them up first; a Cancel there leaves no new snapshot
+  (PRJ-QUIT-1).
 - `-export=functionList` and `-quickPrint` run hidden, but the Dock still shows the app while
   they run. `-qf=` reads at most 1 MiB of its file.
 - Quick Look, App Intents and the Services entry work only once Launch Services registers the
