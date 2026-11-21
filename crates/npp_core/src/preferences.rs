@@ -37,6 +37,20 @@ pub struct Control {
     pub kind: Kind,
 }
 
+impl Control {
+    /// The field it reads and writes in dark mode when `dark`: the Toolbar page's icon sets are
+    /// `DarkMode`'s field for the mode (`NppDarkMode::setToolbarIconSet(n,
+    /// NppDarkMode::isEnabled())`, `preferenceDlg.cpp:1181-1216`; VIEW-TOOLBAR-1).
+    pub fn field(&self, dark: bool) -> (&'static str, Option<&'static str>) {
+        match (self.entry, self.attr) {
+            ("DarkMode", Some("lightToolBarIconSet")) if dark => {
+                ("DarkMode", Some("darkToolBarIconSet"))
+            }
+            field => field,
+        }
+    }
+}
+
 /// One page of the list.
 #[derive(Clone, Copy, Debug)]
 pub struct Page {
@@ -110,6 +124,8 @@ const AC: &str = "auto-completion";
 const AI: &str = "auto-insert";
 const SPV: &str = "ScintillaPrimaryView";
 const SE: &str = "searchEngine";
+/// The light mode's toolbar icon set; [`Control::field`] gives the dark one in dark mode.
+const TB_SET: &str = "lightToolBarIconSet";
 
 /// The pages, in Notepad++'s order.
 pub const PAGES: &[Page] = &[
@@ -119,7 +135,20 @@ pub const PAGES: &[Page] = &[
         "Global",
         &[check(6134, "Hi&de", "StatusBar", None, "hide", "show")],
     ),
-    page("Toolbar", "Toolbar", &[]),
+    // `preference.rc:62-67`, `ToolbarSubDlg::run_dlgProc` (`preferenceDlg.cpp:1174-1216`):
+    // Hide, and the icon set (VIEW-TOOLBAR-1).
+    page(
+        "Toolbar",
+        "Toolbar",
+        &[
+            check(6102, "Hide", "ToolBar", Some("visible"), "no", "yes"),
+            radio(6103, "Fluent UI: small", "DarkMode", Some(TB_SET), "0"),
+            radio(6104, "Fluent UI: large", "DarkMode", Some(TB_SET), "1"),
+            radio(6129, "Filled Fluent UI: small", "DarkMode", Some(TB_SET), "2"),
+            radio(6130, "Filled Fluent UI: large", "DarkMode", Some(TB_SET), "3"),
+            radio(6105, "Standard icons: small", "DarkMode", Some(TB_SET), "4"),
+        ],
+    ),
     // `preference.rc:92-112`: the controls Zed's tab bar settings perform.
     page(
         "Tab Bar",
@@ -762,7 +791,7 @@ fn reason(key: &str, id: u32) -> &'static str {
     match (key, id) {
         ("Global", 6122) => config::effect("MenuBar", None),
         ("Global", 6132) => config::effect("MISC", Some("hideMenuRightShortcuts")),
-        ("Toolbar", _) => config::effect("ToolBar", None),
+        ("Toolbar", _) => config::effect("ToolBar", Some("fluentColor")),
         ("Tabbar", 6119) => config::effect("TabBar", Some("multiLine")),
         ("Tabbar", 6120) => config::effect("TabBar", Some("vertical")),
         ("Tabbar", _) => config::effect("TabBar", None),
@@ -1041,6 +1070,18 @@ mod tests {
                 "MISC.",
             ]
         );
+    }
+
+    /// VIEW-TOOLBAR-1: the icon sets write the light mode's field, or the dark one in dark mode.
+    #[test]
+    fn the_toolbar_icon_sets_write_the_mode_s_field() {
+        let page = PAGES.iter().find(|page| page.key == "Toolbar").expect("page");
+        let large = page.controls.iter().find(|c| c.id == 6104).expect("large");
+        assert_eq!(large.field(false), ("DarkMode", Some("lightToolBarIconSet")));
+        assert_eq!(large.field(true), ("DarkMode", Some("darkToolBarIconSet")));
+        let hide = page.controls.iter().find(|c| c.id == 6102).expect("Hide");
+        assert_eq!(hide.field(true), ("ToolBar", Some("visible")));
+        assert_eq!(clicked(hide, "yes", 0), "no");
     }
 
     /// Every control names a field, and every value it gives is one the reader takes.

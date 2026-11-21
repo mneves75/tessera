@@ -1,0 +1,276 @@
+//! Notepad++'s toolbar (VIEW-TOOLBAR-1, 06-commands): its buttons in `toolBarIcons` order
+//! (`npp_core::toolbar::BUTTONS`) along the top of each window, under the menu bar, as the
+//! workspace's title bar item. A button performs its menu item's command through the funnel
+//! (CMD-FUNNEL-1), greyed when the menu item is; `ToolBar visible` shows it and the mode's
+//! `DarkMode` icon set sizes it.
+
+use gpui::{App, Context, IntoElement, Render, WeakEntity, Window};
+use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
+use npp_core::toolbar::{BUTTONS, IconSet, Look};
+use ui::{
+    Button, ButtonCommon as _, ButtonSize, Clickable as _, Disableable as _, IconButton,
+    IconButtonShape, IconName, IconSize, LabelSize, Toggleable as _, Tooltip, prelude::*, rems_from_px,
+};
+use workspace::Workspace;
+
+use crate::menus::{Coverage, MenuState};
+
+/// The toolbar of one window.
+pub(crate) struct NppToolbar {
+    workspace: WeakEntity<Workspace>,
+}
+
+/// Puts the toolbar at the top of `workspace`'s window; it draws again when the preferences or
+/// the menu bar's state change.
+pub(crate) fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let handle = cx.weak_entity();
+    let bar = cx.new(|cx: &mut Context<NppToolbar>| {
+        cx.observe_global::<crate::preferences::Preferences>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<crate::menus::ShownMenus>(|_, cx| cx.notify())
+            .detach();
+        NppToolbar { workspace: handle }
+    });
+    workspace.set_titlebar_item(bar.into(), window, cx);
+}
+
+/// The toolbar config.xml gives in the mode Tessera paints.
+pub(crate) fn look(cx: &App) -> Look {
+    let dark = crate::themes::is_dark(cx);
+    cx.try_global::<crate::preferences::Preferences>()
+        .map_or_else(
+            || Look::from_config(&Default::default(), dark),
+            |preferences| Look::from_config(&preferences.config, dark),
+        )
+}
+
+/// The icon a button draws, from Zed's set, where one shows the same thing; `None`, its
+/// [`text`] label.
+fn icon(name: &str) -> Option<IconName> {
+    Some(match name {
+        "IDM_FILE_NEW" => IconName::Plus,
+        "IDM_FILE_OPEN" => IconName::FolderOpen,
+        "IDM_FILE_CLOSE" => IconName::Close,
+        "IDM_EDIT_CUT" => IconName::Scissors,
+        "IDM_EDIT_COPY" => IconName::Copy,
+        "IDM_EDIT_UNDO" => IconName::Undo,
+        "IDM_EDIT_REDO" => IconName::RotateCw,
+        "IDM_SEARCH_FIND" => IconName::MagnifyingGlass,
+        "IDM_SEARCH_REPLACE" => IconName::Replace,
+        "IDM_VIEW_WRAP" => IconName::TextWrap,
+        "IDM_VIEW_DOCLIST" => IconName::FileMultiple,
+        "IDM_VIEW_FUNC_LIST" => IconName::ListTree,
+        "IDM_VIEW_FILEBROWSER" => IconName::FileTree,
+        "IDM_VIEW_MONITORING" => IconName::Eye,
+        "IDM_MACRO_STARTRECORDINGMACRO" => IconName::Circle,
+        "IDM_MACRO_STOPRECORDINGMACRO" => IconName::Stop,
+        "IDM_MACRO_PLAYBACKRECORDEDMACRO" => IconName::PlayOutlined,
+        "IDM_MACRO_RUNMULTIMACRODLG" => IconName::FastForward,
+        _ => return None,
+    })
+}
+
+/// The label of a button Zed's set has no icon for.
+fn text(name: &str) -> &'static str {
+    match name {
+        "IDM_FILE_SAVE" => "Save",
+        "IDM_FILE_SAVEALL" => "Save All",
+        "IDM_FILE_CLOSEALL" => "Close All",
+        "IDM_FILE_PRINT" => "Print",
+        "IDM_EDIT_PASTE" => "Paste",
+        "IDM_VIEW_ZOOMIN" => "Zoom In",
+        "IDM_VIEW_ZOOMOUT" => "Zoom Out",
+        "IDM_VIEW_SYNSCROLLV" => "Sync V",
+        "IDM_VIEW_SYNSCROLLH" => "Sync H",
+        "IDM_VIEW_ALL_CHARACTERS" => "\u{b6}",
+        "IDM_VIEW_INDENT_GUIDE" => "Indent Guide",
+        "IDM_LANG_USER_DLG" => "UDL",
+        "IDM_VIEW_DOC_MAP" => "Doc Map",
+        "IDM_MACRO_SAVECURRENTMACRO" => "Save Macro",
+        _ => "",
+    }
+}
+
+/// The menu item that sends `name`: its command and label, the button's tooltip as Notepad++'s
+/// (`ToolBar::getNameStrFromCmd`).
+fn menu_item(name: &str) -> (CommandId, &'static str) {
+    fn find(entries: &'static [MenuEntry], name: &str) -> Option<(CommandId, &'static str)> {
+        entries.iter().find_map(|entry| match entry {
+            MenuEntry::Popup(_, items) => find(items, name),
+            MenuEntry::Item(label, id) if id.name == name => Some((*id, *label)),
+            _ => None,
+        })
+    }
+    find(MAIN_MENU, name).expect("a menu command")
+}
+
+/// Greyed as its menu item is: a command Tessera does not perform, one the state greys, and the
+/// sync scrolls with one view (`checkSyncState`, `Notepad_plus.cpp:2864-2866`).
+fn greyed(id: CommandId, state: Option<&MenuState>) -> bool {
+    crate::menus::coverage(id) == Coverage::Missing
+        || state.is_some_and(|state| {
+            state.greys(id.name)
+                || (matches!(id.name, "IDM_VIEW_SYNSCROLLV" | "IDM_VIEW_SYNSCROLLH")
+                    && !state.two_views)
+        })
+}
+
+/// Pressed, as Notepad++'s check buttons are with their menu items checked.
+fn pressed(name: &str, state: Option<&MenuState>) -> bool {
+    state.is_some_and(|state| match name {
+        "IDM_VIEW_ALL_CHARACTERS" => state.symbols[2],
+        "IDM_VIEW_SYNSCROLLV" => state.sync[1],
+        "IDM_VIEW_SYNSCROLLH" => state.sync[2],
+        "IDM_VIEW_MONITORING" => state.monitoring,
+        _ => false,
+    })
+}
+
+impl Render for NppToolbar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = look(cx);
+        let bar = h_flex().id("npp-toolbar").debug_selector(|| "TOOLBAR".into());
+        if !look.visible {
+            return bar;
+        }
+        let state = crate::menus::shown(cx);
+        let side = look.icon_set.icon_size();
+        let size = IconSize::Custom(rems_from_px(side as f32));
+        let (label_size, button_size) = match look.icon_set {
+            IconSet::Large | IconSet::Large2 => (LabelSize::Default, ButtonSize::Large),
+            _ => (LabelSize::Small, ButtonSize::Default),
+        };
+        let colors = cx.theme().colors();
+        let mut bar = bar
+            .w_full()
+            .px_1()
+            .py_0p5()
+            .gap_0p5()
+            .flex_wrap()
+            .bg(colors.title_bar_background)
+            .border_b_1()
+            .border_color(colors.border);
+        for (index, button) in BUTTONS.iter().enumerate() {
+            let Some(name) = button else {
+                bar = bar.child(div().h(px(side as f32)).w_px().mx_1().bg(colors.border));
+                continue;
+            };
+            let (id, label) = menu_item(name);
+            let workspace = self.workspace.clone();
+            let click = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        crate::menus::run(workspace, id, window, cx)
+                    })
+                    .ok();
+            };
+            let tooltip = Tooltip::text(label.trim_end_matches("..."));
+            let disabled = greyed(id, state);
+            let selected = pressed(name, state);
+            let element = match icon(name) {
+                Some(icon) => IconButton::new(("npp-tool", index), icon)
+                    .icon_size(size)
+                    .shape(IconButtonShape::Square)
+                    .disabled(disabled)
+                    .toggle_state(selected)
+                    .tooltip(tooltip)
+                    .on_click(click)
+                    .into_any_element(),
+                None => Button::new(("npp-tool", index), text(name))
+                    .label_size(label_size)
+                    .size(button_size)
+                    .disabled(disabled)
+                    .toggle_state(selected)
+                    .tooltip(tooltip)
+                    .on_click(click)
+                    .into_any_element(),
+            };
+            bar = bar.child(
+                div()
+                    .debug_selector(move || format!("TOOLBAR-{}", id.name))
+                    .child(element),
+            );
+        }
+        bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    /// Every button has an icon or a label, and every command is a menu item's.
+    #[test]
+    fn every_button_draws_something() {
+        for name in BUTTONS.iter().flatten() {
+            menu_item(name);
+            assert!(icon(name).is_some() || !text(name).is_empty(), "{name}");
+        }
+    }
+
+    /// VIEW-TOOLBAR-1: the toolbar sits at the top of the window, above the tabs, with
+    /// Notepad++'s buttons; New performs File > New; Stop Recording is greyed while nothing
+    /// records, as its menu item; `visible="no"` hides it; the large sets draw bigger buttons.
+    #[gpui::test]
+    async fn the_toolbar_follows_config_xml(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "a\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let bounds = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds(selector)
+        };
+        let bar = bounds("TOOLBAR", cx).expect("the toolbar");
+        let tab = bounds("TAB-0", cx).expect("the tab");
+        assert!(bar.bottom() <= tab.top(), "{bar:?} above {tab:?}");
+        assert_eq!(bar.top(), gpui::px(0.), "at the top of the window");
+        for name in BUTTONS.iter().flatten() {
+            let selector: &'static str = Box::leak(format!("TOOLBAR-{name}").into());
+            assert!(bounds(selector, cx).is_some(), "{name}");
+        }
+
+        let tabs = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.active_pane().read(cx).items_len()
+            })
+        };
+        let before = tabs(cx);
+        let new = bounds("TOOLBAR-IDM_FILE_NEW", cx).expect("New");
+        cx.simulate_click(new.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(tabs(cx), before + 1, "New opened a document");
+
+        let idle = MenuState::default();
+        let stop = menu_item("IDM_MACRO_STOPRECORDINGMACRO").0;
+        assert!(greyed(stop, Some(&idle)), "Stop Recording greyed while nothing records");
+        let recording = MenuState {
+            recording: true,
+            ..MenuState::default()
+        };
+        assert!(!greyed(stop, Some(&recording)));
+
+        let small = bounds("TOOLBAR-IDM_FILE_NEW", cx).expect("New").size;
+        prefer("DarkMode", "lightToolBarIconSet", "1", cx);
+        prefer("DarkMode", "darkToolBarIconSet", "1", cx);
+        let large = bounds("TOOLBAR-IDM_FILE_NEW", cx).expect("New").size;
+        assert!(large.height > small.height, "{large:?} over {small:?}");
+
+        prefer("ToolBar", "visible", "no", cx);
+        assert!(bounds("TOOLBAR-IDM_FILE_NEW", cx).is_none(), "hidden");
+        let bar = bounds("TOOLBAR", cx);
+        assert!(bar.is_none_or(|bar| bar.size.height == gpui::px(0.)), "{bar:?}");
+    }
+
+    fn prefer(entry: &str, attr: &str, raw: &str, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+                assert!(preferences.change(entry, Some(attr), raw));
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}

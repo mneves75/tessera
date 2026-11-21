@@ -49,6 +49,7 @@ mod smart_highlight;
 mod spotlight;
 mod themes;
 mod title;
+mod toolbar;
 mod udl_dialog;
 mod udls;
 mod user_shortcuts;
@@ -270,6 +271,7 @@ fn main() -> anyhow::Result<()> {
             commands::words::register(workspace);
             incremental::register(workspace, window, cx);
             panels::register(workspace, window, cx);
+            toolbar::register(workspace, window, cx);
         })
         .detach();
 
@@ -1426,6 +1428,7 @@ mod tests {
                     crate::incremental::register(workspace, window, cx);
                     crate::panels::register(workspace, window, cx);
                     crate::recent::watch(workspace, window, cx);
+                    crate::toolbar::register(workspace, window, cx);
                 }
             })
             .detach();

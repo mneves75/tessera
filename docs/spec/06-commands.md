@@ -418,6 +418,52 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   off takes no custom colour; the wrap mark is ↵,
   where Scintilla draws its own bent arrow.
 
+## The toolbar (VIEW-TOOLBAR-1)
+
+Notepad++'s toolbar sits in the top rebar under the menu bar (`Notepad_plus.cpp:794-799`); on
+macOS the menu bar is the screen's, so Tessera's toolbar runs along the top of each window, above
+the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core::toolbar`).
+
+- **Buttons.** `toolBarIcons`' 34 buttons and 7 separators in its order
+  (`Notepad_plus.cpp:110-184`): New, Open, Save, Save All, Close, Close All, Print | Cut, Copy,
+  Paste | Undo, Redo | Find, Replace | Zoom In, Zoom Out | Synchronize Vertical and Horizontal
+  Scrolling | Word wrap, Show All Characters, Show Indent Guide | Define your language, Document
+  Map, Document List, Function List, Folder as Workspace | Monitoring | Start Recording, Stop
+  Recording, Playback, Run a Macro Multiple Times, Save Current Recorded Macro. Each sends its menu
+  item's `IDM_*` command through the funnel (`menus::run`, CMD-FUNNEL-1), so it records into a
+  macro as the menu item does, and its tooltip is the menu item's label
+  (`ToolBar::getNameStrFromCmd`).
+- **Greyed** as the menu item is: a command Tessera does not perform, the macro items by the
+  recording state (`Notepad_plus.cpp:2838-2846`), Cut and Copy with nothing selected
+  (`:2710-2731`), and the two sync buttons with one view (`checkSyncState`, `:2864-2866`).
+  Show All Characters, the sync buttons and Monitoring show pressed while their menu items are
+  checked. The state is the menu bar's, which follows the active window.
+- **Shown** unless `ToolBar visible` is `no` (`Parameters.cpp:6063`, `Notepad_plus.cpp:785`,
+  `:799`; Preferences › Toolbar › Hide, `NPPM_HIDETOOLBAR`, `preferenceDlg.cpp:1174-1178`).
+- **Icon set.** Notepad++ draws the set of `DarkMode lightToolBarIconSet` in light mode and
+  `darkToolBarIconSet` in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-596`,
+  `Notepad_plus.cpp:783-784`; defaults standard and small, `Parameters.h:687-688`), and only writes
+  `ToolBar`'s text from it at exit. The large sets (1, 3) draw 32-point icons and the others
+  (0, 2, 4) 16-point ones (`ToolBar.cpp:267`, `:572`). Preferences › Toolbar's five radio buttons
+  write the field of the mode Tessera paints in (`NppDarkMode::setToolbarIconSet`,
+  `preferenceDlg.cpp:1181-1216`).
+- **Icons.** Zed's icon set where an icon shows the same thing, else a text label: New `Plus`,
+  Open `FolderOpen`, Close `Close`, Cut `Scissors`, Copy `Copy`, Undo `Undo`, Redo `RotateCw`,
+  Find `MagnifyingGlass`, Replace `Replace`, Word wrap `TextWrap`, Document List `FileMultiple`,
+  Function List `ListTree`, Folder as Workspace `FileTree`, Monitoring `Eye`, Start Recording
+  `Circle`, Stop Recording `Stop`, Playback `PlayOutlined`, Run Multiple Times `FastForward`; text
+  labels Save, Save All, Close All, Print, Paste, Zoom In, Zoom Out, Sync V, Sync H, ¶ (Show All
+  Characters), Indent Guide, UDL, Doc Map, Save Macro.
+- Departures: the small, Fluent and standard sets differ only in size, since Tessera ships none of
+  Notepad++'s icon images, and the Fluent colours (`fluentColor`, `fluentCustomColor`,
+  `fluentMono` and `DarkMode`'s `*TbFluent*`) have no effect; `toolbarButtonsConf.xml`'s hidden
+  buttons and custom icons are not read (CFG-TOOLBAR-1); Word wrap and Show Indent Guide do not
+  show pressed, the menu bar not tracking their checks; the toolbar does not dock or wrap into a
+  rebar band of its own, it wraps its buttons onto a second row when the window is narrow. Tests
+  `the_toolbar_follows_config_xml`, `every_button_draws_something`, `npp_core::toolbar` tests
+  (`the_buttons_are_notepad_plus_plus_s_in_its_order` reads the table from the clone),
+  `the_toolbar_icon_sets_write_the_mode_s_field`.
+
 ## The tab bar's settings (VIEW-TABBAR-1)
 
 config.xml's `TabBar` (`Parameters.cpp:6115-6167`; Preferences › Tab Bar) and `DarkMode

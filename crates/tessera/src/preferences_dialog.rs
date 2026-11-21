@@ -98,8 +98,8 @@ impl PreferencesDialog {
         if field(control, cx) == raw {
             return;
         }
-        cx.global_mut::<Preferences>()
-            .change(control.entry, control.attr, &raw);
+        let (entry, attr) = control.field(crate::themes::is_dark(cx));
+        cx.global_mut::<Preferences>().change(entry, attr, &raw);
         crate::preferences::save(cx);
         cx.notify();
     }
@@ -123,8 +123,8 @@ impl PreferencesDialog {
     pub fn click(&mut self, control: &Control, step: i64, cx: &mut Context<Self>) {
         let value = field(control, cx);
         let raw = preferences::clicked(control, &value, step);
-        cx.global_mut::<Preferences>()
-            .change(control.entry, control.attr, &raw);
+        let (entry, attr) = control.field(crate::themes::is_dark(cx));
+        cx.global_mut::<Preferences>().change(entry, attr, &raw);
         crate::preferences::apply(cx);
         crate::preferences::save(cx);
         cx.notify();
@@ -140,9 +140,10 @@ impl PreferencesDialog {
 }
 
 fn field(control: &Control, cx: &App) -> String {
+    let (entry, attr) = control.field(crate::themes::is_dark(cx));
     cx.global::<Preferences>()
         .config
-        .value(control.entry, control.attr)
+        .value(entry, attr)
         .unwrap_or_default()
         .to_owned()
 }

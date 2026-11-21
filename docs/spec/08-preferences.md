@@ -48,7 +48,7 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   tooltip saying why. Each control has its own reason (`npp_core::preferences::reason`): its
   field's effect where that says why (02-formats/config.md, `config::effect`), else a written
   one: Windows only (touchpad workaround, ClearType, file associations, sounds), no macOS
-  counterpart (toolbar, menu bar, tray, document switcher), Zed draws it its own way (fold
+  counterpart (menu bar, tray, document switcher), Zed draws it its own way (fold
   markers, invisible characters, gutter widths), or not performed yet and what stands instead.
   The auto-updater and its two checks (`IDC_AUTOUPDATE_STATIC`, `preference_rc.h:293`) say Tessera
   has no updater and reaches no network. A drop-down's own entries (`<ComboBox>`) are not

@@ -127,7 +127,7 @@ pub struct MenuState {
 impl MenuState {
     /// An item the state greys out: Start while recording, Stop while not
     /// (`Notepad_plus.cpp:2838-2846`).
-    fn greys(&self, name: &str) -> bool {
+    pub(crate) fn greys(&self, name: &str) -> bool {
         match name {
             "IDM_MACRO_STARTRECORDINGMACRO" => self.recording,
             "IDM_MACRO_STOPRECORDINGMACRO" => !self.recording,
@@ -210,12 +210,11 @@ fn line_copy_cut(cx: &App) -> bool {
 }
 
 /// The state the menu bar was last built from.
-struct ShownMenus(MenuState);
+pub(crate) struct ShownMenus(MenuState);
 
 impl gpui::Global for ShownMenus {}
 
 /// The state the menu bar was last built from.
-#[cfg(test)]
 pub(crate) fn shown(cx: &App) -> Option<&MenuState> {
     cx.try_global::<ShownMenus>().map(|shown| &shown.0)
 }

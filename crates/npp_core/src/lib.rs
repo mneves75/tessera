@@ -53,6 +53,7 @@ pub mod summary;
 pub mod symbols;
 pub mod tab_bar;
 pub mod theme;
+pub mod toolbar;
 pub mod udl;
 pub mod url;
 pub mod view_style;

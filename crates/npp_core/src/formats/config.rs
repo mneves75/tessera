@@ -1914,7 +1914,7 @@ impl Config {
 const EFFECTS: &[(&str, &str)] = &[
     (
         "ToolBar",
-        "kept, no effect on macOS: Tessera has no toolbar",
+        "kept, no effect on macOS: `fluentColor`, `fluentCustomColor` and `fluentMono` recolour Notepad++'s own Fluent icon images, and Notepad++ itself replaces them at launch with `DarkMode`'s fields for its mode (`Notepad_plus.cpp:783`, `NppDarkMode.cpp:582-596`); Tessera's toolbar draws Zed's one-colour icons in the theme's colours (VIEW-TOOLBAR-1)",
     ),
     (
         "StatusBar",
@@ -2110,6 +2110,16 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "ToolBar",
+        Some("visible"),
+        "applied: `no` hides Notepad++'s toolbar along the top of the window, under the menu bar (VIEW-TOOLBAR-1, `Parameters.cpp:6063`, `Notepad_plus.cpp:785`, `:799`; `the_toolbar_follows_config_xml`)",
+    ),
+    (
+        "ToolBar",
+        None,
+        "kept, no effect: Notepad++ draws the icon set of `DarkMode`'s `lightToolBarIconSet` or `darkToolBarIconSet` for its mode and only writes it here at exit (`Notepad_plus.cpp:783-784`, `Parameters.cpp:7670-7715`), so Tessera reads those fields and writes this one as read (VIEW-TOOLBAR-1)",
+    ),
+    (
         "ScintillaPrimaryView",
         Some("disableAdvancedScrolling"),
         "kept, no effect on macOS: `yes` makes the editor keep a mouse-wheel message instead of passing it to the window under the pointer (`ScintillaEditView.cpp:562-576`), a workaround for Windows touchpad drivers (Synaptics); macOS sends each scroll event to the view under the pointer, and Zed scrolls the view it reaches",
@@ -2192,7 +2202,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "DarkMode",
         Some("customColorMenuHotTrack"),
-        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: a hovered list item or control, `hotBackground` (`NppDarkMode.cpp:2075`, `:3326`, `:3388`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`); its menu-bar and toolbar hot track has no counterpart, the menu bar being the system's and Tessera having no toolbar",
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: a hovered list item or control, `hotBackground` (`NppDarkMode.cpp:2075`, `:3326`, `:3388`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`); its menu-bar and toolbar hot track has no counterpart, the menu bar being the system's and Tessera's toolbar using Zed's button hover",
     ),
     (
         "DarkMode",
@@ -2207,22 +2217,22 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "DarkMode",
         Some("darkToolBarIconSet"),
-        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+        "applied: in dark mode, the toolbar's icon set: 1 and 3 (the large sets) draw 32-point buttons, 0, 2 and 4 16-point ones, each with Zed's icon or a text label (VIEW-TOOLBAR-1, `NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-596`, `Notepad_plus.cpp:783-784`, `ToolBar.cpp:267`; `the_toolbar_follows_config_xml`, `npp_core::toolbar::tests`); the Find results panel's tab icon it also picks (`FindReplaceDlg.cpp:3876`) has no counterpart, Tessera's panels drawing no tab icons",
     ),
     (
         "DarkMode",
         Some("darkTbFluentColor"),
-        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera's toolbar draws Zed's one-colour icons in the theme's colours, and its panels draw no tab icons",
     ),
     (
         "DarkMode",
         Some("darkTbFluentCustomColor"),
-        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera's toolbar draws Zed's one-colour icons in the theme's colours, and its panels draw no tab icons",
     ),
     (
         "DarkMode",
         Some("darkTbFluentMono"),
-        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera's toolbar draws Zed's one-colour icons in the theme's colours, and its panels draw no tab icons",
     ),
     (
         "DarkMode",
@@ -2232,22 +2242,22 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "DarkMode",
         Some("lightToolBarIconSet"),
-        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+        "applied: in light mode, the toolbar's icon set: 1 and 3 (the large sets) draw 32-point buttons, 0, 2 and 4 16-point ones, each with Zed's icon or a text label (VIEW-TOOLBAR-1, `NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-596`, `Notepad_plus.cpp:783-784`, `ToolBar.cpp:267`; `the_toolbar_follows_config_xml`, `npp_core::toolbar::tests`); the Find results panel's tab icon it also picks (`FindReplaceDlg.cpp:3876`) has no counterpart, Tessera's panels drawing no tab icons",
     ),
     (
         "DarkMode",
         Some("lightTbFluentColor"),
-        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera's toolbar draws Zed's one-colour icons in the theme's colours, and its panels draw no tab icons",
     ),
     (
         "DarkMode",
         Some("lightTbFluentCustomColor"),
-        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera's toolbar draws Zed's one-colour icons in the theme's colours, and its panels draw no tab icons",
     ),
     (
         "DarkMode",
         Some("lightTbFluentMono"),
-        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera's toolbar draws Zed's one-colour icons in the theme's colours, and its panels draw no tab icons",
     ),
     (
         "DarkMode",
