@@ -21,6 +21,8 @@ actions!(
     [
         /// Shows the version and licence.
         About,
+        /// Links `tessera` to the command-line tool where the user picks (MAC-CLI-1).
+        InstallCommandLineTool,
         /// Hides Tessera.
         Hide,
         /// Hides every other application.
@@ -793,6 +795,12 @@ fn item(
 pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
     let mut menus = vec![Menu::new("Tessera").items([
         item("About Tessera", Box::new(About), None),
+        MenuItem::separator(),
+        item(
+            "Install Command Line Tool…",
+            Box::new(InstallCommandLineTool),
+            None,
+        ),
         MenuItem::separator(),
         MenuItem::os_submenu("Services", SystemMenuType::Services),
         MenuItem::separator(),

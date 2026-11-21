@@ -85,7 +85,8 @@ for Find.
 
 BBEdit ships a small tool separate from the app (`Contents/Helpers/bbedit_tool`, man page
 `Resources/bbedit.1`) that hands files to the running app and can wait until they close. Tessera's
-is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as `tessera`.
+is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), linked as `tessera` by the menu command
+below, where the user picks.
 
 - It reaches the running app over a Unix socket, `tessera-cli.sock` in the per-user temp folder
   (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, Apple `confstr(3)`). Its folder, also under
@@ -141,8 +142,21 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   bound is twice the limit plus 1 MiB (fixture MAC-06, tests `a_lone_dash_reads_standard_input`,
   `standard_input_past_the_cap_is_refused`, `standard_input_at_the_cap_reaches_the_app`,
   `standard_input_opens_as_an_unsaved_untitled_document`).
-- Not yet: the install menu item and `tessera.1`. The symlink is never installed system-wide by
-  Tessera.
+- Tessera › Install Command Line Tool… (`crates/tessera/src/install_cli.rs`), as BBEdit's
+  application menu has "Install Command Line Tools…" (`en.lproj/BBEditMenus.strings`; BBEdit
+  also offers it at first run, which Tessera does not): a save panel suggests `tessera` in `~/.local/bin` or `~/bin` when
+  there is one, else the home folder, and the link goes only where the user picks; Tessera never
+  picks a system folder itself. It points at the `tessera-cli` beside the running executable,
+  resolved through links. A link already there to that tool is left as it is. Anything else
+  there is named ("a file", "a link to …") and asked about, "Cancel" first, then "Replace";
+  Replace swaps the entry itself, never what a link there points to, in one
+  rename of a link made beside it, and a folder is refused, never replaced. The result, or the
+  error, is said in a message. Tests: `install_cli::tests`.
+- The man page, `crates/tessera_cli/tessera.1` in mdoc, documents every command and flag of the
+  usage; `build.sh` ships it as `Contents/Resources/tessera.1`, as BBEdit ships
+  `Resources/bbedit.1` (`man <bundle>/Contents/Resources/tessera.1`). Test
+  `the_man_page_covers_the_usage_and_lints_clean` (every usage command and flag, and
+  `mandoc -T lint -W warning`).
 - Tests: `crates/tessera_cli` (parsing, 0600 socket, stale socket, a file or link at the path and
   an open or linked folder refused, a folder swapped in after the check keeps its entry, a client
   that never reads, the reply-writer cap, refusals, start), and

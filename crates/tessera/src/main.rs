@@ -20,6 +20,7 @@ mod find_window;
 mod fs;
 mod highlight;
 mod incremental;
+mod install_cli;
 mod keymap;
 mod lifecycle;
 mod links;
@@ -237,6 +238,9 @@ fn main() -> anyhow::Result<()> {
             menus::register(workspace);
             menus::watch(workspace, window, cx);
             recent::watch(workspace, window, cx);
+            workspace.register_action(|_, _: &menus::InstallCommandLineTool, window, cx| {
+                install_cli::run(install_cli::bundled_tool(), window, cx)
+            });
             workspace.register_action(|_, _: &menus::About, window, cx| {
                 let detail = format!(
                     "Version {}\nA Notepad++-compatible editor built on Zed's editor. GPL-3.0-or-later.",

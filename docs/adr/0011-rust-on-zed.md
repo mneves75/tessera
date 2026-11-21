@@ -50,6 +50,11 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   (Shortcut Mapper, Save Current Recorded Macro, the Run dialog's Save...) and Validate also write
   `config.xml` with the new HMAC, through the settings door; a write happens only while the file
   is trusted, so it never signs another program's edit (SHORT-TRUST-1).
+- **Install Command Line Tool (macOS wave, 2026-11-21).** Tessera › Install Command Line Tool…
+  creates one symbolic link, `tessera` to the bundle's `tessera-cli`, at the place the user
+  picks in its save panel, and only there; an entry already at that place is replaced only after
+  the user answers Replace, and a folder never (MAC-CLI-1). Nothing is linked at launch or
+  without the panel.
 - **Where state lives.** `~/Library/Application Support/Tessera/` keeps the Notepad++ file tree
   (01-architecture). Zed's own state (its settings file, keymap file, SQLite database, logs) goes in
   `~/Library/Application Support/Tessera/zed/` through `paths::set_custom_data_dir`, called before

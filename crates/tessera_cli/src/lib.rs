@@ -1125,4 +1125,39 @@ mod tests {
         assert_eq!(reply.error, None);
         assert_eq!(seen_rx.recv().expect("seen"), request);
     }
+
+    /// `tessera.1`, shipped in the bundle by `build.sh`, documents every command and flag the
+    /// usage names, and mandoc finds nothing to warn about in it.
+    #[test]
+    fn the_man_page_covers_the_usage_and_lints_clean() {
+        let page = include_str!("../tessera.1");
+        for command in ["open", "wait", "list", "goto", "run", "text", "-"] {
+            assert!(
+                page.lines().any(|line| line == format!(".Cm {command}")
+                    || line.starts_with(&format!(".It Cm {command}"))),
+                "{command} is documented"
+            );
+            assert!(USAGE.contains(command), "{command} is in the usage");
+        }
+        for flag in ["n", "c", "l", "ro", "multiInst", "nosession"] {
+            assert!(
+                page.contains(&format!("Fl {flag}")),
+                "-{flag} is documented"
+            );
+            assert!(USAGE.contains(&format!("-{flag}")));
+        }
+        let mandoc = Path::new("/usr/bin/mandoc");
+        if mandoc.exists() {
+            let lint = std::process::Command::new(mandoc)
+                .args(["-T", "lint", "-W", "warning"])
+                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tessera.1"))
+                .output()
+                .expect("mandoc runs");
+            assert!(
+                lint.status.success(),
+                "{}",
+                String::from_utf8_lossy(&lint.stdout)
+            );
+        }
+    }
 }
