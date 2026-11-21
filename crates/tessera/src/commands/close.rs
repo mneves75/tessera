@@ -5,7 +5,7 @@
 //! tab with no reload (`Pane::remove_item`).
 
 use editor::Editor;
-use gpui::{AsyncWindowContext, Context, Entity, PromptLevel, Window};
+use gpui::{AsyncWindowContext, Context, Entity, PromptLevel, TaskExt as _, Window};
 use workspace::{Pane, Workspace, item::ItemHandle};
 
 /// Closing is counted with the editor: its only disk write is the user's own answer to the
@@ -66,6 +66,57 @@ pub(crate) fn run(
         }
     };
     cx.spawn_in(window, async move |_, cx| close(plan, project, cx).await)
+}
+
+/// `fileClose` of one tab (`NppIO.cpp:1139-1185`), as `TCN_TABDELETE` asks for it
+/// (`TabBar.cpp:1215-1229`; a double click with `doubleClick2Close`): an unsaved document asks
+/// `doSaveOrNot`'s question unless another view shows it too (VIEW-CLOSE-1 rule 1), and the tab
+/// closes only on Yes with the save done, or on No.
+pub(crate) fn close_tab(
+    pane: Entity<Pane>,
+    item: gpui::EntityId,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let Some(workspace) = window
+        .root::<workspace::MultiWorkspace>()
+        .flatten()
+        .map(|multi| multi.read(cx).workspace().clone())
+    else {
+        return;
+    };
+    let Some(item) = (pane.read(cx).items())
+        .find(|tab| tab.item_id() == item)
+        .map(|tab| tab.boxed_clone())
+    else {
+        return;
+    };
+    let workspace = workspace.read(cx);
+    let shown = document(item.as_ref(), cx);
+    let cloned = workspace
+        .panes()
+        .iter()
+        .filter(|other| **other != pane)
+        .any(|other| {
+            other
+                .read(cx)
+                .items()
+                .any(|other| document(other.as_ref(), cx) == shown)
+        });
+    let tab = (pane, item);
+    let plan = Plan {
+        asked: if cloned {
+            Vec::new()
+        } else {
+            vec![tab.clone()]
+        },
+        closes: vec![tab],
+        given: false,
+    };
+    let project = workspace.project().clone();
+    window
+        .spawn(cx, async move |cx| close(plan, project, cx).await)
+        .detach_and_log_err(cx);
 }
 
 struct Plan {
@@ -419,6 +470,38 @@ mod tests {
         let (left, _) = views(cx, &workspace);
         assert!(
             !left.iter().flatten().any(|title| title == "a.txt"),
+            "{left:?}"
+        );
+    }
+
+    /// One tab's close of an unsaved document the other view also shows asks nothing
+    /// (`fileClose` checks `isMainSub`, `NppIO.cpp:1155`; VIEW-CLOSE-1 rule 1): only that tab
+    /// closes, and the clone keeps the edit.
+    #[gpui::test]
+    async fn closing_one_tab_of_a_clone_asks_nothing(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
+        let a = active_editor(cx, &workspace);
+        type_text(cx, window, &a, "x");
+        funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+        let pane = workspace.read_with(cx, |workspace, _| workspace.panes()[0].clone());
+        let item = pane.read_with(cx, |pane, _| pane.items().next().expect("a tab").item_id());
+        // Deferred, as the pane's double click calls it.
+        window
+            .update(cx, |_, window, cx| {
+                window.defer(cx, move |window, cx| {
+                    super::close_tab(pane, item, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "no question for a clone");
+        let (left, _) = views(cx, &workspace);
+        assert_eq!(
+            left.iter()
+                .flatten()
+                .filter(|title| *title == "a.txt")
+                .count(),
+            1,
             "{left:?}"
         );
     }

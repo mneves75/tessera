@@ -2315,7 +2315,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "TabBar",
         Some("doubleClick2Close"),
-        "applied: a double click on a tab closes it (VIEW-TABBAR-1, `TabBar.cpp:1215-1229`; `the_tab_bar_follows_config_xml`)",
+        "applied: a double click on a tab closes it through fileClose, asking Notepad++'s save question for an unsaved document (VIEW-TABBAR-1, `TabBar.cpp:1215-1229`, `NppIO.cpp:1139-1185`; `the_tab_bar_follows_config_xml`, `a_double_click_on_a_dirty_tab_asks_before_closing_it`)",
     ),
     (
         "TabBar",

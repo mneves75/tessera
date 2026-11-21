@@ -70,6 +70,7 @@ fn apply_look(cx: &mut App) {
         pin_button: look.pin_button,
         show_only_pinned_button: look.show_only_pinned_button,
         double_click_to_close: look.double_click_to_close,
+        close: Some(std::rc::Rc::new(super::close::close_tab)),
         label: (len > 0).then(|| {
             std::rc::Rc::new(move |title: &str| {
                 npp_core::tab_bar::compact_label(title, len).map(Into::into)
@@ -590,34 +591,7 @@ mod tests {
 
         prefer("TabBar", "doubleClick2Close", "yes", cx);
         let count = names(cx).len();
-        let tab = bounds("TAB-2", cx).expect("a tab").center();
-        cx.simulate_event(gpui::MouseDownEvent {
-            button: gpui::MouseButton::Left,
-            position: tab,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 1,
-            first_mouse: false,
-        });
-        cx.simulate_event(gpui::MouseUpEvent {
-            button: gpui::MouseButton::Left,
-            position: tab,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 1,
-        });
-        cx.simulate_event(gpui::MouseDownEvent {
-            button: gpui::MouseButton::Left,
-            position: tab,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 2,
-            first_mouse: false,
-        });
-        cx.simulate_event(gpui::MouseUpEvent {
-            button: gpui::MouseButton::Left,
-            position: tab,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 2,
-        });
-        cx.run_until_parked();
+        double_click(bounds("TAB-2", cx).expect("a tab").center(), cx);
         assert_eq!(names(cx).len(), count - 1, "the double click closed it");
 
         prefer("TabBar", "tabCompactLabelLen", "4", cx);
@@ -628,6 +602,72 @@ mod tests {
                 .and_then(|label| label("abcdef.txt"))
         });
         assert_eq!(label.as_deref(), Some("a..."));
+    }
+
+    /// A double click at `at`: two presses, the second with a click count of 2.
+    fn double_click(at: gpui::Point<gpui::Pixels>, cx: &mut gpui::VisualTestContext) {
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count,
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    /// `doubleClick2Close` on a dirty tab is `TCN_TABDELETE` (`TabBar.cpp:1215-1229`), which is
+    /// `fileClose` (`NppIO.cpp:1155-1172`): it asks `doSaveOrNot`'s `Save file "<name>" ?`
+    /// (`Notepad_plus.cpp:2585-2629`) and never closes the tab unasked. Cancel keeps the tab and
+    /// its edit; No closes it without saving.
+    #[gpui::test]
+    async fn a_double_click_on_a_dirty_tab_asks_before_closing_it(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a\n"), ("b.txt", "b\n")]).await;
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        prefer("TabBar", "doubleClick2Close", "yes", cx);
+        let editor = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<editor::Editor>(cx)
+                .expect("an editor")
+        });
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.insert("x", window, cx));
+        });
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("TAB-1").expect("the dirty tab").center()
+        };
+        let count =
+            |cx: &mut gpui::VisualTestContext| pane.read_with(cx, |pane, _| pane.items_len());
+        let at = tab(cx);
+        double_click(at, cx);
+        let (message, _) = cx.pending_prompt().expect("a question");
+        assert_eq!(message, "Save file \"/root/b.txt\" ?");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(count(cx), 2, "Cancel keeps the tab");
+        assert!(
+            editor.read_with(cx, |editor, cx| editor.buffer().read(cx).is_dirty(cx)),
+            "and its edit"
+        );
+
+        let at = tab(cx);
+        double_click(at, cx);
+        assert!(cx.has_pending_prompt(), "asked again");
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert_eq!(count(cx), 1, "No closes it");
     }
 
     /// VIEW-TITLE-1: the title is the active document's full path, starred while unsaved, and
