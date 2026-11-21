@@ -3037,6 +3037,7 @@ mod tests {
                 new_window: false,
                 wait: false,
                 no_session,
+                params: Default::default(),
             };
             let app_state = cx.update(|cx| {
                 let window = cx.windows()[0]

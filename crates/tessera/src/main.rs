@@ -102,6 +102,7 @@ const TESSERA_SETTINGS: &str = r#"{
 }"#;
 
 fn main() -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
     forbid_git_lazy_fetch();
     // Zed captures a login shell's environment by running this binary with `--printenv`, so the
     // variable above is in that environment too, which Zed's `git` commands are given.
@@ -150,6 +151,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     app.run(move |cx| {
+        commands::launch_flags::init(&command_line, started, cx);
         if let Some(message) = invalid_settings_dir {
             log::error!("{message}");
             cx.set_global(InvalidSettingsDir(message));
@@ -301,14 +303,17 @@ fn main() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             match opening.await {
                 Ok(()) => {
+                    let opened = std::time::Instant::now();
                     if !command_line.no_session {
                         let keep_active = !command_line.files.is_empty();
                         cx.update(|cx| lifecycle::restore_at_launch(keep_active, shift, cx))
                             .await;
                     }
+                    let restored = std::time::Instant::now();
                     // Notepad_plus_Window.cpp:311-318: the panels after the session.
                     cx.update(panels::folder_workspace::reopen_at_launch);
-                    cx.update(|cx| commands::apply_command_line(&command_line, cx))
+                    cx.update(|cx| commands::apply_command_line(&command_line, cx));
+                    commands::launch_flags::after_launch(opened, restored, cx).await;
                 }
                 Err(error) => log::error!("open failed: {error:#}"),
             }

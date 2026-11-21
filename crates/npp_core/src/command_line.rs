@@ -139,6 +139,37 @@ fn unquoted(text: &str) -> &str {
     }
 }
 
+/// Where `-p<position>` puts the caret in `text`, the document as Notepad++ holds it
+/// (`Notepad_plus.cpp:7160-7169`): past the end is the end, and a position inside a character or
+/// between a CR LF pair's two bytes moves on to the next character, as `SCI_POSITIONBEFORE` then
+/// `SCI_POSITIONAFTER` do.
+pub fn caret_position(text: &str, position: u64) -> usize {
+    let position = usize::try_from(position)
+        .unwrap_or(usize::MAX)
+        .min(text.len());
+    if position == 0 {
+        return 0;
+    }
+    let bytes = text.as_bytes();
+    // SCI_POSITIONBEFORE: back over a whole CR LF, else to the start of the character before.
+    let before = if position >= 2 && &bytes[position - 2..position] == b"\r\n" {
+        position - 2
+    } else {
+        (0..position)
+            .rev()
+            .find(|&at| text.is_char_boundary(at))
+            .unwrap_or(0)
+    };
+    // SCI_POSITIONAFTER: on over a whole CR LF, else to the start of the next character.
+    if bytes.get(before..before + 2) == Some(b"\r\n") {
+        before + 2
+    } else {
+        (before + 1..=text.len())
+            .find(|&at| text.is_char_boundary(at))
+            .unwrap_or(text.len())
+    }
+}
+
 /// The localization file `-L<code>` names (`getLocalizationPathFromParam`, `winmain.cpp:275-282`:
 /// lower case, `_` read as `-`; `NppParameters::getLocPathFromStr`, `Parameters.cpp:5789-5979`).
 pub fn localization_file(code: &str) -> Option<&'static str> {
@@ -384,6 +415,22 @@ mod tests {
             assert!(quiet.multi_inst && quiet.no_session, "{flag}");
             assert!(quiet.export_function_list || quiet.quick_print, "{flag}");
         }
+    }
+
+    /// Notepad_plus.cpp:7160-7169: `-p` lands on a character start, never inside "é" (two bytes)
+    /// or between CR and LF, and stops at the end.
+    #[test]
+    fn position_lands_on_a_character() {
+        let text = "aé\r\nb";
+        assert_eq!(caret_position(text, 0), 0);
+        assert_eq!(caret_position(text, 1), 1);
+        assert_eq!(caret_position(text, 2), 3, "inside é");
+        assert_eq!(caret_position(text, 3), 3);
+        assert_eq!(caret_position(text, 4), 5, "between CR and LF");
+        assert_eq!(caret_position(text, 5), 5);
+        assert_eq!(caret_position(text, 6), 6);
+        assert_eq!(caret_position(text, 99), 6);
+        assert_eq!(caret_position("a\rb", 2), 2, "a lone CR is one character");
     }
 
     #[test]

@@ -106,6 +106,7 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             new_window,
             wait,
             no_session,
+            params,
         } => {
             // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files
             // (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`.
@@ -131,6 +132,10 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                             place_caret(editor, line, column, window, cx);
                         }
                     });
+                    // Notepad_plus.cpp:7158-7169: `-p` over `-n` and `-c`.
+                    if let Some(position) = params.position {
+                        crate::commands::launch_flags::go_to_position(editor, position, window, cx);
+                    }
                 }
                 Reply::default()
             });
@@ -438,6 +443,7 @@ mod tests {
             new_window: false,
             wait: false,
             no_session: false,
+            params: Default::default(),
         }
     }
 
@@ -468,6 +474,42 @@ mod tests {
         assert_eq!(find_column("é\tz", 4), 3, "é is one column of two bytes");
     }
 
+    /// A later launch's `-p` (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:941`; `Notepad_plus.cpp:
+    /// 7158-7169`): the byte offset counts the file's CR LF breaks as Notepad++ holds them, lands
+    /// after a pair it falls inside, and wins over `-n`.
+    #[gpui::test]
+    async fn a_later_launch_position_counts_the_files_own_breaks(cx: &mut TestAppContext) {
+        let (folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"first\n", cx).await;
+        let second = folder.path().canonicalize().expect("folder").join("b.txt");
+        std::fs::write(&second, b"one\r\ntwo\r\n").expect("write");
+        for (position, expected) in [(5, Point::new(1, 0)), (4, Point::new(1, 0))] {
+            let r = reply(
+                Request::Open {
+                    paths: vec![second.clone()],
+                    line: Some(1),
+                    column: None,
+                    language: None,
+                    read_only: false,
+                    new_window: false,
+                    wait: false,
+                    no_session: false,
+                    params: tessera_cli::Params {
+                        position: Some(position),
+                    },
+                },
+                cx,
+            )
+            .await;
+            assert_eq!(r.error, None);
+            assert_eq!(
+                caret(window, cx),
+                (second.clone(), expected),
+                "-p{position}"
+            );
+        }
+    }
+
     /// `tessera b.txt -n3 -c5 -ro` opens b.txt as a tab of the front window, read-only, with the
     /// caret on line 3 at display column 5 (after the tab), as Notepad++'s flags do.
     #[gpui::test]
@@ -489,6 +531,7 @@ mod tests {
                 new_window: false,
                 wait: false,
                 no_session: false,
+                params: Default::default(),
             },
             cx,
         )
@@ -584,6 +627,7 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
+                params: Default::default(),
             },
             cx,
         )
@@ -969,6 +1013,7 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
+                params: Default::default(),
             },
             cx,
         )
@@ -1009,6 +1054,7 @@ mod tests {
                 new_window: true,
                 wait: false,
                 no_session: false,
+                params: Default::default(),
             },
             cx,
         )
