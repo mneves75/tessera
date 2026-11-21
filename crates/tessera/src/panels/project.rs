@@ -2941,11 +2941,17 @@ mod tests {
             .expect("registered")
     }
 
-    /// Quits, then writes config.xml through the settings door as the app's quit does
-    /// (`crate::preferences::save`), and reads it back.
+    /// Hides every dock (a launched panel hidden is recorded as a shown one is, as Notepad++
+    /// records every panel it created), quits, then writes config.xml through the settings door
+    /// as the app's quit does (`crate::preferences::save`), and reads it back. The docks go first
+    /// because quit serializes Zed's empty workspace, docks included, into the test process's
+    /// shared Zed folder, where the next test's empty window would find them open.
     async fn quit_and_read_config(
+        workspace: &Entity<Workspace>,
         cx: &mut gpui::VisualTestContext,
     ) -> (npp_core::formats::config::Config, String) {
+        workspace.update_in(cx, |w, window, cx| w.close_all_docks(window, cx));
+        cx.run_until_parked();
         // From the app, not the window: quit reads every window.
         let quitting = gpui::TestAppContext::update(cx, crate::lifecycle::quit);
         cx.run_until_parked();
@@ -3048,7 +3054,7 @@ mod tests {
             p.new_project(cx);
             p.save_to(&fresh, cx).expect("saved");
         });
-        let (config, text) = quit_and_read_config(cx).await;
+        let (config, text) = quit_and_read_config(&workspace, cx).await;
         let named = |path: &Path| path.to_string_lossy().into_owned();
         assert_eq!(
             config.workspace_files,
@@ -3067,10 +3073,63 @@ mod tests {
             third.read_with(cx, |p, _| p.workspace_file()),
             Some(two.clone())
         );
-        let (config, _) = quit_and_read_config(cx).await;
+        let (config, _) = quit_and_read_config(&workspace, cx).await;
         assert_eq!(
             config.workspace_files,
             [String::new(), named(&fresh), named(&two)]
         );
+    }
+
+    /// PRJ-CONFIG-3 (`doOpen`, NppIO.cpp:338-345): a workspace file opened as a document
+    /// (FILE-OPEN-EXT-1) is Project Panel 1's, in place of the one config.xml names there, which
+    /// the launch then does not load over it; quit names it in config.xml.
+    #[gpui::test]
+    async fn a_workspace_opened_as_a_file_is_panel_1s_in_config_xml(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let (one, web) = (dir.join("one.workspace"), dir.join("web.workspace"));
+        seed_workspace(&one, "One");
+        seed_workspace(&web, "Web");
+        let none = Path::new("");
+        let (workspace, mut vcx) = launch_with([&one, none, none], &[], cx).await;
+        let cx = &mut vcx;
+        gpui::TestAppContext::update(cx, |cx| {
+            crate::commands::file::open_as(
+                web.clone(),
+                crate::documents::open_as::OpenAs::Workspace,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let first = panel_of::<1>(&workspace, cx);
+        assert_eq!(
+            first.read_with(cx, |p, _| p.workspace_file()),
+            Some(web.clone())
+        );
+        assert_eq!(shown(&first, cx), ["web.workspace", "  Web"]);
+        let (config, _) = quit_and_read_config(&workspace, cx).await;
+        assert_eq!(config.workspace_files[0], web.to_string_lossy());
+    }
+
+    /// PRJ-CONFIG-1: a workspace that reaches the panel while the launch still reads config.xml's
+    /// is kept, whichever read lands last; the launch's is dropped. The order of the two reads
+    /// follows the scheduler's seed (seed 2 lands the launch's last), hence the iterations.
+    #[gpui::test(iterations = 16)]
+    async fn a_workspace_landing_before_the_launch_read_is_kept(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let (two, web) = (dir.join("two.workspace"), dir.join("web.workspace"));
+        seed_workspace(&two, "Two");
+        seed_workspace(&web, "Web");
+        let none = Path::new("");
+        let (workspace, mut vcx) = launch_with([none, &two, none], &[], cx).await;
+        let cx = &mut vcx;
+        let second = panel_of::<2>(&workspace, cx);
+        let opening = second.update(cx, |p, cx| open_workspace(p, web.clone(), cx));
+        workspace.update_in(cx, toggle::<2>);
+        assert!(opening.await);
+        cx.run_until_parked();
+        assert_eq!(second.read_with(cx, |p, _| p.workspace_file()), Some(web));
+        assert_eq!(shown(&second, cx), ["web.workspace", "  Web"]);
     }
 }
