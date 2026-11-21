@@ -182,6 +182,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (window::STAYS_IN, window::REACHES_OUT, window::run),
 ];
 
+pub(crate) use change_history::stopped as change_history_stopped;
 pub(crate) use edit::begin_select_mode;
 pub(crate) use instance::launch_is_new_instance;
 pub(crate) use macros::{after_command, before_command, macro_saved, play_saved_macro};

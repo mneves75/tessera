@@ -136,6 +136,22 @@ pub fn greys(name: &str, document: &Document) -> bool {
     }
 }
 
+/// Search › Change History's three items, which `NPPM_INTERNAL_ENABLECHANGEHISTORY` greys once
+/// `isChangeHistoryEnabled` (as `config::Config` reads it, `Parameters.cpp:7163-7210`) has both
+/// the margin and the indicator off, and never enables again in the session
+/// (`stopActionUntilNextSession`, `NppBigSwitch.cpp:3625`, `:3641-3658`).
+pub const CHANGE_HISTORY_ITEMS: [&str; 3] = [
+    "IDM_SEARCH_CHANGED_NEXT",
+    "IDM_SEARCH_CHANGED_PREV",
+    "IDM_SEARCH_CLEAR_CHANGE_HISTORY",
+];
+
+/// Whether `isChangeHistoryEnabled`'s value turns change history off for the session: 0 is
+/// `changeHistoryState::disable`; 1 to 3 keep the margin, the indicator or both.
+pub fn change_history_stops(is_change_history_enabled: &str) -> bool {
+    is_change_history_enabled == "0"
+}
+
 /// The check mark the menu item `name` carries for `document`; `None` for an item whose mark is
 /// not the document's.
 pub fn checks(name: &str, value: u32, document: &Document) -> Option<bool> {
@@ -307,6 +323,16 @@ mod tests {
             d.editor.brace_matched = true;
             assert!(!greys(name, &d), "{name} at a matched brace");
             d.editor.brace_matched = false;
+        }
+    }
+
+    /// CMD-STATE-1: change history is off for the session at `isChangeHistoryEnabled="0"` only
+    /// (`NppBigSwitch.cpp:3629-3647`).
+    #[test]
+    fn change_history_stops_with_both_displays_off() {
+        assert!(change_history_stops("0"));
+        for value in ["1", "2", "3"] {
+            assert!(!change_history_stops(value), "{value}");
         }
     }
 

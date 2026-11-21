@@ -95,6 +95,9 @@ pub struct MenuState {
     pub two_views: bool,
     /// Synchronize Across Views, Vertical and Horizontal Scrolling's checks (VIEW-SYNC-1).
     pub sync: [bool; 3],
+    /// Change history is off until the next session (`stopActionUntilNextSession`,
+    /// `NppBigSwitch.cpp:3625`): its three Search items are greyed.
+    pub change_history_stopped: bool,
     /// The active document is monitored (VIEW-MON-1, Notepad_plus.cpp:2810).
     pub monitoring: bool,
     /// The Language menu's item for the active document, checked (LANG-MENU-3).
@@ -130,7 +133,8 @@ pub struct MenuState {
 impl MenuState {
     /// An item the state greys out: the macro items by the recording (`checkMacroState`,
     /// `Notepad_plus.cpp:2838-2846`), the sync items with one view (`checkSyncState`,
-    /// `:2864-2866`), and the document's (`npp_core::menu_state::greys`, CMD-STATE-1).
+    /// `:2864-2866`), Change History's once it is off for the session
+    /// (`NppBigSwitch.cpp:3655-3657`), and the document's (`npp_core::menu_state::greys`, CMD-STATE-1).
     pub(crate) fn greys(&self, name: &str) -> bool {
         match name {
             "IDM_MACRO_STARTRECORDINGMACRO" => self.recording,
@@ -142,6 +146,7 @@ impl MenuState {
                 !((self.has_macro && !self.recording) || !self.macros.is_empty())
             }
             "IDM_VIEW_ZOOM_SYNC" | "IDM_VIEW_SYNSCROLLV" | "IDM_VIEW_SYNSCROLLH" => !self.two_views,
+            name if menu_state::CHANGE_HISTORY_ITEMS.contains(&name) => self.change_history_stopped,
             _ => self
                 .document
                 .as_ref()
@@ -205,6 +210,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         symbols: [false, false, false, false, true, false],
         two_views: workspace.panes().len() >= 2,
         sync: [false; 3],
+        change_history_stopped: false,
         monitoring: workspace
             .active_item_as::<Editor>(cx)
             .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
@@ -461,6 +467,7 @@ pub fn refresh(cx: &mut App) {
                     crate::commands::sync_checks(window.window_id(), cx)
                 });
                 state.recording = crate::commands::recording(cx);
+                state.change_history_stopped = crate::commands::change_history_stopped(cx);
                 state.has_macro = crate::commands::has_macro(cx);
                 state.symbols = [
                     crate::commands::space_and_tab_shown(cx),
@@ -2073,6 +2080,39 @@ mod tests {
         assert!(greyed_at(5, cx), "off a brace again");
         assert!(!greyed_at(0, cx), "before the opening brace");
         assert!(greyed_at(7, cx), "an unmatched brace");
+    }
+
+    /// CMD-STATE-1: `isChangeHistoryEnabled="0"` greys Change History's three items, and turning
+    /// it back on leaves them greyed until the next session (`stopActionUntilNextSession`,
+    /// `NppBigSwitch.cpp:3625-3658`).
+    #[gpui::test]
+    async fn change_history_off_greys_its_items_for_the_session(cx: &mut gpui::TestAppContext) {
+        let (window, _) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "ab\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let set = |value: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.global_mut::<crate::preferences::Preferences>().change(
+                    "ScintillaPrimaryView",
+                    Some("isChangeHistoryEnabled"),
+                    value,
+                );
+                crate::preferences::apply(cx);
+            });
+            shown_state(cx)
+        };
+        let state = set("2", cx);
+        for name in menu_state::CHANGE_HISTORY_ITEMS {
+            assert!(!greyed_in(&state, name), "{name} with the indicator on");
+        }
+        let state = set("0", cx);
+        for name in menu_state::CHANGE_HISTORY_ITEMS {
+            assert!(greyed_in(&state, name), "{name} with both off");
+        }
+        let state = set("3", cx);
+        for name in menu_state::CHANGE_HISTORY_ITEMS {
+            assert!(greyed_in(&state, name), "{name} until the next session");
+        }
     }
 
     /// CMD-CHECK-1: the check marks Notepad++ sets with `checkMenuItem` follow Tessera's state:
