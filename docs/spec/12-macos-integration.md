@@ -147,10 +147,12 @@ below, where the user picks.
   also offers it at first run, which Tessera does not): a save panel suggests `tessera` in `~/.local/bin` or `~/bin` when
   there is one, else the home folder, and the link goes only where the user picks; Tessera never
   picks a system folder itself. It points at the `tessera-cli` beside the running executable,
-  resolved through links. A link already there to that tool is left as it is. Anything else
-  there is named ("a file", "a link to …") and asked about, "Cancel" first, then "Replace";
-  Replace swaps the entry itself, never what a link there points to, in one
-  rename of a link made beside it, and a folder is refused, never replaced. The result, or the
+  resolved through links. A link already there to that tool is left as it is. A file, or a
+  link to one, is replaced without a second question: the save panel already asked whether to
+  replace it. A link to nothing, which the panel does not see, is named ("a link to …") and
+  asked about, "Cancel" first, then "Replace". Replacing swaps the entry itself, never what a
+  link there points to, in one rename of a link made beside it, and a folder is refused, never
+  replaced. The result, or the
   error, is said in a message. Tests: `install_cli::tests`.
 - The man page, `crates/tessera_cli/tessera.1` in mdoc, documents every command and flag of the
   usage; `build.sh` ships it as `Contents/Resources/tessera.1`, as BBEdit ships
