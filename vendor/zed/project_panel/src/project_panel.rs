@@ -107,6 +107,13 @@ pub struct ExtraMenu(pub std::rc::Rc<dyn Fn(ContextMenu, &Path, bool, bool) -> C
 
 impl gpui::Global for ExtraMenu {}
 
+/// Tessera (07-panels, FAW-MENU-2): while set, a right click below the last entry shows this
+/// menu, built from an empty one, in place of the last root's: Notepad++'s empty-area menu
+/// (`_hGlobalMenu`, `fileBrowser.cpp:415-417`), with Add and Remove All.
+pub struct EmptyAreaMenu(pub std::rc::Rc<dyn Fn(ContextMenu) -> ContextMenu>);
+
+impl gpui::Global for EmptyAreaMenu {}
+
 const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
 
 struct VisibleEntriesForWorktree {
@@ -1286,12 +1293,10 @@ impl ProjectPanel {
                             // no file (fileBrowser.cpp:400-448, :601-643 edits the label only).
                             // Tessera (FAW-MENU-1): no Trash or Delete; Notepad++'s FileBrowser
                             // removes no file, and File > Move to Recycle Bin is Tessera's one way.
+                            // Tessera (FAW-MENU-2): no Add Folders to Project; Notepad++'s
+                            // root menu has Remove alone, and Add is the empty area's.
                             .when(!is_collab && is_root, |menu| {
                                 menu.separator()
-                                    .action(
-                                        "Add Folders to Project…",
-                                        Box::new(workspace::AddFolderToProject),
-                                    )
                                     .action("Remove from Project", Box::new(RemoveFromProject))
                             })
                             .when(is_dir && !is_root, |menu| {
@@ -1349,6 +1354,32 @@ impl ProjectPanel {
             });
         }
 
+        cx.notify();
+    }
+
+    /// Tessera (FAW-MENU-2): `EmptyAreaMenu`'s menu at `position`, with no entry selected.
+    fn deploy_empty_area_menu(
+        &mut self,
+        empty: std::rc::Rc<dyn Fn(ContextMenu) -> ContextMenu>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection = None;
+        let focus = self.focus_handle.clone();
+        let context_menu =
+            ContextMenu::build(window, cx, |menu, _, _| empty(menu.context(focus)));
+        window.focus(&context_menu.focus_handle(cx), cx);
+        let subscription = cx.subscribe(&context_menu, |this, _, _: &DismissEvent, cx| {
+            this.context_menu.take();
+            cx.notify();
+        });
+        self.context_menu = Some(DeployedContextMenu {
+            menu: context_menu,
+            position,
+            anchor: None,
+            _subscription: subscription,
+        });
         cx.notify();
     }
 
@@ -7635,6 +7666,8 @@ impl Render for ProjectPanel {
                         .child(
                             div()
                                 .id("project-panel-blank-area")
+                                // Tessera (FAW-MENU-2): tests find the empty area by it.
+                                .debug_selector(|| "project-panel-blank-area".to_owned())
                                 .block_mouse_except_scroll()
                                 // `block_mouse_except_scroll` prevents the dock's own
                                 // focus-follows-mouse hover handler from seeing this area,
@@ -7752,6 +7785,18 @@ impl Render for ProjectPanel {
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                        // Tessera (FAW-MENU-2): Notepad++'s empty-area menu.
+                                        if let Some(empty) =
+                                            cx.try_global::<EmptyAreaMenu>().map(|menu| menu.0.clone())
+                                        {
+                                            this.deploy_empty_area_menu(
+                                                empty,
+                                                event.position,
+                                                window,
+                                                cx,
+                                            );
+                                            return;
+                                        }
                                         // When deploying the context menu anywhere below the last project entry,
                                         // act as if the user clicked the root of the last worktree.
                                         if let Some(entry_id) = this.state.last_worktree_root_id {

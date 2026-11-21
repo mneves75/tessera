@@ -15,7 +15,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
  };
  use workspace::{
      DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
-@@ -88,10 +88,25 @@ use zed_actions::{
+@@ -88,10 +88,32 @@ use zed_actions::{
  
  use crate::{
      project_panel_settings::ProjectPanelScrollbarProxy,
@@ -39,10 +39,17 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
 +
 +impl gpui::Global for ExtraMenu {}
 +
++/// Tessera (07-panels, FAW-MENU-2): while set, a right click below the last entry shows this
++/// menu, built from an empty one, in place of the last root's: Notepad++'s empty-area menu
++/// (`_hGlobalMenu`, `fileBrowser.cpp:415-417`), with Add and Remove All.
++pub struct EmptyAreaMenu(pub std::rc::Rc<dyn Fn(ContextMenu) -> ContextMenu>);
++
++impl gpui::Global for EmptyAreaMenu {}
++
  const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
  
  struct VisibleEntriesForWorktree {
-@@ -258,12 +273,16 @@ impl EditState {
+@@ -258,12 +280,16 @@ impl EditState {
  }
  
  #[derive(Clone, Debug)]
@@ -59,7 +66,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
  enum EntryTransferOperation {
      Copy,
      Move,
-@@ -1161,11 +1180,6 @@ impl ProjectPanel {
+@@ -1161,11 +1187,6 @@ impl ProjectPanel {
                  !is_dir && MarkdownPreviewView::is_markdown_path(file_name, project.languages());
              let is_svg = !is_dir && SvgPreviewView::is_svg_path(file_name);
  
@@ -71,7 +78,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
              let should_show_compare = !is_dir && self.file_abs_paths_to_diff(cx).is_some();
  
              let (has_git_repo, has_history) = {
-@@ -1184,7 +1198,8 @@ impl ProjectPanel {
+@@ -1184,7 +1205,8 @@ impl ProjectPanel {
                  (has_git_repo, has_history)
              };
  
@@ -81,7 +88,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
              let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                  menu.context(self.focus_handle.clone()).map(|menu| {
                      if is_read_only {
-@@ -1198,19 +1213,14 @@ impl ProjectPanel {
+@@ -1198,19 +1220,14 @@ impl ProjectPanel {
                              menu.action("Search Inside", Box::new(NewSearchInDirectory))
                          })
                      } else {
@@ -107,7 +114,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
                              .when(is_markdown, |menu| {
                                  menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
                              })
-@@ -1231,18 +1241,10 @@ impl ProjectPanel {
+@@ -1231,18 +1248,10 @@ impl ProjectPanel {
                                  menu.separator()
                                      .action("Compare Marked Files", Box::new(CompareMarkedFiles))
                              })
@@ -130,7 +137,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
                              .when(is_remote, |menu| {
                                  menu.separator()
                                      .action("Download...", Box::new(DownloadFromRemote))
-@@ -1280,15 +1282,10 @@ impl ProjectPanel {
+@@ -1280,21 +1289,14 @@ impl ProjectPanel {
                                          )
                                      })
                              })
@@ -147,10 +154,18 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
 +                            // no file (fileBrowser.cpp:400-448, :601-643 edits the label only).
 +                            // Tessera (FAW-MENU-1): no Trash or Delete; Notepad++'s FileBrowser
 +                            // removes no file, and File > Move to Recycle Bin is Tessera's one way.
++                            // Tessera (FAW-MENU-2): no Add Folders to Project; Notepad++'s
++                            // root menu has Remove alone, and Add is the empty area's.
                              .when(!is_collab && is_root, |menu| {
                                  menu.separator()
-                                     .action(
-@@ -1310,6 +1307,11 @@ impl ProjectPanel {
+-                                    .action(
+-                                        "Add Folders to Project…",
+-                                        Box::new(workspace::AddFolderToProject),
+-                                    )
+                                     .action("Remove from Project", Box::new(RemoveFromProject))
+                             })
+                             .when(is_dir && !is_root, |menu| {
+@@ -1310,6 +1312,11 @@ impl ProjectPanel {
                                      .action("Expand All", Box::new(ExpandAllEntries))
                                      .action("Collapse All", Box::new(CollapseAllEntries))
                              })
@@ -162,7 +177,40 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
                      }
                  })
              });
-@@ -2449,14 +2451,18 @@ impl ProjectPanel {
+@@ -1350,6 +1357,32 @@ impl ProjectPanel {
+         cx.notify();
+     }
+ 
++    /// Tessera (FAW-MENU-2): `EmptyAreaMenu`'s menu at `position`, with no entry selected.
++    fn deploy_empty_area_menu(
++        &mut self,
++        empty: std::rc::Rc<dyn Fn(ContextMenu) -> ContextMenu>,
++        position: Point<Pixels>,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        self.selection = None;
++        let focus = self.focus_handle.clone();
++        let context_menu =
++            ContextMenu::build(window, cx, |menu, _, _| empty(menu.context(focus)));
++        window.focus(&context_menu.focus_handle(cx), cx);
++        let subscription = cx.subscribe(&context_menu, |this, _, _: &DismissEvent, cx| {
++            this.context_menu.take();
++            cx.notify();
++        });
++        self.context_menu = Some(DeployedContextMenu {
++            menu: context_menu,
++            position,
++            anchor: None,
++            _subscription: subscription,
++        });
++        cx.notify();
++    }
++
+     fn open_context_menu(
+         &mut self,
+         _: &OpenContextMenu,
+@@ -2449,14 +2482,18 @@ impl ProjectPanel {
          });
      }
  
@@ -185,7 +233,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn add_entry(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
          let Some((worktree_id, entry_id)) = self
              .selection
-@@ -2539,6 +2545,8 @@ impl ProjectPanel {
+@@ -2539,6 +2576,8 @@ impl ProjectPanel {
          cx.notify();
      }
  
@@ -194,7 +242,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn unflatten_entry_id(&self, leaf_entry_id: ProjectEntryId) -> ProjectEntryId {
          if let Some(ancestors) = self.state.ancestors.get(&leaf_entry_id) {
              ancestors
-@@ -2559,6 +2567,8 @@ impl ProjectPanel {
+@@ -2559,6 +2598,8 @@ impl ProjectPanel {
          self.undo_manager.redo().log_err();
      }
  
@@ -203,7 +251,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn rename_impl(
          &mut self,
          selection: Option<Range<usize>>,
-@@ -2624,8 +2634,9 @@ impl ProjectPanel {
+@@ -2624,8 +2665,9 @@ impl ProjectPanel {
          }
      }
  
@@ -215,7 +263,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn trash(&mut self, action: &Trash, window: &mut Window, cx: &mut Context<Self>) {
-@@ -3585,24 +3596,18 @@ impl ProjectPanel {
+@@ -3585,24 +3627,18 @@ impl ProjectPanel {
          }
      }
  
@@ -248,7 +296,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn create_paste_path(
          &self,
          source: &SelectedEntry,
-@@ -3667,21 +3672,13 @@ impl ProjectPanel {
+@@ -3667,21 +3703,13 @@ impl ProjectPanel {
          Some((new_path.as_rel_path().into(), disambiguation_range))
      }
  
@@ -275,7 +323,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn paste_from_internal_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
          let Some(clipboard_entry) = self
              .clipboard
-@@ -3705,6 +3702,8 @@ impl ProjectPanel {
+@@ -3705,6 +3733,8 @@ impl ProjectPanel {
          }
      }
  
@@ -284,7 +332,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn transfer_entries(
          &mut self,
          entries: BTreeSet<SelectedEntry>,
-@@ -4010,13 +4009,9 @@ impl ProjectPanel {
+@@ -4010,13 +4040,9 @@ impl ProjectPanel {
          .detach();
      }
  
@@ -301,7 +349,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn copy_path(
-@@ -4274,6 +4269,8 @@ impl ProjectPanel {
+@@ -4274,6 +4300,8 @@ impl ProjectPanel {
          }
      }
  
@@ -310,7 +358,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn move_worktree_root(
          &mut self,
          entry_to_move: ProjectEntryId,
-@@ -4297,6 +4294,8 @@ impl ProjectPanel {
+@@ -4297,6 +4325,8 @@ impl ProjectPanel {
          });
      }
  
@@ -319,7 +367,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn move_worktree_entry(
          &mut self,
          entry_to_move: ProjectEntryId,
-@@ -4458,6 +4457,66 @@ impl ProjectPanel {
+@@ -4458,6 +4488,66 @@ impl ProjectPanel {
          Some((worktree.read(cx), entry))
      }
  
@@ -386,7 +434,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      pub fn selected_entry_project_path(&self, cx: &App) -> Option<ProjectPath> {
          let (worktree, entry) = self.selected_sub_entry(cx)?;
          Some(ProjectPath {
-@@ -4495,6 +4554,8 @@ impl ProjectPanel {
+@@ -4495,6 +4585,8 @@ impl ProjectPanel {
          Some(worktree.absolutize(&root_entry.path))
      }
  
@@ -395,7 +443,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn write_entries_to_system_clipboard(&self, entries: &BTreeSet<SelectedEntry>, cx: &mut App) {
          let project = self.project.read(cx);
          let paths: Vec<String> = entries
-@@ -4517,6 +4578,8 @@ impl ProjectPanel {
+@@ -4517,6 +4609,8 @@ impl ProjectPanel {
          }
      }
  
@@ -404,7 +452,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn external_paths_from_system_clipboard(&self, cx: &App) -> Option<ExternalPaths> {
          let clipboard_item = cx.read_from_clipboard()?;
          for entry in clipboard_item.entries() {
-@@ -4529,6 +4592,8 @@ impl ProjectPanel {
+@@ -4529,6 +4623,8 @@ impl ProjectPanel {
          None
      }
  
@@ -413,7 +461,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn has_pasteable_content(&self, cx: &App) -> bool {
          if self
              .clipboard
-@@ -4635,6 +4700,7 @@ impl ProjectPanel {
+@@ -4635,6 +4731,7 @@ impl ProjectPanel {
              .collect();
          let hide_root = settings.hide_root && visible_worktrees.len() == 1;
          let hide_hidden = settings.hide_hidden;
@@ -421,7 +469,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
  
          let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
              let new_state = cx
-@@ -4674,6 +4740,16 @@ impl ProjectPanel {
+@@ -4674,6 +4771,16 @@ impl ProjectPanel {
                                  entry_iter.advance();
                                  continue;
                              }
@@ -438,7 +486,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
                              if auto_collapse_dirs && entry.kind.is_dir() {
                                  auto_folded_ancestors.push(entry.id);
                                  if !new_state.is_unfolded(&entry.id)
-@@ -5034,129 +5110,9 @@ impl ProjectPanel {
+@@ -5034,129 +5141,9 @@ impl ProjectPanel {
          });
      }
  
@@ -571,7 +619,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn refresh_drag_cursor_style(
-@@ -5242,289 +5198,9 @@ impl ProjectPanel {
+@@ -5242,289 +5229,9 @@ impl ProjectPanel {
          Self::file_drag_paths_for_selections(&self.project, entries, cx)
      }
  
@@ -864,7 +912,35 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      }
  
      fn index_for_entry(
-@@ -8365,6 +8041,8 @@ impl ClipboardEntry {
+@@ -7959,6 +7666,8 @@ impl Render for ProjectPanel {
+                         .child(
+                             div()
+                                 .id("project-panel-blank-area")
++                                // Tessera (FAW-MENU-2): tests find the empty area by it.
++                                .debug_selector(|| "project-panel-blank-area".to_owned())
+                                 .block_mouse_except_scroll()
+                                 // `block_mouse_except_scroll` prevents the dock's own
+                                 // focus-follows-mouse hover handler from seeing this area,
+@@ -8076,6 +7785,18 @@ impl Render for ProjectPanel {
+                                 .on_mouse_down(
+                                     MouseButton::Right,
+                                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
++                                        // Tessera (FAW-MENU-2): Notepad++'s empty-area menu.
++                                        if let Some(empty) =
++                                            cx.try_global::<EmptyAreaMenu>().map(|menu| menu.0.clone())
++                                        {
++                                            this.deploy_empty_area_menu(
++                                                empty,
++                                                event.position,
++                                                window,
++                                                cx,
++                                            );
++                                            return;
++                                        }
+                                         // When deploying the context menu anywhere below the last project entry,
+                                         // act as if the user clicked the root of the last worktree.
+                                         if let Some(entry_id) = this.state.last_worktree_root_id {
+@@ -8365,6 +8086,8 @@ impl ClipboardEntry {
          }
      }
  
@@ -873,7 +949,7 @@ diff --git a/src/project_panel.rs b/src/project_panel.rs
      fn into_copy_entry(self) -> Self {
          match self {
              ClipboardEntry::Copied(_) => self,
-@@ -8426,6 +8104,8 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
+@@ -8426,6 +8149,8 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
      None
  }
  
