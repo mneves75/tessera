@@ -345,18 +345,22 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
                 ));
             }
             _ => {
-                let (flag, value) = arg[1..].split_at(1);
+                // `getParamVal` compares the one character after the dash (`winmain.cpp:237`),
+                // which may be a multibyte one: split on its boundary, never on a byte.
+                let mut chars = arg[1..].chars();
+                let flag = chars.next().unwrap_or_default();
+                let value = chars.as_str();
                 let value = match (value.is_empty(), args.peek()) {
-                    (true, Some(_)) if matches!(flag, "n" | "c") => {
+                    (true, Some(_)) if matches!(flag, 'n' | 'c') => {
                         args.next().cloned().unwrap_or_default()
                     }
                     _ => value.to_string(),
                 };
                 match flag {
-                    "n" => line = Some(number(Some(&value), "-n needs a line number")?),
-                    "c" => column = Some(number(Some(&value), "-c needs a column number")?),
-                    "l" if !value.is_empty() => language = Some(value),
-                    "p" => {
+                    'n' => line = Some(number(Some(&value), "-n needs a line number")?),
+                    'c' => column = Some(number(Some(&value), "-c needs a column number")?),
+                    'l' if !value.is_empty() => language = Some(value),
+                    'p' => {
                         let position = value.parse().map_err(|_| "-p needs a byte position")?;
                         params.position = Some(position);
                     }
@@ -1072,6 +1076,27 @@ mod tests {
             panic!("open")
         };
         assert_eq!(paths, vec![PathBuf::from("/work/-ro")]);
+    }
+
+    /// A flag whose letter is no ASCII one is unknown, as `getParamVal` compares one character
+    /// (`winmain.cpp:229-243`): ignored, never a panic on a split inside the character.
+    #[test]
+    fn a_multibyte_flag_is_unknown_and_ignored() {
+        let Request::Open {
+            paths, line, language, ..
+        } = parsed(&["-é", "-ñ12", "-日本語", "-", "é", "a.txt"])
+        else {
+            panic!("open")
+        };
+        let files = ["/work/-", "/work/é", "/work/a.txt"].map(PathBuf::from);
+        assert_eq!(paths, files);
+        assert_eq!((line, language), (None, None));
+        assert!(parse(&args(&["-né"]), Path::new("/work")).is_err());
+        assert!(parse(&args(&["-n", "é"]), Path::new("/work")).is_err());
+        let Request::Open { language, .. } = parsed(&["-lé"]) else {
+            panic!("open")
+        };
+        assert_eq!(language.as_deref(), Some("é"));
     }
 
     #[test]

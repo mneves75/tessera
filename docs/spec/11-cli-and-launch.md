@@ -81,8 +81,10 @@ the app's `settings_dir_moves_the_settings_tree_for_the_run`,
 `tessera_cli::parse` reads Notepad++'s flags where they map: `-n<line>`, `-c<column>`, `-l<lang>`,
 `-ro` (`FLAG_READONLY`, `winmain.cpp:342, 730`), `-multiInst` (a new window) and `-nosession`
 (`winmain.cpp:345, 733`), with values attached as `getParamVal` takes them, `-n 12` apart also
-taken for `-n` and `-c`, `--` ending switches and an unknown flag ignored; a malformed `-n` or
-`-c` is an error the tool names. A later `-nosession` is taken by the running app as
+taken for `-n` and `-c`, `--` ending switches and an unknown flag ignored, one whose letter is
+no ASCII one (`-é`, `-ñ12`) included, as `getParamVal` compares the one character after the dash
+(`winmain.cpp:237`); a malformed `-n` or `-c` is an error the tool names. Test:
+`a_multibyte_flag_is_unknown_and_ignored`. A later `-nosession` is taken by the running app as
 `COPYDATA_PARAMS` gives it to Notepad++ (`NppBigSwitch.cpp:941`). The commands, the socket and
 its checks are MAC-CLI-1's.
 
