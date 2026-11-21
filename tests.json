@@ -258,6 +258,26 @@
       "fourThreadsExceededLimit": true
     }
   },
+  "splitRunnerProof": {
+    "commit": "8ec5cb2db7ef30ce11cb254cf91f0b9e6903688e",
+    "dirtyTree": false,
+    "command": "./init.sh --app --archive --advisories",
+    "ranAt": "2026-11-21T20:56:25Z",
+    "checksPassed": 19,
+    "workspaceTests": {"passed": 1839, "failed": 0, "ignored": 6},
+    "isolatedSaveOrderingTests": {"passed": 3, "seconds": 30.12},
+    "fixturePath": "symlink-backed /tmp",
+    "discardedRun": "A run using /private/tmp failed the fixture assertion that its parent is a symlink. The safe_save binary reproduced the failure there and passed all 110 tests under /tmp."
+  },
+  "liveSecurityProof": {
+    "commit": "3be3e170430af96aa8a402a0c2d7845b53de7981",
+    "independent": true,
+    "run": {"stdoutBytes": 29, "stderrBytes": 36, "exitStatus": 7, "rawMarkersFound": 0},
+    "loginShellRawMarkersFound": 0,
+    "pluginPermissionEvents": 13,
+    "pluginUnredactedOrMalformedEvents": 0,
+    "receiptSha256": "2c5a652076e70cecb1187187a63b7ed909776916723794a8210425b105c0e2a5"
+  },
   "securityScanFollowup": {
     "commit": "c552751bdb64f23325daa9b4bd82fbb69e723aa0",
     "rustSec": {

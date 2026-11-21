@@ -241,6 +241,10 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
   orderings, but exceeded its 90-second budget alongside other tests. It passed alone in
   35.8 seconds. `init.sh` now runs the three real-filesystem ordering checks serially before
   the remaining workspace tests, with the same assertions and time budget.
+- [x] Run the full release proof at clean `8ec5cb2`. All 19 checks passed. Rust recorded 1,839
+  passes and six ignored, including all three isolated ordering checks in 30.12 seconds. A
+  discarded run used `/private/tmp`, which removed the parent symlink that one `safe_save`
+  fixture expects. The full proof used `/tmp`.
 - [ ] Run all 13 live criteria on the final build and audit the frozen release tree. The provisional
   builds passed File > New tab placement and Document List keyboard navigation after clicking
   the active row. The latter also preserved both fixture files byte for byte.
@@ -268,7 +272,10 @@ still using the old save method signature. The fixture now passes a candidate re
 same persistence method, and Clippy passed with warnings denied. The `3be3e17` 0.4.0 bundle
 passed strict deep code-signature verification and `tools/check_bundle.py`. Its shell-capture
 smoke verified that the synthetic shell ran and its stderr marker stayed out of Tessera's logs.
-The native Run and plugin-permission checks still need an idle desktop.
+The independent native check on the same signed bundle observed Run's 29 stdout bytes, 36
+stderr bytes and exit status 7. None of the fixture's three raw markers appeared in the logs.
+The verifier retrieved 13 permission events for enablement, denial, session grants and
+expiry, and disablement. No event contained raw paths or text.
 
 The owner approved the revised data-at-rest disclosure for the Mac-only 0.4.0 release on
 2026-11-21. This approval covers SHA-256
