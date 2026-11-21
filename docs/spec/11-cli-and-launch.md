@@ -94,13 +94,21 @@ The flags of how files open go where Notepad++ sends them. What `COPYDATA_PARAMS
 applies it as `loadCommandlineParams` does (`NppBigSwitch.cpp:946-963`): folders and wildcards
 open their files, the one session file loads, and with `-openFoldersAsWorkspace` nothing opens,
 as a running Notepad++ drops the names `loadCommandlineParams` returns (only a starting one
-launches the panel). `-fullReadOnly`, `-fullReadOnlySavingForbidden` and `-monitoringMode` are
-not sent to a running app; they go to the app `tessera-cli` starts (`Launch::modes`), and so
-does `-openFoldersAsWorkspace` with its folders (`Launch::workspace`), so a started app launches
+launches the panel). Every flag a first Notepad++ reads from its own command line and
+`CmdLineParamsDTO` does not carry is not sent to a running app (`winmain.cpp:883-940` sends the
+DTO and the file names only); it goes to the app `tessera-cli` starts, as given and in order
+(`Launch::args`): `-multiInst`, `-noPlugin`, `-notabbar`, `-systemtray`, `-loadingTime`,
+`--help`, `-alwaysOnTop`, `-fullReadOnly`, `-fullReadOnlySavingForbidden`, `-monitoringMode`,
+`-x`, `-y`, `-L`, `-titleAdd=`, `-settingsDir=`, `-qn=`, `-qt=`, `-qf=` and `-qSpeed`
+(`winmain.cpp:722-791`). `-settingsDir=` and `-qf=` are made absolute against the CLI's folder,
+their enclosing quotes stripped, since the started app runs in another folder and Notepad++ reads
+both against the folder it was started in (`winmain.cpp:323, 769-778`). So does
+`-openFoldersAsWorkspace` with its folders (`Launch::workspace`), so a started app launches
 Folder as Workspace as a first Notepad++ instance does. `-z` and
 `-notepadStyleCmdline` are read in the CLI before anything is sent, as `winmain.cpp:712-718`
 reads them in the sending process. `-ro` applies only to the named files the request opened.
 Tests: `the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them`,
+`a_started_app_gets_every_flag_only_an_instance_reads`,
 `a_started_app_gets_open_folders_as_workspace_with_the_folders`, and the app's
 `a_folder_or_a_wildcard_opens_the_files_it_matches`, `more_than_two_hundred_files_are_asked_about`,
 `udl_and_monitor_apply_to_the_files_named` and
@@ -111,7 +119,8 @@ Of the flags above, a running app gets what `CmdLineParamsDTO` carries (`Paramet
 reaches every running plugin as `NPPN_CMDLINEPLUGINMSG` (`NppBigSwitch.cpp:930-937`); a message
 counts as a file for `-nosession` and, with no file, opens nothing (`winmain.cpp:902-919`). The
 window and app flags (`-noPlugin`, `-notabbar`, `-systemtray`, `-loadingTime`, `-alwaysOnTop`,
-`-titleAdd=`) are read and dropped, as Notepad++'s DTO has no field for them;
+`-titleAdd=` and the rest of `Launch::args`) do nothing to a running app, as Notepad++'s DTO has
+no field for them;
 `-export=functionList` and `-quickPrint` are an error the tool names, since Notepad++ never hands
 them to a running instance (`winmain.cpp:823-828`). Test:
 `app_flags_reach_a_running_app_as_notepad_plus_plus_hands_them_over`; the app's

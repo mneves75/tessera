@@ -90,9 +90,8 @@ pub fn read_stdin(input: impl io::Read) -> Result<Vec<u8>, String> {
 
 /// What `COPYDATA_PARAMS` gives a running Notepad++ beyond the files, line, column, language,
 /// `-ro` and `-nosession` (`CmdLineParamsDTO`, `Parameters.h:222-258`), read by
-/// `loadCommandlineParams` (`Notepad_plus.cpp:7098-7206`). The other flags (`-noPlugin`,
-/// `-notabbar`, `-loadingTime`, `-alwaysOnTop`, `-titleAdd=`, `-x`, `-y`, `-L`, and [`Modes`])
-/// act only on the instance they start, as a later Notepad++ hands over its files and exits
+/// `loadCommandlineParams` (`Notepad_plus.cpp:7098-7206`). The other flags act only on the
+/// instance they start ([`Launch::args`]), as a later Notepad++ hands over its files and exits
 /// (`winmain.cpp:868-943`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -111,33 +110,6 @@ pub struct Params {
     pub udl: Option<String>,
     /// `-monitor` (`winmain.cpp:361, 740`).
     pub monitor: bool,
-}
-
-/// The flags only a starting Notepad++ reads (`Notepad_plus_Window.cpp:94-95, 177-178`), which
-/// `COPYDATA_PARAMS` does not carry: they go to the app the CLI starts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Modes {
-    /// `-fullReadOnly` (`winmain.cpp:343, 731`).
-    pub full_read_only: bool,
-    /// `-fullReadOnlySavingForbidden` (`winmain.cpp:344, 732`).
-    pub full_read_only_saving_forbidden: bool,
-    /// `-monitoringMode` (`winmain.cpp:362, 741`).
-    pub monitoring_mode: bool,
-}
-
-impl Modes {
-    fn args(self) -> impl Iterator<Item = &'static str> {
-        [
-            (self.full_read_only, "-fullReadOnly"),
-            (
-                self.full_read_only_saving_forbidden,
-                "-fullReadOnlySavingForbidden",
-            ),
-            (self.monitoring_mode, "-monitoringMode"),
-        ]
-        .into_iter()
-        .filter_map(|(on, flag)| on.then_some(flag))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,8 +163,10 @@ pub struct Launch {
     /// saves it at exit (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`). A running
     /// app takes it from the open request instead (`Request::Open::no_session`, MAC-CLI-1).
     pub no_session: bool,
-    /// Passed on to the started app; a running one never reads them.
-    pub modes: Modes,
+    /// The flags only a starting Notepad++ reads, which `COPYDATA_PARAMS` does not carry
+    /// (`CmdLineParamsDTO`, `Parameters.h:222-258`): passed on to the started app in the order
+    /// given; a running one never reads them.
+    pub args: Vec<String>,
     /// `-openFoldersAsWorkspace` with its folders: a started app launches Folder as Workspace
     /// with them (`Notepad_plus_Window.cpp:330-336`); a running one opens nothing
     /// (`NppBigSwitch.cpp:962`).
@@ -216,9 +190,7 @@ pub fn start_command(
         (None, Some(bundle)) => {
             let mut open = Command::new("/usr/bin/open");
             open.arg("-g").arg("-a").arg(bundle);
-            if launch.no_session
-                || launch.modes.args().next().is_some()
-                || !launch.workspace.is_empty()
+            if launch.no_session || !launch.args.is_empty() || !launch.workspace.is_empty()
             {
                 open.arg("--args");
             }
@@ -229,7 +201,7 @@ pub fn start_command(
     if launch.no_session {
         command.arg("-nosession");
     }
-    command.args(launch.modes.args());
+    command.args(&launch.args);
     if !launch.workspace.is_empty() {
         command
             .arg("-openFoldersAsWorkspace")
@@ -315,20 +287,49 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
         }
         match arg.as_str() {
             "--" => switches = false,
-            "-multiInst" => new_window = true,
+            "-multiInst" => {
+                new_window = true;
+                launch.args.push(arg.clone());
+            }
             "-ro" => read_only = true,
             "-nosession" => launch.no_session = true,
             "-r" => params.recursive = true,
             "-openFoldersAsWorkspace" => params.folders_as_workspace = true,
             "-openSession" => params.session = true,
             "-monitor" => params.monitor = true,
-            "-fullReadOnly" => launch.modes.full_read_only = true,
-            "-fullReadOnlySavingForbidden" => launch.modes.full_read_only_saving_forbidden = true,
-            "-monitoringMode" => launch.modes.monitoring_mode = true,
-            // `isInList` takes these before the one-letter flags (`winmain.cpp:722-741`); a
-            // running app does not act on them (`Params`).
-            "-noPlugin" | "-notabbar" | "-systemtray" | "-loadingTime" | "-alwaysOnTop" => {}
-            _ if arg.starts_with("-titleAdd=") => {}
+            // Only a starting app reads these (`winmain.cpp:722-791`, none in `CmdLineParamsDTO`);
+            // `isInList` and `getParamValFromString` take them before the one-letter flags.
+            "-fullReadOnly"
+            | "-fullReadOnlySavingForbidden"
+            | "-monitoringMode"
+            | "-noPlugin"
+            | "-notabbar"
+            | "-systemtray"
+            | "-loadingTime"
+            | "--help"
+            | "-alwaysOnTop" => launch.args.push(arg.clone()),
+            _ if ["-titleAdd=", "-qn=", "-qt=", "-qSpeed"]
+                .iter()
+                .any(|flag| arg.starts_with(flag)) =>
+            {
+                launch.args.push(arg.clone());
+            }
+            // A path the started app, in another folder, reads as this one would.
+            _ if let Some((flag, path)) = ["-settingsDir=", "-qf="]
+                .iter()
+                .find_map(|flag| Some((*flag, arg.strip_prefix(flag)?))) =>
+            {
+                let path = match path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) {
+                    Some(inner) if path.len() >= 2 => inner,
+                    _ => path,
+                };
+                let path = if path.is_empty() {
+                    String::new()
+                } else {
+                    absolute(path, cwd).to_string_lossy().into_owned()
+                };
+                launch.args.push(format!("{flag}{path}"));
+            }
             // winmain.cpp:747-756: the first one, its enclosing quotes stripped.
             _ if arg.starts_with("-pluginMessage=") => {
                 let text = &arg["-pluginMessage=".len()..];
@@ -360,6 +361,8 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
                     'n' => line = Some(number(Some(&value), "-n needs a line number")?),
                     'c' => column = Some(number(Some(&value), "-c needs a column number")?),
                     'l' if !value.is_empty() => language = Some(value),
+                    // `getNumberFromParam('x'/'y')` and `-L` (`winmain.cpp:744, 762-763`).
+                    'x' | 'y' | 'L' => launch.args.push(arg.clone()),
                     'p' => {
                         let position = value.parse().map_err(|_| "-p needs a byte position")?;
                         params.position = Some(position);
@@ -963,12 +966,12 @@ mod tests {
             "a",
         ]);
         assert_eq!(
-            started.modes,
-            Modes {
-                full_read_only: true,
-                full_read_only_saving_forbidden: true,
-                monitoring_mode: true,
-            }
+            started.args,
+            [
+                "-fullReadOnly",
+                "-fullReadOnlySavingForbidden",
+                "-monitoringMode"
+            ]
         );
         let cli = Path::new("/build/debug/tessera-cli");
         let command = start_command(started, cli, None);
@@ -1003,6 +1006,81 @@ mod tests {
             .map(|w| w.to_string_lossy().into_owned())
             .collect();
         assert!(plain.is_empty(), "{plain:?}");
+    }
+
+    /// A first Notepad++ reads every flag from its own command line; a running one gets only what
+    /// `CmdLineParamsDTO` carries (`Parameters.h:222-258`, sent at `winmain.cpp:883-940`). So an
+    /// app the CLI starts is handed each of the others as given, with `-settingsDir=` and `-qf=`
+    /// made absolute against the CLI's folder, as Notepad++ reads them against its own
+    /// (`winmain.cpp:323, 769-778`).
+    #[test]
+    fn a_started_app_gets_every_flag_only_an_instance_reads() {
+        let given = [
+            "-multiInst",
+            "-noPlugin",
+            "-notabbar",
+            "-systemtray",
+            "-loadingTime",
+            "--help",
+            "-alwaysOnTop",
+            "-x10",
+            "-y-20",
+            "-titleAdd=\"my run\"",
+            "-Lfr",
+            "-settingsDir=\"my settings\"",
+            "-qn=random",
+            "-qt=\"typed text\"",
+            "-qf=quote.txt",
+            "-qSpeed3",
+            "-fullReadOnly",
+            "a.txt",
+        ];
+        let started = launch(&given);
+        let cli = Path::new("/build/debug/tessera-cli");
+        let words: Vec<_> = start_command(started, cli, None)
+            .get_args()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "-multiInst",
+                "-noPlugin",
+                "-notabbar",
+                "-systemtray",
+                "-loadingTime",
+                "--help",
+                "-alwaysOnTop",
+                "-x10",
+                "-y-20",
+                "-titleAdd=\"my run\"",
+                "-Lfr",
+                "-settingsDir=/work/my settings",
+                "-qn=random",
+                "-qt=\"typed text\"",
+                "-qf=/work/quote.txt",
+                "-qSpeed3",
+                "-fullReadOnly",
+            ]
+        );
+        let Request::Open {
+            paths,
+            line,
+            language,
+            new_window,
+            params,
+            ..
+        } = parsed(&given)
+        else {
+            panic!("open")
+        };
+        assert_eq!(paths, vec![PathBuf::from("/work/a.txt")]);
+        assert_eq!((line, language, new_window), (None, None, true));
+        assert_eq!(params, Params::default());
+        assert_eq!(
+            launch(&["-settingsDir=/abs", "-qf=\"/q f\""]).args,
+            ["-settingsDir=/abs", "-qf=/q f"]
+        );
     }
 
     #[test]
