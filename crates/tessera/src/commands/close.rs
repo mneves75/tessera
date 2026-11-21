@@ -451,8 +451,10 @@ async fn ask(
     } else {
         &[Answer::Yes, Answer::No, Answer::Cancel]
     };
-    let labels: Vec<&str> = answers.iter().map(|answer| label(*answer)).collect();
     let name = cx.update(|_, cx| full_name(item, cx))?;
+    let (question_text, labels) =
+        cx.update(|_, cx| crate::localization::save_question(cx, &name, multi))?;
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let prompt = cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {
             if let Some(index) = pane.index_for_item(item) {
@@ -462,13 +464,9 @@ async fn ask(
         // Focus makes the view the active one (`switchEditViewTo`).
         window.focus(&gpui::Focusable::focus_handle(pane.read(cx), cx), cx);
         match question {
-            Question::DoSaveOrNot => window.prompt(
-                PromptLevel::Info,
-                &format!("Save file \"{name}\" ?"),
-                None,
-                &labels,
-                cx,
-            ),
+            Question::DoSaveOrNot => {
+                window.prompt(PromptLevel::Info, &question_text, None, &labels, cx)
+            }
             Question::NoBackup => {
                 let (_, text) = crate::localization::message(
                     cx,
@@ -487,16 +485,6 @@ async fn ask(
         Ok(index) => answers.get(index).copied().unwrap_or(Answer::Cancel),
         Err(_) => Answer::Cancel,
     })
-}
-
-fn label(answer: Answer) -> &'static str {
-    match answer {
-        Answer::Yes => "Yes",
-        Answer::No => "No",
-        Answer::Cancel => "Cancel",
-        Answer::YesToAll => "Yes to all",
-        Answer::NoToAll => "No to all",
-    }
 }
 
 /// The document a tab shows: its buffer, so a clone in the other view is the same document.
