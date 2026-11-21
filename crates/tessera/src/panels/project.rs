@@ -602,12 +602,25 @@ impl<const N: usize> ProjectPanel<N> {
             return;
         }
         *current = path.to_owned();
-        if Path::new(path).is_file() {
-            self.missing.remove(path);
-        } else {
-            self.missing.insert(path.to_owned());
-        }
         self.touch(cx);
+        // The icon follows once the file is stat'ed off the UI thread, where a slow or network
+        // volume would stall it.
+        let path = path.to_owned();
+        cx.spawn(async move |panel, cx| {
+            let probe = PathBuf::from(&path);
+            let exists = cx.background_spawn(async move { probe.is_file() }).await;
+            panel
+                .update(cx, |panel, cx| {
+                    if exists {
+                        panel.missing.remove(&path);
+                    } else {
+                        panel.missing.insert(path);
+                    }
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// `IDM_PROJECT_NEWWS` (pp:1020-1046): with unsaved edits, Notepad++'s New Workspace question
@@ -1230,22 +1243,32 @@ impl<const N: usize> ProjectPanel<N> {
 
     /// `openSelectFile` (pp:627-653): a double-clicked file opens when it exists, and its icon
     /// follows: one gone from disk opens nothing and shows the invalid-file icon.
+    /// The file is stat'ed off the UI thread, where a slow or network volume would stall it.
     fn open_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !Path::new(path).is_file() {
-            self.missing.insert(path.to_owned());
-            cx.notify();
-            return;
-        }
-        self.missing.remove(path);
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        let path = PathBuf::from(path);
-        workspace.update(cx, |workspace, cx| {
-            workspace
-                .open_abs_path(path, OpenOptions::default(), window, cx)
-                .detach_and_log_err(cx);
-        });
+        let path = path.to_owned();
+        cx.spawn_in(window, async move |panel, cx| {
+            let probe = PathBuf::from(&path);
+            let exists = cx.background_spawn(async move { probe.is_file() }).await;
+            panel
+                .update_in(cx, |panel, window, cx| {
+                    if !exists {
+                        panel.missing.insert(path);
+                        cx.notify();
+                        return;
+                    }
+                    panel.missing.remove(&path);
+                    let Some(workspace) = panel.workspace.upgrade() else {
+                        return;
+                    };
+                    workspace.update(cx, |workspace, cx| {
+                        workspace
+                            .open_abs_path(PathBuf::from(path), OpenOptions::default(), window, cx)
+                            .detach_and_log_err(cx);
+                    });
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// The context menus (`initMenus`, pp:256-331), the entries Tessera performs.
@@ -2595,9 +2618,11 @@ mod tests {
 
         let found = dir.join("a.txt").to_string_lossy().into_owned();
         panel.update(cx, |p, cx| p.modify_path(&[0, 1, 0], &found, cx));
+        cx.run_until_parked();
         assert!(panel.read_with(cx, |p, _| !p.missing.contains(&found)));
         assert_eq!(shown(&panel, cx)[4], "      a.txt");
         panel.update(cx, |p, cx| p.modify_path(&[0, 1, 0], &gone, cx));
+        cx.run_until_parked();
         assert!(panel.read_with(cx, |p, _| p.missing.contains(&gone)));
         panel.update(cx, |p, cx| p.toggle_fold(&[], cx));
         assert_eq!(shown(&panel, cx), ["one.workspace *"], "the root folds too");

@@ -123,10 +123,8 @@ fn take(
         .detach();
     }
     let read = buffer.read(cx);
-    let on_disk = read
-        .file()
-        .and_then(|file| file.as_local())
-        .is_some_and(|file| file.abs_path(cx).exists());
+    // The buffer's own record of the file, which its load stat'ed off the UI thread.
+    let on_disk = read.file().is_some_and(|file| file.disk_state().exists());
     if modes.monitoring && on_disk && !read.has_unsaved_edits() {
         crate::commands::monitoring::monitor(buffer, workspace, window, cx);
     }
@@ -150,15 +148,16 @@ pub(crate) fn tabs(line: &CommandLine, named: &[PathBuf]) -> Vec<PathBuf> {
 /// `Notepad_plus_Window.cpp:330-336`); otherwise the named files take what [`Each`] holds. The
 /// caller waits for them to open first, as `loadCommandlineParams` opens each before it applies
 /// anything to it.
-pub(crate) fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut App) {
-    let Some(window) = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<MultiWorkspace>())
-    else {
+pub(crate) async fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut AsyncApp) {
+    let Some(window) = cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .find_map(|window| window.downcast::<MultiWorkspace>())
+    }) else {
         return;
     };
     let named = named.to_vec();
+    let matched = with_real_paths(named.clone(), cx).await;
     let line = line.clone();
     let applied = window.update(cx, |multi, window, cx| {
         multi.workspace().update(cx, |workspace, cx| {
@@ -186,7 +185,7 @@ pub(crate) fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut App) 
                     position: line.position,
                     monitor: line.monitor,
                 };
-                each.apply(&named, None, workspace, window, cx);
+                each.apply(&matched, None, workspace, window, cx);
             }
         })
     });
@@ -229,26 +228,17 @@ pub(crate) struct Each {
 }
 
 impl Each {
-    /// Applies to the documents of `workspace` whose file is one of `named` (as given or by its
-    /// real path); `-ro` only to those among `opened`, when given, as a document open already
-    /// keeps its state (`NppIO.cpp:315-328`).
+    /// Applies to the documents of `workspace` whose file is one of `matched`, the named files
+    /// as given and by their real paths ([`with_real_paths`]); `-ro` only to those among
+    /// `opened`, when given, as a document open already keeps its state (`NppIO.cpp:315-328`).
     pub(crate) fn apply(
         &self,
-        named: &[PathBuf],
+        matched: &[PathBuf],
         opened: Option<&[gpui::Entity<Editor>]>,
         workspace: &mut Workspace,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let named: Vec<PathBuf> = named
-            .iter()
-            .flat_map(|path| {
-                [
-                    path.clone(),
-                    std::fs::canonicalize(path).unwrap_or_default(),
-                ]
-            })
-            .collect();
         let editors: Vec<_> = workspace.items_of_type::<Editor>(cx).collect();
         let mut seen = Vec::new();
         for editor in editors {
@@ -260,7 +250,8 @@ impl Each {
                 .file()
                 .and_then(|file| file.as_local())
                 .map(|file| file.abs_path(cx));
-            if seen.contains(&buffer.entity_id()) || !path.is_some_and(|path| named.contains(&path))
+            if seen.contains(&buffer.entity_id())
+                || !path.is_some_and(|path| matched.contains(&path))
             {
                 continue;
             }
@@ -295,6 +286,28 @@ impl Each {
             }
         }
     }
+}
+
+/// Each of `named` as given and by its real path, looked up off the UI thread, where a slow or
+/// network volume would stall a stat (01-architecture.md, concurrency).
+pub(crate) async fn with_real_paths(named: Vec<PathBuf>, cx: &AsyncApp) -> Vec<PathBuf> {
+    cx.background_executor()
+        .spawn(async move { as_given_and_real(&named) })
+        .await
+}
+
+/// Each of `named` as given and by its real path; one that has no real path yet (a file not
+/// created, a folder that cannot be read) only as given.
+fn as_given_and_real(named: &[PathBuf]) -> Vec<PathBuf> {
+    let mut matched = Vec::with_capacity(named.len() * 2);
+    for path in named {
+        matched.push(path.clone());
+        match std::fs::canonicalize(path) {
+            Ok(real) => matched.push(real),
+            Err(error) => log::debug!("{}: no real path: {error}", path.display()),
+        }
+    }
+    matched
 }
 
 /// More files than this from one argument are asked about first (`NppIO.cpp:533`).
@@ -386,6 +399,21 @@ mod tests {
     use npp_core::command_line::CommandLine;
     use workspace::MultiWorkspace;
 
+    /// A path with no real one (a file not yet created) is matched as given, never as an empty
+    /// path.
+    #[test]
+    fn a_path_with_no_real_one_is_matched_as_given() {
+        let folder = tempfile::tempdir().expect("folder");
+        let real = folder.path().canonicalize().expect("real");
+        std::fs::write(real.join("a.txt"), "a").expect("write");
+        let missing = real.join("gone.txt");
+        let linked = folder.path().join("a.txt");
+        assert_eq!(
+            super::as_given_and_real(&[missing.clone(), linked.clone()]),
+            [missing, linked, real.join("a.txt")]
+        );
+    }
+
     /// CLI-APP-1 (`Notepad_plus.cpp:7107-7140`): a session file or Folder as Workspace's folders
     /// open no tab; other files do.
     #[test]
@@ -422,7 +450,9 @@ mod tests {
             open_folders_as_workspace: true,
             ..CommandLine::default()
         };
-        cx.update(|cx| super::after_launch(&line, std::slice::from_ref(&root), cx));
+        let roots = vec![root.clone()];
+        cx.spawn(async move |mut cx| super::after_launch(&line, &roots, &mut cx).await)
+            .await;
         cx.run_until_parked();
         let (launched, roots) = window
             .read_with(cx, |multi: &MultiWorkspace, cx| {

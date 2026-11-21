@@ -70,32 +70,40 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                 .collect(),
             ..Reply::default()
         }),
-        Request::Text { path } => cx.update(|cx| {
-            let documents = open_documents(cx);
-            // The CLI makes the argument a full path; one that is no file on disk may be an
-            // untitled tab's name ("new 2"), which has no path. A real file always wins.
-            let untitled = (!path.exists())
-                .then(|| path.file_name())
-                .flatten()
-                .map(|name| name.to_string_lossy().into_owned());
-            let found = documents
-                .iter()
-                .find(|(name, _)| Path::new(name) == path)
-                .or_else(|| {
-                    let untitled = untitled?;
-                    documents.iter().find(|(name, buffer)| {
-                        *name == untitled && buffer.read(cx).file().is_none()
+        Request::Text { path } => {
+            // Stat'ed off the UI thread, where a slow or network volume would stall it.
+            let probe = path.clone();
+            let on_disk = cx
+                .background_executor()
+                .spawn(async move { probe.exists() })
+                .await;
+            cx.update(|cx| {
+                let documents = open_documents(cx);
+                // The CLI makes the argument a full path; one that is no file on disk may be an
+                // untitled tab's name ("new 2"), which has no path. A real file always wins.
+                let untitled = (!on_disk)
+                    .then(|| path.file_name())
+                    .flatten()
+                    .map(|name| name.to_string_lossy().into_owned());
+                let found = documents
+                    .iter()
+                    .find(|(name, _)| Path::new(name) == path)
+                    .or_else(|| {
+                        let untitled = untitled?;
+                        documents.iter().find(|(name, buffer)| {
+                            *name == untitled && buffer.read(cx).file().is_none()
+                        })
                     })
-                })
-                .cloned();
-            match found {
-                Some((_, buffer)) => Reply {
-                    text: Some(crate::commands::document_view(&buffer, cx).2),
-                    ..Reply::default()
-                },
-                None => Reply::refused(format!("{} is not open in Tessera", path.display())),
-            }
-        }),
+                    .cloned();
+                match found {
+                    Some((_, buffer)) => Reply {
+                        text: Some(crate::commands::document_view(&buffer, cx).2),
+                        ..Reply::default()
+                    },
+                    None => Reply::refused(format!("{} is not open in Tessera", path.display())),
+                }
+            })
+        }
         Request::Goto { line, column } => cx.update(|cx| {
             let Some(window) = front_window(cx) else {
                 return Reply::refused("Tessera has no window");
@@ -175,6 +183,8 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                 Ok(opened) => opened,
                 Err(error) => return Reply::refused(format!("{error:#}")),
             };
+            // After the open, which may have created a file VIEW-OPEN-1.2 asked about.
+            let matched = crate::command_line::with_real_paths(named, cx).await;
             let each = crate::command_line::Each {
                 read_only,
                 udl: params.udl,
@@ -186,7 +196,7 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             };
             in_window(window, cx, |multi, window, cx| {
                 multi.workspace().update(cx, |workspace, cx| {
-                    each.apply(&named, Some(&editors), workspace, window, cx)
+                    each.apply(&matched, Some(&editors), workspace, window, cx)
                 });
                 Reply::default()
             });

@@ -82,7 +82,7 @@ pub(crate) async fn after_launch(
     // that opening; the first window here opens its files after it comes up (VIEW-OPEN-1).
     let tabs = crate::command_line::tabs(&line, &named);
     wait_for_files(&tabs, front, cx).await;
-    cx.update(|cx| crate::command_line::after_launch(&line, &named, cx));
+    crate::command_line::after_launch(&line, &named, cx).await;
     // Notepad_plus_Window.cpp:361-416: the quote, once the plugins are told the app is ready.
     super::quote::start(&line, front, cx);
     let handled = Instant::now();
