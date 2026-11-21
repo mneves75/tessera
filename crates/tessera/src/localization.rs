@@ -137,6 +137,11 @@ const PROMPTS: &[(&str, &str, Source)] = {
             ),
         ),
         (
+            "commands/close.rs",
+            "Quit in snapshot mode: a document without a trusted backup",
+            M(&["NoBackupDoSaveFile"]),
+        ),
+        (
             "commands/column.rs",
             "Column Editor: the insert refused",
             Own("Tessera's refusal (a read-only document); Notepad++ inserts without asking"),

@@ -116,7 +116,6 @@ pub fn init(cx: &mut App) {
     apply_zoom(cx);
     crate::recent::init(cx);
     cx.on_app_quit(|cx| {
-        crate::recent::before_quit(cx);
         crate::find_window::before_quit(cx);
         record_zoom(cx);
         save(cx);

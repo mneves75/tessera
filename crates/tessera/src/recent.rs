@@ -173,7 +173,7 @@ fn follow(pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::Context<Works
         // `doClose` adds a closed file no view shows any more (`NppIO.cpp:950-953`). Checked once
         // the update is over, so a tab moved to another pane is not counted as closed.
         PaneEvent::RemovedItem { item } => {
-            // Quit's closes while the session is remembered (`NppBigSwitch.cpp:2958-2962`).
+            // Quit's and a window close's closes, while the list is locked (`locked_at_exit`).
             let locked = cx
                 .try_global::<crate::commands::close::ClosingOnQuit>()
                 .is_some_and(|closing| closing.lock_recent);
@@ -218,52 +218,14 @@ fn follow(pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::Context<Works
     .detach();
 }
 
-/// At quit, with `RememberLastSession` off, the documents Notepad++'s `fileCloseAll` closes join
-/// the list in its order: the other views' tabs right to left, then the active view's
-/// (`NppIO.cpp:1388-1398`), a file shown twice joining at its last close. With it on, the list is
-/// locked while they close (`NppBigSwitch.cpp:2958-2970`), so it stays as it is.
-pub fn before_quit(cx: &mut App) {
-    if !cx.has_global::<Recent>() || field(cx, "RememberLastSession", None) != "no" {
-        return;
-    }
-    let mut closing: Vec<PathBuf> = Vec::new();
-    let workspaces: Vec<Entity<Workspace>> = cx
-        .windows()
-        .into_iter()
-        .filter_map(|window| window.downcast::<workspace::MultiWorkspace>())
-        .filter_map(|window| window.read(cx).ok())
-        .flat_map(|multi| multi.workspaces().cloned().collect::<Vec<_>>())
-        .collect();
-    for workspace in workspaces {
-        let workspace = workspace.read(cx);
-        let active = workspace.active_pane().clone();
-        let mut panes: Vec<_> = workspace
-            .panes()
-            .iter()
-            .filter(|pane| **pane != active)
-            .cloned()
-            .collect();
-        panes.push(active);
-        for pane in panes {
-            let items: Vec<_> = pane
-                .read(cx)
-                .items()
-                .map(|item| item.boxed_clone())
-                .collect();
-            for item in items.iter().rev() {
-                if let Some((_, path)) = document(item.as_ref(), cx) {
-                    closing.push(path);
-                }
-            }
-        }
-    }
-    update(cx, |list| {
-        for (at, path) in closing.iter().enumerate() {
-            if !closing[at + 1..].contains(path) {
-                list.add(&path.to_string_lossy());
-            }
-        }
-    });
+/// Whether quit's or a window close's closes keep off the list: `_lastRecentFileList.setLock`
+/// while *Remember current session* is on (`NppBigSwitch.cpp:2958-2962`), read as
+/// `getBoolChildTextNode` does (`Parameters.cpp:6224`, `:772-786`: anything but `no` is the
+/// default, on). `-nosession` does not unlock it.
+pub(crate) fn locked_at_exit(cx: &App) -> bool {
+    cx.try_global::<Preferences>()
+        .and_then(|preferences| preferences.config.value("RememberLastSession", None))
+        != Some("no")
 }
 
 /// File › Rename is about to move `buffer`'s file: its new path is not a Save As.
