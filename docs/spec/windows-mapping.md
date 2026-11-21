@@ -5,7 +5,7 @@ writes back. Rows gain fixture ids when their milestone lands.
 
 | Surface | Notepad++ v8.9.9 source | Import | Runtime on macOS | Export | Milestone |
 |---|---|---|---|---|---|
-| Settings folder | `%APPDATA%\Notepad++`, `doLocalConf.xml`, `cloud\choice`, `-settingsDir` (`Parameters.cpp:1300–1420`) | Copy a chosen Windows folder | `~/Library/Application Support/Tessera/`; `-settingsDir` honored; cloud folder supported as a path | Same tree | M7 |
+| Settings folder | `%APPDATA%\Notepad++`, `doLocalConf.xml`, `cloud\choice`, `-settingsDir` (`Parameters.cpp:1300–1420`) | Copy a chosen Windows folder | `~/Library/Application Support/Tessera/`; `-settingsDir` not honored yet (01-architecture); cloud folder supported as a path | Same tree | M7 |
 | File paths in session/history | Drive and UNC paths (`Parameters.cpp:3472–3621`) | Kept verbatim when unresolvable; user can remap a prefix | Missing files listed, not dropped (`KeepSessionAbsentFileEntries`) | Unresolved entries written back unchanged | M2 |
 | Timestamps | FILETIME split into `originalFileLastModifTimestamp` + `High` | Converted to `Date` | — | Written as FILETIME | M2 |
 | `shortcuts.xml` trust | HMAC keyed to Windows MachineGuid, stored in `config.xml` `shortcutsXmlHMAC` (`NppCommands.cpp:4330–4375`) | A Windows signature cannot be verified: macros and Run commands from an imported file stay blocked until the user validates them | Key kept in the macOS Keychain; same validate flow | HMAC computed with the Mac key; never claims the Windows one | M5 |

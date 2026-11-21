@@ -198,9 +198,8 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
   Notepad++'s global ones. A langs.xml `tabSettings` reaches only the Zed language its Notepad++
   language maps to; a language Tessera paints as Plain Text in Zed gets the global values (gap:
   Zed has no per-buffer tab setting).
-- Not applied yet, each kept as read: the caret's line width and blink period (Zed has one of
-  each), `backspaceUnindent`, `codepage`, Backup and snapshots, session restore, and MISC
-  (each Preferences control's reason, PREF-CTRL-2).
+- Not applied yet, each kept as read: the fields the table below marks "kept, no effect yet",
+  each with its reason; each Preferences control's reason is PREF-CTRL-2.
 
 ## Fields (CFG-FIELD-1)
 
