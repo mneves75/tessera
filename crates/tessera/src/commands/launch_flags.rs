@@ -1,4 +1,4 @@
-//! Notepad++'s app and window flags at launch (docs/spec/11-cli-and-launch.md, CLI-APP-2), applied
+//! Notepad++'s app and window flags at launch (docs/spec/11-cli-and-launch.md, CLI-APP-1), applied
 //! in the order `Notepad_plus_Window::init` applies them (`Notepad_plus_Window.cpp:80-452`).
 //! [`init`] keeps the run's command line before anything reads it; [`after_launch`] acts once the
 //! first window is up, its session restored and `-n`, `-c` and `-l` applied.
