@@ -16,6 +16,7 @@ pub mod codepage;
 pub mod column_editor;
 pub mod command_line;
 pub mod comment;
+pub mod dark_mode;
 pub mod date_time;
 pub mod doc;
 pub mod doc_list;

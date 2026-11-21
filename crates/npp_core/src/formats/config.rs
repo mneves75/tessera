@@ -2090,10 +2090,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "SmartHighLight",
         "applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`)",
     ),
-    (
-        "DarkMode",
-        "kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons",
-    ),
+    ("DarkMode", "kept; each field's row says what it does"),
     (
         "ColorPickerCustomColors",
         "kept, no effect on macOS: the system colour panel keeps its own",
@@ -2112,6 +2109,151 @@ const EFFECTS: &[(&str, &str)] = &[
 /// Effects of single fields, before their entry's: the fields Tessera applies, and how
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "ScintillaPrimaryView",
+        Some("disableAdvancedScrolling"),
+        "kept, no effect on macOS: `yes` makes the editor keep a mouse-wheel message instead of passing it to the window under the pointer (`ScintillaEditView.cpp:562-576`), a workaround for Windows touchpad drivers (Synaptics); macOS sends each scroll event to the view under the pointer, and Zed scrolls the view it reaches",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("borderEdge"),
+        "kept, no effect on macOS: it sets the editor window's Win32 frame style, `WS_EX_CLIENTEDGE` (a sunken 3D edge), or `WS_BORDER` in dark mode (`ScintillaEditView::setBorderEdge`, `ScintillaEditView.cpp:4616-4640`; `Notepad_plus.cpp:388-389`); a macOS view has no client edge, and Zed's pane draws none",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("borderWidth"),
+        "kept, no effect yet: the gap in pixels between the tab control's frame and the editor, on each side (`DocTabView::reSizeTo`, `DocTabView.cpp:264-285`); Zed v1.28.1 has no setting for a gap around a pane's item (the pane lays the editor out edge to edge, and `assets/settings/default.json` has no such key), so drawing it needs a change to the vendored `workspace` pane",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("smoothFont"),
+        "kept, no effect on macOS: `yes` sets `SCI_SETFONTQUALITY(SC_EFF_QUALITY_LCD_OPTIMIZED)`, Windows' ClearType (`Notepad_plus.cpp:382-386`); macOS has had no subpixel antialiasing since 10.14, and Zed antialiases every font the same way",
+    ),
+    (
+        "MISC",
+        Some("saveDlgExtFilterToAllTypes"),
+        "kept, no effect on macOS: the state of the Windows Save As dialog's \"Append extension\" check box (`CustomFileDialog`, `NppIO.cpp:2010`, `:2029`, `:2041`); Tessera's Save As is Zed's path prompt, with no file-type list, so no extension is appended either way",
+    ),
+    (
+        "MISC",
+        Some("writeTechnologyEngine"),
+        "kept, no effect on macOS: picks GDI or a DirectWrite mode for Scintilla's drawing (`SCI_SETTECHNOLOGY`, `ScintillaEditView.cpp:480-500`), Windows' text renderers; Zed draws text with Core Text and Metal",
+    ),
+    (
+        "DarkMode",
+        Some("colorTone"),
+        "applied: in dark mode, the tone (0 black, 1–6 red, green, blue, purple, cyan, olive, 32 the `customColor*` fields) colours Tessera's dark Zed theme's tab bar, tabs, status bar, panels, text, borders and hovered and disabled controls, as Notepad++ paints its chrome (`NppDarkMode.cpp:214-418`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorTop"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: the tab bar's and panels' background, `pureBackground` (`TabBar.cpp:1258`, `DockingCont.cpp:289`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorMain"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: an inactive tab's and the status bar's background, `background` (`TabBar.cpp:1453`, `StatusBar.cpp:70`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorActive"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: the active tab's background, `softerBackground` (`TabBar.cpp:1452`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorText"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: text, `text` (`TabBar.cpp:1462`, `StatusBar.cpp:125`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorDarkText"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: muted text such as an inactive tab's, `darkerText` (`TabBar.cpp:1463`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorDisabledText"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: a disabled control's label, `disabledText` (`NppDarkMode.cpp:1180`, `:1481`, `:2099`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorEdge"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: borders, `edge` (`TabBar.cpp:1605`, `StatusBar.cpp:98`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorHotEdge"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: a hot or focused control's frame, `hotEdge` (`NppDarkMode.cpp:1932`, `:2127`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorDisabledEdge"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: a disabled control's frame, `disabledEdge` (`NppDarkMode.cpp:1934`, `:2127`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`)",
+    ),
+    (
+        "DarkMode",
+        Some("customColorMenuHotTrack"),
+        "applied: in dark mode, the tone's or (tone 32) this field's colour on Tessera's dark Zed theme: a hovered list item or control, `hotBackground` (`NppDarkMode.cpp:2075`, `:3326`, `:3388`; `themes::tests::the_dark_tone_colours_the_dark_chrome`, `npp_core::dark_mode::tests`); its menu-bar and toolbar hot track has no counterpart, the menu bar being the system's and Tessera having no toolbar",
+    ),
+    (
+        "DarkMode",
+        Some("customColorError"),
+        "kept, no effect on macOS: `errorBackground` colours only the Shortcut Mapper grid's protected cells (`ShortcutMapper.cpp:188`) and is handed to Win32 plugins (`NPPM_GETDARKMODECOLORS`, `NppBigSwitch.cpp:3780`); Tessera's Shortcut Mapper is a list with no such cells, and Tessera loads no Win32 plugins",
+    ),
+    (
+        "DarkMode",
+        Some("customColorLinkText"),
+        "kept, no effect on macOS: `linkText` colours only a highlighted button-style tab's label (`TCS_BUTTONS`, `NppDarkMode.cpp:1627-1632`) and is handed to Win32 plugins (`NppBigSwitch.cpp:3784`); Tessera has no button-style tab control",
+    ),
+    (
+        "DarkMode",
+        Some("darkToolBarIconSet"),
+        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+    ),
+    (
+        "DarkMode",
+        Some("darkTbFluentColor"),
+        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+    ),
+    (
+        "DarkMode",
+        Some("darkTbFluentCustomColor"),
+        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+    ),
+    (
+        "DarkMode",
+        Some("darkTbFluentMono"),
+        "kept, no effect on macOS: part of the toolbar's icon look in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+    ),
+    (
+        "DarkMode",
+        Some("darkTabIconSet"),
+        "kept, no effect on macOS: picks the image list of document status icons (saved, unsaved, read-only, monitored) on the tabs in dark mode (`NppDarkMode::getTabIconSet`, `NppDarkMode.cpp:658-661`; `Notepad_plus.cpp:307-330`, `TAB_ALTICONS`); Tessera's tabs are Zed's, which draw no such icons and show an unsaved document with Zed's dot",
+    ),
+    (
+        "DarkMode",
+        Some("lightToolBarIconSet"),
+        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+    ),
+    (
+        "DarkMode",
+        Some("lightTbFluentColor"),
+        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+    ),
+    (
+        "DarkMode",
+        Some("lightTbFluentCustomColor"),
+        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+    ),
+    (
+        "DarkMode",
+        Some("lightTbFluentMono"),
+        "kept, no effect on macOS: part of the toolbar's icon look in light mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-645`; `Notepad_plus.cpp:783-790`, `ImageListSet.cpp:236-301`), also choosing the Find results panel's tab icon (`FindReplaceDlg.cpp:3876`); Tessera has no toolbar, and its panels draw no tab icons",
+    ),
+    (
+        "DarkMode",
+        Some("lightTabIconSet"),
+        "kept, no effect on macOS: picks the image list of document status icons (saved, unsaved, read-only, monitored) on the tabs in light mode (`NppDarkMode::getTabIconSet`, `NppDarkMode.cpp:658-661`; `Notepad_plus.cpp:307-330`, `TAB_ALTICONS`); Tessera's tabs are Zed's, which draw no such icons and show an unsaved document with Zed's dot",
+    ),
     (
         "MISC",
         Some("hideMenuRightShortcuts"),

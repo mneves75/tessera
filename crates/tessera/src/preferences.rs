@@ -411,6 +411,47 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     // `SCI_SETCARETPERIOD` 0 stops the blink (`NppBigSwitch.cpp:2130-2131`).
     content.editor.cursor_blink = Some(field(config, "Caret", Some("blinkRate")) != "0");
     tab_and_status_bars(config, content);
+    dark_chrome(config, content);
+}
+
+/// `DarkMode colorTone` and `customColor*` (`npp_core::dark_mode`) on Tessera's dark Zed theme,
+/// which only dark mode shows, as Notepad++ paints them only in dark mode. Only the colours of
+/// chrome Tessera has: the tab bar's background is `pureBackground` (`TabBar.cpp:1258`), as the
+/// panels' is (`DockingCont.cpp:289`, `:743`); the active tab `softerBackground` and an inactive
+/// one `background` (`TabBar.cpp:1452-1453`), the status bar `background` (`StatusBar.cpp:70`);
+/// text `text` and inactive tab text `darkerText` (`TabBar.cpp:1462-1463`, `StatusBar.cpp:125`);
+/// tab and status bar edges `edge` (`TabBar.cpp:1605`, `StatusBar.cpp:98`). The dialogs' and
+/// lists' controls, as Notepad++'s dark mode paints them: a disabled label `disabledText`
+/// (`NppDarkMode.cpp:1180`, `:1481`, `:2099`), a hovered item or control `hotBackground`
+/// (`:2075`, `:3326`, `:3388`), a hot or focused frame `hotEdge` and a disabled one
+/// `disabledEdge` (`:1932-1934`, `:2127`).
+fn dark_chrome(config: &Config, content: &mut settings::SettingsContent) {
+    let colors = npp_core::dark_mode::colors(config);
+    let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}ff");
+    let style = serde_json::json!({
+        "tab_bar.background": hex(colors.pure_background),
+        "panel.background": hex(colors.pure_background),
+        "tab.active_background": hex(colors.softer_background),
+        "tab.inactive_background": hex(colors.background),
+        "status_bar.background": hex(colors.background),
+        "text": hex(colors.text),
+        "text.muted": hex(colors.darker_text),
+        "text.disabled": hex(colors.disabled_text),
+        "border": hex(colors.edge),
+        "border.focused": hex(colors.hot_edge),
+        "border.disabled": hex(colors.disabled_edge),
+        "element.hover": hex(colors.hot_background),
+        "ghost_element.hover": hex(colors.hot_background),
+    });
+    match serde_json::from_value::<settings::ThemeStyleContent>(style) {
+        Ok(style) => {
+            content
+                .theme
+                .theme_overrides
+                .insert(crate::themes::DARK.to_owned(), style);
+        }
+        Err(error) => log::error!("dark-mode colours: {error}"),
+    }
 }
 
 /// T3's tab bar and status bar fields (CFG-APPLY-1). `TabBar hide` hides each view's tab bar

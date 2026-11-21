@@ -13,8 +13,8 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
   by Tessera code that follows Notepad++'s source). The other 5 are shown disabled with their
   reasons: View in IE, Text Direction RTL and LTR, and the updater's two items
   ([command-coverage.md](docs/spec/command-coverage.md)).
-- **`config.xml`:** all 309 fields are read and written at v8.9.9's layout; 229 change what
-  Tessera does, 38 have no meaning on macOS, and 33 are kept with no effect yet
+- **`config.xml`:** all 309 fields are read and written at v8.9.9's layout; 240 change what
+  Tessera does, 56 have no meaning on macOS, and 4 are kept with no effect yet
   ([02-formats/config.md](docs/spec/02-formats/config.md)).
 - **Files:** saves go through an atomic writer that never writes in place and is bound to the
   file that was read. Notepad++'s 46 code pages, its encoding detection, and CR-only or mixed
