@@ -46,6 +46,28 @@ pub(crate) fn files_of(scope: &Scope) -> Option<Vec<Listed>> {
     walk(scope, &mut |_, _| {})
 }
 
+/// The files of a list, Find in Projects' (`findInProjects`, `Notepad_plus.cpp:2275-2287`), in
+/// its order: each read from its folder, opened once by its path (links in it followed, as the
+/// Find in Files folder is), by its name there. A file whose folder does not open is left out.
+pub(crate) fn listed(paths: Vec<PathBuf>) -> Vec<Listed> {
+    let mut folders: HashMap<PathBuf, Arc<Folder>> = HashMap::new();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let (parent, name) = (path.parent()?, path.file_name()?.to_owned());
+            let folder = match folders.get(parent) {
+                Some(folder) => Arc::clone(folder),
+                None => {
+                    let folder = Folder::open(parent).ok()?;
+                    folders.insert(parent.to_path_buf(), Arc::clone(&folder));
+                    folder
+                }
+            };
+            Some(Listed { path, folder, name })
+        })
+        .collect()
+}
+
 /// The walk opens the chosen folder once, links in the path the user gave followed, and every
 /// folder under it by name from the one above (`safe_save::Folder`): nothing is resolved by path
 /// once it has started, so a folder or link put at a path meanwhile is never walked into. `at`
@@ -175,18 +197,18 @@ enum Source {
     Open(usize),
 }
 
-/// Find in Files (`findInFiles`, `Notepad_plus.cpp:2266-2400`): every file of `scope` searched
-/// whole, its block in the results panel. None when the folder does not exist.
+/// Find in Files and Find in Projects (`findInFiles`, `findInProjects` and `findInFilelist`,
+/// `Notepad_plus.cpp:2266-2400`): every file of `paths` searched whole, its block in the results
+/// panel.
 pub(crate) fn find_in_files(
     workspace: &Entity<Workspace>,
-    scope: Scope,
+    paths: Vec<Listed>,
     query: String,
     options: Options,
     grouping: String,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Task<Option<FindAll>>> {
-    let paths = files_of(&scope)?;
+) -> Task<Option<FindAll>> {
     let open = documents_to_search(workspace, cx);
     let whole = Options {
         in_selection: false,
@@ -232,7 +254,7 @@ pub(crate) fn find_in_files(
             (found, in_buffers, searched)
         }
     });
-    Some(window.spawn(cx, async move |cx| {
+    window.spawn(cx, async move |cx| {
         let (found, in_buffers, files) = task.await;
         cx.update(|window, cx| {
             let mut searched = Vec::new();
@@ -284,7 +306,7 @@ pub(crate) fn find_in_files(
         })
         .ok()
         .flatten()
-    }))
+    })
 }
 
 /// What a replace across documents did, for the status line.
@@ -346,13 +368,13 @@ pub(crate) fn replace_in_open_documents(
     }
 }
 
-/// Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2180`): every file of `scope`
-/// replaced whole. An open document is replaced in its buffer, then saved when something was
+/// Replace in Files and Replace in Projects (`replaceInFiles`, `replaceInProjects` and
+/// `replaceInFilelist`, `Notepad_plus.cpp:2049-2180`): every file of `paths` replaced whole. An open document is replaced in its buffer, then saved when something was
 /// replaced (`MainFileManager.saveBuffer`); any other file is written back through
 /// `safe_save` against the very file read, and only when it loaded losslessly.
 pub(crate) fn replace_in_files(
     workspace: &Entity<Workspace>,
-    scope: Scope,
+    paths: Vec<Listed>,
     query: String,
     replacement: String,
     options: Options,
@@ -366,7 +388,6 @@ pub(crate) fn replace_in_files(
             return None;
         }
     };
-    let paths = files_of(&scope)?;
     let open = documents_to_search(workspace, cx);
     let whole = Options {
         wrap: true,
@@ -727,6 +748,112 @@ mod tests {
             undetected.starts_with("Search \"あ\" (0 hits"),
             "{undetected}"
         );
+    }
+
+    /// SRCH-FIP-1: Find in Projects searches the files of the checked Project panels that are
+    /// shown, in tree order, those whose name passes Filters (`enumWorkSpaceFiles`, `matchInList`),
+    /// into the same results panel; the open a.txt in its buffer. With no checked panel shown it
+    /// does nothing. Replace in Projects, confirmed, replaces those files.
+    #[gpui::test]
+    async fn find_in_projects_searches_the_checked_panels(cx: &mut TestAppContext) {
+        use crate::panels::project::ProjectPanel;
+        let (window, workspace, _editor, folder) = open(b"ab\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        write(&root, "sub/c.txt", b"x ab\n");
+        write(&root, "b.log", b"ab\n");
+        write(&root, "d.txt", b"zz\n");
+        send(window, command("IDM_VIEW_PROJECT_PANEL_1"), cx);
+        let panel = workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<ProjectPanel<1>>(cx))
+            .expect("Project Panel 1");
+        let files = ["sub/c.txt", "b.log", "a.txt", "d.txt"].map(|name| root.join(name));
+        panel.update(cx, |panel, cx| {
+            panel.new_project(cx);
+            panel.add_files(&[0], files.to_vec(), cx);
+        });
+        // The panel's Find in Projects..., again after each search with hits hides the dialog.
+        let reopen = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    crate::find_window::open_in_projects(1, None, window, cx)
+                })
+                .expect("window");
+            cx.run_until_parked();
+        };
+        reopen(cx);
+        let dialog = state(cx);
+        eprintln!(
+            "DBG windows={} find={:?}",
+            cx.read(|cx| cx.windows().len()),
+            cx.read(|cx| dialog.read(cx).window.map(|w| w.window_id()))
+        );
+        assert_eq!(
+            cx.read(|cx| (
+                dialog.read(cx).dialog.tab,
+                dialog.read(cx).saved.fif_projects
+            )),
+            (
+                npp_core::search::dialog::Tab::FindInProjects,
+                [true, false, false]
+            )
+        );
+        type_query("ab", cx);
+        type_files_fields("é", "*.txt", "", cx);
+        in_find_window(FindInFiles, cx);
+        wait(cx, |cx| panel_text(&workspace, cx).starts_with("Search"));
+        let found = panel_text(&workspace, cx);
+        assert_eq!(
+            found,
+            format!(
+                "Search \"ab\" (2 hits in 2 files of 3 searched) [Normal]\n  {} (1 hit)\n\
+                 \tLine 1: x ab\n  {} (1 hit)\n\tLine 1: ab\n",
+                root.join("sub/c.txt").display(),
+                root.join("a.txt").display()
+            )
+        );
+
+        // Panel 2 alone checked, not shown: nothing is searched.
+        reopen(cx);
+        cx.update(|cx| {
+            dialog.update(cx, |state, _| {
+                state.saved.fif_projects = [false, true, false]
+            })
+        });
+        type_query("zz", cx);
+        in_find_window(FindInFiles, cx);
+        assert_eq!(panel_text(&workspace, cx), found, "no new search");
+
+        cx.update(|cx| {
+            dialog.update(cx, |state, _| {
+                state.saved.fif_projects = [true, false, false]
+            })
+        });
+        type_query("ab", cx);
+        in_find_window(ReplaceInFiles, cx);
+        cx.simulate_prompt_answer("OK");
+        wait(cx, |cx| cx.read(|cx| dialog.read(cx).status.is_some()));
+        assert_eq!(
+            std::fs::read(root.join("sub/c.txt")).expect("read"),
+            "x é\n".as_bytes()
+        );
+        assert_eq!(
+            std::fs::read(root.join("b.log")).expect("read"),
+            b"ab\n",
+            "filtered out"
+        );
+
+        // Panel 1 hidden, the dialog's activation clears its box, in the history too
+        // (`enableProjectCheckmarks`, `FindReplaceDlg.cpp:4908-4922`).
+        send(window, command("IDM_VIEW_PROJECT_PANEL_1"), cx);
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("window");
+        cx.run_until_parked();
+        crate::find_window::tests::find_window(cx)
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| dialog.read(cx).saved.fif_projects), [false; 3]);
     }
 
     /// Opens a.txt, writes `files` beside it, and runs a confirmed Replace in Files of "ab"

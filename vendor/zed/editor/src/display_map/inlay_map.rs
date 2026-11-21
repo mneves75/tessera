@@ -25,7 +25,9 @@ use std::{
 };
 use sum_tree::{Bias, Cursor, Dimensions, SumTree};
 use text::{ChunkBitmaps, Patch};
-use ui::{ActiveTheme, IntoElement as _, ParentElement as _, Styled as _, div};
+use ui::{
+    ActiveTheme, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div,
+};
 
 use super::{Highlights, custom_highlights::CustomHighlightsChunks, fold_map::ChunkRendererId};
 
@@ -356,7 +358,10 @@ impl<'a> Iterator for InlayChunks<'a> {
                     InlayId::Hint(_) => self.highlight_styles.inlay_hint,
                     InlayId::DebuggerValue(_) => self.highlight_styles.inlay_hint,
                     InlayId::ReplResult(_) => {
-                        let text = inlay.text().to_string();
+                        // Tessera: a mark naming several characters ("CR LF") draws one label
+                        // for each, as Scintilla draws one representation per character.
+                        let names: Vec<String> =
+                            inlay.text().to_string().split_whitespace().map(str::to_owned).collect();
                         renderer = Some(ChunkRenderer {
                             id: ChunkRendererId::Inlay(inlay.id),
                             render: Arc::new(move |cx| {
@@ -365,21 +370,34 @@ impl<'a> Iterator for InlayChunks<'a> {
                                 let look = cx.try_global::<EolMarkLook>().copied();
                                 let blob = look.is_none_or(|look| look.blob);
                                 let colour = look.and_then(|look| look.colour);
-                                let label = div().px_1().text_xs().child(text.trim().to_string());
-                                let label = if blob {
-                                    label
-                                        .rounded_sm()
-                                        .bg(colour.unwrap_or(colors.surface_background))
-                                        .text_color(colors.text_muted)
-                                } else {
-                                    label.text_color(colour.unwrap_or(colors.text_muted))
+                                let label = |name: String| {
+                                    let selector = format!("eol-mark-{name}");
+                                    let label = div()
+                                        .debug_selector(move || selector)
+                                        .px_1()
+                                        .text_xs()
+                                        .child(name);
+                                    if blob {
+                                        label
+                                            .rounded_sm()
+                                            .bg(colour.unwrap_or(colors.surface_background))
+                                            .text_color(colors.text_muted)
+                                    } else {
+                                        label.text_color(colour.unwrap_or(colors.text_muted))
+                                    }
                                 };
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
                                     .child(div().w_4())
-                                    .child(label)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap_0p5()
+                                            .children(names.iter().cloned().map(label)),
+                                    )
                                     .into_any_element()
                             }),
                             constrain_width: false,

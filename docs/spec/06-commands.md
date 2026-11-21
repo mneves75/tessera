@@ -357,8 +357,10 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   `representations::apply` sets from `config.xml` and again after the styles change. Tests
   `the_eol_mode_chooses_box_and_colour`,
   `the_eol_mode_draws_the_mark_as_notepad_plus_plus_draws_it`.
-- Departures: a CR LF break is one label "CRLF", where Scintilla draws two blobs, CR and LF; the
-  label is Zed's small rounded inlay with a gap before it, its text in the theme's muted colour
+- VIEW-EOL-3: a CR LF break draws two labels, CR then LF, as Scintilla draws one representation
+  for each character (`setCRLF`, `ScintillaEditView.cpp:1690-1699`). Test
+  `a_cr_lf_break_draws_a_cr_label_and_an_lf_label`.
+- Departures: each label is Zed's small rounded inlay with a gap before it, its text in the theme's muted colour
   (Scintilla's blob draws the text in the background colour). Every redraw reads the whole
   document, which a very large file will feel while marks are shown.
 
@@ -630,8 +632,32 @@ Tessera: `commands::file::starting_folder` (pure part `npp_core::doc::open_save_
 save panel goes through `documents::register`'s seam; the open panels of File › Open (Zed's open
 seam), its menu path (`menus.rs` `open_files`) and Load Session go through
 `commands::file::open_panel`, an application-modal NSOpenPanel with `directoryURL` set (GPUI's
-open panel takes no folder). Departure: the panels of Run, the hash tools and the Project and
-Folder panels still start where macOS left them. Tests `panels_start_in_the_open_save_dir_folder`,
+open panel takes no folder).
+
+Every other panel Notepad++ opens through a `CustomFileDialog` with no folder of its own starts
+there too, since its constructor takes the folder (`CustomFileDialog.cpp:984-991`) and `show`
+falls back to it when no `setFolder` folder exists (`:744-748`); each one's folder is remembered
+under `value` 1 as well:
+
+- File › Open Folder as Workspace (`NppCommands.cpp:325-330`, `folderBrowser`,
+  `Common.cpp:224-240`, no default);
+- Settings › Import › Import style theme(s) and Import plugin(s) (`addNppComponents`,
+  `addNppPlugins`, `Notepad_plus.cpp:7261-7300`);
+- Run's browse button (`RunDlg.cpp:461-465`) and the hash tools' file chooser
+  (`md5Dlgs.cpp:124-127`);
+- Define your language's Import and Export (`UserDefineDialog.cpp:1410-1412`, `:1467-1470`);
+- Projects 1–3: Open Workspace (`ProjectPanel.cpp:1097-1099`) and Add Files (`:1290-1293`);
+  Save As starts in the workspace file's folder, the open and save folder for a workspace with no
+  file (`:1252-1257`); Add Files from Directory in the folder it last added, else the workspace
+  file's folder, else the open and save folder (`:1370-1388`).
+
+Tessera: `commands::file::open_panel_in` (a workspace) and `open_panel_on` (a dialog's window)
+take an optional `setFolder` folder. Panels Notepad++ starts elsewhere keep their folder: Find in
+Files' directory picker (the field's folder, `FindReplaceDlg.cpp:2932`) and the Preferences
+folder pickers (their field's folder). Tests `panels_start_in_the_open_save_dir_folder`,
+`every_panel_starts_in_the_open_save_dir_folder`,
+`the_project_panels_start_in_the_open_save_dir_folder`,
+`import_and_export_start_in_the_open_save_dir_folder`,
 `open_save_folder_follows_open_save_dir`, `file_open_remembers_its_folder`.
 
 ## Session and workspace files opened as files (FILE-OPEN-EXT-1)

@@ -337,7 +337,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   `WordStyleDlg.cpp:1198–1354`):
   - each colour well, enabled with the colour when its high byte is not `0xFF`, checked by its
     `colorStyle` bit. *Selected text colour*'s foreground stays disabled while "selected text
-    foreground single colour" is off (`:1243–1251`). Tessera shows an unset well off; upstream
+    foreground single colour" (`selectedTextForegroundSingleColor`) is off (`:1243–1251`) and
+    enabled while it is on, its label greyed alike (`:211-215`). Tessera shows an unset well off; upstream
     keeps the previous style's colour and check in it;
   - the font name, size and style boxes, enabled when the style has a `fontName` attribute
     (`_isFontEnabled`); bold, italic and underline from `fontStyle`, all clear when it is −1;

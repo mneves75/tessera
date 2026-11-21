@@ -1521,9 +1521,22 @@ bound), `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
 - EDIT-SEL-2: `multiSelection` (`Parameters.cpp:7347`, `NppBigSwitch.cpp:2122-2123`) off: a click
   with the multi-cursor modifier places the only caret instead of adding one
   (`SCI_SETMULTIPLESELECTION(false)`); a column selection stays. The vendored `editor` reads the
-  `NoMultipleSelection` global in `mouse_left_down`, which `preferences::apply` sets. Zed's
-  keyboard commands that add carets are not gated. Test
-  `preferences::tests::multi_selection_off_keeps_one_caret`.
+  `NoMultipleSelection` global in `mouse_left_down`, which `preferences::apply` sets. The
+  commands that add a selection add none either: Scintilla's `MultipleSelectAdd` then selects the
+  word at the main caret only (`scintilla/src/Editor.cxx:740-746`), so Edit › Multi-select All,
+  Next and Skip do that (`commands::edit::multi_select`, a plugin's `NPPM_MENUCOMMAND` too).
+  Zed's editor actions at v1.28.1 that add a selection (`EditorElement::register_actions`,
+  `element.rs:417-900`), each with a listener in `edit_keys` that runs before Zed's:
+  `SelectNext`, `SelectPrevious` and `SelectAllMatches` select the word at the newest caret;
+  `AddSelectionAbove`, `AddSelectionBelow`, `SplitSelectionIntoLines` and
+  `WrapSelectionsInTag` do nothing. Not gated: `InsertSnippet` (a snippet's repeated tabstop
+  becomes several carets; Tessera binds it to no key or menu and runs no language server) and
+  `UndoSelection`/`RedoSelection` (they restore selections made earlier). Every other selection
+  action moves or resizes the selections there are. Tests
+  `preferences::tests::multi_selection_off_keeps_one_caret`,
+  `edit_keys::tests::multi_selection_off_adds_no_caret_from_the_keyboard`,
+  `commands::edit::tests::multi_select_adds_nothing_while_multi_selection_is_off`,
+  `plugins::tests::menu_commands_stay_inside_the_document`.
 - EDIT-SEL-3: a right click in the text outside the selection moves the caret there, as
   Scintilla does; with `rightClickKeepsSelection` (`Parameters.cpp:7279`,
   `ScintillaEditView.cpp:839-856`) the selection and caret stay where they are. A right click
@@ -1531,9 +1544,11 @@ bound), `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
 - EDIT-SEL-4: `selectedTextForegroundSingleColor` (`Parameters.cpp:7282`,
   `ScintillaEditView.cpp:3213-3218`, `NppBigSwitch.cpp:2055-2070`) draws every selection's text
   in *Selected text colour*'s `fgColor` (black where the styles set none), a text layer
-  `highlight::refresh_selection_text` sets on each selection change. Deviation: the Style
-  Configurator does not grey that style's foreground while the option is off
-  (`WordStyleDlg.cpp:214`). Test `preferences::tests::selected_text_takes_one_colour_when_asked`.
+  `highlight::refresh_selection_text` sets on each selection change. The Style Configurator
+  greys that style's foreground well while the option is off and enables it while it is on, read
+  each time the style is shown (`WordStyleDlg.cpp:211-215`, `:1243-1251`, STYLE-CONF-1). Tests
+  `preferences::tests::selected_text_takes_one_colour_when_asked`,
+  `configurator::tests::the_selected_text_foreground_follows_its_preference`.
 
 ## Wrap indent (EDIT-WRAP-1)
 

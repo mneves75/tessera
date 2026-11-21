@@ -188,14 +188,15 @@ impl HashFiles {
     }
 
     /// "Choose files to generate ...": macOS's open panel, several files at once
-    /// (`doOpenMultiFilesDlg`, 124-127).
-    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
+    /// (`doOpenMultiFilesDlg`, 124-127), started in the open and save folder (FILE-DIR-1).
+    pub(crate) fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: None,
-        });
+        };
+        let chosen = crate::commands::file::open_panel_on(window, None, options, cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = chosen.await {
                 this.update_in(cx, |this, window, cx| this.hash(paths, window, cx))

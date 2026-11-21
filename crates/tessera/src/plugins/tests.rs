@@ -2127,6 +2127,47 @@ async fn menu_commands_stay_inside_the_document(cx: &mut TestAppContext) {
             "{name} did not act on the authorized document as the user's command does"
         );
     }
+
+    // EDIT-SEL-2: with `multiSelection` off, the plugin's multi-select commands add no selection,
+    // as the user's add none (the word at the caret, Editor.cxx:741-746).
+    cx.update(|_, cx| crate::preferences::set_view_field("multiSelection", "no", cx));
+    let set = |cx: &mut VisualTestContext, editor: &Entity<Editor>| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_text("foo x foo foo", window, cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(3)])
+                });
+            })
+        });
+    };
+    for name in [
+        "IDM_EDIT_MULTISELECTALL",
+        "IDM_EDIT_MULTISELECTNEXT",
+        "IDM_EDIT_MULTISELECTSSKIP",
+    ] {
+        let id = command_by_value(MAIN_MENU, command_value(name)).expect("a command");
+        menu_activate(cx, &workspace, &twin);
+        set(cx, &twin);
+        cx.update(|window, cx| {
+            window.focus(&twin.focus_handle(cx), cx);
+            workspace.update(cx, |workspace, cx| {
+                crate::menus::run(workspace, id, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        let expected = menu_state(cx, &twin);
+        assert_eq!(expected.1, [(0, 3)], "{name}: the user's adds none");
+        menu_activate(cx, &workspace, &doc);
+        set(cx, &doc);
+        let answer = call(cx, "upper", "menuCommand", json!({"id": id.value}));
+        assert_eq!(answer, json!({"ok": null}), "{name}");
+        assert_eq!(
+            menu_state(cx, &doc),
+            expected,
+            "{name} with multiSelection off"
+        );
+    }
 }
 
 /// Main session decision 4 (2026-11-19): Allow once on a document another run opened grants this

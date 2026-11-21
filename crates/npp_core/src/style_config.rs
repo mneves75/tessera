@@ -16,10 +16,6 @@ const COLORSTYLE_FOREGROUND: i32 = 1;
 const COLORSTYLE_BACKGROUND: i32 = 2;
 const FONTSTYLE_NONE: i32 = 0;
 
-/// `ScintillaViewParams::_selectedTextForegroundSingleColor` (`Parameters.h:943`); `config.xml`'s
-/// value is not applied.
-const SELECTED_TEXT_FOREGROUND_SINGLE_COLOR: bool = false;
-
 /// A colour well.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Well {
@@ -77,8 +73,14 @@ impl FontStyle {
 
 /// `setVisualFromStyleList` (`WordStyleDlg.cpp:1198-1354`) for `style`, of `lexer` or of the
 /// global styles (`None`). A well whose colour is unset is shown off (Tessera: upstream keeps the
-/// previous style's check and colour in it).
-pub fn panel(style: &Style, lexer: Option<&LexerStyler>, langs: &Langs) -> Panel {
+/// previous style's check and colour in it). `selected_fg_single` is config.xml's
+/// `selectedTextForegroundSingleColor` (`ScintillaViewParams`, `Parameters.cpp:7282`).
+pub fn panel(
+    style: &Style,
+    lexer: Option<&LexerStyler>,
+    langs: &Langs,
+    selected_fg_single: bool,
+) -> Panel {
     let well = |colour: Colour, bit: i32| {
         let colour = colour.rgb();
         Well {
@@ -88,9 +90,10 @@ pub fn panel(style: &Style, lexer: Option<&LexerStyler>, langs: &Langs) -> Panel
         }
     };
     let mut fg = well(style.fg, COLORSTYLE_FOREGROUND);
-    // :1243-1251
+    // :1243-1251, and its label :211-215: "Selected text colour"'s foreground is greyed unless
+    // selected text takes it.
     if style.name == "Selected text colour" {
-        fg.enabled = SELECTED_TEXT_FOREGROUND_SINGLE_COLOR;
+        fg.enabled = selected_fg_single;
     }
     let font_style = |bit: i32| style.font_style != STYLE_NOT_USED && style.font_style & bit != 0;
     // :1323-1342: the language's list by the lexer's name (getLangIDFromStr, getWordList).

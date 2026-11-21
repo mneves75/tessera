@@ -11,6 +11,7 @@ use gpui::{
     Point, PromptLevel, Subscription, Task, WeakEntity, Window, anchored, deferred, prelude::*, px,
 };
 use npp_core::project::{self as prj, Folder, Node};
+use npp_core::search::filters::Filters;
 use safe_save::FileBinding;
 use ui::{ContextMenu, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::{
@@ -111,6 +112,8 @@ pub struct ProjectPanel<const N: usize> {
     renaming: Option<(At, Entity<Editor>)>,
     menu: Option<Menu>,
     position: DockPosition,
+    /// The folder Add Files from Directory last added (`_selDirOfFilesFromDirDlg`, pp:1388).
+    added_from: Option<PathBuf>,
 }
 
 impl<const N: usize> ProjectPanel<N> {
@@ -125,6 +128,7 @@ impl<const N: usize> ProjectPanel<N> {
             renaming: None,
             menu: None,
             position: DockPosition::Left,
+            added_from: None,
         }
     }
 
@@ -165,6 +169,37 @@ impl<const N: usize> ProjectPanel<N> {
     #[cfg(test)]
     pub(crate) fn workspace_file(&self) -> Option<PathBuf> {
         self.file.as_ref().map(|(path, _)| path.clone())
+    }
+
+    /// `enumWorkSpaceFiles` (pp:500-531): every file of the tree, project after project in tree
+    /// order, whose name (its label) passes `filters` (`matchInList`).
+    pub(crate) fn files_matching(&self, filters: &Filters) -> Vec<PathBuf> {
+        fn walk(nodes: &[Node], filters: &Filters, files: &mut Vec<PathBuf>) {
+            for node in nodes {
+                match node {
+                    Node::File(path) if filters.matches_file(prj::label(path)) => {
+                        files.push(PathBuf::from(path));
+                    }
+                    Node::File(_) => {}
+                    Node::Folder(folder) => walk(&folder.children, filters, files),
+                }
+            }
+        }
+        let mut files = Vec::new();
+        for project in &self.projects {
+            walk(&project.children, filters, &mut files);
+        }
+        files
+    }
+
+    /// The workspace menu's Find in Projects... (`IDM_PROJECT_FINDINPROJECTSWS`, pp:1159-1163):
+    /// the Find window on its Find in Projects tab with this panel alone checked.
+    fn find_in_projects(&mut self, _: At, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).active_item_as::<Editor>(cx));
+        crate::find_window::open_in_projects(N, editor, window, cx);
     }
 
     /// Replaces the tree with a loaded workspace, dropping any unsaved edit: the caller has asked.
@@ -423,6 +458,7 @@ impl<const N: usize> ProjectPanel<N> {
     ) {
         let mut asked_at = self.edits;
         let question = self.dirty.then(|| self.ask_to_save(window, cx));
+        let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |panel, cx| {
             if let Some(question) = question
                 && !Self::settle(question, &panel, cx).await
@@ -432,13 +468,15 @@ impl<const N: usize> ProjectPanel<N> {
             let path = match chosen {
                 Some(path) => path,
                 None => {
+                    // Open Workspace starts in the open and save folder (FILE-DIR-1, pp:1097-1099).
                     let Ok(paths) = cx.update(|_, cx| {
-                        cx.prompt_for_paths(gpui::PathPromptOptions {
+                        let options = gpui::PathPromptOptions {
                             files: true,
                             directories: false,
                             multiple: false,
                             prompt: None,
-                        })
+                        };
+                        crate::commands::file::open_panel_in(workspace, None, options, cx)
                     }) else {
                         return;
                     };
@@ -542,17 +580,26 @@ impl<const N: usize> ProjectPanel<N> {
             }
             return Task::ready(saved.is_ok());
         }
+        // The workspace file's folder (`setFolder`, pp:1255), else the open and save folder
+        // (FILE-DIR-1, `CustomFileDialog.cpp:744-748`).
         let directory = self
             .file
             .as_ref()
             .and_then(|(path, _)| path.parent().map(Path::to_path_buf))
-            .or_else(std::env::home_dir)
+            .filter(|folder| folder.is_dir())
+            .or_else(|| {
+                self.workspace
+                    .read_with(cx, crate::commands::file::starting_folder)
+                    .ok()
+            })
             .unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&directory, Some("Workspace.workspace"));
         cx.spawn_in(window, async move |panel, cx| {
             let Some(path) = chosen.await.ok().and_then(Result::ok).flatten() else {
                 return false;
             };
+            cx.update(|_, cx| crate::commands::file::remember_folder(&path, cx))
+                .ok();
             panel
                 .update_in(cx, |panel, window, cx| {
                     let saved = panel.save_to(&path, cx);
@@ -595,12 +642,24 @@ impl<const N: usize> ProjectPanel<N> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        // Add Files starts in the open and save folder (FILE-DIR-1, pp:1290-1293); Add Files from
+        // Directory in the folder it last added, else the workspace file's (pp:1370-1388).
+        let initial = directories
+            .then(|| {
+                self.added_from.clone().or_else(|| {
+                    let (path, _) = self.file.as_ref()?;
+                    path.parent().map(Path::to_path_buf)
+                })
+            })
+            .flatten();
+        let options = gpui::PathPromptOptions {
             files: !directories,
             directories,
             multiple: !directories,
             prompt: None,
-        });
+        };
+        let paths =
+            crate::commands::file::open_panel_in(self.workspace.clone(), initial, options, cx);
         cx.spawn_in(window, async move |panel, cx| {
             let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
                 return;
@@ -610,6 +669,7 @@ impl<const N: usize> ProjectPanel<N> {
                     if directories {
                         if let Some(dir) = paths.first() {
                             panel.add_directory(&at, dir, cx);
+                            panel.added_from = Some(dir.clone());
                         }
                     } else {
                         panel.add_files(&at, paths, cx);
@@ -663,7 +723,8 @@ impl<const N: usize> ProjectPanel<N> {
                     });
                     let menu = entry(menu, "New Project", |p, _, _, cx| p.new_project(cx));
                     let menu = entry(menu, "Save", |p, _, w, cx| p.prompt_save(false, w, cx));
-                    entry(menu, "Save As...", |p, _, w, cx| p.prompt_save(true, w, cx))
+                    let menu = entry(menu, "Save As...", |p, _, w, cx| p.prompt_save(true, w, cx));
+                    entry(menu, "Find in Projects...", Self::find_in_projects)
                 }
                 Kind::Project | Kind::Folder => {
                     let menu = entry(menu, "Rename", |p, at, w, cx| p.start_rename(at, w, cx));
@@ -858,6 +919,56 @@ impl<const N: usize> Panel for ProjectPanel<N> {
     fn activation_priority(&self) -> u32 {
         10 + N as u32
     }
+}
+
+/// Which Project panels are shown, as their View menu items are checked.
+pub(crate) fn projects_shown(workspace: &Workspace, cx: &gpui::App) -> [bool; 3] {
+    [
+        super::is_shown::<ProjectPanel<1>>(workspace, cx),
+        super::is_shown::<ProjectPanel<2>>(workspace, cx),
+        super::is_shown::<ProjectPanel<3>>(workspace, cx),
+    ]
+}
+
+/// `createFilelistForProjects` (`Notepad_plus.cpp:2023-2045`): the files of each `checked` panel
+/// that is shown, panel 1 first (a file in two panels is searched twice, as there); None when no checked panel is shown.
+pub(crate) fn files_in_projects(
+    workspace: &Workspace,
+    checked: [bool; 3],
+    filters: &Filters,
+    cx: &gpui::App,
+) -> Option<Vec<PathBuf>> {
+    let shown = projects_shown(workspace, cx);
+    let on = |n: usize| checked[n] && shown[n];
+    if !(0..3).any(on) {
+        return None;
+    }
+    let mut files = Vec::new();
+    if on(0) {
+        files.extend(
+            workspace
+                .panel::<ProjectPanel<1>>(cx)?
+                .read(cx)
+                .files_matching(filters),
+        );
+    }
+    if on(1) {
+        files.extend(
+            workspace
+                .panel::<ProjectPanel<2>>(cx)?
+                .read(cx)
+                .files_matching(filters),
+        );
+    }
+    if on(2) {
+        files.extend(
+            workspace
+                .panel::<ProjectPanel<3>>(cx)?
+                .read(cx)
+                .files_matching(filters),
+        );
+    }
+    Some(files)
 }
 
 #[cfg(test)]
@@ -1078,6 +1189,94 @@ mod tests {
             panel.read_with(cx, |p, _| p.dirty),
             "the edits stay unsaved"
         );
+    }
+
+    /// FILE-DIR-1: Open Workspace and Add Files start in the open and save folder (pp:1097-1099,
+    /// :1290-1293); Add Files from Directory in the workspace file's folder, then in the folder it
+    /// last added (pp:1370-1388); Save As of a workspace with no file in the open and save folder
+    /// (pp:1252-1257, `CustomFileDialog.cpp:744-748`).
+    #[gpui::test]
+    async fn the_project_panels_start_in_the_open_save_dir_folder(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let (default, kept, added) = (dir.join("default"), dir.join("kept"), dir.join("added"));
+        for folder in [&default, &kept, &added] {
+            std::fs::create_dir(folder).expect("mkdir");
+        }
+        let ws = kept.join("one.workspace");
+        std::fs::write(&ws, "<NotepadPlus><Project name=\"One\" /></NotepadPlus>").expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            preferences.change("openSaveDir", Some("value"), "2");
+            preferences.change(
+                "openSaveDir",
+                Some("defaultDirPath"),
+                &default.to_string_lossy(),
+            );
+        });
+        let started = |cx: &mut gpui::VisualTestContext, answer: Option<PathBuf>| {
+            cx.run_until_parked();
+            assert!(cx.did_prompt_for_paths());
+            let folder = cx.update(|_, cx| {
+                let folder = cx
+                    .try_global::<crate::commands::file::PanelFolder>()
+                    .map(|folder| folder.0.clone());
+                if folder.is_some() {
+                    cx.remove_global::<crate::commands::file::PanelFolder>();
+                }
+                folder
+            });
+            cx.simulate_path_prompt_response(move |_| answer.map(|path| vec![path]));
+            cx.run_until_parked();
+            folder.expect("the panel's folder")
+        };
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<ProjectPanel<1>>(cx))
+            .expect("registered");
+        panel.update_in(cx, |p, window, cx| p.prompt_open(window, cx));
+        assert_eq!(started(cx, Some(ws.clone())), default, "Open Workspace");
+        assert_eq!(labels(&panel, cx), ["one.workspace", "  One"]);
+        panel.update_in(cx, |p, window, cx| {
+            p.prompt_files(vec![0], false, window, cx)
+        });
+        assert_eq!(started(cx, None), default, "Add Files");
+        panel.update_in(cx, |p, window, cx| {
+            p.prompt_files(vec![0], true, window, cx)
+        });
+        assert_eq!(
+            started(cx, Some(added.clone())),
+            kept,
+            "Add Files from Directory"
+        );
+        panel.update_in(cx, |p, window, cx| {
+            p.prompt_files(vec![0], true, window, cx)
+        });
+        assert_eq!(started(cx, None), added, "then the folder it added");
+
+        let fresh = workspace
+            .read_with(cx, |w, cx| w.panel::<ProjectPanel<2>>(cx))
+            .expect("registered");
+        let saving = fresh.update_in(cx, |p, window, cx| p.save(true, window, cx));
+        cx.run_until_parked();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(PathBuf::new()));
+        let into = seen.clone();
+        cx.simulate_new_path_selection(move |folder| {
+            *into.borrow_mut() = folder.to_path_buf();
+            None
+        });
+        assert!(!saving.await);
+        assert_eq!(seen.take(), default, "Save As of a new workspace");
     }
 
     /// PRJ-PANEL-5: Open Workspace with unsaved edits asks Notepad++'s Yes/No/Cancel question

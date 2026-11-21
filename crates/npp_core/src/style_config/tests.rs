@@ -51,7 +51,7 @@ fn lexer(name: &str) -> LexerStyler {
 #[test]
 fn the_panel_shows_what_the_style_names() {
     let cpp = lexer("cpp");
-    let shown = panel(&style("FF0000", "FFFFFF", 1), Some(&cpp), &langs());
+    let shown = panel(&style("FF0000", "FFFFFF", 1), Some(&cpp), &langs(), false);
     assert_eq!(
         shown,
         Panel {
@@ -88,7 +88,7 @@ fn unset_values_disable_their_controls() {
     unset.font_name = None;
     unset.font_style = STYLE_NOT_USED;
     unset.keyword_class = None;
-    let shown = panel(&unset, None, &langs());
+    let shown = panel(&unset, None, &langs(), false);
     let off = Well {
         colour: None,
         on: false,
@@ -107,7 +107,7 @@ fn unset_values_disable_their_controls() {
     types.keyword_class = Some(2);
     let cpp = lexer("cpp");
     assert_eq!(
-        panel(&types, Some(&cpp), &langs())
+        panel(&types, Some(&cpp), &langs(), false)
             .keywords
             .map(|k| k.default),
         Some("long".to_owned())
@@ -115,7 +115,7 @@ fn unset_values_disable_their_controls() {
 
     // A keyword class of a language langs.xml lacks: getWordList is null, shown as "".
     let html = lexer("html");
-    let shown = panel(&style("000000", "FFFFFF", 3), Some(&html), &langs());
+    let shown = panel(&style("000000", "FFFFFF", 3), Some(&html), &langs(), false);
     assert_eq!(
         shown.keywords,
         Some(Keywords {
@@ -126,13 +126,13 @@ fn unset_values_disable_their_controls() {
 }
 
 // :1243-1251: "Selected text colour" keeps its foreground well disabled while
-// _selectedTextForegroundSingleColor is off (the default, Parameters.h:943); :1202-1206: the
+// _selectedTextForegroundSingleColor is off (the default, Parameters.h:943), enabled while on; :1202-1206: the
 // "Global override" style shows its own controls.
 #[test]
 fn two_widgets_have_their_own_rules() {
     let mut selected = style("000000", "C0C0C0", 3);
     selected.name = "Selected text colour".to_owned();
-    let shown = panel(&selected, None, &langs());
+    let shown = panel(&selected, None, &langs(), false);
     assert_eq!(
         shown.fg,
         Well {
@@ -143,9 +143,11 @@ fn two_widgets_have_their_own_rules() {
     );
     assert!(shown.bg.enabled);
     assert!(!shown.global_override);
+    // With `selectedTextForegroundSingleColor` on, the well is enabled (:214, :1247-1248).
+    assert!(panel(&selected, None, &langs(), true).fg.enabled);
     let mut global = style("000000", "FFFFFF", 3);
     global.name = "Global override".to_owned();
-    assert!(panel(&global, None, &langs()).global_override);
+    assert!(panel(&global, None, &langs(), false).global_override);
 }
 
 // STYLE-CONF-2: the size shown is CB_FINDSTRING from item 1 (a prefix match, case-insensitive,
@@ -155,7 +157,7 @@ fn the_size_shown_is_the_first_item_it_prefixes() {
     let shown_size = |size: i32| {
         let mut s = style("000000", "FFFFFF", 3);
         s.font_size = size;
-        panel(&s, None, &langs()).size
+        panel(&s, None, &langs(), false).size
     };
     assert_eq!(shown_size(STYLE_NOT_USED), Some(0));
     assert_eq!(shown_size(100), Some(0));

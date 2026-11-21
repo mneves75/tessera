@@ -1235,6 +1235,14 @@ fn plugin_command(
             "IDM_EDIT_MULTISELECTUNDO" => {
                 editor.undo_selection(&zed::UndoSelection, window, cx);
             }
+            // EDIT-SEL-2: with `multiSelection` off these add no selection.
+            "IDM_EDIT_MULTISELECTALL"
+            | "IDM_EDIT_MULTISELECTNEXT"
+            | "IDM_EDIT_MULTISELECTSSKIP"
+                if cx.has_global::<editor::NoMultipleSelection>() =>
+            {
+                crate::edit_keys::select_word_at_newest(editor, window, cx);
+            }
             "IDM_EDIT_MULTISELECTALL" => {
                 return Some(editor.select_all_matches(&zed::SelectAllMatches, window, cx));
             }
@@ -2007,13 +2015,18 @@ pub(crate) fn import_folders(
 /// Settings › Import › Import plugin(s)...: the native panel, folders only, several at once, then
 /// [`import_folders`]. Notepad++ then asks for a restart (`NppCommands.cpp:3436-3445`); Tessera
 /// names Plugins Admin, where an imported plugin is enabled.
+/// The panel starts in the open and save folder (FILE-DIR-1; `addNppPlugins`,
+/// `Notepad_plus.cpp:7298-7300`).
 pub(crate) fn import_command(window: &mut Window, cx: &mut Context<Workspace>) {
-    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: true,
-        prompt: Some("Import".into()),
-    });
+    let paths = crate::commands::file::open_panel(
+        gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Import".into()),
+        },
+        cx,
+    );
     cx.spawn_in(window, async move |_, cx| {
         let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
             return anyhow::Ok(());

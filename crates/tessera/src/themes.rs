@@ -442,13 +442,17 @@ pub fn import_files(paths: &[PathBuf], cx: &mut App) -> Vec<(PathBuf, Refusal)> 
 /// Settings > Import > Import style theme(s)...: the native panel, files only, several at once
 /// (`addNppComponents`, `Notepad_plus.cpp:7261-7300`), then [`import_files`]. A refused file is
 /// named in a warning; upstream copies without reading, so it has nothing to refuse.
+/// The panel starts in the open and save folder (FILE-DIR-1).
 pub fn import_command(window: &mut gpui::Window, cx: &mut gpui::Context<workspace::Workspace>) {
-    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: true,
-        prompt: None,
-    });
+    let paths = crate::commands::file::open_panel(
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        },
+        cx,
+    );
     cx.spawn_in(window, async move |_, cx| {
         let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
             return anyhow::Ok(());

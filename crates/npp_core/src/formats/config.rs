@@ -2040,7 +2040,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "openSaveDir",
-        "applied: the folder the open and save panels start in (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`)",
+        "applied: the folder every open and save panel starts in, Open, Save, sessions, Run, the hash tools, the imports, Folder as Workspace and Projects 1–3 included (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`, `every_panel_starts_in_the_open_save_dir_folder`, `the_project_panels_start_in_the_open_save_dir_folder`)",
     ),
     (
         "titleBar",
@@ -2120,17 +2120,17 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "FindHistory",
         Some("fifProjectPanel1"),
-        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+        "applied: the Find in Projects tab's Project Panel 1 box, cleared at activation while that panel is hidden (SRCH-FIP-1, `find_in_files::tests::find_in_projects_searches_the_checked_panels`)",
     ),
     (
         "FindHistory",
         Some("fifProjectPanel2"),
-        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+        "applied: the Find in Projects tab's Project Panel 2 box, cleared at activation while that panel is hidden (SRCH-FIP-1, `find_in_files::tests::find_in_projects_searches_the_checked_panels`)",
     ),
     (
         "FindHistory",
         Some("fifProjectPanel3"),
-        "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
+        "applied: the Find in Projects tab's Project Panel 3 box, cleared at activation while that panel is hidden (SRCH-FIP-1, `find_in_files::tests::find_in_projects_searches_the_checked_panels`)",
     ),
     (
         "FindHistory",
@@ -2185,7 +2185,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "MISC",
         Some("isFawSymlinkAllowed"),
-        "kept, no effect yet: Folder as Workspace (Zed's project panel) lists links as `yes` does; `no` (`fileBrowser.cpp:1009`) needs a filter in the vendored project panel",
+        "applied: `no` lists no symbolic link in Folder as Workspace, read when a folder is added (FAW-LINK-1, `fileBrowser.cpp:1009`; `links_are_listed_only_when_allowed`)",
     ),
     (
         "MISC",
@@ -2385,7 +2385,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "ScintillaPrimaryView",
         Some("multiSelection"),
-        "applied: off, a modifier click places one caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`)",
+        "applied: off, a modifier click places one caret and no command adds a selection, the multi-select ones selecting the word at the caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`, `edit_keys::tests::multi_selection_off_adds_no_caret_from_the_keyboard`)",
     ),
     (
         "ScintillaPrimaryView",
@@ -2400,7 +2400,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "ScintillaPrimaryView",
         Some("selectedTextForegroundSingleColor"),
-        "applied: selected text takes *Selected text colour*'s foreground (EDIT-SEL-4, `preferences::tests::selected_text_takes_one_colour_when_asked`)",
+        "applied: selected text takes *Selected text colour*'s foreground, and the Style Configurator enables that well only then (EDIT-SEL-4, `preferences::tests::selected_text_takes_one_colour_when_asked`, `configurator::tests::the_selected_text_foreground_follows_its_preference`)",
     ),
     (
         "ScintillaPrimaryView",

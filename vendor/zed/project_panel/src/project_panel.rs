@@ -92,6 +92,14 @@ use crate::{
 };
 
 const PROJECT_PANEL_KEY: &str = "ProjectPanel";
+
+/// Tessera (07-panels, FAW-LINK-1): while set, the panel lists no symbolic link below a root, and
+/// nothing under a linked folder, as Notepad++'s Folder as Workspace does with
+/// `isFawSymlinkAllowed="no"` (`fileBrowser.cpp:1009`).
+pub struct HideLinks;
+
+impl gpui::Global for HideLinks {}
+
 const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
 
 struct VisibleEntriesForWorktree {
@@ -4682,6 +4690,7 @@ impl ProjectPanel {
             .collect();
         let hide_root = settings.hide_root && visible_worktrees.len() == 1;
         let hide_hidden = settings.hide_hidden;
+        let hide_links = cx.has_global::<HideLinks>();
 
         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
             let new_state = cx
@@ -4719,6 +4728,16 @@ impl ProjectPanel {
                                     new_entry_parent_id = None;
                                 }
                                 entry_iter.advance();
+                                continue;
+                            }
+                            // Tessera (FAW-LINK-1): a link, and a linked folder's entries, stay out.
+                            if hide_links
+                                && entry.canonical_path.is_some()
+                                && Some(entry.entry) != worktree_snapshot.root_entry()
+                            {
+                                if !entry_iter.advance_to_sibling() {
+                                    entry_iter.advance();
+                                }
                                 continue;
                             }
                             if auto_collapse_dirs && entry.kind.is_dir() {

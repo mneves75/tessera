@@ -221,13 +221,16 @@ impl RunDialog {
             .update(cx, |field, cx| field.set_text(text, window, cx));
     }
 
-    fn browse(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+    /// The browse button's open panel starts in the open and save folder (FILE-DIR-1,
+    /// `RunDlg.cpp:461-465`, a `CustomFileDialog` with no folder of its own).
+    pub(crate) fn browse(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let options = gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: None,
-        });
+        };
+        let paths = crate::commands::file::open_panel_on(window, None, options, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = paths
                 .await

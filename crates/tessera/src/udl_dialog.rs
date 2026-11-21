@@ -723,13 +723,16 @@ impl UdlDialog {
         .detach();
     }
 
+    /// Import and Export start in the open and save folder (FILE-DIR-1,
+    /// `UserDefineDialog.cpp:1410-1412`, `:1467-1470`).
     fn pick_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        let options = gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: None,
-        });
+        };
+        let paths = crate::commands::file::open_panel_on(window, None, options, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = paths
                 .await
@@ -752,11 +755,22 @@ impl UdlDialog {
             cx.notify();
             return;
         }
-        let chosen = cx.prompt_for_new_path(paths::home_dir(), None);
+        let multi = window
+            .root::<workspace::MultiWorkspace>()
+            .flatten()
+            .map(|multi| multi.downgrade());
         cx.spawn_in(window, async move |this, cx| {
+            let Ok(chosen) = cx.update(|_, cx| {
+                let folder = crate::commands::file::starting_folder_of(multi, cx);
+                cx.prompt_for_new_path(&folder, None)
+            }) else {
+                return;
+            };
             let Some(path) = chosen.await.ok().and_then(Result::ok).flatten() else {
                 return;
             };
+            cx.update(|_, cx| crate::commands::file::remember_folder(&path, cx))
+                .ok();
             let approved = FileBinding::destination(&path);
             let Ok(task) = this.update(cx, |this, cx| this.export(&path, approved, cx)) else {
                 return;

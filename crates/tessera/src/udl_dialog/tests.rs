@@ -479,3 +479,51 @@ async fn first_styler_starts_at_the_theme(cx: &mut TestAppContext) {
         "a language read from a file is set"
     );
 }
+
+/// FILE-DIR-1: Import and Export start in the open and save folder (`UserDefineDialog.cpp:
+/// 1410-1412`, `:1467-1470`, `CustomFileDialog`s with no folder of their own).
+#[gpui::test]
+async fn import_and_export_start_in_the_open_save_dir_folder(cx: &mut TestAppContext) {
+    let (_folder, path) = file("notes.txt", "Alpha\n");
+    let (window, workspace, _) = window_with(path, cx).await;
+    let default = tempfile::tempdir().expect("folder");
+    let default = default.path().canonicalize().expect("canonical");
+    cx.update(|cx| {
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        preferences.change("openSaveDir", Some("value"), "2");
+        preferences.change(
+            "openSaveDir",
+            Some("defaultDirPath"),
+            &default.to_string_lossy(),
+        );
+    });
+    menu(command("IDM_LANG_USER_DLG"), window, &workspace, cx);
+    let dialog = workspace
+        .read_with(cx, |workspace, cx| workspace.active_modal::<UdlDialog>(cx))
+        .expect("the dialog opens");
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.pick_import(window, cx)
+    });
+    let started = cx.update(|cx| {
+        cx.try_global::<crate::commands::file::PanelFolder>()
+            .map(|folder| folder.0.clone())
+    });
+    assert_eq!(started, Some(default.clone()), "Import");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.add("Foo", false, window, cx)
+    });
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.pick_export(window, cx)
+    });
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(std::path::PathBuf::new()));
+    let into = seen.clone();
+    cx.simulate_new_path_selection(move |folder| {
+        *into.borrow_mut() = folder.to_path_buf();
+        None
+    });
+    cx.run_until_parked();
+    assert_eq!(seen.take(), default, "Export");
+}
