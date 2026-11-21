@@ -343,10 +343,24 @@ fn matched(path: &Path, recursive: bool) -> Option<Vec<PathBuf>> {
     Some(Files::of(scope).map(Files::paths).unwrap_or_default())
 }
 
+/// What the launch and `tessera-cli` open as tabs, asked in `window`: each folder or wildcard
+/// as the files it matches ([`open_arguments`]), then each path that names no file as
+/// VIEW-OPEN-1.2's "Create it?" answers it.
+pub(crate) async fn files_to_open(
+    paths: Vec<PathBuf>,
+    recursive: bool,
+    fs: std::sync::Arc<dyn ::fs::Fs>,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Vec<PathBuf> {
+    let paths = open_arguments(paths, recursive, window, cx).await;
+    crate::documents::missing::settle_missing(paths, fs, window, cx).await
+}
+
 /// `paths` with each folder or wildcard replaced by the files it matches, walked off the UI
 /// thread; more than 200 from one argument ask `NbFileToOpenImportantWarning` in `window` first,
 /// and No leaves them all out (`NppIO.cpp:533-549`).
-pub(crate) async fn open_arguments(
+async fn open_arguments(
     paths: Vec<PathBuf>,
     recursive: bool,
     window: AnyWindowHandle,

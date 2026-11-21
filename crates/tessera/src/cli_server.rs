@@ -338,8 +338,7 @@ async fn open(
     }
     // CLI-APP-1: a folder or wildcard opens its files; then VIEW-OPEN-1.2 asks, in this window,
     // about a path that names no file.
-    let paths = crate::command_line::open_arguments(paths, recursive, window, cx).await;
-    let paths = crate::documents::missing::settle_missing(paths, fs, window, cx).await;
+    let paths = crate::command_line::files_to_open(paths, recursive, fs, window, cx).await;
     if paths.is_empty() {
         // A window made for these files keeps a document, as one made for none does.
         if front.is_none() {
