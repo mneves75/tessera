@@ -2734,7 +2734,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "ScintillaPrimaryView",
         Some("isChangeHistoryEnabled"),
-        "applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1)",
+        "applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1); 0 greys Change History's items for the session (CMD-STATE-1, change_history_off_greys_its_items_for_the_session)",
     ),
     (
         "Backup",

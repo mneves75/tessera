@@ -1,4 +1,4 @@
-//! Notepad++'s app and window flags at launch (docs/spec/11-cli-and-launch.md, CLI-APP-2), applied
+//! Notepad++'s app and window flags at launch (docs/spec/11-cli-and-launch.md, CLI-APP-1), applied
 //! in the order `Notepad_plus_Window::init` applies them (`Notepad_plus_Window.cpp:80-452`).
 //! [`init`] keeps the run's command line before anything reads it; [`after_launch`] acts once the
 //! first window is up, its session restored and `-n`, `-c` and `-l` applied.
@@ -81,7 +81,7 @@ pub(crate) async fn after_launch(
     // here opens its files after it comes up (VIEW-OPEN-1): the flags wait for every load to
     // finish, however long, and take the documents the loads gave.
     let editors = files.await.unwrap_or_default();
-    cx.update(|cx| crate::command_line::after_launch(&line, &named, &editors, &session, cx));
+    crate::command_line::after_launch(&line, &named, &editors, &session, cx).await;
     // Notepad_plus_Window.cpp:361-416: the quote, once the plugins are told the app is ready.
     super::quote::start(&line, front, cx);
     let handled = Instant::now();
@@ -197,101 +197,11 @@ fn apply(
     window: &mut Window,
     cx: &mut gpui::Context<Workspace>,
 ) {
-    // Notepad_plus_Window.cpp:129-132: both `-x` and `-y`, or neither (`isPointValid`).
-    if let (Some(x), Some(y)) = (line.x, line.y) {
-        move_window(window, x, y);
-    }
     // Notepad_plus_Window.cpp:181-182: View > Always on Top, as its menu item does.
     if line.always_on_top
         && let Some(done) = super::run("IDM_VIEW_ALWAYSONTOP", workspace, window, cx)
     {
         done.detach();
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The window moves the tests asked for, in place of AppKit.
-    static MOVED: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-fn move_window(_: &Window, x: i32, y: i32) {
-    MOVED.with(|moved| moved.borrow_mut().push((x, y)));
-}
-
-/// `-x` and `-y` (`::MoveWindow`, `Notepad_plus_Window.cpp:131`): the window's top-left corner at
-/// `x`, `y` from the top-left of the main screen, its size kept. Windows counts screen pixels from
-/// that corner; AppKit counts points up from the bottom-left (`-[NSWindow
-/// setFrameTopLeftPoint:]`), so `y` is measured down from the main screen's top.
-#[cfg(not(test))]
-fn move_window(window: &Window, x: i32, y: i32) {
-    use objc2::encode::{Encode, Encoding};
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Point {
-        x: f64,
-        y: f64,
-    }
-    // SAFETY: the layout of CGPoint on 64-bit macOS, with its Objective-C name.
-    unsafe impl Encode for Point {
-        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Size {
-        width: f64,
-        height: f64,
-    }
-    // SAFETY: the layout of CGSize on 64-bit macOS, with its Objective-C name.
-    unsafe impl Encode for Size {
-        const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Rect {
-        origin: Point,
-        size: Size,
-    }
-    // SAFETY: the layout of CGRect on 64-bit macOS, with its Objective-C name.
-    unsafe impl Encode for Rect {
-        const ENCODING: Encoding = Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]);
-    }
-
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    // SAFETY: AppKit calls on the main thread with the argument types their selectors declare;
-    // the view is GPUI's live NSView for `window`. `+[NSScreen screens]`' first screen is the
-    // one with the menu bar, whose bottom-left is the origin of the screen coordinates.
-    unsafe {
-        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-        let ns_window: *mut AnyObject = msg_send![view, window];
-        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
-        let (Some(ns_window), Some(screens)) = (ns_window.as_ref(), screens.as_ref()) else {
-            return;
-        };
-        let count: usize = msg_send![screens, count];
-        if count == 0 {
-            return;
-        }
-        let main: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
-        let Some(main) = main.as_ref() else {
-            return;
-        };
-        let frame: Rect = msg_send![main, frame];
-        let top_left = Point {
-            x: f64::from(x),
-            y: frame.size.height - f64::from(y),
-        };
-        let _: () = msg_send![ns_window, setFrameTopLeftPoint: top_left];
     }
 }
 
@@ -374,14 +284,11 @@ mod tests {
         })
     }
 
-    /// `-x` and `-y` move the window only together (`isPointValid`, `Notepad_plus_Window.cpp:
-    /// 129-132`); `-alwaysOnTop` turns View > Always on Top on (`:181-182`).
+    /// `-alwaysOnTop` turns View > Always on Top on (`Notepad_plus_Window.cpp:181-182`); `-x`
+    /// and `-y` place the first window before it opens (`app_position::init`).
     #[gpui::test]
-    async fn window_flags_place_the_window_and_keep_it_on_top(cx: &mut TestAppContext) {
+    async fn always_on_top_keeps_the_window_on_top(cx: &mut TestAppContext) {
         let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
-        apply(cx, window, &workspace, &["-x10"]);
-        apply(cx, window, &workspace, &["-x-5", "-y30"]);
-        assert_eq!(super::MOVED.with(|moved| moved.take()), [(-5, 30)]);
         let on_top = |cx: &mut TestAppContext| {
             cx.read(|cx| crate::commands::always_on_top(window.window_id(), cx))
         };

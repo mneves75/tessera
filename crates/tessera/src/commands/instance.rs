@@ -77,10 +77,7 @@ fn arguments(editor: &gpui::Entity<Editor>, cx: &mut Context) -> Option<Vec<Stri
         let line: String = snapshot.text_for_range(start..caret).collect();
         // `getCurrentColumnNumber` (`SCI_GETCOLUMN`, `:5163`): a display column, which the new
         // instance's `-c` finds again (`SCI_FINDCOLUMN`, `:7175-7179`).
-        (
-            caret.row,
-            crate::cli_server::display_column(&line, line.len()),
-        )
+        (caret.row, display_column(&line))
     });
     Some(npp_core::command_line::new_instance(
         &path.to_string_lossy(),
@@ -88,6 +85,19 @@ fn arguments(editor: &gpui::Entity<Editor>, cx: &mut Context) -> Option<Vec<Stri
         row + 1,
         column as u32 + 1,
     ))
+}
+
+/// `SCI_GETCOLUMN`: the display column at the end of `line`, tabs to `TAB` stops; the inverse
+/// of `cli_server`'s `SCI_FINDCOLUMN`. It walks whole characters, so a multibyte one is a column.
+fn display_column(line: &str) -> usize {
+    use crate::cli_server::TAB;
+    line.chars().fold(0, |at, c| {
+        if c == '\t' {
+            (at / TAB + 1) * TAB
+        } else {
+            at + 1
+        }
+    })
 }
 
 /// Starts `program` with `args`, the macOS way: inside an app bundle, `open -n` starts a new
@@ -146,6 +156,15 @@ mod tests {
     use super::super::file::tests::{run, window_with_files};
 
     type Started = Arc<Mutex<Vec<Vec<String>>>>;
+
+    /// `SCI_GETCOLUMN`: a tab goes to its stop and a multibyte character is one column.
+    #[test]
+    fn the_display_column_counts_characters_and_tab_stops() {
+        assert_eq!(super::display_column("é\t"), 4);
+        assert_eq!(super::display_column("é\tz"), 5);
+        assert_eq!(super::display_column(""), 0);
+        assert_eq!(super::display_column("日本"), 2);
+    }
 
     fn record(cx: &mut TestAppContext) -> Started {
         let started: Started = Arc::default();

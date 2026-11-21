@@ -20,8 +20,9 @@ pub struct AppPosition {
 const AP: &str = "AppPosition";
 
 impl AppPosition {
-    /// The values as the reader took them; the group's all-or-nothing rule (`:6443-6467`) is the
-    /// reader's (`Rule::Stoi`).
+    /// The values as the reader took them; the group's all-or-nothing rule (`:6443-6467`) and
+    /// `std::stoi`'s `int` range are the reader's (`Rule::Stoi`). A negative width or height is
+    /// none: Windows gives the inverted rectangle no size.
     pub fn read(config: &Config) -> AppPosition {
         let number = |attr| {
             config
@@ -32,8 +33,8 @@ impl AppPosition {
         AppPosition {
             x: number("x"),
             y: number("y"),
-            width: number("width"),
-            height: number("height"),
+            width: number("width").max(0),
+            height: number("height").max(0),
             maximized: config.value(AP, Some("isMaximized")) == Some("yes"),
         }
     }
@@ -63,31 +64,49 @@ impl AppPosition {
     /// reference). So a frame that overlaps a screen is kept; any other moves into the nearest
     /// screen, its size cut to that screen's.
     pub fn on_screen(self, screens: &[[i32; 4]]) -> AppPosition {
-        let (left, top) = (self.x, self.y);
+        let fitted = self.fitted(screens);
+        let (left, top) = (fitted.x, fitted.y);
         let (right, bottom) = (
-            left.saturating_add(self.width),
-            top.saturating_add(self.height),
+            left.saturating_add(fitted.width),
+            top.saturating_add(fitted.height),
         );
         let overlaps = |s: &[i32; 4]| left < s[2] && right > s[0] && top < s[3] && bottom > s[1];
         if screens.is_empty() || screens.iter().any(overlaps) {
-            return self;
+            return fitted;
         }
+        // In i64: a frame at the end of the `int` range is ~2^31 away from every screen.
         let distance = |s: &&[i32; 4]| {
-            let dx = i64::from((left.max(s[0]) - right.min(s[2])).max(0));
-            let dy = i64::from((top.max(s[1]) - bottom.min(s[3])).max(0));
+            let dx = (i64::from(left.max(s[0])) - i64::from(right.min(s[2]))).max(0);
+            let dy = (i64::from(top.max(s[1])) - i64::from(bottom.min(s[3]))).max(0);
             dx * dx + dy * dy
         };
         let Some(&[s_left, s_top, s_right, s_bottom]) = screens.iter().min_by_key(distance) else {
-            return self;
+            return fitted;
         };
-        let width = self.width.min(s_right - s_left);
-        let height = self.height.min(s_bottom - s_top);
+        let width = fitted.width.min(s_right - s_left);
+        let height = fitted.height.min(s_bottom - s_top);
         AppPosition {
             x: left.clamp(s_left, s_right - width),
             y: top.clamp(s_top, s_bottom - height),
             width,
             height,
             maximized: self.maximized,
+        }
+    }
+
+    /// The frame with its size cut to the box around `screens`, as Windows limits a window to its
+    /// largest tracking size, the virtual screen's (`WM_GETMINMAXINFO`'s `ptMaxTrackSize`), for
+    /// `SetWindowPlacement` and `-x`/`-y`'s `MoveWindow` alike. No screen, no cut.
+    pub fn fitted(self, screens: &[[i32; 4]]) -> AppPosition {
+        let span = |low: usize, high: usize| {
+            let from = screens.iter().map(|s| s[low]).min()?;
+            let to = screens.iter().map(|s| s[high]).max()?;
+            Some(to.saturating_sub(from))
+        };
+        AppPosition {
+            width: span(0, 2).map_or(self.width, |most| self.width.min(most)),
+            height: span(1, 3).map_or(self.height, |most| self.height.min(most)),
+            ..self
         }
     }
 }
@@ -157,5 +176,47 @@ mod tests {
             at(-2000, 100, 400, 300).on_screen(&[]),
             at(-2000, 100, 400, 300)
         );
+    }
+
+    /// `std::stoi` takes any `int` (`Parameters.cpp:6449-6460`) and Notepad++ adds them unchecked
+    /// (`Notepad_plus_Window.cpp:146-147`): the ends of the range neither panic nor wrap. A
+    /// negative size is none, and a size larger than every screen together is cut to them, as
+    /// Windows limits a window to its largest tracking size.
+    #[test]
+    fn extreme_values_neither_panic_nor_wrap() {
+        let read = |x: &str, width: &str| {
+            AppPosition::read(
+                &Config::parse(
+                    format!(
+                        r#"<NotepadPlus><GUIConfigs><GUIConfig name="AppPosition" x="{x}"
+                        y="0" width="{width}" height="600" isMaximized="no" /></GUIConfigs>
+                        </NotepadPlus>"#
+                    )
+                    .as_bytes(),
+                )
+                .expect("config"),
+            )
+        };
+        let screens = [[0, 25, 1440, 900], [1440, 0, 3360, 1080]];
+        let at = |x, y, width, height| AppPosition {
+            x,
+            y,
+            width,
+            height,
+            maximized: false,
+        };
+        assert_eq!(read("-2147483648", "400").x, i32::MIN);
+        assert_eq!(
+            read("-2147483648", "400").on_screen(&screens),
+            at(0, 25, 400, 600)
+        );
+        assert_eq!(
+            read("2147483647", "2147483647").on_screen(&screens),
+            at(1440, 0, 1920, 600)
+        );
+        assert_eq!(read("0", "-2147483648").width, 0);
+        assert_eq!(read("10", "2147483647").on_screen(&screens).width, 3360);
+        assert_eq!(read("10", "2147483647").fitted(&screens).width, 3360);
+        assert_eq!(read("10", "2147483647").fitted(&[]).width, i32::MAX);
     }
 }

@@ -75,6 +75,29 @@ pub(crate) fn init(cx: &mut gpui::App) {
     .detach();
 }
 
+/// Change history was turned off this session: `NPPM_INTERNAL_ENABLECHANGEHISTORY` greys its
+/// three items once both displays are off and never runs again until the next session
+/// (`stopActionUntilNextSession`, `NppBigSwitch.cpp:3625`, `:3641-3658`), at startup
+/// (`Notepad_plus_Window.cpp:343`) or from Preferences (`preferenceDlg.cpp:3240`, `:3272`).
+struct Stopped;
+
+impl Global for Stopped {}
+
+/// Whether change history is off for the session (CMD-STATE-1), latched the first time the menu
+/// bar reads `isChangeHistoryEnabled` at 0: every `config.xml` change rebuilds the bar
+/// (`preferences::apply`).
+pub(crate) fn stopped(cx: &mut gpui::App) -> bool {
+    if cx.has_global::<Stopped>() {
+        return true;
+    }
+    let value = crate::preferences::view_field("isChangeHistoryEnabled", cx);
+    let stops = npp_core::menu_state::change_history_stops(&value);
+    if stops {
+        cx.set_global(Stopped);
+    }
+    stops
+}
+
 /// "Change History modified" and "Change History saved" of stylers.model.xml:1994-1997, the
 /// markers' colours.
 pub(super) fn modified_colour(_cx: &gpui::App) -> gpui::Hsla {

@@ -19,7 +19,7 @@ use workspace::{AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible};
 /// How often `wait` looks whether its documents are still open.
 const WAIT_POLL: Duration = Duration::from_millis(200);
 /// Notepad++'s default tab size, which `SCI_FINDCOLUMN` counts a tab to.
-const TAB: usize = 4;
+pub(crate) const TAB: usize = 4;
 
 /// Listens on the user's socket. Another running Tessera keeps it, and this app then serves no CLI.
 pub fn start(app_state: Arc<AppState>, cx: &mut App) {
@@ -70,32 +70,40 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                 .collect(),
             ..Reply::default()
         }),
-        Request::Text { path } => cx.update(|cx| {
-            let documents = open_documents(cx);
-            // The CLI makes the argument a full path; one that is no file on disk may be an
-            // untitled tab's name ("new 2"), which has no path. A real file always wins.
-            let untitled = (!path.exists())
-                .then(|| path.file_name())
-                .flatten()
-                .map(|name| name.to_string_lossy().into_owned());
-            let found = documents
-                .iter()
-                .find(|(name, _)| Path::new(name) == path)
-                .or_else(|| {
-                    let untitled = untitled?;
-                    documents.iter().find(|(name, buffer)| {
-                        *name == untitled && buffer.read(cx).file().is_none()
+        Request::Text { path } => {
+            // Stat'ed off the UI thread, where a slow or network volume would stall it.
+            let probe = path.clone();
+            let on_disk = cx
+                .background_executor()
+                .spawn(async move { probe.exists() })
+                .await;
+            cx.update(|cx| {
+                let documents = open_documents(cx);
+                // The CLI makes the argument a full path; one that is no file on disk may be an
+                // untitled tab's name ("new 2"), which has no path. A real file always wins.
+                let untitled = (!on_disk)
+                    .then(|| path.file_name())
+                    .flatten()
+                    .map(|name| name.to_string_lossy().into_owned());
+                let found = documents
+                    .iter()
+                    .find(|(name, _)| Path::new(name) == path)
+                    .or_else(|| {
+                        let untitled = untitled?;
+                        documents.iter().find(|(name, buffer)| {
+                            *name == untitled && buffer.read(cx).file().is_none()
+                        })
                     })
-                })
-                .cloned();
-            match found {
-                Some((_, buffer)) => Reply {
-                    text: Some(crate::commands::document_view(&buffer, cx).2),
-                    ..Reply::default()
-                },
-                None => Reply::refused(format!("{} is not open in Tessera", path.display())),
-            }
-        }),
+                    .cloned();
+                match found {
+                    Some((_, buffer)) => Reply {
+                        text: Some(crate::commands::document_view(&buffer, cx).2),
+                        ..Reply::default()
+                    },
+                    None => Reply::refused(format!("{} is not open in Tessera", path.display())),
+                }
+            })
+        }
         Request::Goto { line, column } => cx.update(|cx| {
             let Some(window) = front_window(cx) else {
                 return Reply::refused("Tessera has no window");
@@ -175,6 +183,8 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                 Ok(opened) => opened,
                 Err(error) => return Reply::refused(format!("{error:#}")),
             };
+            // After the open, which may have created a file VIEW-OPEN-1.2 asked about.
+            let matched = crate::command_line::with_real_paths(named, cx).await;
             let each = crate::command_line::Each {
                 read_only,
                 udl: params.udl,
@@ -186,7 +196,7 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             };
             in_window(window, cx, |multi, window, cx| {
                 multi.workspace().update(cx, |workspace, cx| {
-                    each.apply(&named, Some(&editors), workspace, window, cx)
+                    each.apply(&matched, Some(&editors), workspace, window, cx)
                 });
                 Reply::default()
             });
@@ -328,8 +338,7 @@ async fn open(
     }
     // CLI-APP-1: a folder or wildcard opens its files; then VIEW-OPEN-1.2 asks, in this window,
     // about a path that names no file.
-    let paths = crate::command_line::open_arguments(paths, recursive, window, cx).await;
-    let paths = crate::documents::missing::settle_missing(paths, fs, window, cx).await;
+    let paths = crate::command_line::files_to_open(paths, recursive, fs, window, cx).await;
     if paths.is_empty() {
         // A window made for these files keeps a document, as one made for none does.
         if front.is_none() {
@@ -488,18 +497,6 @@ pub(crate) fn place_caret(
     });
 }
 
-/// `SCI_GETCOLUMN`: the display column of byte `offset` in `line`, tabs to `TAB` stops; the
-/// inverse of [`find_column`].
-pub(crate) fn display_column(line: &str, offset: usize) -> usize {
-    line[..offset.min(line.len())].chars().fold(0, |at, c| {
-        if c == '\t' {
-            (at / TAB + 1) * TAB
-        } else {
-            at + 1
-        }
-    })
-}
-
 /// `SCI_FINDCOLUMN`: the byte offset in `line` of display column `column`, tabs to `TAB` stops.
 fn find_column(line: &str, column: usize) -> usize {
     let mut at = 0;
@@ -588,9 +585,6 @@ mod tests {
         assert_eq!(find_column("\tx", 4), 1);
         assert_eq!(find_column("ab", 9), 2, "past the end goes to the end");
         assert_eq!(find_column("é\tz", 4), 3, "é is one column of two bytes");
-        assert_eq!(display_column("é\tz", 3), 4);
-        assert_eq!(display_column("\tx", 0), 0);
-        assert_eq!(display_column("ab", 9), 2);
     }
 
     /// A later launch's `-p` (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:941`; `Notepad_plus.cpp:

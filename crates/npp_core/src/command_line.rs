@@ -85,24 +85,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
         if let Some(path) = option.strip_prefix("settingsDir=") {
             // winmain.cpp:769-778: the first match only, its enclosing quotes stripped.
             if line.settings_dir.is_none() {
-                // A lone `"` is both ends: `substr(1, npos)` leaves nothing.
-                let path = match path.strip_prefix('"') {
-                    Some("") => "",
-                    Some(rest) => rest.strip_suffix('"').unwrap_or(path),
-                    None => path,
-                };
-                line.settings_dir = Some(path.to_owned());
+                line.settings_dir = Some(unquoted_ends(path).to_owned());
             }
         } else if let Some(name) = option.strip_prefix("udl=") {
             // winmain.cpp:792-804: the first one, its enclosing quotes stripped.
             if line.udl.is_none() {
-                let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
-                let name = if quoted {
-                    &name[1..name.len() - 1]
-                } else {
-                    name
-                };
-                line.udl = Some(name.to_owned());
+                line.udl = Some(unquoted(name).to_owned());
             }
         } else if option == "r" {
             line.recursive = true;
@@ -219,9 +207,19 @@ pub fn notepad_style(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
-/// A `-titleAdd=` or `-pluginMessage=` value without its enclosing double quotes, when it has
-/// both (`winmain.cpp:750-753, 783-788`: two characters at least).
-fn unquoted(text: &str) -> &str {
+/// A `-settingsDir=` path or a quote flag's value (`-qn=`, `-qt=`, `-qf=`) without its enclosing
+/// double quotes, when its first and last characters are both one, as `winmain.cpp:316-319,
+/// 772-775` checks them: a lone `"` is both, and `substr(1, npos)` leaves nothing.
+pub fn unquoted_ends(text: &str) -> &str {
+    match text.strip_prefix('"') {
+        Some(rest) if text.ends_with('"') => rest.strip_suffix('"').unwrap_or(rest),
+        _ => text,
+    }
+}
+
+/// A `-titleAdd=`, `-pluginMessage=` or `-udl=` value without its enclosing double quotes, when
+/// it has both (`winmain.cpp:750-753, 783-788, 796-802`: two characters at least).
+pub fn unquoted(text: &str) -> &str {
     match text
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
