@@ -26,10 +26,9 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
    `shortcuts.xml` (shortcuts, macros, Run commands, Scintilla keys), `session.xml` with its
    `backup/` payloads, `contextMenu.xml`, `tabContextMenu.xml`, `functionList/` and
    `overrideMap.xml`, `autoCompletion/`, `nativeLang.xml`/`localization/`, project workspace
-   files, and the zero-byte flag files. `toolbarButtonsConf.xml` is neither read nor written:
-   Tessera's toolbar draws Notepad++'s default buttons, and a copied settings folder keeps the
-   file as it was (CFG-TOOLBAR-1,
-   windows-mapping.md).
+   files, and the zero-byte flag files. `toolbarButtonsConf.xml` is read, never written: its
+   hidden buttons are hidden, its custom icons are not loaded, and a copied settings folder keeps
+   the file as it was (CFG-TOOLBAR-1, windows-mapping.md).
 2. **Behavior.** Editing (multi-caret, column mode, column editor, line operations, sorts, case
    conversion, auto-indent, auto-completion, brace and tag matching, smart highlight, marks 1–5,
    bookmarks, folding, change history), search (Normal / Extended / Regex with Notepad++'s Boost

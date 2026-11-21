@@ -16,7 +16,7 @@ pub mod native_lang;
 pub mod session;
 pub mod shortcuts;
 pub mod stylers;
-mod xml;
+pub(crate) mod xml;
 
 use std::fmt;
 

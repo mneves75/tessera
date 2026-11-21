@@ -6,6 +6,11 @@
 //! not from `ToolBar`'s text, which it overwrites with that set.
 
 use crate::formats::config::Config;
+use crate::formats::xml::Tree;
+
+/// The file in the settings folder that hides buttons and swaps their icons
+/// (`Parameters.cpp:1661-1673`), read once at start-up.
+pub const BUTTONS_CONF: &str = "toolbarButtonsConf.xml";
 
 /// The buttons, each the `IDM_*` command its menu item sends, `None` a separator
 /// (`IDI_SEPARATOR_ICON`), in Notepad++'s order (`Notepad_plus.cpp:110-184`).
@@ -115,6 +120,38 @@ impl Look {
     }
 }
 
+/// The standard buttons `toolbarButtonsConf.xml`'s `bytes` hide, one flag per [`BUTTONS`] entry,
+/// separators included (`ToolBar::initHideButtonsConf`, `ToolBar.cpp:106-149`; applied as
+/// `TBSTATE_HIDDEN`, `:317`). `None`, every button shows: no `<NotepadPlus><ToolbarButtons>
+/// <Standard>`, or a file that does not parse, which Notepad++ drops whole (`Parameters.cpp:1667-1672`).
+/// `hideAll="yes"` hides every entry; otherwise a `<Button>` with `hide="yes"` hides the entry at
+/// its `index` when its `id` is that entry's command (`0` a separator). `command` gives a
+/// button's command id.
+pub fn hidden_buttons(bytes: &[u8], command: impl Fn(&str) -> u32) -> Option<Vec<bool>> {
+    let tree = Tree::parse(bytes).ok()?;
+    let root = tree.root_element("NotepadPlus")?;
+    let buttons = tree.first_child_named(root, "ToolbarButtons")?;
+    let standard = tree.first_child_named(buttons, "Standard")?;
+    if tree.attribute(standard, "hideAll") == Some("yes") {
+        return Some(vec![true; BUTTONS.len()]);
+    }
+    let mut hidden = vec![false; BUTTONS.len()];
+    for button in tree.children_named(standard, "Button") {
+        let id = tree.int_attribute(button, "id", -1);
+        let index = tree.int_attribute(button, "index", -1);
+        if id < 0 || index < 0 || tree.attribute(button, "hide") != Some("yes") {
+            continue;
+        }
+        let Some(entry) = usize::try_from(index).ok().and_then(|i| BUTTONS.get(i)) else {
+            continue;
+        };
+        if u32::try_from(id).ok() == Some(entry.map_or(0, &command)) {
+            hidden[index as usize] = true;
+        }
+    }
+    Some(hidden)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +209,50 @@ mod tests {
         let dark = Look::from_config(&config, true).icon_set;
         assert_eq!((light, dark), (IconSet::Large, IconSet::Large2));
         assert_eq!((light.icon_size(), IconSet::Small2.icon_size()), (32, 16));
+    }
+
+    /// CFG-TOOLBAR-1: `ToolBar::initHideButtonsConf` (`ToolBar.cpp:106-149`).
+    #[test]
+    fn toolbar_buttons_conf_hides_buttons() {
+        let command = |name: &str| match name {
+            "IDM_FILE_NEW" => 41001,
+            "IDM_FILE_SAVE" => 41006,
+            "IDM_EDIT_CUT" => 42001,
+            _ => 1,
+        };
+        let conf = |standard: &str| {
+            format!("<NotepadPlus><ToolbarButtons>{standard}</ToolbarButtons></NotepadPlus>")
+        };
+        let hidden = hidden_buttons(
+            conf(
+                r#"<Standard hideAll="no">
+                <Button hide="yes" index="0" id="41001"/>
+                <Button hide="yes" index="7" id="0"/>
+                <Button hide="yes" index="3" id="41006"/>
+                <Button hide="no" index="8" id="42001"/>
+                <Button hide="yes" index="99" id="42001"/>
+                <Button hide="YES" index="2" id="41006"/>
+                </Standard>"#,
+            )
+            .as_bytes(),
+            command,
+        )
+        .expect("a Standard section");
+        assert_eq!(hidden.len(), BUTTONS.len());
+        let shown_hidden: Vec<usize> = (0..hidden.len()).filter(|&i| hidden[i]).collect();
+        assert_eq!(shown_hidden, [0, 7], "a wrong id or index hides nothing");
+        let all = hidden_buttons(
+            conf(r#"<Standard hideAll="yes"><Button hide="no" index="0" id="41001"/></Standard>"#)
+                .as_bytes(),
+            command,
+        )
+        .expect("hideAll");
+        assert!(all.iter().all(|&h| h));
+        assert_eq!(hidden_buttons(conf("").as_bytes(), command), None);
+        assert_eq!(
+            hidden_buttons(b"<NotepadPlus><ToolbarButtons>", command),
+            None
+        );
+        assert_eq!(hidden_buttons(b"", command), None);
     }
 }

@@ -2,7 +2,8 @@
 //! (`npp_core::toolbar::BUTTONS`) along the top of each window, under the menu bar, as the
 //! workspace's title bar item. A button performs its menu item's command through the funnel
 //! (CMD-FUNNEL-1), greyed when the menu item is and pressed when it is checked; `ToolBar
-//! visible` shows it and the mode's `DarkMode` icon set sizes it.
+//! visible` shows it, the mode's `DarkMode` icon set sizes it and `toolbarButtonsConf.xml` hides
+//! buttons (CFG-TOOLBAR-1).
 
 use gpui::{App, Context, IntoElement, Render, WeakEntity, Window};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
@@ -21,6 +22,34 @@ pub(crate) struct NppToolbar {
     workspace: WeakEntity<Workspace>,
 }
 
+/// The [`BUTTONS`] entries `toolbarButtonsConf.xml` hides, read once at start-up as Notepad++
+/// reads it (`Parameters.cpp:1661-1673`, `Notepad_plus.cpp:208-214`); `None`, every one shows.
+struct HiddenButtons(Option<Vec<bool>>);
+
+impl gpui::Global for HiddenButtons {}
+
+/// Reads `toolbarButtonsConf.xml` from the settings folder through the settings door, bound to
+/// `MAX_FILE_BYTES`, once. A file that is missing, too large or does not parse hides nothing.
+fn read_hidden_buttons(cx: &mut App) {
+    if cx.has_global::<HiddenButtons>() {
+        return;
+    }
+    let bytes = cx
+        .try_global::<crate::themes::Themes>()
+        .and_then(|themes| themes.root.as_ref())
+        .and_then(|root| {
+            root.read(
+                std::path::Path::new(npp_core::toolbar::BUTTONS_CONF),
+                npp_core::formats::MAX_FILE_BYTES,
+            )
+            .ok()
+        });
+    let hidden = bytes.and_then(|bytes| {
+        npp_core::toolbar::hidden_buttons(&bytes, |name| menu_item(name).0.value)
+    });
+    cx.set_global(HiddenButtons(hidden));
+}
+
 /// Puts the toolbar at the top of `workspace`'s window; it draws again when the preferences or
 /// the menu bar's state change.
 pub(crate) fn register(
@@ -28,6 +57,7 @@ pub(crate) fn register(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    read_hidden_buttons(cx);
     let handle = cx.weak_entity();
     let bar = cx.new(|cx: &mut Context<NppToolbar>| {
         cx.observe_global::<crate::preferences::Preferences>(|_, cx| cx.notify())
@@ -147,7 +177,14 @@ impl Render for NppToolbar {
             .bg(colors.title_bar_background)
             .border_b_1()
             .border_color(colors.border);
+        let hidden = cx
+            .try_global::<HiddenButtons>()
+            .and_then(|hidden| hidden.0.clone())
+            .unwrap_or_default();
         for (index, button) in BUTTONS.iter().enumerate() {
+            if hidden.get(index).copied().unwrap_or(false) {
+                continue;
+            }
             let Some(name) = button else {
                 bar = bar.child(div().h(px(side as f32)).w_px().mx_1().bg(colors.border));
                 continue;
@@ -314,6 +351,51 @@ mod tests {
                 "{name} flips"
             );
         }
+    }
+
+    /// CFG-TOOLBAR-1: `toolbarButtonsConf.xml` in the settings folder, read through the settings
+    /// door, hides the buttons it names (`ToolBar::initHideButtonsConf`, `ToolBar.cpp:106-149`);
+    /// one that does not parse hides nothing (`Parameters.cpp:1667-1672`).
+    #[gpui::test]
+    async fn toolbar_buttons_conf_hides_buttons(cx: &mut TestAppContext) {
+        let (window, _workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "a\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let folder = tempfile::tempdir().expect("a folder");
+        let real = folder.path().canonicalize().expect("real");
+        let shows = |bytes: &[u8], name: &'static str, cx: &mut gpui::VisualTestContext| {
+            let file = real.join(npp_core::toolbar::BUTTONS_CONF);
+            std::fs::write(file, bytes).expect("written");
+            cx.update(|window, cx| {
+                cx.update_global::<crate::themes::Themes, _>(|themes, _| {
+                    themes.root = Some(safe_save::settings::Root::open(&real).expect("door"));
+                });
+                cx.remove_global::<HiddenButtons>();
+                read_hidden_buttons(cx);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let selector: &'static str = Box::leak(format!("TOOLBAR-{name}").into());
+            cx.debug_bounds(selector).is_some()
+        };
+        let conf = br#"<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><ToolbarButtons><Standard hideAll="no">
+<Button hide="yes" index="0" id="41001" name="New" />
+<Button hide="yes" index="2" id="41007" name="a wrong id" />
+</Standard></ToolbarButtons></NotepadPlus>"#;
+        assert!(!shows(conf, "IDM_FILE_NEW", cx), "New hidden");
+        assert!(shows(conf, "IDM_FILE_OPEN", cx));
+        assert!(
+            shows(conf, "IDM_FILE_SAVE", cx),
+            "an id that is not the button's"
+        );
+        assert!(
+            shows(b"<NotepadPlus><ToolbarButtons>", "IDM_FILE_NEW", cx),
+            "malformed"
+        );
+        let all = br#"<NotepadPlus><ToolbarButtons><Standard hideAll="yes"/></ToolbarButtons></NotepadPlus>"#;
+        assert!(!shows(all, "IDM_FILE_OPEN", cx), "hideAll");
     }
 
     fn prefer(entry: &str, attr: &str, raw: &str, cx: &mut gpui::VisualTestContext) {

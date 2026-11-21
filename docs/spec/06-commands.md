@@ -522,6 +522,20 @@ the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core:
   Characters, Show Indent Guide, the sync buttons, Define your language, Document Map, Document
   List, Function List, Folder as Workspace and Monitoring. The state is the menu bar's, which
   follows the active window. Test `the_toolbar_follows_the_menu_state`.
+- **Hidden** by `toolbarButtonsConf.xml` in the settings folder (CFG-TOOLBAR-1), read once at
+  start-up as Notepad++ reads it (`Parameters.cpp:1661-1673`, `Notepad_plus.cpp:208-214`),
+  through the settings door and bound to `MAX_FILE_BYTES` (`npp_core::toolbar::hidden_buttons`;
+  `ToolBar::initHideButtonsConf`, `ToolBar.cpp:106-149`): `<NotepadPlus><ToolbarButtons><Standard
+  hideAll="yes">` hides every button and separator; otherwise each `<Button hide="yes">` hides
+  the entry at its `index` (separators counted) when its `id` is that entry's command (`0` for a
+  separator), as `TBSTATE_HIDDEN` does (`:317`). A missing file, one too large, or one that does
+  not parse hides nothing: pugixml's failed load drops the document (`Parameters.cpp:1667-1672`).
+  Tessera never writes the file. Not applied: the `ToolBarIcons icoFolderName` custom icons
+  (`ToolBar::initTheme`, `ToolBar.cpp:176-250`), since GPUI decodes an `.ico` through the `image`
+  crate with no size limit Tessera can set (`Z/gpui/src/platform.rs:3363-3380`), so a bound read
+  of the file still leaves an unbounded decode of a user-supplied image; and the `Plugin`
+  section, since plugins add no toolbar buttons (ADR 0020). Tests
+  `toolbar_buttons_conf_hides_buttons` (both crates), `only_a_read_names_the_file`.
 - **Shown** unless `ToolBar visible` is `no` (`Parameters.cpp:6063`, `Notepad_plus.cpp:785`,
   `:799`; Preferences › Toolbar › Hide, `NPPM_HIDETOOLBAR`, `preferenceDlg.cpp:1174-1178`).
 - **Icon set.** Notepad++ draws the set of `DarkMode lightToolBarIconSet` in light mode and
@@ -540,8 +554,7 @@ the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core:
   Characters), Indent Guide, UDL, Doc Map, Save Macro.
 - Departures: the small, Fluent and standard sets differ only in size, since Tessera ships none of
   Notepad++'s icon images, and the Fluent colours (`fluentColor`, `fluentCustomColor`,
-  `fluentMono` and `DarkMode`'s `*TbFluent*`) have no effect; `toolbarButtonsConf.xml`'s hidden
-  buttons and custom icons are not read (CFG-TOOLBAR-1); the toolbar does not dock or wrap into a
+  `fluentMono` and `DarkMode`'s `*TbFluent*`) have no effect; the toolbar does not dock or wrap into a
   rebar band of its own, and in a narrow window the buttons past its right edge are cut off,
   where Notepad++'s rebar lists them behind a chevron. Tests
   `the_toolbar_follows_config_xml`, `every_button_draws_something`, `npp_core::toolbar` tests

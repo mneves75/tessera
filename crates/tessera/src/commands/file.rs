@@ -2376,11 +2376,10 @@ pub(crate) mod tests {
     }
 }
 
-/// CFG-TOOLBAR-1: the toolbar buttons file (windows-mapping.md, "Toolbar layout") is Notepad++'s
-/// toolbar layout, which it only reads
-/// (`Parameters.cpp:1660-1673`). Tessera's toolbar draws Notepad++'s default buttons
-/// (VIEW-TOOLBAR-1), so no code reads or writes the file and
-/// a copied settings folder keeps it byte for byte.
+/// CFG-TOOLBAR-1: the toolbar buttons file is Notepad++'s toolbar layout, which it only reads
+/// (`Parameters.cpp:1660-1673`). Tessera reads it once through the settings door to hide buttons
+/// (`crate::toolbar`), so one constant names it and no line that uses it writes, and a copied
+/// settings folder keeps it byte for byte.
 #[cfg(test)]
 mod toolbar_buttons_conf {
     fn sources(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -2395,24 +2394,32 @@ mod toolbar_buttons_conf {
     }
 
     #[test]
-    fn no_code_path_names_the_file() {
+    fn only_a_read_names_the_file() {
         // Built at run time, so this test's own text does not match.
         let name = ["toolbar", "ButtonsConf"].concat();
+        let constant = ["BUTTONS", "_CONF"].concat();
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut found = Vec::new();
         for krate in ["tessera", "npp_core", "safe_save"] {
             sources(&crates.join(krate).join("src"), &mut found);
         }
         assert!(found.len() > 50, "{} sources", found.len());
-        let naming: Vec<_> = found
-            .iter()
-            .filter(|path| {
-                std::fs::read_to_string(path)
-                    .expect("a source")
-                    .contains(&name)
-            })
-            .collect();
-        assert!(naming.is_empty(), "{naming:?}");
+        let mut naming = Vec::new();
+        let mut writing = Vec::new();
+        for path in &found {
+            let text = std::fs::read_to_string(path).expect("a source");
+            if text.contains(&format!("\"{name}.xml\"")) {
+                naming.push(path.clone());
+            }
+            writing.extend(
+                text.lines()
+                    .filter(|line| line.contains(&constant) && line.contains("write"))
+                    .map(str::to_owned),
+            );
+        }
+        assert_eq!(naming.len(), 1, "{naming:?}");
+        assert!(naming[0].ends_with("npp_core/src/toolbar.rs"), "{naming:?}");
+        assert!(writing.is_empty(), "{writing:?}");
     }
 }
 
