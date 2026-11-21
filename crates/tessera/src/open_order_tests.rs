@@ -330,7 +330,7 @@ async fn a_dirty_new_1_keeps_its_tab(cx: &mut TestAppContext) {
         .expect("window");
     assert_eq!(cli_open(vec![file.clone()], cx).error, None);
     let opened = tabs(edited, 1, cx);
-    assert_eq!(opened, [file.clone()]);
+    assert_eq!(opened, std::slice::from_ref(&file));
     assert_eq!(
         tab_count(edited, cx),
         2,

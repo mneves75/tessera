@@ -998,8 +998,15 @@ mod tests {
                 crate::open_in_new_window_with(tabs, line.recursive, launch_state, cx)
             });
             opening.await.expect("the first window");
-            crate::commands::launch_flags::after_launch(now, now, named, files, Vec::new(), &mut cx)
-                .await;
+            crate::commands::launch_flags::after_launch(
+                now,
+                now,
+                named,
+                files,
+                Vec::new(),
+                &mut cx,
+            )
+            .await;
         });
         let mut reply = None;
         for at in 0..400 {
