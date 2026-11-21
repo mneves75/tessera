@@ -760,7 +760,8 @@ const UNREASONED: &str = "Tessera does not perform this control; config.xml keep
 fn reason(key: &str, id: u32) -> &'static str {
     const WINDOWS: &str = "Windows only: macOS has no counterpart.";
     match (key, id) {
-        ("Global", 6122 | 6132) => config::effect("MenuBar", None),
+        ("Global", 6122) => config::effect("MenuBar", None),
+        ("Global", 6132) => config::effect("MISC", Some("hideMenuRightShortcuts")),
         ("Toolbar", _) => config::effect("ToolBar", None),
         ("Tabbar", 6119) => config::effect("TabBar", Some("multiLine")),
         ("Tabbar", 6120) => config::effect("TabBar", Some("vertical")),
@@ -1125,6 +1126,16 @@ mod tests {
             }
         }
         assert!(unreasoned.is_empty(), "{unreasoned:#?}");
+    }
+
+    /// "Hide right shortcuts ＋ ▼ ✕ from the menu bar" (`IDC_CHECK_HIDERIGHTSHORTCUTSOFMENUBAR`,
+    /// 6132) says its own field's reason, not the menu bar's.
+    #[test]
+    fn the_menu_bar_s_right_items_say_their_own_reason() {
+        let own = config::effect("MISC", Some("hideMenuRightShortcuts"));
+        assert_eq!(reason("Global", 6132), own);
+        assert!(own.contains("＋ ▼ ✕"), "{own}");
+        assert_eq!(reason("Global", 6122), config::effect("MenuBar", None));
     }
 
     /// L10N-DLG-1: a translated file names the controls and the disabled rows.

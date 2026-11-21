@@ -2114,6 +2114,11 @@ const EFFECTS: &[(&str, &str)] = &[
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "MISC",
+        Some("hideMenuRightShortcuts"),
+        "kept, no effect on macOS: it removes the ＋ ▼ ✕ items Notepad++ puts at the right end of its Win32 menu bar (`Notepad_plus.rc:1366-1371`, `NppBigSwitch.cpp:4438-4459`, at launch `Notepad_plus.cpp:874-878`), not the shortcut text of menu items; the macOS menu bar has no such items (`tools/gen_menu.py` leaves them out), New and Close being in the File menu and the documents in the Window menu",
+    ),
+    (
+        "MISC",
         Some("muteSounds"),
         "applied: `yes` silences the Find window's Not found beep, Tessera's only sound (`FindReplaceDlg.cpp:4445-4446`; SRCH-MAC-1; `find_window::tests::not_found_beeps_unless_sounds_are_muted`)",
     ),
