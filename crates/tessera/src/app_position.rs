@@ -8,6 +8,11 @@
 //! `default_window_bounds` key). Tessera records AppPosition there once, before the first
 //! window, so only that window takes it, as only Notepad++'s main window does; Zed records over
 //! it as windows move, so later windows keep Zed's rule.
+//!
+//! AppPosition is `rcNormalPosition`, the whole window with its title bar and frame
+//! (`Notepad_plus_Window.cpp:147-153`, `Notepad_plus.cpp:995-1002`). GPUI opens a window at a
+//! content rect (`initWithContentRect:`): Tessera opens it [`title_bar`] shorter and writes its
+//! content with the title bar back, so a round trip keeps the numbers.
 
 use gpui::{App, Bounds, Global, Pixels, Window, WindowBounds};
 use npp_core::app_position::AppPosition;
@@ -82,11 +87,12 @@ fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
     let uuid = display
         .and_then(|display| display.uuid().ok())
         .unwrap_or_default();
+    // GPUI places the frame's top left at the point and takes the size as the content's.
     let frame = serde_json::json!({
         "x": position.x,
         "y": position.y,
         "width": position.width,
-        "height": position.height,
+        "height": position.height.saturating_sub(title_bar()).max(0),
     });
     let kind = if position.maximized {
         "Maximized"
@@ -107,7 +113,13 @@ fn record(window: &Window, cx: &mut App) {
             previous.map_or(frame, bounds_of),
             true,
         ),
-        WindowBounds::Windowed(frame) => (frame, false),
+        // The content and the title bar above it: the outer frame, as `GetWindowPlacement`
+        // reads it.
+        WindowBounds::Windowed(frame) => {
+            let content = window.viewport_size();
+            let outer = gpui::size(content.width, content.height + gpui::px(title_bar() as f32));
+            (Bounds::new(frame.origin, outer), false)
+        }
     };
     cx.set_global(Placement(Some(AppPosition {
         x: points(frame.origin.x),
@@ -123,6 +135,46 @@ fn record(window: &Window, cx: &mut App) {
 /// and no `TryFrom` exists for floats.
 fn points(length: Pixels) -> i32 {
     length.as_f32() as i32
+}
+
+/// The height, in points, of the title bar macOS puts above the content of a window of GPUI's
+/// default style (titled, closable, miniaturizable, resizable; `WindowOptions::default`): the
+/// non-client area Windows counts in `rcNormalPosition`.
+pub(crate) fn title_bar() -> i32 {
+    use objc2::encode::{Encode, Encoding};
+    use objc2::{class, msg_send};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+    // SAFETY: CGRect on 64-bit macOS is a CGPoint and a CGSize of two doubles each, in this order.
+    unsafe impl Encode for Rect {
+        const ENCODING: Encoding = Encoding::Struct(
+            "CGRect",
+            &[
+                Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]),
+                Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]),
+            ],
+        );
+    }
+    /// `NSWindowStyleMaskTitled | Closable | Miniaturizable | Resizable`.
+    const STYLE: usize = 1 | 2 | 4 | 8;
+    let content = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 1000.0,
+        height: 1000.0,
+    };
+    // SAFETY: an AppKit class method taking an NSRect and an NSWindowStyleMask (NSUInteger) and
+    // returning an NSRect; it opens no window.
+    let frame: Rect =
+        unsafe { msg_send![class!(NSWindow), frameRectForContentRect: content, styleMask: STYLE] };
+    (frame.height - content.height).round() as i32
 }
 
 fn bounds_of(position: AppPosition) -> Bounds<Pixels> {
@@ -173,7 +225,9 @@ mod tests {
     static FIRST_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// `Notepad_plus_Window.cpp:129-153`: the first window opens at AppPosition's frame;
-    /// `Notepad_plus.cpp:995-1003`: the exit write takes the frame the window last had.
+    /// `Notepad_plus.cpp:995-1003`: the exit write takes the frame the window last had. Both are
+    /// the outer frame, `rcNormalPosition`: the content opens a title bar shorter, and the write
+    /// adds the title bar back, so an unchanged window writes AppPosition's own numbers.
     #[expect(
         clippy::await_holding_lock,
         reason = "the turn lasts the whole test, on its own thread"
@@ -210,7 +264,13 @@ mod tests {
             (px(50.), px(60.)),
             "{bounds:?}"
         );
-        assert_eq!(bounds.size, size(px(800.), px(500.)));
+        let bar = super::title_bar();
+        assert!(bar > 0, "a titled window has a title bar: {bar}");
+        // The test platform's window is all content; macOS's frame is that and the title bar.
+        assert_eq!(bounds.size, size(px(800.), px((500 - bar) as f32)));
+        cx.update(super::before_quit);
+        let written = cx.update(|cx| AppPosition::read(&cx.global::<Preferences>().config));
+        assert_eq!(written, saved, "a round trip keeps the numbers");
 
         cx.simulate_window_resize(window.into(), size(px(640.), px(480.)));
         cx.run_until_parked();
@@ -220,7 +280,7 @@ mod tests {
             written,
             AppPosition {
                 width: 640,
-                height: 480,
+                height: 480 + bar,
                 ..saved
             }
         );
@@ -264,7 +324,7 @@ mod tests {
             bounds,
             gpui::WindowBounds::Windowed(gpui::Bounds::new(
                 gpui::point(px(30.), px(40.)),
-                size(px(800.), px(500.))
+                size(px(800.), px((500 - super::title_bar()) as f32))
             ))
         );
         cx.update(super::before_quit);

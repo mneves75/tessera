@@ -745,7 +745,14 @@ last stood, also after it closed. With `-x` and `-y` the first window opens at t
 AppPosition's size, windowed, its place unchecked against the screens as `MoveWindow` checks none
 (`app_position::tests::x_and_y_beat_app_position_and_quit_writes_them`). Adaptations: the numbers are macOS points from the top left of
 the window's display, not Windows virtual-screen pixels, and the window opens on the primary
-display, since AppPosition names no display.
+display, since AppPosition names no display. The frame is the whole window, as
+`rcNormalPosition` is (`Notepad_plus_Window.cpp:147-153`, `Notepad_plus.cpp:999-1002`), with
+macOS's title bar standing for Windows' non-client area: GPUI opens a window at its content
+(`initWithContentRect:`), so Tessera opens it that title bar shorter (`+[NSWindow
+frameRectForContentRect:styleMask:]` for the window's style, 32 points on macOS 27) and the
+exit write adds the title bar to the content, so a window left as it opened writes AppPosition's
+own numbers back
+(`app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`).
 Each number is any `int` `std::stoi` takes, and Notepad++ adds them unchecked
 (`Notepad_plus_Window.cpp:146-147`); Tessera neither panics nor wraps at the ends of the range.
 A negative width or height reads as 0, and a size larger than the box around the screens is cut
