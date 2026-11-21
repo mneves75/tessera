@@ -52,6 +52,10 @@
   telemetry log, `logs/telemetry.log` under Zed's state folder, at every launch; Tessera's
   settings turn Zed's diagnostics and metrics off (`TESSERA_SETTINGS` in
   `crates/tessera/src/main.rs`).
+- **Plugin permission history** goes to the local macOS unified log. It records the time,
+  Tessera process, user ID, percent-encoded plugin folder name, run ID, action and count.
+  The record omits document paths and content. macOS manages the storage quota and purges
+  older records.
 - **macOS's preferences file** for the app (managed by the system), which holds the
   Tessera-only "Index recent files in Spotlight" setting (MAC-PREF-1).
 - **Spotlight**: nothing by default. When that setting is on, the system index gets the path and
@@ -95,4 +99,5 @@ Re-signed by the owner for 0.2.2 on 2026-11-13, accepting the text as it stands 
 
 The owner approved the 0.4.0 Rust text for the release on his Mac on 2026-11-21. The reviewed
 text had SHA-256 `d77222764df15b06025e3167d08dfb528d563e2aa10b6d87376a9507b633ee3e`.
-The Run logging description above was amended after that approval.
+The Run diagnostics and plugin permission history descriptions above were amended after that
+approval.

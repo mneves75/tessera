@@ -31,6 +31,8 @@ use workspace::{ModalView, MultiWorkspace, OpenOptions, OpenVisible, Workspace};
 
 use crate::dialog;
 
+mod audit;
+
 /// The menu commands this module performs that act only on the editor and its open documents
 /// (ADR 0021; `tessera-cli run` performs them).
 pub(crate) const STAYS_IN: &[&str] = &[];
@@ -247,6 +249,8 @@ pub(crate) struct Plugins {
     /// grants the run that buffer, not the path (main session decision 4, 2026-11-19).
     /// Each with the file allowed. A save or reload of the document ends it ([`end_claims`]).
     granted: HashMap<Instance, HashMap<EntityId, NodeIdentity>>,
+    /// A run may own a buffer before its open reply also grants it. Record access once.
+    audited_buffers: HashMap<Instance, HashSet<EntityId>>,
     /// The runs with an `openFile` prompt open, and those with a `showMessage` dialog open: one
     /// of each at a time per run (main session decision 6, 2026-11-19).
     prompting: HashSet<Instance>,
@@ -325,10 +329,11 @@ impl Global for Plugins {}
 
 impl Plugins {
     /// Writes the enable record through the settings door opened at start-up (PLUG-ENABLE-1).
-    fn save_record(&self) -> anyhow::Result<()> {
+    fn save_record(&mut self, enabled: Enabled) -> anyhow::Result<()> {
         let door = self.door.as_ref().map_err(|e| anyhow!("{e}"))?;
         door.create_dir(Path::new("Config"))?;
-        door.write(&Enabled::relative(), &self.enabled.to_bytes())?;
+        door.write(&Enabled::relative(), &enabled.to_bytes())?;
+        self.enabled = enabled;
         Ok(())
     }
 
@@ -359,7 +364,10 @@ impl Plugins {
                 });
             }
         }
-        self.slots = slots;
+        let removed = std::mem::replace(&mut self.slots, slots);
+        for slot in removed {
+            self.forget(&slot.folder);
+        }
     }
 
     fn slot(&mut self, folder: &str) -> Option<&mut Slot> {
@@ -383,9 +391,45 @@ impl Plugins {
     /// Forgets the paths the user allowed `folder`'s earlier runs. The documents they opened
     /// stay marked with the old run, which matches no later one.
     fn forget(&mut self, folder: &str) {
-        self.approved.retain(|(allowed, _), _| allowed != folder);
-        self.granted.retain(|(allowed, _), _| allowed != folder);
+        self.approved.retain(|run, paths| {
+            if run.0 != folder {
+                return true;
+            }
+            audit::record(run, c"session-approvals-ended", paths.len());
+            false
+        });
+        self.granted.retain(|run, _| run.0 != folder);
+        self.audited_buffers.retain(|run, buffers| {
+            if run.0 != folder {
+                return true;
+            }
+            audit::record(run, c"buffer-grants-ended", buffers.len());
+            false
+        });
         self.stop_openings(folder);
+    }
+
+    fn record_buffer_grant(&mut self, run: &Instance, buffer: EntityId) {
+        if self
+            .audited_buffers
+            .entry(run.clone())
+            .or_default()
+            .insert(buffer)
+        {
+            audit::record(run, c"buffer-granted", 1);
+        }
+    }
+
+    fn end_buffer_grants(&mut self, buffer: EntityId) {
+        for grants in self.granted.values_mut() {
+            grants.remove(&buffer);
+        }
+        self.audited_buffers.retain(|run, buffers| {
+            if buffers.remove(&buffer) {
+                audit::record(run, c"buffer-grants-ended", 1);
+            }
+            !buffers.is_empty()
+        });
     }
 
     /// Marks the `openFile` records of `folder`'s runs stopped: such a request opens nothing more
@@ -452,6 +496,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         pending: Rc::default(),
         requests: 0,
         granted: HashMap::new(),
+        audited_buffers: HashMap::new(),
         prompting: HashSet::new(),
         messages: HashSet::new(),
         ended: HashMap::new(),
@@ -541,6 +586,13 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
             })
             .unwrap_or_default();
         cx.update_global::<Plugins, _>(|plugins, _| {
+            for (run, paths) in plugins.approved.drain() {
+                audit::record(&run, c"session-approvals-ended", paths.len());
+            }
+            for (run, buffers) in plugins.audited_buffers.drain() {
+                audit::record(&run, c"buffer-grants-ended", buffers.len());
+            }
+            plugins.granted.clear();
             for slot in &mut plugins.slots {
                 slot.generation = next_run();
                 slot.run = Run::Stopped;
@@ -608,6 +660,9 @@ fn mark(buffer: &Entity<Buffer>, project: EntityId, cx: &mut App) {
         drop(pending);
         match owner {
             Some(owner) => {
+                if let Owner::Run(run, _) = &owner {
+                    plugins.record_buffer_grant(run, id);
+                }
                 plugins.marks.insert(id, owner);
             }
             None => {
@@ -615,6 +670,15 @@ fn mark(buffer: &Entity<Buffer>, project: EntityId, cx: &mut App) {
             }
         }
     });
+    cx.observe_release(buffer, move |_, cx| {
+        if cx.has_global::<Plugins>() {
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                plugins.end_buffer_grants(id);
+                plugins.watched_buffers.remove(&id);
+            });
+        }
+    })
+    .detach();
 }
 
 /// The first window starts every enabled plugin (Notepad++ loads them at startup,
@@ -730,17 +794,17 @@ fn end_claims(buffer: &Entity<Buffer>, before: Option<String>, cx: &mut App) {
         for path in &paths {
             plugins.ended.insert(path.clone(), plugins.stamp);
         }
-        for approved in plugins.approved.values_mut() {
+        for (run, approved) in &mut plugins.approved {
+            let before = approved.len();
             approved.retain(|path, _| !paths.contains(path));
+            audit::record(run, c"session-approvals-ended", before - approved.len());
         }
         if let Some(mark) = plugins.marks.get_mut(&id)
             && matches!(mark, Owner::Run(..))
         {
             *mark = Owner::Ended;
         }
-        for granted in plugins.granted.values_mut() {
-            granted.remove(&id);
-        }
+        plugins.end_buffer_grants(id);
     });
 }
 
@@ -960,7 +1024,7 @@ fn failed(folder: &str, why: String, cx: &mut App) {
         if let Some(slot) = plugins.slot(folder) {
             slot.run = Run::Failed(why.clone());
         }
-        plugins.stop_openings(folder);
+        plugins.forget(folder);
     });
     // Its keys go with it (red team P3).
     crate::keymap::load(cx);
@@ -1329,8 +1393,10 @@ fn open_file(
         Some(identity) if Some(identity) == seen => Some(identity),
         Some(_) => {
             cx.update_global::<Plugins, _>(|plugins, _| {
-                if let Some(paths) = plugins.approved.get_mut(&instance) {
-                    paths.remove(&path);
+                if let Some(paths) = plugins.approved.get_mut(&instance)
+                    && paths.remove(&path).is_some()
+                {
+                    audit::record(&instance, c"session-approvals-ended", 1);
                 }
             });
             None
@@ -1402,6 +1468,7 @@ fn open_file(
                 })
                 .ok();
                 let Some(answer) = answer else {
+                    audit::record(&instance, c"open-timed-out", 1);
                     let refusal =
                         format!("no answer: the user did not answer within {prompt_max:?}");
                     plugin.respond(id, Err(refusal));
@@ -1411,6 +1478,7 @@ fn open_file(
                     Ok(0) => false,
                     Ok(1) => true,
                     _ => {
+                        audit::record(&instance, c"open-not-approved", 1);
                         let refusal = format!("the user did not allow opening {}", path.display());
                         plugin.respond(id, Err(refusal));
                         return;
@@ -1558,14 +1626,29 @@ fn open_file(
                         if fresh {
                             let granted = plugins.granted.entry(instance.clone()).or_default();
                             granted.insert(buffer.entity_id(), expected);
+                            plugins.record_buffer_grant(&instance, buffer.entity_id());
                             if keep {
                                 let paths = plugins.approved.entry(instance.clone()).or_default();
-                                paths.insert(path.clone(), expected);
+                                if paths.insert(path.clone(), expected) != Some(expected) {
+                                    audit::record(&instance, c"session-approved", 1);
+                                }
                             }
                         } else if let Some(mark) = plugins.marks.get_mut(&buffer.entity_id())
                             && matches!(mark, Owner::Run(run, _) if *run == instance)
                         {
                             *mark = Owner::Ended;
+                            let id = buffer.entity_id();
+                            let explicit = plugins
+                                .granted
+                                .get(&instance)
+                                .and_then(|grants| grants.get(&id))
+                                == Some(&expected);
+                            if !explicit
+                                && let Some(audited) = plugins.audited_buffers.get_mut(&instance)
+                                && audited.remove(&id)
+                            {
+                                audit::record(&instance, c"buffer-grants-ended", 1);
+                            }
                         }
                     }
                     // Made by this request, and by no other still pending, which decides the tab
@@ -2129,8 +2212,10 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> gpui::Task<anyhow::Result<()
                     return Ok(false);
                 }
                 plugins.enabling.remove(&folder);
-                plugins.enabled.enable(&folder, approval?);
-                plugins.save_record()?;
+                let mut enabled = plugins.enabled.clone();
+                enabled.enable(&folder, approval?);
+                plugins.save_record(enabled)?;
+                audit::record(&(folder.clone(), 0), c"plugin-enabled", 1);
                 anyhow::Ok(true)
             })?;
             if started {
@@ -2148,10 +2233,15 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
         .try_global::<Plugins>()
         .map(|plugins| plugins.store.join(folder));
     let plugin = cx.update_global::<Plugins, _>(|plugins, _| {
-        plugins.enabled.disable(folder);
+        let mut enabled = plugins.enabled.clone();
+        let was_enabled = enabled.lists(folder);
+        enabled.disable(folder);
+        plugins.save_record(enabled)?;
         plugins.enabling.remove(folder);
         plugins.forget(folder);
-        plugins.save_record()?;
+        if was_enabled {
+            audit::record(&(folder.to_owned(), 0), c"plugin-disabled", 1);
+        }
         let slot = plugins.slot(folder);
         anyhow::Ok(slot.and_then(|slot| {
             slot.generation = next_run();

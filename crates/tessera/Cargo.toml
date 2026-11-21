@@ -67,6 +67,9 @@ util.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true
 
+[build-dependencies]
+cc = "1.4.3"
+
 [dev-dependencies]
 tempfile.workspace = true
 editor = { workspace = true, features = ["test-support"] }

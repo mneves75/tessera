@@ -9941,6 +9941,7 @@ dependencies = [
  "assets",
  "async-tar",
  "async-trait",
+ "cc",
  "client",
  "command_palette",
  "core-foundation",

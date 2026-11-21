@@ -253,12 +253,16 @@ and preservation of Zed state. The locked console left nine criteria blocked. Bo
 passed strict deep code signing and contained the same executable bytes before their signatures.
 For the complete verdict and executable hashes, see `tests.json`.
 
-The independent security preflight found two SEC-18 gaps. Plugin file grants have no historical
+The independent security preflight found two SEC-18 gaps. Plugin file grants had no historical
 audit trail. Run commands copied program output into the default log. The Run change now keeps
 stdout and stderr byte counts, exit status, and fixed-text failure diagnostics. The native
 handoff type-checked and the isolated stream check logged only the counts and exit status.
 An isolated check also confirmed the logger suppresses raw shell-capture warnings from Zed
-while retaining unrelated logs. The full app build and live Run check remain pending.
+while retaining unrelated logs. The plugin permission audit writes metadata to macOS unified
+logging. It tracks actual buffer access and session approvals through grant and expiry, and
+records saved enablement changes. SDK Clang compiled the shim, the Cargo build script produced
+the archive, and pinned Rust linked it to the wrapper. The full app build and live checks remain
+pending.
 
 The data-at-rest description now reflects the reduced logging. Its earlier owner approval
 covers the previous text. The offline advisory database matched RustSec's current commit at the

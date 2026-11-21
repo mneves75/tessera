@@ -308,6 +308,7 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 ### Security
 
 - Plugin debug logs record byte counts for stderr and malformed protocol records.
+- macOS Console records plugin file permission decisions and expiry without document paths or text.
 - Run diagnostics record byte counts and exit status. Program output stays out of Tessera's logs.
 
 The reviews of this release (Codex rounds 1–5; chapter 01's threat model) drove these:

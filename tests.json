@@ -158,8 +158,9 @@
   },
   "releaseGate": {
     "status": "pending",
-    "preflight": "SEC-18 plugin permission history and integrated Run proof open. SEC-16 disclosure amended to describe the new diagnostics.",
-    "rustsecAdvisoryDb": "55e1c3dfbd834237a05bbbf7b50ba3b5be27b662"
+    "preflight": "SEC-18 Run and plugin logging changes need integrated proof. SEC-16 needs approval of the revised disclosure.",
+    "rustsecAdvisoryDb": "55e1c3dfbd834237a05bbbf7b50ba3b5be27b662",
+    "dataDisclosureSha256": "9a90554e838612d90c49e46788c05dbe350af8ef7f9d4bb3e0dfdfcc1914fd9b"
   },
   "focusedKeeper": {
     "status": "pending",
@@ -190,6 +191,33 @@
       "envLogger": "0.11.8",
       "positiveControlLogged": true,
       "rawCaptureMarkerSuppressed": true
+    }
+  },
+  "pluginPermissionAuditFollowup": {
+    "status": "partial",
+    "sourceSha256": {
+      "crates/tessera/build.rs": "10775cdafb82ef6a12f66f57ec296427067d6f44c174ade25413ae6b8600fdf3",
+      "crates/tessera/src/plugins.rs": "a995b6d70c962ccbb738e2f23e98237a8649cf87d60eec14d9fd48e882e28d0f",
+      "crates/tessera/src/plugins/audit.rs": "134c1d5b2a94be213a61abce2aeda4fb576d49c755b5031c75888e5dd756b2fa",
+      "crates/tessera/src/plugins/audit.c": "5adb652aa15b2c52c7fd552dfb6761aaef5e80b2979edfdb740a4987a4adbb8d"
+    },
+    "lockedCargoMetadata": {
+      "status": "pass",
+      "cc": "1.4.3",
+      "platform": "aarch64-apple-darwin"
+    },
+    "nativeBuildAndLink": {
+      "status": "pass",
+      "rustc": "1.98.1",
+      "minimumMacOS": "12.0"
+    },
+    "liveUnifiedLog": "pending",
+    "fullBuild": "pending",
+    "independentSourceReview": "pass",
+    "cccc": {
+      "version": "1.8.0",
+      "parseErrors": 0,
+      "newRepositoryTests": 0
     }
   }
 }

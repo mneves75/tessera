@@ -220,6 +220,11 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   (ADR 0020; `a_save_ends_the_grant_and_the_plugin_asks_again`,
   `a_reload_onto_another_file_ends_the_grant`,
   `save_as_elsewhere_takes_the_document_from_the_plugin`).
+- Plugin file grants, session approvals, non-approvals, scope expiry and saved enablement changes
+  are recorded in the macOS unified log. Filter subsystem `com.mneves.tessera` and category
+  `plugin-permissions`. macOS adds the time and process origin. Each record carries the local
+  user ID, percent-encoded plugin folder name, run ID, action and count. A run ID of zero marks a
+  saved enablement change. The log omits document paths and text.
 - `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit, select in or fold the active
   document in memory, and runs them on that document's editor: a command Zed performs is called
   on the editor entity the gate checked, never dispatched to the focused element (Undo with the
