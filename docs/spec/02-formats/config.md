@@ -183,8 +183,8 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
 | `MaintainIndent` | `auto_indent`: 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` | `Notepad_plus.cpp:3837-3886` |
 | `ScintillaPrimaryView Wrap` | `soft_wrap`: `editor_width` or `none` | `Notepad_plus.cpp:394-395` |
 | `ScintillaPrimaryView lineNumberMargin` | `gutter.line_numbers` | `Notepad_plus.cpp:354-355` |
-| `Caret width` | `cursor_shape`: 0–3 `bar`, 4 and 5 `block` | `NppBigSwitch.cpp:1981-2000` |
-| `Caret blinkRate` | `cursor_blink`: off at 0 | `NppBigSwitch.cpp:2130-2131` |
+| `Caret width` | `cursor_shape`: 0–3 `bar`, 4 and 5 `block`; Zed's bar is 2 px at every width, 0 included, and its block is Block After's | `NppBigSwitch.cpp:1981-2000` |
+| `Caret blinkRate` | `cursor_blink`: off at 0; any other period is Zed's fixed 500 ms | `NppBigSwitch.cpp:2130-2131` |
 | `NewDocDefaultSettings format`, `encoding` | a new document's EOL and encoding | `Buffer.cpp:107-114` |
 | `auto-completion autoCAction`, `autoCBrief` | what typing lists: nothing, keywords, words, both | `AutoCompletion.cpp:1074-1082` |
 | `auto-completion triggerFromNbChar` | the word length that opens the list | `AutoCompletion.cpp:1072` |
@@ -341,8 +341,8 @@ field changes in Tessera.
 | MenuBar | (text) | `show`/`hide`, else kept | `show` | `Parameters.cpp:6102` | `:8045` | kept, no effect on macOS: the menu bar is the system's |
 | DialogFont | `size` | 16-bit unsigned | `8` | `Parameters.cpp:6107` | `:8052` | kept, no effect on macOS: dialogs use the system font |
 | DialogFont | `fontName` | string, absent `MS Shell Dlg` | `MS Shell Dlg` | `Parameters.cpp:6107` | `:8052` | kept, no effect on macOS: dialogs use the system font |
-| Caret | `width` | int | `1` | `Parameters.cpp:6436` | `:8060` | applied: 0–3 Zed's `bar` cursor, 4 and 5 `block` (`NppBigSwitch.cpp:1981-2000`); Zed's bar has one width |
-| Caret | `blinkRate` | int | `600` | `Parameters.cpp:6436` | `:8060` | applied: 0 turns Zed's `cursor_blink` off (`SCI_SETCARETPERIOD`, `NppBigSwitch.cpp:2130-2131`); Zed's blink has one period |
+| Caret | `width` | int | `1` | `Parameters.cpp:6436` | `:8060` | applied: 0–3 Zed's `cursor_shape` `bar`, 4 (Block) and 5 (Block After) `block` (`NppBigSwitch.cpp:1981-2000`, test `each_field_maps_to_its_zed_setting`). Deviation, since Zed v1.28.1 has no setting for it (`assets/settings/default.json:295-307` offers only `cursor_blink` and `cursor_shape`): Zed's bar is 2 px whatever the width (`editor/src/element.rs:11083`), so 0, which hides Scintilla's caret (`ViewStyle::IsCaretVisible`, `ViewStyle.cxx:739-743`), and 1–3 all show it; Zed's block sits after a forward selection, as Block After does, where Block draws inside it (`DrawCaretInsideSelection`, `ViewStyle.cxx:745-751`) |
+| Caret | `blinkRate` | int | `600` | `Parameters.cpp:6436` | `:8060` | applied: 0 turns Zed's `cursor_blink` off (`SCI_SETCARETPERIOD`, `NppBigSwitch.cpp:2130-2131`, test `each_field_maps_to_its_zed_setting`). Deviation, since Zed v1.28.1 has no setting for it: any other period blinks at Zed's fixed 500 ms (`CURSOR_BLINK_INTERVAL`, `editor/src/editor.rs:305`) |
 | openSaveDir | `value` | 0–2, else kept | `0` | `Parameters.cpp:6871` | `:8068` | applied: 0 the active document's folder, 1 the last used folder, 2 `defaultDirPath` (FILE-DIR-1, `Notepad_plus.cpp:7345-7358`; `panels_start_in_the_open_save_dir_folder`) |
 | openSaveDir | `defaultDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | applied: with `value` 2, the panels' folder, `%NAME%` expanded, while it exists (FILE-DIR-1, `Parameters.cpp:3184-3196`; `panels_start_in_the_open_save_dir_folder`) |
 | openSaveDir | `lastUsedDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | applied: with `value` 1, the panels' folder, set to the folder each panel returns in (FILE-DIR-1, `CustomFileDialog.cpp:875-881`; `panels_start_in_the_open_save_dir_folder`) |

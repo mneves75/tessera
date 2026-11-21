@@ -2710,12 +2710,12 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "Caret",
         Some("width"),
-        "applied: 0–3 Zed's `bar` cursor, 4 and 5 `block` (`NppBigSwitch.cpp:1981-2000`); Zed's bar has one width",
+        "applied: 0–3 Zed's `cursor_shape` `bar`, 4 (Block) and 5 (Block After) `block` (`NppBigSwitch.cpp:1981-2000`, test `each_field_maps_to_its_zed_setting`). Deviation, since Zed v1.28.1 has no setting for it (`assets/settings/default.json:295-307` offers only `cursor_blink` and `cursor_shape`): Zed's bar is 2 px whatever the width (`editor/src/element.rs:11083`), so 0, which hides Scintilla's caret (`ViewStyle::IsCaretVisible`, `ViewStyle.cxx:739-743`), and 1–3 all show it; Zed's block sits after a forward selection, as Block After does, where Block draws inside it (`DrawCaretInsideSelection`, `ViewStyle.cxx:745-751`)",
     ),
     (
         "Caret",
         Some("blinkRate"),
-        "applied: 0 turns Zed's `cursor_blink` off (`SCI_SETCARETPERIOD`, `NppBigSwitch.cpp:2130-2131`); Zed's blink has one period",
+        "applied: 0 turns Zed's `cursor_blink` off (`SCI_SETCARETPERIOD`, `NppBigSwitch.cpp:2130-2131`, test `each_field_maps_to_its_zed_setting`). Deviation, since Zed v1.28.1 has no setting for it: any other period blinks at Zed's fixed 500 ms (`CURSOR_BLINK_INTERVAL`, `editor/src/editor.rs:305`)",
     ),
     (
         "NewDocDefaultSettings",
