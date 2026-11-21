@@ -132,17 +132,26 @@ fn peek(
         return None;
     }
     let top = editor.update(cx, |editor, cx| editor.scroll_position(cx).y.max(0.)) as u32;
-    let snapshot = buffer.read(cx).snapshot();
+    let lines = peek_lines(&buffer.read(cx).snapshot(), top);
+    Some(gpui::AppContext::new(cx, |_| Peek(lines)).into())
+}
+
+/// The peek's text: [`PEEK_LINES`] lines from row `top`, each cut to [`PEEK_COLUMNS`] characters.
+fn peek_lines(snapshot: &text::BufferSnapshot, top: u32) -> Vec<gpui::SharedString> {
     let last = snapshot.max_point().row;
-    let lines: Vec<gpui::SharedString> = (top.min(last)..=(top + PEEK_LINES - 1).min(last))
+    (top.min(last)..=(top + PEEK_LINES - 1).min(last))
         .map(|row| {
             let start = snapshot.point_to_offset(text::Point::new(row, 0));
             let end = snapshot.point_to_offset(text::Point::new(row, snapshot.line_len(row)));
-            let line: String = snapshot.text_for_range(start..end).collect();
-            line.chars().take(PEEK_COLUMNS).collect::<String>().into()
+            // Chunk by chunk, stopping at the last character shown: a line is never collected.
+            snapshot
+                .text_for_range(start..end)
+                .flat_map(str::chars)
+                .take(PEEK_COLUMNS)
+                .collect::<String>()
+                .into()
         })
-        .collect();
-    Some(gpui::AppContext::new(cx, |_| Peek(lines)).into())
+        .collect()
 }
 
 /// The peek's lines.
@@ -444,6 +453,32 @@ mod tests {
         prefer("MISC", "docPeekOnTab", "yes", cx);
         assert!(peeked(0, cx), "the inactive tab peeks");
         assert!(!peeked(1, cx), "the active one does not");
+    }
+
+    /// `docPeekOnTab` on a huge one-line document: the peek reads at most [`PEEK_COLUMNS`]
+    /// characters of each line, never the whole line (`documentSnapshot.cpp:46-95` shows a
+    /// window's worth). 64 MB on one line takes well under the bound.
+    #[test]
+    fn the_peek_reads_only_the_start_of_a_huge_line() {
+        let mut text = "é".repeat(PEEK_COLUMNS + 1);
+        text.push_str(&"x".repeat(64 << 20));
+        text.push_str("\nsecond\n");
+        let buffer = text::Buffer::new(
+            text::ReplicaId::LOCAL,
+            text::BufferId::new(1).expect("an id"),
+            text,
+        );
+        let snapshot = buffer.snapshot();
+        let started = std::time::Instant::now();
+        let lines = peek_lines(snapshot, 0);
+        let took = started.elapsed();
+        assert_eq!(lines[0].as_ref(), "é".repeat(PEEK_COLUMNS));
+        assert_eq!(lines[1].as_ref(), "second");
+        assert_eq!(lines.len(), 3);
+        assert!(
+            took < std::time::Duration::from_millis(20),
+            "the peek took {took:?} on a 64 MB line"
+        );
     }
 
     /// VIEW-TABBAR-1, the tints: `drawTopBar` gives the active tab Notepad++'s indicator, the
