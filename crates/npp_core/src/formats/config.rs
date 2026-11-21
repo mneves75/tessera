@@ -2320,7 +2320,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "TabBar",
         Some("quitOnEmpty"),
-        "applied: closing the last document sends File > Exit through the quit sequence (VIEW-TABBAR-1, `NppIO.cpp:957-964`; `closing_the_last_document_quits_when_config_says`)",
+        "applied: closing a window's last document sends File > Exit through the quit sequence in the last window and closes any other window, each window being an instance (VIEW-TABBAR-1, `NppIO.cpp:957-964`; `closing_the_last_document_quits_when_config_says`, `closing_the_last_document_of_one_of_two_windows_closes_that_window`)",
     ),
     (
         "TabBar",

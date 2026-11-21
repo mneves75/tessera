@@ -120,7 +120,8 @@ and command-line arguments; all of them go through VIEW-OPEN-1.
 7. If the view now holds a single clean untitled tab and the other view is visible, the view hides
    (`canHideView`, `Notepad_plus.cpp:4898–4908`).
 8. An existing file goes to the recent-files list once no view holds it.
-9. *Exit on close of last tab* (`TAB_QUITONEMPTY`, off by default) quits when the last tab closes.
+9. *Exit on close of last tab* (`TAB_QUITONEMPTY`, off by default) quits when the last tab closes
+   (`NppIO.cpp:957-964`); in Tessera it closes that window, and quits only in the last one.
 
 Close All, Close All But Current, Close All to the Left / Right, Close All Unchanged and Close All
 But Pinned (`IDM_FILE_CLOSEALL*`, `menuCmdID.h:26–50`) use the same rules per buffer; with more than
