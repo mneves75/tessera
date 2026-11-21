@@ -216,6 +216,15 @@ BBEdit registers Services for selected text and file paths (`NSServices`, six en
 registers "New Tessera Document with Selection" (text opens as an untitled buffer) and "Open File
 in Tessera" (paths go through VIEW-OPEN-1). Fixture MAC-08.
 
+- Built (macOS wave, 2026-11-21): "New Tessera Document with Selection". `Info.plist.in`
+  declares it (`NSMessage` `newDocumentWithSelection`, send type `public.utf8-plain-text`, no
+  required context); `crates/tessera/src/services.rs` is the provider, and the text opens as
+  `tessera -` opens standard input (`cli_server::untitled`), with the app brought forward. A
+  pasteboard with no text is refused with a message to the caller. Test
+  `services::tests::the_service_hands_the_pasteboards_text_on` (the declared message, the text
+  handed on unchanged, no text refused). Not yet: "Open File in Tessera". Not proved here: the
+  Services menu entry, which appears once Launch Services registers the installed app.
+
 ### MAC-PREF-1 — Settings Notepad++ does not have (M7)
 
 BBEdit keeps factory defaults in data files with a declared type and range per key
