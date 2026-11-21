@@ -55,7 +55,6 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Context as _;
 use assets::Assets;
 use client::{Client, UserStore};
 use editor::Editor;
@@ -130,11 +129,10 @@ fn main() -> anyhow::Result<()> {
         command_line.settings_dir.as_deref(),
     );
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
-    let paths = command_line
-        .files
-        .iter()
-        .map(|path| std::fs::canonicalize(path).with_context(|| format!("open {path}")))
-        .collect::<anyhow::Result<Vec<PathBuf>>>()?;
+    let paths = launch_paths(
+        &command_line.files,
+        &std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+    );
 
     let (opened_tx, opened_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
     let app = gpui_platform::application().with_assets(Assets);
@@ -450,6 +448,15 @@ fn never_empty(cx: &mut gpui::App) {
         .detach();
     })
     .detach();
+}
+
+/// The files of the command line as absolute paths: a file that exists by its real path, one
+/// that does not as written, for VIEW-OPEN-1's "Create it?" to ask about once a window is up.
+fn launch_paths(files: &[String], current: &Path) -> Vec<PathBuf> {
+    files
+        .iter()
+        .map(|file| std::fs::canonicalize(file).unwrap_or_else(|_| current.join(file)))
+        .collect()
 }
 
 /// A Finder "Open With" that starts the app delivers its files before the first window exists:
@@ -1713,5 +1720,30 @@ mod tests {
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\nb\n");
         assert!(!buffer.read_with(cx, |b, _| b.is_dirty()));
         assert_eq!(std::fs::read(&path).expect("read"), original);
+    }
+
+    /// VIEW-OPEN-1.2: a command-line file that does not exist no longer stops the launch; it is
+    /// kept as an absolute path for the question, and a file that exists by its real path.
+    #[test]
+    fn a_missing_file_argument_does_not_stop_the_launch() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let real = folder.path().canonicalize().expect("canonical");
+        std::fs::write(real.join("there.txt"), b"x").expect("write");
+        std::os::unix::fs::symlink(real.join("gone"), real.join("dangling")).expect("link");
+        let files = [
+            format!("{}/there.txt", folder.path().display()),
+            format!("{}/missing.txt", folder.path().display()),
+            "relative.txt".to_owned(),
+            format!("{}/dangling", real.display()),
+        ];
+        assert_eq!(
+            super::launch_paths(&files, &real),
+            vec![
+                real.join("there.txt"),
+                folder.path().join("missing.txt"),
+                real.join("relative.txt"),
+                real.join("dangling"),
+            ]
+        );
     }
 }
