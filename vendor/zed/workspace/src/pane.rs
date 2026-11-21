@@ -534,6 +534,8 @@ impl gpui::Global for TabTint {}
 
 /// Tessera: how the tab bar behaves, from Notepad++'s `TabBar` settings; unset, as upstream.
 pub struct TabBarLook {
+    /// New items with no explicit position go after the pane's current tabs.
+    pub append_new_tabs: bool,
     /// A tab can be dragged (`dragAndDrop`).
     pub drag_and_drop: bool,
     /// Every tab has a pin button (`pinButton`); without it a pinned tab shows its close button.
@@ -1405,6 +1407,13 @@ impl Pane {
                 self.activate_item(insertion_index, activate_pane, focus_item, window, cx);
             }
         } else {
+            if destination_index.is_none()
+                && cx
+                    .try_global::<TabBarLook>()
+                    .is_some_and(|look| look.append_new_tabs)
+            {
+                insertion_index = self.items.len();
+            }
             self.items.insert(insertion_index, item.clone());
             cx.notify();
 

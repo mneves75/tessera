@@ -50,7 +50,7 @@ diff --git a/src/pane.rs b/src/pane.rs
      /// Is None if navigation buttons are permanently turned off (and should not react to setting changes).
      /// Otherwise, when `display_nav_history_buttons` is Some, it determines whether nav buttons should be displayed.
      display_nav_history_buttons: Option<bool>,
-@@ -520,6 +524,72 @@ pub struct TagStackEntry {
+@@ -520,6 +524,74 @@ pub struct TagStackEntry {
      pub target: NavigationEntry,
  }
  
@@ -64,6 +64,8 @@ diff --git a/src/pane.rs b/src/pane.rs
 +
 +/// Tessera: how the tab bar behaves, from Notepad++'s `TabBar` settings; unset, as upstream.
 +pub struct TabBarLook {
++    /// New items with no explicit position go after the pane's current tabs.
++    pub append_new_tabs: bool,
 +    /// A tab can be dragged (`dragAndDrop`).
 +    pub drag_and_drop: bool,
 +    /// Every tab has a pin button (`pinButton`); without it a pinned tab shows its close button.
@@ -123,7 +125,7 @@ diff --git a/src/pane.rs b/src/pane.rs
  #[derive(Clone)]
  pub struct DraggedTab {
      pub pane: Entity<Pane>,
-@@ -598,6 +668,8 @@ impl Pane {
+@@ -598,6 +670,8 @@ impl Pane {
              toolbar: cx.new(|_| Toolbar::new()),
              tab_bar_scroll_handle: ScrollHandle::new(),
              suppress_scroll: false,
@@ -132,7 +134,21 @@ diff --git a/src/pane.rs b/src/pane.rs
              drag_split_direction: None,
              workspace,
              project: project.downgrade(),
-@@ -2884,18 +2956,33 @@ impl Pane {
+@@ -1333,6 +1407,13 @@
+                 self.activate_item(insertion_index, activate_pane, focus_item, window, cx);
+             }
+         } else {
++            if destination_index.is_none()
++                && cx
++                    .try_global::<TabBarLook>()
++                    .is_some_and(|look| look.append_new_tabs)
++            {
++                insertion_index = self.items.len();
++            }
+             self.items.insert(insertion_index, item.clone());
+             cx.notify();
+ 
+@@ -2884,18 +2965,33 @@ impl Pane {
              .map(|id| id == item.item_id())
              .unwrap_or(false);
  
@@ -178,7 +194,7 @@ diff --git a/src/pane.rs b/src/pane.rs
  
          let icon = self.tab_icon_element(item, is_active, window, cx);
  
-@@ -2939,7 +3026,12 @@ impl Pane {
+@@ -2939,7 +3035,12 @@ impl Pane {
          let has_file_icon = icon.is_some();
  
          let capability = item.capability(cx);
@@ -191,7 +207,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .position(if is_first_item {
                  TabPosition::First
              } else if is_last_item {
-@@ -2954,7 +3046,13 @@ impl Pane {
+@@ -2954,7 +3055,13 @@ impl Pane {
              .toggle_state(is_active)
              .on_click(cx.listener({
                  let item_handle = item.boxed_clone();
@@ -205,7 +221,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                      if event.click_count() > 1 {
                          pane.unpreview_item_if_preview(item_id);
                          let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -2973,27 +3071,31 @@ impl Pane {
+@@ -2973,27 +3080,31 @@ impl Pane {
                      pane.activate_item(ix, true, true, window, cx)
                  }
              }))
@@ -254,7 +270,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
                  let mut styled_tab = tab
                      .bg(cx.theme().colors().drop_target_background)
-@@ -3032,6 +3134,72 @@ impl Pane {
+@@ -3032,6 +3143,72 @@ impl Pane {
              }))
              .start_slot::<Indicator>(indicator)
              .map(|this| {
@@ -327,7 +343,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                  let end_slot_action: &'static dyn Action;
                  let end_slot_tooltip_text: &'static str;
                  let end_slot = if is_pinned {
-@@ -3053,6 +3221,11 @@ impl Pane {
+@@ -3053,6 +3230,11 @@ impl Pane {
                      end_slot_tooltip_text = "Close Tab";
                      match show_close_button {
                          ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
@@ -339,7 +355,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                          ShowCloseButton::Hover => {
                              IconButton::new("close tab", IconName::Close).visible_on_hover("")
                          }
-@@ -3096,7 +3269,26 @@ impl Pane {
+@@ -3096,7 +3278,26 @@ impl Pane {
                          None
                      })
                      .child(label)
@@ -367,7 +383,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                          Some(TabTooltipContent::Text(text)) => {
                              if capability.editable() {
                                  this.tooltip(Tooltip::text(text))
-@@ -3111,6 +3303,7 @@ impl Pane {
+@@ -3111,6 +3312,7 @@ impl Pane {
                              this.tooltip(move |window, cx| element_fn(window, cx))
                          }
                          None => this,
@@ -375,7 +391,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                      })
                      .when(capability == Capability::Read && has_file_icon, |this| {
                          this.child(read_only_toggle(true))
-@@ -3138,6 +3331,11 @@ impl Pane {
+@@ -3138,6 +3340,11 @@ impl Pane {
          right_click_menu(ix)
              .trigger(|_, _, _| tab)
              .menu(move |window, cx| {
@@ -387,7 +403,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                  let pane = pane.clone();
                  let menu_context = menu_context.clone();
                  let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -3577,8 +3775,37 @@ impl Pane {
+@@ -3577,8 +3784,37 @@ impl Pane {
  
          let tab_bar_settings = TabBarSettings::get_global(cx);
          let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row;
@@ -427,7 +443,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              self.render_two_row_tab_bar(
                  pinned_tabs,
                  unpinned_tabs,
-@@ -3631,6 +3858,98 @@ impl Pane {
+@@ -3631,6 +3867,98 @@ impl Pane {
              })
      }
  
@@ -526,7 +542,7 @@ diff --git a/src/pane.rs b/src/pane.rs
      fn render_single_row_tab_bar(
          &mut self,
          pinned_tabs: Vec<AnyElement>,
-@@ -4463,7 +4782,14 @@ impl Render for Pane {
+@@ -4463,7 +4791,14 @@ impl Render for Pane {
              project.is_local() || project.is_via_wsl(cx)
          };
  
@@ -541,7 +557,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .key_context(key_context)
              .track_focus(&self.focus_handle(cx))
              .size_full()
-@@ -4631,6 +4957,11 @@ impl Render for Pane {
+@@ -4631,6 +4966,11 @@ impl Render for Pane {
              .child({
                  let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                  // main content
@@ -553,7 +569,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                  div()
                      .flex_1()
                      .relative()
-@@ -4647,8 +4978,27 @@ impl Render for Pane {
+@@ -4647,8 +4987,27 @@ impl Render for Pane {
                                  .v_flex()
                                  .size_full()
                                  .overflow_hidden()
@@ -583,7 +599,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                          } else {
                              let placeholder = div
                                  .id("pane_placeholder")
-@@ -5087,6 +5437,27 @@ pub fn tab_details(items: &[Box<dyn ItemHandle>], _window: &Window, cx: &App) ->
+@@ -5087,6 +5446,27 @@ pub fn tab_details(items: &[Box<dyn ItemHandle>], _window: &Window, cx: &App) ->
      })
  }
  

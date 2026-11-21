@@ -22,7 +22,9 @@ closing Notepad++'s window exits it. This replaces M1's one-window-per-file beha
 
 - The sub view is hidden until a document is moved or cloned into it.
 - New tabs are appended at the end of the target view's tab bar (`DocTabView.cpp:74–94`,
-  `TCM_INSERTITEM` at `_nbItem`). File > New and Open target the active view.
+  `TCM_INSERTITEM` at `_nbItem`). File > New and Open target the active view, even when an
+  earlier tab is active. Tessera sets this default in Zed's pane insertion policy. Test:
+  `new_tabs_append_when_an_earlier_tab_is_active`.
 - Activating a tab is `Notepad_plus::activateBuffer` (`Notepad_plus.cpp:5262`): in snapshot mode it
   first snapshots the outgoing buffer (`5265–5270`, see VIEW-SNAP-1), reloads a buffer flagged
   "needs reload", shows the buffer, then checks the file on disk (VIEW-EXT-1).

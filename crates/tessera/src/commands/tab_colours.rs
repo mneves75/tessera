@@ -66,6 +66,7 @@ fn apply_look(cx: &mut App) {
     }
     let len = look.compact_label_len;
     cx.set_global(workspace::TabBarLook {
+        append_new_tabs: true,
         drag_and_drop: look.drag_and_drop,
         pin_button: look.pin_button,
         show_only_pinned_button: look.show_only_pinned_button,

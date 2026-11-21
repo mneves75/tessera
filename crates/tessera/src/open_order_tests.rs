@@ -208,6 +208,65 @@ async fn tessera_cli_opens_the_files_in_the_order_given(cx: &mut TestAppContext)
     assert_eq!(active_path(window, cx), Some(open));
 }
 
+#[gpui::test]
+async fn new_tabs_append_when_an_earlier_tab_is_active(cx: &mut TestAppContext) {
+    let (_folder, first, window) = front(cx).await;
+    let second = first.with_file_name("second.txt");
+    let third = first.with_file_name("third.txt");
+    std::fs::write(&second, b"second\n").expect("seed second");
+    std::fs::write(&third, b"third\n").expect("seed third");
+    assert_eq!(cli_open(vec![second.clone()], cx).error, None);
+    assert_eq!(cli_open(vec![first.clone()], cx).error, None);
+    assert_eq!(active_path(window, cx), Some(first.clone()));
+
+    let id = npp_core::menu::commands()
+        .into_iter()
+        .map(|(_, _, id)| id)
+        .find(|id| id.name == "IDM_FILE_NEW")
+        .expect("File > New");
+    window
+        .update(cx, |multi, window, cx| {
+            multi.workspace().update(cx, |workspace, cx| {
+                crate::menus::run(workspace, id, window, cx);
+            });
+        })
+        .expect("window");
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if tab_count(window, cx) == 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(tab_count(window, cx), 3);
+    assert_eq!(active_path(window, cx), None);
+    assert!(
+        window
+            .read_with(cx, |multi, cx| {
+                let pane = multi.workspace().read(cx).active_pane().read(cx);
+                pane.items()
+                    .next_back()
+                    .is_some_and(|item| item.project_path(cx).is_none())
+            })
+            .expect("window"),
+        "File > New puts the untitled tab last"
+    );
+
+    assert_eq!(cli_open(vec![first.clone()], cx).error, None);
+    assert_eq!(cli_open(vec![third.clone()], cx).error, None);
+    assert_eq!(tabs(window, 3, cx), [first, second, third]);
+    assert!(
+        window
+            .read_with(cx, |multi, cx| {
+                let pane = multi.workspace().read(cx).active_pane().read(cx);
+                let active = pane.active_item().map(|item| item.item_id());
+                pane.items().next_back().map(|item| item.item_id()) == active
+            })
+            .expect("window"),
+        "Open puts the new active file after the untitled tab"
+    );
+}
+
 /// VIEW-OPEN-1 rule 3 (`loadBufferIntoView`, `Notepad_plus.cpp:4930-4953`): a window whose only
 /// tab is a clean "new 1", and a small file to open into it.
 async fn lone_new_1(
