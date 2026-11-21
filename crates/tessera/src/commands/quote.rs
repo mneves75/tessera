@@ -244,7 +244,7 @@ mod tests {
         let (_folder, _path, window, _buffer) =
             crate::tests::one_document("a.txt", b"x\n", cx).await;
         let now = std::time::Instant::now();
-        cx.update(|cx| super::super::launch_flags::init(&line(args), now, cx));
+        cx.update(|cx| super::super::launch_flags::init(&line(args), now, None, cx));
         let launched = cx.spawn(async move |mut cx| {
             let (_, files) = futures::channel::oneshot::channel();
             super::super::launch_flags::after_launch(

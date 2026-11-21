@@ -45,10 +45,6 @@ pub enum Request {
     Run { command: String },
     /// The text of an open document, as the editor holds it; never read from disk.
     Text { path: PathBuf },
-    /// Sent in place of an open by a CLI that started the app with that open's whole command line
-    /// ([`after_start`]): the reply comes once the launch has opened its files, and with `wait`
-    /// once every one of them is closed.
-    Launched { wait: bool },
     /// `tessera -`: standard input as a new untitled document, its bytes decoded as a file's are
     /// (MAC-CLI-1, fixture MAC-06). At most [`MAX_STDIN`] bytes, sent as hex.
     Untitled {
@@ -99,6 +95,8 @@ pub fn read_stdin(input: impl io::Read) -> Result<Vec<u8>, String> {
 /// (`winmain.cpp:868-943`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Params {
+    /// Identifies the invocation whose command line the starting process may have received.
+    pub startup_id: Option<String>,
     /// `-p<position>`: the caret's byte offset in each opened file (`Notepad_plus.cpp:7160`).
     pub position: Option<u64>,
     /// `-pluginMessage=<text>`: every running plugin gets it (`NppBigSwitch.cpp:930-937`).
@@ -173,13 +171,25 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 
-/// What to send once the socket answers: the request, or [`Request::Launched`] for an open when
-/// this CLI `started` the app, whose command line already holds that open ([`Launch::args`]).
-pub fn after_start(request: Request, started: bool) -> Request {
-    match request {
-        Request::Open { wait, .. } if started => Request::Launched { wait },
-        request => request,
+const STARTUP_ARG: &str = "--tessera-cli-startup=";
+
+/// Mark both copies of the open so an app that received the command line can report its result.
+pub fn mark_startup(request: &mut Request, launch: &mut Launch) {
+    if let Request::Open { params, .. } = request {
+        let now = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default();
+        let id = format!("{}-{}", std::process::id(), now.as_nanos());
+        launch.args.push(format!("{STARTUP_ARG}{id}"));
+        params.startup_id = Some(id);
     }
+}
+
+/// Remove the private launch marker before reading Notepad++'s command line.
+pub fn take_startup_id(args: &mut Vec<String>) -> Option<String> {
+    let id = args.last()?.strip_prefix(STARTUP_ARG)?.to_owned();
+    args.pop();
+    Some(id)
 }
 
 /// How the CLI at `me` starts the app (`app` is `TESSERA_APP`): that program, else the bundle the
@@ -987,7 +997,7 @@ mod tests {
     /// launch opens them before its quote (`Notepad_plus_Window.cpp:323-327, 361-416`) and no
     /// second request races it: each flag as the app reads it, in the order given, the files made
     /// absolute, `-n 12` attached, `-z`'s rest one file, an unknown flag left out. The CLI then
-    /// sends `launched` in place of the open, keeping `wait`; any other request goes as it is.
+    /// marks the request and its startup arguments with the same invocation ID, keeping `wait`.
     #[test]
     fn a_started_app_gets_the_files_and_how_they_open() {
         let given = [
@@ -1035,19 +1045,23 @@ mod tests {
             launch(&["-z", "/Applications/TextEdit.app", "my", "file.txt"]).args,
             ["/work/my file.txt"]
         );
-        let request = |list: &[&str]| parsed(list);
-        let open = request(&["a.txt"]);
-        assert_eq!(
-            after_start(open.clone(), false),
-            open,
-            "a running app gets the open"
-        );
-        assert_eq!(after_start(open, true), Request::Launched { wait: false });
-        assert_eq!(
-            after_start(request(&["wait", "a.txt"]), true),
-            Request::Launched { wait: true }
-        );
-        assert_eq!(after_start(Request::List, true), Request::List);
+        let mut started = launch(&["wait", "a.txt"]);
+        let mut request = parsed(&["wait", "a.txt"]);
+        mark_startup(&mut request, &mut started);
+        let Request::Open {
+            paths,
+            params,
+            wait,
+            ..
+        } = request
+        else {
+            panic!("an open");
+        };
+        assert!(wait);
+        assert_eq!(paths, [PathBuf::from("/work/a.txt")]);
+        assert!(params.startup_id.is_some());
+        assert_eq!(params.startup_id, take_startup_id(&mut started.args));
+        assert_eq!(started.args, ["/work/a.txt"]);
     }
 
     /// A first Notepad++ reads every flag from its own command line; a running one gets only what

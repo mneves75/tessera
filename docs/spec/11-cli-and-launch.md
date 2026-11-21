@@ -126,14 +126,16 @@ runs in another folder and Notepad++ reads them against the folder it was starte
 (`winmain.cpp:323, 769-778`). So the started app opens the files as its launch's own and
 applies their flags in its launch order (CLI-APP-1), and its quote is typed into a new document
 after them (CLI-APP-3), with `-openFoldersAsWorkspace` launching Folder as Workspace as a first
-Notepad++ instance does. The CLI then sends `launched` in place of the open
-(`tessera_cli::after_start`), which the app answers once its launch has opened its files and,
-for `wait`, once each of them is closed (`launch_flags::opened`): no second open races the
-launch, so the tab order and the quote are the same in every run (an open sent beside a started
-app's own launch lost the quote in 4 of 9 runs and moved the file's tab). Tests:
+Notepad++ instance does. The CLI adds an invocation ID to the command line and its socket open
+request. An app with the matching ID reports that launch's result, and `wait` waits for those
+files to close. A first-window failure returns an error. If Launch Services reused a process
+whose launch has a different ID, that process handles the files from the socket request as an
+ordinary open (`winmain.cpp:868-943`). Each invocation keeps its files when starts overlap, and
+the matching launch applies its files and quote once, in order. Tests:
 `a_started_app_gets_the_files_and_how_they_open`, and the app's
-`a_started_app_types_the_quote_after_its_file`, which sends `launched` at ten points of the
-launch. `-z` and
+`a_started_app_types_the_quote_after_its_file`, which sends the request at ten points of the
+launch, `an_open_is_delivered_when_the_socket_belongs_to_another_launch`, and
+`an_open_reports_a_first_window_failure`. `-z` and
 `-notepadStyleCmdline` are read in the CLI before anything is sent, as `winmain.cpp:712-718`
 reads them in the sending process. `-ro` applies only to the named files the request opened.
 Tests: `the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them`,

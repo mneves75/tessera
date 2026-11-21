@@ -299,6 +299,9 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 - `tessera-cli` takes a multibyte flag (`-é`) as an unknown one instead of crashing,
   `tessera text` reaches an untitled document by its name, and an app it starts gets
   `-openFoldersAsWorkspace` with its folders (CLI-TOOL-1).
+- Overlapping `tessera-cli` launches keep each invocation's files. A cold launch applies its
+  quote after opening its files, and a first-window failure returns a nonzero exit status
+  (CLI-TOOL-1).
 
 ### Security
 

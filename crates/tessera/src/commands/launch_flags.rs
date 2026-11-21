@@ -15,32 +15,32 @@ use workspace::{MultiWorkspace, Workspace};
 pub(crate) struct Launch {
     line: CommandLine,
     started: Instant,
+    startup_id: Option<String>,
     /// Set once [`after_launch`] is done: a plugin started later is not part of the launch.
     ended: bool,
-    /// The files the launch opened, once they have and their flags are applied (`opened`).
-    files: Option<Vec<PathBuf>>,
+    result: Option<Result<Vec<PathBuf>, String>>,
 }
 
 impl Global for Launch {}
 
 /// Keeps `line` for the run (called before the first window, the plugins and the localization).
-pub(crate) fn init(line: &CommandLine, started: Instant, cx: &mut App) {
+pub(crate) fn init(line: &CommandLine, started: Instant, startup_id: Option<String>, cx: &mut App) {
     cx.set_global(Launch {
         line: line.clone(),
         started,
+        startup_id,
         ended: false,
-        files: None,
+        result: None,
     });
 }
 
-/// The files the launch opened as tabs, once every one has loaded and taken the command line's
-/// flags (`loadCommandlineParams`, `Notepad_plus_Window.cpp:323-327`): none while that goes on,
-/// an empty list for a launch that ended without opening any, and for a run with no launch.
-pub(crate) fn opened(cx: &App) -> Option<Vec<PathBuf>> {
-    let Some(launch) = cx.try_global::<Launch>() else {
-        return Some(Vec::new());
-    };
-    launch.files.clone().or_else(|| launch.ended.then(Vec::new))
+pub(crate) fn startup_id(cx: &App) -> Option<&str> {
+    cx.try_global::<Launch>()?.startup_id.as_deref()
+}
+
+/// The launched files after they take the command line's flags, or the launch failure.
+pub(crate) fn opened(cx: &App) -> Option<Result<Vec<PathBuf>, String>> {
+    cx.try_global::<Launch>()?.result.clone()
 }
 
 /// The run's command line; none in tests that do not set it.
@@ -79,7 +79,7 @@ pub(crate) async fn after_launch(
         return;
     };
     let Some(front) = cx.update(|cx| front_window(cx)) else {
-        end_launch(cx);
+        fail_launch("Tessera could not open its first window".into(), cx);
         return;
     };
     front
@@ -93,7 +93,13 @@ pub(crate) async fn after_launch(
     // it, and skips one it could not open; the loading time counts that opening. The first window
     // here opens its files after it comes up (VIEW-OPEN-1): the flags wait for every load to
     // finish, however long, and take the documents the loads gave.
-    let editors = files.await.unwrap_or_default();
+    let Ok(editors) = files.await else {
+        fail_launch(
+            "Tessera could not finish opening its launch files".into(),
+            cx,
+        );
+        return;
+    };
     crate::command_line::after_launch(&line, &named, &editors, &session, cx).await;
     cx.update(|cx| {
         let files = editors
@@ -102,7 +108,7 @@ pub(crate) async fn after_launch(
             .filter_map(|buffer| Some(buffer.read(cx).file()?.as_local()?.abs_path(cx)))
             .collect();
         if cx.has_global::<Launch>() {
-            cx.global_mut::<Launch>().files = Some(files);
+            cx.global_mut::<Launch>().result = Some(Ok(files));
         }
     });
     // Notepad_plus_Window.cpp:361-416: the quote, once the plugins are told the app is ready.
@@ -205,12 +211,20 @@ fn quit(cx: &mut AsyncApp) {
     cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
 }
 
-/// The launch is over: also when its first window could not open.
-pub(crate) fn end_launch(cx: &mut AsyncApp) {
+/// The launch is over.
+fn end_launch(cx: &mut AsyncApp) {
     cx.update(|cx| {
         if cx.has_global::<Launch>() {
             cx.global_mut::<Launch>().ended = true;
         }
+    });
+}
+
+pub(crate) fn fail_launch(error: String, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        let launch = cx.global_mut::<Launch>();
+        launch.result = Some(Err(error));
+        launch.ended = true;
     });
 }
 
@@ -327,7 +341,7 @@ mod tests {
     async fn loading_time_then_help_are_shown_once_launched(cx: &mut TestAppContext) {
         let (window, _) = window_with_files(cx, &[("a.txt", "a")]).await;
         let now = std::time::Instant::now();
-        cx.update(|cx| super::init(&line(&["-loadingTime", "--help"]), now, cx));
+        cx.update(|cx| super::init(&line(&["-loadingTime", "--help"]), now, None, cx));
         let launched = cx.spawn(async move |mut cx| {
             super::after_launch(now, now, Vec::new(), no_files(), Vec::new(), &mut cx).await
         });
@@ -360,7 +374,7 @@ mod tests {
         std::fs::write(&out, b"old").expect("an earlier export");
         let now = std::time::Instant::now();
         let file = path.to_string_lossy().into_owned();
-        cx.update(|cx| super::init(&line(&["-export=functionList", &file]), now, cx));
+        cx.update(|cx| super::init(&line(&["-export=functionList", &file]), now, None, cx));
         let launched = cx.spawn(async move |mut cx| {
             super::after_launch(now, now, Vec::new(), no_files(), Vec::new(), &mut cx).await
         });
@@ -387,7 +401,7 @@ mod tests {
             crate::tests::one_document("a.txt", b"printed\n", cx).await;
         let now = std::time::Instant::now();
         let file = path.to_string_lossy().into_owned();
-        cx.update(|cx| super::init(&line(&["-quickPrint", &file]), now, cx));
+        cx.update(|cx| super::init(&line(&["-quickPrint", &file]), now, None, cx));
         let launched = cx.spawn(async move |mut cx| {
             super::after_launch(now, now, Vec::new(), no_files(), Vec::new(), &mut cx).await
         });
@@ -423,7 +437,7 @@ mod tests {
                 .expect("window")
         };
         assert!(shown(cx));
-        cx.update(|cx| super::init(&line(&["-notabbar"]), std::time::Instant::now(), cx));
+        cx.update(|cx| super::init(&line(&["-notabbar"]), std::time::Instant::now(), None, cx));
         assert!(!shown(cx));
     }
 
@@ -435,6 +449,7 @@ mod tests {
             super::init(
                 &line(&["-titleAdd=\"my run\""]),
                 std::time::Instant::now(),
+                None,
                 cx,
             )
         });
@@ -495,7 +510,7 @@ mod tests {
         let file = path.to_string_lossy().into_owned();
         let mut all: Vec<&str> = args.to_vec();
         all.push(&file);
-        cx.update(|cx| super::init(&line(&all), now, cx));
+        cx.update(|cx| super::init(&line(&all), now, None, cx));
         let files = open_files(vec![path.to_path_buf()], window, cx);
         let named = vec![path.to_path_buf()];
         let launched = cx.spawn(async move |mut cx| {
@@ -647,7 +662,7 @@ mod tests {
             restored.to_string_lossy().into_owned(),
             fresh.to_string_lossy().into_owned(),
         );
-        cx.update(|cx| super::init(&line(&["-ro", &restored_arg, &fresh_arg]), now, cx));
+        cx.update(|cx| super::init(&line(&["-ro", &restored_arg, &fresh_arg]), now, None, cx));
         let named = vec![restored.clone(), fresh.clone()];
         let files = open_files(named.clone(), window, cx);
         let session = vec![restored.clone()];
@@ -688,7 +703,7 @@ mod tests {
         std::fs::write(&path, b"1\n2\n3\n").expect("the launch's file");
         let now = std::time::Instant::now();
         let arg = path.to_string_lossy().into_owned();
-        cx.update(|cx| super::init(&line(&["-n3", "-ro", &arg]), now, cx));
+        cx.update(|cx| super::init(&line(&["-n3", "-ro", &arg]), now, None, cx));
         let (files_tx, files) = futures::channel::oneshot::channel();
         let named = vec![path.clone()];
         let launched = cx.spawn(async move |mut cx| {
@@ -741,7 +756,7 @@ mod tests {
             .join("gone.txt");
         let now = std::time::Instant::now();
         let arg = gone.to_string_lossy().into_owned();
-        cx.update(|cx| super::init(&line(&["-n3", "-ro", &arg]), now, cx));
+        cx.update(|cx| super::init(&line(&["-n3", "-ro", &arg]), now, None, cx));
         let (files_tx, files) = futures::channel::oneshot::channel();
         files_tx.send(Vec::new()).ok();
         let named = vec![gone];

@@ -12,7 +12,7 @@ const START_LIMIT: Duration = Duration::from_secs(60);
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let (request, launch) = match tessera_cli::parse(&args, &cwd) {
+    let (mut request, mut launch) = match tessera_cli::parse(&args, &cwd) {
         Ok(Parsed::Request(request, launch)) => (request, launch),
         Ok(Parsed::Stdin) => match tessera_cli::read_stdin(std::io::stdin().lock()) {
             Ok(bytes) => (Request::Untitled { bytes }, Launch::default()),
@@ -30,20 +30,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // An app this CLI starts opens the request's files from its own command line, so the CLI
-    // then only waits on that launch (`tessera_cli::after_start`).
-    let mut started = false;
     let result = tessera_cli::socket_path()
         .and_then(|path| {
             let start = || {
-                started = true;
+                tessera_cli::mark_startup(&mut request, &mut launch);
                 start_app(launch)
             };
             tessera_cli::connect_or_start(&path, start, START_LIMIT)
         })
-        .and_then(|stream| {
-            tessera_cli::call(stream, &tessera_cli::after_start(request.clone(), started))
-        });
+        .and_then(|stream| tessera_cli::call(stream, &request));
     match result {
         Ok(reply) => {
             if let Some(error) = reply.error {

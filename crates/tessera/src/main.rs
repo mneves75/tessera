@@ -125,7 +125,9 @@ fn main() -> anyhow::Result<()> {
 
     // Notepad++'s options (`-multiInst`, `-nosession`, `-n`, `-c`, `-l`, `-settingsDir=`) are
     // read, never opened as files (VIEW-INST-1).
-    let command_line = npp_core::command_line::parse(std::env::args().skip(1));
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let startup_id = tessera_cli::take_startup_id(&mut args);
+    let command_line = npp_core::command_line::parse(args);
     // Before anything reads a Zed path (ADR 0011).
     let Folders {
         data: data_dir,
@@ -160,7 +162,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     app.run(move |cx| {
-        commands::launch_flags::init(&command_line, started, cx);
+        commands::launch_flags::init(&command_line, started, startup_id, cx);
         if let Some(message) = invalid_settings_dir {
             log::error!("{message}");
             cx.set_global(InvalidSettingsDir(message));
@@ -344,7 +346,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 Err(error) => {
                     log::error!("open failed: {error:#}");
-                    commands::launch_flags::end_launch(cx);
+                    commands::launch_flags::fail_launch(format!("open failed: {error:#}"), cx);
                 }
             }
         })
@@ -1505,7 +1507,7 @@ mod tests {
         let shown = |args: &[&str], cx: &mut gpui::TestAppContext| {
             let line = npp_core::command_line::parse(args.iter().map(|arg| arg.to_string()));
             cx.update(|cx| {
-                crate::commands::launch_flags::init(&line, std::time::Instant::now(), cx);
+                crate::commands::launch_flags::init(&line, std::time::Instant::now(), None, cx);
                 super::window_options(None, cx).show
             })
         };

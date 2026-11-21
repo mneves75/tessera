@@ -2845,7 +2845,7 @@ async fn launched_with(
     install(&real.join("plugins"), &binary);
     let line = npp_core::command_line::parse(args.iter().map(|arg| arg.to_string()));
     cx.update(|cx| {
-        crate::commands::launch_flags::init(&line, Instant::now(), cx);
+        crate::commands::launch_flags::init(&line, Instant::now(), None, cx);
         init(real.join("plugins"), real.join("store"), cx);
         cx.update_global::<Plugins, _>(|plugins, _| {
             plugins.login_path = Some(None);

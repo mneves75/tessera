@@ -18,7 +18,7 @@ use workspace::{AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible};
 
 /// How often `wait` looks whether its documents are still open.
 const WAIT_POLL: Duration = Duration::from_millis(200);
-/// How often `launched` looks whether the launch has opened its files.
+/// How often the originating CLI request checks for the result of its launch.
 const LAUNCH_POLL: Duration = Duration::from_millis(50);
 /// Notepad++'s default tab size, which `SCI_FINDCOLUMN` counts a tab to.
 pub(crate) const TAB: usize = 4;
@@ -136,6 +136,27 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             no_session,
             params,
         } => {
+            if params.startup_id.is_some()
+                && cx.update(|cx| {
+                    params.startup_id.as_deref() == crate::commands::launch_flags::startup_id(cx)
+                })
+            {
+                let result = loop {
+                    if let Some(result) = cx.update(|cx| crate::commands::launch_flags::opened(cx))
+                    {
+                        break result;
+                    }
+                    cx.background_executor().timer(LAUNCH_POLL).await;
+                };
+                let names = match result {
+                    Ok(names) => names,
+                    Err(error) => return Reply::refused(error),
+                };
+                if wait {
+                    until_closed(&names, cx).await;
+                }
+                return Reply::default();
+            }
             // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files or a plugin
             // message (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`,
             // and every running plugin gets the message (`:930-937`).
@@ -213,19 +234,6 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                         .filter_map(|buffer| abs_path(&buffer, cx))
                         .collect()
                 });
-                until_closed(&names, cx).await;
-            }
-            Reply::default()
-        }
-        // The CLI started this app with the open's command line, which the launch opens.
-        Request::Launched { wait } => {
-            let names = loop {
-                if let Some(names) = cx.update(|cx| crate::commands::launch_flags::opened(cx)) {
-                    break names;
-                }
-                cx.background_executor().timer(LAUNCH_POLL).await;
-            };
-            if wait {
                 until_closed(&names, cx).await;
             }
             Reply::default()
@@ -938,6 +946,53 @@ mod tests {
         assert!(r.error.is_some(), "{} is refused", missing.name);
     }
 
+    #[gpui::test]
+    async fn an_open_is_delivered_when_the_socket_belongs_to_another_launch(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().canonicalize().unwrap().join("second.txt");
+        std::fs::write(&file, "second invocation\n").unwrap();
+        let mut request = open_request(vec![file.clone()]);
+        tessera_cli::mark_startup(&mut request, &mut Default::default());
+        let now = std::time::Instant::now();
+        cx.update(|cx| {
+            crate::commands::launch_flags::init(&Default::default(), now, Some("first".into()), cx);
+        });
+        let task = cx.spawn(async move |mut cx| handle(request, app_state, &mut cx).await);
+        assert!(finish(task, cx).await.error.is_none());
+        assert!(cx.update(|cx| {
+            open_documents(cx)
+                .iter()
+                .any(|(name, _)| Path::new(name) == file)
+        }));
+    }
+
+    #[gpui::test]
+    async fn an_open_reports_a_first_window_failure(cx: &mut TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let now = std::time::Instant::now();
+        let mut request = open_request(vec![]);
+        let mut launch = tessera_cli::Launch::default();
+        tessera_cli::mark_startup(&mut request, &mut launch);
+        let startup_id = tessera_cli::take_startup_id(&mut launch.args);
+        cx.update(|cx| {
+            crate::commands::launch_flags::init(&Default::default(), now, startup_id, cx)
+        });
+        let (_, files) = futures::channel::oneshot::channel();
+        let task = cx.spawn(async move |mut cx| {
+            crate::commands::launch_flags::after_launch(now, now, vec![], files, vec![], &mut cx)
+                .await;
+            handle(request, app_state, &mut cx).await
+        });
+        cx.run_until_parked();
+        assert!(
+            task.await.error.is_some(),
+            "no first window must be reported as a failure"
+        );
+    }
+
     /// Which step of the launch the CLI's request comes at, one per iteration of the test below.
     static REQUEST_STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     const REQUEST_STEPS: [usize; 10] = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55];
@@ -968,26 +1023,28 @@ mod tests {
             format!("-qt={QUOTE}"),
             file.display().to_string(),
         ];
-        let tessera_cli::Parsed::Request(request, launch) =
+        let tessera_cli::Parsed::Request(mut request, mut launch) =
             tessera_cli::parse(&given, folder.path()).expect("parses")
         else {
             panic!("an open");
         };
+        tessera_cli::mark_startup(&mut request, &mut launch);
         let started = tessera_cli::start_command(
             launch,
             Path::new("/x/tessera-cli"),
             Some("/x/tessera".into()),
         );
-        let argv = started
+        let mut argv: Vec<_> = started
             .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned());
-        let request = tessera_cli::after_start(request, true);
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
 
         // The app, as `main` launches it.
+        let startup_id = tessera_cli::take_startup_id(&mut argv);
         let line = npp_core::command_line::parse(argv);
         let now = std::time::Instant::now();
         cx.update(|cx| {
-            crate::commands::launch_flags::init(&line, now, cx);
+            crate::commands::launch_flags::init(&line, now, startup_id, cx);
             crate::command_line::init(&line, cx);
         });
         let paths = crate::launch_paths(&line.files, folder.path());
