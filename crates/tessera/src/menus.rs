@@ -95,6 +95,9 @@ pub struct MenuState {
     pub two_views: bool,
     /// Synchronize Across Views, Vertical and Horizontal Scrolling's checks (VIEW-SYNC-1).
     pub sync: [bool; 3],
+    /// Change history is off until the next session (`stopActionUntilNextSession`,
+    /// `NppBigSwitch.cpp:3625`): its three Search items are greyed.
+    pub change_history_stopped: bool,
     /// The active document is monitored (VIEW-MON-1, Notepad_plus.cpp:2810).
     pub monitoring: bool,
     /// The Language menu's item for the active document, checked (LANG-MENU-3).
@@ -130,7 +133,8 @@ pub struct MenuState {
 impl MenuState {
     /// An item the state greys out: the macro items by the recording (`checkMacroState`,
     /// `Notepad_plus.cpp:2838-2846`), the sync items with one view (`checkSyncState`,
-    /// `:2864-2866`), and the document's (`npp_core::menu_state::greys`, CMD-STATE-1).
+    /// `:2864-2866`), Change History's once it is off for the session
+    /// (`NppBigSwitch.cpp:3655-3657`), and the document's (`npp_core::menu_state::greys`, CMD-STATE-1).
     pub(crate) fn greys(&self, name: &str) -> bool {
         match name {
             "IDM_MACRO_STARTRECORDINGMACRO" => self.recording,
@@ -142,6 +146,7 @@ impl MenuState {
                 !((self.has_macro && !self.recording) || !self.macros.is_empty())
             }
             "IDM_VIEW_ZOOM_SYNC" | "IDM_VIEW_SYNSCROLLV" | "IDM_VIEW_SYNSCROLLH" => !self.two_views,
+            name if menu_state::CHANGE_HISTORY_ITEMS.contains(&name) => self.change_history_stopped,
             _ => self
                 .document
                 .as_ref()
@@ -205,6 +210,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         symbols: [false, false, false, false, true, false],
         two_views: workspace.panes().len() >= 2,
         sync: [false; 3],
+        change_history_stopped: false,
         monitoring: workspace
             .active_item_as::<Editor>(cx)
             .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
@@ -292,7 +298,7 @@ fn read_only(editor: &gpui::Entity<Editor>, cx: &App) -> bool {
 
 /// The part of the state the caret, the selection and the edits change (`SCN_UPDATEUI`), with
 /// Paste's `can_paste`, which [`watch_selections`] carries over rather than asks the pasteboard
-/// on every caret move.
+/// on every caret move, unless the pasteboard's change count moved.
 fn editor_part(editor: &gpui::Entity<Editor>, can_paste: bool, cx: &App) -> menu_state::Editor {
     let read = editor.read(cx);
     let buffer = read.buffer().read(cx).as_singleton();
@@ -313,6 +319,7 @@ fn editor_part(editor: &gpui::Entity<Editor>, can_paste: bool, cx: &App) -> menu
         can_undo: history(false),
         can_redo: history(true),
         wrapped: !matches!(read.soft_wrap_mode(cx), editor::SoftWrap::None),
+        brace_matched: crate::matching::matched(editor.entity_id(), cx),
     }
 }
 
@@ -348,6 +355,35 @@ fn pasteboard_has_text(_: &App) -> bool {
 fn pasteboard_has_text(cx: &App) -> bool {
     cx.read_from_clipboard()
         .is_some_and(|item| item.text().is_some())
+}
+
+/// The pasteboard's `changeCount`, which any application's copy raises: macOS sends no
+/// `WM_CLIPBOARDUPDATE`, so the caret path compares it, an integer read, before it asks the types
+/// again.
+#[cfg(not(test))]
+fn pasteboard_change_count(_: &App) -> isize {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    // SAFETY: `+[NSPasteboard generalPasteboard]` takes no argument and returns the shared
+    // pasteboard or nil; `changeCount` takes none and returns an NSInteger.
+    unsafe {
+        let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        if pasteboard.is_null() {
+            return 0;
+        }
+        msg_send![pasteboard, changeCount]
+    }
+}
+
+/// GPUI's test clipboard keeps no change count; its text stands in for one.
+#[cfg(test)]
+fn pasteboard_change_count(cx: &App) -> isize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .hash(&mut hasher);
+    hasher.finish() as isize
 }
 
 /// The panels shown in `workspace`'s window and the Define your language dialog, by command
@@ -423,6 +459,8 @@ fn line_copy_cut(cx: &App) -> bool {
 /// the bar built, which the tests count.
 pub(crate) struct ShownMenus {
     state: MenuState,
+    /// The pasteboard's change count when Paste's state was last read.
+    pasteboard: isize,
     gathered: usize,
     built: usize,
 }
@@ -440,6 +478,7 @@ pub(crate) fn shown(cx: &App) -> Option<&MenuState> {
 /// Select comes through here.
 pub fn refresh(cx: &mut App) {
     cx.defer(|cx| {
+        let pasteboard = pasteboard_change_count(cx);
         let active = cx.active_window();
         let state = active
             .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
@@ -460,6 +499,7 @@ pub fn refresh(cx: &mut App) {
                     crate::commands::sync_checks(window.window_id(), cx)
                 });
                 state.recording = crate::commands::recording(cx);
+                state.change_history_stopped = crate::commands::change_history_stopped(cx);
                 state.has_macro = crate::commands::has_macro(cx);
                 state.symbols = [
                     crate::commands::space_and_tab_shown(cx),
@@ -497,13 +537,16 @@ pub fn refresh(cx: &mut App) {
             .try_global::<ShownMenus>()
             .is_some_and(|shown| shown.state == state)
         {
-            cx.global_mut::<ShownMenus>().gathered += 1;
+            let shown = cx.global_mut::<ShownMenus>();
+            shown.gathered += 1;
+            shown.pasteboard = pasteboard;
             return;
         }
         let lang = localization.and_then(|l| l.translation());
         cx.set_menus(app_menus(&state, lang));
         cx.set_global(ShownMenus {
             state,
+            pasteboard,
             gathered: gathered + 1,
             built: built + 1,
         });
@@ -621,8 +664,9 @@ pub fn watch_selections(cx: &mut App) {
 }
 
 /// [`watch_selections`]' caret path: once the event's effects are done, `editor`, when it is the
-/// front window's active editor, is read alone and compared with the shown state.
-fn editor_changed(editor: gpui::Entity<Editor>, cx: &mut App) {
+/// front window's active editor, is read alone and compared with the shown state. The brace scan
+/// calls it too when its match changes (`matching::matched`), as it may finish after this read.
+pub(crate) fn editor_changed(editor: gpui::Entity<Editor>, cx: &mut App) {
     cx.defer(move |cx| {
         let Some(document) = shown(cx).and_then(|state| state.document) else {
             return refresh(cx);
@@ -635,7 +679,16 @@ fn editor_changed(editor: gpui::Entity<Editor>, cx: &mut App) {
         if active.as_ref() != Some(&editor) {
             return;
         }
-        let part = editor_part(&editor, document.editor.can_paste, cx);
+        // `checkClipboard` asks for the clipboard's text on every `SCN_UPDATEUI`
+        // (`Notepad_plus.cpp:2732`): the types again only after a copy, here or elsewhere.
+        let pasteboard = pasteboard_change_count(cx);
+        let can_paste = if cx.global::<ShownMenus>().pasteboard == pasteboard {
+            document.editor.can_paste
+        } else {
+            cx.global_mut::<ShownMenus>().pasteboard = pasteboard;
+            !document.read_only && pasteboard_has_text(cx)
+        };
+        let part = editor_part(&editor, can_paste, cx);
         if part != document.editor {
             refresh(cx);
         }
@@ -2040,6 +2093,110 @@ mod tests {
         assert_eq!(built, before.1 + 1, "a selection rebuilds the bar");
         assert!(gathered > before.0);
         assert!(!greyed_in(&shown_state(cx), "IDM_EDIT_DELETE"));
+    }
+
+    /// CMD-STATE-1: Go to Matching Brace and Select All In-between are enabled only with the
+    /// caret beside a brace that has a match (`braceMatch`, `Notepad_plus.cpp:3246-3248`), the
+    /// brace before the caret first (`findMatchingBracePos`, `:3199-3213`).
+    #[gpui::test]
+    async fn the_brace_items_follow_the_caret(cx: &mut gpui::TestAppContext) {
+        use editor::MultiBufferOffset;
+        let (window, workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "(a) b [c\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let greyed_at = |at: usize, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(at)..MultiBufferOffset(at)])
+                });
+            });
+            let state = shown_state(cx);
+            let go = greyed_in(&state, "IDM_SEARCH_GOTOMATCHINGBRACE");
+            assert_eq!(go, greyed_in(&state, "IDM_SEARCH_SELECTMATCHINGBRACES"));
+            go
+        };
+        assert!(greyed_at(4, cx), "off a brace");
+        assert!(!greyed_at(3, cx), "after the closing brace");
+        assert!(greyed_at(5, cx), "off a brace again");
+        assert!(!greyed_at(0, cx), "before the opening brace");
+        assert!(greyed_at(7, cx), "an unmatched brace");
+    }
+
+    /// CMD-STATE-1: a copy made in another application while Tessera is in front enables Paste
+    /// at the next caret move, as `checkClipboard` on `SCN_UPDATEUI` does
+    /// (`Notepad_plus.cpp:2732`, `NppBigSwitch.cpp:2470-2474`); a caret move with the pasteboard
+    /// unchanged still rebuilds nothing.
+    #[gpui::test]
+    async fn a_copy_elsewhere_enables_paste_at_the_next_caret_move(cx: &mut gpui::TestAppContext) {
+        use editor::MultiBufferOffset;
+        let (window, workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "abc\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let caret = |at: usize, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(at)..MultiBufferOffset(at)])
+                });
+            });
+            shown_state(cx)
+        };
+        assert!(
+            greyed_in(&caret(1, cx), "IDM_EDIT_PASTE"),
+            "nothing to paste"
+        );
+        let built = cx.update(|_, cx| cx.global::<ShownMenus>().built);
+        caret(2, cx);
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<ShownMenus>().built),
+            built,
+            "an unchanged pasteboard"
+        );
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("p".into())));
+        assert!(
+            !greyed_in(&caret(3, cx), "IDM_EDIT_PASTE"),
+            "text copied elsewhere"
+        );
+    }
+
+    /// CMD-STATE-1: `isChangeHistoryEnabled="0"` greys Change History's three items, and turning
+    /// it back on leaves them greyed until the next session (`stopActionUntilNextSession`,
+    /// `NppBigSwitch.cpp:3625-3658`).
+    #[gpui::test]
+    async fn change_history_off_greys_its_items_for_the_session(cx: &mut gpui::TestAppContext) {
+        let (window, _) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "ab\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let set = |value: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.global_mut::<crate::preferences::Preferences>().change(
+                    "ScintillaPrimaryView",
+                    Some("isChangeHistoryEnabled"),
+                    value,
+                );
+                crate::preferences::apply(cx);
+            });
+            shown_state(cx)
+        };
+        let state = set("2", cx);
+        for name in menu_state::CHANGE_HISTORY_ITEMS {
+            assert!(!greyed_in(&state, name), "{name} with the indicator on");
+        }
+        let state = set("0", cx);
+        for name in menu_state::CHANGE_HISTORY_ITEMS {
+            assert!(greyed_in(&state, name), "{name} with both off");
+        }
+        let state = set("3", cx);
+        for name in menu_state::CHANGE_HISTORY_ITEMS {
+            assert!(greyed_in(&state, name), "{name} until the next session");
+        }
     }
 
     /// CMD-CHECK-1: the check marks Notepad++ sets with `checkMenuItem` follow Tessera's state:

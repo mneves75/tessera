@@ -85,6 +85,8 @@ its action's handler, and keeps its check mark.
 | Paste | read-only, or no text on the pasteboard (`SCI_CANPASTE`, `Editor.cxx:2414-2416`, `ScintillaWin.cxx:3031-3035`) | `:2732` |
 | Delete, the eight Convert Case items | nothing selected | `:2733-2741` |
 | Redact Selection | read-only, or nothing selected | `:2742-2745` |
+| Go to Matching Brace, Select All In-between Matching Braces | the caret is not beside a brace with a match, the brace before it first (`findMatchingBracePos`, `:3186-3216`) | `braceMatch`, `:3245-3248`, on `SCN_UPDATEUI` (`NppNotification.cpp:469`) |
+| Go to Next Change, Go to Previous Change, Clear All Changes | from the moment `isChangeHistoryEnabled` turns both the margin and the indicator off (0) until the next session (`stopActionUntilNextSession`, `NppBigSwitch.cpp:3625`, `:3641-3647`), at startup (`Notepad_plus_Window.cpp:343`) or from Preferences (`preferenceDlg.cpp:3240`, `:3272`) | `NPPM_INTERNAL_ENABLECHANGEHISTORY`, `NppBigSwitch.cpp:3655-3657` |
 | Synchronize Vertical / Horizontal Scrolling, Zoom Sync | one view | `checkSyncState`, `:2864-2866` |
 | Start / Stop Recording, Playback, Save Current Recorded Macro, Run a Macro Multiple Times | by the recording | `checkMacroState`, `:2838-2846` |
 
@@ -92,22 +94,30 @@ its action's handler, and keeps its check mark.
 `NppBigSwitch.cpp:2470-2474`), on buffer activation and save (`checkDocState`,
 `Notepad_plus.cpp:7043`, `NppIO.cpp:1898`, `:1989`) and on a read-only change
 (`Notepad_plus.cpp:6944-6948`). Tessera: a caret move, a selection or an edit reads the active
-editor's part alone (`menu_state::Editor`: the selection, undo, redo, word wrap) and rebuilds the
-bar only when it changed (`menus::editor_changed`), so a caret move that changes nothing gathers
-nothing and builds nothing; a save, the dirty flag, the read-only flag, the file, tabs, panes,
-docks, window activation and every command through the funnel rebuild it whole, and only when the
-whole state changed. Paste reads the pasteboard's types, never its text, on a whole rebuild, which
-window activation and every funnel command (Copy included) make. Tests
-`the_document_greys_the_menu_bar`, `a_caret_move_rebuilds_nothing`, the `npp_core::menu_state`
-tests.
+editor's part alone (`menu_state::Editor`: the selection, undo, redo, word wrap, the brace match
+`matching.rs` records on its own scan, which also rechecks the bar when the match changes) and
+rebuilds the bar only when it changed (`menus::editor_changed`), so a caret move that changes
+nothing gathers nothing and builds nothing; a save, the dirty flag, the read-only flag, the file,
+tabs, panes, docks, window activation and every command through the funnel rebuild it whole, and
+only when the whole state changed. Paste reads the pasteboard's types, never its text, on a whole
+rebuild, which window activation and every funnel command (Copy included) make, and on the caret
+path once the pasteboard's `changeCount` moved since it last read them: macOS sends no
+`WM_CLIPBOARDUPDATE`, and `checkClipboard` asks on every `SCN_UPDATEUI` (`Notepad_plus.cpp:2732`),
+so a copy made in another application while Tessera is in front shows at the next caret move. Tests
+`the_document_greys_the_menu_bar`, `a_caret_move_rebuilds_nothing`,
+`the_brace_items_follow_the_caret`, `change_history_off_greys_its_items_for_the_session`,
+`a_copy_elsewhere_enables_paste_at_the_next_caret_move`, the `npp_core::menu_state` tests.
 
 Deviations: Zed keeps one read-only flag, so Read-Only is not greyed for a system read-only file
 (`:2776`); Copy is not kept enabled for the Find window's field (`allowCopyAction`, `:2722-2727`);
-Go to Matching Brace and Select All In-between are not greyed off a brace (`braceMatch`,
-`:3247-3248`), the brace scan living in `matching.rs`; Change History's three items are not greyed
-with both change-history displays off (`NppBigSwitch.cpp:3655-3657`), and ANSI is not greyed for
-a UTF-8 system code page (`Notepad_plus.cpp:727-731`), which has no macOS counterpart; a copy made
-in another application is seen when Tessera's window becomes active again.
+a document too large for brace matching (VIEW-LARGE-1) keeps the brace items enabled, where
+Notepad++ keeps whatever state they had (`braceMatch` returns before `enableCommand`,
+`:3222-3223`); Encode in ANSI and Convert to ANSI, which Notepad++ greys for good on a UTF-8 system
+code page (`Notepad_plus.cpp:726-731`), stay enabled because Tessera performs them in this Mac's
+ANSI code page (CFG-DEV-7, [05-encodings.md](05-encodings.md)); opening a menu rechecks nothing,
+since GPUI keeps its one `menuWillOpen` callback for itself
+(`gpui/src/platform/app_menu.rs:331-338` at v1.28.1) and fixes the items at `set_menus`, so a copy
+made elsewhere while a Tessera menu is open shows at the next caret move or activation.
 
 ## Checked items (CMD-CHECK-1)
 

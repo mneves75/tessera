@@ -22,6 +22,8 @@ pub struct Editor {
     pub can_redo: bool,
     /// Word wrap is on in the active view (`checkMenuItem(IDM_VIEW_WRAP, …)`, `:5381`).
     pub wrapped: bool,
+    /// The caret is beside a brace that has a match (`braceMatch`, `Notepad_plus.cpp:3246`).
+    pub brace_matched: bool,
 }
 
 /// What the menu bar reads of the active document.
@@ -128,8 +130,26 @@ pub fn greys(name: &str, document: &Document) -> bool {
         | "IDM_EDIT_INVERTCASE"
         | "IDM_EDIT_RANDOMCASE" => !e.selection,
         "IDM_EDIT_REDACT_SELECTION" => d.read_only || !e.selection,
+        // `braceMatch`, `:3246-3248`: off a brace, or beside one with no match.
+        "IDM_SEARCH_GOTOMATCHINGBRACE" | "IDM_SEARCH_SELECTMATCHINGBRACES" => !e.brace_matched,
         _ => false,
     }
+}
+
+/// Search › Change History's three items, which `NPPM_INTERNAL_ENABLECHANGEHISTORY` greys once
+/// `isChangeHistoryEnabled` (as `config::Config` reads it, `Parameters.cpp:7163-7210`) has both
+/// the margin and the indicator off, and never enables again in the session
+/// (`stopActionUntilNextSession`, `NppBigSwitch.cpp:3625`, `:3641-3658`).
+pub const CHANGE_HISTORY_ITEMS: [&str; 3] = [
+    "IDM_SEARCH_CHANGED_NEXT",
+    "IDM_SEARCH_CHANGED_PREV",
+    "IDM_SEARCH_CLEAR_CHANGE_HISTORY",
+];
+
+/// Whether `isChangeHistoryEnabled`'s value turns change history off for the session: 0 is
+/// `changeHistoryState::disable`; 1 to 3 keep the margin, the indicator or both.
+pub fn change_history_stops(is_change_history_enabled: &str) -> bool {
+    is_change_history_enabled == "0"
 }
 
 /// The check mark the menu item `name` carries for `document`; `None` for an item whose mark is
@@ -288,6 +308,32 @@ mod tests {
         d.editor.selection = false;
         d.editor.line_copy_cut = true;
         assert!(!greys("IDM_EDIT_CUT", &d), "line copy and cut");
+    }
+
+    /// CMD-STATE-1: `braceMatch` (`Notepad_plus.cpp:3246-3248`) greys Go to Matching Brace and
+    /// Select All In-between unless the caret is beside a brace with a match.
+    #[test]
+    fn brace_items_follow_the_match() {
+        let mut d = on_disk();
+        for name in [
+            "IDM_SEARCH_GOTOMATCHINGBRACE",
+            "IDM_SEARCH_SELECTMATCHINGBRACES",
+        ] {
+            assert!(greys(name, &d), "{name} off a brace");
+            d.editor.brace_matched = true;
+            assert!(!greys(name, &d), "{name} at a matched brace");
+            d.editor.brace_matched = false;
+        }
+    }
+
+    /// CMD-STATE-1: change history is off for the session at `isChangeHistoryEnabled="0"` only
+    /// (`NppBigSwitch.cpp:3629-3647`).
+    #[test]
+    fn change_history_stops_with_both_displays_off() {
+        assert!(change_history_stops("0"));
+        for value in ["1", "2", "3"] {
+            assert!(!change_history_stops(value), "{value}");
+        }
     }
 
     /// CMD-CHECK-1: the Encoding menu's radio mark (`checkUnicodeMenuItems`, `:5406-5457`).
