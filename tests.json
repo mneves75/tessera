@@ -1,7 +1,7 @@
 {
-  "commit": "7b91c6550329fd4115cd123907ec22a28755e695",
+  "commit": "e0d070b8c93b758d809cf038bb8140a6dece1954",
   "dirtyTree": false,
-  "ranAt": "2026-11-21T17:06:24Z",
+  "ranAt": "2026-11-21T17:30:18Z",
   "checks": [
     {
       "name": "fmt",
@@ -12,20 +12,20 @@
     {
       "name": "clippy",
       "status": "pass",
-      "seconds": 3,
-      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.85s"
+      "seconds": 27,
+      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 26.73s"
     },
     {
       "name": "test",
       "status": "pass",
-      "seconds": 328,
+      "seconds": 461,
       "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
     },
     {
       "name": "release-build",
       "status": "pass",
-      "seconds": 2,
-      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 1.56s"
+      "seconds": 4,
+      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 3.85s"
     },
     {
       "name": "menu-table",
@@ -60,13 +60,13 @@
     {
       "name": "vendor-zed",
       "status": "pass",
-      "seconds": 4,
+      "seconds": 5,
       "last": "vendor/zed/workspace matches Zed v1.28.1 (e8bc16a) plus workspace.patch"
     },
     {
       "name": "vendor-zed-test",
       "status": "pass",
-      "seconds": 34,
+      "seconds": 28,
       "last": "OK"
     },
     {
@@ -78,13 +78,13 @@
     {
       "name": "scripts",
       "status": "pass",
-      "seconds": 2,
+      "seconds": 4,
       "last": "OK"
     },
     {
       "name": "apple-tests",
       "status": "pass",
-      "seconds": 1,
+      "seconds": 0,
       "last": "ok  the service name is the one Info.plist.in declares"
     },
     {
@@ -96,13 +96,13 @@
     {
       "name": "app",
       "status": "pass",
-      "seconds": 9,
+      "seconds": 11,
       "last": "built /Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/buildroot-ve/app/Tessera.app"
     },
     {
       "name": "archive",
       "status": "pass",
-      "seconds": 116,
+      "seconds": 104,
       "last": "diff-check             pass  "
     },
     {
@@ -114,12 +114,55 @@
   ],
   "command": "./init.sh --app --archive --advisories",
   "workspaceTests": {
-    "passed": 1845,
+    "passed": 1840,
     "failed": 0,
     "ignored": 6
   },
+  "pruning": {
+    "baselineRustPassed": 1845,
+    "rustTestsRemoved": 5,
+    "appleChecksRemoved": 1,
+    "pythonTestsRemoved": 1,
+    "duplicateInputsRemoved": 1,
+    "redundantAssertionsRemoved": 2
+  },
   "appExecutableSha256": {
-    "tessera": "7a6f2b8f16cc7a486b5e15500c735efa11afb044bd7e8ddc74978c4ddbe6b4d9",
+    "tessera": "4e19e7b591a9b76540a92530f75932e1cf23dc61a2c52210a321b663e31c6217",
     "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
+  },
+  "liveVerification": {
+    "status": "blocked",
+    "passed": [
+      2,
+      9,
+      12,
+      13
+    ],
+    "blocked": [
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      10,
+      11
+    ],
+    "reason": "The macOS console remained locked. The candidate was signed and inspected from a separate bundle built at the same commit.",
+    "appExecutableSha256": {
+      "tessera": "e78c607218d41293d83e4caf563a91d801e88faf94833156234b2312e1b9706f",
+      "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
+    },
+    "evidence": "/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/verification-evidence/e0d070b-d213iyz/verdict.md"
+  },
+  "releaseGate": {
+    "status": "pending",
+    "preflight": "SEC-18 open",
+    "rustsecAdvisoryDb": "55e1c3dfbd834237a05bbbf7b50ba3b5be27b662"
+  },
+  "focusedKeeper": {
+    "status": "pending",
+    "reason": "The duplicate-name guard follow-up needs an exact run with sufficient free disk space."
   }
 }

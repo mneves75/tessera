@@ -1786,9 +1786,13 @@ async fn every_ordering_after_the_panel_keeps_the_one_rule(cx: &mut TestAppConte
         "save of a deleted file",
         "eviction of a read waiting for its buffer",
     ] {
-        assert!(
-            scenarios.iter().any(|scenario| scenario.name == name),
-            "missing regression scenario: {name}"
+        assert_eq!(
+            scenarios
+                .iter()
+                .filter(|scenario| scenario.name == name)
+                .count(),
+            1,
+            "regression scenario must appear exactly once: {name}"
         );
     }
     check(scenarios, cx);

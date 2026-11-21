@@ -234,7 +234,11 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
 - [x] Apply the seven test removals, one duplicate fixture removal and two redundant
   assertion removals listed below, with the owner's approval. The Quick Look and App Intents
   harness passed all eight remaining checks.
-- [ ] Rerun all retained tests on the pruned candidate.
+- [x] Rerun all retained tests on clean `e0d070b`. All 18 checks passed, with 1,840 Rust tests
+  passed, zero failed and six ignored. The five fewer Rust passes account for the approved cuts.
+- [ ] Rerun the focused Save As checker after restoring its exact-once fixture-name guard.
+  A follow-up compile was canceled after it started rebuilding dependencies. Free space on
+  the internal disk then fell below the 20 GB build threshold.
 - [ ] Run all 13 live criteria on the final build and audit the frozen release tree. The provisional
   builds passed File > New tab placement and Document List keyboard navigation after clicking
   the active row. The latter also preserved both fixture files byte for byte.
@@ -243,6 +247,16 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
 The owner approved the SEC-23 AI spend and rate cap waiver on 2026-11-21 for this release on
 his Mac. Tessera uses the account and model provider configured in pi. The waiver expires
 before distribution beyond his Mac or publication of the repository.
+
+The fresh independent check of `e0d070b` passed editing, the CLI, no unrequested network,
+and preservation of Zed state. The locked console left nine criteria blocked. Both packages
+passed strict deep code signing and contained the same executable bytes before their signatures.
+For the complete verdict and executable hashes, see `tests.json`.
+
+The independent security preflight left SEC-18 open. A user-invoked Run command can write
+program output to the default log, and plugin file grants have no historical audit trail.
+No credential disclosure was observed. The offline advisory database matched RustSec's current
+commit at the preflight check.
 
 ### Test pruning candidates before edits
 
