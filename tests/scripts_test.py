@@ -9,6 +9,25 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
+TOOLCHAIN = next(
+    line.split('"')[1]
+    for line in (REPO / "rust-toolchain.toml").read_text().splitlines()
+    if line.startswith("channel")
+)
+
+
+def stub(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+
+
+def pinned_rustc(root):
+    """A fake `rustup` whose `which --toolchain` answers with a fake pinned rustc."""
+    rustc = root / "toolchain" / "bin" / "rustc"
+    stub(rustc, f'echo "rustc {TOOLCHAIN} (stub)"')
+    stub(root / "bin" / "rustup", f'case "$1" in which) echo "{rustc}";; esac; exit 0')
+    return rustc
 
 
 class ScriptReview(unittest.TestCase):
@@ -18,8 +37,8 @@ class ScriptReview(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             # Isolate the runner's result handling from the cost/outcome of its checks.
+            pinned_rustc(root)
             for name, body in {
-                "rustup": "exit 0",
                 "python3": "exit 0",
                 "git": 'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac',
             }.items():
@@ -39,6 +58,35 @@ class ScriptReview(unittest.TestCase):
                 result.returncode, 0,
                 f"runner reported success without results: {result.stdout}\n{result.stderr}",
             )
+
+    def source_toolchain(self, root, script):
+        env = dict(os.environ)
+        env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+        env.pop("RUSTC", None)
+        return subprocess.run(
+            ["/bin/zsh", "-c", f'repo="{REPO}"; source tools/pinned_toolchain.zsh || exit 7; {script}'],
+            cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+        )
+
+    def test_the_pinned_rustc_comes_before_any_other(self):
+        # Homebrew's rustc came first on PATH, so `rustup run <pin> cargo` compiled with it.
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            rustc = pinned_rustc(root)
+            stub(root / "bin" / "rustc", 'echo "rustc 1.100.0 (Homebrew)"')
+            result = self.source_toolchain(root, 'rustc --version; print -r -- "$RUSTC"')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.splitlines(), [f"rustc {TOOLCHAIN} (stub)", str(rustc)]
+            )
+
+    def test_a_missing_pinned_toolchain_stops_the_script(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            stub(root / "bin" / "rustup", "exit 1")
+            result = self.source_toolchain(root, "exit 0")
+            self.assertEqual(result.returncode, 7, result.stdout)
+            self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
 
     def test_install_failure_restores_valid_app_with_existing_previous(self):
         # Execute the actual install block, changing only its destination to a fixture.

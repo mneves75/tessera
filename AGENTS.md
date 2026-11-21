@@ -25,11 +25,15 @@ the product, not a legacy concern.
 ## Commands
 
 Cargo runs through rustup with the pinned toolchain; Homebrew's `cargo` ignores
-`rust-toolchain.toml`. Build products stay outside the repository.
+`rust-toolchain.toml`. `rustup run` leaves `PATH` alone, so the pinned cargo would call Homebrew's
+`rustc` and `cargo-clippy`: `init.sh` and `build.sh` source `tools/pinned_toolchain.zsh`, and a
+shell running cargo by hand puts the pinned toolchain first, as below. Build products stay outside
+the repository.
 
 ```bash
 ./init.sh [--app] [--archive] [--json PATH] [--print-plan]  # every check; results in tests.json
 export CARGO_TARGET_DIR=~/Library/Developer/Tessera/cargo-target
+export RUSTC="$(rustup which --toolchain 1.98.1 rustc)" PATH="$(dirname "$(rustup which --toolchain 1.98.1 rustc)"):$PATH"
 rustup run 1.98.1 cargo test -p safe_save -p pi_rpc -p npp_core   # the pure crates, in seconds
 rustup run 1.98.1 cargo build -p tessera                          # the app: ~7 min cold, ~15 s after
 ./build.sh [--debug] [--install] [--open]   # Tessera.app under the build root; --install replaces ~/Applications/Tessera.app

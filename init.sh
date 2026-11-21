@@ -10,8 +10,8 @@
 #
 # TESSERA_BUILD_ROOT names the folder for build products and temporary files; it defaults to
 # ~/Library/Developer/Tessera. When it is set, the results default to $TESSERA_BUILD_ROOT/tests.json.
-# Cargo runs through rustup with the pinned toolchain (rust-toolchain.toml); Homebrew's cargo ignores
-# the pin.
+# Cargo, rustc, clippy and rustfmt are the pinned toolchain's (rust-toolchain.toml,
+# tools/pinned_toolchain.zsh); Homebrew's ignore the pin.
 #
 # Exit status: 0 when every check passed, 1 otherwise, 2 for a usage error.
 set -u
@@ -48,7 +48,7 @@ main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-di
 if [[ -z "${TESSERA_NPP_ORACLE:-}" && -n "$main_checkout" && -d "${main_checkout:h}/.scratch/upstream/npp" ]]; then
 	export TESSERA_NPP_ORACLE="${main_checkout:h}/.scratch/upstream/npp"
 fi
-toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")"
+source "$repo/tools/pinned_toolchain.zsh" || exit 1
 cargo=(rustup run "$toolchain" cargo)
 cd "$repo" || exit 1
 

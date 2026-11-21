@@ -49,7 +49,7 @@ fi
 repo="${0:A:h}"
 root="${TESSERA_BUILD_ROOT:-$HOME/Library/Developer/Tessera}"
 export CARGO_TARGET_DIR="$root/cargo-target"
-toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")"
+source "$repo/tools/pinned_toolchain.zsh"
 cd "$repo"
 
 if [[ "$profile" == "release" ]]; then
