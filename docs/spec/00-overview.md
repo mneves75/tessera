@@ -54,15 +54,15 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 Milestones M0–M9 are merged ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
 
 - [command-coverage.md](command-coverage.md): 475 of v8.9.9's 480 main-menu commands performed
-  (59 by a Zed action, 416 by Tessera). Left with reasons: View in IE, Text Direction RTL and LTR,
+  (58 by a Zed action, 417 by Tessera). Left with reasons: View in IE, Text Direction RTL and LTR,
   and the updater's two items.
 - [02-formats/config.md](02-formats/config.md) (CFG-FIELD-1): all 309 `config.xml` fields read
-  and written at v8.9.9's layout; 240 applied, 56 kept with no effect on macOS, 4 kept with no
-  effect yet, 9 kept for other reasons.
+  and written at v8.9.9's layout; 254 applied, 44 kept with no effect on macOS, 1 kept with no
+  effect yet, 10 kept for other reasons.
 - Notepad++'s own oracles run as tests (`TESSERA_NPP_ORACLE`): the FunctionList cases,
   UrlDetection, the xmlValidator schemas against the files Tessera writes, and the shipped model
   files' round trips ([14-conformance.md](14-conformance.md)).
-- Not yet: App Intents and Quick Look
+- App Intents and Quick Look ship in the bundle
   ([12-macos-integration.md](12-macos-integration.md)). The release's gaps are listed in
   `CHANGELOG.md` under Known gaps.
 
