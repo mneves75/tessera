@@ -9,14 +9,14 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 Milestones M1 to M9 of the [roadmap](docs/spec/15-roadmap.md) on top of 0.3.0's walking skeleton,
 merged on `feat/integration` with review rounds against Codex. Counts, from the generated docs:
 
-- Commands: 475 of Notepad++ v8.9.9's 480 main-menu commands are performed, 59 by a Zed action
-  and 416 by Tessera code that follows Notepad++'s source. 0.3.0 performed 46. The other 5 stay
+- Commands: 475 of Notepad++ v8.9.9's 480 main-menu commands are performed, 58 by a Zed action
+  and 417 by Tessera code that follows Notepad++'s source. 0.3.0 performed 46. The other 5 stay
   visible and disabled, each with its reason
   ([command-coverage.md](docs/spec/command-coverage.md); see Known gaps).
-- `config.xml`: Tessera reads and writes all 309 fields at v8.9.9's layout. 240 are applied,
-  56 are kept with no effect on macOS, 4 are kept with no effect yet, and 9 are kept for other
-  reasons: the updater's 4 rows, `HighLightNonHtmlZone`, `lightTabUseTheme`,
-  `shortcutsXmlHMAC` and the 2 search-engine rows
+- `config.xml`: Tessera reads and writes all 309 fields at v8.9.9's layout. 254 are applied,
+  44 are kept with no effect on macOS, 1 is kept with no effect yet, and 10 are kept for other
+  reasons: the updater's 4 rows, `HighLightNonHtmlZone`, `lightTabUseTheme`, `ToolBar`'s icon
+  set (Notepad++ draws `DarkMode`'s), `shortcutsXmlHMAC` and the 2 search-engine rows
   ([02-formats/config.md](docs/spec/02-formats/config.md), CFG-FIELD-1).
 
 ### Added
@@ -40,6 +40,9 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   Notepad++'s question first.
 - File > Rename, Save a Copy As, Move to Recycle Bin (the macOS Trash), Reload from Disk, Open in
   Default Viewer, Recent Files with its three commands, Move to and Open in New Instance.
+- `multiInst`: under "Always in multi-instance mode" a Finder or command-line open makes a new
+  window, and under "Open session in a new instance" a session loads in a new window when the
+  front one is not empty; each window stands for an instance (VIEW-INST-2).
 - A file whose extension is `sessionExt` opens as a session, and one with `workspaceExt` opens in
   Project Panel 1 (FILE-OPEN-EXT-1).
 - `addNewDocumentOnStartup`, `useContentAsTabName`, and the new document's `lang`, `udl` and
@@ -63,7 +66,7 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   long and customized, with `reverseDefaultOrder`), clipboard paths, Comment and Uncomment with
   the document language's symbols, Copy, Cut and Paste Binary Content, Paste HTML and RTF
   content, Read-Only Attribute in Windows (the owner write bit), Split Lines (at the edge column
-  when one is set), Multi-select All
+  when one is set, and where the lexer's style changes, EDIT-SPLIT-1), Multi-select All
   and Next, Begin/End Select, the Column Editor (its fields kept in `config.xml`).
 - Auto-completion from Notepad++'s `autoCompletion/` files: words, keywords, Function Completion
   and call tips, with `autoCAction`, `triggerFromNbChar`, `autoCIgnoreNumbers` and how Enter and
@@ -111,6 +114,17 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 - Full screen, Post-It, Distraction Free, Always on Top, Hide Lines, Fold and Unfold Level 1–8
   and Current Level (`enableFoldCmdToggable`), Summary, Window > Windows... and Sort By.
 - The status bar follows `config.xml`.
+- Notepad++'s toolbar along the top of each window, its buttons in its order, greyed and pressed
+  as their menu items, with `ToolBar` hide and `DarkMode`'s icon sets (VIEW-TOOLBAR-1); the
+  buttons `toolbarButtonsConf.xml` hides stay hidden (CFG-TOOLBAR-1).
+- The menu bar greys and checks items by the active document's state, as Notepad++'s
+  `checkDocState` does (CMD-STATE-1, CMD-CHECK-1).
+- `TabBar multiLine` wraps the tabs into rows, `TabBar vertical` stands them in a column beside
+  the document, and `borderWidth` leaves its gap around the editor (VIEW-TABBAR-1).
+- Ctrl+Tab and Ctrl+Shift+Tab switch documents, through Notepad++'s switcher when `TaskList` is
+  on, in last-use order under `MRU` (VIEW-SWITCH-1).
+- `AppPosition` places the first window, maximized or not, and quit writes it back; `-x` and
+  `-y` win over it (VIEW-POS-1).
 
 **Styles and languages**
 - Every language in Notepad++'s `langs.model.xml` is coloured by Notepad++'s Lexilla 5.5.5
@@ -130,6 +144,19 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 - Folder as Workspace moves, copies, renames and creates nothing; folders dropped from Finder
   become roots; `isFawSymlinkAllowed` off lists no symbolic link. Panels reopen at launch as they
   were.
+- Document List rows carry their status icon and path tooltip, groups fold, several rows can be
+  selected, and the right click shows Notepad++'s menus (DL-ICON-1, DL-MENU-1); Enter, Up and
+  Down work as there (DL-KEY-2).
+- Folder as Workspace's own entries: Open, Copy File Name, Find in Files..., Reveal in Finder,
+  Open in Terminal, the empty area's Add and Remove All (FAW-MENU-2), and Locate Current File
+  (FAW-LOCATE-1).
+- Project Panels: Move Up and Down, New and Reload Workspace, Save a Copy As, Modify File Path in
+  Notepad++'s dialog (PRJ-PATH-1), folds, drag and drop (PRJ-DND-1), missing files shown
+  invalid, and the keys Delete, Enter, F2 and ⌘↑/⌘↓ (PRJ-KEY-1). Hiding a panel with unsaved
+  edits asks to save it (PRJ-HIDE-1), and so does quit (PRJ-QUIT-1).
+- `config.xml`'s `<ProjectPanels>` workspaces load when a panel first shows and are written at
+  quit; a workspace opened as a file becomes panel 1's (PRJ-CONFIG-1..3).
+- The Function List keeps each document's search text and Sort across switches (FL-PANEL-2).
 
 **Macros and Run**
 - Macro recording and playback, Save Current Recorded Macro and Run a Macro Multiple Times;
@@ -163,7 +190,22 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 **macOS integration**
 - `tessera-cli`, bundled in Tessera.app, takes Notepad++'s command-line flags and talks to the
   running app over a 0600 user socket: open, list, goto, run, text and wait (MAC-CLI-1).
-  `-nosession` starts without the session.
+  `-nosession` starts without the session. `tessera -` opens standard input, up to 8 MiB, as an
+  unsaved untitled document. Tessera › Install Command Line Tool… links `tessera` where the user
+  picks, and the bundle ships the `tessera.1` man page.
+- Notepad++'s command-line flags, at launch and through `tessera-cli` (CLI-APP-1, CLI-TOOL-1):
+  folder and wildcard arguments (with `-r`), `-ro`, `-fullReadOnly`,
+  `-fullReadOnlySavingForbidden`, `-monitoringMode`, `-monitor`, `-openSession`,
+  `-openFoldersAsWorkspace`, `-udl=`, `-n`, `-c`, `-l` and `-p` per named file, `-x`, `-y`,
+  `-alwaysOnTop`, `-notabbar`, `-titleAdd=`, `-L`, `-noPlugin`, `-pluginMessage=`, `--help`,
+  `-loadingTime`, and `-export=functionList` and `-quickPrint`, which run hidden and quit.
+  `-systemtray` is read and ignored. An app `tessera-cli` starts gets every flag only a first
+  instance reads.
+- `-qn=`, `-qt=`, `-qf=` and `-qSpeed` type a quote into a new document, as Notepad++'s ghost
+  typing does (CLI-APP-3).
+- A Quick Look preview of Notepad++ session files (MAC-QL-1), App Intents "Open in Tessera" and
+  "New Tessera document with text" (MAC-INT-2), and the "New Tessera Document with Selection"
+  service (MAC-SVC-1).
 - `-settingsDir=<path>` makes that folder Notepad++'s settings tree for the run; a path that is
   no folder gets Notepad++'s "Invalid directory" message and the default folder.
 - A question before reopening after an interrupted launch (MAC-LAUNCH-1).
@@ -175,7 +217,13 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 
 **Build**
 - `init.sh` and `build.sh` compile with the pinned toolchain's own `rustc`, `cargo-clippy` and
-  `rustfmt` (`tools/pinned_toolchain.zsh`) and stop with the install command when it is missing.
+  `rustfmt` (`tools/pinned_toolchain.zsh`) and stop with the install command when it is missing,
+  under `set -e` too.
+- `init.sh --advisories` runs `cargo audit` offline against `.cargo/audit.toml`, whose ignored
+  advisories each have a verdict in `docs/security/dependency-advisories.md`.
+- `tools/build_apple.sh` builds and signs the Quick Look and App Intents extensions with
+  `swiftc`; `build.sh` checks the bundle (`tools/check_bundle.py`) and `init.sh` runs their Swift
+  tests (`tools/apple_tests.sh`).
 - Notepad++'s own test oracles run as tests: the FunctionList cases, UrlDetection, the
   xmlValidator schemas against the files Tessera writes, and round trips of the shipped model
   files (`TESSERA_NPP_ORACLE`).
@@ -188,8 +236,10 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 - Zed's search bar, key bindings, link finder, bracket highlight and selection highlight are
   replaced by Notepad++'s.
 - An EOL or encoding conversion is an unsaved edit, as in Notepad++; 0.3.0 saved it at once.
-- The File menu's closes, Quit and window close ask Notepad++'s questions in its words, through
-  Tessera's own close sequence (ADR 0015): Quit and window close ask `Save file "<path>" ?` about
+- Every close asks Notepad++'s questions in its words, through Tessera's own close sequence
+  (ADR 0015): File > Close, ⌘W, the tab's close button, middle click, double click and tab menu
+  ask `Save file "<path>" ?` with Yes, No and Cancel, and No never reloads (VIEW-CLOSE-1).
+  Quit and window close ask `Save file "<path>" ?` about
   each unsaved document, with Yes to all and No to all, before Zed's question, which then asks
   nothing. Yes on a read-only document is refused there too, with no Save As panel. Save All asks first when `SaveAllConfirm` says so.
   A window always holds a document (VIEW-CLOSE-1), and Zed's welcome page never shows.
@@ -200,6 +250,14 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   write onto a user file is refused.
 - No `git` process starts: Zed's git store tracks no repository (FAW-GIT-1). 0.3.0 still read an
   enclosing repository.
+- `quitOnEmpty` closes only the window whose last document closed, and quits from the last
+  window (VIEW-QUIT-1).
+- In snapshot mode, a quit that cannot trust a snapshot asks Notepad++'s `NoBackupDoSaveFile`
+  question in place of Zed's.
+- Quit's closes keep off the recent list exactly when `rememberLastSession` is on, as in
+  Notepad++, `-nosession` or not (FILE-RECENT-1).
+- Folder as Workspace's Reveal in Finder selects a folder in Finder too, in place of Zed's
+  Reveal in Finder; Notepad++ opens the folder itself.
 - Whitespace is hidden until View > Show Symbol turns it on, as Notepad++ starts.
 - Commands with several selections take them in the order they were made, and leave the
   selections where Notepad++ leaves them.
@@ -227,6 +285,20 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   names, and never leaves quit waiting.
 - Tag matching folds a long tag name once per search, not at every position, and never ends a
   name inside a multi-byte character.
+- Several files from the command line, File > Open or a drop open as tabs in the order given,
+  not sorted or in the order they finished loading (VIEW-OPEN-1).
+- With brace matching off (a large document's gate), no brace scan runs (EDIT-BRACE-1).
+- Hovering the tab of a huge one-line document reads only the peek's first 100 characters
+  (VIEW-PEEK-1).
+- The Function List's language table follows v8.9.9's 97 language types and 25 UDL slots, so
+  `escseq` and structured text find their rule files (FL-LOAD-2).
+- A new window no longer reopens the panels Zed's saved docks held; `DockingManager` alone
+  reopens them (PANEL-KEEP-1).
+- `-n`, `-c`, `-l` and `-p` apply to each named file once it has opened, not to whatever was
+  active after the session restore; `-p` counts an ANSI document's code-page bytes (CLI-APP-1).
+- `tessera-cli` takes a multibyte flag (`-é`) as an unknown one instead of crashing,
+  `tessera text` reaches an untitled document by its name, and an app it starts gets
+  `-openFoldersAsWorkspace` with its folders (CLI-TOOL-1).
 
 ### Security
 
@@ -248,8 +320,16 @@ The reviews of this release (Codex rounds 1–5; chapter 01's threat model) drov
 - **pi file permissions and caps.** pi's agent files are written through the private writer.
   pi's stdin records, its stderr lines and one answer's bytes are capped; an answer over the cap
   is dropped, never truncated.
-- **Backup permissions.** A backup takes its source's mode and group, never the umask's or an
-  older backup's; a missing backup folder is made owner-only.
+- **Backup permissions.** A backup takes its source's mode, group and ACL, set while the copy
+  is still owner-only, never the umask's or an older backup's; a missing backup folder is made
+  owner-only.
+- **No folder content runs.** Reveal in Finder never opens a folder, so a bundle folder in a
+  tree the user opened (`x.app`) is not launched (threat T1).
+- **Install Command Line Tool** writes only at the place the save panel picked and replaces only
+  that entry, never a folder or what a link points to.
+- **Dependency advisories.** Each RustSec advisory in `Cargo.lock` has a recorded verdict; none
+  is reachable. `SECURITY.md` and `docs/security/data-at-rest.md` describe the Rust app; the
+  latter is pending the owner's sign-off.
 - `tessera-cli run` performs only commands that stay inside the editor, so Exit is refused.
   `shortcuts.xml` is trusted by its HMAC in `config.xml`, and a command runs from bytes rechecked
   right before the run.
@@ -263,15 +343,18 @@ Commands left disabled, with their reasons (5 of 480):
 - ? > Update Tessera and Set Updater Proxy...: Notepad++'s updater is WinGUp (Windows); Tessera
   ships no updater and makes no unrequested network calls.
 
-`config.xml` rows kept with no effect on macOS (56):
+`config.xml` rows kept with no effect on macOS (44):
 
-- `ToolBar` (5 rows): Tessera has no toolbar.
+- `ToolBar` `fluentColor`, `fluentCustomColor`, `fluentMono` (3) and `DarkMode`'s six
+  `*TbFluent*` rows: they recolour Notepad++'s own Fluent icon images, which Tessera does not
+  ship.
+- `DarkMode` `darkTabIconSet` and `lightTabIconSet`: the tabs' status icon image lists.
+- `DarkMode` `customColorError` and `customColorLinkText`: they colour only Win32 controls
+  Tessera lacks.
 - `UserDefineDlg` (2): the UDL editor is a window, not a docked panel.
-- `AppPosition` (5): Zed restores window bounds itself.
-- `TrayIcon`, `TaskList`, `MRU`, `MenuBar` (1 each): no tray, no Ctrl+Tab switcher, and the menu
-  bar is the system's.
+- `TrayIcon`, `MenuBar` (1 each): no tray, and the menu bar is the system's.
 - `DialogFont` (2): dialogs use the system font.
-- `multiInst` (2): one instance, as a macOS app.
+- `multiInst pluginPanels`: a Tessera plugin runs in its own process and docks no panel.
 - `ColorPickerCustomColors` (16): the system colour panel keeps its own.
 - `virtualSpace`: Zed's carets are buffer positions and cannot lie past a line's end.
 - `npcNoInputC0`: typing never inserts a C0 character, since AppKit and GPUI send control keys
@@ -281,37 +364,44 @@ Commands left disabled, with their reasons (5 of 480):
   right of the Win32 menu bar.
 - `ScintillaPrimaryView disableAdvancedScrolling`, `borderEdge`, `smoothFont`: a Windows touchpad
   workaround, a Win32 frame style, and ClearType.
-- `DarkMode` (12 rows): the toolbar's icon look (8), the tabs' status icon sets (2), and
-  `customColorError` and `customColorLinkText`, which colour only Win32 controls Tessera lacks.
 
-`config.xml` rows kept with no effect yet (4):
+`config.xml` rows kept with no effect yet (1):
 
-- `TabBar vertical`: GPUI draws no turned text, and the pane would have to lay its tab bar
-  beside the document.
-- `TabBar multiLine`: Zed's tab bar is one row that scrolls sideways.
 - `MISC docPeekOnMap`: the Document Map is the active editor's own minimap and cannot show
   another document.
-- `ScintillaPrimaryView borderWidth`: Zed has no setting for a gap around the editor in its
-  pane.
 
-Rows that change nothing in Notepad++ either, or wait for the user:
+Rows that change nothing in Notepad++ either, or wait for the user (10):
 
 - `DarkMode lightTabUseTheme`: Notepad++ reads it only in dark mode.
 - `TagsMatchHighLight HighLightNonHtmlZone`: v8.9.9 reads and writes it, and nothing uses it.
+- `ToolBar`'s icon set: Notepad++ draws `DarkMode`'s icon set for its mode and only writes this
+  one at exit.
 - `noUpdate` (4 rows): never acted on; there is no updater.
+- `searchEngine` (2 rows): used only when the user runs Search on Internet.
+- `shortcutsXmlHMAC`: kept byte for byte for the `shortcuts.xml` check.
 
 Other gaps:
 
-- App Intents (MAC-INT-2) and Quick Look previews (MAC-QL-1) are deferred, with their reasons in
-  chapter 12.
-- `tessera-cli` does not read standard input as an untitled document, and installs no man page.
+- The toolbar's icons are Zed's where one matches, else a text label; custom `.ico` icons
+  (`ToolBarIcons icoFolderName`) are not loaded, since GPUI decodes an `.ico` with no size bound
+  Tessera can set. The toolbar is one row cut off at the window's edge, where Notepad++'s rebar
+  has a chevron.
+- Vertical tabs keep their labels upright: GPUI draws no turned text.
+- A system read-only file cannot be told apart from Tessera's read-only, so Read-Only is not
+  greyed for it; macOS menus cannot check a submenu, so the parents Notepad++ checks carry no
+  mark (CMD-STATE-1, CMD-CHECK-1).
+- The first window always opens on the primary display, since `AppPosition` names no display.
+- Under `multiInst`, Tessera writes one `session.xml` from every window, where Notepad++'s later
+  instances write none.
+- `-export=functionList` and `-quickPrint` run hidden, but the Dock still shows the app while
+  they run. `-qf=` reads at most 1 MiB of its file.
+- Quick Look, App Intents and the Services entry work only once Launch Services registers the
+  installed app; Tessera and its tests register nothing (ADR 0011).
 - The agent's `tessera_find` is a literal search by decision (ADR 0021).
 - Overlapping selections an indent makes are merged (Zed cannot hold them apart); Sort Lines In
-  Locale Order uses macOS's localized compare; Split Lines does not break at lexer style changes.
+  Locale Order uses macOS's localized compare.
 - `tabCompactLabelLen` under 4 keeps the first characters, where Windows may show dots
   (unverified on Windows).
-- The whole-tree review of the last round (Codex review 6, at 587b93b) and the fresh
-  verification of the built app have not finished.
 
 ## 0.3.0 — 2026-11-16
 

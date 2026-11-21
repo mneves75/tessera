@@ -24,11 +24,13 @@ command of v8.9.9's main menu, performed or shown disabled.
 The conformance oracle ([14-conformance.md](14-conformance.md)) is built during M1 and grows with
 each milestone.
 
-## State (2026-11-20)
+## State (2026-11-21)
 
 M0 shipped as 0.3.0 (tag v0.3.0, 031c829). M1–M9 are merged into `feat/integration` for 0.4.0,
-which is not released: Codex review 6 and the fresh verification of the built app are open
-(`progress.md`, the 0.4.0 run).
+which is not released; the release report records its review and verification. After 587b93b
+the fix rounds L to T, the improve waves, the macOS, CLI, panels and gaps waves, the Project
+Panels config, menu-state and open-order merges landed, up to f22d546
+([CHANGELOG.md](../../CHANGELOG.md)).
 
 | # | Merged into `feat/integration` | Left open |
 |---|---|---|
@@ -37,10 +39,10 @@ which is not released: Codex review 6 and the fresh verification of the built ap
 | M3 | e92965f; Find in Projects in 9951c26 | — |
 | M4 | de75af6; the UDL dialog in 4c2ad48 | — |
 | M5 | f1466ed, the command wave e9128fd, waves A–E (5b8338d … 3912fe4) | 5 of 480 commands left with reasons ([command-coverage.md](command-coverage.md)) |
-| M6 | c74394b, fixes 2e1b79c | — |
-| M7 | 51bbe6a; the remaining Preferences rows in tracks T1–T5 (5662e41 … 9951c26) | 4 `config.xml` fields kept with no effect yet, 56 with none on macOS ([02-formats/config.md](02-formats/config.md)) |
+| M6 | c74394b, fixes 2e1b79c; the panels waves 69c89b4 and c15569e; the Project Panels config 83d5df5 | — |
+| M7 | 51bbe6a; the remaining Preferences rows in tracks T1–T5 (5662e41 … 9951c26); the gaps waves a94c7cc and 4914400; menu-state 8a82481 | 1 `config.xml` field kept with no effect yet, 44 with none on macOS ([02-formats/config.md](02-formats/config.md)) |
 | M8 | 969469f | — |
-| M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) built in the macOS wave, proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
+| M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48; the macOS waves d0da22b and 4432cc1; the command-line waves b2b76a7, 3a2926c and 928d783 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) are built; they are proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
 
 This table records the merges, not a rerun of each milestone's exit checks. The whole tree's
 proof for 0.4.0 is `./init.sh --app` at the release commit, with the pinned compiler

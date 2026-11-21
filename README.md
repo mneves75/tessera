@@ -9,13 +9,13 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
 
 ## What it does today (0.4.0, unreleased)
 
-- **Commands:** 475 of Notepad++'s 480 main-menu commands are performed (59 by a Zed action, 416
+- **Commands:** 475 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 417
   by Tessera code that follows Notepad++'s source). The other 5 are shown disabled with their
   reasons: View in IE, Text Direction RTL and LTR, and the updater's two items
   ([command-coverage.md](docs/spec/command-coverage.md)).
-- **`config.xml`:** all 309 fields are read and written at v8.9.9's layout; 240 change what
-  Tessera does, 56 have no meaning on macOS, and 4 are kept with no effect yet
-  ([02-formats/config.md](docs/spec/02-formats/config.md)).
+- **`config.xml`:** all 309 fields are read and written at v8.9.9's layout; 254 change what
+  Tessera does, 44 have no meaning on macOS, 1 is kept with no effect yet, and 10 change nothing
+  in Notepad++ either or wait for the user ([02-formats/config.md](docs/spec/02-formats/config.md)).
 - **Files:** saves go through an atomic writer that never writes in place and is bound to the
   file that was read. Notepad++'s 46 code pages, its encoding detection, and CR-only or mixed
   line endings are kept byte for byte. Sessions, snapshots (off by default), backups,
@@ -23,14 +23,18 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
 - **Editing and search:** Notepad++'s Find window, Find in Files and Projects with its Boost regex
   code, marks, the results panel and the incremental bar; brace, tag and smart highlighting;
   auto-completion; macros, Run commands and the Shortcut Mapper.
+- **Window:** Notepad++'s toolbar, its menu bar greyed and checked by document state, multi-line
+  and vertical tabs, the Ctrl+Tab switcher, `AppPosition` and multi-instance windows.
 - **Languages and panels:** every language in Notepad++'s `langs.model.xml` coloured by its
   Lexilla, themes, the Style Configurator and user-defined languages; Function List, Document
   List, Document Map, Folder as Workspace, Project Panels, Clipboard History and the Character
   Panel; Preferences with its 24 pages, in any of Notepad++'s 95 nativeLang languages.
 - **Plugins** run out of process in a sandbox over a JSON-RPC protocol
   ([ADR 0020](docs/adr/0020-out-of-process-plugins.md)); Windows plugin DLLs do not load.
-- **macOS:** `tessera-cli` drives the running app over a user-only socket; the AI panel asks pi,
-  and an opt-in agent mode lets pi read and propose edits to open documents
+- **macOS:** the app and `tessera-cli` take Notepad++'s command-line flags, and `tessera-cli`
+  drives the running app over a user-only socket, standard input included; Quick Look previews
+  sessions, and App Intents and a Services entry open text in Tessera; the AI panel asks pi, and
+  an opt-in agent mode lets pi read and propose edits to open documents
   ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)).
 - Nothing reaches the network unless you ask pi or open a link.
 
