@@ -114,6 +114,7 @@ fn main() -> anyhow::Result<()> {
         .filter_level(log::LevelFilter::Info)
         .parse_default_env()
         .init();
+    raise_open_file_limit();
 
     // Notepad++'s options (`-multiInst`, `-nosession`, `-n`, `-c`, `-l`, `-settingsDir=`) are
     // read, never opened as files (VIEW-INST-1).
@@ -632,9 +633,65 @@ fn forbid_git_lazy_fetch() {
     unsafe { std::env::set_var("GIT_NO_LAZY_FETCH", "1") };
 }
 
+/// MAC-FD-1 (12-macos-integration.md): launchd starts an app with a soft limit of 256 open
+/// files; this raises it as Zed's own `main` does (`crates/zed/src/main.rs:303`).
+fn raise_open_file_limit() {
+    if let Err(error) = util::increase_open_file_limit() {
+        log::warn!("the open-file limit was not raised: {error:#}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    /// MAC-FD-1: launchd starts an app with a soft limit of 256 open files, and startup raises
+    /// it. The limit belongs to the process, and lowering it here would starve the tests running
+    /// beside this one, so the check runs in a child: this test binary, this test alone.
+    #[test]
+    fn startup_raises_the_open_file_limit() {
+        const CHILD: &str = "TESSERA_TEST_OPEN_FILE_LIMIT";
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "tests::startup_raises_the_open_file_limit",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .expect("the child runs");
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+        let limit = || {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` is a valid `rlimit` for the call to fill.
+            let got = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+            assert_eq!(got, 0);
+            limit
+        };
+        let mut lowered = limit();
+        lowered.rlim_cur = 256;
+        // SAFETY: `lowered` is a valid `rlimit`; only this child process is affected.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lowered) }, 0);
+        super::raise_open_file_limit();
+        let raised = limit();
+        assert!(
+            raised.rlim_cur >= lowered.rlim_max.min(10_240),
+            "soft limit {} after startup, hard limit {}",
+            raised.rlim_cur,
+            raised.rlim_max
+        );
+    }
 
     use settings::SettingsContent;
 

@@ -724,6 +724,10 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
 - Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
   asked first (`confirmReplaceInAllOpenDocs`, on), each open buffer once, whole, one Undo each,
   read-only ones skipped, nothing saved; status `Replace in Opened Files: …`.
+- Limit: the walk holds one open descriptor per folder it has entered until the search or
+  replace ends, so a tree with more folders than the open-file limit (10,240 after MAC-FD-1)
+  loses the folders past it; a folder that does not open is skipped, as Notepad++ skips one
+  `FindFirstFile` cannot list.
 - Tests: `npp_core/tests/files.rs` (`cp1252_file_is_found`, `replace_keeps_the_file_format`,
   `lossy_file_is_not_rewritten`) and `find_in_files::tests::*` (`filters_exclude`,
   `cp1252_file_is_found`, `replace_writes_through_safe_save`, `lossy_file_is_not_rewritten`).

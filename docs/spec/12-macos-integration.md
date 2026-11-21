@@ -38,6 +38,17 @@ skips reopening (`Localizable.strings`: `UNCLEAN_START_MAIN`, `STARTUP_BYPASS_MA
   `an_interrupted_launch_reopened_loads_and_clears_the_marker`,
   `shift_at_launch_asks_before_reopening`.
 
+### MAC-FD-1 — Open-file limit
+
+launchd starts an app with a soft limit of 256 open files (`launchctl limit maxfiles`). At
+startup, after the `--printenv` branch and before any window or child process, Tessera raises
+the soft limit as Zed's own `main` does (`util::increase_open_file_limit`, Zed v1.28.1
+`crates/util/src/util.rs:239-268`, called at `crates/zed/src/main.rs:303`): to 10,240 on macOS,
+never above the hard limit, never lowering a higher inherited one. A failure is logged and the
+launch continues. Child processes (Run commands, pi, plugins) inherit the raised limit. No
+Notepad++ counterpart: Windows has no such per-process default. Test:
+`tests::startup_raises_the_open_file_limit` in `crates/tessera/src/main.rs`.
+
 ### MAC-LIFE-1 — The app owns what reopens (M1)
 
 BBEdit sets `NSDisablePersistence` and keeps its own state files. Tessera does the same:
