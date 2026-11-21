@@ -13,6 +13,7 @@ use npp_core::formats::langs::LangType;
 use npp_core::formats::native_lang::{self, NativeLang};
 use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
+use npp_core::menu_state;
 use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
 use workspace::{NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace, pane};
 
@@ -116,17 +117,20 @@ pub struct MenuState {
     pub recent_in_submenu: bool,
     /// The Language menu's compact form and excluded languages (`langsExcluded`).
     pub language_shape: lang_menu::Shape,
-    /// Nothing is selected in the active editor and `lineCopyCutWithoutSelection` is off, so
-    /// Cut and Copy are greyed (`checkClipboard`, `Notepad_plus.cpp:2710-2731`; EDIT-LINECOPY-1).
-    pub nothing_to_cut: bool,
-    /// `-fullReadOnlySavingForbidden` holds: no read-only item may clear it
-    /// (`Notepad_plus.cpp:2776-2782`; CLI-APP-1).
-    pub saving_forbidden: bool,
+    /// The active document's part (CMD-STATE-1, `npp_core::menu_state`): what greys the file,
+    /// edit and EOL items and checks Read-Only, Word wrap and the encoding. `None` without an
+    /// active document, which greys nothing.
+    pub document: Option<menu_state::Document>,
+    /// The panels and the Define your language dialog shown, by command (CMD-CHECK-1).
+    pub panels: Vec<&'static str>,
+    /// View › Show Symbol › Show Indent Guide (`indentGuideLine`, `Notepad_plus.cpp:5375`).
+    pub indent_guide: bool,
 }
 
 impl MenuState {
-    /// An item the state greys out: Start while recording, Stop while not
-    /// (`Notepad_plus.cpp:2838-2846`).
+    /// An item the state greys out: the macro items by the recording (`checkMacroState`,
+    /// `Notepad_plus.cpp:2838-2846`), the sync items with one view (`checkSyncState`,
+    /// `:2864-2866`), and the document's (`npp_core::menu_state::greys`, CMD-STATE-1).
     pub(crate) fn greys(&self, name: &str) -> bool {
         match name {
             "IDM_MACRO_STARTRECORDINGMACRO" => self.recording,
@@ -134,14 +138,45 @@ impl MenuState {
             "IDM_MACRO_PLAYBACKRECORDEDMACRO" => self.recording || !self.has_macro,
             // `Notepad_plus.cpp:2843-2845`.
             "IDM_MACRO_SAVECURRENTMACRO" => !self.has_macro || self.recording || self.macro_saved,
-            "IDM_EDIT_CUT" | "IDM_EDIT_COPY" => self.nothing_to_cut,
-            "IDM_EDIT_TOGGLEREADONLY"
-            | "IDM_EDIT_SETREADONLYFORALLDOCS"
-            | "IDM_EDIT_CLEARREADONLYFORALLDOCS" => self.saving_forbidden,
             "IDM_MACRO_RUNMULTIMACRODLG" => {
                 !((self.has_macro && !self.recording) || !self.macros.is_empty())
             }
-            _ => false,
+            "IDM_VIEW_ZOOM_SYNC" | "IDM_VIEW_SYNSCROLLV" | "IDM_VIEW_SYNSCROLLH" => !self.two_views,
+            _ => self
+                .document
+                .as_ref()
+                .is_some_and(|document| menu_state::greys(name, document)),
+        }
+    }
+
+    /// Whether the item `id` carries its check mark, which the toolbar shows as a pressed button
+    /// (`_toolBar.setCheck` beside each `checkMenuItem`; CMD-CHECK-1).
+    pub(crate) fn checks(&self, id: CommandId) -> bool {
+        let started = |column| self.begin_select == Some(column);
+        match id.name {
+            "IDM_EDIT_BEGINENDSELECT" => started(false),
+            "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => started(true),
+            "IDM_VIEW_ALWAYSONTOP" => self.always_on_top,
+            "IDM_VIEW_TAB_SPACE" => self.symbols[0],
+            "IDM_VIEW_EOL" => self.symbols[1],
+            "IDM_VIEW_ALL_CHARACTERS" => self.symbols[2],
+            "IDM_VIEW_NPC" => self.symbols[3],
+            "IDM_VIEW_NPC_CCUNIEOL" => self.symbols[4],
+            "IDM_VIEW_WRAP_SYMBOL" => self.symbols[5],
+            "IDM_VIEW_INDENT_GUIDE" => self.indent_guide,
+            "IDM_VIEW_ZOOM_SYNC" => self.sync[0],
+            "IDM_VIEW_SYNSCROLLV" => self.sync[1],
+            "IDM_VIEW_SYNSCROLLH" => self.sync[2],
+            "IDM_VIEW_MONITORING" => self.monitoring,
+            name if self.panels.contains(&name) => true,
+            name => match self
+                .document
+                .as_ref()
+                .and_then(|document| menu_state::checks(name, id.value, document))
+            {
+                Some(checked) => checked,
+                None => self.language == Some(id.value),
+            },
         }
     }
 }
@@ -184,12 +219,187 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         recent: Vec::new(),
         recent_in_submenu: false,
         language_shape: language_shape(cx),
-        nothing_to_cut: !line_copy_cut(cx)
-            && workspace
-                .active_item_as::<Editor>(cx)
-                .is_some_and(|editor| nothing_selected(editor.read(cx), cx)),
-        saving_forbidden: crate::command_line::saving_forbidden(cx),
+        document: document(workspace, cx),
+        panels: shown_panels(workspace, cx),
+        indent_guide: crate::preferences::view_field("indentGuideLine", cx) == "show",
     }
+}
+
+/// The active document's part of the state (CMD-STATE-1), read as `checkDocState`,
+/// `checkUndoState` and `checkClipboard` read it (`Notepad_plus.cpp:2710-2836`).
+fn document(workspace: &Workspace, cx: &App) -> Option<menu_state::Document> {
+    let editor = workspace.active_item_as::<Editor>(cx)?;
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+    let file = buffer
+        .as_ref()
+        .and_then(|buffer| buffer.read(cx).file().cloned());
+    let documents = crate::documents::global(cx);
+    let format = buffer.as_ref().map(|buffer| {
+        let (mode, eol, _) = crate::commands::document_format(buffer, cx);
+        let page = documents
+            .as_ref()
+            .and_then(|documents| documents.format_of(buffer, cx))
+            .and_then(|(format, _)| format?.code_page);
+        (mode, eol, page)
+    });
+    let read_only = read_only(&editor, cx);
+    Some(menu_state::Document {
+        dirty: workspace
+            .active_item(cx)
+            .is_some_and(|item| item.is_dirty(cx)),
+        any_dirty: workspace
+            .panes()
+            .iter()
+            .any(|pane| pane.read(cx).items().any(|item| item.is_dirty(cx))),
+        untitled: file.is_none(),
+        exists: file
+            .as_ref()
+            .is_some_and(|file| matches!(file.disk_state(), language::DiskState::Present { .. })),
+        inaccessible: buffer.as_ref().is_some_and(|buffer| {
+            documents
+                .as_ref()
+                .is_some_and(|documents| documents.placeholder(buffer.entity_id()).is_some())
+        }),
+        monitored: buffer
+            .as_ref()
+            .is_some_and(|buffer| crate::commands::monitored(buffer.entity_id(), cx)),
+        read_only,
+        saving_forbidden: crate::command_line::saving_forbidden(cx),
+        eol: format.map(|(_, eol, _)| eol),
+        encoding: format.and_then(|(mode, _, page)| {
+            let set = page.and_then(|page| {
+                (menu_state::IDM_FORMAT_ENCODE..=menu_state::IDM_FORMAT_ENCODE_END).find(|&value| {
+                    crate::documents::character_set(value)
+                        .is_some_and(|set| set.number() == page.number())
+                })
+            });
+            menu_state::encoding_item(mode, set)
+        }),
+        editor: editor_part(&editor, !read_only && pasteboard_has_text(cx), cx),
+    })
+}
+
+/// Edit › Read-Only, as the tab menu reads it (VIEW-TABCM-1): Zed keeps one read-only flag.
+fn read_only(editor: &gpui::Entity<Editor>, cx: &App) -> bool {
+    let editor = editor.read(cx);
+    editor.read_only(cx)
+        || editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .is_some_and(|buffer| buffer.read(cx).capability() != language::Capability::ReadWrite)
+}
+
+/// The part of the state the caret, the selection and the edits change (`SCN_UPDATEUI`), with
+/// Paste's `can_paste`, which [`watch_selections`] carries over rather than asks the pasteboard
+/// on every caret move.
+fn editor_part(editor: &gpui::Entity<Editor>, can_paste: bool, cx: &App) -> menu_state::Editor {
+    let read = editor.read(cx);
+    let buffer = read.buffer().read(cx).as_singleton();
+    let history = |redo: bool| {
+        buffer.as_ref().is_some_and(|buffer| {
+            let buffer = buffer.read(cx);
+            if redo {
+                buffer.peek_redo_stack().is_some()
+            } else {
+                buffer.peek_undo_stack().is_some()
+            }
+        })
+    };
+    menu_state::Editor {
+        selection: !nothing_selected(read, cx),
+        line_copy_cut: line_copy_cut(cx),
+        can_paste,
+        can_undo: history(false),
+        can_redo: history(true),
+        wrapped: !matches!(read.soft_wrap_mode(cx), editor::SoftWrap::None),
+    }
+}
+
+/// Whether the pasteboard holds text (`IsClipboardFormatAvailable(CF_UNICODETEXT)`), asked of
+/// its types, never its contents.
+#[cfg(not(test))]
+fn pasteboard_has_text(_: &App) -> bool {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: `+[NSPasteboard generalPasteboard]` takes no argument and returns the shared
+        // pasteboard; `stringWithUTF8String:` copies a NUL-terminated UTF-8 string;
+        // `arrayWithObject:` takes a non-nil object; `availableTypeFromArray:` takes an NSArray
+        // of type strings and returns one of them or nil. The autoreleased objects live in the pool.
+        unsafe {
+            let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pasteboard.is_null() {
+                return false;
+            }
+            let kind: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"public.utf8-plain-text".as_ptr()];
+            if kind.is_null() {
+                return false;
+            }
+            let kinds: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: kind];
+            let found: *mut AnyObject = msg_send![pasteboard, availableTypeFromArray: kinds];
+            !found.is_null()
+        }
+    })
+}
+
+/// GPUI's test platform keeps its own clipboard.
+#[cfg(test)]
+fn pasteboard_has_text(cx: &App) -> bool {
+    cx.read_from_clipboard()
+        .is_some_and(|item| item.text().is_some())
+}
+
+/// The panels shown in `workspace`'s window and the Define your language dialog, by command
+/// (`checkMenuItem` on each panel's command, `NppCommands.cpp:1102-1300`, `NppBigSwitch.cpp:477`,
+/// `Notepad_plus.cpp:871`).
+fn shown_panels(workspace: &Workspace, cx: &App) -> Vec<&'static str> {
+    use crate::panels::{self, is_shown};
+    let panels = [
+        (
+            "IDM_VIEW_FUNC_LIST",
+            is_shown::<panels::function_list::FunctionListPanel>(workspace, cx),
+        ),
+        (
+            "IDM_VIEW_DOCLIST",
+            is_shown::<panels::document_list::DocumentListPanel>(workspace, cx),
+        ),
+        (
+            "IDM_EDIT_CLIPBOARDHISTORY_PANEL",
+            is_shown::<panels::clipboard_history::ClipboardHistoryPanel>(workspace, cx),
+        ),
+        (
+            "IDM_EDIT_CHAR_PANEL",
+            is_shown::<panels::char_panel::CharacterPanel>(workspace, cx),
+        ),
+        (
+            "IDM_VIEW_PROJECT_PANEL_1",
+            is_shown::<panels::project::ProjectPanel<1>>(workspace, cx),
+        ),
+        (
+            "IDM_VIEW_PROJECT_PANEL_2",
+            is_shown::<panels::project::ProjectPanel<2>>(workspace, cx),
+        ),
+        (
+            "IDM_VIEW_PROJECT_PANEL_3",
+            is_shown::<panels::project::ProjectPanel<3>>(workspace, cx),
+        ),
+        (
+            "IDM_VIEW_FILEBROWSER",
+            is_shown::<panels::folder_workspace::FolderPanel>(workspace, cx),
+        ),
+        ("IDM_VIEW_DOC_MAP", panels::document_map::is_shown(cx)),
+        (
+            "IDM_LANG_USER_DLG",
+            workspace
+                .active_modal::<crate::udl_dialog::UdlDialog>(cx)
+                .is_some(),
+        ),
+    ];
+    panels
+        .into_iter()
+        .filter_map(|(name, shown)| shown.then_some(name))
+        .collect()
 }
 
 /// Every selection of `editor` is empty, as `edit_keys`'s Cut and Copy guard reads it.
@@ -209,14 +419,19 @@ fn line_copy_cut(cx: &App) -> bool {
     crate::preferences::view_field("lineCopyCutWithoutSelection", cx) != "no"
 }
 
-/// The state the menu bar was last built from.
-pub(crate) struct ShownMenus(MenuState);
+/// The state the menu bar was last built from, with how many times the state was gathered and
+/// the bar built, which the tests count.
+pub(crate) struct ShownMenus {
+    state: MenuState,
+    gathered: usize,
+    built: usize,
+}
 
 impl gpui::Global for ShownMenus {}
 
 /// The state the menu bar was last built from.
 pub(crate) fn shown(cx: &App) -> Option<&MenuState> {
-    cx.try_global::<ShownMenus>().map(|shown| &shown.0)
+    cx.try_global::<ShownMenus>().map(|shown| &shown.state)
 }
 
 /// Rebuilds the menu bar from the active window once the current update is over, when what it
@@ -275,15 +490,23 @@ pub fn refresh(cx: &mut App) {
             .collect();
         state.macro_saved = crate::commands::macro_saved(cx);
         (state.recent, state.recent_in_submenu) = crate::recent::menu(cx);
+        let (gathered, built) = cx
+            .try_global::<ShownMenus>()
+            .map_or((0, 0), |shown| (shown.gathered, shown.built));
         if cx
             .try_global::<ShownMenus>()
-            .is_some_and(|shown| shown.0 == state)
+            .is_some_and(|shown| shown.state == state)
         {
+            cx.global_mut::<ShownMenus>().gathered += 1;
             return;
         }
         let lang = localization.and_then(|l| l.translation());
         cx.set_menus(app_menus(&state, lang));
-        cx.set_global(ShownMenus(state));
+        cx.set_global(ShownMenus {
+            state,
+            gathered: gathered + 1,
+            built: built + 1,
+        });
     });
 }
 
@@ -331,11 +554,15 @@ fn shape_language_menu(items: Vec<MenuItem>, shape: &lang_menu::Shape) -> Vec<Me
         .collect()
 }
 
-/// Rebuilds the menus whenever a workspace's tabs, panes or active document change, or its
-/// window becomes active.
+/// Rebuilds the menus whenever a workspace's tabs, panes, docks or active document change, or its
+/// window becomes active (buffer activation, `Notepad_plus::activateBuffer`'s `checkDocState`,
+/// `Notepad_plus.cpp:7043`).
 pub fn watch(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
     for pane in workspace.panes().to_vec() {
         cx.observe(&pane, |_, _, cx| refresh(cx)).detach();
+    }
+    for dock in workspace.all_docks().map(|dock| dock.clone()) {
+        cx.observe(&dock, |_, _, cx| refresh(cx)).detach();
     }
     cx.subscribe(&cx.entity(), |_, _, event: &workspace::Event, cx| {
         if let workspace::Event::PaneAdded(pane) = event {
@@ -348,26 +575,71 @@ pub fn watch(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Cont
         .detach();
 }
 
-/// A selection that empties or fills changes Cut and Copy's grey while
-/// `lineCopyCutWithoutSelection` is off (`checkClipboard`, called on `SCN_UPDATEUI`,
-/// `NppNotification.cpp`).
+/// Follows each full editor as Notepad++ follows its views: a caret move, a selection or an edit
+/// (`SCN_UPDATEUI`, `checkClipboard` and `checkUndoState`, `NppBigSwitch.cpp:2470-2474`) rebuilds
+/// the menu bar only when the active editor's part of the state changed, read alone, never the
+/// whole state (review 6); a save, the dirty flag, the read-only flag and the file
+/// (`checkDocState`, `NppIO.cpp:1898`, `Notepad_plus.cpp:6944`) rebuild it whole. Define your
+/// language's dialog, closing, unchecks its item (`NppBigSwitch.cpp:477`).
 pub fn watch_selections(cx: &mut App) {
     cx.observe_new(
         |editor: &mut Editor, window, cx: &mut gpui::Context<Editor>| {
             if !editor.mode().is_full() || window.is_none() {
                 return;
             }
-            cx.subscribe(&cx.entity(), |_, _, event: &editor::EditorEvent, cx| {
-                if matches!(event, editor::EditorEvent::SelectionsChanged { .. })
-                    && !line_copy_cut(cx)
-                {
-                    refresh(cx);
-                }
-            })
+            cx.subscribe(
+                &cx.entity(),
+                |_, editor, event: &editor::EditorEvent, cx| {
+                    use editor::EditorEvent as E;
+                    match event {
+                        E::SelectionsChanged { .. }
+                        | E::BufferEdited
+                        | E::Edited { .. }
+                        | E::TransactionUndone { .. } => editor_changed(editor, cx),
+                        E::DirtyChanged
+                        | E::Saved
+                        | E::CapabilityChanged
+                        | E::TitleChanged
+                        | E::FileHandleChanged => refresh(cx),
+                        _ => {}
+                    }
+                },
+            )
             .detach();
         },
     )
     .detach();
+    cx.observe_new(
+        |_: &mut crate::udl_dialog::UdlDialog,
+         _,
+         cx: &mut gpui::Context<crate::udl_dialog::UdlDialog>| {
+            cx.subscribe_self(|_, _: &gpui::DismissEvent, cx| refresh(cx))
+                .detach();
+        },
+    )
+    .detach();
+}
+
+/// [`watch_selections`]' caret path: once the event's effects are done, `editor`, when it is the
+/// front window's active editor, is read alone and compared with the shown state.
+fn editor_changed(editor: gpui::Entity<Editor>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let Some(document) = shown(cx).and_then(|state| state.document) else {
+            return refresh(cx);
+        };
+        let active = cx
+            .active_window()
+            .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
+            .and_then(|window| window.read(cx).ok())
+            .and_then(|multi| multi.workspace().read(cx).active_item_as::<Editor>(cx));
+        if active.as_ref() != Some(&editor) {
+            return;
+        }
+        let part = editor_part(&editor, document.editor.can_paste, cx);
+        if part != document.editor {
+            refresh(cx);
+        }
+    });
 }
 
 /// A Notepad++ command Tessera does not perform yet. Nothing handles it, and that is what shows its
@@ -724,13 +996,20 @@ fn menu_items(
             // The same test the coverage table counts with, so the two cannot disagree.
             // A browser Launch Services cannot find is greyed out the same way: AppKit validates
             // by handler (`Z/gpui_macos/src/platform.rs:1536-1559`), not by `disabled`.
+            // A greyed item keeps its check mark, as Read-Only does while monitored
+            // (`Notepad_plus.cpp:2776-2785`).
             MenuEntry::Item(name, id)
                 if coverage(*id) == Coverage::Missing
                     || state.missing_browsers.contains(&id.name)
                     || state.greys(id.name) =>
             {
-                let name = text(name, lang.and_then(|lang| lang.command(id.value)));
-                items.push(item(name, Box::new(NppMissing { id: *id }), None).disabled(true))
+                items.push(MenuItem::Action {
+                    name: text(name, lang.and_then(|lang| lang.command(id.value))),
+                    action: Box::new(NppMissing { id: *id }),
+                    os_action: None,
+                    checked: state.checks(*id),
+                    disabled: true,
+                })
             }
             // Every performed command goes through the funnel (CMD-FUNNEL-1); a Zed-performed
             // one keeps its OS action, so Cut, Copy and Paste still reach native text fields.
@@ -753,27 +1032,16 @@ fn menu_items(
             }
             MenuEntry::Item(name, id) => {
                 let started = |column| state.begin_select == Some(column);
-                let (checked, disabled) = match id.name {
-                    "IDM_EDIT_BEGINENDSELECT" => (started(false), started(true)),
-                    "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => (started(true), started(false)),
-                    "IDM_VIEW_ALWAYSONTOP" => (state.always_on_top, false),
-                    "IDM_VIEW_TAB_SPACE" => (state.symbols[0], false),
-                    "IDM_VIEW_EOL" => (state.symbols[1], false),
-                    "IDM_VIEW_ALL_CHARACTERS" => (state.symbols[2], false),
-                    "IDM_VIEW_NPC" => (state.symbols[3], false),
-                    "IDM_VIEW_NPC_CCUNIEOL" => (state.symbols[4], false),
-                    "IDM_VIEW_WRAP_SYMBOL" => (state.symbols[5], false),
-                    "IDM_VIEW_ZOOM_SYNC" => (state.sync[0], !state.two_views),
-                    "IDM_VIEW_SYNSCROLLV" => (state.sync[1], !state.two_views),
-                    "IDM_VIEW_SYNSCROLLH" => (state.sync[2], !state.two_views),
-                    "IDM_VIEW_MONITORING" => (state.monitoring, false),
-                    _ => (state.language == Some(id.value), false),
+                let disabled = match id.name {
+                    "IDM_EDIT_BEGINENDSELECT" => started(true),
+                    "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => started(false),
+                    _ => false,
                 };
                 items.push(MenuItem::Action {
                     name: text(name, lang.and_then(|lang| lang.command(id.value))),
                     action: Box::new(NppCommand { id: *id }),
                     os_action: zed_action(id.name).and_then(|(_, os_action)| os_action),
-                    checked,
+                    checked: state.checks(*id),
                     disabled,
                 });
             }
@@ -1220,6 +1488,9 @@ pub(crate) fn run(
     if record {
         crate::commands::after_command(id, cx);
     }
+    // A command can change what the menu bar shows (Copy fills the pasteboard, a panel opens):
+    // once the action dispatched above is done.
+    cx.defer(refresh);
 }
 
 /// Commands outside the menu table: `shortcuts.xml`'s macros and Run commands, and the Mapper
@@ -1455,13 +1726,14 @@ mod tests {
                 .count()
         };
         let named = |name| names.iter().filter(|n| **n == name).count();
-        // The state greys four performed commands out while not recording and with no macro:
-        // Stop Recording, Playback, Save Current Recorded Macro and Run a Macro Multiple Times.
-        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing) + 4);
+        // The state greys seven performed commands out while not recording, with no macro and
+        // one view: Stop Recording, Playback, Save Current Recorded Macro, Run a Macro Multiple
+        // Times and the three sync items (`checkSyncState`, `Notepad_plus.cpp:2864-2866`).
+        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing) + 7);
         // Window's "Recent Window" item becomes the open documents, none in an empty state.
         assert_eq!(
             named("tessera::NppCommand") + named("tessera::NppOnResults"),
-            count(Coverage::Tessera) + count(Coverage::Zed) - 1 - 4
+            count(Coverage::Tessera) + count(Coverage::Zed) - 1 - 7
         );
         assert_eq!(
             named("tessera::NppOnResults"),
@@ -1612,6 +1884,210 @@ mod tests {
     fn labels_never_name_the_app_notepad_plus_plus() {
         assert_eq!(label("About Notepad++"), "About Tessera");
         assert_eq!(label("Read-Only in Notepad++"), "Read-Only in Tessera");
+    }
+
+    /// The `(checked, greyed)` of the menu item that sends `name`, as the menu bar built from
+    /// `state` shows it.
+    fn item_state(state: &MenuState, name: &str) -> Option<(bool, bool)> {
+        fn find(items: &[MenuItem], name: &str) -> Option<(bool, bool)> {
+            items.iter().find_map(|item| match item {
+                MenuItem::Submenu(menu) => find(&menu.items, name),
+                MenuItem::Action {
+                    action, checked, ..
+                } => {
+                    let any = action.as_any();
+                    if let Some(missing) = any.downcast_ref::<NppMissing>() {
+                        (missing.id.name == name).then_some((*checked, true))
+                    } else {
+                        let command = any.downcast_ref::<NppCommand>()?;
+                        (command.id.name == name).then_some((*checked, false))
+                    }
+                }
+                _ => None,
+            })
+        }
+        app_menus(state, None)
+            .iter()
+            .find_map(|menu| find(&menu.items, name))
+    }
+
+    fn shown_state(cx: &mut gpui::VisualTestContext) -> MenuState {
+        cx.run_until_parked();
+        cx.update(|_, cx| shown(cx).cloned()).expect("the menu bar")
+    }
+
+    fn greyed_in(state: &MenuState, name: &str) -> bool {
+        item_state(state, name).expect(name).1
+    }
+
+    fn checked_in(state: &MenuState, name: &str) -> bool {
+        item_state(state, name).expect(name).0
+    }
+
+    /// CMD-STATE-1: the document greys the menu bar as `checkDocState`, `checkUndoState` and
+    /// `checkClipboard` do (`Notepad_plus.cpp:2710-2836`): a clean file on disk greys Save, Save
+    /// All, Undo, Redo, Paste with an empty pasteboard, Delete and the case items with no
+    /// selection, and its own EOL; an edit enables Save, Save All and Undo; text on the
+    /// pasteboard enables Paste; an untitled document greys Reload, Monitoring and the file's
+    /// items.
+    #[gpui::test]
+    async fn the_document_greys_the_menu_bar(cx: &mut gpui::TestAppContext) {
+        use editor::MultiBufferOffset;
+        let (window, workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "ab\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let state = shown_state(cx);
+        for name in [
+            "IDM_FILE_SAVE",
+            "IDM_FILE_SAVEALL",
+            "IDM_EDIT_UNDO",
+            "IDM_EDIT_REDO",
+            "IDM_EDIT_PASTE",
+            "IDM_EDIT_DELETE",
+            "IDM_EDIT_UPPERCASE",
+            "IDM_FORMAT_TOUNIX",
+        ] {
+            assert!(greyed_in(&state, name), "{name} greyed");
+        }
+        for name in [
+            "IDM_FILE_RELOAD",
+            "IDM_FILE_DELETE",
+            "IDM_VIEW_MONITORING",
+            "IDM_FORMAT_TODOS",
+            "IDM_FILE_SAVEAS",
+        ] {
+            assert!(!greyed_in(&state, name), "{name} enabled");
+        }
+
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        editor.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx);
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(1)])
+            });
+            editor.insert("x", window, cx);
+        });
+        let state = shown_state(cx);
+        for name in ["IDM_FILE_SAVE", "IDM_FILE_SAVEALL", "IDM_EDIT_UNDO"] {
+            assert!(!greyed_in(&state, name), "{name} enabled after an edit");
+        }
+        assert!(greyed_in(&state, "IDM_EDIT_REDO"));
+
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("p".into()));
+            refresh(cx);
+        });
+        assert!(
+            !greyed_in(&shown_state(cx), "IDM_EDIT_PASTE"),
+            "text to paste"
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &NewFile, window, cx)
+                })
+            })
+            .expect("window");
+        let state = shown_state(cx);
+        for name in [
+            "IDM_FILE_RELOAD",
+            "IDM_VIEW_MONITORING",
+            "IDM_EDIT_TOGGLESYSTEMREADONLY",
+            "IDM_FILE_OPEN_FOLDER",
+        ] {
+            assert!(greyed_in(&state, name), "{name} greyed when untitled");
+        }
+        assert!(!greyed_in(&state, "IDM_FILE_SAVEALL"), "a.txt is unsaved");
+    }
+
+    /// CMD-STATE-1, the cost (review 6): a caret move that changes nothing the menu bar shows
+    /// neither gathers the whole state nor rebuilds the bar; a selection, which enables Delete,
+    /// rebuilds it once.
+    #[gpui::test]
+    async fn a_caret_move_rebuilds_nothing(cx: &mut gpui::TestAppContext) {
+        use editor::MultiBufferOffset;
+        let (window, workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "abc def\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let select = |range: std::ops::Range<usize>, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(range.start)..MultiBufferOffset(range.end)])
+                });
+            });
+            cx.run_until_parked();
+        };
+        let counts = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let shown = cx.global::<ShownMenus>();
+                (shown.gathered, shown.built)
+            })
+        };
+        select(1..1, cx);
+        let before = counts(cx);
+        select(2..2, cx);
+        select(5..5, cx);
+        assert_eq!(counts(cx), before, "caret moves");
+        select(0..3, cx);
+        let (gathered, built) = counts(cx);
+        assert_eq!(built, before.1 + 1, "a selection rebuilds the bar");
+        assert!(gathered > before.0);
+        assert!(!greyed_in(&shown_state(cx), "IDM_EDIT_DELETE"));
+    }
+
+    /// CMD-CHECK-1: the check marks Notepad++ sets with `checkMenuItem` follow Tessera's state:
+    /// the encoding's radio item (`checkUnicodeMenuItems`, `Notepad_plus.cpp:5406-5457`), Word
+    /// wrap (`NppCommands.cpp:2734-2735`), Show Indent Guide (`:2713-2714`), Read-Only
+    /// (`Notepad_plus.cpp:2784-2785`), the panels (`NppCommands.cpp:1280-1300`) and Define your
+    /// language (`:2052-2053`).
+    #[gpui::test]
+    async fn check_marks_follow_the_state(cx: &mut gpui::TestAppContext) {
+        let (window, workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "ab\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let state = shown_state(cx);
+        assert!(checked_in(&state, "IDM_FORMAT_AS_UTF_8"));
+        assert!(!checked_in(&state, "IDM_FORMAT_UTF_8"));
+        assert!(!checked_in(&state, "IDM_FORMAT_WIN_1252"));
+        let names = [
+            "IDM_VIEW_WRAP",
+            "IDM_VIEW_INDENT_GUIDE",
+            "IDM_EDIT_TOGGLEREADONLY",
+            "IDM_VIEW_FUNC_LIST",
+            "IDM_VIEW_DOCLIST",
+            "IDM_LANG_USER_DLG",
+        ];
+        let before: Vec<bool> = names.iter().map(|name| checked_in(&state, name)).collect();
+        for name in names {
+            let id = crate::panels::command(name);
+            window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| run(workspace, id, window, cx))
+                })
+                .expect("window");
+            cx.run_until_parked();
+        }
+        let state = shown_state(cx);
+        for (name, was) in names.iter().zip(before) {
+            assert_eq!(checked_in(&state, name), !was, "{name} flips");
+        }
+        let dialog = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<crate::udl_dialog::UdlDialog>(cx)
+            })
+            .expect("the dialog");
+        dialog.update(cx, |_, cx| cx.emit(gpui::DismissEvent));
+        assert!(
+            !checked_in(&shown_state(cx), "IDM_LANG_USER_DLG"),
+            "closing the dialog unchecks it"
+        );
     }
 
     /// A workspace window set up as `main` sets Tessera up, holding one untitled editor.
@@ -1823,13 +2299,17 @@ mod tests {
             "off, nothing selected"
         );
         assert_eq!(
-            cx.update(|_, cx| shown(cx).map(|shown| shown.nothing_to_cut)),
+            cx.update(|_, cx| shown(cx)
+                .and_then(|shown| shown.document)
+                .map(|d| menu_state::greys("IDM_EDIT_CUT", &d))),
             Some(true)
         );
         select(0..2, cx);
         assert_eq!(greyed(cx), (Some(false), Some(false)), "off, a selection");
         assert_eq!(
-            cx.update(|_, cx| shown(cx).map(|shown| shown.nothing_to_cut)),
+            cx.update(|_, cx| shown(cx)
+                .and_then(|shown| shown.document)
+                .map(|d| menu_state::greys("IDM_EDIT_CUT", &d))),
             Some(false),
             "the menu bar follows the selection"
         );
