@@ -11,6 +11,8 @@ pub struct CommandLine {
     pub multi_inst: bool,
     /// `-nosession`: no session is restored at launch, and none is saved.
     pub no_session: bool,
+    /// `-ro` (`FLAG_READONLY`, `winmain.cpp:342, 730`): the named files open read-only.
+    pub read_only: bool,
     /// `-n<line>`, 1-based.
     pub line: Option<u32>,
     /// `-c<column>`, 1-based.
@@ -62,6 +64,10 @@ pub struct CommandLine {
     pub y: Option<i32>,
     /// `-L<code>` (`winmain.cpp:275-282, 744`): the shipped localization file for the run.
     pub localization: Option<&'static str>,
+    /// `-qn=`, `-qt=` or `-qf=` (`winmain.cpp:296-323, 745`): what to type in a new document.
+    pub quote: Option<crate::quotes::Source>,
+    /// `-qSpeed<n>` (`winmain.cpp:325-337, 746`): how fast a `-qt=` or `-qf=` text is typed.
+    pub ghost_speed: Option<crate::quotes::Speed>,
 }
 
 /// Reads `args` (without the program): an argument starting with `-` is an option, any other a
@@ -69,6 +75,8 @@ pub struct CommandLine {
 /// file; a malformed number is skipped too, as `getNumberFromParam` gives up on it.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
     let mut line = CommandLine::default();
+    let mut quotes: [Option<String>; 3] = Default::default();
+    let mut speed = None;
     for arg in notepad_style(args.into_iter().collect()) {
         let Some(option) = arg.strip_prefix('-') else {
             line.files.push(arg);
@@ -114,6 +122,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
             // `notepad_style` read it; it is never `-n`.
         } else if option == "multiInst" {
             line.multi_inst = true;
+        } else if option == "ro" {
+            line.read_only = true;
         } else if option == "nosession" {
             line.no_session = true;
         } else if option == "noPlugin" {
@@ -138,6 +148,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
         } else if let Some(text) = option.strip_prefix("pluginMessage=") {
             line.plugin_message
                 .get_or_insert_with(|| unquoted(text).to_owned());
+        } else if let Some((at, value)) = ["qn=", "qt=", "qf="]
+            .iter()
+            .enumerate()
+            .find_map(|(at, flag)| Some((at, option.strip_prefix(flag)?)))
+        {
+            // getParamValFromString: the first of each (`winmain.cpp:247-265`).
+            quotes[at].get_or_insert_with(|| value.to_owned());
+        } else if let Some(value) = option.strip_prefix("qSpeed") {
+            speed = speed.or(Some(value.to_owned()));
         } else if let Some(code) = option.strip_prefix('L') {
             // winmain.cpp:744, 806-810: an unknown code names no file and changes nothing.
             line.localization = line.localization.or(localization_file(code));
@@ -158,6 +177,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
             line.lang = Some(lang.to_owned());
         }
     }
+    let [name, text, file] = &quotes;
+    line.quote =
+        crate::quotes::Source::from_params(name.as_deref(), text.as_deref(), file.as_deref());
+    line.ghost_speed = speed.as_deref().and_then(crate::quotes::Speed::from_param);
     // Parameters.cpp:1408: an empty `-settingsDir=` is no folder.
     if line.settings_dir.as_deref() == Some("") {
         line.settings_dir = None;
@@ -209,13 +232,21 @@ fn unquoted(text: &str) -> &str {
 }
 
 /// Where `-p<position>` puts the caret in `text`, the document as Notepad++ holds it
-/// (`Notepad_plus.cpp:7160-7169`): past the end is the end, and a position inside a character or
-/// between a CR LF pair's two bytes moves on to the next character, as `SCI_POSITIONBEFORE` then
-/// `SCI_POSITIONAFTER` do.
-pub fn caret_position(text: &str, position: u64) -> usize {
-    let position = usize::try_from(position)
-        .unwrap_or(usize::MAX)
-        .min(text.len());
+/// (`Notepad_plus.cpp:7160-7169`), as a UTF-8 offset: past the end is the end, and a position
+/// inside a character or between a CR LF pair's two bytes moves on to the next character, as
+/// `SCI_POSITIONBEFORE` then `SCI_POSITIONAFTER` do. `position` counts the document's own bytes:
+/// UTF-8's, or `code_page`'s for an ANSI document, which Scintilla holds in that code page.
+pub fn caret_position(
+    text: &str,
+    code_page: Option<crate::codepage::CodePage>,
+    position: u64,
+) -> usize {
+    let position = usize::try_from(position).unwrap_or(usize::MAX);
+    let position = match code_page {
+        Some(page) => utf8_offset(text, page, position),
+        None => position,
+    }
+    .min(text.len());
     if position == 0 {
         return 0;
     }
@@ -237,6 +268,23 @@ pub fn caret_position(text: &str, position: u64) -> usize {
             .find(|&at| text.is_char_boundary(at))
             .unwrap_or(text.len())
     }
+}
+
+/// The UTF-8 offset of byte `position` of `text` in `page`; inside a character of several bytes
+/// there, one byte into it, so [`caret_position`] moves on past it.
+fn utf8_offset(text: &str, page: crate::codepage::CodePage, position: usize) -> usize {
+    let mut bytes = 0;
+    let mut buffer = [0u8; 4];
+    for (offset, character) in text.char_indices() {
+        if bytes == position {
+            return offset;
+        }
+        bytes += page.encode(character.encode_utf8(&mut buffer)).len();
+        if bytes > position {
+            return offset + 1;
+        }
+    }
+    text.len()
 }
 
 /// `-loadingTime`'s message box title (`Notepad_plus_Window.cpp:428`).
@@ -424,7 +472,7 @@ mod tests {
             "/c.txt",
         ]));
         assert_eq!(line.files, ["/a b.txt", "/c.txt"]);
-        assert!(line.multi_inst && line.no_session);
+        assert!(line.multi_inst && line.no_session && line.read_only);
         assert_eq!((line.line, line.column), (Some(12), Some(3)));
         assert_eq!(line.lang.as_deref(), Some("cpp"));
         assert_eq!(
@@ -572,20 +620,78 @@ mod tests {
         }
     }
 
+    /// `-qn=`, `-qt=`, `-qf=` and `-qSpeed` (`winmain.cpp:296-337, 745-746`): never files, the
+    /// first of each, `-qn=` over `-qt=` over `-qf=`.
+    #[test]
+    fn quote_flags_are_read() {
+        use crate::quotes::{Source, Speed};
+        let line = parse(args(&[
+            "-qt=\"one\"",
+            "-qf=/q",
+            "-qt=two",
+            "-qSpeed3",
+            "-qSpeed1",
+            "/f",
+        ]));
+        assert_eq!(line.files, ["/f"]);
+        assert_eq!(line.quote, Some(Source::Text("one".into())));
+        assert_eq!(line.ghost_speed, Some(Speed::SpeedOfLight));
+        let named = parse(args(&["-qf=/q", "-qn=random"]));
+        assert_eq!(named.quote, Some(Source::Name("random".into())));
+        assert_eq!(
+            parse(args(&["-qf=q.txt"])).quote,
+            Some(Source::File("q.txt".into()))
+        );
+        assert_eq!(parse(args(&["-qSpeed9"])).ghost_speed, None);
+        assert_eq!(parse(args(&["/f"])).quote, None);
+    }
+
     /// Notepad_plus.cpp:7160-7169: `-p` lands on a character start, never inside "é" (two bytes)
     /// or between CR and LF, and stops at the end.
     #[test]
     fn position_lands_on_a_character() {
         let text = "aé\r\nb";
-        assert_eq!(caret_position(text, 0), 0);
-        assert_eq!(caret_position(text, 1), 1);
-        assert_eq!(caret_position(text, 2), 3, "inside é");
-        assert_eq!(caret_position(text, 3), 3);
-        assert_eq!(caret_position(text, 4), 5, "between CR and LF");
-        assert_eq!(caret_position(text, 5), 5);
-        assert_eq!(caret_position(text, 6), 6);
-        assert_eq!(caret_position(text, 99), 6);
-        assert_eq!(caret_position("a\rb", 2), 2, "a lone CR is one character");
+        assert_eq!(caret_position(text, None, 0), 0);
+        assert_eq!(caret_position(text, None, 1), 1);
+        assert_eq!(caret_position(text, None, 2), 3, "inside é");
+        assert_eq!(caret_position(text, None, 3), 3);
+        assert_eq!(caret_position(text, None, 4), 5, "between CR and LF");
+        assert_eq!(caret_position(text, None, 5), 5);
+        assert_eq!(caret_position(text, None, 6), 6);
+        assert_eq!(caret_position(text, None, 99), 6);
+        assert_eq!(
+            caret_position("a\rb", None, 2),
+            2,
+            "a lone CR is one character"
+        );
+    }
+
+    /// Notepad_plus.cpp:7160-7169: in an ANSI document Scintilla holds the code page's bytes, so
+    /// `-p` counts them, not UTF-8's: in CP1252 "é" is one byte, in CP932 "あ" two.
+    #[test]
+    fn position_counts_the_code_page_bytes() {
+        let cp1252 = crate::codepage::CodePage::new(1252).ok();
+        assert_eq!(
+            caret_position("éab", cp1252, 2),
+            3,
+            "after a, past é's two UTF-8 bytes"
+        );
+        assert_eq!(caret_position("éab", cp1252, 1), 2);
+        assert_eq!(caret_position("é\r\nb", cp1252, 2), 4, "between CR and LF");
+        assert_eq!(caret_position("éab", cp1252, 9), 4);
+        let cp932 = crate::codepage::CodePage::new(932).ok();
+        assert_eq!(
+            caret_position("あb", cp932, 1),
+            3,
+            "inside あ goes after it"
+        );
+        assert_eq!(caret_position("あb", cp932, 2), 3);
+        assert_eq!(caret_position("あb", cp932, 3), 4);
+        assert_eq!(
+            caret_position("éab", None, 2),
+            2,
+            "UTF-8 counts its own bytes"
+        );
     }
 
     /// Notepad_plus_Window.cpp:419-429: five lines, `hh:mm:ss.mmm` each, the last their sum.

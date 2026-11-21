@@ -672,10 +672,11 @@ View › Move/Clone Current Document › Move to New Instance and Open in New In
 Tessera starts the instance the macOS way: `open -n <bundle> --args …` inside the app bundle, the
 same executable otherwise. Tessera reads Notepad++'s options at launch (`npp_core::command_line`;
 `-multiInst`, `-nosession`, `-n`, `-c`, `-l`), so none is opened as a file, and applies `-n`, `-c`
-and `-l` to the front document. Deviation: Move keeps the document open, as Open does, because no
-instance can yet confirm that it opened the file. Closing it first could lose it if the launch
-failed. The confirmation is to come over M9's CLI socket. `-c` counts bytes in the line, not
-Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_document`,
+and `-l` to the file once it has opened (CLI-APP-1). `-c` is a display column both ways, a tab
+counted to its stop (`SCI_GETCOLUMN` sent, `SCI_FINDCOLUMN` read). Deviation: Move keeps the
+document open, as Open does, because no instance can yet confirm that it opened the file. Closing
+it first could lose it if the launch failed. The confirmation is to come over M9's CLI socket.
+Tests: `a_new_instance_starts_on_the_document`,
 `an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
 
 ## Multi-instance setting (VIEW-INST-2)
@@ -718,6 +719,10 @@ all-or-nothing group for the four numbers; written at `:7775-7784`; defaults `0 
 - At exit `saveGUIParams` takes the window's normal frame (`GetWindowPlacement`'s
   `rcNormalPosition`, kept while maximized) and whether it is maximized
   (`Notepad_plus.cpp:995-1003`).
+- `-x` and `-y` beat it: with both given the window is moved there at AppPosition's size
+  (`::MoveWindow`, `Notepad_plus_Window.cpp:129-131`) and shown normal, not maximized
+  (`SW_SHOW`, `:198-199`), so the exit write takes that frame with `isMaximized="no"` unless the
+  user moved or maximized it since.
 
 Tessera (`app_position.rs`, `npp_core::app_position`): before the first window opens,
 AppPosition becomes the bounds Zed opens a window at when it has none of its own (Zed's
@@ -725,7 +730,9 @@ AppPosition becomes the bounds Zed opens a window at when it has none of its own
 window does; later windows keep Zed's rule, the last bounds a window had. A frame overlapping
 no part of the primary display's visible area moves into it, cut to its size. The exit write
 takes the front window's normal frame and whether it is maximized or full screen, as the window
-last stood, also after it closed. Adaptations: the numbers are macOS points from the top left of
+last stood, also after it closed. With `-x` and `-y` the first window opens at that point with
+AppPosition's size, windowed, unchecked against the screens as `MoveWindow` checks none
+(`app_position::tests::x_and_y_beat_app_position_and_quit_writes_them`). Adaptations: the numbers are macOS points from the top left of
 the window's display, not Windows virtual-screen pixels, and the window opens on the primary
 display, since AppPosition names no display. Notepad++'s `-x`/`-y` launch options are not read.
 Tests: `app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`,

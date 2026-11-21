@@ -223,7 +223,7 @@ fn main() -> anyhow::Result<()> {
             user_store,
             workspace_store,
             fs,
-            build_window_options: |_, _| Default::default(),
+            build_window_options: window_options,
             node_runtime,
             session,
         });
@@ -313,7 +313,7 @@ fn main() -> anyhow::Result<()> {
         // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
         let shift = shift_held();
         // VIEW-POS-1: AppPosition, before the first window.
-        app_position::init(cx);
+        app_position::init(command_line.x.zip(command_line.y), cx);
         let opening = open_in_new_window_with(paths, command_line.recursive, app_state, cx);
         cx.spawn(async move |cx| {
             match opening.await {
@@ -327,15 +327,15 @@ fn main() -> anyhow::Result<()> {
                     let restored = std::time::Instant::now();
                     // Notepad_plus_Window.cpp:311-318: the panels after the session.
                     cx.update(panels::folder_workspace::reopen_at_launch);
-                    cx.update(|cx| crate::command_line::after_launch(&command_line, &named, cx));
-                    cx.update(|cx| commands::apply_command_line(&command_line, cx));
-                    commands::launch_flags::after_launch(opened, restored, cx).await;
+                    commands::launch_flags::after_launch(opened, restored, named, cx).await;
                 }
                 Err(error) => log::error!("open failed: {error:#}"),
             }
         })
         .detach();
-        cx.activate(true);
+        if !commands::launch_flags::hidden(cx) {
+            cx.activate(true);
+        }
     });
     Ok(())
 }
@@ -569,46 +569,67 @@ fn open_in_new_window_with(
     app_state: Arc<AppState>,
     cx: &mut gpui::App,
 ) -> gpui::Task<anyhow::Result<()>> {
-    workspace::open_new(
-        OpenOptions::default(),
-        app_state,
-        cx,
-        move |workspace, window, cx| {
-            // Before the window's first draw, which comes before the new document's tab
-            // (`never_empty` sees the workspace only after that draw).
-            workspace
-                .active_pane()
-                .update(cx, |pane, _| pane.set_should_display_welcome_page(false));
-            if paths.is_empty() {
-                Editor::new_file(workspace, &NewFile, window, cx);
-            } else {
-                // VIEW-OPEN-1.2: a path that names no file is asked about once the window is up.
-                let handle = window.window_handle();
-                let fs = workspace.app_state().fs.clone();
-                cx.spawn_in(window, async move |workspace, cx| {
-                    let paths = command_line::open_arguments(paths, recursive, handle, cx).await;
-                    let paths = documents::missing::settle_missing(paths, fs, handle, cx).await;
-                    workspace.update_in(cx, |workspace, window, cx| {
-                        if paths.is_empty() {
-                            // Every file was declined: the window keeps "new 1", as with none.
-                            if workspace.items(cx).next().is_none() {
-                                Editor::new_file(workspace, &NewFile, window, cx);
-                            }
-                        } else {
-                            let options = OpenOptions {
-                                visible: Some(OpenVisible::OnlyDirectories),
-                                ..Default::default()
-                            };
-                            workspace
-                                .open_paths(paths, options, None, window, cx)
-                                .detach();
+    let init = move |workspace: &mut Workspace,
+                     window: &mut gpui::Window,
+                     cx: &mut gpui::Context<Workspace>| {
+        // Before the window's first draw, which comes before the new document's tab
+        // (`never_empty` sees the workspace only after that draw).
+        workspace
+            .active_pane()
+            .update(cx, |pane, _| pane.set_should_display_welcome_page(false));
+        if paths.is_empty() {
+            Editor::new_file(workspace, &NewFile, window, cx);
+        } else {
+            // VIEW-OPEN-1.2: a path that names no file is asked about once the window is up.
+            let handle = window.window_handle();
+            let fs = workspace.app_state().fs.clone();
+            cx.spawn_in(window, async move |workspace, cx| {
+                let paths = command_line::open_arguments(paths, recursive, handle, cx).await;
+                let paths = documents::missing::settle_missing(paths, fs, handle, cx).await;
+                workspace.update_in(cx, |workspace, window, cx| {
+                    if paths.is_empty() {
+                        // Every file was declined: the window keeps "new 1", as with none.
+                        if workspace.items(cx).next().is_none() {
+                            Editor::new_file(workspace, &NewFile, window, cx);
                         }
-                    })
+                    } else {
+                        let options = OpenOptions {
+                            visible: Some(OpenVisible::OnlyDirectories),
+                            ..Default::default()
+                        };
+                        workspace
+                            .open_paths(paths, options, None, window, cx)
+                            .detach();
+                    }
                 })
-                .detach();
-            }
-        },
-    )
+            })
+            .detach();
+        }
+    };
+    if !commands::launch_flags::hidden(cx) {
+        return workspace::open_new(OpenOptions::default(), app_state, cx, init);
+    }
+    // Exporting or printing runs hidden (`Notepad_plus_Window.cpp:191-195`): the window is
+    // opened with `show` off (`window_options`) and never activated, which would order it front.
+    let opening = Workspace::new_local(
+        Vec::new(),
+        app_state,
+        None,
+        None,
+        Some(Box::new(init)),
+        workspace::OpenMode::Add,
+        cx,
+    );
+    cx.spawn(async move |_| opening.await.map(drop))
+}
+
+/// The options of every window Tessera opens: Zed's defaults, not shown in a run that exports
+/// or prints (`ShowWindow(_hSelf, SW_HIDE)`, `Notepad_plus_Window.cpp:191-195`).
+fn window_options(_display: Option<uuid::Uuid>, cx: &mut gpui::App) -> gpui::WindowOptions {
+    gpui::WindowOptions {
+        show: !commands::launch_flags::hidden(cx),
+        ..Default::default()
+    }
 }
 
 /// No folder is trusted: a folder's own `.zed/settings.json` and the language servers it names
@@ -1362,6 +1383,38 @@ mod tests {
         assert_eq!(tabs.len(), 1);
         assert!(tabs[0].1, "untitled");
         assert_eq!(welcome_pages.get(), 0, "no welcome page");
+    }
+
+    /// `-export=functionList` and `-quickPrint` run hidden (`ShowWindow(_hSelf, SW_HIDE)`,
+    /// `Notepad_plus_Window.cpp:191-195`): the first window is never shown nor made key; another
+    /// run's window is.
+    #[gpui::test]
+    async fn an_export_or_print_run_opens_its_window_hidden(cx: &mut gpui::TestAppContext) {
+        let app_state = real_app_state(cx);
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().canonicalize().expect("real").join("a.py");
+        std::fs::write(&path, b"def f():\n    pass\n").expect("file");
+        let file = path.to_string_lossy().into_owned();
+        let shown = |args: &[&str], cx: &mut gpui::TestAppContext| {
+            let line = npp_core::command_line::parse(args.iter().map(|arg| arg.to_string()));
+            cx.update(|cx| {
+                crate::commands::launch_flags::init(&line, std::time::Instant::now(), cx);
+                super::window_options(None, cx).show
+            })
+        };
+        assert!(shown(&[&file], cx));
+        assert!(!shown(&["-quickPrint", &file], cx));
+        assert!(!shown(&["-export=functionList", &file], cx));
+        let opening = cx.update(|cx| {
+            super::open_in_new_window_with(vec![path.clone()], false, app_state.clone(), cx)
+        });
+        opening.await.expect("window");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        assert!(
+            cx.update(|cx| cx.active_window()).is_none(),
+            "the hidden window is not activated"
+        );
     }
 
     /// Tessera's app state on its own file system, `TesseraFs` over `RealFs`, with the
