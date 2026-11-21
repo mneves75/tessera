@@ -1389,6 +1389,48 @@ pub(crate) fn projects_shown(workspace: &Workspace, cx: &gpui::App) -> [bool; 3]
     ]
 }
 
+/// `saveProjectPanelsParams` at quit (`Notepad_plus.cpp:1026-1046`, from WM_CLOSE at
+/// `NppBigSwitch.cpp:2971`): each window's Project Panels 1, 2 and 3 in turn ask
+/// `checkIfNeedSave`'s question about unsaved edits, shown or hidden (a hide answered No keeps
+/// them); Yes saves through the file door, No goes on, and Cancel, or a save that fails, stops the
+/// quit before any later panel is asked. Resolves to whether the quit may go on.
+pub(crate) async fn ask_at_quit(
+    windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
+    cx: &mut gpui::AsyncApp,
+) -> bool {
+    async fn ask<const N: usize>(
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut gpui::AsyncApp,
+    ) -> bool {
+        let asking = window.update(cx, |_, window, cx| {
+            let panel = workspace.read(cx).panel::<ProjectPanel<N>>(cx)?;
+            Some(panel.update(cx, |panel, cx| panel.check_if_need_save(window, cx)))
+        });
+        match asking {
+            Ok(Some(asking)) => asking.await,
+            // A window already gone, or one without the panel, has nothing to ask about.
+            _ => true,
+        }
+    }
+    for window in windows {
+        let Ok(workspaces) = window.read_with(cx, |multi, _| {
+            multi.workspaces().cloned().collect::<Vec<_>>()
+        }) else {
+            continue;
+        };
+        for workspace in &workspaces {
+            if !ask::<1>(*window, workspace, cx).await
+                || !ask::<2>(*window, workspace, cx).await
+                || !ask::<3>(*window, workspace, cx).await
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// `createFilelistForProjects` (`Notepad_plus.cpp:2023-2045`): the files of each `checked` panel
 /// that is shown, panel 1 first (a file in two panels is searched twice, as there); None when no checked panel is shown.
 pub(crate) fn files_in_projects(

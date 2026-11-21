@@ -237,6 +237,7 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 | PRJ-ICON-1 | A file not on disk when the workspace loads, when it is double-clicked or when its path is modified shows the invalid-file icon (a warning in the error color) | pp:98-101, :604, :627-653, :1240-1242 | same |
 | PRJ-PATH-1 | Modify File Path replaces a file's label with an edit field holding its full path; Enter applies it (an empty or unchanged path changes nothing), the icon follows whether the new path exists, and the workspace is marked unsaved; Escape keeps the path | pp:1214-1245, :1398, :1463 | same |
 | PRJ-HIDE-1 | Hiding a panel (its View command) with unsaved edits asks `checkIfNeedSave`'s "The workspace was modified. Do you want to save it?", titled with the workspace file's name or the panel's: Yes saves and hides once saved, No hides with the edits kept, Cancel keeps the panel shown; a clean panel hides without asking | pp:224-254; `src/NppCommands.cpp:1176-1190` | `hiding_an_unsaved_workspace_asks_to_save_it` |
+| PRJ-QUIT-1 | Quit asks `checkIfNeedSave`'s question (PRJ-HIDE-1) of each window's Project Panels 1, 2 and 3 in turn, shown or hidden, after `fileCloseAll`'s questions and whatever they answered; Yes saves through the file door, No goes on, and Cancel or a failed save stops the quit before the next panel is asked. In snapshot mode, where `fileCloseAll` asks nothing, the workspaces are asked before the snapshot, and Cancel writes no session | `src/NppBigSwitch.cpp:2964-2989`, `src/Notepad_plus.cpp:1026-1046`, pp:224-254 | `quit_asks_about_each_unsaved_workspace_after_the_documents`, `snapshot_quit_asks_about_unsaved_workspaces` |
 | PRJ-PANEL-6 | The workspace menu's Find in Projects... opens the Find window on its Find in Projects tab with this panel alone checked (SRCH-FIP-1) | pp:280, :1159-1163; `NppBigSwitch.cpp:548-559` | `find_in_files::tests::find_in_projects_searches_the_checked_panels` |
 
 ### Deviations
@@ -250,8 +251,6 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
   (`ProjectPanel.h:56-57`): the tree has no keyboard selection to move.
 - The invalid-file icon is Zed's warning icon, and the folder icons are Zed's, where Notepad++
   draws its own bitmaps (pp:98-101).
-- Asking to save at quit (`checkIfNeedSave` from `Notepad_plus.cpp:1025-1046`) belongs to the
-  quit sequence, not this panel, and is not done yet.
 - Add Folder is refused, and Add Files from Directory stops, where the tree would pass
   PRJ-FMT-5's 256 levels.
 
