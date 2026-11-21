@@ -19,9 +19,9 @@ does not read, and a malformed number, are skipped.
 | files | `FileNameStringSplitter`, `Notepad_plus.cpp:7105` | opened in a new window, after which the session is restored (VIEW-LAUNCH-1) |
 | `-multiInst` | `FLAG_MULTI_INSTANCE`, `winmain.cpp:340, 722` | read and not acted on: each process is its own instance; a new one is started with `open -n` (VIEW-INST-1) |
 | `-nosession` | `FLAG_NOSESSION`, `winmain.cpp:345, 733`; `_isNoSession` | no session restored, none written at quit, no snapshots (`lifecycle::init`) |
-| `-n<line>` | `getNumberFromParam('n')`, `winmain.cpp:284-294, 759`; applied at `Notepad_plus.cpp:7162-7187` | the front document's caret goes to the line once the session is restored (`commands::apply_command_line`) |
-| `-c<column>` | `getNumberFromParam('c')`, `winmain.cpp:760` | the column on that line, counted in bytes, not Scintilla's `SCI_FINDCOLUMN` with tabs expanded (VIEW-INST-1) |
-| `-l<lang>` | `getLangTypeFromParam`, `winmain.cpp:267-273` | the front document's language, by its `langs.xml` name |
+| `-n<line>` | `getNumberFromParam('n')`, `winmain.cpp:284-294, 759`; applied at `Notepad_plus.cpp:7162-7187` | the caret of each file the command line names goes to the line, once that file has opened (`command_line::Each`) |
+| `-c<column>` | `getNumberFromParam('c')`, `winmain.cpp:760`; `Notepad_plus.cpp:7175-7179` | the display column on that line, a tab counted to its stop, as `SCI_FINDCOLUMN` counts it |
+| `-l<lang>` | `getLangTypeFromParam`, `winmain.cpp:267-273`; `Notepad_plus.cpp:7151-7158` | each named file's language, by its `langs.xml` name, under `-udl=`; an unknown name sets none (`getLangIDFromStr`, `Parameters.cpp:5765-5790`) |
 | `-settingsDir=<path>` | `FLAG_SETTINGS_DIR`, `winmain.cpp:357, 769-778`; `Parameters.cpp:1405-1423` | the settings folder for the run: the first one given, enclosing quotes stripped, an empty one ignored; a path that is no folder gets the "Invalid directory" message and the default folder (01-architecture.md, Settings location) |
 | a folder | `doOpen`, `NppIO.cpp:513-516, 527-531`; `getMatchedFileNames`, `Notepad_plus.cpp:1944-1995` | every file under it, sub-folders included, hidden folders (a `.` name or `UF_HIDDEN`) left out, in Find in Files' walk order (SRCH-FIF-1); more than 200 ask `NbFileToOpenImportantWarning` first and No opens none (`NppIO.cpp:533-549`) |
 | a wildcard (`*`, `?`) | `NppIO.cpp:355-360, 517-526` | a path that names nothing and holds `*` or `?` opens the files of its folder whose name its last part matches (`PathMatchSpec`, ignoring case), with the same question; never VIEW-OPEN-1.2's "Create it?" (`NppIO.cpp:364`). An existing file of that name opens as a file. The shell expands an unquoted pattern first; a quoted one, or one `tessera-cli` sends, reaches Tessera whole |
@@ -39,7 +39,7 @@ does not read, and a malformed number, are skipped.
 | `-notabbar` | `FLAG_NOTABBAR`, `winmain.cpp:346, 728`; `Notepad_plus_Window.cpp:165-173` | every tab bar hidden for the run; the Tab Bar preference is left as it is (`view::shows_tab_bar`) |
 | `-alwaysOnTop` | `FLAG_ALWAYS_ON_TOP`, `winmain.cpp:350, 735`; `Notepad_plus_Window.cpp:181-182` | the first window runs View > Always on Top once it is up |
 | `-x<left>`, `-y<top>` | `getNumberFromParam('x'/'y')`, `winmain.cpp:762-763`; `Notepad_plus_Window.cpp:129-132` | with both given, the first window's top left goes there, in points from the main screen's top left (Notepad++'s are pixels); one alone is ignored, as `MoveWindow` needs both |
-| `-p<pos>` | `getNumberFromParam('p')`, `winmain.cpp:761`; `Notepad_plus.cpp:7160-7169` | the front document's caret goes to that byte, moved back then forward to a character's start as `SCI_POSITIONBEFORE`/`SCI_POSITIONAFTER` do, a CR LF one unit, past the end the end; it wins over `-n`/`-c` (`npp_core::command_line::caret_position`) |
+| `-p<pos>` | `getNumberFromParam('p')`, `winmain.cpp:761`; `Notepad_plus.cpp:7160-7169` | each named file's caret goes to that byte, moved back then forward to a character's start as `SCI_POSITIONBEFORE`/`SCI_POSITIONAFTER` do, a CR LF one unit, past the end the end; it wins over `-n`/`-c` (`npp_core::command_line::caret_position`) |
 | `-L<code>` | `getLocalizationPathFromParam`, `winmain.cpp:275-282, 744`; `Parameters.cpp:1635-1641` | the run's localization is the shipped file the code names (`getLocPathFromStr`'s table, `localization_file`), in place of `nativeLang.xml`, which is neither read nor written; an unknown code changes nothing |
 | `-titleAdd=<text>` | `FLAG_TITLEBAR_ADD`, `winmain.cpp:358, 781-784`; `Notepad_plus.cpp:4387-4392` | ` - <text>` ends every window title in the run, the first one given, quotes stripped |
 | `-loadingTime` | `FLAG_LOADINGTIME`, `winmain.cpp:348, 736`; `Notepad_plus_Window.cpp:419-429` | once the launch's files are open, a message titled "Tessera loading time (hh:mm:ss.ms)" lists initialization, plugins (zero: they start in their own processes, PLUG-RUN-1), session, command line and their total as `hh:mm:ss.mmm` (`npp_core::command_line::loading_time`) |
@@ -55,10 +55,16 @@ starts hidden as a notification-area icon (`_isPreLaunch`, `Notepad_plus_Window.
 whose close minimizes back to it (`NppBigSwitch.cpp:2929`). macOS has no tray, and Tessera keeps no
 menu-bar extra (windows-mapping.md, tray icon; config.xml's `TrayIcon` has no effect either).
 
-The launch flags act in `commands::launch_flags`, once the first window is up and the session is
-restored: `-x`/`-y`, `-alwaysOnTop`, `-p`, then the loading time, the help, the export and the
-print, as `Notepad_plus_Window::init` orders them. Tests: npp_core's
-`app_and_window_flags_are_read`, `position_lands_on_a_character`,
+The launch flags act in `commands::launch_flags::after_launch`, once the first window is up and
+the session is restored, in `Notepad_plus_Window::init`'s order: `-x`/`-y` and `-alwaysOnTop`;
+then, once every file the command line names as a tab has opened (the first window opens them
+after it comes up, VIEW-OPEN-1), what `loadCommandlineParams` applies to each of them
+(`Notepad_plus_Window.cpp:323-327`; `Notepad_plus.cpp:7142-7195`): `-ro`, `-udl=` or `-l`, `-p`
+or `-n`/`-c`, `-monitor`, and the session file or Folder as Workspace; then the loading time,
+the help, the export and the print. A file a folder or wildcard matched takes none of the
+per-file flags, as `doOpen` opens it with its defaults. Tests: npp_core's
+`app_and_window_flags_are_read`, the app's
+`line_and_column_go_to_the_launch_file_once_it_has_loaded`, `position_lands_on_a_character`,
 `loading_time_lists_each_phase_and_the_total`, `the_export_is_notepad_plus_plus_json`,
 `command_line_help_is_notepad_plus_plus_usage`; the app's `launch_flags` tests,
 `no_plugin_starts_no_plugin`, `the_plugin_message_reaches_plugins_at_launch_and_later`,
@@ -115,7 +121,9 @@ Tests: `the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them`,
 `a_running_app_loads_a_session_file_and_opens_no_folder`.
 
 Of the flags above, a running app gets what `CmdLineParamsDTO` carries (`Parameters.h:222-258`):
-`-p<pos>` puts each opened document's caret there as at launch, and `-pluginMessage=<text>`
+`-p<pos>` puts each opened document's caret there as at launch, and `-l`, `-n` and `-c` act on
+each named file as at launch (`command_line::Each`, test
+`a_later_launch_language_reaches_each_file`), and `-pluginMessage=<text>`
 reaches every running plugin as `NPPN_CMDLINEPLUGINMSG` (`NppBigSwitch.cpp:930-937`); a message
 counts as a file for `-nosession` and, with no file, opens nothing (`winmain.cpp:902-919`). The
 window and app flags (`-noPlugin`, `-notabbar`, `-systemtray`, `-loadingTime`, `-alwaysOnTop`,

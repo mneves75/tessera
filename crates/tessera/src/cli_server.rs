@@ -167,33 +167,18 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             let each = crate::command_line::Each {
                 read_only,
                 udl: params.udl,
+                lang: language,
+                line,
+                column,
+                position: params.position,
                 monitor: params.monitor,
             };
             in_window(window, cx, |multi, window, cx| {
                 multi.workspace().update(cx, |workspace, cx| {
                     each.apply(&named, Some(&editors), workspace, window, cx)
                 });
-                for editor in &editors {
-                    editor.update(cx, |editor, cx| {
-                        if let Some(line) = line {
-                            place_caret(editor, line, column, window, cx);
-                        }
-                    });
-                    // Notepad_plus.cpp:7158-7169: `-p` over `-n` and `-c`.
-                    if let Some(position) = params.position {
-                        crate::commands::launch_flags::go_to_position(editor, position, window, cx);
-                    }
-                }
                 Reply::default()
             });
-            if let Some(language) = language {
-                // `-l` (`winmain.cpp:267–273`) names a language as `langs.xml` does; the
-                // Language menu command of that name sets it on the active document.
-                let command = format!("IDM_LANG_{}", language.to_uppercase());
-                if lookup(&command).is_some() {
-                    cx.update(|cx| run(&command, cx));
-                }
-            }
             if !errors.is_empty() {
                 return Reply::refused(errors.join("\n"));
             }
@@ -474,7 +459,7 @@ fn run(command: &str, cx: &mut App) -> Reply {
 /// Puts the caret at a 1-based line and column, as Notepad++'s `-n`/`-c` do
 /// (`Notepad_plus.cpp:7162–7187`): past the last line goes to the last line, and the column
 /// counts a tab to the next tab stop (`SCI_FINDCOLUMN`), stopping at the end of the line.
-fn place_caret(
+pub(crate) fn place_caret(
     editor: &mut Editor,
     line: u32,
     column: Option<u32>,
@@ -490,6 +475,18 @@ fn place_caret(
     editor.change_selections(Default::default(), window, cx, |selections| {
         selections.select_ranges([point..point])
     });
+}
+
+/// `SCI_GETCOLUMN`: the display column of byte `offset` in `line`, tabs to `TAB` stops; the
+/// inverse of [`find_column`].
+pub(crate) fn display_column(line: &str, offset: usize) -> usize {
+    line[..offset.min(line.len())].chars().fold(0, |at, c| {
+        if c == '\t' {
+            (at / TAB + 1) * TAB
+        } else {
+            at + 1
+        }
+    })
 }
 
 /// `SCI_FINDCOLUMN`: the byte offset in `line` of display column `column`, tabs to `TAB` stops.
@@ -580,6 +577,9 @@ mod tests {
         assert_eq!(find_column("\tx", 4), 1);
         assert_eq!(find_column("ab", 9), 2, "past the end goes to the end");
         assert_eq!(find_column("é\tz", 4), 3, "é is one column of two bytes");
+        assert_eq!(display_column("é\tz", 3), 4);
+        assert_eq!(display_column("\tx", 0), 0);
+        assert_eq!(display_column("ab", 9), 2);
     }
 
     /// A later launch's `-p` (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:941`; `Notepad_plus.cpp:
@@ -617,6 +617,50 @@ mod tests {
                 "-p{position}"
             );
         }
+    }
+
+    /// `loadCommandlineParams` (`Notepad_plus.cpp:7142-7158`): `-l` sets the language of each
+    /// file the request names, not only the active one; an unknown name sets none.
+    #[gpui::test]
+    async fn a_later_launch_language_reaches_each_file(cx: &mut TestAppContext) {
+        let (folder, _path, _window, _buffer) =
+            crate::tests::one_document("a.txt", b"first\n", cx).await;
+        let folder = folder.path().canonicalize().expect("folder");
+        let named = [folder.join("b.txt"), folder.join("c.txt")];
+        for path in &named {
+            std::fs::write(path, b"x = 1\n").expect("write");
+        }
+        let Request::Open { paths, .. } = open_request(named.to_vec()) else {
+            unreachable!()
+        };
+        let with = |language: &str| Request::Open {
+            paths: paths.clone(),
+            line: None,
+            column: None,
+            language: Some(language.into()),
+            read_only: false,
+            new_window: false,
+            wait: false,
+            no_session: false,
+            params: Default::default(),
+        };
+        assert_eq!(reply(with("python"), cx).await.error, None);
+        let languages = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                open_documents(cx)
+                    .into_iter()
+                    .map(|(_, buffer)| buffer)
+                    .filter(|buffer| abs_path(buffer, cx).is_some_and(|p| named.contains(&p)))
+                    .map(|buffer| {
+                        crate::highlight::document_language(buffer.entity_id(), cx).map(|l| l.0)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let python = Some(npp_core::formats::langs::LangType::Python);
+        assert_eq!(languages(cx), [python, python]);
+        assert_eq!(reply(with("nolang"), cx).await.error, None);
+        assert_eq!(languages(cx), [python, python], "an unknown name sets none");
     }
 
     /// A later launch with only `-pluginMessage=` hands the message over and opens nothing

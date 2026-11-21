@@ -672,10 +672,11 @@ View › Move/Clone Current Document › Move to New Instance and Open in New In
 Tessera starts the instance the macOS way: `open -n <bundle> --args …` inside the app bundle, the
 same executable otherwise. Tessera reads Notepad++'s options at launch (`npp_core::command_line`;
 `-multiInst`, `-nosession`, `-n`, `-c`, `-l`), so none is opened as a file, and applies `-n`, `-c`
-and `-l` to the front document. Deviation: Move keeps the document open, as Open does, because no
-instance can yet confirm that it opened the file. Closing it first could lose it if the launch
-failed. The confirmation is to come over M9's CLI socket. `-c` counts bytes in the line, not
-Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_document`,
+and `-l` to the file once it has opened (CLI-APP-1). `-c` is a display column both ways, a tab
+counted to its stop (`SCI_GETCOLUMN` sent, `SCI_FINDCOLUMN` read). Deviation: Move keeps the
+document open, as Open does, because no instance can yet confirm that it opened the file. Closing
+it first could lose it if the launch failed. The confirmation is to come over M9's CLI socket.
+Tests: `a_new_instance_starts_on_the_document`,
 `an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
 
 ## Synchronized views (VIEW-SYNC-1)

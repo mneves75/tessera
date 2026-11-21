@@ -322,9 +322,7 @@ fn main() -> anyhow::Result<()> {
                     let restored = std::time::Instant::now();
                     // Notepad_plus_Window.cpp:311-318: the panels after the session.
                     cx.update(panels::folder_workspace::reopen_at_launch);
-                    cx.update(|cx| crate::command_line::after_launch(&command_line, &named, cx));
-                    cx.update(|cx| commands::apply_command_line(&command_line, cx));
-                    commands::launch_flags::after_launch(opened, restored, cx).await;
+                    commands::launch_flags::after_launch(opened, restored, named, cx).await;
                 }
                 Err(error) => log::error!("open failed: {error:#}"),
             }

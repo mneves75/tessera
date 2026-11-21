@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use editor::Editor;
-use gpui::{App, Global, Window};
+use gpui::{Global, Window};
 use workspace::Workspace;
 
 type Context<'a> = gpui::Context<'a, Workspace>;
@@ -69,15 +69,24 @@ fn arguments(editor: &gpui::Entity<Editor>, cx: &mut Context) -> Option<Vec<Stri
         .and_then(|documents| documents.language(buffer.entity_id()))
         .filter(|lang| *lang != npp_core::formats::langs::LangType::User)
         .map(|lang| lang.lang_name());
-    let caret = editor.update(cx, |editor, cx| {
+    let (row, column) = editor.update(cx, |editor, cx| {
         let display = editor.display_snapshot(cx);
-        editor.selections.newest::<text::Point>(&display).head()
+        let caret = editor.selections.newest::<text::Point>(&display).head();
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let start = text::Point::new(caret.row, 0);
+        let line: String = snapshot.text_for_range(start..caret).collect();
+        // `getCurrentColumnNumber` (`SCI_GETCOLUMN`, `:5163`): a display column, which the new
+        // instance's `-c` finds again (`SCI_FINDCOLUMN`, `:7175-7179`).
+        (
+            caret.row,
+            crate::cli_server::display_column(&line, line.len()),
+        )
     });
     Some(npp_core::command_line::new_instance(
         &path.to_string_lossy(),
         lang,
-        caret.row + 1,
-        caret.column + 1,
+        row + 1,
+        column as u32 + 1,
     ))
 }
 
@@ -103,43 +112,6 @@ fn start_process(program: &Path, args: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Applies a command line's `-n`, `-c` and `-l` to the active document of the front window
-/// (`Notepad_plus::loadCommandlineParams`, `Notepad_plus.cpp:6935-7004`).
-pub(crate) fn apply_command_line(line: &npp_core::command_line::CommandLine, cx: &mut App) {
-    let Some(window) = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
-    else {
-        return;
-    };
-    let line = line.clone();
-    window
-        .update(cx, |multi, window, cx| {
-            let Some(editor) = multi.workspace().read(cx).active_item_as::<Editor>(cx) else {
-                return;
-            };
-            if let Some(lang) = &line.lang
-                && let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton()
-            {
-                let lang = npp_core::formats::langs::LangType::from_lang_name(lang);
-                crate::highlight::set_language(&buffer, lang, "", cx);
-            }
-            if let Some(row) = line.line {
-                let point = text::Point::new(
-                    row.saturating_sub(1),
-                    line.column.unwrap_or(1).saturating_sub(1),
-                );
-                editor.update(cx, |editor, cx| {
-                    editor.change_selections(Default::default(), window, cx, |selections| {
-                        selections.select_ranges([point..point])
-                    })
-                });
-            }
-        })
-        .ok();
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -163,10 +135,11 @@ mod tests {
     }
 
     /// Notepad_plus.cpp:5121-5175: a saved document starts a new instance on its file, with its
-    /// caret's line and column; Move keeps it here until an instance can confirm (VIEW-INST-1).
+    /// caret's line and display column, a tab counted to its stop (`SCI_GETCOLUMN`, `:5163`);
+    /// Move keeps it here until an instance can confirm (VIEW-INST-1).
     #[gpui::test]
     async fn a_new_instance_starts_on_the_document(cx: &mut TestAppContext) {
-        let (window, workspace) = window_with_files(cx, &[("a.txt", "one\ntwo")]).await;
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "one\n\ttwo")]).await;
         let started = record(cx);
         let editor = super::super::file::tests::active_editor(cx, &workspace);
         window
@@ -183,7 +156,7 @@ mod tests {
         let started = started.lock().expect("lock").clone();
         assert_eq!(started.len(), 2);
         assert_eq!(started[0][..3], ["/root/a.txt", "-multiInst", "-nosession"]);
-        assert_eq!(started[0][started[0].len() - 2..], ["-n2", "-c3"]);
+        assert_eq!(started[0][started[0].len() - 2..], ["-n2", "-c6"]);
         assert_eq!(
             super::super::file::tests::tabs(cx, &workspace).len(),
             1,

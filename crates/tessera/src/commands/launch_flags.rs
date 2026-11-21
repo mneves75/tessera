@@ -49,7 +49,12 @@ pub(crate) fn launch_plugin_message(cx: &App) -> Option<String> {
 
 /// Applies the flags that act on the first window, `opened` being when it came up and
 /// `restored` when its session was restored.
-pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut AsyncApp) {
+pub(crate) async fn after_launch(
+    opened: Instant,
+    restored: Instant,
+    named: Vec<PathBuf>,
+    cx: &mut AsyncApp,
+) {
     let Some((line, started)) = cx.update(|cx| {
         cx.try_global::<Launch>()
             .map(|launch| (launch.line.clone(), launch.started))
@@ -60,18 +65,18 @@ pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut As
         end_launch(cx);
         return;
     };
-    // The document flags act on the files the command line opens, and the loading time counts
-    // their opening as Notepad++'s `loadCommandlineParams` (`Notepad_plus_Window.cpp:323-327`).
-    if line.position.is_some() || line.loading_time || line.export_function_list || line.quick_print
-    {
-        wait_for_files(&line.files, front, cx).await;
-    }
     front
         .update(cx, |multi, window, cx| {
             let workspace = multi.workspace().clone();
             workspace.update(cx, |workspace, cx| apply(&line, workspace, window, cx));
         })
         .ok();
+    // `loadCommandlineParams` (`Notepad_plus_Window.cpp:323-327`) opens each file before it
+    // applies `-n`, `-c`, `-p`, `-l`, `-udl=` and `-monitor` to it, and the loading time counts
+    // that opening; the first window here opens its files after it comes up (VIEW-OPEN-1).
+    let tabs = crate::command_line::tabs(&line, &named);
+    wait_for_files(&tabs, front, cx).await;
+    cx.update(|cx| crate::command_line::after_launch(&line, &named, cx));
     let handled = Instant::now();
     // Notepad_plus_Window.cpp:419-429. Plugins start in their own processes beside the first
     // window (PLUG-RUN-1), so the launch spends no time loading them.
@@ -178,7 +183,7 @@ fn end_launch(cx: &mut AsyncApp) {
     });
 }
 
-/// The flags that act on the front window's active document, once it is open.
+/// The window flags, which act on the first window as it comes up.
 fn apply(
     line: &CommandLine,
     workspace: &mut Workspace,
@@ -194,11 +199,6 @@ fn apply(
         && let Some(done) = super::run("IDM_VIEW_ALWAYSONTOP", workspace, window, cx)
     {
         done.detach();
-    }
-    if let Some(position) = line.position
-        && let Some(editor) = workspace.active_item_as::<Editor>(cx)
-    {
-        go_to_position(&editor, position, window, cx);
     }
 }
 
@@ -296,7 +296,11 @@ fn front_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
 
 /// Waits until each of `files` that is a file on disk is open in `window`, up to [`OPEN_LIMIT`]:
 /// the first window opens them after it comes up (VIEW-OPEN-1).
-async fn wait_for_files(files: &[String], window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) {
+async fn wait_for_files(
+    files: &[PathBuf],
+    window: WindowHandle<MultiWorkspace>,
+    cx: &mut AsyncApp,
+) {
     let wanted: Vec<PathBuf> = files
         .iter()
         .filter_map(|file| std::fs::canonicalize(file).ok())
@@ -415,7 +419,8 @@ mod tests {
         let (window, _) = window_with_files(cx, &[("a.txt", "a")]).await;
         let now = std::time::Instant::now();
         cx.update(|cx| super::init(&line(&["-loadingTime", "--help"]), now, cx));
-        let launched = cx.spawn(async move |mut cx| super::after_launch(now, now, &mut cx).await);
+        let launched =
+            cx.spawn(async move |mut cx| super::after_launch(now, now, Vec::new(), &mut cx).await);
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         let (title, detail) = cx.pending_prompt().expect("the loading times");
@@ -446,7 +451,8 @@ mod tests {
         let now = std::time::Instant::now();
         let file = path.to_string_lossy().into_owned();
         cx.update(|cx| super::init(&line(&["-export=functionList", &file]), now, cx));
-        let launched = cx.spawn(async move |mut cx| super::after_launch(now, now, &mut cx).await);
+        let launched =
+            cx.spawn(async move |mut cx| super::after_launch(now, now, Vec::new(), &mut cx).await);
         for _ in 0..500 {
             cx.run_until_parked();
             if launched.is_ready() {
@@ -471,7 +477,8 @@ mod tests {
         let now = std::time::Instant::now();
         let file = path.to_string_lossy().into_owned();
         cx.update(|cx| super::init(&line(&["-quickPrint", &file]), now, cx));
-        let launched = cx.spawn(async move |mut cx| super::after_launch(now, now, &mut cx).await);
+        let launched =
+            cx.spawn(async move |mut cx| super::after_launch(now, now, Vec::new(), &mut cx).await);
         for _ in 0..500 {
             cx.run_until_parked();
             if launched.is_ready() {
@@ -531,16 +538,120 @@ mod tests {
         );
     }
 
+    /// Runs the launch's flags while the launch's own file, `path`, is still being opened, as
+    /// the first window opens its files after it comes up (VIEW-OPEN-1), and returns once done.
+    async fn launch_while_opening(
+        args: &[&str],
+        path: &std::path::Path,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) {
+        let now = std::time::Instant::now();
+        let file = path.to_string_lossy().into_owned();
+        let mut all: Vec<&str> = args.to_vec();
+        all.push(&file);
+        cx.update(|cx| super::init(&line(&all), now, cx));
+        let target = path.to_path_buf();
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    workspace
+                        .open_abs_path(target, Default::default(), window, cx)
+                        .detach()
+                })
+            })
+            .expect("window");
+        let named = vec![path.to_path_buf()];
+        let launched =
+            cx.spawn(async move |mut cx| super::after_launch(now, now, named, &mut cx).await);
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if launched.is_ready() {
+                break;
+            }
+            // The wait for the file polls on the executor's clock.
+            cx.executor().advance_clock(super::OPEN_POLL);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(launched.is_ready());
+    }
+
+    /// The editor of `path` in `window`, and its caret as a 0-based (row, column).
+    fn caret_of(
+        path: &std::path::Path,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> (u32, u32) {
+        window
+            .update(cx, |multi, window, cx| {
+                let editor = multi
+                    .workspace()
+                    .read(cx)
+                    .items_of_type::<editor::Editor>(cx)
+                    .find(|editor| {
+                        editor
+                            .read(cx)
+                            .buffer()
+                            .read(cx)
+                            .as_singleton()
+                            .is_some_and(|buffer| {
+                                buffer
+                                    .read(cx)
+                                    .file()
+                                    .and_then(|file| file.as_local())
+                                    .is_some_and(|file| file.abs_path(cx) == path)
+                            })
+                    })
+                    .expect("the launch's file");
+                editor.update(cx, |editor, cx| {
+                    let display = editor.display_snapshot(cx);
+                    let head = editor.selections.newest::<text::Point>(&display).head();
+                    let _ = window;
+                    (head.row, head.column)
+                })
+            })
+            .expect("window")
+    }
+
+    /// `loadCommandlineParams` (`Notepad_plus.cpp:7142-7187`): `-n` and `-c` move the caret of the
+    /// file the command line names, once it has opened, not of whatever was active before it
+    /// loaded; `-c` is a display column, a tab to its stop (`SCI_FINDCOLUMN`).
+    #[gpui::test]
+    async fn line_and_column_go_to_the_launch_file_once_it_has_loaded(cx: &mut TestAppContext) {
+        let (folder, _other, window, _buffer) =
+            crate::tests::one_document("other.txt", b"x\n", cx).await;
+        // The launch's paths are canonical (`launch_paths`).
+        let path = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("launch.txt");
+        std::fs::write(&path, b"1\n2\n3\n4\n\tfive\n6\n").expect("the launch's file");
+        launch_while_opening(&["-n5"], &path, window, cx).await;
+        assert_eq!(caret_of(&path, window, cx), (4, 0));
+        launch_while_opening(&["-n5", "-c6"], &path, window, cx).await;
+        assert_eq!(caret_of(&path, window, cx), (4, 2), "past the tab's stop");
+    }
+
     /// `-p` (`Notepad_plus.cpp:7160-7169`): a byte offset of the document, onto the next
     /// character start, past the end to the end.
     #[gpui::test]
     async fn position_puts_the_caret_on_a_character(cx: &mut TestAppContext) {
         let (window, workspace) = window_with_files(cx, &[("a.txt", "aé\nbc")]).await;
-        apply(cx, window, &workspace, &["-p2"]);
+        let editor = active_editor(cx, &workspace);
+        let go = |position: u64, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    super::go_to_position(&editor, position, window, cx)
+                })
+                .expect("window");
+            cx.run_until_parked();
+        };
+        go(2, cx);
         assert_eq!(caret(cx, &workspace), 3, "inside é goes after it");
-        apply(cx, window, &workspace, &["-p4"]);
+        go(4, cx);
         assert_eq!(caret(cx, &workspace), 4);
-        apply(cx, window, &workspace, &["-p99"]);
+        go(99, cx);
         assert_eq!(caret(cx, &workspace), 6);
     }
 }

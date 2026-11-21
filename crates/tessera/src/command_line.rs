@@ -147,7 +147,9 @@ pub(crate) fn tabs(line: &CommandLine, named: &[PathBuf]) -> Vec<PathBuf> {
 /// one `-openSession` file loads as a session (`Notepad_plus.cpp:7107-7120`, an invalid one
 /// ignored, as `loadSession` fails quietly there); `-openFoldersAsWorkspace` launches Folder as
 /// Workspace from scratch with the folders named (`launchFileBrowser(fns, "", true)`,
-/// `Notepad_plus_Window.cpp:330-336`); otherwise the named files take `-udl=` and `-monitor`.
+/// `Notepad_plus_Window.cpp:330-336`); otherwise the named files take what [`Each`] holds. The
+/// caller waits for them to open first, as `loadCommandlineParams` opens each before it applies
+/// anything to it.
 pub(crate) fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut App) {
     let Some(window) = cx
         .windows()
@@ -178,6 +180,10 @@ pub(crate) fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut App) 
                 let each = Each {
                     read_only: false,
                     udl: line.udl.clone(),
+                    lang: line.lang.clone(),
+                    line: line.line,
+                    column: line.column,
+                    position: line.position,
                     monitor: line.monitor,
                 };
                 each.apply(&named, None, workspace, window, cx);
@@ -209,6 +215,15 @@ pub(crate) struct Each {
     pub(crate) read_only: bool,
     /// `-udl=`: the user-defined language, by name (`setLangType(L_USER, udl)`, `:7151-7154`).
     pub(crate) udl: Option<String>,
+    /// `-l`: a `langs.xml` language name, under `-udl=` (`:7155-7158`); an unknown one is none
+    /// (`getLangIDFromStr`, `Parameters.cpp:5765-5790`, gives `L_EXTERNAL`).
+    pub(crate) lang: Option<String>,
+    /// `-n`, 1-based (`:7160, 7171-7174`).
+    pub(crate) line: Option<u32>,
+    /// `-c`, 1-based, a display column on `-n`'s line (`SCI_FINDCOLUMN`, `:7175-7179`).
+    pub(crate) column: Option<u32>,
+    /// `-p`, the document's byte offset, over `-n` and `-c` (`:7160-7170`).
+    pub(crate) position: Option<u64>,
     /// `-monitor` (`:7190-7194`).
     pub(crate) monitor: bool,
 }
@@ -260,6 +275,20 @@ impl Each {
             if let Some(udl) = &self.udl {
                 let user = npp_core::formats::langs::LangType::User;
                 crate::highlight::set_language(&buffer, user, udl, cx);
+            } else if let Some(lang) = self.lang.as_deref().and_then(|name| {
+                npp_core::formats::langs::LangType::ALL
+                    .iter()
+                    .copied()
+                    .find(|lang| lang.lang_name() == name)
+            }) {
+                crate::highlight::set_language(&buffer, lang, "", cx);
+            }
+            if let Some(position) = self.position {
+                crate::commands::launch_flags::go_to_position(&editor, position, window, cx);
+            } else if let Some(line) = self.line {
+                editor.update(cx, |editor, cx| {
+                    crate::cli_server::place_caret(editor, line, self.column, window, cx)
+                });
             }
             if self.monitor {
                 crate::commands::monitoring::monitor(buffer, workspace, window, cx);
