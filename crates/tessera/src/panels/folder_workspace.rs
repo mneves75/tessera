@@ -599,8 +599,8 @@ enum Extra {
     /// `IDM_FILEBROWSER_FINDINFILES` (fb:927-932, `NPPM_LAUNCHFINDINFILESDLG`,
     /// `NppBigSwitch.cpp:532-545`): the Find in Files dialog on the folder.
     FindInFiles,
-    /// `IDM_FILEBROWSER_EXPLORERHERE` (fb:844-869): Finder shows the folder (`open -a Finder`, so
-    /// a bundle folder is shown, never launched), or the file selected.
+    /// `IDM_FILEBROWSER_EXPLORERHERE` (fb:844-869): Finder selects the entry in its parent's
+    /// window, a folder too, so a package folder is never launched.
     ExplorerHere,
     /// `IDM_FILEBROWSER_CMDHERE` (fb:871-910): Terminal opens at the folder, a file's parent.
     CmdHere,
@@ -635,9 +635,6 @@ fn extra_menu(menu: ContextMenu, path: &Path, is_root: bool, is_dir: bool) -> Co
     }
     menu
 }
-
-/// The application Explorer here hands a folder to (`open -a Finder`).
-const FINDER: &str = "Finder";
 
 /// The workspace of `window`.
 fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -682,15 +679,9 @@ fn run_extra(extra: Extra, path: &Path, is_dir: bool, window: &mut Window, cx: &
                 });
             }
         }
-        Extra::ExplorerHere if path.exists() => {
-            if is_dir {
-                // `open -a Finder <dir>`, never the generic open: a folder that is a bundle
-                // (`x.app`, `.pkg`, `.workflow`) would be launched, not shown (threat T1).
-                crate::commands::run::host(cx).view_in(Path::new(FINDER), path, cx);
-            } else {
-                cx.reveal_path(path);
-            }
-        }
+        // Revealed (`open -R`), a folder too: opening a folder that is a package (`x.app`,
+        // `.pkg`, `.workflow`) would launch it (threat T1).
+        Extra::ExplorerHere if path.exists() => crate::commands::run::host(cx).reveal(path, cx),
         Extra::CmdHere => {
             let folder = if is_dir { Some(path) } else { path.parent() };
             if let Some(folder) = folder.filter(|folder| folder.is_dir()) {
@@ -1971,6 +1962,7 @@ mod tests {
         opened: RefCell<Vec<String>>,
         terminals: RefCell<Vec<PathBuf>>,
         viewed: RefCell<Vec<(PathBuf, PathBuf)>>,
+        revealed: RefCell<Vec<PathBuf>>,
     }
 
     impl crate::commands::run::Host for Recorder {
@@ -2000,6 +1992,9 @@ mod tests {
         }
         fn view_in(&self, app: &Path, file: &Path, _: &App) {
             self.viewed.borrow_mut().push((app.into(), file.into()));
+        }
+        fn reveal(&self, path: &Path, _: &App) {
+            self.revealed.borrow_mut().push(path.into());
         }
     }
 
@@ -2032,8 +2027,9 @@ mod tests {
         );
     }
 
-    /// FAW-MENU-2: cmd here opens Terminal at a file's folder, Explorer here shows a folder in
-    /// Finder and does nothing for a path gone from disk (fb:844-910), Find in Files opens the
+    /// FAW-MENU-2: cmd here opens Terminal at a file's folder, Explorer here reveals a folder,
+    /// a package folder (`x.app`) and a file in Finder without opening any of them, and does
+    /// nothing for a path gone from disk (fb:844-910), Find in Files opens the
     /// dialog on the folder (`NPPM_LAUNCHFINDINFILESDLG`), and Remove All drops every root
     /// (fb:938-951), the folders staying on disk.
     #[gpui::test]
@@ -2068,12 +2064,13 @@ mod tests {
         let gone = root.join("gone");
         cx.update(|window, cx| run_extra(Extra::ExplorerHere, &gone, true, window, cx));
         cx.update(|window, cx| run_extra(Extra::CmdHere, &gone, true, window, cx));
-        let finder = PathBuf::from("Finder");
+        cx.update(|window, cx| run_extra(Extra::ExplorerHere, &kept, false, window, cx));
         assert_eq!(
-            *host.viewed.borrow(),
-            [(finder.clone(), root.clone()), (finder, bundle.clone())]
+            *host.revealed.borrow(),
+            [root.clone(), bundle.clone(), kept.clone()]
         );
-        assert!(host.opened.borrow().is_empty(), "no generic open");
+        assert!(host.opened.borrow().is_empty(), "no open of any kind");
+        assert!(host.viewed.borrow().is_empty(), "no open of any kind");
         assert_eq!(host.terminals.borrow().len(), 1);
 
         cx.update(|window, cx| run_extra(Extra::FindInFiles, &root, true, window, cx));

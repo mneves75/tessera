@@ -436,6 +436,9 @@ pub(crate) trait Host {
     fn find_app(&self, bundle_id: &str) -> Option<PathBuf>;
     /// Opens `file` in the application at `app`.
     fn view_in(&self, app: &Path, file: &Path, cx: &App);
+    /// Selects `path` in its parent's Finder window (`open -R`); launches nothing, a bundle
+    /// folder included.
+    fn reveal(&self, path: &Path, cx: &App);
 }
 
 /// View › View Current File in, by command: the macOS browser and its bundle identifier, where
@@ -741,6 +744,10 @@ impl Host for System {
         })
     }
 
+    fn reveal(&self, path: &Path, cx: &App) {
+        cx.reveal_path(path);
+    }
+
     fn view_in(&self, app: &Path, file: &Path, _: &App) {
         match browser_command(app, file).spawn() {
             Ok(mut process) => {
@@ -797,6 +804,9 @@ mod tests {
         }
         fn view_in(&self, app: &Path, file: &Path, _: &App) {
             self.viewed.borrow_mut().push((app.into(), file.into()));
+        }
+        fn reveal(&self, _: &Path, _: &App) {
+            panic!("a Run command reveals nothing");
         }
     }
 
