@@ -206,6 +206,9 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 
 - Tessera raises its open-file limit at startup (MAC-FD-1): opened from Finder it had 256, and
   Find in Files skipped folders past that without a message.
+- Find and Replace in Files walk the folder off the UI thread and keep open only the folders
+  above the file they are at, so the window no longer freezes during a walk and a large tree is
+  searched whole; a folder that cannot be listed is logged.
 - Zed could lose an edit typed while it reloaded a changed file and mark the tab saved; the
   vendored `language` crate keeps the edit (ADR 0016).
 - Save As over an existing file is bound to the file the panel approved, not the one found when

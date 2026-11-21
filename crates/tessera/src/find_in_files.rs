@@ -40,62 +40,116 @@ pub(crate) struct Listed {
     name: OsString,
 }
 
-/// The files of `scope` in walk order (`getMatchedFileNames`); `None` when the folder does not
-/// open.
-pub(crate) fn files_of(scope: &Scope) -> Option<Vec<Listed>> {
-    walk(scope, &mut |_, _| {})
+/// Where Find and Replace in Files take their files from. Nothing is listed until
+/// [`Files::each`] runs, which the callers do off the UI thread.
+pub(crate) enum Files {
+    /// The Find in Files folder, opened already, with the tab's fields.
+    Walk { root: Arc<Folder>, scope: Scope },
+    /// Find in Projects' list (`findInProjects`, `Notepad_plus.cpp:2275-2287`), in its order.
+    List(Vec<PathBuf>),
 }
 
-/// The files of a list, Find in Projects' (`findInProjects`, `Notepad_plus.cpp:2275-2287`), in
-/// its order: each read from its folder, opened once by its path (links in it followed, as the
-/// Find in Files folder is), by its name there. A file whose folder does not open is left out.
-pub(crate) fn listed(paths: Vec<PathBuf>) -> Vec<Listed> {
-    let mut folders: HashMap<PathBuf, Arc<Folder>> = HashMap::new();
-    paths
-        .into_iter()
-        .filter_map(|path| {
-            let (parent, name) = (path.parent()?, path.file_name()?.to_owned());
-            let folder = match folders.get(parent) {
-                Some(folder) => Arc::clone(folder),
-                None => {
-                    let folder = Folder::open(parent).ok()?;
-                    folders.insert(parent.to_path_buf(), Arc::clone(&folder));
-                    folder
+impl Files {
+    /// The files of `scope` in walk order (`getMatchedFileNames`); `None` when the folder does
+    /// not open.
+    pub(crate) fn of(scope: Scope) -> Option<Files> {
+        let root = Folder::open(&scope.folder).ok()?;
+        Some(Files::Walk { root, scope })
+    }
+
+    /// Hands each file to `file` where the walk reaches it, with the test hook `at`. A folder
+    /// stays open only while the walk is inside it or a `Listed` of it is alive, so the
+    /// descriptors held are the folders from the searched one down to the current file.
+    ///
+    /// The walk opens the chosen folder once, links in the path the user gave followed, and every
+    /// folder under it by name from the one above (`safe_save::Folder`): nothing is resolved by
+    /// path once it has started, so a folder or link put at a path meanwhile is never walked into.
+    /// `at` lets a test play another program before each folder is listed.
+    ///
+    /// A list's file is read from its folder, opened by its path (links in it followed, as the
+    /// Find in Files folder is), by its name there; a file whose folder does not open is left
+    /// out.
+    fn each(self, at: &mut dyn FnMut(&Path, Moment), file: &mut dyn FnMut(Listed, &mut Hook<'_>)) {
+        match self {
+            Files::Walk { root, scope } => {
+                let mut walker = Walker {
+                    shown: root.path().to_path_buf(),
+                    folder: &scope.folder,
+                    folders: HashMap::from([(String::new(), root)]),
+                    at,
+                    file,
+                };
+                filters::walk_with(&scope.filters, scope.walk, &mut walker);
+            }
+            Files::List(paths) => {
+                let mut last: Option<(PathBuf, Arc<Folder>)> = None;
+                for path in paths {
+                    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                        continue;
+                    };
+                    let name = name.to_owned();
+                    let folder = match &last {
+                        Some((opened, folder)) if opened == parent => Arc::clone(folder),
+                        _ => match Folder::open(parent) {
+                            Ok(folder) => {
+                                last = Some((parent.to_path_buf(), Arc::clone(&folder)));
+                                folder
+                            }
+                            Err(_) => continue,
+                        },
+                    };
+                    file(Listed { path, folder, name }, at);
                 }
-            };
-            Some(Listed { path, folder, name })
-        })
-        .collect()
+            }
+        }
+    }
 }
 
-/// The walk opens the chosen folder once, links in the path the user gave followed, and every
-/// folder under it by name from the one above (`safe_save::Folder`): nothing is resolved by path
-/// once it has started, so a folder or link put at a path meanwhile is never walked into. `at`
-/// lets a test play another program before each folder is listed.
-fn walk(scope: &Scope, at: &mut dyn FnMut(&Path, Moment)) -> Option<Vec<Listed>> {
-    let root = Folder::open(&scope.folder).ok()?;
-    let shown = root.path().to_path_buf();
-    let mut folders: HashMap<String, Arc<Folder>> = HashMap::from([(String::new(), root)]);
-    let relative = filters::walk(&scope.filters, scope.walk, |relative| {
-        at(&shown.join(relative), Moment::Listing);
-        match opened(&mut folders, relative) {
-            Some(folder) => list(&folders, relative, &folder),
-            None => Vec::new(),
-        }
-    });
-    Some(
-        relative
-            .into_iter()
-            .filter_map(|relative| {
-                let (folder, name) = relative.split_at(relative.rfind('/').map_or(0, |at| at + 1));
-                Some(Listed {
-                    path: scope.folder.join(&relative),
-                    folder: Arc::clone(folders.get(folder)?),
-                    name: name.into(),
-                })
-            })
-            .collect(),
-    )
+/// A Find in Files walk in progress: the folders from the searched one down to the one it is in.
+struct Walker<'a> {
+    /// The searched folder as its one open named it, for the test hook.
+    shown: PathBuf,
+    /// The searched folder as the user gave it, for the names the results show.
+    folder: &'a Path,
+    folders: HashMap<String, Arc<Folder>>,
+    at: &'a mut dyn FnMut(&Path, Moment),
+    file: &'a mut dyn FnMut(Listed, &mut Hook<'_>),
+}
+
+impl filters::Visitor for Walker<'_> {
+    /// A folder that cannot be listed is skipped, as Notepad++ skips one `FindFirstFile` cannot
+    /// list (`Notepad_plus.cpp:1952-1953`), and logged.
+    fn list(&mut self, relative: &str) -> Vec<Entry> {
+        let path = self.shown.join(relative);
+        (self.at)(&path, Moment::Listing);
+        let entries = match opened(&mut self.folders, relative) {
+            Some(folder) => {
+                list(&self.folders, relative, &folder).map_err(|error| error.to_string())
+            }
+            None => Err("it does not open".to_owned()),
+        };
+        entries.unwrap_or_else(|why| {
+            log::warn!("Find in Files: {path:?} cannot be listed: {why}");
+            Vec::new()
+        })
+    }
+
+    fn file(&mut self, relative: &str) {
+        let (folder, name) = relative.split_at(relative.rfind('/').map_or(0, |at| at + 1));
+        let Some(folder) = self.folders.get(folder) else {
+            return;
+        };
+        let listed = Listed {
+            path: self.folder.join(relative),
+            folder: Arc::clone(folder),
+            name: name.into(),
+        };
+        (self.file)(listed, &mut *self.at);
+    }
+
+    fn leave(&mut self, folder: &str) {
+        self.folders.remove(folder);
+    }
 }
 
 /// The folder `relative` (`"src/"`), opened from its parent, which the walk opened before it.
@@ -114,12 +168,14 @@ fn opened(folders: &mut HashMap<String, Arc<Folder>>, relative: &str) -> Option<
 /// enters every entry with `FILE_ATTRIBUTE_DIRECTORY` (`Notepad_plus.cpp:1957-1972`), except a
 /// link to a folder already being walked (the root or one between it and this one), which would
 /// never end.
-fn list(folders: &HashMap<String, Arc<Folder>>, relative: &str, folder: &Folder) -> Vec<Entry> {
+fn list(
+    folders: &HashMap<String, Arc<Folder>>,
+    relative: &str,
+    folder: &Folder,
+) -> Result<Vec<Entry>, safe_save::SaveError> {
     /// `UF_HIDDEN` (`sys/stat.h`).
     const UF_HIDDEN: u32 = 0x8000;
-    let Ok(read) = folder.entries() else {
-        return Vec::new();
-    };
+    let read = folder.entries()?;
     let walking: Vec<NodeIdentity> = folders
         .iter()
         .filter(|(above, _)| relative.starts_with(above.as_str()))
@@ -141,7 +197,7 @@ fn list(folders: &HashMap<String, Arc<Folder>>, relative: &str, folder: &Folder)
         })
         .collect();
     entries.sort_by_key(|entry| entry.name.to_lowercase());
-    entries
+    Ok(entries)
 }
 
 impl Listed {
@@ -198,11 +254,11 @@ enum Source {
 }
 
 /// Find in Files and Find in Projects (`findInFiles`, `findInProjects` and `findInFilelist`,
-/// `Notepad_plus.cpp:2266-2400`): every file of `paths` searched whole, its block in the results
-/// panel.
+/// `Notepad_plus.cpp:2266-2400`): every file of `files` searched whole, off the UI thread, its
+/// block in the results panel.
 pub(crate) fn find_in_files(
     workspace: &Entity<Workspace>,
-    paths: Vec<Listed>,
+    files: Files,
     query: String,
     options: Options,
     grouping: String,
@@ -228,16 +284,17 @@ pub(crate) fn find_in_files(
         async move {
             // Every listed file counts as searched, one that fails to load too (`filesCount`,
             // `Notepad_plus.cpp:2300`, `:2380`).
-            let searched = paths.len();
+            let mut searched = 0;
             let mut found: Vec<(PathBuf, Source)> = Vec::new();
-            for listed in paths {
+            files.each(&mut |_, _| {}, &mut |listed, _| {
+                searched += 1;
                 let file = listed.file();
                 if let Some(at) = in_buffers
                     .iter()
                     .position(|(open, _, _)| Some(*open) == file)
                 {
                     found.push((listed.path, Source::Open(at)));
-                    continue;
+                    return;
                 }
                 let path = listed.path;
                 // A link to a file is searched at its target, as Notepad++ opens it; nothing
@@ -250,7 +307,7 @@ pub(crate) fn find_in_files(
                 if let Some(result) = result {
                     found.push((path, Source::Disk(result)));
                 }
-            }
+            });
             (found, in_buffers, searched)
         }
     });
@@ -369,12 +426,14 @@ pub(crate) fn replace_in_open_documents(
 }
 
 /// Replace in Files and Replace in Projects (`replaceInFiles`, `replaceInProjects` and
-/// `replaceInFilelist`, `Notepad_plus.cpp:2049-2180`): every file of `paths` replaced whole. An open document is replaced in its buffer, then saved when something was
-/// replaced (`MainFileManager.saveBuffer`); any other file is written back through
-/// `safe_save` against the very file read, and only when it loaded losslessly.
+/// `replaceInFilelist`, `Notepad_plus.cpp:2049-2180`): every file of `files` replaced whole. The
+/// files no document shows go first, off the UI thread, in walk order, each written back through
+/// `safe_save` against the very file read, and only when it loaded losslessly. Then each open
+/// document the walk reached is replaced in its buffer and saved when something was replaced
+/// (`MainFileManager.saveBuffer`). A failure on disk leaves the open documents untouched.
 pub(crate) fn replace_in_files(
     workspace: &Entity<Workspace>,
-    paths: Vec<Listed>,
+    files: Files,
     query: String,
     replacement: String,
     options: Options,
@@ -389,70 +448,87 @@ pub(crate) fn replace_in_files(
         }
     };
     let open = documents_to_search(workspace, cx);
+    let identities: Vec<NodeIdentity> = open.iter().map(|(file, _)| *file).collect();
     let whole = Options {
         wrap: true,
         in_selection: false,
         ..options.clone()
     };
-    let mut total = 0;
-    let mut on_disk = Vec::new();
-    let mut replaced_open = Vec::new();
-    for listed in paths {
-        let file = listed.file();
-        let Some((_, editor)) = open.iter().find(|(open, _)| Some(*open) == file) else {
-            on_disk.push(listed);
-            continue;
+    let load = load_options(cx);
+    let task = cx.background_spawn({
+        let query = query.clone();
+        let replacement = replacement.clone();
+        async move {
+            replace_on_disk(
+                &door,
+                files,
+                &Edit {
+                    query: &query,
+                    replacement: &replacement,
+                    options: &options,
+                    load: &load,
+                },
+                &identities,
+                &mut |_, _| {},
+            )
+        }
+    });
+    let workspace = workspace.downgrade();
+    Some(window.spawn(cx, async move |cx| {
+        let (done, hits) = match task.await {
+            Ok(on_disk) => on_disk,
+            Err(error) => return ReplacedIn::Failed(error),
         };
-        match crate::find::replace_all(editor, &query, &replacement, &whole, window, cx) {
-            Some(Replaced::Done(count, None)) if count > 0 => {
-                total += count;
-                replaced_open.push(listed.path);
-                let buffer = editor.read(cx).buffer().read(cx).as_singleton();
-                let project = workspace.read(cx).project().clone();
-                if let Some(buffer) = buffer {
-                    let save = project.update(cx, |project, cx| project.save_buffer(buffer, cx));
-                    cx.spawn(async move |_| {
-                        if let Err(error) = save.await {
-                            log::error!("Replace in Files: saving an open document: {error:#}");
+        // What is told when the window or its workspace is gone: the files on disk only.
+        let unseen = ReplacedIn::Done {
+            count: done.count,
+            open: Vec::new(),
+            skipped: done.skipped.clone(),
+            not_replaced: done.not_replaced.clone(),
+        };
+        cx.update(|window, cx| {
+            let workspace = workspace.upgrade()?;
+            let mut total = done.count;
+            let mut replaced_open = Vec::new();
+            for (path, file) in hits {
+                let Some((_, editor)) = open.iter().find(|(open, _)| *open == file) else {
+                    continue;
+                };
+                match crate::find::replace_all(editor, &query, &replacement, &whole, window, cx) {
+                    Some(Replaced::Done(count, None)) if count > 0 => {
+                        total += count;
+                        replaced_open.push(path);
+                        let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+                        let project = workspace.read(cx).project().clone();
+                        if let Some(buffer) = buffer {
+                            let save =
+                                project.update(cx, |project, cx| project.save_buffer(buffer, cx));
+                            cx.spawn(async move |_| {
+                                if let Err(error) = save.await {
+                                    log::error!(
+                                        "Replace in Files: saving an open document: {error:#}"
+                                    );
+                                }
+                            })
+                            .detach();
                         }
-                    })
-                    .detach();
+                    }
+                    Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
+                        return Some(ReplacedIn::Failed(error));
+                    }
+                    _ => {}
                 }
             }
-            Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
-                return Some(Task::ready(ReplacedIn::Failed(error)));
-            }
-            _ => {}
-        }
-    }
-    let load = load_options(cx);
-    Some(cx.background_spawn(async move {
-        let done = replace_on_disk(
-            &door,
-            on_disk,
-            &Edit {
-                query: &query,
-                replacement: &replacement,
-                options: &options,
-                load: &load,
-            },
-            total,
-            |_, _| {},
-        );
-        match done {
-            ReplacedIn::Done {
-                count,
-                skipped,
-                not_replaced,
-                ..
-            } => ReplacedIn::Done {
-                count,
+            Some(ReplacedIn::Done {
+                count: total,
                 open: replaced_open,
-                skipped,
-                not_replaced,
-            },
-            failed => failed,
-        }
+                skipped: done.skipped,
+                not_replaced: done.not_replaced,
+            })
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(unseen)
     }))
 }
 
@@ -463,6 +539,9 @@ struct Edit<'a> {
     options: &'a Options,
     load: &'a npp_core::doc::LoadOptions,
 }
+
+/// The test hook: another program played at a [`Moment`] of a path.
+type Hook<'a> = dyn FnMut(&Path, Moment) + 'a;
 
 /// Where Replace in Files is, for the test hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,75 +554,101 @@ enum Moment {
     Read,
 }
 
-/// Replace in Files on the files no document shows, `total` occurrences already replaced in
-/// open ones. Each file is read and written by name through the folder the walk opened, never by
-/// path: a file in a folder reached through a link is not touched, and a write is refused once
-/// its folder is no longer where the walk found it (`safe_save::Folder::write`). Each write goes
-/// through `door`, which refuses a file anyone claims (an open or loading document, a Save As not
-/// adopted yet; ADR 0018, Claims). All three are named as skipped. `at(path, moment)` lets a test
-/// play another program.
+/// What Replace in Files did on disk so far.
+#[derive(Default)]
+struct OnDisk {
+    count: usize,
+    skipped: Vec<PathBuf>,
+    not_replaced: Vec<(PathBuf, String)>,
+}
+
+/// Replace in Files on the files of `files` no document shows, in walk order. A file that is one
+/// of the `open` documents is not read; it comes back with its path, for its buffer. After the
+/// first error no other file is touched.
 fn replace_on_disk(
     door: &crate::fs::FilesDoor,
-    on_disk: Vec<Listed>,
+    files: Files,
     edit: &Edit<'_>,
-    mut total: usize,
-    mut at: impl FnMut(&Path, Moment),
-) -> ReplacedIn {
-    let mut skipped = Vec::new();
-    let mut not_replaced = Vec::new();
-    for listed in on_disk {
-        let path = listed.path;
-        if listed.folder.linked() {
-            skipped.push(path);
-            continue;
+    open: &[NodeIdentity],
+    at: &mut dyn FnMut(&Path, Moment),
+) -> Result<(OnDisk, Vec<(PathBuf, NodeIdentity)>), Error> {
+    let mut done = OnDisk::default();
+    let mut hits = Vec::new();
+    let mut failed = None;
+    files.each(at, &mut |listed, at| {
+        if failed.is_some() {
+            return;
         }
-        at(&path, Moment::Listed);
-        let (bytes, binding) = match listed.folder.read(&listed.name) {
-            Ok(read) => read,
-            Err(safe_save::SaveError::ThroughLink { .. }) => {
-                skipped.push(path);
-                continue;
-            }
-            Err(_) => continue,
-        };
-        at(&path, Moment::Read);
-        match files::replace(
-            &bytes,
-            edit.load,
-            edit.query,
-            edit.replacement,
-            edit.options,
-        ) {
-            Ok(Rewrite::Replaced { bytes, count }) => {
-                match door.write(&listed.folder, &listed.name, &bytes, &binding) {
-                    Ok(Some(_)) => total += count,
-                    Ok(None) => skipped.push(path),
-                    Err(
-                        safe_save::SaveError::FileChangedOnDisk { .. }
-                        | safe_save::SaveError::ThroughLink { .. },
-                    ) => skipped.push(path),
-                    Err(refused) => {
-                        log::warn!("Replace in Files: {path:?} not written: {refused}")
-                    }
-                }
-            }
-            Ok(Rewrite::Skipped) => {
-                log::info!("Replace in Files: {path:?} does not load losslessly; not rewritten")
-            }
-            Ok(Rewrite::Unencodable) => not_replaced.push((
-                path,
-                "the replacement cannot be written in its encoding".into(),
-            )),
-            Ok(Rewrite::Unchanged) => {}
-            Err(error) => return ReplacedIn::Failed(error),
+        if let Some(file) = listed.file().filter(|file| open.contains(file)) {
+            hits.push((listed.path, file));
+            return;
         }
+        if let Err(error) = replace_one(door, listed, edit, at, &mut done) {
+            failed = Some(error);
+        }
+    });
+    match failed {
+        Some(error) => Err(error),
+        None => Ok((done, hits)),
     }
-    ReplacedIn::Done {
-        count: total,
-        open: Vec::new(),
-        skipped,
-        not_replaced,
+}
+
+/// Replace in Files on one file no document shows. It is read and written by name through the
+/// folder the walk opened, never by path: a file in a folder reached through a link is not
+/// touched, and a write is refused once its folder is no longer where the walk found it
+/// (`safe_save::Folder::write`). Each write goes through `door`, which refuses a file anyone
+/// claims (an open or loading document, a Save As not adopted yet; ADR 0018, Claims). All three
+/// are named as skipped. `at(path, moment)` lets a test play another program.
+fn replace_one(
+    door: &crate::fs::FilesDoor,
+    listed: Listed,
+    edit: &Edit<'_>,
+    at: &mut dyn FnMut(&Path, Moment),
+    done: &mut OnDisk,
+) -> Result<(), Error> {
+    let path = listed.path;
+    if listed.folder.linked() {
+        done.skipped.push(path);
+        return Ok(());
     }
+    at(&path, Moment::Listed);
+    let (bytes, binding) = match listed.folder.read(&listed.name) {
+        Ok(read) => read,
+        Err(safe_save::SaveError::ThroughLink { .. }) => {
+            done.skipped.push(path);
+            return Ok(());
+        }
+        Err(_) => return Ok(()),
+    };
+    at(&path, Moment::Read);
+    match files::replace(
+        &bytes,
+        edit.load,
+        edit.query,
+        edit.replacement,
+        edit.options,
+    )? {
+        Rewrite::Replaced { bytes, count } => {
+            match door.write(&listed.folder, &listed.name, &bytes, &binding) {
+                Ok(Some(_)) => done.count += count,
+                Ok(None) => done.skipped.push(path),
+                Err(
+                    safe_save::SaveError::FileChangedOnDisk { .. }
+                    | safe_save::SaveError::ThroughLink { .. },
+                ) => done.skipped.push(path),
+                Err(refused) => log::warn!("Replace in Files: {path:?} not written: {refused}"),
+            }
+        }
+        Rewrite::Skipped => {
+            log::info!("Replace in Files: {path:?} does not load losslessly; not rewritten")
+        }
+        Rewrite::Unencodable => done.not_replaced.push((
+            path,
+            "the replacement cannot be written in its encoding".into(),
+        )),
+        Rewrite::Unchanged => {}
+    }
+    Ok(())
 }
 
 /// `Replace in Files: …` and `Replace in Opened Files: …` (`Notepad_plus.cpp:1413-1421`,
@@ -1124,19 +1229,27 @@ mod tests {
                 hidden_folders: false,
             },
         };
-        let listed = super::walk(&scope, at).expect("the folder opens");
-        super::replace_on_disk(
+        let files = super::Files::of(scope).expect("the folder opens");
+        match super::replace_on_disk(
             &crate::fs::FilesDoor::of(documents.clone()),
-            listed,
+            files,
             &super::Edit {
                 query: "ab",
                 replacement,
                 options: &options,
                 load: &crate::documents::load_options(npp_core::doc::Encoding::Undecided),
             },
-            0,
-            |path, moment| at(path, moment),
-        )
+            &[],
+            at,
+        ) {
+            Ok((done, _)) => super::ReplacedIn::Done {
+                count: done.count,
+                open: Vec::new(),
+                skipped: done.skipped,
+                not_replaced: done.not_replaced,
+            },
+            Err(error) => super::ReplacedIn::Failed(error),
+        }
     }
 
     /// CFG-DEV-11: a closed file whose code page cannot hold the replacement is left
@@ -1260,5 +1373,61 @@ mod tests {
         assert!(
             matches!(&done, super::ReplacedIn::Done { count: 0, skipped, .. } if *skipped == [root.join("sub/doc.txt")])
         );
+    }
+
+    /// Every file of `root`'s walk with `*.txt`, sub-folders included, by path relative to it.
+    fn walk_scope(root: &Path) -> super::Scope {
+        super::Scope {
+            folder: root.to_path_buf(),
+            filters: npp_core::search::filters::Filters::parse("*.txt"),
+            walk: npp_core::search::filters::Walk {
+                sub_folders: true,
+                hidden_folders: false,
+            },
+        }
+    }
+
+    /// SRCH-FIF-1: a folder stays open only while the walk is inside it, so a tree with more
+    /// folders than the open-file limit is walked whole. When each file is handed over, the
+    /// folders of the files before it are closed, and none is left open at the end.
+    #[test]
+    fn the_walk_keeps_open_only_the_folders_above_the_file_it_is_at() {
+        let parent = tempfile::tempdir().expect("folder");
+        let root = parent.path().canonicalize().expect("canonical");
+        for n in 0..300 {
+            write(&root, &format!("d{n:03}/a.txt"), b"ab\n");
+        }
+        let mut seen: Vec<std::sync::Weak<safe_save::Folder>> = Vec::new();
+        super::Files::of(walk_scope(&root))
+            .expect("the folder opens")
+            .each(&mut |_, _| {}, &mut |listed, _| {
+                assert!(
+                    seen.iter().all(|folder| folder.upgrade().is_none()),
+                    "a folder before {:?} is still open",
+                    listed.path
+                );
+                seen.push(std::sync::Arc::downgrade(&listed.folder));
+            });
+        assert_eq!(seen.len(), 300);
+        assert!(seen.iter().all(|folder| folder.upgrade().is_none()));
+    }
+
+    /// SRCH-FIF-1: a folder that cannot be listed is skipped, as Notepad++ skips one
+    /// `FindFirstFile` cannot list (`Notepad_plus.cpp:1952-1953`), and the walk goes on.
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_skipped_and_the_walk_goes_on() {
+        let parent = tempfile::tempdir().expect("folder");
+        let root = parent.path().canonicalize().expect("canonical");
+        for name in ["a", "b", "c"] {
+            write(&root, &format!("{name}/x.txt"), b"ab\n");
+        }
+        let locked = root.join("b");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let mut found = Vec::new();
+        super::Files::of(walk_scope(&root))
+            .expect("the folder opens")
+            .each(&mut |_, _| {}, &mut |listed, _| found.push(listed.path));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert_eq!(found, [root.join("a/x.txt"), root.join("c/x.txt")]);
     }
 }

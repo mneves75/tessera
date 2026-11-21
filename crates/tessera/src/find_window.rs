@@ -26,7 +26,7 @@ use util::ResultExt as _;
 use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 
 use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
-use crate::find_in_files::{Listed, ReplacedIn, Scope};
+use crate::find_in_files::{Files, ReplacedIn, Scope};
 use crate::menus::{NppCommand, NppMissing};
 use crate::preferences::Preferences;
 use crate::results::{FindAll, InWhat, ResultsPanel};
@@ -1118,9 +1118,9 @@ impl FindWindow {
     /// The files `place` names, read as the search starts; None when the folder does not open
     /// or no checked Project panel is shown (`createFilelistForProjects`,
     /// `Notepad_plus.cpp:2023-2045`).
-    fn files(&self, place: Where, cx: &App) -> Option<Vec<Listed>> {
+    fn files(&self, place: Where, cx: &App) -> Option<Files> {
         match place {
-            Where::Folder(scope) => crate::find_in_files::files_of(&scope),
+            Where::Folder(scope) => Files::of(scope),
             Where::Projects(filters) => {
                 let checked = self.state.read(cx).saved.fif_projects;
                 let multi = self.owner(cx)?.read(cx).ok()?;
@@ -1130,7 +1130,7 @@ impl FindWindow {
                     &filters,
                     cx,
                 )?;
-                Some(crate::find_in_files::listed(paths))
+                Some(Files::List(paths))
             }
         }
     }
