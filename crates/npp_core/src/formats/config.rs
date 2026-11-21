@@ -949,7 +949,10 @@ pub struct Config {
     /// `<History><File filename>` in the file's order: oldest first, as `saveLRFL` writes them
     /// (`lastRecentFileList.cpp:269-279`).
     pub recent_files: Vec<String>,
-    /// `<ProjectPanels>`: the three panels' workspace files, `""` when none.
+    /// `<ProjectPanels>`: the three panels' workspace files, `""` when none. Applied: a panel
+    /// loads its file when first shown in a run, and quit records each launched panel's
+    /// (07-panels, PRJ-CONFIG-1..3, `a_launched_project_panel_loads_config_xmls_workspace`,
+    /// `quit_writes_the_project_panels_workspaces_to_config_xml`).
     pub workspace_files: [String; 3],
     /// `<ColumnEditor>`: the Column Editor's fields; `None` while the file has none and the
     /// dialog has not been used, so the section is not added.

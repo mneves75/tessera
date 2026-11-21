@@ -1716,7 +1716,9 @@ pub(crate) fn projects_shown(workspace: &Workspace, cx: &gpui::App) -> [bool; 3]
 /// `NppBigSwitch.cpp:2971`): each window's Project Panels 1, 2 and 3 in turn ask
 /// `checkIfNeedSave`'s question about unsaved edits, shown or hidden (a hide answered No keeps
 /// them); Yes saves through the file door, No goes on, and Cancel, or a save that fails, stops the
-/// quit before any later panel is asked. Resolves to whether the quit may go on.
+/// quit before any later panel is asked. Once all have answered, each panel's workspace file
+/// goes to config.xml (PRJ-CONFIG-2, [`record_workspace_files`]). Resolves to whether the quit
+/// may go on.
 pub(crate) async fn ask_at_quit(
     windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
     cx: &mut gpui::AsyncApp,
@@ -1751,7 +1753,48 @@ pub(crate) async fn ask_at_quit(
             }
         }
     }
+    cx.update(|cx| record_workspace_files(windows, cx));
     true
+}
+
+/// `saveProjectPanelsParams`' `setWorkSpaceFilePath` (`Notepad_plus.cpp:1031-1044`): each panel
+/// launched in this run puts its workspace file, `""` for a new workspace, in config.xml's
+/// `<ProjectPanels>`, written at exit with the other preferences through the settings door
+/// (`writeProjectPanelsSettings`, `Parameters.cpp:5646-5672`); a panel never launched leaves the
+/// file read. Tessera's addition, as it has several windows: the first window, in `windows`'
+/// order, that launched the panel gives it.
+fn record_workspace_files(windows: &[gpui::WindowHandle<workspace::MultiWorkspace>], cx: &mut App) {
+    fn file<const N: usize>(workspaces: &[Entity<Workspace>], cx: &App) -> Option<String> {
+        workspaces.iter().find_map(|workspace| {
+            let panel = workspace.read(cx).panel::<ProjectPanel<N>>(cx)?;
+            let panel = panel.read(cx);
+            panel.launched.then(|| {
+                panel
+                    .file
+                    .as_ref()
+                    .map_or_else(String::new, |(path, _)| path.to_string_lossy().into_owned())
+            })
+        })
+    }
+    if !cx.has_global::<crate::preferences::Preferences>() {
+        return;
+    }
+    let workspaces: Vec<Entity<Workspace>> = windows
+        .iter()
+        .filter_map(|window| window.read(cx).ok())
+        .flat_map(|multi| multi.workspaces().cloned().collect::<Vec<_>>())
+        .collect();
+    let files = [
+        file::<1>(&workspaces, cx),
+        file::<2>(&workspaces, cx),
+        file::<3>(&workspaces, cx),
+    ];
+    let config = &mut cx.global_mut::<crate::preferences::Preferences>().config;
+    for (recorded, file) in config.workspace_files.iter_mut().zip(files) {
+        if let Some(file) = file {
+            *recorded = file;
+        }
+    }
 }
 
 /// `createFilelistForProjects` (`Notepad_plus.cpp:2023-2045`): the files of each `checked` panel
@@ -2898,6 +2941,29 @@ mod tests {
             .expect("registered")
     }
 
+    /// Quits, then writes config.xml through the settings door as the app's quit does
+    /// (`crate::preferences::save`), and reads it back.
+    async fn quit_and_read_config(
+        cx: &mut gpui::VisualTestContext,
+    ) -> (npp_core::formats::config::Config, String) {
+        // From the app, not the window: quit reads every window.
+        let quitting = gpui::TestAppContext::update(cx, crate::lifecycle::quit);
+        cx.run_until_parked();
+        assert!(quitting.await, "nothing to ask: the app quits");
+        let path = gpui::TestAppContext::update(cx, |cx| {
+            crate::preferences::save(cx);
+            cx.global::<crate::themes::Themes>()
+                .root
+                .as_ref()
+                .expect("a settings folder")
+                .path()
+                .join("config.xml")
+        });
+        let bytes = std::fs::read(path).expect("config.xml written");
+        let config = npp_core::formats::config::Config::parse(&bytes).expect("parses");
+        (config, String::from_utf8(bytes).expect("UTF-8"))
+    }
+
     /// PRJ-CONFIG-1 (`launchProjectPanel`, Notepad_plus.cpp:7865-7873; `WM_INITDIALOG`,
     /// pp:113-115): a panel loads config.xml's workspace file when it is launched, at launch for
     /// the panels open at the last exit and at the first View command for the others. A file
@@ -2953,5 +3019,58 @@ mod tests {
             "its first View command loads it"
         );
         assert_eq!(shown(&third, cx), ["three.workspace", "  Three"]);
+    }
+
+    /// PRJ-CONFIG-2 (`saveProjectPanelsParams`, Notepad_plus.cpp:1026-1046;
+    /// `writeProjectPanelsSettings`, Parameters.cpp:5646-5672): quit puts each launched panel's
+    /// workspace file in config.xml's `<ProjectPanels>`, `""` for a new workspace, and the file
+    /// is written through the settings door with the panels in order; a panel never launched
+    /// keeps the file read, though it is not there.
+    #[gpui::test]
+    async fn quit_writes_the_project_panels_workspaces_to_config_xml(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = tempfile::tempdir().expect("folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let (gone, two, fresh) = (
+            dir.join("gone.workspace"),
+            dir.join("two.workspace"),
+            dir.join("fresh.workspace"),
+        );
+        seed_workspace(&two, "Two");
+        let (workspace, mut vcx) = launch_with([&gone, &two, &gone], &[44081, 44082], cx).await;
+        let cx = &mut vcx;
+        // Panel 1 was launched on a missing file; panel 2's new workspace is saved.
+        let second = panel_of::<2>(&workspace, cx);
+        second.update_in(cx, |p, window, cx| p.new_workspace(window, cx));
+        cx.run_until_parked();
+        second.update(cx, |p, cx| {
+            p.new_project(cx);
+            p.save_to(&fresh, cx).expect("saved");
+        });
+        let (config, text) = quit_and_read_config(cx).await;
+        let named = |path: &Path| path.to_string_lossy().into_owned();
+        assert_eq!(
+            config.workspace_files,
+            [String::new(), named(&fresh), named(&gone)]
+        );
+        let at = |id: &str| text.find(&format!("<ProjectPanel id=\"{id}\"")).expect(id);
+        assert!(at("0") < at("1") && at("1") < at("2"), "{text}");
+
+        // Panel 3 launched on its missing file, then switched to another workspace.
+        workspace.update_in(cx, toggle::<3>);
+        cx.run_until_parked();
+        let third = panel_of::<3>(&workspace, cx);
+        third.update_in(cx, |p, window, cx| p.open(Some(two.clone()), window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            third.read_with(cx, |p, _| p.workspace_file()),
+            Some(two.clone())
+        );
+        let (config, _) = quit_and_read_config(cx).await;
+        assert_eq!(
+            config.workspace_files,
+            [String::new(), named(&fresh), named(&two)]
+        );
     }
 }
