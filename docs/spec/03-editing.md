@@ -755,7 +755,7 @@ dirty document changed since its payload (SES-EX-3), collect the session, close 
 VIEW-CLOSE-1's sequence, write `session.xml`, and only then call `workspace::prepare_windows_to_quit`
 (`workspace/src/workspace.rs:12075`) on a workspace with nothing dirty, so Zed asks nothing. In
 snapshot mode a dirty buffer goes unasked only once its payload has been read back; a payload that
-cannot be read back asks the missing-payload question (`NppIO.cpp:1241`). Cancel stops before
+cannot be read back asks the missing-payload question (`NoBackupDoSaveFile`, `NppIO.cpp:1237-1243`). Cancel stops before
 anything is closed. Tessera's settings keep `session.restore_unsaved_buffers` off: Zed's own session
 restore is not used.
 
@@ -772,8 +772,12 @@ three rounds, then quit asks), and the app quits in the same turn as that last c
 the periodic timer stops and no snapshot but quit's own registers a payload, and each round
 reads back, writes and checks exactly the payloads the session it commits names; Cancel
 restarts the timer (`a_timer_snapshot_during_the_quit_is_refused`,
-`a_cancelled_quit_snapshots_again`). Deviation: a payload that is missing or does not read
-back sends quit through Zed's questions, in Zed's words, not the missing-backup wording.
+`a_cancelled_quit_snapshots_again`). A payload that is missing or does not read back, or edits
+that keep landing, send quit through the Close All sequence with `NoBackupDoSaveFile`'s question
+(`fileCloseAll(false, true)`, `NppIO.cpp:1229-1254`): Yes, No and Cancel, Yes saves and a
+refused save stops the quit. The session written then names no payload, so Tessera asks about
+every unsaved document, where Notepad++ asks only about the ones whose backup is gone
+(`quit_without_trusted_payloads_asks_no_backup_do_save_file`).
 While quit closes the tabs, `_isAttemptingCloseOnQuit` holds (`commands::close::ClosingOnQuit`):
 closing the last tab does not quit (`NppIO.cpp:960`; `quit_s_last_close_does_not_quit_again`), and
 with *Remember current session* on the recent list is locked (`NppBigSwitch.cpp:2958-2962`); with

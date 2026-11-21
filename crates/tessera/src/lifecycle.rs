@@ -262,9 +262,9 @@ pub fn quit(cx: &mut App) -> Task<bool> {
 /// that landed meanwhile has no payload of its text yet: every document's version is checked
 /// again after the session is written, and a changed one is snapshotted again, up to
 /// [`QUIT_ROUNDS`] times. A payload that is missing or does not read back, or edits that keep
-/// landing, fall through to the questions below, as Notepad++ asks about a buffer whose backup it
-/// cannot find (`NppIO.cpp:1241`), which Zed's close sequence asks in Zed's words. Otherwise the
-/// session is collected before anything closes, Tessera's Close All sequence asks Notepad++'s
+/// landing, fall through to the questions below, which then ask `NoBackupDoSaveFile`, as
+/// Notepad++ asks about a buffer whose backup it cannot find (`NppIO.cpp:1229-1254`). Otherwise
+/// the session is collected before anything closes, Tessera's Close All sequence asks Notepad++'s
 /// `Save file "<path>" ?` about each unsaved document of every window and closes every tab
 /// (`fileCloseAll(false, false)`, [`crate::commands::close::close_all_windows`]), Zed's close
 /// sequence then asks only about a document still unsaved, and the session is written once both
@@ -343,12 +343,13 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 .filter_map(|window| window.downcast::<MultiWorkspace>())
                 .collect()
         });
-        // `fileCloseAll(false, false)` (`NppBigSwitch.cpp:2964`): Notepad++'s questions, with Yes
-        // to all and No to all, over every window, after the session is collected (`:2955`) and
-        // before it is written (`:3031`). Zed's close sequence follows and asks only about a
-        // document still unsaved; in snapshot mode it alone asks about the documents whose
-        // payload did not hold.
-        let asked = mode.snapshot || crate::commands::close::close_all_windows(&windows, cx).await;
+        // `fileCloseAll(false, isSnapshotMode)` (`NppBigSwitch.cpp:2964`) over every window, after
+        // the session is collected (`:2955`) and before it is written (`:3031`): Notepad++'s
+        // questions, with Yes to all and No to all. In snapshot mode, here only when a payload did
+        // not hold, the session names none, so each unsaved document is one whose backup is gone
+        // and is asked `NoBackupDoSaveFile` (`NppIO.cpp:1229-1254`). Zed's close sequence follows
+        // and asks only about a document still unsaved.
+        let asked = crate::commands::close::close_all_windows(&windows, mode.snapshot, cx).await;
         if !asked || !workspace::prepare_windows_to_quit(&windows, cx).await {
             // Cancelled: snapshots go on.
             if let Some(lifecycle) = &lifecycle {
@@ -2833,6 +2834,82 @@ mod tests {
             done.borrow_mut().take(),
             Some(false),
             "Cancel keeps the app"
+        );
+    }
+
+    /// `NoBackupDoSaveFile`'s question (`NppIO.cpp:1237-1243`) about `path`.
+    fn no_backup(path: &Path) -> String {
+        format!(
+            "Your backup file cannot be found (deleted from outside).\nSave it otherwise your data \
+             will be lost\nDo you want to save file \"{}\" ?",
+            path.display()
+        )
+    }
+
+    /// Snapshot mode with payloads quit cannot trust: `fileCloseAll(false, true)` asks
+    /// `NoBackupDoSaveFile` about each unsaved document, with Yes, No and Cancel only, never Yes
+    /// to all or No to all (`MB_YESNOCANCEL`, `NppIO.cpp:1229-1254`), and never Zed's question.
+    /// Cancel keeps the app; Yes saves (`fileSave`, `:1246-1249`), No leaves the file, and the
+    /// app quits with nothing more asked.
+    #[gpui::test]
+    async fn quit_without_trusted_payloads_asks_no_backup_do_save_file(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n"), ("b.txt", b"b\n")], cx).await;
+        snapshots_on(cx);
+        // `backup` is a file, so no payload can be made in it.
+        std::fs::write(rig.backup(), b"not a folder").expect("block");
+        append(&rig.buffer(0, cx), "x\n", cx);
+        append(&rig.buffer(1, cx), "y\n", cx);
+
+        let quitting = cx.update(quit);
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| *into.borrow_mut() = Some(quitting.await))
+            .detach();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(10));
+        }
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message),
+            Some(no_backup(&rig.paths[0]))
+        );
+        let offered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cx.simulate_prompt_answer("Yes to all")
+        }))
+        .is_ok();
+        assert!(!offered, "Yes, No and Cancel only");
+        // The question left unanswered is Cancel.
+        for _ in 0..400 {
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt(), "Cancel asks no more");
+            if done.borrow().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            done.borrow_mut().take(),
+            Some(false),
+            "Cancel keeps the app"
+        );
+        assert_eq!(rig.buffer(0, cx).read_with(cx, |b, _| b.text()), "a\nx\n");
+
+        let (quits, asked) = answered(cx.update(quit), &["Yes", "No"], cx);
+        assert!(quits, "the app may quit");
+        assert_eq!(asked, [no_backup(&rig.paths[0]), no_backup(&rig.paths[1])]);
+        assert_eq!(
+            std::fs::read(&rig.paths[0]).expect("a"),
+            b"a\nx\n",
+            "Yes saves"
+        );
+        assert_eq!(
+            std::fs::read(&rig.paths[1]).expect("b"),
+            b"b\n",
+            "No leaves the file"
         );
     }
 

@@ -370,7 +370,7 @@ fn close_windows(cx: &mut gpui::App) {
 /// any document still unsaved, and removes the window.
 fn close_window(handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
-        if crate::commands::close::close_all_windows(&[handle], cx).await {
+        if crate::commands::close::close_all_windows(&[handle], false, cx).await {
             handle
                 .update(cx, |multi_workspace, window, cx| {
                     multi_workspace.close_window(&workspace::CloseWindow, window, cx)

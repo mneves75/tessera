@@ -36,8 +36,9 @@ questions, wording and reloads:
    snapshots on (`config.xml`'s `isSnapshotMode="yes"`), quit snapshots every dirty document
    changed since its payload (SES-EX-3), reads each payload back, writes `session.xml` and asks
    nothing; launch restores the payloads' text (VIEW-LAUNCH-1). A payload that is missing or does
-   not read back sends quit through Zed's questions, in place of Notepad++'s missing-backup
-   question (`NppIO.cpp:1241`). Closing the last window is Quit.
+   not read back sends quit through the Close All sequence with Notepad++'s missing-backup
+   question, `NoBackupDoSaveFile` (`NppIO.cpp:1229-1254`), about every unsaved document, since
+   the session then written names no payload; Zed's close sequence stays after it. Closing the last window is Quit.
 3. **Every close of documents is Tessera's (revised 2026-11-20, fix N).** File › Close, ⌘W, the
    tab menu's Close and macro playback run `commands::close` (`IDM_FILE_CLOSE`); the tab's close
    button, middle click and double click reach it through `TabBarLook`'s close hook in the

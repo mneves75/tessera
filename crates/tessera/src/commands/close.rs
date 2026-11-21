@@ -87,9 +87,12 @@ fn close_all(workspace: &Workspace, cx: &gpui::App) -> Plan {
 /// about once, window by window, before anything closes, with Yes to all and No to all while more
 /// than one is unsaved. Cancel, or a save refused or failed, stops it and closes nothing
 /// (`:1264`, `:1277-1278`); otherwise every tab closes, with `_isAttemptingCloseOnQuit` set
-/// ([`ClosingOnQuit`]). Resolves to whether every question was answered.
+/// ([`ClosingOnQuit`]). With `no_backup`, snapshot mode's quit when it trusts no payload, the
+/// question is `NoBackupDoSaveFile`'s ([`Question::NoBackup`]). Resolves to whether every question
+/// was answered.
 pub(crate) async fn close_all_windows(
     windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
+    no_backup: bool,
     cx: &mut gpui::AsyncApp,
 ) -> bool {
     let mut plans = Vec::new();
@@ -120,6 +123,11 @@ pub(crate) async fn close_all_windows(
                 .collect(),
         ),
         counted: None,
+        question: if no_backup {
+            Question::NoBackup
+        } else {
+            Question::DoSaveOrNot
+        },
         save_to_all: false,
         no_save_to_all: false,
     };
@@ -292,6 +300,7 @@ async fn close(
     let mut asking = Asking {
         all: std::rc::Rc::new(all),
         counted,
+        question: Question::DoSaveOrNot,
         save_to_all: false,
         no_save_to_all: false,
     };
@@ -313,8 +322,19 @@ struct Asking {
     all: std::rc::Rc<Vec<Box<dyn ItemHandle>>>,
     /// A count taken once, for `fileCloseAllGiven`.
     counted: Option<usize>,
+    question: Question,
     save_to_all: bool,
     no_save_to_all: bool,
+}
+
+/// What `fileCloseAll` asks about an unsaved document.
+#[derive(Clone, Copy, PartialEq)]
+enum Question {
+    /// `doSaveOrNot` (`NppIO.cpp:1268-1271`).
+    DoSaveOrNot,
+    /// Snapshot mode, the document's backup gone: `NoBackupDoSaveFile`, Yes, No and Cancel
+    /// (`NppIO.cpp:1229-1254`).
+    NoBackup,
 }
 
 /// How many documents of `items` are unsaved, each counted once.
@@ -344,11 +364,12 @@ async fn ask_each(
         let answer = if asking.save_to_all {
             Answer::Yes
         } else {
-            let multi = match asking.counted {
-                Some(count) => count,
-                None => cx.update(|_, cx| unsaved(&asking.all, cx))?,
-            } > 1;
-            ask(&pane, item.as_ref(), multi, cx).await?
+            let multi = asking.question == Question::DoSaveOrNot
+                && match asking.counted {
+                    Some(count) => count,
+                    None => cx.update(|_, cx| unsaved(&asking.all, cx))?,
+                } > 1;
+            ask(&pane, item.as_ref(), asking.question, multi, cx).await?
         };
         match answer {
             Answer::Yes | Answer::YesToAll => {
@@ -391,12 +412,13 @@ fn remove(tabs: Vec<Tab>, window: &mut Window, cx: &mut gpui::App) {
     }
 }
 
-/// Shows `item` in its view and asks `doSaveOrNot`'s question: Yes, No and Cancel for one
+/// Shows `item` in its view and asks `question`: `doSaveOrNot`'s Yes, No and Cancel for one
 /// unsaved document, with Yes to all and No to all when there are more (`IDD_DOSAVEORNOTBOX`,
-/// `Notepad_plus.rc:1446-1458`).
+/// `Notepad_plus.rc:1446-1458`), or `NoBackupDoSaveFile`'s message box.
 async fn ask(
     pane: &Entity<Pane>,
     item: &dyn ItemHandle,
+    question: Question,
     multi: bool,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<Answer> {
@@ -421,13 +443,27 @@ async fn ask(
         });
         // Focus makes the view the active one (`switchEditViewTo`).
         window.focus(&gpui::Focusable::focus_handle(pane.read(cx), cx), cx);
-        window.prompt(
-            PromptLevel::Info,
-            &format!("Save file \"{name}\" ?"),
-            None,
-            &labels,
-            cx,
-        )
+        match question {
+            Question::DoSaveOrNot => window.prompt(
+                PromptLevel::Info,
+                &format!("Save file \"{name}\" ?"),
+                None,
+                &labels,
+                cx,
+            ),
+            Question::NoBackup => {
+                let (_, text) = crate::localization::message(
+                    cx,
+                    "NoBackupDoSaveFile",
+                    "Save",
+                    "Your backup file cannot be found (deleted from outside).\rSave it otherwise \
+                     your data will be lost\rDo you want to save file \"$STR_REPLACE$\" ?",
+                    0,
+                    Some(&name),
+                );
+                window.prompt(PromptLevel::Info, &text, None, &labels, cx)
+            }
+        }
     })?;
     Ok(match prompt.await {
         Ok(index) => answers.get(index).copied().unwrap_or(Answer::Cancel),
