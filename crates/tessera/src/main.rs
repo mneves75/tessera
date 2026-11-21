@@ -135,6 +135,8 @@ fn main() -> anyhow::Result<()> {
         &command_line.files,
         &std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
     );
+    // CLI-APP-1: a session file or Folder as Workspace's folders open no tab.
+    let (paths, named) = (crate::command_line::tabs(&command_line, &paths), paths);
 
     let (opened_tx, opened_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
     let app = gpui_platform::application().with_assets(Assets);
@@ -309,6 +311,7 @@ fn main() -> anyhow::Result<()> {
                     }
                     // Notepad_plus_Window.cpp:311-318: the panels after the session.
                     cx.update(panels::folder_workspace::reopen_at_launch);
+                    cx.update(|cx| crate::command_line::after_launch(&command_line, &named, cx));
                     cx.update(|cx| commands::apply_command_line(&command_line, cx))
                 }
                 Err(error) => log::error!("open failed: {error:#}"),

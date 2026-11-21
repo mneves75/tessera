@@ -113,21 +113,42 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             if !paths.is_empty() {
                 cx.update(|cx| crate::lifecycle::set_no_session(no_session, cx));
             }
+            // `loadCommandlineParams` (`Notepad_plus.cpp:7107-7140`): with
+            // `-openFoldersAsWorkspace` a running app opens nothing, as the names it returns are
+            // dropped there (`NppBigSwitch.cpp:962`; only a starting app launches the panel,
+            // `Notepad_plus_Window.cpp:330-336`); the one `-openSession` file loads as a session.
+            if opening.folders_as_workspace {
+                return Reply::default();
+            }
+            if opening.session && paths.len() == 1 {
+                let Some(front) = cx.update(|cx| front_window(cx)) else {
+                    return Reply::refused("Tessera has no window");
+                };
+                let path = paths[0].clone();
+                in_window(front.into(), cx, |multi, window, cx| {
+                    multi.workspace().update(cx, |_, cx| {
+                        crate::command_line::load_session(path, window, cx)
+                    })
+                });
+                return Reply::default();
+            }
+            let named = paths.clone();
             let opened = open(paths, new_window, opening.recursive, app_state, cx).await;
             let (window, editors, errors) = match opened {
                 Ok(opened) => opened,
                 Err(error) => return Reply::refused(format!("{error:#}")),
             };
-            in_window(window, cx, |_, window, cx| {
+            let each = crate::command_line::Each {
+                read_only,
+                udl: opening.udl,
+                monitor: opening.monitor,
+            };
+            in_window(window, cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    each.apply(&named, Some(&editors), workspace, window, cx)
+                });
                 for editor in &editors {
                     editor.update(cx, |editor, cx| {
-                        if read_only && let Some(buffer) = editor.buffer().read(cx).as_singleton() {
-                            buffer.update(cx, |buffer, cx| {
-                                if buffer.capability() == Capability::ReadWrite {
-                                    buffer.set_capability(Capability::Read, cx);
-                                }
-                            });
-                        }
                         if let Some(line) = line {
                             place_caret(editor, line, column, window, cx);
                         }
@@ -915,6 +936,101 @@ mod tests {
         let mut found = opened(cx);
         found.sort();
         assert_eq!(found, named(&["a.txt", "b.TXT", "e.md", "sub/c.txt"]));
+    }
+
+    fn buffer_of(path: &Path, cx: &mut TestAppContext) -> Entity<Buffer> {
+        cx.update(|cx| {
+            open_documents(cx)
+                .into_iter()
+                .find(|(name, _)| Path::new(name) == path)
+                .map(|(_, buffer)| buffer)
+                .expect("open")
+        })
+    }
+
+    /// CLI-TOOL-1 (`loadCommandlineParams`, `Notepad_plus.cpp:7151-7154, 7190-7194`): `-udl=`
+    /// and `-monitor` reach a running app (`CmdLineParamsDTO`) and apply to the files named,
+    /// not to those a folder matched (`NppIO.cpp:545-547`).
+    #[gpui::test]
+    async fn udl_and_monitor_apply_to_the_files_named(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("open.txt", b"a\n", cx).await;
+        let tree = tempfile::tempdir().expect("folder");
+        let root = tree.path().canonicalize().expect("canonical");
+        write_tree(&root, &["a.txt", "dir/b.txt"]);
+        let how = tessera_cli::Opening {
+            udl: Some("My Lang".into()),
+            monitor: true,
+            ..Default::default()
+        };
+        let r = reply(opening(vec![root.join("a.txt"), root.join("dir")], how), cx).await;
+        assert_eq!(r.error, None);
+        let (a, b) = (
+            buffer_of(&root.join("a.txt"), cx),
+            buffer_of(&root.join("dir/b.txt"), cx),
+        );
+        let user = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                crate::documents::global(cx).and_then(|d| d.user_name(buffer.entity_id()))
+            })
+        };
+        assert_eq!(user(&a, cx).as_deref(), Some("My Lang"));
+        assert_eq!(user(&b, cx).as_deref(), Some(""));
+        let monitored = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
+            cx.update(|cx| crate::commands::monitored(buffer.entity_id(), cx))
+        };
+        assert!(monitored(&a, cx) && !monitored(&b, cx));
+        assert_eq!(a.read_with(cx, |a, _| a.capability()), Capability::Read);
+    }
+
+    /// CLI-TOOL-1 (`Notepad_plus.cpp:7107-7140`): a running app loads the one `-openSession`
+    /// file as a session, never as a tab; with `-openFoldersAsWorkspace` it opens nothing, as
+    /// `NppBigSwitch.cpp:962` drops the names `loadCommandlineParams` returns.
+    #[gpui::test]
+    async fn a_running_app_loads_a_session_file_and_opens_no_folder(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("open.txt", b"a\n", cx).await;
+        let tree = tempfile::tempdir().expect("folder");
+        let root = tree.path().canonicalize().expect("canonical");
+        write_tree(&root, &["x.txt", "dir/y.txt"]);
+        let mut session = Session::default();
+        session.main_view.files = vec![FileEntry::new(root.join("x.txt").to_string_lossy())];
+        let file = root.join("work.session");
+        std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
+        let workspace = tessera_cli::Opening {
+            folders_as_workspace: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            reply(opening(vec![root.join("dir")], workspace), cx)
+                .await
+                .error,
+            None
+        );
+        let session = tessera_cli::Opening {
+            session: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            reply(opening(vec![file.clone()], session), cx).await.error,
+            None
+        );
+        let x = root.join("x.txt").to_string_lossy().into_owned();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if open_names(cx).contains(&x) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let names = open_names(cx);
+        assert!(names.contains(&x), "{names:?}");
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.ends_with("y.txt") || name.ends_with(".session"))
+        );
     }
 
     /// CLI-APP-1 (`NppIO.cpp:533-543`): more than 200 files ask `NbFileToOpenImportantWarning`
