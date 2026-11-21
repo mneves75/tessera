@@ -11,6 +11,8 @@ pub struct CommandLine {
     pub multi_inst: bool,
     /// `-nosession`: no session is restored at launch, and none is saved.
     pub no_session: bool,
+    /// `-ro` (`FLAG_READONLY`, `winmain.cpp:342, 730`): the named files open read-only.
+    pub read_only: bool,
     /// `-n<line>`, 1-based.
     pub line: Option<u32>,
     /// `-c<column>`, 1-based.
@@ -114,6 +116,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
             // `notepad_style` read it; it is never `-n`.
         } else if option == "multiInst" {
             line.multi_inst = true;
+        } else if option == "ro" {
+            line.read_only = true;
         } else if option == "nosession" {
             line.no_session = true;
         } else if option == "noPlugin" {
@@ -449,7 +453,7 @@ mod tests {
             "/c.txt",
         ]));
         assert_eq!(line.files, ["/a b.txt", "/c.txt"]);
-        assert!(line.multi_inst && line.no_session);
+        assert!(line.multi_inst && line.no_session && line.read_only);
         assert_eq!((line.line, line.column), (Some(12), Some(3)));
         assert_eq!(line.lang.as_deref(), Some("cpp"));
         assert_eq!(

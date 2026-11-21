@@ -178,7 +178,7 @@ pub(crate) fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut App) 
                 crate::panels::folder_workspace::launch(workspace, &browser, window, cx);
             } else {
                 let each = Each {
-                    read_only: false,
+                    read_only: line.read_only,
                     udl: line.udl.clone(),
                     lang: line.lang.clone(),
                     line: line.line,

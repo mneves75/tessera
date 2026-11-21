@@ -637,6 +637,42 @@ mod tests {
         assert_eq!(caret_of(&path, window, cx), (4, 2), "past the tab's stop");
     }
 
+    /// `-ro` on the app's own command line (`FLAG_READONLY`, `winmain.cpp:342, 730`): the file it
+    /// names opens read-only (`doOpen`'s `isReadOnly`, `Notepad_plus.cpp:7146`), the other
+    /// document does not.
+    #[gpui::test]
+    async fn read_only_opens_the_launch_file_read_only(cx: &mut TestAppContext) {
+        let (folder, _other, window, other) =
+            crate::tests::one_document("other.txt", b"x\n", cx).await;
+        let path = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("launch.txt");
+        std::fs::write(&path, b"text\n").expect("the launch's file");
+        launch_while_opening(&["-ro"], &path, window, cx).await;
+        let capability = window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .items_of_type::<editor::Editor>(cx)
+                    .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                    .find(|buffer| {
+                        buffer
+                            .read(cx)
+                            .file()
+                            .and_then(|file| file.as_local())
+                            .is_some_and(|file| file.abs_path(cx) == path)
+                    })
+                    .map(|buffer| buffer.read(cx).capability())
+            })
+            .expect("window");
+        assert_eq!(capability, Some(language::Capability::Read));
+        let other = other.read_with(cx, |buffer, _| buffer.capability());
+        assert_eq!(other, language::Capability::ReadWrite);
+    }
+
     /// `-p` in an ANSI document (`Notepad_plus.cpp:7160-7169`) counts its code page's bytes, as
     /// Scintilla holds them: in CP1252 "é" is one byte, so `-p2` is after "a".
     #[gpui::test]

@@ -19,6 +19,7 @@ does not read, and a malformed number, are skipped.
 | files | `FileNameStringSplitter`, `Notepad_plus.cpp:7105` | opened in a new window, after which the session is restored (VIEW-LAUNCH-1) |
 | `-multiInst` | `FLAG_MULTI_INSTANCE`, `winmain.cpp:340, 722` | read and not acted on: each process is its own instance; a new one is started with `open -n` (VIEW-INST-1) |
 | `-nosession` | `FLAG_NOSESSION`, `winmain.cpp:345, 733`; `_isNoSession` | no session restored, none written at quit, no snapshots (`lifecycle::init`) |
+| `-ro` | `FLAG_READONLY`, `winmain.cpp:342, 730`; `doOpen(pFn, recursive, readOnly)`, `Notepad_plus.cpp:7146`; `NppIO.cpp:477-479` | each named file opens read-only; Toggle Read-Only clears it. Tessera opens the launch's files before it restores the session, so a file the session also holds takes it too, where Notepad++, which restores the session first, keeps that document as it was (`NppIO.cpp:315-328`). Test: `read_only_opens_the_launch_file_read_only` |
 | `-n<line>` | `getNumberFromParam('n')`, `winmain.cpp:284-294, 759`; applied at `Notepad_plus.cpp:7162-7187` | the caret of each file the command line names goes to the line, once that file has opened (`command_line::Each`) |
 | `-c<column>` | `getNumberFromParam('c')`, `winmain.cpp:760`; `Notepad_plus.cpp:7175-7179` | the display column on that line, a tab counted to its stop, as `SCI_FINDCOLUMN` counts it |
 | `-l<lang>` | `getLangTypeFromParam`, `winmain.cpp:267-273`; `Notepad_plus.cpp:7151-7158` | each named file's language, by its `langs.xml` name, under `-udl=`; an unknown name sets none (`getLangIDFromStr`, `Parameters.cpp:5765-5790`) |
@@ -138,6 +139,5 @@ them to a running instance (`winmain.cpp:823-828`). Test:
 
 ## Not read
 
-The app skips `-ro` (`FLAG_READONLY`, `winmain.cpp:342, 730`; `tessera-cli` reads it) and
-the easter-egg flags `-qn=`, `-qt=`, `-qf=` and `-qSpeed` (`getEasterEggNameFromParam`,
+The app skips the easter-egg flags `-qn=`, `-qt=`, `-qf=` and `-qSpeed` (`getEasterEggNameFromParam`,
 `getGhostTypingSpeedFromParam`, `winmain.cpp:296-337, 745-746`).
