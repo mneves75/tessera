@@ -39,6 +39,7 @@ use workspace::{SaveIntent, StatusItemView, Workspace, item::ItemHandle};
 
 pub(crate) mod external_change;
 pub(crate) mod large_file;
+pub(crate) mod missing;
 pub(crate) mod open_as;
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";

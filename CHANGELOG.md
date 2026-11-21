@@ -204,6 +204,8 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 
 ### Fixed
 
+- A command-line file that does not exist no longer stops the launch: the app and
+  `tessera-cli open` and `wait` ask "Create it?" as Notepad++ does (VIEW-OPEN-1.2).
 - Zed could lose an edit typed while it reloaded a changed file and mark the tab saved; the
   vendored `language` crate keeps the edit (ADR 0016).
 - Save As over an existing file is bound to the file the panel approved, not the one found when

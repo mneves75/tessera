@@ -525,13 +525,29 @@ fn open_in_new_window(
             if paths.is_empty() {
                 Editor::new_file(workspace, &NewFile, window, cx);
             } else {
-                let options = OpenOptions {
-                    visible: Some(OpenVisible::OnlyDirectories),
-                    ..Default::default()
-                };
-                workspace
-                    .open_paths(paths, options, None, window, cx)
-                    .detach();
+                // VIEW-OPEN-1.2: a path that names no file is asked about once the window is up.
+                let handle = window.window_handle();
+                let fs = workspace.app_state().fs.clone();
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let paths = documents::missing::settle_missing(paths, fs, handle, cx).await;
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        if paths.is_empty() {
+                            // Every file was declined: the window keeps "new 1", as with none.
+                            if workspace.items(cx).next().is_none() {
+                                Editor::new_file(workspace, &NewFile, window, cx);
+                            }
+                        } else {
+                            let options = OpenOptions {
+                                visible: Some(OpenVisible::OnlyDirectories),
+                                ..Default::default()
+                            };
+                            workspace
+                                .open_paths(paths, options, None, window, cx)
+                                .detach();
+                        }
+                    })
+                })
+                .detach();
             }
         },
     )
@@ -1745,5 +1761,61 @@ mod tests {
                 real.join("dangling"),
             ]
         );
+    }
+
+    /// A launch whose only file is missing, answered No, still has its window and "new 1", as a
+    /// launch with no files has (`NppIO.cpp:419-429` returns no buffer; the window keeps its
+    /// untitled document).
+    #[gpui::test]
+    async fn a_missing_file_launch_answered_no_opens_new_1(cx: &mut gpui::TestAppContext) {
+        let app_state = real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let missing = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("x.txt");
+        cx.update(|cx| super::open_in_new_window(vec![missing.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows().last()?.downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let mut asked = None;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            asked = cx.pending_prompt().map(|(message, _)| message);
+            if asked.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let asked = asked.expect("a question");
+        assert!(asked.contains("doesn't exist. Create it?"), "{asked}");
+        cx.simulate_prompt_answer("No");
+        let mut untitled = false;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            untitled = window
+                .read_with(cx, |multi, cx| {
+                    let items: Vec<_> = multi.workspace().read(cx).items(cx).collect();
+                    items.len() == 1
+                        && items[0].downcast::<editor::Editor>().is_some_and(|editor| {
+                            editor
+                                .read(cx)
+                                .buffer()
+                                .read(cx)
+                                .as_singleton()
+                                .is_some_and(|buffer| buffer.read(cx).file().is_none())
+                        })
+                })
+                .expect("window");
+            if untitled {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(untitled, "one untitled document");
+        assert!(!missing.exists());
     }
 }

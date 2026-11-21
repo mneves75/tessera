@@ -267,6 +267,16 @@ const PROMPTS: &[(&str, &str, Source)] = {
             M(&["DoCloseOrNot"]),
         ),
         (
+            "documents/missing.rs",
+            "VIEW-OPEN-1.2: create a file that does not exist?",
+            M(&["CreateNewFileOrNot"]),
+        ),
+        (
+            "documents/missing.rs",
+            "VIEW-OPEN-1.2: its folder is missing, or the create failed",
+            M(&["OpenFileNoFolderError", "CreateNewFileError"]),
+        ),
+        (
             "fs.rs",
             "FILE-BACKUP-1: the copy before a Save failed",
             M(&["FileBackupFailed"]),
