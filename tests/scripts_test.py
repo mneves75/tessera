@@ -104,6 +104,27 @@ class ScriptReview(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
 
+    def test_the_advisory_check_runs_only_when_asked_and_never_fetches(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            pinned_rustc(root)
+            env = dict(os.environ)
+            env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+
+            def plan(*flags):
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "init.sh"), "--print-plan", *flags],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return [line for line in result.stdout.splitlines() if line.startswith("advisories")]
+
+            self.assertEqual(plan(), [])
+            asked = plan("--advisories")
+            self.assertEqual(len(asked), 1, asked)
+            self.assertTrue(asked[0].endswith("tools/check-advisories.sh --no-fetch"), asked)
+
     def test_install_failure_restores_valid_app_with_existing_previous(self):
         # Execute the actual install block, changing only its destination to a fixture.
         source = (REPO / "build.sh").read_text()

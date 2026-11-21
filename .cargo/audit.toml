@@ -1,0 +1,51 @@
+# cargo audit's configuration, read from the repository root (tools/check-advisories.sh).
+# Each id here has a row and a verdict in docs/security/dependency-advisories.md; a new advisory
+# gets its row there before its id goes here. Only "not built", "not reachable" and "out of
+# scope" verdicts are ignored.
+
+[advisories]
+ignore = [
+    "RUSTSEC-2026-0459",  # out of scope (O1): libsqlite3-sys, Zed's own database
+    "RUSTSEC-2026-0433",  # not reachable: pulldown-cmark, wikilinks never enabled
+    "RUSTSEC-2026-0414",  # not reachable: pulldown-cmark, wikilinks never enabled
+    "RUSTSEC-2026-0195",  # not built: quick-xml 0.30, X11 only
+    "RUSTSEC-2026-0194",  # not built: quick-xml 0.30, X11 only
+    "RUSTSEC-2023-0071",  # not reachable: rsa, Zed sign-in never runs
+    "RUSTSEC-2026-0422",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0423",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0424",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0567",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0568",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0569",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0570",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0572",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0573",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0566",  # not built: wasmtime-wasi is not in Cargo.lock
+    "RUSTSEC-2026-0571",  # not built: wasmtime-wasi-http is not in Cargo.lock
+    "RUSTSEC-2026-0391",  # not reachable: zstd, no context is reused
+    "RUSTSEC-2026-0403",  # not reachable: zstd-safe, only read::Decoder is used
+    "RUSTSEC-2026-0398",  # not built: zstd-safe, seekable feature off
+    "RUSTSEC-2026-0410",  # not built: zstd-sys, wasm32 only
+    "RUSTSEC-2026-0574",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0575",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0576",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0577",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0578",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0579",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0580",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0581",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0582",  # not reachable: heapless, only Vec and String are used
+    "RUSTSEC-2026-0253",  # not reachable: lru, keys cannot panic on drop
+    "RUSTSEC-2026-0486",  # not reachable: rustix, no xattr getter is called
+    "RUSTSEC-2026-0386",  # not reachable: tokio, AsyncFd is not used
+    "RUSTSEC-2026-0395",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0396",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0397",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0399",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0400",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0401",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0402",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0404",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0405",  # not reachable: zstd-safe, API not used
+    "RUSTSEC-2026-0406",  # not reachable: zstd-safe, API not used
+]
