@@ -17,6 +17,7 @@ mod help;
 mod hide_lines;
 mod instance;
 mod language;
+pub(crate) mod launch_flags;
 mod macros;
 pub(crate) mod monitoring;
 mod path_completion;

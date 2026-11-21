@@ -67,9 +67,24 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
-    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
-        return super::done();
-    };
+    if let Some(job) = job(name, workspace, cx) {
+        print(Some(window), job);
+    }
+    super::done()
+}
+
+/// File > Print Now for `-quickPrint` (`NPPM_INTERNAL_PRNTANDQUIT`, `NppBigSwitch.cpp:800-805`):
+/// printed with no window to hang a sheet on, so it returns once the job is spooled, as
+/// Notepad++'s `filePrint(false)` does before the File > Exit it posts next.
+pub(crate) fn print_now_and_wait(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    if let Some(job) = job("IDM_FILE_PRINTNOW", workspace, cx) {
+        print(None, job);
+    }
+}
+
+/// The job `name` (Print or Print Now) prints for the active document.
+fn job(name: &str, workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<Job> {
+    let editor = workspace.active_item_as::<Editor>(cx)?;
     let show_dialog = name == "IDM_FILE_PRINT";
     let (header, footer) = header_and_footer(workspace, cx);
     let settings = cx
@@ -77,7 +92,7 @@ pub(crate) fn run(
         .map_or_else(Settings::default, |preferences| {
             Settings::from_config(&preferences.config)
         });
-    let job = editor.update(cx, |editor, cx| {
+    editor.update(cx, |editor, cx| {
         let buffer = editor.buffer().read(cx).as_singleton()?;
         let snapshot = editor.display_snapshot(cx);
         let selection = editor.selections.newest::<MultiBufferOffset>(&snapshot);
@@ -111,11 +126,7 @@ pub(crate) fn run(
             breaks,
             settings: settings.clone(),
         })
-    });
-    if let Some(job) = job {
-        print(window, job);
-    }
-    super::done()
+    })
 }
 
 /// The style each printed byte has on screen (the Lexilla styles of STYLE-PAINT-1, the Default
@@ -273,7 +284,7 @@ fn header_and_footer(
 }
 
 #[cfg(test)]
-fn print(_: &Window, job: Job) {
+fn print(_: Option<&Window>, job: Job) {
     PRINTED.with(|printed| printed.borrow_mut().push(job));
 }
 
@@ -662,15 +673,16 @@ mod appkit {
         }
     }
 
-    pub(super) fn print(window: &Window, job: Job) {
+    pub(super) fn print(window: Option<&Window>, job: Job) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let ns_view = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
-            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast::<AnyObject>(),
+        let handle = window.map(HasWindowHandle::window_handle);
+        let ns_view = match handle.and_then(Result::ok).map(|handle| handle.as_raw()) {
+            Some(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast::<AnyObject>(),
             _ => std::ptr::null_mut(),
         };
         autoreleasepool(|_| {
             // SAFETY: AppKit calls on the main thread with the argument types their selectors
-            // declare; `ns_view` is GPUI's live view for `window`. The print operation retains the
+            // declare; `ns_view` is GPUI's live view for `window`, or null. The print operation retains the
             // text view until it finishes.
             unsafe {
                 let Some(text) = ns_string(&job.text) else {

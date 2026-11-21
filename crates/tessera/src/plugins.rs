@@ -663,6 +663,16 @@ fn watch(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>)
     .detach();
 }
 
+/// A later launch's `-pluginMessage=` (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:930-937`): every
+/// running plugin gets NPPN_CMDLINEPLUGINMSG.
+pub(crate) fn command_line_message(message: &str, cx: &App) {
+    broadcast(
+        &Notification::CmdLinePluginMsg(message.to_owned()),
+        None,
+        cx,
+    );
+}
+
 /// NPPN_FILEBEFORESAVE (`NppIO.cpp:700`), from the save door before it encodes the buffer.
 pub(crate) fn before_save(buffer: &Entity<Buffer>, path: &Path, cx: &App) {
     broadcast(
@@ -786,6 +796,11 @@ fn active_buffer(workspace: &Workspace, cx: &App) -> Option<Entity<Buffer>> {
 /// hashes to what the user approved (PLUG-ENABLE-1); otherwise nothing runs, and a copy that
 /// changed is named in its slot.
 fn start(folder: &str, cx: &mut App) {
+    // `-noPlugin` (`Notepad_plus_Window.cpp:90-91`, `PluginsManager::disable`): none starts.
+    if crate::commands::launch_flags::flags(cx).is_some_and(|line| line.no_plugin) {
+        return;
+    }
+    let launch_message = crate::commands::launch_flags::launch_plugin_message(cx);
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return;
     };
@@ -896,7 +911,7 @@ fn start(folder: &str, cx: &mut App) {
                 Ok::<_, plugin_rpc::Error>((plugin, hello))
             })
             .await;
-        cx.update(|cx| started_or_failed(&folder, generation, started, cx));
+        cx.update(|cx| started_or_failed(&folder, generation, started, launch_message, cx));
     })
     .detach();
 }
@@ -905,6 +920,7 @@ fn started_or_failed(
     folder: &str,
     generation: u64,
     started: Result<(Plugin, Hello), plugin_rpc::Error>,
+    launch_message: Option<String>,
     cx: &mut App,
 ) {
     let current = cx
@@ -924,6 +940,11 @@ fn started_or_failed(
                 }
             });
             crate::keymap::load(cx);
+            // NPPN_CMDLINEPLUGINMSG to a run the launch started, before its NPPN_READY
+            // (`Notepad_plus_Window.cpp:113-120`, then `:356`).
+            if let Some(message) = launch_message {
+                plugin.notify(&Notification::CmdLinePluginMsg(message)).ok();
+            }
             // NPPN_READY (`Notepad_plus_Window.cpp:356`) to a plugin that starts later, too.
             plugin.notify(&Notification::Ready).ok();
             crate::menus::refresh(cx);

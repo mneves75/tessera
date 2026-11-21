@@ -33,6 +33,8 @@ pub enum Request {
         wait: bool,
         /// `-nosession`: the running app takes this launch's value (`NppBigSwitch.cpp:941`).
         no_session: bool,
+        /// The rest of what `COPYDATA_PARAMS` carries for the app and window flags.
+        params: Params,
     },
     /// The open documents, front window first.
     List,
@@ -85,6 +87,18 @@ pub fn read_stdin(input: impl io::Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The app and window flags a running app takes from a later launch: those
+/// `CmdLineParamsDTO` holds (`Parameters.h:222-258`). The others (`-noPlugin`, `-notabbar`,
+/// `-loadingTime`, `-alwaysOnTop`, `-titleAdd=`, `-x`, `-y`, `-L`) act only on the instance they
+/// start, as a later Notepad++ hands over its files and exits (`winmain.cpp:868-943`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Params {
+    /// `-p<position>`: the caret's byte offset in each opened file (`Notepad_plus.cpp:7160`).
+    pub position: Option<u64>,
+    /// `-pluginMessage=<text>`: every running plugin gets it (`NppBigSwitch.cpp:930-937`).
+    pub plugin_message: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Document {
     /// The file's path, or the untitled name ("new 1").
@@ -110,7 +124,7 @@ impl Reply {
 }
 
 pub const USAGE: &str =
-    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-lLANG] [-ro] [-multiInst] [-nosession]
+    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-pPOS] [-lLANG] [-ro] [-multiInst] [-nosession] [-pluginMessage=TEXT]
        tessera list
        tessera goto <line> [col]
        tessera run <IDM_* name or id>
@@ -218,6 +232,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
     let (mut line, mut column, mut language) = (None, None, None);
     let (mut read_only, mut new_window) = (false, false);
     let mut launch = Launch::default();
+    let mut params = Params::default();
     let mut paths = Vec::new();
     let mut args = args.iter().peekable();
     let mut switches = true;
@@ -231,6 +246,25 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             "-multiInst" => new_window = true,
             "-ro" => read_only = true,
             "-nosession" => launch.no_session = true,
+            // `isInList` takes these before the one-letter flags (`winmain.cpp:722-741`); a
+            // running app does not act on them (`Params`).
+            "-noPlugin" | "-notabbar" | "-systemtray" | "-loadingTime" | "-alwaysOnTop" => {}
+            _ if arg.starts_with("-titleAdd=") => {}
+            // winmain.cpp:747-756: the first one, its enclosing quotes stripped.
+            _ if arg.starts_with("-pluginMessage=") => {
+                let text = &arg["-pluginMessage=".len()..];
+                let text = match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+                    Some(inner) if text.len() >= 2 => inner,
+                    _ => text,
+                };
+                params.plugin_message.get_or_insert_with(|| text.to_owned());
+            }
+            // winmain.cpp:823-828: these never go to a running instance.
+            "-export=functionList" | "-quickPrint" => {
+                return Err(format!(
+                    "{arg} starts a Tessera of its own: run the app with it"
+                ));
+            }
             _ => {
                 let (flag, value) = arg[1..].split_at(1);
                 let value = match (value.is_empty(), args.peek()) {
@@ -243,6 +277,10 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
                     "n" => line = Some(number(Some(&value), "-n needs a line number")?),
                     "c" => column = Some(number(Some(&value), "-c needs a column number")?),
                     "l" if !value.is_empty() => language = Some(value),
+                    "p" => {
+                        let position = value.parse().map_err(|_| "-p needs a byte position")?;
+                        params.position = Some(position);
+                    }
                     _ => {}
                 }
             }
@@ -261,6 +299,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             new_window,
             wait,
             no_session: launch.no_session,
+            params,
         },
         launch,
     ))
@@ -688,6 +727,7 @@ mod tests {
                 new_window: true,
                 wait: false,
                 no_session: true,
+                params: Default::default(),
             }
         );
     }
@@ -772,8 +812,56 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
+                params: Default::default(),
             }
         );
+    }
+
+    /// The app and window flags (`winmain.cpp:722-763`): `-p` goes to the running app with the
+    /// files (`CmdLineParamsDTO`, `Parameters.h:222-258`); the instance-only ones are no `-n` or
+    /// `-l` and do nothing there; exporting or printing is refused, as Notepad++ never sends it to
+    /// a running instance (`winmain.cpp:823-828`).
+    #[test]
+    fn app_flags_reach_a_running_app_as_notepad_plus_plus_hands_them_over() {
+        let Request::Open {
+            paths,
+            line,
+            language,
+            params,
+            ..
+        } = parsed(&[
+            "-noPlugin",
+            "-notabbar",
+            "-loadingTime",
+            "-alwaysOnTop",
+            "-systemtray",
+            "-titleAdd=x",
+            "-x10",
+            "-y10",
+            "-Lfr",
+            "-p17",
+            "a",
+        ])
+        else {
+            panic!("open")
+        };
+        assert_eq!(paths, vec![PathBuf::from("/work/a")]);
+        assert_eq!((line, language), (None, None));
+        assert_eq!(params.position, Some(17));
+        let Request::Open { paths, params, .. } =
+            parsed(&["-pluginMessage=\"A=1;B=2\"", "-pluginMessage=no"])
+        else {
+            panic!("open")
+        };
+        assert_eq!(
+            (paths.len(), params.plugin_message.as_deref()),
+            (0, Some("A=1;B=2"))
+        );
+        assert!(parse(&args(&["-px", "a"]), Path::new("/w")).is_err());
+        for flag in ["-quickPrint", "-export=functionList"] {
+            let refused = parse(&args(&[flag, "a"]), Path::new("/w")).expect_err(flag);
+            assert!(refused.contains(flag), "{refused}");
+        }
     }
 
     #[test]

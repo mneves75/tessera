@@ -153,36 +153,14 @@ impl FunctionListPanel {
             return;
         };
         self.watch(&editor, window, cx);
-        let (key, name, ext, zed_language, snapshot) = {
-            let multi = editor.read(cx).buffer().read(cx);
-            let title = multi.title(cx).to_string();
-            let buffer = multi.as_singleton();
-            let path = buffer.as_ref().and_then(|buffer| {
-                let buffer = buffer.read(cx);
-                Some(buffer.file()?.as_local()?.abs_path(cx))
-            });
-            let zed_language = buffer
-                .as_ref()
-                .and_then(|buffer| buffer.read(cx).language().map(|l| l.name().to_string()));
-            let name = path
-                .as_deref()
-                .and_then(Path::file_name)
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| title.clone());
-            let ext = Path::new(&name)
-                .extension()
-                .map(|e| e.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let key = path.map_or(title, |p| p.to_string_lossy().into_owned());
-            (key, name, ext, zed_language, multi.snapshot(cx))
-        };
-        let lang = fl::lang_from_extension(&ext)
-            .or_else(|| zed_language.as_deref().and_then(lang_from_zed));
-        // The settings folder's own door, for the parse's thread (the themes keep theirs).
-        let root = cx
-            .try_global::<crate::themes::Themes>()
-            .and_then(|themes| themes.root.as_ref())
-            .and_then(|root| Root::open(root.path()).ok());
+        let Document {
+            key,
+            name,
+            lang,
+            snapshot,
+            ..
+        } = document(&editor, cx);
+        let root = rules_root(cx);
         // functionListPanel.cpp:317-322: a document seen for the first time starts sorted when
         // config.xml's `MISC sortFunctionList` is `yes`.
         let (search, sorted) = self
@@ -398,6 +376,89 @@ fn lang_from_zed(name: &str) -> Option<usize> {
         .position(|lang| lang.lang_name() == npp)
 }
 
+/// The document `editor` shows, as the parse reads it.
+struct Document {
+    /// Its full path, or its title when it has no file.
+    key: String,
+    /// The root's label: its file name, or its title.
+    name: String,
+    /// Its file on disk, if it has one.
+    path: Option<std::path::PathBuf>,
+    lang: Option<usize>,
+    snapshot: editor::MultiBufferSnapshot,
+}
+
+fn document(editor: &Entity<Editor>, cx: &App) -> Document {
+    let multi = editor.read(cx).buffer().read(cx);
+    let title = multi.title(cx).to_string();
+    let buffer = multi.as_singleton();
+    let path = buffer.as_ref().and_then(|buffer| {
+        let buffer = buffer.read(cx);
+        Some(buffer.file()?.as_local()?.abs_path(cx))
+    });
+    let zed_language = buffer
+        .as_ref()
+        .and_then(|buffer| buffer.read(cx).language().map(|l| l.name().to_string()));
+    let name = path
+        .as_deref()
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| title.clone());
+    let ext = Path::new(&name)
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lang =
+        fl::lang_from_extension(&ext).or_else(|| zed_language.as_deref().and_then(lang_from_zed));
+    Document {
+        key: path
+            .as_ref()
+            .map_or(title, |p| p.to_string_lossy().into_owned()),
+        name,
+        path,
+        lang,
+        snapshot: multi.snapshot(cx),
+    }
+}
+
+/// The settings folder's own door, for the parse's thread (the themes keep theirs).
+fn rules_root(cx: &App) -> Option<Root> {
+    cx.try_global::<crate::themes::Themes>()
+        .and_then(|themes| themes.root.as_ref())
+        .and_then(|root| Root::open(root.path()).ok())
+}
+
+/// The rules for `lang`: `overrideMap.xml`'s file for it (functionParser.cpp:334-338).
+fn rules(root: Option<&Root>, lang: usize) -> Option<fl::Rules> {
+    let map = load(root, "overrideMap.xml", fl::parse_override_map).unwrap_or_default();
+    load(root, &map.rule_file(lang, None)?, fl::parse_rules)
+}
+
+/// `-export=functionList` for `editor`'s document (`NPPM_INTERNAL_EXPORTFUNCLISTANDQUIT`,
+/// `NppBigSwitch.cpp:788-797`; `FunctionListPanel::serialize`, panel:174-238): where Notepad++
+/// writes it, the document's path and `.result.json`, and the JSON, parsed in the background. A
+/// document with no file on disk has none (panel:183-191).
+pub(crate) fn export(
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> Option<(std::path::PathBuf, Task<String>)> {
+    let document = document(editor, cx);
+    let path = document.path.filter(|path| path.is_file())?;
+    let mut out = path.into_os_string();
+    out.push(".result.json");
+    let root = rules_root(cx);
+    let task = cx.background_spawn(async move {
+        let text = document.snapshot.text();
+        let found = document
+            .lang
+            .and_then(|lang| rules(root.as_ref(), lang))
+            .and_then(|rules| fl::parse(&rules, &text, &fl::Budget::default()).ok())
+            .unwrap_or_default();
+        fl::export_json(&document.name, &found)
+    });
+    Some((out.into(), task))
+}
+
 /// A rule file from the settings folder's `functionList/`, read through its door, else the one
 /// Notepad++ ships (`FunctionParsersManager::init` and `getParser`, functionParser.cpp:35-48,
 /// :334-338). A user file that the door refuses (a link, more than `MAX_FILE_BYTES`) or that does
@@ -432,10 +493,7 @@ fn parse_document(
     let line_starts = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
-    let rules = lang.and_then(|lang| {
-        let map = load(root, "overrideMap.xml", fl::parse_override_map).unwrap_or_default();
-        load(root, &map.rule_file(lang, None)?, fl::parse_rules)
-    });
+    let rules = lang.and_then(|lang| rules(root, lang));
     let Some(rules) = rules else {
         return Some(Parsed {
             line_starts,
