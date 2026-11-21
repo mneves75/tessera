@@ -706,6 +706,10 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   byte-identical and the status line lists it, `Not replaced: <path> (the replacement cannot be
   written in its encoding)` (`files::a_replacement_the_code_page_cannot_hold_is_not_written`,
   `find_in_files::tests::a_file_whose_code_page_lacks_the_replacement_is_not_replaced`).
+  Order: the files no document shows are replaced first, in walk order, off the UI thread, then
+  the open documents the walk reached, in their buffers; Notepad++ handles each file where the
+  walk reaches it (`Notepad_plus.cpp:2102-2150`). A failure on disk stops the walk and leaves the
+  open documents untouched.
   Status: `Replace in Files: 1 occurrence was replaced.` or `… <n>
   occurrences were replaced.` (`:2158-2166`).
   Limit, a rewrite in place: the binding a write is checked against is the folder's and the
@@ -724,6 +728,13 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
 - Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
   asked first (`confirmReplaceInAllOpenDocs`, on), each open buffer once, whole, one Undo each,
   read-only ones skipped, nothing saved; status `Replace in Opened Files: …`.
+- The walk runs on a background thread, file by file as it reaches them. A folder is open only
+  while the walk is inside it, so the descriptors held are the folders from the searched one
+  down to the current file, and a tree with more folders than the open-file limit (MAC-FD-1) is
+  walked whole (`find_in_files::tests::the_walk_keeps_open_only_the_folders_above_the_file_it_is_at`).
+  A folder that cannot be listed is skipped, as Notepad++ skips one `FindFirstFile` cannot list
+  (`Notepad_plus.cpp:1952-1953`), and Tessera logs it
+  (`find_in_files::tests::a_folder_that_cannot_be_listed_is_skipped_and_the_walk_goes_on`).
 - Tests: `npp_core/tests/files.rs` (`cp1252_file_is_found`, `replace_keeps_the_file_format`,
   `lossy_file_is_not_rewritten`) and `find_in_files::tests::*` (`filters_exclude`,
   `cp1252_file_is_found`, `replace_writes_through_safe_save`, `lossy_file_is_not_rewritten`).
