@@ -245,6 +245,13 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
   passes and six ignored, including all three isolated ordering checks in 30.12 seconds. A
   discarded run used `/private/tmp`, which removed the parent symlink that one `safe_save`
   fixture expects. The full proof used `/tmp`.
+- [x] Reproduce two panel keyboard defects on signed `3be3e17`. Function List's arrows left
+  the selected row unchanged, and Folder as Workspace's Enter did not open a file or toggle a
+  folder. Project Panel navigation worked through the same keyboard driver.
+- [x] Build the panel corrections at `a5825bd` and run the full proof. All 19 checks passed,
+  with 1,839 Rust passes and six ignored, plus 390 archived Swift tests. The independent build
+  and suite build have identical Mach-O bytes before the signature. No repository tests were
+  added for the panel correction (`cccc` measured cognitive complexity 3 and 2).
 - [ ] Run all 13 live criteria on the final build and audit the frozen release tree. The provisional
   builds passed File > New tab placement and Document List keyboard navigation after clicking
   the active row. The latter also preserved both fixture files byte for byte.

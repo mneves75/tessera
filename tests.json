@@ -1,31 +1,37 @@
 {
-  "commit": "e0d070b8c93b758d809cf038bb8140a6dece1954",
+  "commit": "a5825bdffc079e572f1f57f788677fbe8b041ab9",
   "dirtyTree": false,
-  "ranAt": "2026-11-21T17:30:18Z",
+  "ranAt": "2026-11-21T21:24:43Z",
   "checks": [
     {
       "name": "fmt",
       "status": "pass",
-      "seconds": 1,
+      "seconds": 3,
       "last": ""
     },
     {
       "name": "clippy",
       "status": "pass",
-      "seconds": 27,
-      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 26.73s"
+      "seconds": 50,
+      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 49.86s"
+    },
+    {
+      "name": "save-orderings",
+      "status": "pass",
+      "seconds": 97,
+      "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"
     },
     {
       "name": "test",
       "status": "pass",
-      "seconds": 461,
+      "seconds": 316,
       "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
     },
     {
       "name": "release-build",
       "status": "pass",
       "seconds": 4,
-      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 3.85s"
+      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 3.92s"
     },
     {
       "name": "menu-table",
@@ -66,7 +72,7 @@
     {
       "name": "vendor-zed-test",
       "status": "pass",
-      "seconds": 28,
+      "seconds": 26,
       "last": "OK"
     },
     {
@@ -78,13 +84,13 @@
     {
       "name": "scripts",
       "status": "pass",
-      "seconds": 4,
+      "seconds": 3,
       "last": "OK"
     },
     {
       "name": "apple-tests",
       "status": "pass",
-      "seconds": 0,
+      "seconds": 1,
       "last": "ok  the service name is the one Info.plist.in declares"
     },
     {
@@ -96,13 +102,13 @@
     {
       "name": "app",
       "status": "pass",
-      "seconds": 11,
+      "seconds": 12,
       "last": "built /Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/buildroot-ve/app/Tessera.app"
     },
     {
       "name": "archive",
       "status": "pass",
-      "seconds": 104,
+      "seconds": 97,
       "last": "diff-check             pass  "
     },
     {
@@ -114,7 +120,7 @@
   ],
   "command": "./init.sh --app --archive --advisories",
   "workspaceTests": {
-    "passed": 1840,
+    "passed": 1839,
     "failed": 0,
     "ignored": 6
   },
@@ -127,38 +133,24 @@
     "redundantAssertionsRemoved": 2
   },
   "appExecutableSha256": {
-    "tessera": "4e19e7b591a9b76540a92530f75932e1cf23dc61a2c52210a321b663e31c6217",
+    "tessera": "c26511c12784fb012cd39fe831abe57c0368041ddda6c28dbcf8704759169392",
     "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
   },
   "liveVerification": {
-    "status": "blocked",
-    "passed": [
-      2,
-      9,
-      12,
-      13
-    ],
-    "blocked": [
-      1,
-      3,
-      4,
-      5,
-      6,
-      7,
-      8,
-      10,
-      11
-    ],
-    "reason": "The macOS console remained locked. The candidate was signed and inspected from a separate bundle built at the same commit.",
+    "commit": "a5825bdffc079e572f1f57f788677fbe8b041ab9",
+    "status": "in progress",
+    "bundleVersion": "1394",
     "appExecutableSha256": {
-      "tessera": "e78c607218d41293d83e4caf563a91d801e88faf94833156234b2312e1b9706f",
+      "tessera": "93ab2b7ba6c8661e03cf69532aa269f0b4236473ec91344d48aeabdae93c8291",
       "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
     },
-    "evidence": "/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/verification-evidence/e0d070b-d213iyz/verdict.md"
+    "appMachOBeforeSignatureSha256": "94fdf96198847c6297521f10f5c18b541281681837b702107980879cd7e74e47",
+    "appMachOBodyMatchesSuiteBundle": true,
+    "evidence": "/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/buildroot-ve/verify-a5825bd/evidence-independent-b"
   },
   "releaseGate": {
     "status": "pending",
-    "preflight": "SEC-18 Run and plugin logging changes need integrated proof.",
+    "preflight": "The independent Run and permission-log tests passed on the signed 3be3e17 bundle. The frozen candidate needs its own gate and artifact identity evidence.",
     "rustsecAdvisoryDb": "55e1c3dfbd834237a05bbbf7b50ba3b5be27b662",
     "dataDisclosureSha256": "9a90554e838612d90c49e46788c05dbe350af8ef7f9d4bb3e0dfdfcc1914fd9b",
     "dataDisclosureApproval": {
@@ -169,8 +161,10 @@
     }
   },
   "focusedKeeper": {
-    "status": "pending",
-    "reason": "The duplicate-name guard follow-up needs an exact run with sufficient free disk space."
+    "status": "pass",
+    "test": "every_ordering_after_the_panel_keeps_the_one_rule",
+    "isolatedOrderingTests": 3,
+    "seconds": 16.59
   },
   "runLoggingFollowup": {
     "status": "partial",
@@ -244,8 +238,19 @@
     "strictDeepSignature": "pass",
     "bundleChecks": "pass",
     "liveShellCaptureRedaction": "pass",
-    "independentLiveCriteriaPassed": [2, 4, 6, 9, 11, 12, 13],
-    "independentLiveVerification": "in progress",
+    "independentLiveCriteriaPassed": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      9,
+      11,
+      12,
+      13
+    ],
+    "independentLiveVerification": "failed C8; C7 and C10 blocked",
     "focusedSaveOrderings": {
       "orderings": 1009,
       "passed": 1009,
@@ -264,15 +269,27 @@
     "command": "./init.sh --app --archive --advisories",
     "ranAt": "2026-11-21T20:56:25Z",
     "checksPassed": 19,
-    "workspaceTests": {"passed": 1839, "failed": 0, "ignored": 6},
-    "isolatedSaveOrderingTests": {"passed": 3, "seconds": 30.12},
+    "workspaceTests": {
+      "passed": 1839,
+      "failed": 0,
+      "ignored": 6
+    },
+    "isolatedSaveOrderingTests": {
+      "passed": 3,
+      "seconds": 30.12
+    },
     "fixturePath": "symlink-backed /tmp",
     "discardedRun": "A run using /private/tmp failed the fixture assertion that its parent is a symlink. The safe_save binary reproduced the failure there and passed all 110 tests under /tmp."
   },
   "liveSecurityProof": {
     "commit": "3be3e170430af96aa8a402a0c2d7845b53de7981",
     "independent": true,
-    "run": {"stdoutBytes": 29, "stderrBytes": 36, "exitStatus": 7, "rawMarkersFound": 0},
+    "run": {
+      "stdoutBytes": 29,
+      "stderrBytes": 36,
+      "exitStatus": 7,
+      "rawMarkersFound": 0
+    },
     "loginShellRawMarkersFound": 0,
     "pluginPermissionEvents": 13,
     "pluginUnredactedOrMalformedEvents": 0,
@@ -291,5 +308,60 @@
       "commitsScanned": 1117,
       "secretsFound": 0
     }
+  },
+  "prunedCandidateProof": {
+    "commit": "e0d070b8c93b758d809cf038bb8140a6dece1954",
+    "ranAt": "2026-11-21T17:30:18Z",
+    "workspaceTests": {
+      "passed": 1840,
+      "failed": 0,
+      "ignored": 6
+    },
+    "appExecutableSha256": {
+      "tessera": "4e19e7b591a9b76540a92530f75932e1cf23dc61a2c52210a321b663e31c6217",
+      "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
+    },
+    "liveVerification": {
+      "status": "blocked",
+      "passed": [
+        2,
+        9,
+        12,
+        13
+      ],
+      "blocked": [
+        1,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        10,
+        11
+      ],
+      "reason": "The macOS console remained locked. The candidate was signed and inspected from a separate bundle built at the same commit.",
+      "appExecutableSha256": {
+        "tessera": "e78c607218d41293d83e4caf563a91d801e88faf94833156234b2312e1b9706f",
+        "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
+      },
+      "evidence": "/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/verification-evidence/e0d070b-d213iyz/verdict.md"
+    }
+  },
+  "archiveTests": {
+    "passed": 390,
+    "suites": 24
+  },
+  "panelKeyboardChange": {
+    "commit": "a5825bdffc079e572f1f57f788677fbe8b041ab9",
+    "redBuild": "3be3e17",
+    "red": [
+      "Function List Up and Down left the selected symbol unchanged",
+      "Folder as Workspace Enter neither opened the selected file nor toggled the selected folder"
+    ],
+    "complexityTool": "cccc 1.8.0",
+    "navigationCognitiveComplexity": 3,
+    "keyHandlerCognitiveComplexity": 2,
+    "addedRepositoryTests": 0
   }
 }
