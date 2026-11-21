@@ -121,7 +121,6 @@ pub struct Document {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
     pub error: Option<String>,
-    #[serde(default)]
     pub documents: Vec<Document>,
     pub text: Option<String>,
 }
@@ -1068,6 +1067,15 @@ mod tests {
         assert!(serde_json::from_str::<Request>(open).is_err());
         let params = r#"{"position":null,"plugin_message":null,"recursive":false}"#;
         assert!(serde_json::from_str::<Params>(params).is_err());
+    }
+
+    /// The app and the CLI ship together: a reply names its documents, even none.
+    #[test]
+    fn a_reply_names_its_documents() {
+        assert!(serde_json::from_str::<Reply>(r#"{"error":null,"text":null}"#).is_err());
+        let reply: Reply =
+            serde_json::from_str(r#"{"error":null,"documents":[],"text":null}"#).expect("a reply");
+        assert_eq!(reply, Reply::default());
     }
 
     #[test]

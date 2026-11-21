@@ -118,6 +118,52 @@ pub fn message(
     (tidy(&title), tidy(&text))
 }
 
+/// `doSaveOrNot`'s question about `name` and its buttons (L10N-MSG-2): Yes, No and Cancel, then
+/// Yes to all and No to all when `multi`. The text is the translation's `<Dialog><DoSaveOrNot>`
+/// `IDC_DOSAVEORNOTTEXT` item, else English's (`getDoSaveOrNotStrings`,
+/// `localization.cpp:1191-1226`, `Notepad_plus.cpp:2606-2619`; `DoSaveOrNotBox::changeLang`,
+/// `AboutDlg.cpp:867-886`), with `$STR_REPLACE$` filled in. The buttons are the box's items
+/// (`IDYES`, `IDNO`, `IDCANCEL`, `IDRETRY`, `IDIGNORE`, set by `changeDlgLang`), each else English's;
+/// Notepad++'s one-document question is a Windows message box with the system's buttons, which
+/// macOS does not have, so it takes the box's names too.
+pub fn save_question(cx: &App, name: &str, multi: bool) -> (String, Vec<String>) {
+    /// `IDC_DOSAVEORNOTTEXT` (`resource.h:562`).
+    const TEXT: u32 = 1761;
+    const BUTTONS: [(u32, &str); 5] = [
+        (6, "Yes"),
+        (7, "No"),
+        (2, "Cancel"),
+        (4, "Yes to all"),
+        (5, "No to all"),
+    ];
+    let dialog = cx
+        .try_global::<Localization>()
+        .and_then(Localization::translation)
+        .and_then(|lang| lang.dialog("DoSaveOrNot"));
+    let item = |id: u32| {
+        dialog
+            .and_then(|page| page.items.iter().find(|(item, _)| *item == id))
+            .map(|(_, name)| name.as_str())
+            .filter(|name| !name.is_empty())
+    };
+    // The one-document question (`getDoSaveOrNotStrings`) wants the box's title too.
+    let titled = dialog.is_some_and(|page| page.title.as_deref().is_some_and(|t| !t.is_empty()));
+    let text = crate::menus::rename_app(
+        item(TEXT)
+            .filter(|_| multi || titled)
+            .unwrap_or("Save file \"$STR_REPLACE$\" ?"),
+    )
+    .replace("$STR_REPLACE$", name);
+    let labels = BUTTONS
+        .iter()
+        .take(if multi { 5 } else { 3 })
+        .map(|&(id, english)| {
+            item(id).map_or_else(|| english.to_owned(), npp_core::formats::native_lang::plain)
+        })
+        .collect();
+    (text, labels)
+}
+
 /// Where a prompt's text comes from (L10N-MSG-1).
 #[cfg(test)]
 enum Source {
@@ -125,13 +171,15 @@ enum Source {
     MessageBox(&'static [&'static str]),
     /// No `<MessageBox>` entry: why.
     Own(&'static str),
+    /// A `<Dialog>` box, through its own reader ([`save_question`], L10N-MSG-2).
+    Dialog(&'static [&'static str]),
 }
 
 /// Every `window.prompt` of Tessera, by file, with its nativeLang keys or why it has none
 /// (L10N-MSG-1). The table test counts the prompts in each file against it.
 #[cfg(test)]
 const PROMPTS: &[(&str, &str, Source)] = {
-    use Source::{MessageBox as M, Own};
+    use Source::{Dialog as D, MessageBox as M, Own};
     &[
         (
             "chars_in_range.rs",
@@ -141,9 +189,7 @@ const PROMPTS: &[(&str, &str, Source)] = {
         (
             "commands/close.rs",
             "Close All: save each unsaved document?",
-            Own(
-                "Notepad++'s DoSaveOrNotBox dialog (doSaveOrNot, Notepad_plus.cpp:2585-2628), not a MessageBox",
-            ),
+            D(&["DoSaveOrNot"]),
         ),
         (
             "commands/close.rs",
@@ -759,6 +805,14 @@ mod message_tests {
                             assert!(text.contains(&format!("\"{key}\"")), "{name} passes {key}");
                         }
                     }
+                    Source::Dialog(keys) => {
+                        for key in *keys {
+                            assert!(
+                                english.dialog(key).is_some(),
+                                "{key} ({what}) in english.xml"
+                            );
+                        }
+                    }
                     Source::Own(why) => assert!(!why.is_empty(), "{what}: why it has no key"),
                 }
             }
@@ -781,6 +835,58 @@ mod message_tests {
             assert_eq!(title, "Édition du Menu Contextuel");
             let missing = message(cx, "NoSuchBox", "", "$STR_REPLACE$ x", 0, Some("a"));
             assert_eq!(missing, ("Erreur".to_owned(), "a x".to_owned()));
+        });
+    }
+
+    /// L10N-MSG-2: the save question takes the translation's `<Dialog><DoSaveOrNot>`, its text
+    /// (`IDC_DOSAVEORNOTTEXT`) and its buttons (`Notepad_plus.cpp:2606-2628`,
+    /// `getDoSaveOrNotStrings`, `localization.cpp:1191-1226`; `DoSaveOrNotBox::changeLang`,
+    /// `AboutDlg.cpp:867-886`), else English's defaults.
+    #[gpui::test]
+    fn the_save_question_takes_the_translation(cx: &mut gpui::TestAppContext) {
+        let strings = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        cx.update(|cx| {
+            assert_eq!(
+                save_question(cx, "/a.txt", false),
+                (
+                    "Save file \"/a.txt\" ?".to_owned(),
+                    strings(&["Yes", "No", "Cancel"])
+                ),
+                "no localization"
+            );
+            cx.set_global(Localization {
+                english: NativeLang::parse(shipped("english.xml").expect("english"))
+                    .expect("english"),
+                current: NativeLang::parse(shipped("french.xml").expect("french")).ok(),
+            });
+            assert_eq!(
+                save_question(cx, "/a.txt", false),
+                (
+                    "Sauvegarder le fichier « /a.txt » ?".to_owned(),
+                    strings(&["Oui", "Non", "Annuler"])
+                )
+            );
+            assert_eq!(
+                save_question(cx, "/a.txt", true).1,
+                strings(&["Oui", "Non", "Annuler", "Oui pour tout", "Non pour tout"])
+            );
+            // A file whose box has no text keeps the English question.
+            cx.set_global(Localization {
+                english: NativeLang::default(),
+                current: NativeLang::parse(
+                    b"<NotepadPlus><Native-Langue filename=\"x.xml\"><Dialog>\
+                      <DoSaveOrNot title=\"T\"><Item id=\"6\" name=\"&amp;Ja\"/></DoSaveOrNot>\
+                      </Dialog></Native-Langue></NotepadPlus>",
+                )
+                .ok(),
+            });
+            assert_eq!(
+                save_question(cx, "/a.txt", false),
+                (
+                    "Save file \"/a.txt\" ?".to_owned(),
+                    strings(&["Ja", "No", "Cancel"])
+                )
+            );
         });
     }
 }

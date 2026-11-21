@@ -23,6 +23,9 @@ pub struct NativeLang {
     commands: HashMap<u32, String>,
     preference_title: Option<String>,
     pages: HashMap<String, Page>,
+    /// `<Dialog>`'s other boxes (`DoSaveOrNot`, …), by element name, read as `changeDlgLang`
+    /// reads them (`localization.cpp:1228`).
+    dialogs: HashMap<String, Page>,
     messages: HashMap<String, (String, String)>,
     misc: HashMap<String, Option<String>>,
 }
@@ -88,6 +91,27 @@ impl NativeLang {
             }
         }
         let dialog = child(Some(root), "Dialog");
+        let page_of = |node: usize| Page {
+            title: tree.attribute(node, "title").map(str::to_owned),
+            items: items(Some(node))
+                .into_iter()
+                .filter_map(|item| {
+                    let id = u32::try_from(tree.int_attribute(item, "id", 0)).ok()?;
+                    Some((id, tree.attribute(item, "name")?.to_owned()))
+                })
+                .collect(),
+        };
+        // `searchDlgNode` takes the first box of a name (`localization.cpp:1177-1190`).
+        for &node in dialog.map(|d| tree.children(d)).unwrap_or_default() {
+            match tree.element_name(node) {
+                Some("Preference") | None => {}
+                Some(key) => {
+                    lang.dialogs
+                        .entry(key.to_owned())
+                        .or_insert_with(|| page_of(node));
+                }
+            }
+        }
         if let Some(preference) = child(dialog, "Preference") {
             lang.preference_title = tree.attribute(preference, "title").map(str::to_owned);
             for &page in tree.children(preference) {
@@ -97,17 +121,7 @@ impl NativeLang {
                 if key == "Item" {
                     continue;
                 }
-                let entry = Page {
-                    title: tree.attribute(page, "title").map(str::to_owned),
-                    items: items(Some(page))
-                        .into_iter()
-                        .filter_map(|item| {
-                            let id = u32::try_from(tree.int_attribute(item, "id", 0)).ok()?;
-                            Some((id, tree.attribute(item, "name")?.to_owned()))
-                        })
-                        .collect(),
-                };
-                lang.pages.insert(key.to_owned(), entry);
+                lang.pages.insert(key.to_owned(), page_of(page));
             }
         }
         if let Some(boxes) = child(Some(root), "MessageBox") {
@@ -168,6 +182,12 @@ impl NativeLang {
     /// A Preferences page's strings, by its element name (`Global`, `Scintillas`, …).
     pub fn page(&self, key: &str) -> Option<&Page> {
         self.pages.get(key)
+    }
+
+    /// A `<Dialog>` box's strings other than the Preferences', by its element name
+    /// (`DoSaveOrNot`, …).
+    pub fn dialog(&self, key: &str) -> Option<&Page> {
+        self.dialogs.get(key)
     }
 
     /// A `<MiscStrings>` value by its element name, the first one in the file

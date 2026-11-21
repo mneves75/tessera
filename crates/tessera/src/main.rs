@@ -316,20 +316,31 @@ fn main() -> anyhow::Result<()> {
         let shift = shift_held();
         // VIEW-POS-1: AppPosition, before the first window.
         app_position::init(command_line.x.zip(command_line.y), cx);
-        let opening = open_in_new_window_with(paths, command_line.recursive, app_state, cx);
+        let (opening, files) =
+            open_in_new_window_with(paths, command_line.recursive, app_state, cx);
         cx.spawn(async move |cx| {
             match opening.await {
                 Ok(()) => {
                     let opened = std::time::Instant::now();
-                    if !command_line.no_session {
+                    let session = if command_line.no_session {
+                        Vec::new()
+                    } else {
                         let keep_active = !command_line.files.is_empty();
                         cx.update(|cx| lifecycle::restore_at_launch(keep_active, shift, cx))
-                            .await;
-                    }
+                            .await
+                    };
                     let restored = std::time::Instant::now();
                     // Notepad_plus_Window.cpp:311-318: the panels after the session.
                     cx.update(panels::folder_workspace::reopen_at_launch);
-                    commands::launch_flags::after_launch(opened, restored, named, cx).await;
+                    commands::launch_flags::after_launch(
+                        opened,
+                        restored,
+                        named,
+                        files,
+                        session,
+                        cx,
+                    )
+                    .await;
                 }
                 Err(error) => log::error!("open failed: {error:#}"),
             }
@@ -397,14 +408,19 @@ fn close_instance(
     }
 }
 
-/// A window that is not the last closes as a Notepad++ instance exits, without its session:
-/// `fileCloseAll`'s questions over its documents, Yes to all and No to all while more than one is
-/// unsaved, and every tab closes once they are all answered
-/// ([`crate::commands::close::close_all_windows`]). Zed's `close_window` follows, asks again about
-/// any document still unsaved, and removes the window.
+/// A window that is not the last closes as a Notepad++ instance exits (`WM_CLOSE`,
+/// `NppBigSwitch.cpp:2964-2989`), without its session: `fileCloseAll`'s questions over its
+/// documents, Yes to all and No to all while more than one is unsaved, and every tab closes once
+/// they are all answered ([`crate::commands::close::close_all_windows`]); then, whatever those
+/// answered, `saveProjectPanelsParams` asks about its unsaved workspaces and records its panels'
+/// files (PRJ-QUIT-1, [`crate::panels::project::ask_at_exit`]). A Cancel in either keeps the
+/// window. Zed's `close_window` follows, asks again about any document still unsaved, and
+/// removes the window.
 fn close_window(handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
-        if crate::commands::close::close_all_windows(&[handle], false, cx).await {
+        let documents = crate::commands::close::close_all_windows(&[handle], false, cx).await;
+        let workspaces = crate::panels::project::ask_at_exit(&[handle], cx).await;
+        if documents && workspaces {
             handle
                 .update(cx, |multi_workspace, window, cx| {
                     multi_workspace.close_window(&workspace::CloseWindow, window, cx)
@@ -570,17 +586,24 @@ fn open_in_new_window(
     app_state: Arc<AppState>,
     cx: &mut gpui::App,
 ) -> gpui::Task<anyhow::Result<()>> {
-    open_in_new_window_with(paths, false, app_state, cx)
+    open_in_new_window_with(paths, false, app_state, cx).0
 }
 
 /// [`open_in_new_window`] for the command line's files: a folder or wildcard among them opens
-/// its files, a wildcard in sub-folders too when `recursive` (`-r`; CLI-APP-1).
+/// its files, a wildcard in sub-folders too when `recursive` (`-r`; CLI-APP-1). The receiver
+/// gets the documents the files opened as, once every load has finished, in the order given
+/// (`open_paths`'s results, VIEW-OPEN-1 rule 5); a file that did not load has none. It is
+/// dropped when no file is opened.
 fn open_in_new_window_with(
     paths: Vec<PathBuf>,
     recursive: bool,
     app_state: Arc<AppState>,
     cx: &mut gpui::App,
-) -> gpui::Task<anyhow::Result<()>> {
+) -> (
+    gpui::Task<anyhow::Result<()>>,
+    futures::channel::oneshot::Receiver<Vec<Entity<Editor>>>,
+) {
+    let (files_tx, files_rx) = futures::channel::oneshot::channel();
     let init = move |workspace: &mut Workspace,
                      window: &mut gpui::Window,
                      cx: &mut gpui::Context<Workspace>| {
@@ -608,9 +631,17 @@ fn open_in_new_window_with(
                             visible: Some(OpenVisible::OnlyDirectories),
                             ..Default::default()
                         };
-                        workspace
-                            .open_paths(paths, options, None, window, cx)
-                            .detach();
+                        let opening = workspace.open_paths(paths, options, None, window, cx);
+                        cx.spawn(async move |_, cx| {
+                            let mut editors = Vec::new();
+                            for item in opening.await.into_iter().flatten().flatten() {
+                                if let Some(editor) = cx.update(|cx| item.act_as::<Editor>(cx)) {
+                                    editors.push(editor);
+                                }
+                            }
+                            files_tx.send(editors).ok();
+                        })
+                        .detach();
                     }
                 })
             })
@@ -618,7 +649,10 @@ fn open_in_new_window_with(
         }
     };
     if !commands::launch_flags::hidden(cx) {
-        return workspace::open_new(OpenOptions::default(), app_state, cx, init);
+        return (
+            workspace::open_new(OpenOptions::default(), app_state, cx, init),
+            files_rx,
+        );
     }
     // Exporting or printing runs hidden (`Notepad_plus_Window.cpp:191-195`): the window is
     // opened with `show` off (`window_options`) and never activated, which would order it front.
@@ -631,7 +665,7 @@ fn open_in_new_window_with(
         workspace::OpenMode::Add,
         cx,
     );
-    cx.spawn(async move |_| opening.await.map(drop))
+    (cx.spawn(async move |_| opening.await.map(drop)), files_rx)
 }
 
 /// The options of every window Tessera opens: Zed's defaults, not shown in a run that exports
@@ -1417,7 +1451,7 @@ mod tests {
         assert!(!shown(&["-quickPrint", &file], cx));
         assert!(!shown(&["-export=functionList", &file], cx));
         let opening = cx.update(|cx| {
-            super::open_in_new_window_with(vec![path.clone()], false, app_state.clone(), cx)
+            super::open_in_new_window_with(vec![path.clone()], false, app_state.clone(), cx).0
         });
         opening.await.expect("window");
         cx.run_until_parked();
@@ -2181,7 +2215,7 @@ mod tests {
             std::fs::write(&path, b"x\n").expect("write");
         }
         cx.update(|cx| {
-            super::open_in_new_window_with(vec![root.join("*.log")], true, app_state, cx)
+            super::open_in_new_window_with(vec![root.join("*.log")], true, app_state, cx).0
         })
         .await
         .expect("window");

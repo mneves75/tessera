@@ -147,8 +147,18 @@ pub(crate) fn tabs(line: &CommandLine, named: &[PathBuf]) -> Vec<PathBuf> {
 /// Workspace from scratch with the folders named (`launchFileBrowser(fns, "", true)`,
 /// `Notepad_plus_Window.cpp:330-336`); otherwise the named files take what [`Each`] holds. The
 /// caller waits for them to open first, as `loadCommandlineParams` opens each before it applies
-/// anything to it.
-pub(crate) async fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut AsyncApp) {
+/// anything to it: `opened` are the documents the window's open gave, and `-ro` leaves those of
+/// a file in `session`, the session the launch restored, as the session loads first
+/// (`Notepad_plus_Window.cpp:188, 326`) and `doOpen` returns a file found open before it sets
+/// read-only (`NppIO.cpp:317-328`, `:478-479`). Both sets of paths are looked up off the UI
+/// thread ([`with_real_paths`]).
+pub(crate) async fn after_launch(
+    line: &CommandLine,
+    named: &[PathBuf],
+    opened: &[gpui::Entity<Editor>],
+    session: &[PathBuf],
+    cx: &mut AsyncApp,
+) {
     let Some(window) = cx.update(|cx| {
         cx.windows()
             .into_iter()
@@ -158,8 +168,23 @@ pub(crate) async fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut
     };
     let named = named.to_vec();
     let matched = with_real_paths(named.clone(), cx).await;
+    let session = with_real_paths(session.to_vec(), cx).await;
     let line = line.clone();
     let applied = window.update(cx, |multi, window, cx| {
+        let restored = |editor: &gpui::Entity<Editor>, cx: &App| {
+            editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .and_then(|buffer| Some(buffer.read(cx).file()?.as_local()?.abs_path(cx)))
+                .is_some_and(|path| session.contains(&path))
+        };
+        let fresh: Vec<gpui::Entity<Editor>> = opened
+            .iter()
+            .filter(|editor| !restored(editor, cx))
+            .cloned()
+            .collect();
         multi.workspace().update(cx, |workspace, cx| {
             if line.open_session && named.len() == 1 && !line.open_folders_as_workspace {
                 load_session(named[0].clone(), window, cx);
@@ -185,7 +210,7 @@ pub(crate) async fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut
                     position: line.position,
                     monitor: line.monitor,
                 };
-                each.apply(&matched, None, workspace, window, cx);
+                each.apply(&matched, Some(&fresh), workspace, window, cx);
             }
         })
     });
@@ -465,7 +490,7 @@ mod tests {
             ..CommandLine::default()
         };
         let roots = vec![root.clone()];
-        cx.spawn(async move |mut cx| super::after_launch(&line, &roots, &mut cx).await)
+        cx.spawn(async move |mut cx| super::after_launch(&line, &roots, &[], &[], &mut cx).await)
             .await;
         cx.run_until_parked();
         let (launched, roots) = window
