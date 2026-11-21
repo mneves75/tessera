@@ -14,26 +14,25 @@ use futures::StreamExt as _;
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, WindowHandle};
 use language::{Buffer, Point};
 use tessera_cli::{Document, Incoming, Reply, Request};
+
+use crate::commands::launch_flags::{self, StartupOpen};
 use workspace::{AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible};
 
 /// How often `wait` looks whether its documents are still open.
 const WAIT_POLL: Duration = Duration::from_millis(200);
-/// How often the originating CLI request checks for the result of its launch.
+/// How often an open checks for the result of the first launch.
 const LAUNCH_POLL: Duration = Duration::from_millis(50);
 /// Notepad++'s default tab size, which `SCI_FINDCOLUMN` counts a tab to.
 pub(crate) const TAB: usize = 4;
 
 /// Listens on the user's socket. Another running Tessera keeps it, and this app then serves no CLI.
-pub fn start(app_state: Arc<AppState>, cx: &mut App) {
-    let listener = match tessera_cli::socket_path().and_then(|path| tessera_cli::bind(&path)) {
-        Ok(listener) => listener,
-        Err(error) => {
-            log::warn!("the tessera command line is not served: {error}");
-            return;
-        }
-    };
+pub fn start(
+    listener: std::os::unix::net::UnixListener,
+    app_state: Arc<AppState>,
+    cx: &mut App,
+) -> std::io::Result<()> {
     let (incoming_tx, mut incoming_rx) = futures::channel::mpsc::unbounded::<Incoming>();
-    let serving = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("tessera-cli".into())
         .spawn(move || {
             tessera_cli::serve(listener, |incoming| {
@@ -41,11 +40,7 @@ pub fn start(app_state: Arc<AppState>, cx: &mut App) {
                     log::debug!("a tessera-cli request after the app stopped listening");
                 }
             })
-        });
-    if let Err(error) = serving {
-        log::error!("the tessera command line could not start: {error}");
-        return;
-    }
+        })?;
     cx.spawn(async move |cx| {
         while let Some(incoming) = incoming_rx.next().await {
             let app_state = app_state.clone();
@@ -57,6 +52,7 @@ pub fn start(app_state: Arc<AppState>, cx: &mut App) {
         }
     })
     .detach();
+    Ok(())
 }
 
 /// Performs one request.
@@ -136,26 +132,20 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             no_session,
             params,
         } => {
-            if params.startup_id.is_some()
-                && cx.update(|cx| {
-                    params.startup_id.as_deref() == crate::commands::launch_flags::startup_id(cx)
-                })
-            {
-                let result = loop {
-                    if let Some(result) = cx.update(|cx| crate::commands::launch_flags::opened(cx))
-                    {
-                        break result;
+            loop {
+                let startup =
+                    cx.update(|cx| launch_flags::opened(params.startup_id.as_deref(), cx));
+                match startup {
+                    StartupOpen::Waiting => cx.background_executor().timer(LAUNCH_POLL).await,
+                    StartupOpen::Ordinary => break,
+                    StartupOpen::Original(Err(error)) => return Reply::refused(error),
+                    StartupOpen::Original(Ok(names)) => {
+                        if wait {
+                            until_closed(&names, cx).await;
+                        }
+                        return Reply::default();
                     }
-                    cx.background_executor().timer(LAUNCH_POLL).await;
-                };
-                let names = match result {
-                    Ok(names) => names,
-                    Err(error) => return Reply::refused(error),
-                };
-                if wait {
-                    until_closed(&names, cx).await;
                 }
-                return Reply::default();
             }
             // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files or a plugin
             // message (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`,
@@ -952,11 +942,10 @@ mod tests {
     ) {
         let app_state = crate::tests::real_app_state(cx);
         let folder = tempfile::tempdir().expect("folder");
-        let file = folder
-            .path()
-            .canonicalize()
-            .expect("canonical path")
-            .join("second.txt");
+        let root = folder.path().canonicalize().expect("canonical path");
+        let first = root.join("first.txt");
+        let file = root.join("second.txt");
+        std::fs::write(&first, "first invocation\n").expect("write first file");
         std::fs::write(&file, "second invocation\n").expect("write the second invocation's file");
         let mut request = open_request(vec![file.clone()]);
         tessera_cli::mark_startup(&mut request, &mut Default::default());
@@ -964,13 +953,50 @@ mod tests {
         cx.update(|cx| {
             crate::commands::launch_flags::init(&Default::default(), now, Some("first".into()), cx);
         });
-        let task = cx.spawn(async move |mut cx| handle(request, app_state, &mut cx).await);
-        assert!(finish(task, cx).await.error.is_none());
-        assert!(cx.update(|cx| {
+        let second_state = app_state.clone();
+        let task = cx.spawn(async move |mut cx| handle(request, second_state, &mut cx).await);
+        cx.run_until_parked();
+        let initial = first.clone();
+        let launched = cx.spawn(async move |mut cx| {
+            let (opening, files) = cx.update(|cx| {
+                crate::open_in_new_window_with(vec![initial.clone()], false, app_state, cx)
+            });
+            opening.await.expect("the first window");
+            crate::commands::launch_flags::after_launch(
+                now,
+                now,
+                vec![initial],
+                files,
+                Vec::new(),
+                &mut cx,
+            )
+            .await;
+        });
+        for _ in 0..400 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(LAUNCH_POLL);
+            if launched.is_ready() && task.is_ready() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            launched.is_ready() && task.is_ready(),
+            "both opens completed"
+        );
+        assert!(task.await.error.is_none());
+        assert_eq!(
+            cx.update(|cx| cx.windows().len()),
+            1,
+            "both opens use the first window"
+        );
+        let names = cx.update(|cx| {
             open_documents(cx)
-                .iter()
-                .any(|(name, _)| Path::new(name) == file)
-        }));
+                .into_iter()
+                .map(|(name, _)| PathBuf::from(name))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, [first, file]);
     }
 
     #[gpui::test]

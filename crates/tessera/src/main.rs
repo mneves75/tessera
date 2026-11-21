@@ -127,6 +127,13 @@ fn main() -> anyhow::Result<()> {
     // read, never opened as files (VIEW-INST-1).
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     let startup_id = tessera_cli::take_startup_id(&mut args);
+    let cli_socket = tessera_cli::socket_path().and_then(|path| tessera_cli::bind(&path));
+    if startup_id.is_some()
+        && matches!(&cli_socket, Err(error) if error.kind() == std::io::ErrorKind::AddrInUse)
+    {
+        // The socket owner handles this invocation. Leave before loading any settings.
+        return Ok(());
+    }
     let command_line = npp_core::command_line::parse(args);
     // Before anything reads a Zed path (ADR 0011).
     let Folders {
@@ -312,7 +319,9 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
 
-        cli_server::start(app_state.clone(), cx);
+        if let Err(error) = cli_socket.and_then(|listener| cli_server::start(listener, app_state.clone(), cx)) {
+            log::warn!("the tessera command line is not served: {error}");
+        }
         services::start(app_state.clone(), cx);
         // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
         let shift = shift_held();

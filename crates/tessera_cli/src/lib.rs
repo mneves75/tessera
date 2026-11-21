@@ -173,14 +173,14 @@ pub struct Launch {
 
 const STARTUP_ARG: &str = "--tessera-cli-startup=";
 
-/// Mark both copies of the open so an app that received the command line can report its result.
+/// Mark a CLI-started process. An open also carries the ID so it can use that launch's result.
 pub fn mark_startup(request: &mut Request, launch: &mut Launch) {
+    let now = std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default();
+    let id = format!("{}-{}", std::process::id(), now.as_nanos());
+    launch.args.push(format!("{STARTUP_ARG}{id}"));
     if let Request::Open { params, .. } = request {
-        let now = std::time::SystemTime::UNIX_EPOCH
-            .elapsed()
-            .unwrap_or_default();
-        let id = format!("{}-{}", std::process::id(), now.as_nanos());
-        launch.args.push(format!("{STARTUP_ARG}{id}"));
         params.startup_id = Some(id);
     }
 }
@@ -476,7 +476,7 @@ pub fn check_peer(stream: &UnixStream) -> io::Result<()> {
 /// Opens the socket folder by descriptor (`O_NOFOLLOW | O_DIRECTORY`) and refuses, by `fstat` on
 /// that descriptor, one that is not this user's or is open to others, so no other user can swap
 /// the entries in it. A link at the folder's own name fails the open.
-fn open_folder(folder: &Path) -> io::Result<std::os::fd::OwnedFd> {
+fn open_folder(folder: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     let refuse = |why: &str| {
         io::Error::new(
@@ -512,12 +512,12 @@ fn open_folder(folder: &Path) -> io::Result<std::os::fd::OwnedFd> {
     if mode != 0o700 {
         return Err(refuse(&format!("has mode {mode:o}, not 0700")));
     }
-    Ok(dir.into())
+    Ok(dir)
 }
 
 /// The entry `name` in the folder `dir`, not following a link (`fstatat`,
 /// `AT_SYMLINK_NOFOLLOW`); `None` when there is none.
-fn entry(dir: &std::os::fd::OwnedFd, name: &std::ffi::CStr) -> io::Result<Option<libc::stat>> {
+fn entry(dir: &std::fs::File, name: &std::ffi::CStr) -> io::Result<Option<libc::stat>> {
     // SAFETY: `libc::stat` is integers and arrays of integers, for which all zeroes is a value.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `dir` is an open descriptor borrowed for the call, `name` is NUL-terminated and
@@ -572,6 +572,9 @@ fn bind_with(path: &Path, answers: impl FnOnce(&Path) -> bool) -> io::Result<Uni
         .ok_or_else(|| io::Error::other(format!("{} has no file name", path.display())))?;
     let name = std::ffi::CString::new(name.as_bytes()).map_err(io::Error::other)?;
     let dir = open_folder(folder)?;
+    // Hold the directory lock through listen, so competing starts never probe a socket
+    // while its owner is still binding it.
+    dir.lock()?;
     if let Some(stat) = entry(&dir, &name)? {
         // SAFETY: geteuid has no preconditions.
         let mine = stat.st_uid == unsafe { libc::geteuid() };
@@ -1358,6 +1361,40 @@ mod tests {
         );
         drop(live);
         bind(&path).expect("a stale socket is replaced");
+    }
+
+    #[test]
+    fn a_second_binder_waits_until_the_first_has_started_listening() {
+        let folder = private_folder();
+        let path = folder.path().join("s.sock");
+        let directory = std::fs::File::open(folder.path()).expect("the private directory");
+        directory
+            .lock()
+            .expect("the first binder owns the directory");
+        let (attempting_tx, attempting_rx) = std::sync::mpsc::channel();
+        let (answer_tx, answer_rx) = std::sync::mpsc::channel();
+        let second = path.clone();
+        let worker = std::thread::spawn(move || {
+            attempting_tx.send(()).expect("report the attempt");
+            answer_tx
+                .send(bind(&second))
+                .expect("report the bind result");
+        });
+        attempting_rx.recv().expect("the second binder started");
+        let early = answer_rx.recv_timeout(Duration::from_secs(1));
+        let first = UnixListener::bind(&path);
+        drop(directory);
+        worker.join().expect("binder stopped");
+        assert!(matches!(
+            early,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        let _first = first.expect("the first listener has its socket");
+        let error = answer_rx
+            .recv()
+            .expect("bind result")
+            .expect_err("socket occupied");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
     }
 
     #[test]

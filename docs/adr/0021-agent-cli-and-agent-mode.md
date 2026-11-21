@@ -15,8 +15,10 @@ because 0020 is reserved for M8's plugin ADR, which runs in parallel from the sa
   another path (tests use a temporary folder).
 - The socket's folder, the default and an override's alike, is opened by descriptor
   (`O_NOFOLLOW | O_DIRECTORY`) and must be, by `fstat` on it, the user's and mode 0700, or the app
-  serves no CLI. The socket is bound under umask 0177, so it is 0600 from the moment it exists;
-  nothing is chmodded by path afterwards. An entry already at the path is removed only when
+  serves no CLI. Each binder holds an exclusive lock on that validated directory descriptor
+  through the socket check and bind, so a second process waits for the first to listen before
+  it checks for a stale socket. The socket is bound under umask 0177, so it is 0600 from creation.
+  An entry already at the path is removed only when
   `fstatat(AT_SYMLINK_NOFOLLOW)` on the folder's descriptor shows a socket of the user that no app
   answers (stale), and still the same entry after that probe, and then by `unlinkat` on the same
   descriptor, so a path component swapped meanwhile cannot redirect the removal; a file, link,

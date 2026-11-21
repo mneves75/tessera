@@ -34,13 +34,25 @@ pub(crate) fn init(line: &CommandLine, started: Instant, startup_id: Option<Stri
     });
 }
 
-pub(crate) fn startup_id(cx: &App) -> Option<&str> {
-    cx.try_global::<Launch>()?.startup_id.as_deref()
+pub(crate) enum StartupOpen {
+    Waiting,
+    Ordinary,
+    Original(Result<Vec<PathBuf>, String>),
 }
 
-/// The launched files after they take the command line's flags, or the launch failure.
-pub(crate) fn opened(cx: &App) -> Option<Result<Vec<PathBuf>, String>> {
-    cx.try_global::<Launch>()?.result.clone()
+/// A socket open waits for the first window. The originating request uses its launch result.
+pub(crate) fn opened(request_id: Option<&str>, cx: &App) -> StartupOpen {
+    let Some(launch) = cx.try_global::<Launch>() else {
+        return StartupOpen::Ordinary;
+    };
+    let Some(result) = launch.result.as_ref() else {
+        return StartupOpen::Waiting;
+    };
+    if request_id.is_some() && request_id == launch.startup_id.as_deref() {
+        StartupOpen::Original(result.clone())
+    } else {
+        StartupOpen::Ordinary
+    }
 }
 
 /// The run's command line; none in tests that do not set it.
