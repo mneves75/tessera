@@ -267,6 +267,11 @@ const PROMPTS: &[(&str, &str, Source)] = {
             M(&["DoCloseOrNot"]),
         ),
         (
+            "command_line.rs",
+            "CLI-APP-1: a folder or wildcard argument matches more than 200 files",
+            M(&["NbFileToOpenImportantWarning"]),
+        ),
+        (
             "documents/missing.rs",
             "VIEW-OPEN-1.2: create a file that does not exist?",
             M(&["CreateNewFileOrNot"]),

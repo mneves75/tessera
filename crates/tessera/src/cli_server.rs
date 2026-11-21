@@ -106,14 +106,14 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             new_window,
             wait,
             no_session,
-            opening: _,
+            opening,
         } => {
             // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files
             // (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`.
             if !paths.is_empty() {
                 cx.update(|cx| crate::lifecycle::set_no_session(no_session, cx));
             }
-            let opened = open(paths, new_window, app_state, cx).await;
+            let opened = open(paths, new_window, opening.recursive, app_state, cx).await;
             let (window, editors, errors) = match opened {
                 Ok(opened) => opened,
                 Err(error) => return Reply::refused(format!("{error:#}")),
@@ -178,6 +178,7 @@ type Opened = (AnyWindowHandle, Vec<Entity<Editor>>, Vec<String>);
 async fn open(
     paths: Vec<PathBuf>,
     new_window: bool,
+    recursive: bool,
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<Opened> {
@@ -221,7 +222,9 @@ async fn open(
     if paths.is_empty() {
         return Ok((window, Vec::new(), Vec::new()));
     }
-    // VIEW-OPEN-1.2: a path that names no file is asked about first, in this window.
+    // CLI-APP-1: a folder or wildcard opens its files; then VIEW-OPEN-1.2 asks, in this window,
+    // about a path that names no file.
+    let paths = crate::command_line::open_arguments(paths, recursive, window, cx).await;
     let paths = crate::documents::missing::settle_missing(paths, fs, window, cx).await;
     if paths.is_empty() {
         // A window made for these files keeps a document, as one made for none does.
@@ -841,6 +844,103 @@ mod tests {
                 .map(|(name, _)| name)
                 .collect()
         })
+    }
+
+    fn write_tree(root: &Path, files: &[&str]) {
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(&path, b"x\n").expect("write");
+        }
+    }
+
+    fn opening(paths: Vec<PathBuf>, opening: tessera_cli::Opening) -> Request {
+        let Request::Open { paths, .. } = open_request(paths) else {
+            unreachable!()
+        };
+        Request::Open {
+            paths,
+            line: None,
+            column: None,
+            language: None,
+            read_only: false,
+            new_window: false,
+            wait: false,
+            no_session: false,
+            opening,
+        }
+    }
+
+    /// CLI-APP-1 (`doOpen`, `NppIO.cpp:513-560`): a folder opens every file under it, sub-folders
+    /// included, hidden folders left out (`getMatchedFileNames`, `Notepad_plus.cpp:1957-1962`),
+    /// in the walk's order; a wildcard that names nothing opens the files its folder holds that
+    /// it matches, ignoring case, with `-r` in sub-folders too, and asks nothing.
+    #[gpui::test]
+    async fn a_folder_or_a_wildcard_opens_the_files_it_matches(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("open.txt", b"a\n", cx).await;
+        let tree = tempfile::tempdir().expect("folder");
+        let root = tree.path().canonicalize().expect("canonical");
+        write_tree(
+            &root,
+            &["b.TXT", "a.txt", "sub/c.txt", ".hidden/d.txt", "e.md"],
+        );
+        let named = |names: &[&str]| -> Vec<String> {
+            names
+                .iter()
+                .map(|name| root.join(name).to_string_lossy().into_owned())
+                .collect()
+        };
+        let opened = |cx: &mut TestAppContext| -> Vec<String> {
+            open_names(cx)
+                .into_iter()
+                .filter(|name| name.starts_with(&*root.to_string_lossy()))
+                .collect()
+        };
+        let task = request(open_request(vec![root.join("*.txt")]), cx).await;
+        assert_eq!(question(&task, cx), None, "a wildcard asks nothing");
+        assert_eq!(finish(task, cx).await.error, None);
+        let mut found = opened(cx);
+        found.sort();
+        assert_eq!(found, named(&["a.txt", "b.TXT"]));
+        let recursive = tessera_cli::Opening {
+            recursive: true,
+            ..Default::default()
+        };
+        reply(opening(vec![root.join("*.txt")], recursive), cx).await;
+        let mut found = opened(cx);
+        found.sort();
+        assert_eq!(found, named(&["a.txt", "b.TXT", "sub/c.txt"]));
+        reply(open_request(vec![root.clone()]), cx).await;
+        let mut found = opened(cx);
+        found.sort();
+        assert_eq!(found, named(&["a.txt", "b.TXT", "e.md", "sub/c.txt"]));
+    }
+
+    /// CLI-APP-1 (`NppIO.cpp:533-543`): more than 200 files ask `NbFileToOpenImportantWarning`
+    /// first; No opens none of them.
+    #[gpui::test]
+    async fn more_than_two_hundred_files_are_asked_about(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("open.txt", b"a\n", cx).await;
+        let tree = tempfile::tempdir().expect("folder");
+        let root = tree.path().canonicalize().expect("canonical");
+        let names: Vec<String> = (0..201).map(|n| format!("f{n:03}.txt")).collect();
+        write_tree(&root, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let task = request(open_request(vec![root.clone()]), cx).await;
+        let asked = question(&task, cx).expect("a question");
+        assert!(
+            asked.contains("201 files are about to be opened"),
+            "{asked}"
+        );
+        cx.simulate_prompt_answer("No");
+        assert_eq!(finish(task, cx).await.error, None);
+        assert!(
+            !open_names(cx)
+                .iter()
+                .any(|name| name.starts_with(&*root.to_string_lossy())),
+            "No opens none"
+        );
     }
 
     /// VIEW-OPEN-1.2 (`NppIO.cpp:364-396`): `tessera-cli open` of a path that names no file, in a
