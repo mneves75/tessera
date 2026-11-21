@@ -55,7 +55,6 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Context as _;
 use assets::Assets;
 use client::{Client, UserStore};
 use editor::Editor;
@@ -131,11 +130,10 @@ fn main() -> anyhow::Result<()> {
         command_line.settings_dir.as_deref(),
     );
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
-    let paths = command_line
-        .files
-        .iter()
-        .map(|path| std::fs::canonicalize(path).with_context(|| format!("open {path}")))
-        .collect::<anyhow::Result<Vec<PathBuf>>>()?;
+    let paths = launch_paths(
+        &command_line.files,
+        &std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+    );
 
     let (opened_tx, opened_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
     let app = gpui_platform::application().with_assets(Assets);
@@ -475,6 +473,15 @@ fn never_empty(cx: &mut gpui::App) {
     .detach();
 }
 
+/// The files of the command line as absolute paths: a file that exists by its real path, one
+/// that does not as written, for VIEW-OPEN-1's "Create it?" to ask about once a window is up.
+fn launch_paths(files: &[String], current: &Path) -> Vec<PathBuf> {
+    files
+        .iter()
+        .map(|file| std::fs::canonicalize(file).unwrap_or_else(|_| current.join(file)))
+        .collect()
+}
+
 /// A Finder "Open With" that starts the app delivers its files before the first window exists:
 /// they join the command line's, so the launch opens them instead of an empty document (R1).
 fn with_queued_opens(
@@ -541,13 +548,29 @@ fn open_in_new_window(
             if paths.is_empty() {
                 Editor::new_file(workspace, &NewFile, window, cx);
             } else {
-                let options = OpenOptions {
-                    visible: Some(OpenVisible::OnlyDirectories),
-                    ..Default::default()
-                };
-                workspace
-                    .open_paths(paths, options, None, window, cx)
-                    .detach();
+                // VIEW-OPEN-1.2: a path that names no file is asked about once the window is up.
+                let handle = window.window_handle();
+                let fs = workspace.app_state().fs.clone();
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let paths = documents::missing::settle_missing(paths, fs, handle, cx).await;
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        if paths.is_empty() {
+                            // Every file was declined: the window keeps "new 1", as with none.
+                            if workspace.items(cx).next().is_none() {
+                                Editor::new_file(workspace, &NewFile, window, cx);
+                            }
+                        } else {
+                            let options = OpenOptions {
+                                visible: Some(OpenVisible::OnlyDirectories),
+                                ..Default::default()
+                            };
+                            workspace
+                                .open_paths(paths, options, None, window, cx)
+                                .detach();
+                        }
+                    })
+                })
+                .detach();
             }
         },
     )
@@ -1869,5 +1892,86 @@ mod tests {
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\nb\n");
         assert!(!buffer.read_with(cx, |b, _| b.is_dirty()));
         assert_eq!(std::fs::read(&path).expect("read"), original);
+    }
+
+    /// VIEW-OPEN-1.2: a command-line file that does not exist no longer stops the launch; it is
+    /// kept as an absolute path for the question, and a file that exists by its real path.
+    #[test]
+    fn a_missing_file_argument_does_not_stop_the_launch() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let real = folder.path().canonicalize().expect("canonical");
+        std::fs::write(real.join("there.txt"), b"x").expect("write");
+        std::os::unix::fs::symlink(real.join("gone"), real.join("dangling")).expect("link");
+        let files = [
+            format!("{}/there.txt", folder.path().display()),
+            format!("{}/missing.txt", folder.path().display()),
+            "relative.txt".to_owned(),
+            format!("{}/dangling", real.display()),
+        ];
+        assert_eq!(
+            super::launch_paths(&files, &real),
+            vec![
+                real.join("there.txt"),
+                folder.path().join("missing.txt"),
+                real.join("relative.txt"),
+                real.join("dangling"),
+            ]
+        );
+    }
+
+    /// A launch whose only file is missing, answered No, still has its window and "new 1", as a
+    /// launch with no files has (`NppIO.cpp:419-429` returns no buffer; the window keeps its
+    /// untitled document).
+    #[gpui::test]
+    async fn a_missing_file_launch_answered_no_opens_new_1(cx: &mut gpui::TestAppContext) {
+        let app_state = real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let missing = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("x.txt");
+        cx.update(|cx| super::open_in_new_window(vec![missing.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows().last()?.downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let mut asked = None;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            asked = cx.pending_prompt().map(|(message, _)| message);
+            if asked.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let asked = asked.expect("a question");
+        assert!(asked.contains("doesn't exist. Create it?"), "{asked}");
+        cx.simulate_prompt_answer("No");
+        let mut untitled = false;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            untitled = window
+                .read_with(cx, |multi, cx| {
+                    let items: Vec<_> = multi.workspace().read(cx).items(cx).collect();
+                    items.len() == 1
+                        && items[0].downcast::<editor::Editor>().is_some_and(|editor| {
+                            editor
+                                .read(cx)
+                                .buffer()
+                                .read(cx)
+                                .as_singleton()
+                                .is_some_and(|buffer| buffer.read(cx).file().is_none())
+                        })
+                })
+                .expect("window");
+            if untitled {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(untitled, "one untitled document");
+        assert!(!missing.exists());
     }
 }

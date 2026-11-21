@@ -180,6 +180,7 @@ async fn open(
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<Opened> {
+    let fs = app_state.fs.clone();
     let front = if new_window {
         None
     } else {
@@ -217,6 +218,19 @@ async fn open(
         }
     };
     if paths.is_empty() {
+        return Ok((window, Vec::new(), Vec::new()));
+    }
+    // VIEW-OPEN-1.2: a path that names no file is asked about first, in this window.
+    let paths = crate::documents::missing::settle_missing(paths, fs, window, cx).await;
+    if paths.is_empty() {
+        // A window made for these files keeps a document, as one made for none does.
+        if front.is_none() {
+            in_window(window, cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &NewFile, window, cx)
+                })
+            });
+        }
         return Ok((window, Vec::new(), Vec::new()));
     }
     let opening = window.update(cx, |root, window, cx| {
@@ -786,5 +800,244 @@ mod tests {
         let error = r.error.expect("refused");
         assert!(error.contains("IDM_EDIT_PASTE"), "{error}");
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\n");
+    }
+
+    /// Runs the app until a question is open and returns its text, or None if `task` finished
+    /// without one.
+    fn question(task: &gpui::Task<Reply>, cx: &mut TestAppContext) -> Option<String> {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if let Some((message, _)) = cx.pending_prompt() {
+                return Some(message);
+            }
+            if task.is_ready() {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    async fn finish(task: gpui::Task<Reply>, cx: &mut TestAppContext) -> Reply {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if task.is_ready() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(task.is_ready(), "the request finished");
+        task.await
+    }
+
+    fn open_names(cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            open_documents(cx)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        })
+    }
+
+    /// VIEW-OPEN-1.2 (`NppIO.cpp:364-396`): `tessera-cli open` of a path that names no file, in a
+    /// folder that exists, asks `CreateNewFileOrNot`; Yes creates it empty and opens it.
+    #[gpui::test]
+    async fn a_missing_file_asks_and_yes_creates_it_empty(cx: &mut TestAppContext) {
+        let (folder, _path, _window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let new = folder
+            .path()
+            .canonicalize()
+            .expect("folder")
+            .join("new.txt");
+        let task = request(open_request(vec![new.clone()]), cx).await;
+        let asked = question(&task, cx).expect("a question");
+        assert!(
+            asked.contains("doesn't exist. Create it?") && asked.contains(&*new.to_string_lossy()),
+            "{asked}"
+        );
+        assert!(!new.exists(), "nothing is created before the answer");
+        cx.simulate_prompt_answer("Yes");
+        let r = finish(task, cx).await;
+        assert_eq!(r.error, None);
+        assert_eq!(std::fs::metadata(&new).expect("created").len(), 0);
+        let names = open_names(cx);
+        assert!(
+            names.contains(&new.to_string_lossy().into_owned()),
+            "{names:?}"
+        );
+    }
+
+    /// VIEW-OPEN-1.2: No creates nothing, opens nothing and is no error.
+    #[gpui::test]
+    async fn a_missing_file_asks_and_no_opens_nothing(cx: &mut TestAppContext) {
+        let (folder, _path, _window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let new = folder
+            .path()
+            .canonicalize()
+            .expect("folder")
+            .join("new.txt");
+        let task = request(open_request(vec![new.clone()]), cx).await;
+        question(&task, cx).expect("a question");
+        cx.simulate_prompt_answer("No");
+        let r = finish(task, cx).await;
+        assert_eq!(r.error, None);
+        assert!(!new.exists());
+        let names = open_names(cx);
+        assert!(
+            !names.contains(&new.to_string_lossy().into_owned()),
+            "{names:?}"
+        );
+    }
+
+    /// VIEW-OPEN-1.2 (`NppIO.cpp:398-417`): a path whose folder is missing gets
+    /// `OpenFileNoFolderError`, naming the path and the folder; nothing is created or opened.
+    #[gpui::test]
+    async fn a_missing_file_in_a_missing_folder_is_refused_with_a_message(cx: &mut TestAppContext) {
+        let (folder, _path, _window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let nope = folder.path().canonicalize().expect("folder").join("nope");
+        let new = nope.join("x.txt");
+        let task = request(open_request(vec![new.clone()]), cx).await;
+        let told = question(&task, cx).expect("a message");
+        assert!(
+            told.contains("cannot be opened")
+                && told.contains("doesn't exist")
+                && told.contains(&*new.to_string_lossy())
+                && told.contains(&format!("Folder \"{}\"", nope.display())),
+            "{told}"
+        );
+        cx.simulate_prompt_answer("OK");
+        let r = finish(task, cx).await;
+        assert_eq!(r.error, None);
+        assert!(!nope.exists(), "nothing is created");
+        let names = open_names(cx);
+        assert!(
+            !names.contains(&new.to_string_lossy().into_owned()),
+            "{names:?}"
+        );
+    }
+
+    /// VIEW-OPEN-1.2, hardening K7.2: a file that appears while the question is open is opened as
+    /// it is; Yes never truncates it.
+    #[gpui::test]
+    async fn a_missing_file_that_appears_while_the_question_is_open_is_opened_as_it_is(
+        cx: &mut TestAppContext,
+    ) {
+        let (folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let new = folder
+            .path()
+            .canonicalize()
+            .expect("folder")
+            .join("new.txt");
+        let task = request(open_request(vec![new.clone()]), cx).await;
+        question(&task, cx).expect("a question");
+        std::fs::write(&new, "theirs").expect("write");
+        cx.simulate_prompt_answer("Yes");
+        let r = finish(task, cx).await;
+        assert_eq!(r.error, None);
+        assert_eq!(std::fs::read(&new).expect("read"), b"theirs");
+        let text = window
+            .read_with(cx, |multi, cx| {
+                let editor = multi.workspace().read(cx).active_item_as::<Editor>(cx)?;
+                Some(editor.read(cx).text(cx))
+            })
+            .expect("window");
+        assert_eq!(caret(window, cx).0, new);
+        assert_eq!(text.as_deref(), Some("theirs"));
+    }
+
+    /// `EDITOR="tessera-cli wait"` on a new file (ADR 0021): the question comes first, as for
+    /// every opener (VIEW-OPEN-1); Yes creates and opens it and `wait` holds until its tab closes.
+    #[gpui::test]
+    async fn a_missing_file_with_wait_asks_and_waits_on_the_new_file(cx: &mut TestAppContext) {
+        let (folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let new = folder.path().canonicalize().expect("folder").join("MSG");
+        let Request::Open { paths, .. } = open_request(vec![new.clone()]) else {
+            unreachable!()
+        };
+        let task = request(
+            Request::Open {
+                paths,
+                line: None,
+                column: None,
+                language: None,
+                read_only: false,
+                new_window: false,
+                wait: true,
+                no_session: false,
+            },
+            cx,
+        )
+        .await;
+        question(&task, cx).expect("a question");
+        cx.simulate_prompt_answer("Yes");
+        for _ in 0..50 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(WAIT_POLL);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(caret(window, cx).0, new, "the new file opened");
+        assert!(!task.is_ready(), "wait holds while the tab is open");
+    }
+
+    /// `-multiInst` (`new_window`) with only a missing file, answered No: the window made for it
+    /// keeps an untitled document, as one made for no file does.
+    #[gpui::test]
+    async fn a_missing_file_in_a_new_window_answered_no_keeps_new_1(cx: &mut TestAppContext) {
+        let (folder, _path, _window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let new = folder
+            .path()
+            .canonicalize()
+            .expect("folder")
+            .join("new.txt");
+        let Request::Open { paths, .. } = open_request(vec![new.clone()]) else {
+            unreachable!()
+        };
+        let before = cx.update(|cx| cx.windows().len());
+        let task = request(
+            Request::Open {
+                paths,
+                line: None,
+                column: None,
+                language: None,
+                read_only: false,
+                new_window: true,
+                wait: false,
+                no_session: false,
+            },
+            cx,
+        )
+        .await;
+        question(&task, cx).expect("a question");
+        cx.simulate_prompt_answer("No");
+        let r = finish(task, cx).await;
+        assert_eq!(r.error, None);
+        assert!(!new.exists());
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(windows.len(), before + 1, "one window for the request");
+        let made = windows
+            .last()
+            .and_then(|window| window.downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        let untitled = made
+            .read_with(cx, |multi, cx| {
+                let items: Vec<_> = multi.workspace().read(cx).items(cx).collect();
+                items.len() == 1
+                    && items[0].downcast::<Editor>().is_some_and(|editor| {
+                        editor
+                            .read(cx)
+                            .buffer()
+                            .read(cx)
+                            .as_singleton()
+                            .is_some_and(|buffer| buffer.read(cx).file().is_none())
+                    })
+            })
+            .expect("window");
+        assert!(untitled, "the new window has one untitled document");
     }
 }

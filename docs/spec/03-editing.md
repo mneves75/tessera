@@ -89,11 +89,24 @@ arrives unpinned at the end of the other view's tab bar. Tests:
    (`switchToFile`, `Notepad_plus.cpp:5993–6015`). Names are compared case-insensitively (`_wcsicmp`,
    `Buffer.cpp:2468–2482`). Tessera compares canonical paths (symlinks resolved), case-insensitively
    only when the volume is case-insensitive.
-2. A path that does not exist, in a folder that does: ask `"<path>" doesn't exist. Create it?`;
-   Yes creates an empty file and opens it, No does nothing. Tessera creates it exclusively
-   (`O_CREAT | O_EXCL | O_NOFOLLOW` in the real folder; hardening K7.2): a file that appeared at
-   the path while the question was open is not touched, and is opened as it is. Missing folder: error
-   `"<path>" cannot be opened: Folder "<dir>" doesn't exist.` (`NppIO.cpp:364–425`).
+2. A path that does not exist, in a folder that does: ask `"<path>" doesn't exist. Create it?`
+   (`CreateNewFileOrNot`, `NppIO.cpp:364–378`); Yes creates an empty file and opens it, No does
+   nothing (`NppIO.cpp:380–396`, `CreateNewFileError` when the create fails). Missing folder:
+   error `"<path>" cannot be opened: Folder "<dir>" doesn't exist.` (`OpenFileNoFolderError`,
+   `NppIO.cpp:398–417`), and nothing opens (`:419–429`). Tessera creates the file through
+   `fs::write_chosen` against the `FileBinding::destination` taken as the question opens: an
+   exclusive create in the real folder, refused for a path a document claims. A file that
+   appeared at the path while the question was open is not touched, and is opened as it is. A
+   launch whose every file is declined keeps its window's untitled document. In the Rust app
+   the app's command line and `tessera-cli open` and `wait` reach this rule
+   (`documents/missing.rs`, `settle_missing`). Tests: `a_missing_file_asks_and_yes_creates_it_empty`,
+   `a_missing_file_asks_and_no_opens_nothing`,
+   `a_missing_file_in_a_missing_folder_is_refused_with_a_message`,
+   `a_missing_file_that_appears_while_the_question_is_open_is_opened_as_it_is`,
+   `a_missing_file_with_wait_asks_and_waits_on_the_new_file`,
+   `a_missing_file_in_a_new_window_answered_no_keeps_new_1` (`cli_server.rs`),
+   `a_missing_file_argument_does_not_stop_the_launch` and
+   `a_missing_file_launch_answered_no_opens_new_1` (`main.rs`).
 3. If the target view has exactly one tab and its buffer is untitled and not dirty, the opened
    buffer takes that tab and the untitled buffer is closed (`Notepad_plus.cpp:4931–4952`).
 4. Opening a session file or workspace file from the open path is deferred to M6.
