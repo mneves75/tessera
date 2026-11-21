@@ -30,6 +30,8 @@ mod localization;
 mod marks;
 mod matching;
 mod menus;
+#[cfg(test)]
+mod open_order_tests;
 mod panels;
 mod playback;
 mod plugins;
