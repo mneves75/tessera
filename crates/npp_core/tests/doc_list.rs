@@ -79,3 +79,51 @@ fn a_header_click_cycles_up_down_and_the_lists_own_order() {
     let sort = Sort::default().click(Column::Path);
     assert_eq!(order(&rows, sort), [3, 2, 1, 0]);
 }
+
+/// DL-ICON-1: the row's icon is monitored before read-only before unsaved (vfslv:247).
+#[test]
+fn a_rows_icon_is_monitored_then_read_only_then_unsaved() {
+    use npp_core::doc_list::{Status, status};
+    assert_eq!(status(false, false, false), Status::Saved);
+    assert_eq!(status(false, false, true), Status::Unsaved);
+    assert_eq!(status(false, true, true), Status::ReadOnly);
+    assert_eq!(status(true, true, true), Status::Monitored);
+}
+
+/// DL-SEL-1: a plain click selects one row, Command toggles a row, Shift selects from the mark.
+#[test]
+fn clicks_select_one_toggle_or_extend_from_the_mark() {
+    use npp_core::doc_list::click;
+    let order = [1, 2, 3, 4];
+    assert_eq!(
+        click(&order, &[1], Some(1), 3, false, false),
+        (vec![3], Some(3))
+    );
+    assert_eq!(
+        click(&order, &[3], Some(3), 1, true, false),
+        (vec![1, 3], Some(1))
+    );
+    assert_eq!(
+        click(&order, &[1, 3], Some(1), 3, true, false),
+        (vec![1], Some(3))
+    );
+    assert_eq!(
+        click(&order, &[2], Some(2), 4, false, true),
+        (vec![2, 3, 4], Some(2))
+    );
+    assert_eq!(
+        click(&order, &[3], Some(3), 1, false, true),
+        (vec![1, 2, 3], Some(3))
+    );
+    // No mark: Shift selects the row alone.
+    assert_eq!(click(&order, &[], None, 2, false, true), (vec![2], Some(2)));
+}
+
+/// DL-MENU-2: Copy Selected Names and Pathnames end each name with CR LF (`buf2Clipboard`).
+#[test]
+fn copied_names_end_with_crlf() {
+    use npp_core::doc_list::clipboard_text;
+    assert_eq!(clipboard_text(["a.txt", "b.rs"]), "a.txt\r\nb.rs\r\n");
+    assert_eq!(clipboard_text(["", "b.rs"]), "b.rs\r\n");
+    assert_eq!(clipboard_text(Vec::<&str>::new()), "");
+}

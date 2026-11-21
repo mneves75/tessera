@@ -23,7 +23,7 @@ pub(crate) mod monitoring;
 mod path_completion;
 mod print;
 pub(crate) mod representations;
-mod run;
+pub(crate) mod run;
 mod search;
 mod settings;
 mod symbols;

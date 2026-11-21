@@ -945,6 +945,8 @@ mod tests {
         // Panel 1 hidden, the dialog's activation clears its box, in the history too
         // (`enableProjectCheckmarks`, `FindReplaceDlg.cpp:4908-4922`).
         send(window, command("IDM_VIEW_PROJECT_PANEL_1"), cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("No"); // PRJ-HIDE-1: the edited workspace asks before hiding.
         window
             .update(cx, |_, window, _| window.activate_window())
             .expect("window");

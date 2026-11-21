@@ -18,6 +18,7 @@ fn folder(name: &str, children: Vec<Node>) -> Folder {
     Folder {
         name: name.to_owned(),
         children,
+        expanded: false,
     }
 }
 
@@ -175,4 +176,90 @@ fn a_truncated_workspace_is_refused() {
             &whole[..cut]
         );
     }
+}
+
+fn tree() -> Vec<Folder> {
+    vec![
+        folder(
+            "p0",
+            vec![
+                Node::Folder(folder("f", vec![file("/a")])),
+                file("/b"),
+                file("/c"),
+            ],
+        ),
+        folder("p1", vec![]),
+    ]
+}
+
+/// PRJ-MOVE-1: Move Up and Down swap a node with its sibling, a project with a project, and
+/// do nothing at the end of the list or for the root (`TreeView::moveUp`, `moveDown`).
+#[test]
+fn move_up_and_down_swap_siblings() {
+    use npp_core::project::move_sibling;
+    let mut projects = tree();
+    assert_eq!(move_sibling(&mut projects, &[0, 2], true), Some(vec![0, 1]));
+    assert_eq!(projects[0].children[1], file("/c"));
+    assert_eq!(move_sibling(&mut projects, &[0, 0], true), None);
+    assert_eq!(move_sibling(&mut projects, &[0, 2], false), None);
+    assert_eq!(move_sibling(&mut projects, &[0], false), Some(vec![1]));
+    assert_eq!(projects[0].name, "p1");
+    assert_eq!(move_sibling(&mut projects, &[], true), None);
+    assert_eq!(move_sibling(&mut projects, &[7, 0], true), None);
+}
+
+/// PRJ-DND-1: a drop moves a folder or file to the end of a project or folder; the root and
+/// projects never move, and nothing drops on the root, a file, itself, inside itself or on
+/// the folder holding it (`TreeView::canBeDropped`, pp:106-111).
+#[test]
+fn a_drop_moves_a_node_into_a_project_or_folder() {
+    use npp_core::project::{MAX_DEPTH, drop_node};
+    let mut projects = tree();
+    let before = projects.clone();
+    for (dragged, target) in [
+        (&[0][..], &[1][..]),
+        (&[0, 1][..], &[][..]),
+        (&[0, 1][..], &[0, 2][..]),
+        (&[0, 0][..], &[0, 0][..]),
+        (&[0, 0][..], &[0, 0][..]),
+        (&[0, 1][..], &[0][..]),
+    ] {
+        assert_eq!(
+            drop_node(&mut projects, dragged, target),
+            None,
+            "{dragged:?} on {target:?}"
+        );
+    }
+    assert_eq!(projects, before);
+    // A file into the folder before it, then the folder into the other project.
+    assert_eq!(
+        drop_node(&mut projects, &[0, 2], &[0, 0]),
+        Some(vec![0, 0, 1])
+    );
+    assert_eq!(projects[0].children.len(), 2);
+    assert_eq!(drop_node(&mut projects, &[0, 0], &[1]), Some(vec![1, 0]));
+    assert_eq!(projects[0].children, [file("/b")]);
+    let Node::Folder(moved) = &projects[1].children[0] else {
+        panic!("a folder");
+    };
+    assert_eq!(moved.children, [file("/a"), file("/c")]);
+    // A folder into a later sibling's subtree lands where that sibling moved to.
+    let mut projects = vec![folder(
+        "p",
+        vec![
+            Node::Folder(folder("x", vec![])),
+            Node::Folder(folder("y", vec![])),
+        ],
+    )];
+    assert_eq!(
+        drop_node(&mut projects, &[0, 0], &[0, 1]),
+        Some(vec![0, 0, 0])
+    );
+    // Too deep: a chain of folders as deep as the cap allows refuses another level.
+    let mut deep = Node::Folder(folder("leaf", vec![]));
+    for _ in 0..MAX_DEPTH - 4 {
+        deep = Node::Folder(folder("d", vec![deep]));
+    }
+    let mut projects = vec![folder("p", vec![deep, Node::Folder(folder("t", vec![]))])];
+    assert_eq!(drop_node(&mut projects, &[0, 0], &[0, 1]), None);
 }

@@ -441,8 +441,18 @@ const PROMPTS: &[(&str, &str, Source)] = {
         ),
         (
             "panels/project.rs",
-            "Open Workspace with edits",
-            M(&["ProjectPanelOpenDoSaveDirtyWsOrNot"]),
+            "Open, New or Reload Workspace with edits; Reload with no file",
+            M(&[
+                "ProjectPanelOpenDoSaveDirtyWsOrNot",
+                "ProjectPanelNewDoSaveDirtyWsOrNot",
+                "ProjectPanelReloadDirty",
+                "ProjectPanelReloadError",
+            ]),
+        ),
+        (
+            "panels/project.rs",
+            "Hiding a workspace with edits",
+            M(&["ProjectPanelChanged"]),
         ),
         (
             "panels/project.rs",

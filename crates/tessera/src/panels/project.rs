@@ -2,6 +2,7 @@
 //! with projects, folders and files, read and written through `safe_save`. Sources:
 //! `ProjectPanel.cpp` (`pp:`) at v8.9.9.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use editor::Editor;
@@ -13,7 +14,7 @@ use gpui::{
 use npp_core::project::{self as prj, Folder, Node};
 use npp_core::search::filters::Filters;
 use safe_save::FileBinding;
-use ui::{ContextMenu, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
+use ui::{ContextMenu, Icon, IconName, IconSize, Label, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::{
     OpenOptions, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -36,13 +37,13 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     add::<2>(workspace, window, cx);
     add::<3>(workspace, window, cx);
     workspace.register_action(|workspace, _: &ToggleProjectPanel1, window, cx| {
-        super::toggle::<ProjectPanel<1>>(workspace, window, cx);
+        toggle::<1>(workspace, window, cx);
     });
     workspace.register_action(|workspace, _: &ToggleProjectPanel2, window, cx| {
-        super::toggle::<ProjectPanel<2>>(workspace, window, cx);
+        toggle::<2>(workspace, window, cx);
     });
     workspace.register_action(|workspace, _: &ToggleProjectPanel3, window, cx| {
-        super::toggle::<ProjectPanel<3>>(workspace, window, cx);
+        toggle::<3>(workspace, window, cx);
     });
     // Notepad++ offers these in its shortcut table only, not in a menu (Parameters.cpp).
     workspace.register_action(|workspace, _: &SwitchToProjectPanel1, window, cx| {
@@ -54,6 +55,33 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|workspace, _: &SwitchToProjectPanel3, window, cx| {
         switch_to::<3>(workspace, window, cx);
     });
+}
+
+/// View > Project > Project Panel n (`NppCommands.cpp:1168-1198`): shows the panel, or hides it
+/// once `checkIfNeedSave` lets it (Yes saved or No; Cancel keeps it shown).
+pub(crate) fn toggle<const N: usize>(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !super::is_shown::<ProjectPanel<N>>(workspace, cx) {
+        workspace.open_panel::<ProjectPanel<N>>(window, cx);
+        return;
+    }
+    let Some(panel) = workspace.panel::<ProjectPanel<N>>(cx) else {
+        return;
+    };
+    let asking = panel.update(cx, |panel, cx| panel.check_if_need_save(window, cx));
+    cx.spawn_in(window, async move |workspace, cx| {
+        if asking.await {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.close_panel::<ProjectPanel<N>>(window, cx)
+                })
+                .ok();
+        }
+    })
+    .detach();
 }
 
 fn add<const N: usize>(
@@ -98,6 +126,34 @@ struct Loaded {
     path: PathBuf,
     projects: Vec<Folder>,
     binding: FileBinding,
+    /// The files the tree names that are not on disk (`INDEX_LEAF_INVALID`, pp:604).
+    missing: HashSet<String>,
+}
+
+/// The files of `nodes` that are not files on disk (`doesFileExist`).
+fn missing_files(nodes: &[Node], missing: &mut HashSet<String>) {
+    for node in nodes {
+        match node {
+            Node::File(path) if !Path::new(path).is_file() => {
+                missing.insert(path.clone());
+            }
+            Node::File(_) => {}
+            Node::Folder(folder) => missing_files(&folder.children, missing),
+        }
+    }
+}
+
+/// A drag of a tree node (`TVN_BEGINDRAG`, pp:809-813), by its address.
+#[derive(Clone)]
+struct DraggedNode(At);
+
+/// What a drag shows under the pointer: the node's label.
+struct DragLabel(String);
+
+impl Render for DragLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(Label::new(self.0.clone()).size(LabelSize::Small))
+    }
 }
 
 pub struct ProjectPanel<const N: usize> {
@@ -110,6 +166,12 @@ pub struct ProjectPanel<const N: usize> {
     /// Counts the edits, so Open Workspace sees one made after its question.
     edits: u64,
     renaming: Option<(At, Entity<Editor>)>,
+    /// The label edit is Modify File Path's (`FileRelocalizerDlg`), not a rename.
+    renaming_path: bool,
+    /// Files shown with the invalid-file icon (`INDEX_LEAF_INVALID`).
+    missing: HashSet<String>,
+    /// The root's fold (`TVIS_EXPANDED`); projects and folders keep theirs in the tree.
+    root_expanded: bool,
     menu: Option<Menu>,
     position: DockPosition,
     /// The folder Add Files from Directory last added (`_selDirOfFilesFromDirDlg`, pp:1388).
@@ -126,6 +188,9 @@ impl<const N: usize> ProjectPanel<N> {
             dirty: false,
             edits: 0,
             renaming: None,
+            renaming_path: false,
+            missing: HashSet::new(),
+            root_expanded: true,
             menu: None,
             position: DockPosition::Left,
             added_from: None,
@@ -157,10 +222,15 @@ impl<const N: usize> ProjectPanel<N> {
                 safe_save::read_bound_at_most(&path, prj::MAX_FILE_BYTES).ok()?;
             let text = String::from_utf8_lossy(&bytes);
             let projects = prj::parse(&text, &path.to_string_lossy())?;
+            let mut missing = HashSet::new();
+            for project in &projects {
+                missing_files(&project.children, &mut missing);
+            }
             Some(Loaded {
                 path,
                 projects,
                 binding,
+                missing,
             })
         })
     }
@@ -206,6 +276,9 @@ impl<const N: usize> ProjectPanel<N> {
     fn replace(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
         self.projects = loaded.projects;
         self.file = Some((loaded.path, loaded.binding));
+        self.missing = loaded.missing;
+        // `openWorkSpace` expands the root only (pp:386).
+        self.root_expanded = true;
         self.dirty = false;
         cx.notify();
     }
@@ -214,6 +287,29 @@ impl<const N: usize> ProjectPanel<N> {
     /// ADR 0018), bound to the file last read or written there, or to what is at a new path now.
     /// Refused while a document shows or loads the file.
     pub(crate) fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let written = self.write_to(path, cx)?;
+        self.file = Some((path.to_path_buf(), written));
+        self.dirty = false;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Save a Copy As (`saveWorkSpaceAs(true)`, pp:1250-1270): the tree written to `path`, its
+    /// file paths made relative to the copy's folder by `getRelativePath`, through the same door; the panel keeps its
+    /// file and its unsaved mark. A copy over the panel's own file is a save.
+    pub(crate) fn save_copy_to(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        if self.file.as_ref().is_some_and(|(known, _)| known == path) {
+            return self.save_to(path, cx);
+        }
+        self.write_to(path, cx).map(|_| ())
+    }
+
+    /// `writeWorkSpace`'s write: the tree to `path` through Tessera's file door.
+    fn write_to(&self, path: &Path, cx: &mut Context<Self>) -> anyhow::Result<FileBinding> {
         let binding = match &self.file {
             Some((known, binding)) if known == path => binding.clone(),
             _ => FileBinding::destination(path)?,
@@ -229,10 +325,7 @@ impl<const N: usize> ProjectPanel<N> {
         let Some(written) = door.write(&folder, name, text.as_bytes(), &binding)? else {
             anyhow::bail!("{} is open in Tessera", path.display());
         };
-        self.file = Some((path.to_path_buf(), written));
-        self.dirty = false;
-        cx.notify();
-        Ok(())
+        Ok(written)
     }
 
     fn folder_mut(&mut self, at: &[usize]) -> Option<&mut Folder> {
@@ -271,7 +364,10 @@ impl<const N: usize> ProjectPanel<N> {
         self.projects.push(Folder {
             name: "Project Name".to_owned(),
             children: Vec::new(),
+            expanded: false,
         });
+        // pp:1013-1014: the root opens to show it.
+        self.root_expanded = true;
         self.touch(cx);
     }
 
@@ -286,7 +382,9 @@ impl<const N: usize> ProjectPanel<N> {
             folder.children.push(Node::Folder(Folder {
                 name: "Folder Name".to_owned(),
                 children: Vec::new(),
+                expanded: false,
             }));
+            folder.expanded = true;
             self.touch(cx);
         }
     }
@@ -302,6 +400,7 @@ impl<const N: usize> ProjectPanel<N> {
                     .into_iter()
                     .map(|path| Node::File(path.to_string_lossy().into_owned())),
             );
+            folder.expanded = true;
             self.touch(cx);
         }
     }
@@ -312,6 +411,7 @@ impl<const N: usize> ProjectPanel<N> {
         let nodes = prj::folder_nodes(dir, prj::MAX_DEPTH.saturating_sub(at.len() + 2));
         if let Some(folder) = self.folder_mut(at) {
             folder.children.extend(nodes);
+            folder.expanded = true;
             self.touch(cx);
         }
     }
@@ -348,6 +448,195 @@ impl<const N: usize> ProjectPanel<N> {
         if removed {
             self.touch(cx);
         }
+    }
+
+    /// Move Up and Move Down (`IDM_PROJECT_MOVEUP`, `IDM_PROJECT_MOVEDOWN`, pp:1061-1073): the
+    /// node swaps with its sibling; at the end of its list nothing changes.
+    pub(crate) fn move_entry(&mut self, at: &[usize], up: bool, cx: &mut Context<Self>) {
+        if prj::move_sibling(&mut self.projects, at, up).is_some() {
+            self.touch(cx);
+        }
+    }
+
+    /// A drop of the node at `dragged` on the node at `target` (`WM_LBUTTONUP`, pp:149-152;
+    /// `npp_core::project::drop_node`'s rules).
+    pub(crate) fn drop_entry(
+        &mut self,
+        dragged: &[usize],
+        target: &[usize],
+        cx: &mut Context<Self>,
+    ) {
+        if prj::drop_node(&mut self.projects, dragged, target).is_some() {
+            self.touch(cx);
+        }
+    }
+
+    /// A project's, folder's or the root's fold (`TVN_ITEMEXPANDED`, pp:789-807).
+    pub(crate) fn toggle_fold(&mut self, at: &[usize], cx: &mut Context<Self>) {
+        if at.is_empty() {
+            self.root_expanded = !self.root_expanded;
+        } else if let Some(folder) = self.folder_mut(at) {
+            folder.expanded = !folder.expanded;
+        }
+        cx.notify();
+    }
+
+    /// Modify File Path's end (`IDM_PROJECT_MODIFYFILEPATH`, pp:1214-1245): the file node takes
+    /// the new full path and its icon follows whether the file exists; the same path, or an
+    /// empty one, changes nothing.
+    pub(crate) fn modify_path(&mut self, at: &[usize], path: &str, cx: &mut Context<Self>) {
+        let Some((last, parent)) = at.split_last() else {
+            return;
+        };
+        if path.is_empty() {
+            return;
+        }
+        let Some(Node::File(current)) = self
+            .folder_mut(parent)
+            .and_then(|folder| folder.children.get_mut(*last))
+        else {
+            return;
+        };
+        if current == path {
+            return;
+        }
+        *current = path.to_owned();
+        if Path::new(path).is_file() {
+            self.missing.remove(path);
+        } else {
+            self.missing.insert(path.to_owned());
+        }
+        self.touch(cx);
+    }
+
+    /// `IDM_PROJECT_NEWWS` (pp:1020-1046): with unsaved edits, Notepad++'s New Workspace question
+    /// (Yes saves first, Cancel stops); then an empty tree with no file.
+    fn new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let question = self.dirty.then(|| {
+            self.ask(
+                "ProjectPanelNewDoSaveDirtyWsOrNot",
+                "New Workspace",
+                "The current workspace was modified. Do you want to save the current project?",
+                window,
+                cx,
+            )
+        });
+        cx.spawn_in(window, async move |panel, cx| {
+            if let Some(question) = question
+                && !Self::settle(question, &panel, cx).await
+            {
+                return;
+            }
+            panel
+                .update(cx, |panel, cx| {
+                    panel.projects.clear();
+                    panel.file = None;
+                    panel.missing.clear();
+                    panel.root_expanded = true;
+                    panel.dirty = false;
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// `IDM_PROJECT_RELOADWS` (pp:1116-1144): with unsaved edits, asks whether to discard them
+    /// (Yes goes on); a workspace file no longer on disk says "Cannot find the file to reload.",
+    /// and one that does not load keeps the tree. Tessera's addition, as its load does not block:
+    /// an edit made after the question is kept, and the reload dropped.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked_at = self.edits;
+        let question = self.dirty.then(|| {
+            self.ask_with(
+                "ProjectPanelReloadDirty",
+                "Reload Workspace",
+                "The current workspace was modified. Reloading will discard all modifications.\nDo you want to continue?",
+                &["Yes", "No"],
+                window,
+                cx,
+            )
+        });
+        let path = self.file.as_ref().map(|(path, _)| path.clone());
+        cx.spawn_in(window, async move |panel, cx| {
+            if let Some(question) = question
+                && question.await != Ok(0)
+            {
+                return;
+            }
+            let exists = match path.clone() {
+                Some(path) => cx.background_spawn(async move { path.is_file() }).await,
+                None => false,
+            };
+            let (Some(path), true) = (path, exists) else {
+                panel
+                    .update_in(cx, |panel, window, cx| {
+                        drop(panel.ask_with(
+                            "ProjectPanelReloadError",
+                            "Reload Workspace",
+                            "Cannot find the file to reload.",
+                            &["OK"],
+                            window,
+                            cx,
+                        ));
+                    })
+                    .ok();
+                return;
+            };
+            let Ok(loading) = panel.update(cx, |_, cx| Self::load_workspace(path, cx)) else {
+                return;
+            };
+            if let Some(loaded) = loading.await {
+                panel
+                    .update(cx, |panel, cx| {
+                        if panel.edits == asked_at {
+                            panel.replace(loaded, cx);
+                        }
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// `checkIfNeedSave` (pp:224-254), asked when the panel is hidden by its View command
+    /// (`NppCommands.cpp:1176-1190`): with unsaved edits, "The workspace was modified. Do you
+    /// want to save it?" titled with the workspace file's name or the panel's; Yes saves and
+    /// hides only once saved, No hides, Cancel keeps the panel. Resolves to whether to hide.
+    pub(crate) fn check_if_need_save(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if !self.dirty {
+            return Task::ready(true);
+        }
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|(path, _)| path.file_name())
+            .map_or_else(
+                || format!("Project Panel {N}"),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        let (title, text) = crate::localization::message(
+            cx,
+            "ProjectPanelChanged",
+            "$STR_REPLACE$",
+            "The workspace was modified. Do you want to save it?",
+            0,
+            Some(&name),
+        );
+        let question = window.prompt(
+            PromptLevel::Info,
+            &title,
+            Some(&text),
+            &["Yes", "No", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |panel, cx| {
+            Self::settle(question, &panel, cx).await
+        })
     }
 
     /// `IDM_PROJECT_DELETEFOLDER` and `IDM_PROJECT_DELETEFILE` (pp:1165-1205): a file always
@@ -397,6 +686,7 @@ impl<const N: usize> ProjectPanel<N> {
     }
 
     fn start_rename(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming_path = false;
         let name = self
             .folder_mut(&at)
             .map(|f| f.name.clone())
@@ -414,29 +704,70 @@ impl<const N: usize> ProjectPanel<N> {
 
     fn finish_rename(&mut self, cx: &mut Context<Self>) {
         if let Some((at, editor)) = self.renaming.take() {
-            let name = editor.read(cx).text(cx);
-            self.rename(&at, &name, cx);
+            let text = editor.read(cx).text(cx);
+            if self.renaming_path {
+                self.modify_path(&at, &text, cx);
+            } else {
+                self.rename(&at, &text, cx);
+            }
         }
+        self.renaming_path = false;
+        cx.notify();
+    }
+
+    /// Modify File Path (`FileRelocalizerDlg`, pp:1214-1245): an edit field holding the file's
+    /// full path in place of its label; Enter applies it, Escape keeps the path.
+    fn start_modify(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Node::File(path)) = self.node(&at).cloned() else {
+            return;
+        };
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_text(path, window, cx);
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+        self.renaming = Some((at, editor));
+        self.renaming_path = true;
         cx.notify();
     }
 
     /// `saveWorkspaceRequest`'s question (pp:935-962).
     fn ask_to_save(&self, window: &mut Window, cx: &mut App) -> oneshot::Receiver<usize> {
-        let (title, text) = crate::localization::message(
-            cx,
+        self.ask(
             "ProjectPanelOpenDoSaveDirtyWsOrNot",
             "Open Workspace",
             "The current workspace was modified. Do you want to save the current project?",
-            0,
-            None,
-        );
-        window.prompt(
-            PromptLevel::Info,
-            &title,
-            Some(&text),
-            &["Yes", "No", "Cancel"],
+            window,
             cx,
         )
+    }
+
+    /// A Yes, No and Cancel question, localized by `key`.
+    fn ask(
+        &self,
+        key: &str,
+        title: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> oneshot::Receiver<usize> {
+        self.ask_with(key, title, text, &["Yes", "No", "Cancel"], window, cx)
+    }
+
+    /// A question with `answers`, localized by `key`.
+    fn ask_with(
+        &self,
+        key: &str,
+        title: &str,
+        text: &str,
+        answers: &[&str],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> oneshot::Receiver<usize> {
+        let (title, text) = crate::localization::message(cx, key, title, text, 0, None);
+        window.prompt(PromptLevel::Info, &title, Some(&text), answers, cx)
     }
 
     /// `IDM_PROJECT_OPENWS` (pp:1092-1114): with unsaved edits, `saveWorkspaceRequest`
@@ -570,6 +901,41 @@ impl<const N: usize> ProjectPanel<N> {
         self.save(save_as, window, cx).detach();
     }
 
+    /// Save a Copy As... (`IDM_PROJECT_SAVEACOPYASWS`, pp:1146-1151): the save dialog, then
+    /// [`Self::save_copy_to`]; a failed write is reported.
+    fn prompt_save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.dialog_folder(cx);
+        let chosen = cx.prompt_for_new_path(&directory, Some("Workspace.workspace"));
+        cx.spawn_in(window, async move |panel, cx| {
+            let Some(path) = chosen.await.ok().and_then(Result::ok).flatten() else {
+                return;
+            };
+            panel
+                .update_in(cx, |panel, window, cx| {
+                    if let Err(error) = panel.save_copy_to(&path, cx) {
+                        panel.report(&error, window, cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The save dialog's folder: the workspace file's (`setFolder`, pp:1255), else the open and
+    /// save folder (FILE-DIR-1, `CustomFileDialog.cpp:744-748`).
+    fn dialog_folder(&self, cx: &App) -> PathBuf {
+        self.file
+            .as_ref()
+            .and_then(|(path, _)| path.parent().map(Path::to_path_buf))
+            .filter(|folder| folder.is_dir())
+            .or_else(|| {
+                self.workspace
+                    .read_with(cx, crate::commands::file::starting_folder)
+                    .ok()
+            })
+            .unwrap_or_default()
+    }
+
     /// `saveWorkSpace` (pp:400-414): to its file, or through Save As for a new workspace; a
     /// failed write is reported. Resolves to whether the workspace was saved.
     fn save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
@@ -580,19 +946,7 @@ impl<const N: usize> ProjectPanel<N> {
             }
             return Task::ready(saved.is_ok());
         }
-        // The workspace file's folder (`setFolder`, pp:1255), else the open and save folder
-        // (FILE-DIR-1, `CustomFileDialog.cpp:744-748`).
-        let directory = self
-            .file
-            .as_ref()
-            .and_then(|(path, _)| path.parent().map(Path::to_path_buf))
-            .filter(|folder| folder.is_dir())
-            .or_else(|| {
-                self.workspace
-                    .read_with(cx, crate::commands::file::starting_folder)
-                    .ok()
-            })
-            .unwrap_or_default();
+        let directory = self.dialog_folder(cx);
         let chosen = cx.prompt_for_new_path(&directory, Some("Workspace.workspace"));
         cx.spawn_in(window, async move |panel, cx| {
             let Some(path) = chosen.await.ok().and_then(Result::ok).flatten() else {
@@ -680,8 +1034,15 @@ impl<const N: usize> ProjectPanel<N> {
         .detach();
     }
 
-    /// `openSelectFile` (pp:627-653): a double-clicked file opens.
-    fn open_file(&self, path: &str, window: &mut Window, cx: &mut App) {
+    /// `openSelectFile` (pp:627-653): a double-clicked file opens when it exists, and its icon
+    /// follows: one gone from disk opens nothing and shows the invalid-file icon.
+    fn open_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !Path::new(path).is_file() {
+            self.missing.insert(path.to_owned());
+            cx.notify();
+            return;
+        }
+        self.missing.remove(path);
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -718,16 +1079,33 @@ impl<const N: usize> ProjectPanel<N> {
                 };
             match kind {
                 Kind::Root => {
+                    let menu = entry(menu, "New Workspace", |p, _, w, cx| p.new_workspace(w, cx));
                     let menu = entry(menu, "Open Workspace...", |p, _, w, cx| {
                         p.prompt_open(w, cx)
                     });
-                    let menu = entry(menu, "New Project", |p, _, _, cx| p.new_project(cx));
+                    let menu = entry(menu, "Reload Workspace", |p, _, w, cx| p.reload(w, cx));
                     let menu = entry(menu, "Save", |p, _, w, cx| p.prompt_save(false, w, cx));
                     let menu = entry(menu, "Save As...", |p, _, w, cx| p.prompt_save(true, w, cx));
-                    entry(menu, "Find in Projects...", Self::find_in_projects)
+                    let menu = entry(menu, "Save a Copy As...", |p, _, w, cx| {
+                        p.prompt_save_copy(w, cx)
+                    });
+                    let menu = entry(menu.separator(), "Add New Project", |p, _, _, cx| {
+                        p.new_project(cx)
+                    });
+                    entry(
+                        menu.separator(),
+                        "Find in Projects...",
+                        Self::find_in_projects,
+                    )
                 }
                 Kind::Project | Kind::Folder => {
-                    let menu = entry(menu, "Rename", |p, at, w, cx| p.start_rename(at, w, cx));
+                    let menu = entry(menu, "Move Up", |p, at, _, cx| p.move_entry(&at, true, cx));
+                    let menu = entry(menu, "Move Down", |p, at, _, cx| {
+                        p.move_entry(&at, false, cx)
+                    });
+                    let menu = entry(menu.separator(), "Rename", |p, at, w, cx| {
+                        p.start_rename(at, w, cx)
+                    });
                     let menu = entry(menu, "Add Folder", |p, at, _, cx| p.new_folder(&at, cx));
                     let menu = entry(menu, "Add Files...", |p, at, w, cx| {
                         p.prompt_files(at, false, w, cx)
@@ -737,7 +1115,18 @@ impl<const N: usize> ProjectPanel<N> {
                     });
                     entry(menu, "Remove", |p, at, w, cx| p.confirm_remove(at, w, cx))
                 }
-                Kind::File => entry(menu, "Remove", |p, at, w, cx| p.confirm_remove(at, w, cx)),
+                Kind::File => {
+                    let menu = entry(menu, "Move Up", |p, at, _, cx| p.move_entry(&at, true, cx));
+                    let menu = entry(menu, "Move Down", |p, at, _, cx| {
+                        p.move_entry(&at, false, cx)
+                    });
+                    let menu = entry(menu.separator(), "Remove", |p, at, w, cx| {
+                        p.confirm_remove(at, w, cx)
+                    });
+                    entry(menu, "Modify File Path", |p, at, w, cx| {
+                        p.start_modify(at, w, cx)
+                    })
+                }
             }
         });
         window.focus(&menu.focus_handle(cx), cx);
@@ -761,7 +1150,9 @@ impl<const N: usize> ProjectPanel<N> {
                 match node {
                     Node::Folder(folder) => {
                         out.push((at.clone(), Kind::Folder, folder.name.clone(), at.len()));
-                        walk(&folder.children, at, out);
+                        if folder.expanded {
+                            walk(&folder.children, at, out);
+                        }
                     }
                     Node::File(path) => out.push((
                         at.clone(),
@@ -774,10 +1165,15 @@ impl<const N: usize> ProjectPanel<N> {
             }
         }
         let mut out = vec![(Vec::new(), Kind::Root, self.root_label(), 0)];
+        if !self.root_expanded {
+            return out;
+        }
         for (ix, project) in self.projects.iter().enumerate() {
             let mut at = vec![ix];
             out.push((at.clone(), Kind::Project, project.name.clone(), 1));
-            walk(&project.children, &mut at, &mut out);
+            if project.expanded {
+                walk(&project.children, &mut at, &mut out);
+            }
         }
         out
     }
@@ -821,9 +1217,56 @@ impl<const N: usize> Render for ProjectPanel<N> {
                                 _ => None,
                             };
                             let menu_at = at.clone();
+                            let (fold_at, drag_at, drop_at) = (at.clone(), at.clone(), at.clone());
+                            let expanded = match kind {
+                                Kind::Root => Some(self.root_expanded),
+                                Kind::Project | Kind::Folder => {
+                                    match prj::node_at(&self.projects, &at) {
+                                        Some(prj::NodeRef::Folder(folder)) => Some(folder.expanded),
+                                        _ => None,
+                                    }
+                                }
+                                Kind::File => None,
+                            };
+                            // The tree's images (pp:98-101): open and closed folders, a file,
+                            // and a file not on disk (`INDEX_LEAF_INVALID`).
+                            let icon = match (kind, &file, expanded) {
+                                (Kind::File, Some(path), _) if self.missing.contains(path) => {
+                                    Some(Icon::new(IconName::Warning).color(Color::Error))
+                                }
+                                (Kind::File, ..) => {
+                                    Some(Icon::new(IconName::File).color(Color::Muted))
+                                }
+                                (Kind::Root, ..) => None,
+                                (_, _, Some(true)) => {
+                                    Some(Icon::new(IconName::FolderOpen).color(Color::Muted))
+                                }
+                                _ => Some(Icon::new(IconName::Folder).color(Color::Muted)),
+                            };
+                            let chevron = expanded.map(|open| {
+                                if open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                }
+                            });
+                            let drag_label = label.clone();
+                            let draggable = at.len() >= 2;
                             h_flex()
                                 .id(("prj-row", ix))
+                                .gap_1()
                                 .pl(px(12. * depth as f32))
+                                .debug_selector(move || format!("prj-row-{ix}"))
+                                .child(div().w(px(12.)).children(chevron.map(|chevron| {
+                                    div()
+                                        .id(("prj-fold", ix))
+                                        .child(Icon::new(chevron).size(IconSize::XSmall))
+                                        .on_click(cx.listener(move |panel, _, _, cx| {
+                                            cx.stop_propagation();
+                                            panel.toggle_fold(&fold_at, cx);
+                                        }))
+                                })))
+                                .children(icon.map(|icon| icon.size(IconSize::Small)))
                                 .map(|row| match editing {
                                     Some(editor) => row.child(div().flex_1().child(editor)),
                                     None => {
@@ -836,12 +1279,28 @@ impl<const N: usize> Render for ProjectPanel<N> {
                                         ))
                                     }
                                 })
+                                // `TVN_BEGINDRAG` (pp:809-813): folders and files drag, the root
+                                // and projects do not (pp:109-111).
+                                .when(draggable, |row| {
+                                    row.on_drag(DraggedNode(drag_at), move |_, _, _, cx| {
+                                        let label = drag_label.clone();
+                                        cx.new(|_| DragLabel(label))
+                                    })
+                                })
+                                .drag_over::<DraggedNode>(|style, _, _, cx| {
+                                    style.bg(cx.theme().colors().drop_target_background)
+                                })
+                                .on_drop(cx.listener(move |panel, dragged: &DraggedNode, _, cx| {
+                                    panel.drop_entry(&dragged.0, &drop_at, cx);
+                                }))
                                 .on_click(cx.listener(
                                     move |panel, event: &gpui::ClickEvent, window, cx| {
-                                        if event.click_count() >= 2
-                                            && let Some(path) = &file
-                                        {
-                                            panel.open_file(path, window, cx);
+                                        if event.click_count() >= 2 {
+                                            match &file {
+                                                Some(path) => panel.open_file(path, window, cx),
+                                                // A tree view's double click folds a node.
+                                                None => panel.toggle_fold(&at, cx),
+                                            }
                                         }
                                     },
                                 ))
@@ -996,7 +1455,21 @@ mod tests {
         panel: &Entity<ProjectPanel<N>>,
         cx: &mut gpui::VisualTestContext,
     ) -> Vec<String> {
-        panel.read_with(cx, |p, _| {
+        // The whole tree, every fold open.
+        panel.update(cx, |p, _| {
+            fn unfold(nodes: &mut [Node]) {
+                for node in nodes {
+                    if let Node::Folder(folder) = node {
+                        folder.expanded = true;
+                        unfold(&mut folder.children);
+                    }
+                }
+            }
+            p.root_expanded = true;
+            for project in &mut p.projects {
+                project.expanded = true;
+                unfold(&mut project.children);
+            }
             p.rows()
                 .into_iter()
                 .map(|(_, _, label, depth)| format!("{}{label}", "  ".repeat(depth)))
@@ -1419,5 +1892,422 @@ mod tests {
         cx.simulate_prompt_answer("No");
         cx.run_until_parked();
         assert_eq!(labels(&panel, cx), ["two.workspace", "  Two"]);
+    }
+
+    /// A window with Project Panel 1 shown and `ws` loaded into it.
+    async fn panel_with(
+        cx: &mut gpui::TestAppContext,
+        ws: &Path,
+    ) -> (
+        Entity<Workspace>,
+        Entity<ProjectPanel<1>>,
+        gpui::VisualTestContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(|cx| crate::open_in_new_window(vec![], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let cx = &mut vcx;
+        workspace.update_in(cx, toggle::<1>);
+        cx.run_until_parked();
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<ProjectPanel<1>>(cx))
+            .expect("registered");
+        let opening = panel.update(cx, |p, cx| open_workspace(p, ws.to_path_buf(), cx));
+        assert!(opening.await);
+        (workspace, panel, vcx)
+    }
+
+    /// The rows as the panel shows them, folds included.
+    fn shown<const N: usize>(
+        panel: &Entity<ProjectPanel<N>>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        panel.read_with(cx, |p, _| {
+            p.rows()
+                .into_iter()
+                .map(|(_, _, label, depth)| format!("{}{label}", "  ".repeat(depth)))
+                .collect()
+        })
+    }
+
+    /// PRJ-MENU-2: the root's, a project's and a file's menus carry Notepad++'s entries
+    /// (pp:256-331).
+    #[gpui::test]
+    async fn the_menus_carry_notepad_plus_pluss_entries(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(
+            &ws,
+            "<NotepadPlus><Project name=\"P\"><File name=\"a.txt\" /></Project></NotepadPlus>",
+        )
+        .expect("write");
+        let (_, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+        let position = gpui::point(px(20.), px(20.));
+        for (at, kind, labels) in [
+            (
+                vec![],
+                Kind::Root,
+                &[
+                    "New Workspace",
+                    "Open Workspace...",
+                    "Reload Workspace",
+                    "Save",
+                    "Save As...",
+                    "Save a Copy As...",
+                    "Add New Project",
+                    "Find in Projects...",
+                ][..],
+            ),
+            (
+                vec![0],
+                Kind::Project,
+                &["Move Up", "Move Down", "Rename"][..],
+            ),
+            (
+                vec![0, 0],
+                Kind::File,
+                &["Move Up", "Move Down", "Remove", "Modify File Path"][..],
+            ),
+        ] {
+            panel.update_in(cx, |p, window, cx| {
+                p.deploy_menu(at.clone(), kind, position, window, cx)
+            });
+            cx.run_until_parked();
+            for label in labels {
+                assert!(
+                    cx.debug_bounds(format!("MENU_ITEM-{label}").leak())
+                        .is_some(),
+                    "{kind:?} has {label}"
+                );
+            }
+        }
+    }
+
+    /// PRJ-WS-2 and PRJ-WS-3: New Workspace asks about unsaved edits (Cancel keeps them, No
+    /// empties the tree, with no file); Reload asks before discarding (No keeps, Yes reloads)
+    /// and says it cannot find a file gone from disk (pp:1020-1046, :1116-1144).
+    #[gpui::test]
+    async fn new_and_reload_workspace_ask_about_unsaved_edits(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(&ws, "<NotepadPlus><Project name=\"One\" /></NotepadPlus>").expect("write");
+        let (_, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+
+        panel.update(cx, |p, cx| p.new_project(cx));
+        let edited = ["one.workspace *", "  One", "  Project Name"];
+        assert_eq!(shown(&panel, cx), edited);
+        panel.update_in(cx, |p, window, cx| p.reload(window, cx));
+        cx.run_until_parked();
+        let (title, text) = cx.pending_prompt().expect("asked");
+        assert!(
+            format!("{title} {text}").contains("Reloading will discard all modifications"),
+            "{title} {text}"
+        );
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert_eq!(shown(&panel, cx), edited, "No keeps the edits");
+        panel.update_in(cx, |p, window, cx| p.reload(window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Yes");
+        cx.run_until_parked();
+        assert_eq!(shown(&panel, cx), ["one.workspace", "  One"], "Yes reloads");
+
+        std::fs::remove_file(&ws).expect("remove");
+        panel.update_in(cx, |p, window, cx| p.reload(window, cx));
+        cx.run_until_parked();
+        let (title, text) = cx.pending_prompt().expect("told");
+        assert!(
+            format!("{title} {text}").contains("Cannot find the file to reload."),
+            "{title} {text}"
+        );
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(shown(&panel, cx), ["one.workspace", "  One"]);
+
+        panel.update(cx, |p, cx| p.new_project(cx));
+        panel.update_in(cx, |p, window, cx| p.new_workspace(window, cx));
+        cx.run_until_parked();
+        let (title, text) = cx.pending_prompt().expect("asked");
+        assert!(
+            format!("{title} {text}").contains("New Workspace"),
+            "{title}"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(shown(&panel, cx), edited, "Cancel keeps the tree");
+        panel.update_in(cx, |p, window, cx| p.new_workspace(window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert_eq!(shown(&panel, cx), ["Workspace"]);
+        assert!(panel.read_with(cx, |p, _| p.file.is_none() && !p.dirty));
+        // Clean, New Workspace asks nothing.
+        panel.update_in(cx, |p, window, cx| p.new_workspace(window, cx));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+    }
+
+    /// PRJ-WS-4: Save a Copy As writes the tree to the chosen file through the file door,
+    /// paths as `getRelativePath` makes them for the copy, and leaves the panel's file and unsaved mark (pp:1250-1270).
+    #[gpui::test]
+    async fn save_a_copy_as_keeps_the_workspace_and_its_mark(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(
+            &ws,
+            "<NotepadPlus><Project name=\"One\"><File name=\"a.txt\" /></Project></NotepadPlus>",
+        )
+        .expect("write");
+        std::fs::create_dir(dir.join("sub")).expect("mkdir");
+        let copy = dir.join("sub").join("copy.workspace");
+        let (_, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+        panel.update(cx, |p, cx| p.new_project(cx));
+        panel.update_in(cx, |p, window, cx| p.prompt_save_copy(window, cx));
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        let chosen = copy.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        let written = std::fs::read_to_string(&copy).expect("the copy");
+        assert!(written.contains("Project Name"), "{written}");
+        // `getRelativePath` (pp:533-546) strips only the copy's own folder, so a.txt, beside
+        // the workspace file and outside sub/, stays absolute.
+        let absolute = format!("name=\"{}\"", dir.join("a.txt").display());
+        assert!(written.contains(&absolute), "{written}");
+        assert_eq!(shown(&panel, cx)[0], "one.workspace *");
+        assert!(
+            !std::fs::read_to_string(&ws)
+                .expect("read")
+                .contains("Project Name"),
+            "the workspace file is untouched"
+        );
+    }
+
+    /// PRJ-MOVE-1, PRJ-DND-1, PRJ-FOLD-1 and PRJ-ICON-1: Move Up and Down and a drop reorder the
+    /// tree and mark it unsaved; a workspace opens with the root open and its projects folded,
+    /// and adding to a folder opens it (pp:386, :927, :1306); a file not on disk is marked,
+    /// opens nothing, and Modify File Path to a file on disk clears the mark (pp:604,
+    /// :627-653, :1214-1245).
+    #[gpui::test]
+    async fn the_tree_moves_folds_and_marks_missing_files(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(dir.join("a.txt"), "a\n").expect("write");
+        std::fs::write(
+            &ws,
+            "<NotepadPlus><Project name=\"P\"><Folder name=\"F\" /><File name=\"a.txt\" /><File name=\"gone.txt\" /></Project><Project name=\"Q\" /></NotepadPlus>",
+        )
+        .expect("write");
+        let (workspace, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+        assert_eq!(shown(&panel, cx), ["one.workspace", "  P", "  Q"], "folded");
+        panel.update(cx, |p, cx| p.toggle_fold(&[0], cx));
+        assert_eq!(
+            shown(&panel, cx),
+            [
+                "one.workspace",
+                "  P",
+                "    F",
+                "    a.txt",
+                "    gone.txt",
+                "  Q"
+            ]
+        );
+        let gone = dir.join("gone.txt").to_string_lossy().into_owned();
+        assert!(panel.read_with(cx, |p, _| p.missing.contains(&gone)));
+
+        let items = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |w, cx| w.items(cx).count())
+        };
+        let before = items(&workspace, cx);
+        panel.update_in(cx, |p, window, cx| p.open_file(&gone, window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            items(&workspace, cx),
+            before,
+            "a missing file opens nothing"
+        );
+
+        panel.update(cx, |p, cx| p.move_entry(&[0, 1], true, cx));
+        assert_eq!(
+            shown(&panel, cx),
+            [
+                "one.workspace *",
+                "  P",
+                "    a.txt",
+                "    F",
+                "    gone.txt",
+                "  Q"
+            ]
+        );
+        panel.update(cx, |p, cx| p.move_entry(&[1], true, cx));
+        assert_eq!(shown(&panel, cx)[1], "  Q");
+        panel.update(cx, |p, cx| p.move_entry(&[0], true, cx));
+        assert_eq!(shown(&panel, cx)[1], "  Q", "the first stays first");
+        panel.update(cx, |p, cx| p.move_entry(&[1], true, cx));
+
+        // gone.txt into F: F stays folded until opened.
+        panel.update(cx, |p, cx| p.drop_entry(&[0, 2], &[0, 1], cx));
+        assert_eq!(
+            shown(&panel, cx),
+            ["one.workspace *", "  P", "    a.txt", "    F", "  Q"]
+        );
+        panel.update(cx, |p, cx| p.drop_entry(&[0], &[1], cx));
+        assert_eq!(shown(&panel, cx)[1], "  P", "a project does not move");
+        panel.update(cx, |p, cx| p.new_folder(&[1], cx));
+        assert_eq!(
+            shown(&panel, cx),
+            [
+                "one.workspace *",
+                "  P",
+                "    a.txt",
+                "    F",
+                "  Q",
+                "    Folder Name"
+            ],
+            "adding opens the parent"
+        );
+        panel.update(cx, |p, cx| p.toggle_fold(&[0, 1], cx));
+        assert_eq!(shown(&panel, cx)[4], "      gone.txt");
+
+        let found = dir.join("a.txt").to_string_lossy().into_owned();
+        panel.update(cx, |p, cx| p.modify_path(&[0, 1, 0], &found, cx));
+        assert!(panel.read_with(cx, |p, _| !p.missing.contains(&found)));
+        assert_eq!(shown(&panel, cx)[4], "      a.txt");
+        panel.update(cx, |p, cx| p.modify_path(&[0, 1, 0], &gone, cx));
+        assert!(panel.read_with(cx, |p, _| p.missing.contains(&gone)));
+        panel.update(cx, |p, cx| p.toggle_fold(&[], cx));
+        assert_eq!(shown(&panel, cx), ["one.workspace *"], "the root folds too");
+    }
+
+    /// PRJ-HIDE-1: hiding a panel with unsaved edits asks `checkIfNeedSave`'s question, titled
+    /// with the workspace file's name; Cancel keeps it shown, No hides it (pp:224-254,
+    /// `NppCommands.cpp:1176-1190`); a clean panel hides without asking.
+    #[gpui::test]
+    async fn hiding_an_unsaved_workspace_asks_to_save_it(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(&ws, "<NotepadPlus><Project name=\"One\" /></NotepadPlus>").expect("write");
+        let (workspace, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+        let id = super::super::command("IDM_VIEW_PROJECT_PANEL_1");
+        let send = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+            });
+            cx.run_until_parked();
+        };
+        let is_shown = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, super::super::is_shown::<ProjectPanel<1>>)
+        };
+        assert!(is_shown(cx));
+        panel.update(cx, |p, cx| p.new_project(cx));
+        send(cx);
+        let (title, text) = cx.pending_prompt().expect("asked");
+        assert_eq!(title, "one.workspace");
+        assert!(text.contains("The workspace was modified. Do you want to save it?"));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(is_shown(cx), "Cancel keeps the panel");
+        send(cx);
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert!(!is_shown(cx), "No hides it");
+        send(cx);
+        assert!(is_shown(cx));
+        assert!(panel.read_with(cx, |p, _| p.dirty), "No saved nothing");
+        send(cx);
+        cx.simulate_prompt_answer("Yes");
+        cx.run_until_parked();
+        assert!(!is_shown(cx), "Yes saves, then hides");
+        assert!(
+            std::fs::read_to_string(&ws)
+                .expect("read")
+                .contains("Project Name")
+        );
+        send(cx);
+        send(cx);
+        assert!(
+            !cx.has_pending_prompt(),
+            "a clean panel hides without asking"
+        );
+        assert!(!is_shown(cx));
+    }
+
+    /// Double-clicks the panel's row `ix`.
+    fn double_click(ix: usize, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx
+            .debug_bounds(format!("prj-row-{ix}").leak())
+            .expect("the row is drawn")
+            .center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+        });
+        cx.run_until_parked();
+    }
+
+    /// PRJ-PANEL-4 and PRJ-FOLD-1: a double click on a project unfolds it and one on a file
+    /// opens that file (pp:627-653).
+    #[gpui::test]
+    async fn a_double_click_opens_a_file(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "a\n").expect("write");
+        std::fs::write(
+            &ws,
+            "<NotepadPlus><Project name=\"P\"><File name=\"a.txt\" /></Project></NotepadPlus>",
+        )
+        .expect("write");
+        let (workspace, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+        assert_eq!(shown(&panel, cx), ["one.workspace", "  P"]);
+        double_click(1, cx);
+        assert_eq!(shown(&panel, cx), ["one.workspace", "  P", "    a.txt"]);
+        double_click(2, cx);
+        // The open reads the real disk, off the test executor.
+        let mut active = None;
+        for _ in 0..200 {
+            active = workspace.read_with(cx, |w, cx| {
+                let editor = w.active_item_as::<Editor>(cx)?;
+                let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+                let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+                Some(path)
+            });
+            if active.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        assert_eq!(active, Some(file));
     }
 }

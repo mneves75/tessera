@@ -18,7 +18,7 @@ use gpui::{
 use npp_core::file_browser::{AddRoot, add_root};
 use npp_core::formats::session::{BrowserRoot, FileBrowser};
 use project_panel::ProjectPanel;
-use ui::IconName;
+use ui::{ContextMenu, IconButton, IconName, Tooltip, prelude::*};
 use workspace::{
     OpenOptions, OpenVisible, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -67,6 +67,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|workspace, _: &ToggleFolderAsWorkspace, window, cx| {
         toggle(workspace, window, cx);
     });
+    cx.set_global(project_panel::ExtraMenu(Rc::new(extra_menu)));
     let weak = cx.entity().downgrade();
     let catcher = cx.new(|_| FolderDrop {
         workspace: weak,
@@ -590,6 +591,129 @@ pub(crate) fn add_folder(
     add_folder_selecting(workspace, folder, None, window, cx);
 }
 
+/// A Notepad++ FileBrowser entry the vendored panel's menu lacks (07-panels, FAW-MENU-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Extra {
+    /// `IDM_FILEBROWSER_REMOVEALLROOTS` (fb:938-951): every root leaves the panel.
+    RemoveAll,
+    /// `IDM_FILEBROWSER_FINDINFILES` (fb:927-932, `NPPM_LAUNCHFINDINFILESDLG`,
+    /// `NppBigSwitch.cpp:532-545`): the Find in Files dialog on the folder.
+    FindInFiles,
+    /// `IDM_FILEBROWSER_EXPLORERHERE` (fb:844-869): Finder selects the entry in its parent's
+    /// window, a folder too, so a package folder is never launched.
+    ExplorerHere,
+    /// `IDM_FILEBROWSER_CMDHERE` (fb:871-910): Terminal opens at the folder, a file's parent.
+    CmdHere,
+}
+
+/// The entries Notepad++'s root, folder and file menus add (`initPopupMenus`, fb:400-448),
+/// with their macOS labels: Remove All, which Notepad++ keeps in the empty area's menu
+/// (`_hGlobalMenu`), on a root's, since Zed's empty area opens the last root's menu; Find in
+/// Files on a folder; Explorer here and cmd here on every entry (PowerShell here has no macOS
+/// counterpart).
+fn extra_entries(is_root: bool, is_dir: bool) -> Vec<(&'static str, Extra)> {
+    let mut entries = Vec::new();
+    if is_root {
+        entries.push(("Remove All", Extra::RemoveAll));
+    }
+    if is_dir {
+        entries.push(("Find in Files...", Extra::FindInFiles));
+    }
+    entries.push(("Reveal in Finder", Extra::ExplorerHere));
+    entries.push(("Open in Terminal", Extra::CmdHere));
+    entries
+}
+
+/// The vendored panel's [`project_panel::ExtraMenu`]: [`extra_entries`] after a separator.
+fn extra_menu(menu: ContextMenu, path: &Path, is_root: bool, is_dir: bool) -> ContextMenu {
+    let mut menu = menu.separator();
+    for (label, extra) in extra_entries(is_root, is_dir) {
+        let path = path.to_path_buf();
+        menu = menu.entry(label, None, move |window, cx| {
+            run_extra(extra, &path, is_dir, window, cx)
+        });
+    }
+    menu
+}
+
+/// The workspace of `window`.
+fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+    window
+        .root::<workspace::MultiWorkspace>()
+        .flatten()
+        .map(|multi| multi.read(cx).workspace().clone())
+}
+
+/// Performs `extra` on the entry at `path`; a path no longer on disk does nothing, as
+/// `doesPathExist` stops Notepad++ (fb:848, :878).
+fn run_extra(extra: Extra, path: &Path, is_dir: bool, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = window_workspace(window, cx) else {
+        return;
+    };
+    match extra {
+        Extra::RemoveAll => {
+            let project = workspace.read(cx).project().clone();
+            project.update(cx, |project, cx| {
+                let roots: Vec<_> = project
+                    .visible_worktrees(cx)
+                    .map(|worktree| worktree.read(cx).id())
+                    .collect();
+                for id in roots {
+                    project.remove_worktree(id, cx);
+                }
+            });
+        }
+        Extra::FindInFiles => {
+            let editor = workspace.read(cx).active_item_as::<editor::Editor>(cx);
+            crate::find_window::open(
+                editor,
+                npp_core::search::dialog::Tab::FindInFiles,
+                window,
+                cx,
+            );
+            if let Some(dialog) = crate::find_window::dialog(cx) {
+                let directory = path.to_string_lossy().into_owned();
+                dialog.update(cx, |dialog, cx| {
+                    dialog.directory = directory;
+                    cx.notify();
+                });
+            }
+        }
+        // Revealed (`open -R`), a folder too: opening a folder that is a package (`x.app`,
+        // `.pkg`, `.workflow`) would launch it (threat T1).
+        Extra::ExplorerHere if path.exists() => crate::commands::run::host(cx).reveal(path, cx),
+        Extra::CmdHere => {
+            let folder = if is_dir { Some(path) } else { path.parent() };
+            if let Some(folder) = folder.filter(|folder| folder.is_dir()) {
+                crate::commands::run::host(cx).terminal(folder, cx);
+            }
+        }
+        Extra::ExplorerHere => {}
+    }
+}
+
+/// The toolbar's Locate Current File (`FB_CMD_AIMFILE`, `selectCurrentEditingFile`, fb:305-309,
+/// :489-496): the active document's row is selected when a root holds it.
+fn locate_current_file(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(path) = workspace
+        .active_item_as::<editor::Editor>(cx)
+        .and_then(|editor| {
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+        })
+    else {
+        return;
+    };
+    let project = workspace.project().clone();
+    let held = project
+        .read(cx)
+        .find_worktree(&path, cx)
+        .is_some_and(|(worktree, _)| worktree.read(cx).is_visible());
+    if held {
+        reveal(project, path, cx);
+    }
+}
+
 /// Selects `path` in the panel once its root is scanned (`FileBrowser::selectItemFromPath`).
 fn reveal(project: Entity<project::Project>, path: PathBuf, cx: &mut Context<Workspace>) {
     cx.spawn(async move |_, cx| {
@@ -747,6 +871,16 @@ impl Focusable for FolderPanel {
 impl Render for FolderPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (moved, exited) = (self.dragged.clone(), self.dragged.clone());
+        let workspace = self.workspace.clone();
+        // The toolbar's Locate Current File (`FB_CMD_AIMFILE`, fb:146-190).
+        let toolbar = h_flex().px_1().child(
+            IconButton::new("faw-locate", IconName::Crosshair)
+                .icon_size(ui::IconSize::Small)
+                .tooltip(Tooltip::text("Locate Current File"))
+                .on_click(move |_, _, cx| {
+                    workspace.update(cx, locate_current_file).ok();
+                }),
+        );
         // A drag's payload is private to GPUI; its moves over the panel hand it over, so the last
         // one is kept. It is cleared when the drag leaves the panel or the window (a cancel) and
         // taken by the drop, so a later drop never opens a finished drag's files.
@@ -760,13 +894,16 @@ impl Render for FolderPanel {
                 };
             })
             .on_file_drop_exit(move |_, _, _| exited.borrow_mut().clear())
-            .child(Guard {
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().child(Guard {
                 refused: self.refused.clone(),
                 inner: self.inner.clone(),
                 workspace: self.workspace.clone(),
                 dragged: self.dragged.clone(),
                 child: self.inner.clone().into_any_element(),
-            })
+            }))
     }
 }
 
@@ -1545,9 +1682,9 @@ mod tests {
         (workspace, cx)
     }
 
-    /// FAW-MENU-1, FAW-MOVE-1: a folder's context menu lists no entry Tessera refuses (Trash,
-    /// Delete, Undo, Redo), none that moves, copies, renames or creates an entry, and no Open in
-    /// Terminal, which does nothing without a terminal; Copy Path stays.
+    /// FAW-MENU-1, FAW-MOVE-1, FAW-MENU-2: a folder's context menu lists no entry Tessera refuses
+    /// (Trash, Delete, Undo, Redo) and none that moves, copies, renames or creates an entry; Copy
+    /// Path stays, and Notepad++'s Find in Files, Explorer here and cmd here are added.
     #[gpui::test]
     async fn the_context_menu_shows_no_dead_entry(cx: &mut gpui::TestAppContext) {
         let app_state = crate::tests::real_app_state(cx);
@@ -1580,7 +1717,6 @@ mod tests {
             "MENU_ITEM-Delete",
             "MENU_ITEM-Undo",
             "MENU_ITEM-Redo",
-            "MENU_ITEM-Open in Terminal",
             "MENU_ITEM-New File",
             "MENU_ITEM-New Folder",
             "MENU_ITEM-Cut",
@@ -1591,6 +1727,17 @@ mod tests {
         ] {
             assert!(cx.debug_bounds(dead).is_none(), "{dead}");
         }
+        for added in [
+            "MENU_ITEM-Find in Files...",
+            "MENU_ITEM-Reveal in Finder",
+            "MENU_ITEM-Open in Terminal",
+        ] {
+            assert!(cx.debug_bounds(added).is_some(), "{added}");
+        }
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Remove All").is_none(),
+            "a folder is no root"
+        );
     }
 
     /// FAW-GIT-1: a folder that is a git repository adds no repository to Zed's git store, so no
@@ -1805,5 +1952,178 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(rows, ["", "folder-link", "sub", "a.txt", "file-link.txt"]);
+    }
+
+    /// What Explorer here and cmd here hand macOS, recorded.
+    #[derive(Default)]
+    struct Recorder {
+        opened: RefCell<Vec<String>>,
+        terminals: RefCell<Vec<PathBuf>>,
+        viewed: RefCell<Vec<(PathBuf, PathBuf)>>,
+        revealed: RefCell<Vec<PathBuf>>,
+    }
+
+    impl crate::commands::run::Host for Recorder {
+        fn env(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> bool {
+            false
+        }
+        fn app_path(&self) -> String {
+            String::new()
+        }
+        fn home(&self) -> PathBuf {
+            PathBuf::new()
+        }
+        fn open(&self, target: &str, _: &App) {
+            self.opened.borrow_mut().push(target.into());
+        }
+        fn spawn(&self, _: crate::commands::run::Child, _: &App) {
+            panic!("nothing is spawned");
+        }
+        fn terminal(&self, dir: &Path, _: &App) {
+            self.terminals.borrow_mut().push(dir.into());
+        }
+        fn find_app(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn view_in(&self, app: &Path, file: &Path, _: &App) {
+            self.viewed.borrow_mut().push((app.into(), file.into()));
+        }
+        fn reveal(&self, path: &Path, _: &App) {
+            self.revealed.borrow_mut().push(path.into());
+        }
+    }
+
+    /// FAW-MENU-2: a root's menu adds Remove All, a folder's Find in Files, every entry's
+    /// Explorer here and cmd here as Reveal in Finder and Open in Terminal (fb:400-448).
+    #[test]
+    fn notepad_plus_plus_entries_follow_the_entry_kind() {
+        let labels = |root, dir| {
+            extra_entries(root, dir)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(true, true),
+            [
+                "Remove All",
+                "Find in Files...",
+                "Reveal in Finder",
+                "Open in Terminal"
+            ]
+        );
+        assert_eq!(
+            labels(false, true),
+            ["Find in Files...", "Reveal in Finder", "Open in Terminal"]
+        );
+        assert_eq!(
+            labels(false, false),
+            ["Reveal in Finder", "Open in Terminal"]
+        );
+    }
+
+    /// FAW-MENU-2: cmd here opens Terminal at a file's folder, Explorer here reveals a folder,
+    /// a package folder (`x.app`) and a file in Finder without opening any of them, and does
+    /// nothing for a path gone from disk (fb:844-910), Find in Files opens the
+    /// dialog on the folder (`NPPM_LAUNCHFINDINFILESDLG`), and Remove All drops every root
+    /// (fb:938-951), the folders staying on disk.
+    #[gpui::test]
+    async fn the_root_menus_entries_act_on_their_entry(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("root");
+        let kept = root.join("kept.txt");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(&kept, "kept\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &kept).await;
+        let cx = &mut cx;
+        let host = Rc::new(Recorder::default());
+        cx.update(|_, cx| cx.set_global(crate::commands::run::RunHost(host.clone())));
+
+        cx.update(|window, cx| run_extra(Extra::CmdHere, &kept, false, window, cx));
+        assert_eq!(*host.terminals.borrow(), std::slice::from_ref(&root));
+        cx.update(|window, cx| run_extra(Extra::ExplorerHere, &root, true, window, cx));
+        // A bundle folder is shown in Finder, never opened generically, which would launch it.
+        let bundle = root.join("x.app");
+        std::fs::create_dir_all(bundle.join("Contents").join("MacOS")).expect("mkdir");
+        std::fs::write(
+            bundle.join("Contents").join("MacOS").join("x"),
+            "#!/bin/sh\n",
+        )
+        .expect("write");
+        cx.update(|window, cx| run_extra(Extra::ExplorerHere, &bundle, true, window, cx));
+        let gone = root.join("gone");
+        cx.update(|window, cx| run_extra(Extra::ExplorerHere, &gone, true, window, cx));
+        cx.update(|window, cx| run_extra(Extra::CmdHere, &gone, true, window, cx));
+        cx.update(|window, cx| run_extra(Extra::ExplorerHere, &kept, false, window, cx));
+        assert_eq!(
+            *host.revealed.borrow(),
+            [root.clone(), bundle.clone(), kept.clone()]
+        );
+        assert!(host.opened.borrow().is_empty(), "no open of any kind");
+        assert!(host.viewed.borrow().is_empty(), "no open of any kind");
+        assert_eq!(host.terminals.borrow().len(), 1);
+
+        cx.update(|window, cx| run_extra(Extra::FindInFiles, &root, true, window, cx));
+        cx.run_until_parked();
+        let directory = cx.update(|_, cx| {
+            crate::find_window::dialog(cx).map(|dialog| dialog.read(cx).directory.clone())
+        });
+        assert_eq!(directory, Some(root.to_string_lossy().into_owned()));
+
+        cx.update(|window, cx| run_extra(Extra::RemoveAll, &root, true, window, cx));
+        cx.run_until_parked();
+        assert!(roots(&workspace, cx).is_empty());
+        assert!(kept.exists());
+    }
+
+    /// FAW-LOCATE-1: Locate Current File selects the active document's row (fb:489-496).
+    #[gpui::test]
+    async fn locate_current_file_selects_the_active_document(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("root");
+        let kept = root.join("sub").join("kept.txt");
+        std::fs::create_dir_all(root.join("sub")).expect("mkdir");
+        std::fs::write(&kept, "kept\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &kept).await;
+        let cx = &mut cx;
+        workspace
+            .update_in(cx, |w, window, cx| {
+                w.open_abs_path(kept.clone(), OpenOptions::default(), window, cx)
+            })
+            .await
+            .expect("opened");
+        cx.run_until_parked();
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FolderPanel>(cx))
+            .expect("the panel is registered");
+        let inner = panel.read_with(cx, |p, _| p.inner().clone());
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        let root_path = project
+            .read_with(cx, |p, cx| p.find_project_path(&root, cx))
+            .expect("the root");
+        inner.update(cx, |inner, cx| inner.select_path_for_test(root_path, cx));
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            inner.read_with(cx, |inner, cx| {
+                let path = inner.selected_entry_project_path(cx)?;
+                project.read(cx).absolute_path(&path, cx)
+            })
+        };
+        assert_eq!(selected(cx), Some(root.clone()));
+        workspace.update(cx, locate_current_file);
+        cx.run_until_parked();
+        assert_eq!(selected(cx), Some(kept));
     }
 }

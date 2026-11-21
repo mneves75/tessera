@@ -32,7 +32,7 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 | FL-PANEL-3 | A reload cancels the parse still running, copies the document off the UI thread, and greys the previous rows, which refuse selection, focus, click, double click and Enter (and the caret selects none of them) until the new parse lands. Each landed parse raises a generation; a row, a click and the selected row carry the generation they came from, and only the current one acts, so nothing jumps by a range the document no longer has or by an index into the replacement tree; the selection is cleared when a parse lands | Tessera rule (panel:247-346 parses on the UI thread) | `a_row_from_before_a_reparse_never_jumps`, `enter_after_a_reparse_never_jumps_by_index`, `a_stale_row_refuses_the_mouse` |
 | FL-PANEL-4 | A click selects a row (the caret's entry is selected too, as `markEntry` selects it) and focuses the list; a double click jumps; Enter jumps to the selected row | panel:532-534, :543-549 | `a_row_jumps_on_double_click_and_enter_not_on_a_click` |
 | FL-PANEL-5 | A document the panel has not shown yet starts sorted when `config.xml`'s `MISC sortFunctionList` is `yes`; one it has shown keeps its own sort (FL-PANEL-2) | `WinControls/FunctionList/functionListPanel.cpp:317-322`, `Parameters.cpp:7022` | `sort_function_list_sorts_a_new_document` |
-| FL-PANEL-2 | Search text and Sort are kept per document across switches | panel:89-121, :318-334 | not yet tested |
+| FL-PANEL-2 | Search text and Sort are kept per document across switches | panel:89-121, :318-334 | `search_text_and_sort_are_kept_per_document` |
 | FL-LANG-1 | A document's language is the first `langs.model.xml` language listing its extension, ignoring ASCII case; otherwise the Zed language the Language menu set | `src/langs.model.xml` | `an_extension_names_its_languages_parser` |
 
 ### Deviations
@@ -55,8 +55,16 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 | DL-ROW-1 | A row's name is the file name without its extension (`PathFindFileName`, `PathRemoveExtension`), its extension keeps the dot (`PathFindExtension`: the last `.` with no space after it; a leading dot starts the extension), its path is the folder with its trailing separator (`_wsplitpath_s` drive and dir); an untitled document has a name only | vfslv:139-170 | `a_row_splits_name_extension_and_folder_as_the_shell_does` |
 | DL-ROW-2 | The rows are the active view's tabs in order, then the other view's | `src/Notepad_plus.cpp:6018-6042` | `the_document_list_lists_switches_sorts_closes_and_hides` |
 | DL-SORT-1 | A header click on another column sorts it up; on the same column it cycles up, down, and the list's own order; up compares the column's text (`lstrcmp`), down reverses it | vfs:41-56, :434-448, :633-669 | `a_header_click_cycles_up_down_and_the_lists_own_order` |
-| DL-PANEL-1 | View > Document List (`IDM_VIEW_DOCLIST`) shows the panel or hides it; the current document's row is selected; a click switches to the document; a middle click closes it; a right click switches to it and shows the tab context menu, whose Close closes it, asking about unsaved changes as the tab's Close does | `src/NppCommands.cpp:1146-1166`, vfs:305-333, :362-420, :603-631, `src/NppNotification.cpp:1026-1112` | `the_document_list_lists_switches_sorts_closes_and_hides` |
+| DL-PANEL-1 | View > Document List (`IDM_VIEW_DOCLIST`) shows the panel or hides it; the current document's row is selected; a click switches to the document; a middle click closes it, asking about unsaved changes as the tab's Close does | `src/NppCommands.cpp:1146-1166`, vfs:305-333, :362-420, :603-631, `src/NppNotification.cpp:1026-1112` | `the_document_list_lists_switches_sorts_closes_and_hides` |
 | DL-PANEL-2 | `config.xml`'s `MISC` options set the columns: `fileSwitcherWithoutExtColumn` (default `no`) and `fileSwitcherWithoutPathColumn` (default `yes`) hide Ext. and Path, `fileSwitcherExtWidth` and `fileSwitcherPathWidth` (50) are their widths in points, Name takes the rest. Unless `fileSwitcherNoGroups` is `yes`, rows group by view, the main view's (the first pane) first and the sub view's under a rule, each sorted on its own; flat, the active view's come first | `WinControls/VerticalFileSwitcher/VerticalFileSwitcherListView.cpp:60-75`, `:99-129`, `:157` | `the_misc_options_set_the_columns_and_groups` |
+| DL-ICON-1 | A row starts with its document's icon: monitored, else read-only, else unsaved, else saved | vfslv:247, :348 | `a_rows_icon_is_monitored_then_read_only_then_unsaved`, `rows_show_their_status_and_path_and_a_group_folds` |
+| DL-TIP-1 | A row's tooltip is the document's full path, or an untitled document's name | vfs:422-431 | `rows_show_their_status_and_path_and_a_group_folds` |
+| DL-GROUP-1 | With groups, each view's group opens with a header whose chevron folds and unfolds its rows | vfslv:61-75 (`LVGS_COLLAPSIBLE`) | same |
+| DL-SEL-1 | The list selects several rows: a plain click selects the row alone and switches to it; Command (Notepad++'s Ctrl) toggles a row and Shift selects from the selection mark to it, neither switching; a new current document is selected alone | vfs:362-381, vfslv:36-39, :319-335 | `clicks_select_one_toggle_or_extend_from_the_mark`, `several_rows_select_and_the_multi_file_menu_acts_on_them` |
+| DL-KEY-1 | Enter switches to the selection mark's document | vfs:473-488 | `one_row_has_the_tab_menu_enter_switches_and_the_empty_area_opens_a_document` |
+| DL-NEW-1 | A double click on the empty area opens a new document (`IDM_FILE_NEW`) | vfs:351-360 | same |
+| DL-MENU-1 | A right click on a row outside the selection selects it alone; with one row selected it switches to that document and shows the tab's whole context menu (VIEW-TABCM-1, `tabContextMenu.xml` or Notepad++'s built-in one) | vfs:383-420, `src/NppNotification.cpp:1062-1151` | same, `the_document_list_lists_switches_sorts_closes_and_hides` |
+| DL-MENU-2 | With several rows selected the menu is Close Selected files, Close Other files, Copy Selected Names and Copy Selected Pathnames: the closes are `fileCloseAllGiven` of the selected rows or of the others, in the list's order, asking about unsaved ones; the copies put each file name or full path on the clipboard followed by CR LF (`buf2Clipboard`) | `src/NppNotification.cpp:1066-1082`, `src/NppCommands.cpp:366-392`, `src/MISC/Common/Common.cpp:1061-1080` | `several_rows_select_and_the_multi_file_menu_acts_on_them`, `copied_names_end_with_crlf` |
 | DL-COLOUR-1 | A row whose tab holds a colour (VIEW-TABCOL-1) is filled across its columns with that colour as an inactive tab shows it (`getIndividualTabColor(.., false)`), the current row too, which keeps a focus frame; Apply Color and Remove Color redraw the row at once | vfs:169-205, vfslv:272-292, `src/NppCommands.cpp:1307-1325` | `a_coloured_tab_fills_its_row` |
 
 ### Deviations
@@ -66,11 +74,10 @@ exception is the parse itself, checked against Notepad++'s own expected results 
   toggles of the header's context menu are not built; Preferences sets them.
 - **Sort order** approximates `lstrcmp`'s word sort: case-insensitive, lowercase first on a tie.
   The `MAX_PATH` text buffers of `ListViewCompareProc` are not modeled.
-- **Context menu** has Close only, not the rest of the tab menu; the multi-selection menu
-  (`IDM_DOCLIST_FILESCLOSE` and the others) is absent because rows select one at a time.
-- Not yet: the status icons (saved, unsaved, read-only, monitored, vfslv:247), collapsible groups,
-  double-click on the empty area opening a new document (vfs:351-360), Enter on a row, the
-  path tooltip.
+- **Icons** are Zed's (file, dot, lock, eye), not Notepad++'s bitmaps; arrow keys do not move
+  the selection (a list view's own keys).
+- **Groups** fold only by their chevron; the empty-area menu of column and group toggles
+  (`_hGlobalMenu`, vfs:512-520) is not built.
 
 ## Document Map
 
@@ -103,7 +110,9 @@ root; files opened from File > Open stay invisible worktrees and never show here
 | FAW-ROOT-1 | A folder that does not exist is ignored; one trailing separator is dropped; a root already there changes nothing; a folder inside a root is revealed in that root; a folder holding a root is refused with "A sub-folder of the folder you want to add exists"; folders compare case-sensitively, component by component | fb:109-127, :1047-1089 | `a_folder_is_added_once_and_never_nested_in_another_root`, `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
 | FAW-DROP-1 | Nothing dropped on the panel moves, copies, replaces or removes an entry: the tree accepts no drop (`addCanNotDropInList` for every node); files dropped from Finder open in the editor as `dropFiles` opens them; a drag from the panel to the editor still opens the file. Tessera's guard takes every mouse-up of a drag over the panel in the capture phase, before Zed's rows (whose Replace removes the destination before copying) see it. The Finder paths it opens are the ones last seen over the panel, cleared when the drag leaves the panel or the window and taken by the drop, so a cancelled drag's files never open on a later drop | fb:217-227, `src/Notepad_plus.cpp:4702-4762` | `a_drop_on_the_panel_moves_and_replaces_nothing`, `a_cancelled_finder_drag_opens_nothing_later` |
 | FAW-DROP-2 | Folders dropped from Finder anywhere on the window become roots, each through FAW-ROOT-1, and the panel shows (`launchFileBrowser`); folders and files dropped together are refused with Notepad++'s "Invalid action" message and nothing opens; files alone open as before, in the pane under the drop. With Preferences' "Open all files of folder instead of launching Folder as Workspace on folder dropping" (`isFolderDroppedOpenFiles`) on, the folders are left out. A drop is read only: nothing on disk changes. Tessera catches a drop holding a folder in the capture phase from an element the status bar paints, before Zed's panes, which would add the folder as a root without these rules | `src/Notepad_plus.cpp:4702-4762`, `:4776-4781` | `a_drop_is_files_folders_or_refused`, `folders_dropped_on_the_window_become_roots` |
-| FAW-MENU-1 | The context menu lists no entry that removes a file or does nothing: no Trash, Delete, Undo, Redo (refused, FAW-GUARD-1) or Open in Terminal (Tessera links no terminal); Notepad++'s FileBrowser menus have no delete either. Zed's `project_panel` is vendored for it (portability ledger) | fb:400-448 | `the_context_menu_shows_no_dead_entry` |
+| FAW-MENU-1 | The context menu lists no entry that removes a file or does nothing: no Trash, Delete, Undo, Redo (refused, FAW-GUARD-1) or Zed's Open in Terminal (Tessera links no terminal); Notepad++'s FileBrowser menus have no delete either. Zed's `project_panel` is vendored for it (portability ledger) | fb:400-448 | `the_context_menu_shows_no_dead_entry` |
+| FAW-MENU-2 | Notepad++'s FileBrowser entries follow Zed's, through the vendored panel's `ExtraMenu`: a root's menu has Remove All, which drops every root (the folders stay on disk); a root's and a folder's have Find in Files..., the Find in Files dialog with the folder as its directory; every entry has Explorer here as Reveal in Finder (the entry, folder or file, is selected in its parent's Finder window, `open -R`; Zed's own Reveal in Finder is left out) and cmd here as Open in Terminal (`open -a Terminal` at the folder, a file's parent, ADR 0011). A path gone from disk does nothing. PowerShell here has no macOS counterpart. Remove All sits on the root's menu: Notepad++ keeps it in the empty area's menu, and Zed's empty area opens the last root's | fb:400-448, :844-910, :927-951; `src/NppBigSwitch.cpp:532-545` | `notepad_plus_plus_entries_follow_the_entry_kind`, `the_root_menus_entries_act_on_their_entry`, `the_context_menu_shows_no_dead_entry` |
+| FAW-LOCATE-1 | The panel's toolbar has Locate Current File: the active document's row is selected when a root holds it | fb:146-190, :305-309, :489-496 | `locate_current_file_selects_the_active_document` |
 | FAW-MOVE-1 | The panel moves, copies, renames and creates no entry: Notepad++'s FileBrowser menus have no New, Rename, Cut, Copy or Paste, its commands none either, and its label edit rewrites only the node's stored path, never the file. In the vendored `project_panel`, New File, New Folder, Rename, Cut, Copy, Paste (Paste from Finder included), Duplicate and both drop handlers do nothing, so no menu, key, action dispatched by name, double click on the empty area or drag reaches a file operation, and the menu lists none of them | fb:400-448, :812-989, :601-643 | `no_project_panel_action_changes_the_folder`, `the_context_menu_shows_no_dead_entry` |
 | FAW-GIT-1 | Nothing starts `git`: Zed's git store tracks no repository any worktree finds, a folder's, a file's or an enclosing one (vendored `project`, portability ledger), so no scan is scheduled and a repository's filter or textconv driver never runs; `GIT_NO_LAZY_FETCH=1` stays in Tessera's environment as a backstop (ADR 0011) | Tessera rule (AGENTS.md, local only) | `a_repository_folder_starts_no_git`, `a_repository_runs_no_filter_driver`, `the_printed_environment_forbids_git_lazy_fetch` |
 | FAW-SESSION-1 | Save Session, while the panel is shown, asks whether to save Folder as Workspace (No by default, as the dialog's box starts unticked); Yes writes the panel's roots, its selected item (`latestSelectedItem`) and, under each root, the expanded folders whose path starts with the root's, ignoring case, in the session file's `<FileBrowser>`. Load Session of a file with roots launches the panel from scratch (FAW-LAUNCH-1) with them | `src/NppIO.cpp:2937-2958`, `:2829-2835`; `src/Parameters.cpp:3668-3746`, `:4942-4958`; `src/WinControls/OpenSaveFileDialog/CustomFileDialog.cpp:818-834`; fb:1224-1233, :1568-1597 | `save_session_keeps_the_folder_as_workspace_roots_when_asked`, `load_session_restores_the_folder_as_workspace_roots` |
@@ -117,9 +126,9 @@ Project-panel actions left enabled, none of which writes a file:
 
 - Remove from Project (a root's menu): drops the worktree; the folder stays on disk, as
   Notepad++'s Remove does.
-- Open, the splits, Find in Folder, Copy Path, Copy Relative Path, Compare Marked Files, Reveal in
-  Finder and Open in Default App (these two hand the path to macOS on the user's click), fold and
-  unfold, collapse and expand.
+- Open, the splits, Find in Folder, Copy Path, Copy Relative Path, Compare Marked Files and Open
+  in Default App (which hands the path to macOS on the user's click), fold and unfold, collapse
+  and expand.
 
 The git entries never appear: no repository is tracked in a root (FAW-GIT-1), so the menu hides
 them; the guard holds if that changes. Adding a folder starts Zed's worktree scan and file watcher
@@ -153,8 +162,12 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 - While the status bar is hidden (Post-it, distraction-free), FAW-DROP-2's catcher is not painted,
   and a folder dropped on the editor reaches Zed's pane, which adds it as a root without
   FAW-ROOT-1's rules and does not show the panel.
-- Not yet: Notepad++'s own root menu (Remove All, Locate Current File, Explorer and cmd here,
-  Find in Files) and the folder-updater thread; Zed's watcher does that work.
+- Explorer here on a folder reveals it in its parent's Finder window, where Notepad++ opens the
+  folder itself (`ShellExecute` "explore", fb:852-855): on macOS a folder can be a package
+  (`x.app`, `.pkg`, `.workflow`) that opening would launch.
+- The folder-updater thread is Zed's watcher. The toolbar's Fold All and Expand All are Zed's
+  Collapse All and Expand All in a root's menu; the file menu's Copy File Name is absent (Zed's
+  Copy Relative Path stands near it).
 
 ## Clipboard History
 
@@ -213,7 +226,17 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 | PRJ-PANEL-2 | The root's menu opens a workspace (a file that is not one is refused with a message naming it, the tree unchanged), adds a project named Project Name, saves, and saves as; a save writes through Tessera's file door (`crate::fs::FilesDoor`, ADR 0018), refused while a document shows or loads the file, and a failed write says the workspace was not saved | pp:400-468, :1006-1018, :1092-1158 | same; `save_refuses_a_workspace_file_a_document_shows` |
 | PRJ-PANEL-3 | A project's or folder's menu renames it (an empty name is refused), adds a folder named Folder Name, adds files, adds a directory's files (PRJ-ADD-2) and removes it, asking when it has content; a file's menu removes it, always asking | pp:1043-1100, :1165-1205, :1288-1393 | same |
 | PRJ-PANEL-5 | Open Workspace with unsaved edits first asks "The current workspace was modified. Do you want to save the current project?" with Yes, No and Cancel: Yes saves (to its file, or through Save As for a new one) and stops if that fails or is cancelled, No goes on without saving, Cancel stops before the file dialog. Tessera's addition, since its file dialog and load do not block the panel: when the load lands, an edit made after the question (or, with no question, after the command) asks the question again, and the tree is replaced only once those edits are saved or answered No; Cancel keeps them | pp:935-962, :1092-1096 | `open_workspace_asks_before_replacing_unsaved_edits`, `an_edit_made_while_loading_is_asked_about` |
-| PRJ-PANEL-4 | A double click on a file opens it | pp:627-653 | not yet tested |
+| PRJ-PANEL-4 | A double click on a file opens it; a file not on disk opens nothing and takes the invalid-file icon (PRJ-ICON-1) | pp:627-653 | `a_double_click_opens_a_file`, `the_tree_moves_folds_and_marks_missing_files` |
+| PRJ-MENU-2 | The menus carry Notepad++'s entries in its order: the root's New Workspace, Open Workspace..., Reload Workspace, Save, Save As..., Save a Copy As..., Add New Project, Find in Projects...; a project's and folder's Move Up and Move Down before Rename and the rest; a file's Move Up, Move Down, Remove and Modify File Path | pp:256-331, `ProjectPanel.h:37-57` | `the_menus_carry_notepad_plus_pluss_entries` |
+| PRJ-WS-2 | New Workspace with unsaved edits asks "The current workspace was modified. Do you want to save the current project?" (title New Workspace; Yes saves first, No goes on, Cancel stops), then shows an empty tree titled Workspace with no file | pp:1020-1046 | `new_and_reload_workspace_ask_about_unsaved_edits` |
+| PRJ-WS-3 | Reload Workspace with unsaved edits asks "The current workspace was modified. Reloading will discard all modifications. Do you want to continue?" (Yes reloads, No keeps the edits); a workspace file gone from disk, or a new workspace, says "Cannot find the file to reload."; a file that no longer loads keeps the tree. Tessera's addition, as its load does not block: an edit made after the question keeps the tree | pp:1116-1144 | same |
+| PRJ-WS-4 | Save a Copy As... writes the tree to the chosen file through the file door (PRJ-PANEL-2), paths made relative by `getRelativePath` for the copy's folder, and keeps the panel's file and unsaved mark; a copy over the panel's own file is a save | pp:1146-1151, :1250-1270, :533-546 | `save_a_copy_as_keeps_the_workspace_and_its_mark` |
+| PRJ-MOVE-1 | Move Up and Move Down swap a node with its previous or next sibling (a project with a project) and mark the workspace unsaved; at the end of its list nothing changes | pp:1061-1073; `WinControls/TreeView/TreeView.cpp:599-678` | `npp_core` `move_up_and_down_swap_siblings`; `the_tree_moves_folds_and_marks_missing_files` |
+| PRJ-DND-1 | A folder or file dragged onto a project or folder moves to the end of its children and marks the workspace unsaved; the root and projects do not drag, and nothing drops on the root, a file, the node itself, a node inside it or the folder already holding it. Tessera's addition: a drop that would nest past PRJ-FMT-5's 256 levels is refused | pp:106-111, :149-152, :809-813; `TreeView.cpp:506-597` | `npp_core` `a_drop_moves_a_node_into_a_project_or_folder`; `the_tree_moves_folds_and_marks_missing_files` |
+| PRJ-FOLD-1 | A loaded workspace shows the root open and its projects and folders folded; a chevron, or a double click on a project, folder or the root, folds and unfolds it, with an open or closed folder icon; adding a folder, files or a directory's files opens the parent, and adding a project opens the root. The fold is not written to the file | pp:386, :789-807, :927, :1013-1014, :1306, :1386 | `the_tree_moves_folds_and_marks_missing_files` |
+| PRJ-ICON-1 | A file not on disk when the workspace loads, when it is double-clicked or when its path is modified shows the invalid-file icon (a warning in the error color) | pp:98-101, :604, :627-653, :1240-1242 | same |
+| PRJ-PATH-1 | Modify File Path replaces a file's label with an edit field holding its full path; Enter applies it (an empty or unchanged path changes nothing), the icon follows whether the new path exists, and the workspace is marked unsaved; Escape keeps the path | pp:1214-1245, :1398, :1463 | same |
+| PRJ-HIDE-1 | Hiding a panel (its View command) with unsaved edits asks `checkIfNeedSave`'s "The workspace was modified. Do you want to save it?", titled with the workspace file's name or the panel's: Yes saves and hides once saved, No hides with the edits kept, Cancel keeps the panel shown; a clean panel hides without asking | pp:224-254; `src/NppCommands.cpp:1176-1190` | `hiding_an_unsaved_workspace_asks_to_save_it` |
 | PRJ-PANEL-6 | The workspace menu's Find in Projects... opens the Find window on its Find in Projects tab with this panel alone checked (SRCH-FIP-1) | pp:280, :1159-1163; `NppBigSwitch.cpp:548-559` | `find_in_files::tests::find_in_projects_searches_the_checked_panels` |
 
 ### Deviations
@@ -221,9 +244,14 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 - `IDM_VIEW_SWITCHTO_PROJECT_PANEL_1`-`3` are in Notepad++'s shortcut table only
   (`src/Parameters.cpp:391-393`), not in a menu, so they are Tessera actions
   (`tessera::SwitchToProjectPanel1`-`3`) that show and focus the panel, not menu commands.
-- Not yet: Move Up/Down, New Workspace, Reload, Save a Copy As, Modify File
-  Path, the invalid-file icon, folding state, drag and drop, and asking to save an unsaved
-  workspace when the panel hides (`checkIfNeedSave`, pp:224-254); hiding keeps the tree.
+- Modify File Path edits the path in place, where Notepad++ opens `FileRelocalizerDlg` with an
+  edit box (pp:1395-1470); the dialog's only control is that box.
+- Move Up and Move Down are menu entries without Notepad++'s Ctrl+Up and Ctrl+Down
+  (`ProjectPanel.h:56-57`): the tree has no keyboard selection to move.
+- The invalid-file icon is Zed's warning icon, and the folder icons are Zed's, where Notepad++
+  draws its own bitmaps (pp:98-101).
+- Asking to save at quit (`checkIfNeedSave` from `Notepad_plus.cpp:1025-1046`) belongs to the
+  quit sequence, not this panel, and is not done yet.
 - Add Folder is refused, and Add Files from Directory stops, where the tree would pass
   PRJ-FMT-5's 256 levels.
 
