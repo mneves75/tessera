@@ -19,7 +19,7 @@ use workspace::{AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible};
 /// How often `wait` looks whether its documents are still open.
 const WAIT_POLL: Duration = Duration::from_millis(200);
 /// Notepad++'s default tab size, which `SCI_FINDCOLUMN` counts a tab to.
-const TAB: usize = 4;
+pub(crate) const TAB: usize = 4;
 
 /// Listens on the user's socket. Another running Tessera keeps it, and this app then serves no CLI.
 pub fn start(app_state: Arc<AppState>, cx: &mut App) {
@@ -488,18 +488,6 @@ pub(crate) fn place_caret(
     });
 }
 
-/// `SCI_GETCOLUMN`: the display column of byte `offset` in `line`, tabs to `TAB` stops; the
-/// inverse of [`find_column`].
-pub(crate) fn display_column(line: &str, offset: usize) -> usize {
-    line[..offset.min(line.len())].chars().fold(0, |at, c| {
-        if c == '\t' {
-            (at / TAB + 1) * TAB
-        } else {
-            at + 1
-        }
-    })
-}
-
 /// `SCI_FINDCOLUMN`: the byte offset in `line` of display column `column`, tabs to `TAB` stops.
 fn find_column(line: &str, column: usize) -> usize {
     let mut at = 0;
@@ -588,9 +576,6 @@ mod tests {
         assert_eq!(find_column("\tx", 4), 1);
         assert_eq!(find_column("ab", 9), 2, "past the end goes to the end");
         assert_eq!(find_column("é\tz", 4), 3, "é is one column of two bytes");
-        assert_eq!(display_column("é\tz", 3), 4);
-        assert_eq!(display_column("\tx", 0), 0);
-        assert_eq!(display_column("ab", 9), 2);
     }
 
     /// A later launch's `-p` (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:941`; `Notepad_plus.cpp:
