@@ -1,15 +1,19 @@
-//! The Document List panel (07-panels, DL-PANEL-1): every open document with its name,
-//! extension and folder, click to switch, middle-click or the context menu's Close to close, and
-//! the header sort (`npp_core::doc_list`). Sources: `VerticalFileSwitcher.cpp` (`vfs:`) at v8.9.9.
+//! The Document List panel (07-panels, DL-PANEL-1): every open document with its status icon,
+//! name, extension and folder; click to switch, Command and Shift clicks to select several,
+//! middle-click to close, the tab's context menu on one row and Notepad++'s multi-file menu on
+//! several, and the header sort (`npp_core::doc_list`). Sources: `VerticalFileSwitcher.cpp`
+//! (`vfs:`) and `VerticalFileSwitcherListView.cpp` (`vfslv:`) at v8.9.9.
 
 use editor::Editor;
 use gpui::{
-    App, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    MouseButton, Pixels, Point, Stateful, Subscription, WeakEntity, Window, anchored, deferred,
-    prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, MouseButton, Pixels, Point, Stateful, Subscription, WeakEntity, Window,
+    anchored, deferred, prelude::*, px,
 };
-use npp_core::doc_list::{self as dl, Column, Direction, Row, Sort};
-use ui::{ContextMenu, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
+use npp_core::doc_list::{self as dl, Column, Direction, Row, Sort, Status};
+use ui::{
+    ContextMenu, Icon, IconName, IconSize, Label, LabelSize, Tooltip, h_flex, prelude::*, v_flex,
+};
 use workspace::{
     Pane, SaveIntent, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -26,7 +30,6 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     });
 }
 
-/// One open document.
 /// config.xml's `MISC` Document List options (`VerticalFileSwitcherListView.cpp:99-129`): the
 /// Ext. and Path columns with their widths, or none when `fileSwitcherWithout…Column` is `yes`,
 /// and whether the rows group by view (`fileSwitcherNoGroups` `no`).
@@ -67,6 +70,7 @@ impl Columns {
     }
 }
 
+/// One open document.
 #[derive(Clone)]
 struct Entry {
     /// 0 for the main view (the workspace's first pane), 1 for any other: the list view's
@@ -75,9 +79,21 @@ struct Entry {
     pane: WeakEntity<Pane>,
     item: EntityId,
     row: Row,
+    /// The full path, or the untitled tab's name (`TaskLstFnStatus::_fn`): the tooltip
+    /// (`LVN_GETINFOTIP`, vfs:422-431) and Copy Selected Pathnames.
+    full: String,
+    /// The file name (`Buffer::getFileName`): Copy Selected Names.
+    file_name: String,
+    status: Status,
     current: bool,
     /// The row's fill: the tab's colour as an inactive tab shows it.
     colour: Option<gpui::Hsla>,
+}
+
+/// A line of the list: a group's header or a document's row.
+enum Listed {
+    Group(usize),
+    Row(Entry),
 }
 
 struct Menu {
@@ -92,6 +108,13 @@ pub struct DocumentListPanel {
     sort: Sort,
     menu: Option<Menu>,
     position: DockPosition,
+    /// The selected rows; empty means the current document's alone, as `activateItem`
+    /// (vfslv:319-335) leaves it whenever the current document changes.
+    selected: Vec<EntityId>,
+    /// `ListView_GetSelectionMark`: the row a plain or Command click last chose.
+    mark: Option<EntityId>,
+    /// The two groups' collapsed state (`LVGS_COLLAPSIBLE`, vfslv:61-75).
+    collapsed: [bool; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -100,10 +123,18 @@ impl DocumentListPanel {
         let mut subscriptions = Vec::new();
         if let Some(workspace) = workspace.upgrade() {
             // Opening, closing, renaming and switching documents redraw the list (the
-            // `_pDocumentListPanel` calls in Notepad_plus.cpp and NppNotification.cpp).
-            subscriptions.push(cx.subscribe(&workspace, |_, _, _: &workspace::Event, cx| {
-                cx.notify();
-            }));
+            // `_pDocumentListPanel` calls in Notepad_plus.cpp and NppNotification.cpp); a new
+            // current document is selected alone (`activateItem`, vfslv:319-335).
+            subscriptions.push(cx.subscribe(
+                &workspace,
+                |panel, _, event: &workspace::Event, cx| {
+                    if matches!(event, workspace::Event::ActiveItemChanged) {
+                        panel.selected.clear();
+                        panel.mark = None;
+                    }
+                    cx.notify();
+                },
+            ));
         }
         Self {
             workspace,
@@ -111,13 +142,16 @@ impl DocumentListPanel {
             sort: Sort::default(),
             menu: None,
             position: DockPosition::Left,
+            selected: Vec::new(),
+            mark: None,
+            collapsed: [false; 2],
             _subscriptions: subscriptions,
         }
     }
 
     /// `getTaskListInfo` (Notepad_plus.cpp:6018-6042): the active view's tabs in order, then the
     /// other views'. Each row is built from the document's full path, or its tab title when it
-    /// has none, and carries its tab's colour (`TaskLstFnStatus::_docColor`).
+    /// has none, and carries its tab's colour (`TaskLstFnStatus::_docColor`) and its status.
     fn entries(&self, cx: &App) -> Vec<Entry> {
         let Some(workspace) = self.workspace.upgrade() else {
             return Vec::new();
@@ -137,20 +171,37 @@ impl DocumentListPanel {
             let pane_ref = pane.read(cx);
             let active = pane_ref.active_item().map(|item| item.item_id());
             for item in pane_ref.items() {
-                let path = item.act_as::<Editor>(cx).and_then(|editor| {
-                    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-                    let buffer = buffer.read(cx);
-                    Some(buffer.file()?.as_local()?.abs_path(cx))
-                });
-                let full = path.map_or_else(
-                    || item.tab_content_text(0, cx).to_string(),
-                    |path| path.to_string_lossy().into_owned(),
+                let buffer = item
+                    .act_as::<Editor>(cx)
+                    .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+                let path = buffer
+                    .as_ref()
+                    .and_then(|buffer| Some(buffer.read(cx).file()?.as_local()?.abs_path(cx)));
+                let title = || item.tab_content_text(0, cx).to_string();
+                let full = path
+                    .as_ref()
+                    .map_or_else(title, |path| path.to_string_lossy().into_owned());
+                let file_name = path
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map_or_else(title, |name| name.to_string_lossy().into_owned());
+                let status = dl::status(
+                    buffer
+                        .as_ref()
+                        .is_some_and(|buffer| crate::commands::monitored(buffer.entity_id(), cx)),
+                    buffer.as_ref().is_some_and(|buffer| {
+                        buffer.read(cx).capability() != language::Capability::ReadWrite
+                    }),
+                    item.is_dirty(cx),
                 );
                 entries.push(Entry {
                     view: usize::from(Some(&pane) != main.as_ref()),
                     pane: pane.downgrade(),
                     item: item.item_id(),
                     row: dl::row(&full),
+                    full,
+                    file_name,
+                    status,
                     current: pane == active_pane && active == Some(item.item_id()),
                     colour: crate::commands::tab_colours::individual(item.item_id(), false, cx),
                 });
@@ -185,7 +236,76 @@ impl DocumentListPanel {
             .collect()
     }
 
-    /// `activateDoc` (vfs:603-619): a click shows that document in its view.
+    /// What the list draws: with groups, each group's header (`LVGS_COLLAPSIBLE`,
+    /// vfslv:61-75) and, unless it is folded, its rows; without, the rows alone.
+    fn listed(&self, entries: Vec<Entry>, columns: Columns) -> Vec<Listed> {
+        let mut listed = Vec::new();
+        let mut last = None;
+        for entry in entries {
+            let group = entry.view.min(1);
+            if columns.groups {
+                if last != Some(group) {
+                    listed.push(Listed::Group(group));
+                    last = Some(group);
+                }
+                if self.collapsed[group] {
+                    continue;
+                }
+            }
+            listed.push(Listed::Row(entry));
+        }
+        listed
+    }
+
+    /// The selected rows in the list's order: the current document's when none was chosen.
+    fn selection(&self, shown: &[Entry]) -> Vec<Entry> {
+        shown
+            .iter()
+            .filter(|entry| {
+                if self.selected.is_empty() {
+                    entry.current
+                } else {
+                    self.selected.contains(&entry.item)
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// `NM_CLICK` (vfs:362-381): a plain click selects the row alone and switches to its
+    /// document; with Command or Shift (Notepad++'s Ctrl and Shift) it changes the selection
+    /// only.
+    fn click(
+        &mut self,
+        entry: &Entry,
+        toggle: bool,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.shown(cx);
+        let order: Vec<EntityId> = shown.iter().map(|entry| entry.item).collect();
+        let selected: Vec<EntityId> = self
+            .selection(&shown)
+            .iter()
+            .map(|entry| entry.item)
+            .collect();
+        let mark = self.mark.or_else(|| {
+            shown
+                .iter()
+                .find(|entry| entry.current)
+                .map(|entry| entry.item)
+        });
+        let (selected, mark) = dl::click(&order, &selected, mark, entry.item, toggle, extend);
+        if !toggle && !extend {
+            self.activate(entry, window, cx);
+        }
+        self.selected = selected;
+        self.mark = mark;
+        cx.notify();
+    }
+
+    /// `activateDoc` (vfs:603-619): shows that document in its view.
     fn activate(&self, entry: &Entry, window: &mut Window, cx: &mut App) {
         let Some(pane) = entry.pane.upgrade() else {
             return;
@@ -206,6 +326,18 @@ impl DocumentListPanel {
         });
     }
 
+    /// `VK_RETURN` (vfs:473-488): Enter switches to the selection mark's document.
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shown(cx);
+        let entry = match self.mark {
+            Some(mark) => shown.iter().find(|entry| entry.item == mark),
+            None => shown.iter().find(|entry| entry.current),
+        };
+        if let Some(entry) = entry.cloned() {
+            self.activate(&entry, window, cx);
+        }
+    }
+
     /// `closeDoc` (vfs:621-631): closes that document as its tab's Close does, asking about
     /// unsaved changes.
     fn close(entry: &Entry, window: &mut Window, cx: &mut App) {
@@ -218,8 +350,57 @@ impl DocumentListPanel {
         });
     }
 
-    /// A right click switches to the document, then shows the tab context menu (vfs:383-420,
-    /// NppNotification.cpp:1026-1112); Tessera's menu has its first entry, Close.
+    /// `IDM_DOCLIST_FILESCLOSE` and `IDM_DOCLIST_FILESCLOSEOTHERS` (`NppCommands.cpp:366-380`):
+    /// `fileCloseAllGiven` of the selected rows, or of the others, in the list's order.
+    fn close_rows(&mut self, others: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shown(cx);
+        let chosen: Vec<EntityId> = self
+            .selection(&shown)
+            .iter()
+            .map(|entry| entry.item)
+            .collect();
+        let tabs: Vec<crate::commands::close::Tab> = shown
+            .iter()
+            .filter(|entry| chosen.contains(&entry.item) != others)
+            .filter_map(|entry| {
+                let pane = entry.pane.upgrade()?;
+                let item = pane
+                    .read(cx)
+                    .items()
+                    .find(|item| item.item_id() == entry.item)?
+                    .boxed_clone();
+                Some((pane, item))
+            })
+            .collect();
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let project = workspace.read(cx).project().clone();
+        crate::commands::close::close_given(tabs, project, window, cx);
+        self.selected.clear();
+        self.mark = None;
+    }
+
+    /// `IDM_DOCLIST_COPYNAMES` and `IDM_DOCLIST_COPYPATHS` (`NppCommands.cpp:382-392`): the
+    /// selected rows' file names or full paths, through `buf2Clipboard`.
+    fn copy_rows(&mut self, paths: bool, cx: &mut Context<Self>) {
+        let shown = self.shown(cx);
+        let rows = self.selection(&shown);
+        let text = dl::clipboard_text(rows.iter().map(|entry| {
+            if paths {
+                entry.full.as_str()
+            } else {
+                entry.file_name.as_str()
+            }
+        }));
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// `NM_RCLICK` (vfs:383-420, NppNotification.cpp:1062-1151): a right click on a row outside
+    /// the selection selects it alone; with one row selected it switches to that document and
+    /// shows the tab's context menu (VIEW-TABCM-1), with several the multi-file menu.
     fn deploy_menu(
         &mut self,
         entry: Entry,
@@ -227,12 +408,60 @@ impl DocumentListPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate(&entry, window, cx);
-        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
-            menu.entry("Close", None, move |window, cx| {
-                Self::close(&entry, window, cx)
+        let shown = self.shown(cx);
+        if !self
+            .selection(&shown)
+            .iter()
+            .any(|row| row.item == entry.item)
+        {
+            self.selected = vec![entry.item];
+            self.mark = Some(entry.item);
+        }
+        let menu = if self.selection(&shown).len() > 1 {
+            let panel = cx.entity().downgrade();
+            ContextMenu::build(window, cx, move |menu, _, _| {
+                let item =
+                    |menu: ContextMenu,
+                     label: &'static str,
+                     run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                        let panel = panel.clone();
+                        menu.entry(label, None, move |window, cx| {
+                            panel.update(cx, |panel, cx| run(panel, window, cx)).ok();
+                        })
+                    };
+                let menu = item(menu, "Close Selected files", |p, w, cx| {
+                    p.close_rows(false, w, cx)
+                });
+                let menu = item(menu, "Close Other files", |p, w, cx| {
+                    p.close_rows(true, w, cx)
+                });
+                let menu = item(menu, "Copy Selected Names", |p, _, cx| {
+                    p.copy_rows(false, cx)
+                });
+                item(menu, "Copy Selected Pathnames", |p, _, cx| {
+                    p.copy_rows(true, cx)
+                })
             })
-        });
+        } else {
+            self.activate(&entry, window, cx);
+            let Some(pane) = entry.pane.upgrade() else {
+                return;
+            };
+            let Some(ix) = pane
+                .read(cx)
+                .items()
+                .position(|item| item.item_id() == entry.item)
+            else {
+                return;
+            };
+            let Some(build) = cx
+                .try_global::<workspace::TabMenu>()
+                .map(|menu| menu.0.clone())
+            else {
+                return;
+            };
+            build(pane, ix, window, cx)
+        };
         window.focus(&menu.focus_handle(cx), cx);
         let dismissed = cx.subscribe(&menu, |panel, _, _: &DismissEvent, cx| {
             panel.menu = None;
@@ -278,6 +507,17 @@ fn cell(text: String, column: Column, columns: Columns) -> Div {
     cell.child(Label::new(text).size(LabelSize::Small).truncate())
 }
 
+/// The row's icon (vfslv:247): Notepad++'s saved, unsaved, read-only and monitored images.
+fn status_icon(status: Status) -> Icon {
+    let (name, color) = match status {
+        Status::Saved => (IconName::File, Color::Muted),
+        Status::Unsaved => (IconName::Circle, Color::Modified),
+        Status::ReadOnly => (IconName::FileLock, Color::Muted),
+        Status::Monitored => (IconName::Eye, Color::Accent),
+    };
+    Icon::new(name).size(IconSize::XSmall).color(color)
+}
+
 impl EventEmitter<PanelEvent> for DocumentListPanel {}
 
 impl Focusable for DocumentListPanel {
@@ -288,14 +528,101 @@ impl Focusable for DocumentListPanel {
 
 impl Render for DocumentListPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = cx.theme().colors().element_selected;
+        let selected_bg = cx.theme().colors().element_selected;
         let focus = cx.theme().colors().border_focused;
         let entries = self.shown(cx);
+        let chosen: Vec<EntityId> = self
+            .selection(&entries)
+            .iter()
+            .map(|entry| entry.item)
+            .collect();
         let columns = Columns::read(cx);
         let border = cx.theme().colors().border;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (ix, listed) in self.listed(entries, columns).into_iter().enumerate() {
+            let entry = match listed {
+                Listed::Group(group) => {
+                    let chevron = if self.collapsed[group] {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    };
+                    rows.push(
+                        h_flex()
+                            .id(("dl-group", group))
+                            .when(ix > 0, |this| this.border_t_1().border_color(border))
+                            .child(
+                                Icon::new(chevron)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.collapsed[group] = !panel.collapsed[group];
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+                Listed::Row(entry) => entry,
+            };
+            let (click, middle, right) = (entry.clone(), entry.clone(), entry.clone());
+            let tip = entry.full.clone();
+            let is_selected = chosen.contains(&entry.item);
+            rows.push(
+                h_flex()
+                    .id(("dl-row", ix))
+                    .gap_2()
+                    // vfs:169-205: a tab colour fills the row, a selected one too, which keeps
+                    // its focus frame.
+                    .when(is_selected, |this| this.bg(selected_bg))
+                    .when_some(entry.colour, |this, colour| {
+                        this.bg(colour)
+                            .when(is_selected, |this| this.border_1().border_color(focus))
+                    })
+                    .child(status_icon(entry.status))
+                    .child(cell(entry.row.name, Column::Name, columns))
+                    .when(columns.ext.is_some(), |this| {
+                        this.child(cell(entry.row.ext.clone(), Column::Ext, columns))
+                    })
+                    .when(columns.path.is_some(), |this| {
+                        this.child(cell(entry.row.path.clone(), Column::Path, columns))
+                    })
+                    // `LVN_GETINFOTIP` (vfs:422-431): the full path.
+                    .tooltip(Tooltip::text(tip))
+                    .on_click(
+                        cx.listener(move |panel, event: &gpui::ClickEvent, window, cx| {
+                            let modifiers = event.modifiers();
+                            panel.click(&click, modifiers.platform, modifiers.shift, window, cx);
+                        }),
+                    )
+                    // vfs:305-333: a middle click closes the document.
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |_, _, window, cx| {
+                            Self::close(&middle, window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |panel, event: &gpui::MouseDownEvent, window, cx| {
+                            panel.deploy_menu(right.clone(), event.position, window, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
         v_flex()
             .key_context("DocumentList")
             .track_focus(&self.focus)
+            .on_key_down(
+                cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                        panel.enter(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .size_full()
             .p_2()
             .gap_1()
@@ -315,53 +642,25 @@ impl Render for DocumentListPanel {
                     .id("dl-rows")
                     .flex_1()
                     .overflow_y_scroll()
-                    .children(entries.iter().cloned().enumerate().map(|(ix, entry)| {
-                        let (click, middle, right) = (entry.clone(), entry.clone(), entry.clone());
-                        // The sub view's group starts under a rule (the list view's group header).
-                        let starts_group =
-                            columns.groups && ix > 0 && entries[ix - 1].view != entry.view;
-                        h_flex()
-                            .id(("dl-row", ix))
-                            .gap_2()
-                            .when(starts_group, |this| this.border_t_1().border_color(border))
-                            // vfs:169-205: a tab colour fills the row, the current one too,
-                            // which keeps its focus frame.
-                            .when(entry.current, |this| this.bg(selected))
-                            .when_some(entry.colour, |this, colour| {
-                                this.bg(colour)
-                                    .when(entry.current, |this| this.border_1().border_color(focus))
-                            })
-                            .child(cell(entry.row.name, Column::Name, columns))
-                            .when(columns.ext.is_some(), |this| {
-                                this.child(cell(entry.row.ext.clone(), Column::Ext, columns))
-                            })
-                            .when(columns.path.is_some(), |this| {
-                                this.child(cell(entry.row.path.clone(), Column::Path, columns))
-                            })
-                            .on_click(cx.listener(move |panel, _, window, cx| {
-                                panel.activate(&click, window, cx);
-                            }))
-                            // vfs:305-333: a middle click closes the document.
-                            .on_mouse_up(
-                                MouseButton::Middle,
-                                cx.listener(move |_, _, window, cx| {
-                                    Self::close(&middle, window, cx);
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(
-                                    move |panel, event: &gpui::MouseDownEvent, window, cx| {
-                                        panel.deploy_menu(
-                                            right.clone(),
-                                            event.position,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ),
-                            )
-                    })),
+                    .children(rows)
+                    // `NM_DBLCLK` on no item (vfs:351-360): a new document.
+                    .child(
+                        div()
+                            .id("dl-empty")
+                            .flex_1()
+                            .min_h(px(24.))
+                            .debug_selector(|| "dl-empty".into())
+                            .on_click(|event, window, cx| {
+                                if event.click_count() >= 2 {
+                                    window.dispatch_action(
+                                        Box::new(crate::menus::NppCommand {
+                                            id: super::command("IDM_FILE_NEW"),
+                                        }),
+                                        cx,
+                                    );
+                                }
+                            }),
+                    ),
             )
             .children(self.menu.as_ref().map(|menu| {
                 deferred(anchored().position(menu.position).child(menu.menu.clone()))
@@ -686,5 +985,229 @@ mod tests {
             listed.iter().all(|(.., colour)| colour.is_none()),
             "{listed:?}"
         );
+    }
+
+    fn panel_of(
+        workspace: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<DocumentListPanel> {
+        workspace
+            .read_with(cx, |w, cx| w.panel::<DocumentListPanel>(cx))
+            .expect("the panel is registered")
+    }
+
+    fn active_index(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> usize {
+        workspace.read_with(cx, |w, cx| w.active_pane().read(cx).active_item_index())
+    }
+
+    /// DL-ICON-1, DL-TIP-1 and DL-GROUP-1: each row carries its document's status (vfslv:247)
+    /// and full path (`LVN_GETINFOTIP`, vfs:422-431); a group's header folds its rows
+    /// (`LVGS_COLLAPSIBLE`, vfslv:61-75).
+    #[gpui::test]
+    async fn rows_show_their_status_and_path_and_a_group_folds(cx: &mut gpui::TestAppContext) {
+        let (_folder, folder_path, window, workspace) = window_with_two_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let panel = panel_of(&workspace, cx);
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .shown(cx)
+                    .into_iter()
+                    .map(|e| (e.row.name, e.full, e.status, e.current))
+                    .collect::<Vec<_>>()
+            })
+        };
+        for (name, full, status, _) in rows(cx) {
+            let ext = if name == "zeta" { "rs" } else { "txt" };
+            let expected = folder_path.join(format!("{name}.{ext}"));
+            assert_eq!(full, expected.to_string_lossy());
+            assert_eq!(status, Status::Saved);
+        }
+        let editor = workspace
+            .read_with(cx, |w, cx| w.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        editor.update_in(cx, |editor, window, cx| editor.insert("x", window, cx));
+        cx.run_until_parked();
+        let listed = rows(cx);
+        let current = listed.iter().find(|row| row.3).expect("a current row");
+        assert_eq!(current.2, Status::Unsaved, "{listed:?}");
+
+        let shape = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .listed(panel.shown(cx), Columns::read(cx))
+                    .into_iter()
+                    .map(|line| match line {
+                        Listed::Group(group) => format!("group {group}"),
+                        Listed::Row(entry) => entry.row.name,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(shape(cx).len(), 3, "{:?}", shape(cx));
+        assert_eq!(shape(cx)[0], "group 0");
+        panel.update(cx, |panel, _| panel.collapsed[0] = true);
+        assert_eq!(shape(cx), ["group 0"]);
+    }
+
+    /// DL-SEL-1 and DL-MENU-2: a Command click adds a row without switching to it; a right click
+    /// on the selection shows Close Selected files, Close Other files, Copy Selected Names and
+    /// Copy Selected Pathnames (NppNotification.cpp:1066-1082), which act on the selected rows.
+    #[gpui::test]
+    async fn several_rows_select_and_the_multi_file_menu_acts_on_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, _path, window, workspace) = window_with_two_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let panel = panel_of(&workspace, cx);
+        let before = active_index(&workspace, cx);
+        let other = panel.read_with(cx, |p, cx| {
+            p.shown(cx)
+                .into_iter()
+                .find(|e| !e.current)
+                .expect("a second row")
+        });
+        panel.update_in(cx, |p, window, cx| p.click(&other, true, false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(active_index(&workspace, cx), before, "no switch");
+        let fulls = panel.read_with(cx, |p, cx| {
+            let shown = p.shown(cx);
+            p.selection(&shown)
+                .into_iter()
+                .map(|e| e.full)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(fulls.len(), 2);
+
+        let choose = |nth: usize, cx: &mut gpui::VisualTestContext| {
+            panel.update_in(cx, |p, window, cx| {
+                p.deploy_menu(other.clone(), Point::default(), window, cx)
+            });
+            cx.run_until_parked();
+            let menu = panel
+                .read_with(cx, |p, _| p.menu.as_ref().map(|m| m.menu.clone()))
+                .expect("the menu is shown");
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_first(&menu::SelectFirst, window, cx);
+                for _ in 0..nth {
+                    menu.select_next(&menu::SelectNext, window, cx);
+                }
+                menu.confirm(&menu::Confirm, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        choose(3, cx);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(
+            copied.as_deref(),
+            Some(dl::clipboard_text(fulls.iter().map(String::as_str)).as_str())
+        );
+        assert_eq!(
+            active_index(&workspace, cx),
+            before,
+            "the menu switched nothing"
+        );
+        let listed: Vec<EntityId> = panel.read_with(cx, |p, cx| {
+            p.shown(cx).into_iter().map(|e| e.item).collect()
+        });
+        choose(0, cx);
+        let left: Vec<String> = panel.read_with(cx, |p, cx| {
+            p.shown(cx)
+                .into_iter()
+                .filter(|e| listed.contains(&e.item))
+                .map(|e| e.full)
+                .collect()
+        });
+        assert_eq!(left, Vec::<String>::new(), "both selected documents closed");
+    }
+
+    /// DL-MENU-1, DL-KEY-1 and DL-NEW-1: one row's right click shows the tab's whole context
+    /// menu; Enter switches to the selection mark's document (vfs:473-488); a double click on the
+    /// empty area opens a new document (vfs:351-360).
+    #[gpui::test]
+    async fn one_row_has_the_tab_menu_enter_switches_and_the_empty_area_opens_a_document(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, _path, window, workspace) = window_with_two_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let id = command("IDM_VIEW_DOCLIST");
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+        });
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx);
+        let before = active_index(&workspace, cx);
+        let other = panel.read_with(cx, |p, cx| {
+            p.shown(cx)
+                .into_iter()
+                .find(|e| !e.current)
+                .expect("a second row")
+        });
+
+        panel.update_in(cx, |p, window, cx| {
+            p.deploy_menu(other.clone(), Point::default(), window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Save As...").is_some(),
+            "the tab's menu"
+        );
+        assert_ne!(
+            active_index(&workspace, cx),
+            before,
+            "the right click switched"
+        );
+        cx.update(|window, cx| window.dispatch_action(Box::new(menu::Cancel), cx));
+        cx.run_until_parked();
+
+        // A Command click marks the first document's row; Enter switches back to it.
+        let first = panel.read_with(cx, |p, cx| {
+            p.shown(cx)
+                .into_iter()
+                .find(|e| !e.current)
+                .expect("the first row")
+        });
+        panel.update_in(cx, |p, window, cx| {
+            p.click(&first, true, false, window, cx);
+            window.focus(&p.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        assert_ne!(active_index(&workspace, cx), before);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(active_index(&workspace, cx), before, "Enter switched");
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let empty = cx
+            .debug_bounds("dl-empty")
+            .expect("the empty area is drawn")
+            .center();
+        for button in [true, false] {
+            if button {
+                cx.simulate_event(gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: empty,
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 2,
+                    first_mouse: false,
+                });
+            } else {
+                cx.simulate_event(gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: empty,
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 2,
+                });
+            }
+        }
+        cx.run_until_parked();
+        let open = workspace.read_with(cx, |w, cx| {
+            w.panes()
+                .iter()
+                .map(|pane| pane.read(cx).items_len())
+                .sum::<usize>()
+        });
+        assert_eq!(open, 3, "a new document");
     }
 }

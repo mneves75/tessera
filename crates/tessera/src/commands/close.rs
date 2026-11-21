@@ -220,6 +220,24 @@ pub(crate) fn close_tab(
         .detach_and_log_err(cx);
 }
 
+/// `fileCloseAllGiven` (`NppIO.cpp:1383-1458`) of `tabs`, in their order: the Document List's
+/// Close Selected and Close Other files (`IDM_DOCLIST_FILESCLOSE…`, `NppCommands.cpp:366-380`).
+pub(crate) fn close_given(
+    tabs: Vec<Tab>,
+    project: Entity<project::Project>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let plan = Plan {
+        asked: tabs,
+        closes: Vec::new(),
+        given: true,
+    };
+    window
+        .spawn(cx, async move |cx| close(plan, project, cx).await)
+        .detach_and_log_err(cx);
+}
+
 /// `fileClose` of one tab (`NppIO.cpp:1139-1185`): an unsaved document asks `doSaveOrNot`'s
 /// question unless another view shows it too (VIEW-CLOSE-1 rule 1), and the tab closes only on
 /// Yes with the save done, or on No. A pinned tab closes too: `fileClose` has no pin check.
@@ -302,7 +320,7 @@ async fn close(
     Ok(())
 }
 
-type Tab = (Entity<Pane>, Box<dyn ItemHandle>);
+pub(crate) type Tab = (Entity<Pane>, Box<dyn ItemHandle>);
 
 /// The answers so far of one question sequence (`noSaveToAll`, `saveToAll`), and the tabs whose
 /// unsaved documents `getNbDirtyBuffers` counts (`NppIO.cpp:1270`).

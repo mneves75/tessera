@@ -133,3 +133,72 @@ fn compare(a: &str, b: &str) -> Ordering {
         .cmp(&b.to_lowercase())
         .then_with(|| b.cmp(a))
 }
+
+/// A row's icon (`setItemIconStatus`, vfslv:247; `add`, vfslv:348): monitored first, then
+/// read-only, then unsaved, else saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Saved,
+    Unsaved,
+    ReadOnly,
+    Monitored,
+}
+
+/// `isMonitoringOn() ? 3 : (isReadOnly() ? 2 : (isDirty() ? 1 : 0))` (vfslv:247).
+#[must_use]
+pub fn status(monitored: bool, read_only: bool, dirty: bool) -> Status {
+    if monitored {
+        Status::Monitored
+    } else if read_only {
+        Status::ReadOnly
+    } else if dirty {
+        Status::Unsaved
+    } else {
+        Status::Saved
+    }
+}
+
+/// A click on row `clicked` of a multi-selection list view (the list has no `LVS_SINGLESEL`,
+/// vfslv:36-39): plain, it selects that row alone; with Command (Ctrl on Windows) it toggles that
+/// row; with Shift it selects the rows from the mark to it, in `order`. Plain and toggling clicks
+/// move the mark (`ListView_GetSelectionMark`); a Shift click keeps it. Returns the selection, in
+/// `order`, and the mark.
+#[must_use]
+pub fn click<T: Copy + PartialEq>(
+    order: &[T],
+    selected: &[T],
+    mark: Option<T>,
+    clicked: T,
+    toggle: bool,
+    extend: bool,
+) -> (Vec<T>, Option<T>) {
+    let position = |row: T| order.iter().position(|other| *other == row);
+    if extend && let (Some(from), Some(to)) = (mark.and_then(position), position(clicked)) {
+        let (low, high) = (from.min(to), from.max(to));
+        return (order[low..=high].to_vec(), mark);
+    }
+    if toggle {
+        let mut rows: Vec<T> = order
+            .iter()
+            .copied()
+            .filter(|row| selected.contains(row) != (*row == clicked))
+            .collect();
+        rows.retain(|row| position(*row).is_some());
+        return (rows, Some(clicked));
+    }
+    (vec![clicked], Some(clicked))
+}
+
+/// `buf2Clipboard` (`MISC/Common/Common.cpp:1061-1080`): each name followed by CR LF, an empty
+/// name adding nothing until the text has some.
+#[must_use]
+pub fn clipboard_text<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    for name in names {
+        text.push_str(name);
+        if !text.is_empty() && !text.ends_with("\r\n") {
+            text.push_str("\r\n");
+        }
+    }
+    text
+}

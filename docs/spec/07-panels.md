@@ -55,8 +55,16 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 | DL-ROW-1 | A row's name is the file name without its extension (`PathFindFileName`, `PathRemoveExtension`), its extension keeps the dot (`PathFindExtension`: the last `.` with no space after it; a leading dot starts the extension), its path is the folder with its trailing separator (`_wsplitpath_s` drive and dir); an untitled document has a name only | vfslv:139-170 | `a_row_splits_name_extension_and_folder_as_the_shell_does` |
 | DL-ROW-2 | The rows are the active view's tabs in order, then the other view's | `src/Notepad_plus.cpp:6018-6042` | `the_document_list_lists_switches_sorts_closes_and_hides` |
 | DL-SORT-1 | A header click on another column sorts it up; on the same column it cycles up, down, and the list's own order; up compares the column's text (`lstrcmp`), down reverses it | vfs:41-56, :434-448, :633-669 | `a_header_click_cycles_up_down_and_the_lists_own_order` |
-| DL-PANEL-1 | View > Document List (`IDM_VIEW_DOCLIST`) shows the panel or hides it; the current document's row is selected; a click switches to the document; a middle click closes it; a right click switches to it and shows the tab context menu, whose Close closes it, asking about unsaved changes as the tab's Close does | `src/NppCommands.cpp:1146-1166`, vfs:305-333, :362-420, :603-631, `src/NppNotification.cpp:1026-1112` | `the_document_list_lists_switches_sorts_closes_and_hides` |
+| DL-PANEL-1 | View > Document List (`IDM_VIEW_DOCLIST`) shows the panel or hides it; the current document's row is selected; a click switches to the document; a middle click closes it, asking about unsaved changes as the tab's Close does | `src/NppCommands.cpp:1146-1166`, vfs:305-333, :362-420, :603-631, `src/NppNotification.cpp:1026-1112` | `the_document_list_lists_switches_sorts_closes_and_hides` |
 | DL-PANEL-2 | `config.xml`'s `MISC` options set the columns: `fileSwitcherWithoutExtColumn` (default `no`) and `fileSwitcherWithoutPathColumn` (default `yes`) hide Ext. and Path, `fileSwitcherExtWidth` and `fileSwitcherPathWidth` (50) are their widths in points, Name takes the rest. Unless `fileSwitcherNoGroups` is `yes`, rows group by view, the main view's (the first pane) first and the sub view's under a rule, each sorted on its own; flat, the active view's come first | `WinControls/VerticalFileSwitcher/VerticalFileSwitcherListView.cpp:60-75`, `:99-129`, `:157` | `the_misc_options_set_the_columns_and_groups` |
+| DL-ICON-1 | A row starts with its document's icon: monitored, else read-only, else unsaved, else saved | vfslv:247, :348 | `a_rows_icon_is_monitored_then_read_only_then_unsaved`, `rows_show_their_status_and_path_and_a_group_folds` |
+| DL-TIP-1 | A row's tooltip is the document's full path, or an untitled document's name | vfs:422-431 | `rows_show_their_status_and_path_and_a_group_folds` |
+| DL-GROUP-1 | With groups, each view's group opens with a header whose chevron folds and unfolds its rows | vfslv:61-75 (`LVGS_COLLAPSIBLE`) | same |
+| DL-SEL-1 | The list selects several rows: a plain click selects the row alone and switches to it; Command (Notepad++'s Ctrl) toggles a row and Shift selects from the selection mark to it, neither switching; a new current document is selected alone | vfs:362-381, vfslv:36-39, :319-335 | `clicks_select_one_toggle_or_extend_from_the_mark`, `several_rows_select_and_the_multi_file_menu_acts_on_them` |
+| DL-KEY-1 | Enter switches to the selection mark's document | vfs:473-488 | `one_row_has_the_tab_menu_enter_switches_and_the_empty_area_opens_a_document` |
+| DL-NEW-1 | A double click on the empty area opens a new document (`IDM_FILE_NEW`) | vfs:351-360 | same |
+| DL-MENU-1 | A right click on a row outside the selection selects it alone; with one row selected it switches to that document and shows the tab's whole context menu (VIEW-TABCM-1, `tabContextMenu.xml` or Notepad++'s built-in one) | vfs:383-420, `src/NppNotification.cpp:1062-1151` | same, `the_document_list_lists_switches_sorts_closes_and_hides` |
+| DL-MENU-2 | With several rows selected the menu is Close Selected files, Close Other files, Copy Selected Names and Copy Selected Pathnames: the closes are `fileCloseAllGiven` of the selected rows or of the others, in the list's order, asking about unsaved ones; the copies put each file name or full path on the clipboard followed by CR LF (`buf2Clipboard`) | `src/NppNotification.cpp:1066-1082`, `src/NppCommands.cpp:366-392`, `src/MISC/Common/Common.cpp:1061-1080` | `several_rows_select_and_the_multi_file_menu_acts_on_them`, `copied_names_end_with_crlf` |
 | DL-COLOUR-1 | A row whose tab holds a colour (VIEW-TABCOL-1) is filled across its columns with that colour as an inactive tab shows it (`getIndividualTabColor(.., false)`), the current row too, which keeps a focus frame; Apply Color and Remove Color redraw the row at once | vfs:169-205, vfslv:272-292, `src/NppCommands.cpp:1307-1325` | `a_coloured_tab_fills_its_row` |
 
 ### Deviations
@@ -66,11 +74,10 @@ exception is the parse itself, checked against Notepad++'s own expected results 
   toggles of the header's context menu are not built; Preferences sets them.
 - **Sort order** approximates `lstrcmp`'s word sort: case-insensitive, lowercase first on a tie.
   The `MAX_PATH` text buffers of `ListViewCompareProc` are not modeled.
-- **Context menu** has Close only, not the rest of the tab menu; the multi-selection menu
-  (`IDM_DOCLIST_FILESCLOSE` and the others) is absent because rows select one at a time.
-- Not yet: the status icons (saved, unsaved, read-only, monitored, vfslv:247), collapsible groups,
-  double-click on the empty area opening a new document (vfs:351-360), Enter on a row, the
-  path tooltip.
+- **Icons** are Zed's (file, dot, lock, eye), not Notepad++'s bitmaps; arrow keys do not move
+  the selection (a list view's own keys).
+- **Groups** fold only by their chevron; the empty-area menu of column and group toggles
+  (`_hGlobalMenu`, vfs:512-520) is not built.
 
 ## Document Map
 

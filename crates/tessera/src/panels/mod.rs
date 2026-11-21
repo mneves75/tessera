@@ -164,8 +164,7 @@ pub(crate) fn is_shown<T: Panel>(workspace: &Workspace, cx: &gpui::App) -> bool 
     })
 }
 
-/// The menu command named `name`, for the panels' tests.
-#[cfg(test)]
+/// The menu command named `name`.
 pub(crate) fn command(name: &str) -> npp_core::menu::CommandId {
     use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
     fn find(entries: &'static [MenuEntry], name: &str) -> Option<CommandId> {
