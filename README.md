@@ -2,29 +2,79 @@
 
 A native macOS text editor compatible with Notepad++ v8.9.9 (working name; GPL-3).
 
-Since 0.3.0 Tessera is a Rust app built on [Zed](https://github.com/zed-industries/zed)'s editor and
-workspace crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and AI requests through
-[pi](https://pi.dev). It aims to read and write Notepad++'s settings, themes, user-defined
-languages, shortcuts and sessions, and to behave the same way when you edit, search and convert
-encodings.
+Tessera is a Rust app built on [Zed](https://github.com/zed-industries/zed)'s editor and workspace
+crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and AI requests through
+[pi](https://pi.dev). It reads and writes Notepad++'s settings, themes, user-defined languages,
+shortcuts, macros and sessions, and edits, searches and converts encodings as Notepad++ does.
 
-Status: 0.4.0 adds the first command wave (191 of Notepad++'s 480 commands performed) to 0.3.0's
-walking skeleton (M0): open, edit and save through an atomic writer that
-never writes in place, Notepad++'s full menu bar (commands not yet performed are shown disabled;
-[command-coverage.md](docs/spec/command-coverage.md) counts them), line ending and encoding in the
-status bar, and *Plugins > AI > Ask pi…*. Nothing reaches the network unless you ask pi. Encodings
-and line endings at Notepad++ parity are next (M1). See the [changelog](CHANGELOG.md) and the
-[roadmap](docs/spec/15-roadmap.md).
+## What it does today (0.4.0, unreleased)
 
-The Swift build (0.2.x, Scintilla and Notepad++'s own engine) is archived in
-[archive/swift/](archive/swift/) and still builds there.
+- **Commands:** 475 of Notepad++'s 480 main-menu commands are performed (59 by a Zed action, 416
+  by Tessera code that follows Notepad++'s source). The other 5 are shown disabled with their
+  reasons: View in IE, Text Direction RTL and LTR, and the updater's two items
+  ([command-coverage.md](docs/spec/command-coverage.md)).
+- **`config.xml`:** all 309 fields are read and written at v8.9.9's layout; 229 change what
+  Tessera does, 38 have no meaning on macOS, and 33 are kept with no effect yet
+  ([02-formats/config.md](docs/spec/02-formats/config.md)).
+- **Files:** saves go through an atomic writer that never writes in place and is bound to the
+  file that was read. Notepad++'s 46 code pages, its encoding detection, and CR-only or mixed
+  line endings are kept byte for byte. Sessions, snapshots (off by default), backups,
+  external-change questions and large-file mode follow Notepad++.
+- **Editing and search:** Notepad++'s Find window, Find in Files and Projects with its Boost regex
+  code, marks, the results panel and the incremental bar; brace, tag and smart highlighting;
+  auto-completion; macros, Run commands and the Shortcut Mapper.
+- **Languages and panels:** every language in Notepad++'s `langs.model.xml` coloured by its
+  Lexilla, themes, the Style Configurator and user-defined languages; Function List, Document
+  List, Document Map, Folder as Workspace, Project Panels, Clipboard History and the Character
+  Panel; Preferences with its 24 pages, in any of Notepad++'s 95 nativeLang languages.
+- **Plugins** run out of process in a sandbox over a JSON-RPC protocol
+  ([ADR 0020](docs/adr/0020-out-of-process-plugins.md)); Windows plugin DLLs do not load.
+- **macOS:** `tessera-cli` drives the running app over a user-only socket; the AI panel asks pi,
+  and an opt-in agent mode lets pi read and propose edits to open documents
+  ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)).
+- Nothing reaches the network unless you ask pi or open a link.
+
+The [changelog](CHANGELOG.md) lists the changes and the known gaps; the
+[roadmap](docs/spec/15-roadmap.md) lists the milestones.
+
+## Build and check
+
+Requirements: rustup with Rust 1.98.1 (`rustup toolchain install 1.98.1`), Xcode's command line
+tools, macOS.
+
+```bash
+./build.sh            # release build of Tessera.app under ~/Library/Developer/Tessera/app
+./build.sh --debug    # debug build
+./build.sh --install  # also replace ~/Applications/Tessera.app
+./build.sh --open     # also launch it
+./init.sh             # every check: format, lints, tests, release build, generated tables,
+                      # vendored Zed, sign args, diff check; results in tests.json
+./init.sh --app       # also assemble Tessera.app
+./init.sh --print-plan
+```
+
+Homebrew's `cargo` and `rustc` ignore `rust-toolchain.toml`, and `rustup run` leaves `PATH` as it
+is. Both scripts source `tools/pinned_toolchain.zsh`, which puts the pinned toolchain's `rustc`,
+`cargo-clippy` and `rustfmt` first and stops with the install command when it is missing. To run
+cargo by hand, set the same environment as [AGENTS.md](AGENTS.md) shows. `TESSERA_BUILD_ROOT`
+moves the build products; the generated-table checks and Notepad++'s oracle tests need the
+Notepad++ v8.9.9 clone in the main checkout's `.scratch/upstream/npp`.
+
+## AI
+
+Install pi (`bun add -g @earendil-works/pi-coding-agent`, or npm) and set up a provider in pi.
+Tessera starts it on the first request with its tools off
+([ADR 0012](docs/adr/0012-pi-over-rpc.md)). `TESSERA_PI=<path>` picks a pi other than the one on
+your login shell's `PATH`.
+
+## More
 
 - Spec: [docs/spec/](docs/spec/), starting at [00-overview.md](docs/spec/00-overview.md)
 - Decisions: [docs/adr/](docs/adr/), the stack in [ADR 0011](docs/adr/0011-rust-on-zed.md)
-- Build: `./build.sh --open` (rustup with Rust 1.98.1, macOS 12+); every check: `./init.sh`
-- AI: install pi (`bun add -g @earendil-works/pi-coding-agent` or npm) and set up a provider in
-  pi; Tessera starts it on the first request with its tools off ([ADR 0012](docs/adr/0012-pi-over-rpc.md)).
-  `TESSERA_PI=<path>` picks a pi other than the one on your login shell's `PATH`
+- The Swift build (0.2.x, Scintilla and Notepad++'s own engine) is archived in
+  [archive/swift/](archive/swift/) and still builds there.
 
-Notepad++ is © Don Ho and contributors, GPL-3. Zed is © Zed Industries; the 119 Zed crates Tessera
-links are GPL-3.0-or-later or Apache-2.0 (two declare it only by a `LICENSE-GPL` file). pi is © Earendil Works and runs as a separate program.
+Notepad++ is © Don Ho and contributors, GPL-3. Zed is © Zed Industries; `Cargo.lock` lists 123
+Zed crates (116 from the v1.28.1 tag and 7 vendored copies), each GPL-3.0-or-later or Apache-2.0
+(two declare it only by a `LICENSE-GPL` file). pi is © Earendil Works and runs as a separate
+program.
