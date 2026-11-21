@@ -749,13 +749,6 @@ async fn a_reload_ends_the_session_approval_of_the_same_file(cx: &mut TestAppCon
     });
     let read = call(cx, "upper", "getText", json!({}));
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
-    let approved = cx.update(|_, cx| {
-        cx.global::<Plugins>()
-            .approved
-            .values()
-            .all(|paths| paths.is_empty())
-    });
-    assert!(approved, "the session approval ended with the reload");
     let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
     until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
     cx.simulate_prompt_answer("Deny");
@@ -763,7 +756,7 @@ async fn a_reload_ends_the_session_approval_of_the_same_file(cx: &mut TestAppCon
 }
 
 /// Final review 2, plugins (rule of 2026-11-20, ADR 0020): a save ends "Allow for this session"
-/// for the saved document's path.
+/// for the saved document's path: the plugin is refused and the next `openFile` asks again.
 #[gpui::test]
 async fn a_save_ends_the_session_approval(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper"], cx).await;
@@ -789,15 +782,12 @@ async fn a_save_ends_the_session_approval(cx: &mut TestAppContext) {
     until(cx, "the save", |cx| {
         buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
     });
-    let approved = cx.update(|_, cx| {
-        cx.global::<Plugins>()
-            .approved
-            .values()
-            .all(|paths| paths.is_empty())
-    });
-    assert!(approved, "the session approval ended with the save");
     let read = call(cx, "upper", "getText", json!({}));
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Deny");
+    assert!(answered(cx, asked)["error"].is_string());
 }
 
 /// Writes `text` into the file at `path` in place (the same inode) and reloads `buffer` from it.
