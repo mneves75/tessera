@@ -11,12 +11,32 @@ crates/tessera   the app: our own main on Zed's workspace, editor, project and s
   ├─ menus.rs      Notepad++'s menu bar, IDM command → Zed action or Tessera handler
   ├─ fs.rs         TesseraFs: the buffer writer every document save reaches (ADR 0018), and
   │                Zed's raw Fs mutations confined to Tessera's data and temp folders
+  ├─ documents.rs  each document's Notepad++ format, binding, loads, reloads and saves (05, ADR 0018)
+  │   ├─ external_change.rs  VIEW-EXT-1: Tessera's own file checks and Notepad++'s questions
+  │   ├─ large_file.rs       VIEW-LARGE-1: the flag, its gates and the 2 GB question
+  │   └─ open_as.rs          FILE-OPEN-EXT-1: sessionExt and workspaceExt files
   ├─ lifecycle.rs  Tessera's close and quit sequence, session and snapshots (ADR 0015)
+  ├─ commands/     the Tessera handlers, one module per menu area (file, edit, view, search, …)
+  ├─ keymap.rs, user_shortcuts.rs, shortcut_mapper.rs  keys and shortcuts.xml (CMD-KEY-1)
+  ├─ highlight.rs, themes.rs, configurator.rs, udls.rs, udl_dialog/  Lexilla colours, themes,
+  │                the Style Configurator and user-defined languages (ADR 0017)
+  ├─ matching.rs, smart_highlight.rs, links.rs, edge.rs, edit_keys.rs, autocomplete.rs, marks.rs
+  │                brace and tag matching, smart highlighting, links, the edge, Notepad++'s
+  │                editing keys, auto-completion, marks (03-editing)
+  ├─ find_window.rs, find.rs, find_in_files.rs, results.rs, incremental.rs  search (04-search)
+  ├─ title.rs      the window title (VIEW-TITLE-1)
+  ├─ panels/       Function List, Document List, Document Map, Folder as Workspace, Projects,
+  │                Clipboard History, Character Panel (07-panels)
+  ├─ preferences.rs, preferences_dialog.rs, localization.rs  config.xml applied, the dialog,
+  │                nativeLang (08-preferences, 13-a11y-l10n)
   ├─ cli_server.rs the app side of tessera-cli's socket (MAC-CLI-1)
-  ├─ ai_panel.rs   the AI panel on pi_rpc
+  ├─ ai_panel.rs, agent.rs  the AI panel on pi_rpc and agent mode's policy (ADR 0012, 0021)
   └─ plugins.rs    the plugin host, Plugins menu and Plugins Admin on plugin_rpc (10-plugins)
 crates/npp_core  Notepad++ behavior as data and pure functions (menu and shortcut tables,
-                 formats, text operations, search semantics); no Zed, no GPUI
+                 formats, text operations, search semantics); no Zed, no GPUI. Among them:
+                 doc (formats, EOL), codepage, formats::{config, session, shortcuts, langs,
+                 stylers, context_menu}, search::{…, settings}, brace, xml_tags, smart_highlight,
+                 auto_insert, backup, large_file, tab_bar, file_state, url, function_list
 crates/safe_save the save writer of ENC-SAVE-1 (atomic, bound to the file that was read) and
                  the settings door (every settings read and write, bound)
 crates/pi_rpc    pi's RPC mode: one child process, JSONL, tools off
@@ -38,7 +58,13 @@ The pure crates build and test without Zed in seconds; the app crate takes about
   API; where Notepad++ behaves differently and the API cannot express it, the difference is a
   recorded deviation until a vendored patch is justified (ADR 0011). A patch is a vendored copy
   under `vendor/zed/<crate>` plus its `.patch`, rebuilt and checked by `tools/vendor_zed.py`
-  (ADR 0016, ADR 0018), with a row in `portability-ledger.csv`.
+  (ADR 0016, ADR 0018), with a row in `portability-ledger.csv`. Seven crates are vendored:
+  `paths` (Zed's state under Tessera's folder), `language` (a reload never drops typed text),
+  `project` (the buffer writer, and a git store that tracks no repository), `project_panel`
+  (Folder as Workspace moves, copies and creates nothing; `isFawSymlinkAllowed`), `ui` and
+  `workspace` (tab tints, the tab bar's settings, the window title) and `editor` (link finder
+  and bracket highlight off, the double-click and representation hooks, line-end marks, the wrap
+  symbol).
 - Notepad++ semantics live in `npp_core` with their `path:line` citations and tests, so they can
   be tested without a window and reused by the oracle (14-conformance).
 
@@ -48,8 +74,9 @@ The pure crates build and test without Zed in seconds; the app crate takes about
   encoding (with BOM) are buffer properties applied on save. This matches ADR 0006 (Tessera runs
   Notepad++'s UTF-8-system-code-page branches): a file's code page is converted to UTF-8 on load
   and back on save.
-- Zed keeps one line ending per buffer (LF or CRLF). Notepad++ keeps CR-only files and mixed line
-  endings as they are; that gap is M1's (ADR 0011, Consequences).
+- The editor holds LF breaks only. `npp_core::doc::Format` keeps the file's EOL mode and every
+  break whose bytes differ from it, so CR-only and mixed files save byte-exact where unedited
+  (ENC-EOL-1, `crates/npp_core/src/doc.rs`).
 - Notepad++'s positions (search results, macro parameters, session `startPos`/`endPos`) are byte
   offsets into the UTF-8 document; Zed's buffer offsets are the same unit. A conversion to UTF-16
   or characters happens only at an edge that needs it, with a test.
@@ -76,8 +103,9 @@ Window (Zed MultiWorkspace)
   format; a document's save never reaches `Fs::save` or `Fs::write`, which refuse a path an open
   document owns. Zed's other raw `Fs` mutations are confined to Tessera's data folder and the
   system temp folder, and one on a user file is refused.
-- External change: Zed's worktree watches open files, reloads a clean buffer and marks a dirty one
-  as conflicted; Notepad++'s rules (VIEW-EXT-1) are M2's. A reload binds the buffer to the file it
+- External change: Tessera checks each open file itself on window and tab activation and asks
+  Notepad++'s questions (VIEW-EXT-1, `crates/tessera/src/documents/external_change.rs`); Zed's
+  own watcher reload is refused at the load door unless that check armed it. A reload binds the buffer to the file it
   read again (Zed reloads through `Fs::load_bytes`, which goes through `safe_save::read_bound`), but
   only once the buffer adopts that text: a reload Zed abandons for typing (ADR 0016) keeps the old
   binding. Until then the reload claims the file it read (ADR 0018). Each document keeps its own
@@ -121,7 +149,7 @@ calls run under the tests instead:
 
 ## Commands
 
-- One command path: menus (and later shortcuts, macros and plugins) name commands by Notepad++'s
+- One command path: menus, shortcuts, macros, plugins and `tessera-cli run` name commands by Notepad++'s
   `IDM_*` id and number (`menuCmdID.h`), generated into `npp_core::menu`, so `shortcuts.xml` and
   macros round-trip without translation. Each id maps to a Zed action, a Tessera handler, or
   nothing (shown disabled); [command-coverage.md](command-coverage.md) is the current count.
@@ -138,7 +166,7 @@ calls run under the tests instead:
 `~/Library/Application Support/Tessera/zed/`, so the user's own Zed setup is never read or written.
 `TESSERA_DATA_DIR` moves Zed's state for tests, and the Notepad++ tree with it into its `npp`
 folder, so a throwaway run reads and writes nothing of the user's.
-`-settingsDir=<path>` arrives with M7.
+`-settingsDir=<path>` is not honored yet: the command line skips it (11-cli-and-launch.md).
 
 ## Threat model
 

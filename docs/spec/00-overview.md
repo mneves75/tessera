@@ -12,7 +12,7 @@ calls through pi (ADR 0012).
 | Component | Version | Source |
 |---|---|---|
 | Notepad++ | v8.9.9, commit `41cd10385b579e1bfbf0c0e8d8036ccdd3110ca7` (2026-11-06) | github.com/notepad-plus-plus/notepad-plus-plus |
-| Zed | v1.28.1, commit `e8bc16a` | github.com/zed-industries/zed (crates as git dependencies, `Cargo.lock`) |
+| Zed | v1.28.1, commit `e8bc16a` | github.com/zed-industries/zed (crates as git dependencies, `Cargo.lock`); seven vendored with patches ([01-architecture.md](01-architecture.md), Boundaries) |
 | Rust | 1.98.1 (Zed's pin) | `rust-toolchain.toml` |
 | pi | 1.5.2 or later, the user's install | pi.dev (`@earendil-works/pi-coding-agent`) |
 
@@ -41,10 +41,30 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 ## Out of scope
 
 - Loading Windows plugin DLLs. Plugin records in `shortcuts.xml` and `config.xml` are preserved
-  inertly so files round-trip. A small native plugin C ABI comes late (M8, chapter 10).
+  inertly so files round-trip. Tessera's plugins run out of process over the `tessera-plugin/1`
+  JSON-RPC protocol in a sandbox (M8, [10-plugins.md](10-plugins.md),
+  [ADR 0020](../adr/0020-out-of-process-plugins.md)).
 - Windows shell features with no macOS meaning (tray icon, `-systemtray`, file-association
   registry writes, Explorer context menu). Each is listed in [windows-mapping.md](windows-mapping.md).
-- Notepad++'s auto-updater and Plugins Admin.
+- Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
+  from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
+
+## Status (0.4.0, unreleased)
+
+Milestones M0–M9 are merged ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
+
+- [command-coverage.md](command-coverage.md): 475 of v8.9.9's 480 main-menu commands performed
+  (59 by a Zed action, 416 by Tessera). Left with reasons: View in IE, Text Direction RTL and LTR,
+  and the updater's two items.
+- [02-formats/config.md](02-formats/config.md) (CFG-FIELD-1): all 309 `config.xml` fields read
+  and written at v8.9.9's layout; 229 applied, 38 kept with no effect on macOS, 33 kept with no
+  effect yet, 9 kept for other reasons.
+- Notepad++'s own oracles run as tests (`TESSERA_NPP_ORACLE`): the FunctionList cases,
+  UrlDetection, the xmlValidator schemas against the files Tessera writes, and the shipped model
+  files' round trips ([14-conformance.md](14-conformance.md)).
+- Not yet: `-settingsDir=` (the settings folder is always Tessera's), App Intents and Quick Look
+  ([12-macos-integration.md](12-macos-integration.md)). The release's gaps are listed in
+  `CHANGELOG.md` under Known gaps.
 
 ## What "compatible" means, testably
 
@@ -66,7 +86,7 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 | File | Owns |
 |---|---|
 | [01-architecture.md](01-architecture.md) | modules, bridge, document model, concurrency, lifecycle |
-| 02-formats/ | one file per Notepad++ format (written with M2–M5) |
+| [02-formats/](02-formats/) | one file per Notepad++ format: `config.md`, `langs.md`, `project.md`, `session.md`, `shortcuts.md`, `stylers.md`, `udl.md` |
 | 03-editing.md · 04-search.md · 05-encodings.md | behavior chapters (M1–M3) |
 | 06-commands.md · 07-panels.md · 08-preferences.md | UI surface (M5–M7) |
 | 09-macros-run-tools.md · 10-plugins.md · [11-cli-and-launch.md](11-cli-and-launch.md) | M5, M8, M9 |

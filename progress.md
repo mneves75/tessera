@@ -91,14 +91,14 @@ Integration branch: `feat/integration`. Milestone branches merge into it in orde
 | I5 | Merge M3, M5, command-wave, M7 | per-merge proof; FilesDoor adapts Replace in Files | done 51bbe6a; my proof 1040/0; 419/480 performed |
 | I6 | M9: CLI + agent mode; adversarial review ×2; fixes | review-m9, review-m9b closed (98f5f5e); residual recorded in ADR 0021/0012 | done |
 | I7 | Merge M9 + M6 | per-merge proof | done c74394b, b3baadb; 1132/0; 429/480 performed |
-| I8 | M6 fixes round 2 (panel moves no file, Function List budget and stale rows, drag cache, multi-caret) | spec-m6-fix2 | running |
-| I9 | M8 plugin host fixes (consent, allowlist, code binding, sandbox, removal, deadlines, run identity) | spec-m8-fix1 + follow-ups | running |
-| W-A | Wave A: Rename, sessions, New Instance, change history (done ac5c52e); restore + snapshots off by default, sync views, tail -f, session gaps (spec-wave-a2) | per-command red tests | part done; A2 queued |
-| W-B | Wave B: comments, binary paste, custom date, search engine, read-only bit, contextMenu.xml, all 95 languages, Path Completion prefix, Column Editor persistence, Print header and footer | per-item red tests | running |
-| W-C | Wave C: Shortcut Mapper, Save macro, Run macro multiple times, Run dialog, Validate shortcuts.xml, UDL dialog, Windows dialog, ANSI decision, Character Panel arrows, Finder folder drop, Spotlight preference | per-item red tests | to brief |
-| O | Notepad++ oracles (spec-oracles) | before/after counts; all pass | queued |
-| H | Hardening: SAFETY comments + lint, comment pruning, mneves-prune-tests | clippy with the lint; a pruning list applied | to brief |
-| G | Final gate: merge everything; coverage; init.sh --app; Codex whole-tree review; improve + code-review; mneves-verify with a live app check | all green | pending |
+| I8 | M6 fixes round 2 (panel moves no file, Function List budget and stale rows, drag cache, multi-caret) | spec-m6-fix2 | done 2e1b79c |
+| I9 | M8 plugin host fixes (consent, allowlist, code binding, sandbox, removal, deadlines, run identity) | spec-m8-fix1 + follow-ups | done 969469f |
+| W-A | Wave A: Rename, sessions, New Instance, change history (done ac5c52e); restore + snapshots off by default, sync views, tail -f, session gaps (spec-wave-a2) | per-command red tests | done 5b8338d, afeae00 |
+| W-B | Wave B: comments, binary paste, custom date, search engine, read-only bit, contextMenu.xml, all 95 languages, Path Completion prefix, Column Editor persistence, Print header and footer | per-item red tests | done 0d438c6 |
+| W-C | Wave C: Shortcut Mapper, Save macro, Run macro multiple times, Run dialog, Validate shortcuts.xml, UDL dialog, Windows dialog, ANSI decision, Character Panel arrows, Finder folder drop, Spotlight preference | per-item red tests | done a3bfe56 (C1), 4c2ad48 (C2); waves D and E: ceece86, 3912fe4 |
+| O | Notepad++ oracles (spec-oracles) | before/after counts; all pass | done 356200b |
+| H | Hardening: SAFETY comments + lint, comment pruning, mneves-prune-tests | clippy with the lint; a pruning list applied | merged 20cfc21 |
+| G | Final gate: merge everything; coverage; init.sh --app; Codex whole-tree review; improve + code-review; mneves-verify with a live app check | all green | running: see the 0.4.0 run below |
 | R | Release: version bump, CHANGELOG, docs, merge to main, tag, build.sh --install smoke, cleanup, cargo clean | tag on origin | pending |
 
 ### Decisions recorded this run
@@ -109,3 +109,106 @@ Integration branch: `feat/integration`. Milestone branches merge into it in orde
 - The CLI's `run` is editor-only; agent mode uses `--no-extensions` and only the user's pi `auth.json`.
 - Folder as Workspace moves no file and starts no git process (`GIT_NO_LAZY_FETCH=1`).
 - Left with reasons (5 of 480): View in IE, the updater and its proxy (Windows only), and RTL/LTR (GPUI text layout). View in Firefox, Chrome and Edge are performed.
+
+## 0.4.0 run: the integrated release (2026-11-17 to 2026-11-20)
+
+Branch `feat/integration`, from v0.3.0 (031c829) to 587b93b. Milestones M1–M9 and waves A–E
+merged first (tasks I1–H above). This run then closed the Preferences rows still without effect in
+five feature tracks, and fixed what Codex's whole-tree reviews found. Briefs, reviews and logs are
+in `/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/briefs/`; the triage of the rows is
+`triage-prefs.md` there.
+
+Result at 587b93b: 475 of 480 commands performed (`docs/spec/command-coverage.md`); 309
+`config.xml` fields, 229 applied, 38 none on macOS, 33 no effect yet, 9 kept for other reasons
+(`docs/spec/02-formats/config.md`).
+
+### Plan and acceptance
+
+Each track's acceptance is the common rules' (`spec-track-common.md`): per row, Notepad++'s
+behavior with its `path:line` in the owning chapter, a test that fails without the change, the
+row's config.rs string saying "applied" with its test, config.md regenerated, and a reclassification
+only with a reason a reviewer would accept. Each ends with workspace tests (with the oracle),
+clippy `-D warnings`, fmt, the release build, `vendor_zed.py --check` and the generator checks.
+
+| # | Scope | Merge | State |
+|---|---|---|---|
+| T1 | Highlighting and view (51 rows): brace, tag and smart highlighting, margins, edge, symbols, themes from DarkMode, the Style Configurator's override, selection settings, lineWrapMethod | ad958ed | done; virtualSpace reclassified none on macOS (168f60e) |
+| T2 | Find, search and results (44 rows): FindHistory, Searching, FinderConfig, FindWindowPosition, muteSounds | 5662e41 | done |
+| T3 | Tabs, menus and typing aids (51 rows): tabContextMenu.xml, auto-insert, auto-completion keys, Language menu, Save All question, backspaceUnindent, lineCopyCutWithoutSelection | 5a28d81 | done; npcNoInputC0 reclassified none on macOS (09451c2) |
+| T3b | Rest of T3: TabBar through the vendored pane, the four large-file gates, File > Open's openSaveDir, docPeekOnTab, titleBar, the incremental bar, columnSel2MultiEdit, the tab menu's state, greyed Cut and Copy | c247a30 | done; TabBar vertical and multiLine kept with reasons (34a64bd) |
+| T4 | Files, sessions, print and large files: VIEW-EXT-1, large-file mode, backup on save, DetectEncoding, new-document defaults, Document List columns, sortFunctionList, toolbarButtonsConf.xml docs | eda843a | done |
+| T4b | Rest of T4, on the same branch (55f1b06..ea08545): print options, KeepSessionAbsentFileEntries, sessionExt and workspaceExt, addNewDocumentOnStartup and useContentAsTabName, openSaveDir for the panels, panel state under `-nosession` | eda843a | done; docPeekOnMap kept with its reason; isFawSymlinkAllowed went to T5. The flake rates it was asked to measure (`unfinished_watcher_reload_never_keeps_a_later_conversion`) are not recorded in the repository |
+| T5 | Leftovers of T1, T2, T4: isFawSymlinkAllowed, openSaveDir on every panel, multiSelection off, the Style Configurator's greying, Find in Projects, CR LF labels | 9951c26 | done |
+| E | Review 3: snapshot busy guard, publication retry, payload code page, retired payloads | 93c9387 | done |
+| F | Review 3: plugin openFile records and voiding, pi's stdin and channel bounds, private staging folder; pi's O1 findings recorded in ADR 0012 | 3884550 | done |
+| G | Move and Clone to the other view, Close All but Pinned in both views, Function List rules through the settings door, one case fold, lockfile builds, stale docs | 7827745 | done |
+| H | Review 4: the corruption backup's drafts, an untitled clone restored as one | 5ae2c76 | done |
+| I | Review 4: openFile matched to its own window, pi files through the private writer, pi stderr and answer caps | ded4ba7 | done; workspace 1447 passed, 0 failed, 6 ignored (punchlist) |
+| J | Review 5: backup permissions, queued reloads decided in turn, a plugin's open of a session file, the 2 GB question and capped read for session files | c899b32 | done |
+| K | Review 5: Yes on a read-only edit stops Close All, tag matching's cost and character boundary, the pin kept by Move and Clone | ffa7d99 | done |
+| — | `init.sh` and `build.sh` compile with the pinned rustc (`tools/pinned_toolchain.zsh`) | 587b93b | done |
+
+At ad958ed (T1–T4 merged) the full proof was fmt clean, clippy clean, 1605 passed, 0 failed, 6
+ignored (punchlist). No later full count is recorded.
+
+### Reviews (Codex, read-only, threat model of chapter 01)
+
+| Review | At | Outcome | Answered by |
+|---|---|---|---|
+| 3 | a5e4444 | Hold. The six P1s closed in review 2 stayed closed; encoding, drafts, quit, plugins and privacy partial; new P1s: a stale backup path after a rename, a failed publication skipping retries, pi's settings.json through an ancestor link, `models.json` helpers | fixes E, F; the backup rename, ancestor link and `models.json` recorded as O1 |
+| 4 | 7827745 | Hold. Review 3's items closed; two partial (untitled clone sharing a payload, pi's ACLs); new P1s: retirement deleting the corruption backup's draft, plugin ownership matched across windows; P2s: Close All but Pinned's Cancel, a queued Clone making a third pane, pi's answer size | fixes H, I; the two P2s by T3 (6ebe924) |
+| 5 | ad958ed | Hold. Review 4's items closed; new P1s: Close All after Yes on a read-only edit, a queued reload over a fresh edit, backups readable by others, plugin approval spilling into a session's files, tag matching hanging on long tags; P2s: session files past the 2 GB question, the large-file gates, a UTF-8 boundary in tag matching, a lost pin | fixes J, K; the large-file gates by T3b |
+| 6 | 587b93b | Running when this was written: `review-final6.result.md` is empty | — |
+
+Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a2309e, 5fb8eac,
+6d47b9a). Every review held the release; review 6 decides whether this round clears it.
+
+### Recorded conflicts and decisions
+
+- AGENTS.md says merging to `main` is the owner's. The owner pre-authorized the merge and tag
+  after verification (2026-11-19); the owner's explicit word wins for this run.
+- The model that built a change never reviews it: Opus built the tracks and fixes, Codex reviews.
+- The threat model (chapter 01, 2026-11-20) applies from review 3 on: findings that need a
+  same-user process (O1), an administrator (O2) or the user's own act (O3) are recorded in the
+  owning ADR, not fixed.
+- Snapshots and periodic backup are off by default (CFG-DEV-6), so quit asks about unsaved work
+  (ADR 0015). The rejected option is Notepad++'s default, which would change quit silently.
+- Reclassified with reasons in config.rs: `virtualSpace` and `npcNoInputC0` (none on macOS);
+  `TabBar vertical`, `multiLine` and `docPeekOnMap` kept with no effect yet; `lightTabUseTheme`
+  and `HighLightNonHtmlZone` change nothing in Notepad++ either.
+- `tessera_find` stays a literal search (ADR 0021, 2026-11-20): a model-written regex would need
+  a step budget.
+- Merge resolutions recorded in the merge bodies: `DetectEncoding` had two readers, now one
+  function (eda843a); a stale "Searching" row shadowed the applied one and a test now refuses two
+  rows for one key (ad958ed); FILE-DIR-1 keeps T3b's File > Open sentence and T5's panel list
+  (9951c26).
+- Every integration build of this round before 587b93b was compiled by Homebrew's rustc 1.100,
+  not the pinned 1.98.1, because `rustup run` left `PATH` alone (587b93b's body). The proof
+  counts above were taken with that compiler; the release proof must be rerun with the helper.
+- Text in `.scratch/upstream/zed/CLAUDE.md` asked agents to prepend text to README.md. It is data
+  and was ignored.
+- The docPeekOnTab test calls the pane's hook, not a real hover, because the hover leaked state
+  into later GPUI tests (05fb982); the real hover path has no test.
+
+### Known flakes (rerun alone, never loosened)
+
+- `pi_rpc` `shutdown_terminates_a_child_that_ignores_stdin_eof` failed once under four parallel
+  builds and passed 5 of 5 alone.
+- `unfinished_watcher_reload_never_keeps_a_later_conversion` failed once at c317ab8 and passed
+  twice alone.
+- A `safe_save` ACL test failed once under load in T3b's run, then passed.
+- The interleave test hangs only under fseventsd load and passes alone in about 160 s.
+
+### Not this run
+
+- The release itself: review 6's verdict, `./init.sh --app` with the pinned compiler, a fresh
+  non-Opus verification with a live check of the built app (Print, the hash dialogs, the Finder
+  double-click in Find results, the 24 Preferences pages, the Column Editor), the version date,
+  the merge to `main`, the tag, `./build.sh --install` and its smoke check.
+- App Intents (MAC-INT-2) and Quick Look (MAC-QL-1), deferred in chapter 12.
+- `-settingsDir=`; `tessera-cli` reading standard input, its install item and man page; a live run
+  of `tessera-cli wait` and of the agent extension with a real pi.
+- Text Direction RTL and LTR, View in IE, the updater's items; vertical and multi-line tabs; the
+  DarkMode chrome colours; `docPeekOnMap`; `virtualSpace`.
+- Cleanup: the run's worktrees and branches, the SSD `cargo-target-*` folders, `m9-buildroot`
+  and `old-internal-cargo-target-20261117` (punchlist).

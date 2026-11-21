@@ -6,66 +6,296 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 
 ## 0.4.0 — unreleased
 
-The first command wave (C1 of the full-coverage plan): 198 of Notepad++'s 480 menu commands are
-performed, up from 46; 74 run a Zed action whose behavior matches and 124 are Tessera code that
-follows Notepad++'s source line by line. The rest stay visible and disabled, each assigned to its
-milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) and counted in
-[docs/spec/command-coverage.md](docs/spec/command-coverage.md).
+Milestones M1 to M9 of the [roadmap](docs/spec/15-roadmap.md) on top of 0.3.0's walking skeleton,
+merged on `feat/integration` with review rounds against Codex. Counts, from the generated docs:
+
+- Commands: 475 of Notepad++ v8.9.9's 480 main-menu commands are performed, 59 by a Zed action
+  and 416 by Tessera code that follows Notepad++'s source. 0.3.0 performed 46. The other 5 stay
+  visible and disabled, each with its reason
+  ([command-coverage.md](docs/spec/command-coverage.md); see Known gaps).
+- `config.xml`: Tessera reads and writes all 309 fields at v8.9.9's layout. 229 are applied,
+  38 are kept with no effect on macOS, 33 are kept with no effect yet, and 9 are kept for other
+  reasons: the updater's 4 rows, `HighLightNonHtmlZone`, `lightTabUseTheme`,
+  `shortcutsXmlHMAC` and the 2 search-engine rows
+  ([02-formats/config.md](docs/spec/02-formats/config.md), CFG-FIELD-1).
 
 ### Added
 
-- Edit: line operations (duplicate, split, join, move, remove duplicates, remove empty lines),
-  every line sort (lexicographic with and without case, as integers, as decimals with a comma or
-  a dot, by length, reverse, random, in locale order), a column selection sorting by its columns, with Notepad++'s "Sorting Error" when a
-  decimal key cannot be read, Increase and Decrease Line Indent, Blank Operations, every case
-  conversion including Proper, Sentence and ranDOm case, Redact Selection, Insert Date Time (short and long),
-  copying the file's path, name or folder, Multi-select All and Next, Paste HTML/RTF content.
-- Search: Select and Find Next/Previous and the bookmark line commands (cut, copy, paste,
-  remove and invert bookmarked lines).
-- File: Open in Default Viewer, Reload from Disk, Save a Copy As, Move to Trash.
-- View: full screen, Show Space and Tab, tab to start or end, Unfold Level 1–8.
-- Window: Sort By, all ten orders. ?: the web links open their pages when you choose them.
+**Files and sessions**
+- `session.xml` is restored at launch when `rememberLastSession` is on. File > Load Session and
+  Save Session. Session files carry each document's first visible line, bookmarks, folds, sub
+  view, user language and Folder as Workspace roots. `KeepSessionAbsentFileEntries` keeps a
+  missing file as a placeholder tab.
+- Session snapshots and periodic backup (VIEW-SNAP-1), off by default (CFG-DEV-6). With them on,
+  quit asks nothing and the next launch restores the unsaved text.
+- Backup on save: the Simple and Verbose backups of Preferences > Backup, in the folder it names
+  (FILE-BACKUP-1).
+- Notepad++'s external-change rules (VIEW-EXT-1): Tessera checks each open file when the window
+  or tab becomes active and asks Notepad++'s questions about a file changed or deleted on disk.
+  Silent update and "update all" follow `Auto-detection`. View > Monitoring follows a file as
+  `tail -f` does.
+- Large-file mode (VIEW-LARGE-1): a file over `largeFileRestriction`'s size opens without word
+  wrap, styling, language detection, snapshots or backup. Its four gates switch off brace
+  matching, smart highlighting, clickable links and auto-completion. A file over 2 GB gets
+  Notepad++'s question first.
+- File > Rename, Save a Copy As, Move to Recycle Bin (the macOS Trash), Reload from Disk, Open in
+  Default Viewer, Recent Files with its three commands, Move to and Open in New Instance.
+- A file whose extension is `sessionExt` opens as a session, and one with `workspaceExt` opens in
+  Project Panel 1 (FILE-OPEN-EXT-1).
+- `addNewDocumentOnStartup`, `useContentAsTabName`, and the new document's `lang`, `udl` and
+  `codepage` from Preferences > New Document.
+- Every Open and Save panel starts in the folder `openSaveDir` names (FILE-DIR-1).
+
+**Encodings**
+- Notepad++'s 46 code pages from its pinned tables, its uchardet detection and its load order
+  (ENC-LOAD-1, ENC-CP-1). `DetectEncoding` is honored, in documents and in Find in Files.
+- CR-only and mixed line endings are kept byte for byte; an unedited line saves as it was read
+  (ENC-EOL-1). Edit > EOL Conversion to Windows, Unix and Macintosh (CR).
+- The Encoding menu (ENC-MENU-1), including Encode in ANSI and Convert to ANSI, where ANSI is this
+  Mac's Windows code page for its language (CFG-DEV-7). A save that would lose characters is
+  asked about first (MAC-SAVE-1).
+- A file Tessera cannot write back as it read it opens read-only (ENC-EX-7).
+- Untitled documents are named "new 1", "new 2", as in Notepad++.
+
+**Editing**
+- Edit menu: line operations, every line sort (including a column selection keyed on its
+  columns), Blank Operations, every case conversion, Redact Selection, Insert Date Time (short,
+  long and customized, with `reverseDefaultOrder`), clipboard paths, Comment and Uncomment with
+  the document language's symbols, Copy, Cut and Paste Binary Content, Paste HTML and RTF
+  content, Read-Only Attribute in Windows (the owner write bit), Split Lines, Multi-select All
+  and Next, Begin/End Select, the Column Editor (its fields kept in `config.xml`).
+- Auto-completion from Notepad++'s `autoCompletion/` files: words, keywords, Function Completion
+  and call tips, with `autoCAction`, `triggerFromNbChar`, `autoCIgnoreNumbers` and how Enter and
+  Tab accept. Path Completion matches the typed prefix, and `~/` names the home folder.
+- Auto-insert closes the pairs Preferences > Auto-Completion turns on (EDIT-PAIR-1).
+- Brace matching (EDIT-BRACE-1), XML and HTML tag matching (EDIT-TAG-1) and smart highlighting
+  (EDIT-SMART-1) paint as Notepad++ does, in its style colours, in place of Zed's.
+- Notepad++'s link detection (EDIT-URL-1), checked against its own UrlDetection cases. A double
+  click opens a link; one that could start a program asks first (CFG-DEV-8).
+- Word characters and delimiter selection from `config.xml` (EDIT-WORD-1); `backspaceUnindent`;
+  Cut and Copy with no selection take the line (`lineCopyCutWithoutSelection`), and grey out
+  when Preferences says so; `multiSelection` off adds no selection from any command;
+  `columnSel2MultiEdit` off leaves a column selection as one caret; drag and drop and
+  `rightClickKeepsSelection`.
+- Search > Change History and its margin; Clear empties undo.
+
+**Search**
+- The Find window, with its Find, Replace and Mark tabs, its history and its options kept in
+  `config.xml` (SRCH-CFG-1, SRCH-HIST-1). Normal, Extended and Regular expression modes, the last
+  through Notepad++'s own Boost regex code (ADR 0013).
+- Find in Files, Replace in Files and Replace in all open documents. Find in Projects and
+  Replace in Projects search the checked Project panels (SRCH-FIP-1).
+- The search results panel with Find All, double-click to open a hit, and Next and Previous
+  Search Result; `FinderConfig` is applied.
+- Mark All, token styles 1 to 5, Clear all Styles, Jump, Copy Styled and Copy Marked Text,
+  bookmarks and the bookmark line commands.
+- The incremental search bar (SRCH-INC-1), above or below the document as config.xml says, with
+  its three boxes kept. Find Characters in Range. Select and Find Next and Previous, Find
+  (Volatile) Next and Previous.
+
+**View and tabs**
+- Notepad++'s tab bar settings through the vendored pane (VIEW-TABBAR-1): hide, close buttons,
+  double-click to close, `quitOnEmpty`, compact labels, tab colours, the tab menu from
+  `tabContextMenu.xml` or Notepad++'s built-in one, greyed and checked per document.
+- A hovered tab shows its document (`docPeekOnTab`, VIEW-PEEK-1). The window title follows
+  `titleBar short` (VIEW-TITLE-1).
+- Show Symbol: space and tab, end of line (a CR LF break draws a CR and an LF label),
+  non-printing and control characters, wrap symbol, indent guides, with their `config.xml`
+  modes and colours.
+- Margins, current line, the edge (line and background mode, EDIT-EDGE-1), scrolling, padding,
+  `lineWrapMethod`, zoom kept in `config.xml`.
+- The main and sub view as Notepad++'s (VIEW-MOVE-1): Move and Clone to Other View go to the
+  other view, never a third pane, and the split sits where `ScintillaViewsSplitter` says. Zoom,
+  vertical and horizontal scroll sync.
+- Full screen, Post-It, Distraction Free, Always on Top, Hide Lines, Fold and Unfold Level 1–8
+  and Current Level (`enableFoldCmdToggable`), Summary, Window > Windows... and Sort By.
+- The status bar follows `config.xml`.
+
+**Styles and languages**
+- Every language in Notepad++'s `langs.model.xml` is coloured by Notepad++'s Lexilla 5.5.5
+  through a Zed highlight overlay (ADR 0017); Zed's grammars stay for brackets, indentation and
+  outline only. A file's language comes from its extension, name or first line.
+- `langs.xml`, `stylers.xml` and the themes are read and written; the Style Configurator with
+  live preview and its global override's seven checks; light, dark or the system's mode from
+  `DarkMode`.
+- User-defined languages: read, coloured with LexUser, and edited in Language > Define your
+  language (UDL-DLG-1..6). The Language menu follows `langsExcluded` and `langMenuCompact`.
+- `backSlashIsEscapeCharacterForSql` reaches the SQL lexer.
+
+**Panels**
+- Function List (checked against Notepad++'s 46 FunctionList unit tests), Document List with its
+  columns, groups and tab colours, Document Map (Zed's minimap), Folder as Workspace, Project
+  Panels 1–3 with Notepad++'s `.workspace` files, Clipboard History and the Character Panel.
+- Folder as Workspace moves, copies, renames and creates nothing; folders dropped from Finder
+  become roots; `isFawSymlinkAllowed` off lists no symbolic link. Panels reopen at launch as they
+  were.
+
+**Macros and Run**
+- Macro recording and playback, Save Current Recorded Macro and Run a Macro Multiple Times;
+  `shortcuts.xml` macros and Run commands round-trip.
+- Run > Run... with its history (RUN-HIST-1), saved Run commands, and Validate `shortcuts.xml`.
+- Settings > Shortcut Mapper, including the running plugins' commands; Notepad++'s key bindings
+  and the user's `shortcuts.xml` replace Zed's (CMD-KEY-1).
+- Tools: MD5, SHA-1, SHA-256 and SHA-512, from text or files, and into the clipboard.
+
+**Plugins**
+- Plugins run out of process over the `tessera-plugin/1` JSON-RPC protocol, under
+  `sandbox-exec` (ADR 0020, chapter 10). The Plugins menu, Plugins Admin for installed plugins,
+  Import plugin(s), per-path consent for the files a plugin opens, and an allowlist of the
+  commands it may run. Sample: `examples/plugins/upper`.
+
+**AI (pi)**
+- Opt-in agent mode (MAC-AGENT-1, ADR 0021): pi gets four Tessera tools (list, read, propose an
+  edit, literal find) and no built-in tools; each proposal is applied or rejected as one undo
+  step.
+
+**Preferences**
+- Settings > Preferences... with Notepad++'s 24 pages; each disabled control says why.
+- Localization: all 95 of Notepad++'s nativeLang files relabel the menus, Preferences and
+  Notepad++'s message boxes, switched at once (L10N-MSG-1).
+- The editor's context menu is built from `contextMenu.xml`; Change Search Engine.
+
+**Printing**
+- File > Print and Print Now through the macOS print panel, with `config.xml`'s header and
+  footer (with their variables), line numbers, form feeds, colours, fonts and margins.
+
+**macOS integration**
+- `tessera-cli`, bundled in Tessera.app, takes Notepad++'s command-line flags and talks to the
+  running app over a 0600 user socket: open, list, goto, run, text and wait (MAC-CLI-1).
+  `-nosession` starts without the session.
+- A question before reopening after an interrupted launch (MAC-LAUNCH-1).
+- An "Index recent files in Spotlight" preference, off by default (MAC-SPOT-1).
+- Open Containing Folder's cmd and PowerShell items open Terminal; View Current File in
+  Firefox, Chrome and Edge.
+
+**Build**
+- `init.sh` and `build.sh` compile with the pinned toolchain's own `rustc`, `cargo-clippy` and
+  `rustfmt` (`tools/pinned_toolchain.zsh`) and stop with the install command when it is missing.
+- Notepad++'s own test oracles run as tests: the FunctionList cases, UrlDetection, the
+  xmlValidator schemas against the files Tessera writes, and round trips of the shipped model
+  files (`TESSERA_NPP_ORACLE`).
+- Seven Zed crates are vendored with recorded patches: `editor`, `language`, `paths`, `project`,
+  `project_panel`, `ui` and `workspace` (`tools/vendor_zed.py`,
+  [portability-ledger.csv](docs/spec/portability-ledger.csv)).
 
 ### Changed
 
-- Confine Zed's raw file mutations to Tessera state and system temporary files. Give each pending
-  load and Save As its own lifetime, block owner saves during loads, and recognize deleted Unicode
-  and parent-folder aliases. Cancelled saves release claims even after their bytes landed.
-- Two documents may be saved under new names at the same time; the "Another document is still
-  being saved under a new name" refusal is gone.
-- Whitespace is hidden until View › Show Symbol › Show Space and Tab, as Notepad++ starts.
-- Commands with several selections take them in the order they were made, as Scintilla does,
-  and keep the main one.
-- A text command leaves the selections where Notepad++ leaves them: a whole-document sort or
-  Remove Duplicate Lines puts the caret at the start, Redact Selection before the mask, and Remove
-  Consecutive Duplicate Lines, EOL to Space and Trim Both and EOL to Space keep the caret or what
-  is left of the selection.
-- A window always holds a document, as in Notepad++ (VIEW-CLOSE-1): closing its last document
-  opens a new untitled one, and its only tab, when clean and untitled, does not close. Zed's
-  welcome page no longer appears, not even for a moment at launch or in a new window.
+- Zed's search bar, key bindings, link finder, bracket highlight and selection highlight are
+  replaced by Notepad++'s.
+- An EOL or encoding conversion is an unsaved edit, as in Notepad++; 0.3.0 saved it at once.
+- The File menu's closes, Quit and window close ask Notepad++'s questions in its words, through
+  Tessera's own close sequence (ADR 0015). Save All asks first when `SaveAllConfirm` says so.
+  A window always holds a document (VIEW-CLOSE-1), and Zed's welcome page never shows.
+- Each save carries its own document's text and format from the moment it starts, and two
+  documents may be saved under new names at once
+  ([ADR 0018](docs/adr/0018-vendored-project-save-identity.md)).
+- Zed's raw file writes are confined to Tessera's data folder and the system temp folder; a
+  write onto a user file is refused.
+- No `git` process starts: Zed's git store tracks no repository (FAW-GIT-1). 0.3.0 still read an
+  enclosing repository.
+- Whitespace is hidden until View > Show Symbol turns it on, as Notepad++ starts.
+- Commands with several selections take them in the order they were made, and leave the
+  selections where Notepad++ leaves them.
 
 ### Fixed
 
-- A save held while its document was saved under a new name, or while another window converted
-  a twin of the file, could land in the other document's encoding; a Save As that never wrote
-  (cancelled, or into a folder Zed could not open) could block every later Save As onto that
-  file. Each save now carries its own document's text and format from the moment it starts
-  ([ADR 0018](docs/adr/0018-vendored-project-save-identity.md)).
-- Zed could overwrite, move, copy over or delete an open document's file outside its save
-  (creating a file with content, writing settings, renaming, trashing a folder). Those calls now
-  write through the save door or are refused while the file is open. A file a Save As just
-  wrote, or one being opened, counts as open; files compare by identity, so a hard link or
-  another case of a deleted file's name is the same file. Tessera never unpacks archives.
+- Zed could lose an edit typed while it reloaded a changed file and mark the tab saved; the
+  vendored `language` crate keeps the edit (ADR 0016).
+- Save As over an existing file is bound to the file the panel approved, not the one found when
+  Zed writes (ADR 0018).
+- Close All asks once per document across both views; a Yes on a read-only edit refuses and
+  stops Close All instead of closing the tab unsaved. Close All but Pinned closes in both views,
+  and a pinned document keeps its pin when moved or cloned.
+- A queued reload is decided from its buffer's state in its turn, so an edit made while another
+  file reloads is kept.
+- Session recovery keeps two drafts of one file apart, restores an untitled clone as one
+  document, keeps each draft's encoding and line endings, keeps the draft the corruption backup
+  names, and never leaves quit waiting.
+- Tag matching folds a long tag name once per search, not at every position, and never ends a
+  name inside a multi-byte character.
 
-### Not yet
+### Security
 
-- Selections an indent makes overlap are merged (Zed cannot hold overlapping selections, which
-  Scintilla keeps apart); typing through an input method loses the order selections were made.
-- Window › Sort By Content Length counts characters with line breaks as one byte until M1 lands.
-- Sort Lines In Locale Order compares with macOS's localized compare, not Windows' sort keys; the
-  two can disagree on some symbols and ties.
-- Split Lines wraps at the width Zed lays the text out in, counting one column a character; it
-  does not break where Notepad++'s lexer styles change, so code can split elsewhere.
+The reviews of this release (Codex rounds 1–5; chapter 01's threat model) drove these:
+
+- **Every write through `safe_save`.** Document saves, Save a Copy As, Rename, Move to Trash,
+  backups, Replace in Files and Projects, and the settings files go through the atomic, bound
+  writer; Rename moves into the folder the panel picked, by descriptor.
+- **Bound reads.** Every document read is bound to the file it read, and a session or workspace
+  file opened as a document gets the 2 GB question and a capped read.
+- **The settings door.** `session.xml`, snapshots, backups, `config.xml`, `shortcuts.xml`,
+  `contextMenu.xml`, Function List rules, the UDL dialog and pi's agent files are read and
+  written through `safe_save::settings::Root`, never through a link. Private files are staged in
+  a private folder, owner-only, with inherited ACLs dropped.
+- **Plugin approval scope.** A plugin's open is approved for that file's identity and that
+  window only; a save or reload ends the approval; a stopped run's open never becomes the user's
+  tab; a plugin's open of a session file opens it as a document, so the files it lists gain no
+  approval.
+- **pi file permissions and caps.** pi's agent files are written through the private writer.
+  pi's stdin records, its stderr lines and one answer's bytes are capped; an answer over the cap
+  is dropped, never truncated.
+- **Backup permissions.** A backup takes its source's mode and group, never the umask's or an
+  older backup's; a missing backup folder is made owner-only.
+- `tessera-cli run` performs only commands that stay inside the editor, so Exit is refused.
+  `shortcuts.xml` is trusted by its HMAC in `config.xml`, and a command runs from bytes rechecked
+  right before the run.
+
+### Known gaps
+
+Commands left disabled, with their reasons (5 of 480):
+
+- View > View Current File in > IE: Internet Explorer does not exist on macOS.
+- View > Text Direction RTL and LTR: right-to-left needs GPUI text layout.
+- ? > Update Tessera and Set Updater Proxy...: Notepad++'s updater is WinGUp (Windows); Tessera
+  ships no updater and makes no unrequested network calls.
+
+`config.xml` rows kept with no effect on macOS (38):
+
+- `ToolBar` (5 rows): Tessera has no toolbar.
+- `UserDefineDlg` (2): the UDL editor is a window, not a docked panel.
+- `AppPosition` (5): Zed restores window bounds itself.
+- `TrayIcon`, `TaskList`, `MRU`, `MenuBar` (1 each): no tray, no Ctrl+Tab switcher, and the menu
+  bar is the system's.
+- `DialogFont` (2): dialogs use the system font.
+- `multiInst` (2): one instance, as a macOS app.
+- `ColorPickerCustomColors` (16): the system colour panel keeps its own.
+- `virtualSpace`: Zed's carets are buffer positions and cannot lie past a line's end.
+- `npcNoInputC0`: typing never inserts a C0 character, since AppKit and GPUI send control keys
+  to commands.
+
+`config.xml` rows kept with no effect yet (33):
+
+- `TabBar vertical`: GPUI draws no turned text, and the pane would have to lay its tab bar
+  beside the document.
+- `TabBar multiLine`: Zed's tab bar is one row that scrolls sideways.
+- `MISC docPeekOnMap`: the Document Map is the active editor's own minimap and cannot show
+  another document.
+- `MISC writeTechnologyEngine`, `saveDlgExtFilterToAllTypes`, `hideMenuRightShortcuts`: Windows
+  rendering and dialogs.
+- `DarkMode` (23 rows: `colorTone`, the 12 custom colours, the toolbar and tab icon sets):
+  Zed's theme draws the window chrome, toolbar and tab icons.
+- `ScintillaPrimaryView disableAdvancedScrolling`, `borderEdge`, `borderWidth`, `smoothFont`:
+  no reason recorded yet.
+
+Rows that change nothing in Notepad++ either, or wait for the user:
+
+- `DarkMode lightTabUseTheme`: Notepad++ reads it only in dark mode.
+- `TagsMatchHighLight HighLightNonHtmlZone`: v8.9.9 reads and writes it, and nothing uses it.
+- `noUpdate` (4 rows): never acted on; there is no updater.
+
+Other gaps:
+
+- App Intents (MAC-INT-2) and Quick Look previews (MAC-QL-1) are deferred, with their reasons in
+  chapter 12.
+- `-settingsDir=` is not honored: the settings folder is always Tessera's own.
+- `tessera-cli` does not read standard input as an untitled document, and installs no man page.
+- The agent's `tessera_find` is a literal search by decision (ADR 0021).
+- Overlapping selections an indent makes are merged (Zed cannot hold them apart); Sort Lines In
+  Locale Order uses macOS's localized compare; Split Lines does not break at lexer style changes.
+- `tabCompactLabelLen` under 4 keeps the first characters, where Windows may show dots
+  (unverified on Windows).
+- The whole-tree review of the last round (Codex review 6, at 587b93b) and the fresh
+  verification of the built app have not finished.
 
 ## 0.3.0 — 2026-11-16
 
