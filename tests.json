@@ -1,16 +1,24 @@
 {
-  "commit": "8a6cf933a2135553a64672bfad6383ff9a784e37",
-  "dirtyTree": false,
-  "ranAt": "2026-11-16T17:44:11Z",
+  "commit": "71aafd74953197c4037a4d6c560e9d8e1298fcba",
+  "dirtyTree": true,
+  "ranAt": "2026-11-21T10:12:38Z",
   "checks": [
-    {"name":"fmt","status":"pass","seconds":0,"last":""},
-    {"name":"clippy","status":"pass","seconds":5,"last":"    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.69s"},
-    {"name":"test","status":"pass","seconds":22,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"},
-    {"name":"release-build","status":"pass","seconds":652,"last":"    Finished `release` profile [optimized + debuginfo] target(s) in 10m 51s"},
+    {"name":"fmt","status":"pass","seconds":1,"last":""},
+    {"name":"clippy","status":"pass","seconds":86,"last":"    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 26s"},
+    {"name":"test","status":"pass","seconds":350,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"},
+    {"name":"release-build","status":"pass","seconds":539,"last":"    Finished `release` profile [optimized + debuginfo] target(s) in 8m 58s"},
     {"name":"menu-table","status":"pass","seconds":0,"last":"menu table matches Notepad_plus.rc v8.9.9"},
+    {"name":"shortcut-table","status":"pass","seconds":1,"last":"shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"},
+    {"name":"char-category","status":"pass","seconds":0,"last":"character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"},
+    {"name":"udl-expected","status":"pass","seconds":0,"last":"expected Markdown UDL model matches the shipped fixture"},
+    {"name":"search-tables","status":"pass","seconds":0,"last":"search tables match Scintilla v8.9.9"},
+    {"name":"vendor-zed","status":"pass","seconds":2,"last":"vendor/zed/workspace matches Zed v1.28.1 (e8bc16a) plus workspace.patch"},
+    {"name":"vendor-zed-test","status":"pass","seconds":20,"last":"OK"},
     {"name":"sign-args","status":"pass","seconds":0,"last":"-"},
-    {"name":"scripts","status":"pass","seconds":1,"last":"OK"},
-    {"name":"diff-check","status":"pass","seconds":1,"last":""},
-    {"name":"app","status":"pass","seconds":6,"last":"built /Users/mneves/Library/Developer/Tessera/app/Tessera.app"}
+    {"name":"scripts","status":"pass","seconds":2,"last":"OK"},
+    {"name":"apple-tests","status":"pass","seconds":1,"last":"ok  the service name is the one Info.plist.in declares"},
+    {"name":"diff-check","status":"pass","seconds":0,"last":""},
+    {"name":"app","status":"pass","seconds":7,"last":"built /Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/buildroot-final/app/Tessera.app"},
+    {"name":"archive","status":"pass","seconds":102,"last":"diff-check             pass  "}
   ]
 }
