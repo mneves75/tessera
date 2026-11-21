@@ -28,6 +28,9 @@ pub enum Node {
 pub struct Folder {
     pub name: String,
     pub children: Vec<Node>,
+    /// Whether the panel shows the children (the tree view's `TVIS_EXPANDED`); never read from
+    /// or written to the file, so a workspace opens folded (pp:386 expands the root only).
+    pub expanded: bool,
 }
 
 /// The label a file shows: its name (`PathFindFileName`, pp:589), after the last `/` or `\`.
@@ -156,6 +159,7 @@ fn named(start: &BytesStart) -> Folder {
     Folder {
         name: attribute(start, b"name").unwrap_or_default(),
         children: Vec::new(),
+        expanded: false,
     }
 }
 
@@ -262,6 +266,7 @@ pub fn folder_nodes(dir: &Path, levels: usize) -> Vec<Node> {
                 folders.push(Node::Folder(Folder {
                     name,
                     children: folder_nodes(&path, levels - 1),
+                    expanded: false,
                 }));
             }
         } else {
@@ -270,4 +275,137 @@ pub fn folder_nodes(dir: &Path, levels: usize) -> Vec<Node> {
     }
     folders.extend(files);
     folders
+}
+
+/// The node at `at` (`[p]` is project `p`, then child indices); `None` for `[]` or a path that
+/// leaves the tree.
+#[must_use]
+pub fn node_at<'a>(projects: &'a [Folder], at: &[usize]) -> Option<NodeRef<'a>> {
+    let (first, rest) = at.split_first()?;
+    let mut node = NodeRef::Folder(projects.get(*first)?);
+    for ix in rest {
+        let NodeRef::Folder(folder) = node else {
+            return None;
+        };
+        node = match folder.children.get(*ix)? {
+            Node::Folder(inner) => NodeRef::Folder(inner),
+            Node::File(path) => NodeRef::File(path),
+        };
+    }
+    Some(node)
+}
+
+/// A node seen in place: a project or folder, or a file's path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeRef<'a> {
+    Folder(&'a Folder),
+    File(&'a str),
+}
+
+/// The list that holds the node at `at`: the projects for `[p]`, else its parent's children.
+fn siblings_mut<'a>(projects: &'a mut Vec<Folder>, at: &[usize]) -> Option<Siblings<'a>> {
+    let (last, parent) = at.split_last()?;
+    if parent.is_empty() {
+        return Some(Siblings::Projects(projects, *last));
+    }
+    let (first, rest) = parent.split_first()?;
+    let mut folder = projects.get_mut(*first)?;
+    for ix in rest {
+        match folder.children.get_mut(*ix)? {
+            Node::Folder(inner) => folder = inner,
+            Node::File(_) => return None,
+        }
+    }
+    Some(Siblings::Children(&mut folder.children, *last))
+}
+
+enum Siblings<'a> {
+    Projects(&'a mut Vec<Folder>, usize),
+    Children(&'a mut Vec<Node>, usize),
+}
+
+/// Move Up and Move Down (`IDM_PROJECT_MOVEUP`, `IDM_PROJECT_MOVEDOWN`, pp:1061-1073;
+/// `TreeView::moveUp`, `moveDown`, `swapTreeViewItem`, `TreeView.cpp:599-678`): the node at `at`
+/// swaps places with its previous or next sibling, a project with a project. Returns the node's
+/// new address, or `None` (nothing changes) at the end of its list, for the root, or for an
+/// address that is not in the tree.
+pub fn move_sibling(projects: &mut Vec<Folder>, at: &[usize], up: bool) -> Option<Vec<usize>> {
+    let (len, ix) = match siblings_mut(projects, at)? {
+        Siblings::Projects(list, ix) => (list.len(), ix),
+        Siblings::Children(list, ix) => (list.len(), ix),
+    };
+    if ix >= len {
+        return None;
+    }
+    let other = if up { ix.checked_sub(1)? } else { ix + 1 };
+    if other >= len {
+        return None;
+    }
+    match siblings_mut(projects, at)? {
+        Siblings::Projects(list, _) => list.swap(ix, other),
+        Siblings::Children(list, _) => list.swap(ix, other),
+    }
+    let mut moved = at.to_vec();
+    *moved.last_mut()? = other;
+    Some(moved)
+}
+
+/// How many folder levels `node` holds: 0 for a file, 1 and its deepest child's for a folder.
+fn folder_height(node: &Node) -> usize {
+    match node {
+        Node::File(_) => 0,
+        Node::Folder(folder) => 1 + folder.children.iter().map(folder_height).max().unwrap_or(0),
+    }
+}
+
+/// A drag and drop in the tree (`TreeView::dropItem`, `canBeDropped`, `moveTreeViewItem`,
+/// `TreeView.cpp:506-597`; the panel's lists, pp:106-111): the node at `dragged` moves to the
+/// end of the project or folder at `target`. Refused (`None`, nothing changes): dragging the
+/// root or a project (`addCanNotDragOutList`), dropping on the root, a file (`canDropIn`), the
+/// node itself, a node inside it, or the folder already holding it, and, Tessera's addition,
+/// a drop that would nest folders past PRJ-FMT-5's [`MAX_DEPTH`] levels. Returns the node's
+/// new address.
+pub fn drop_node(
+    projects: &mut Vec<Folder>,
+    dragged: &[usize],
+    target: &[usize],
+) -> Option<Vec<usize>> {
+    if dragged.len() < 2 || target.is_empty() || target.starts_with(dragged) {
+        return None;
+    }
+    let (_, parent) = dragged.split_last()?;
+    if parent == target {
+        return None;
+    }
+    let NodeRef::Folder(_) = node_at(projects, target)? else {
+        return None;
+    };
+    let height = match node_at(projects, dragged)? {
+        NodeRef::Folder(folder) => folder_height(&Node::Folder(folder.clone())),
+        NodeRef::File(_) => 0,
+    };
+    if target.len() + 1 + height >= MAX_DEPTH {
+        return None;
+    }
+    let node = match siblings_mut(projects, dragged)? {
+        Siblings::Children(list, ix) => list.remove(ix),
+        Siblings::Projects(..) => return None,
+    };
+    // The removal shifts a later sibling of the dragged node, or a node inside one, up by one.
+    let mut target = target.to_vec();
+    let depth = parent.len();
+    if target.len() > depth && target[..depth] == *parent && target[depth] > dragged[depth] {
+        target[depth] -= 1;
+    }
+    let (first, rest) = target.split_first()?;
+    let mut folder = projects.get_mut(*first)?;
+    for ix in rest {
+        match folder.children.get_mut(*ix)? {
+            Node::Folder(inner) => folder = inner,
+            Node::File(_) => return None,
+        }
+    }
+    folder.children.push(node);
+    target.push(folder.children.len() - 1);
+    Some(target)
 }

@@ -226,7 +226,17 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 | PRJ-PANEL-2 | The root's menu opens a workspace (a file that is not one is refused with a message naming it, the tree unchanged), adds a project named Project Name, saves, and saves as; a save writes through Tessera's file door (`crate::fs::FilesDoor`, ADR 0018), refused while a document shows or loads the file, and a failed write says the workspace was not saved | pp:400-468, :1006-1018, :1092-1158 | same; `save_refuses_a_workspace_file_a_document_shows` |
 | PRJ-PANEL-3 | A project's or folder's menu renames it (an empty name is refused), adds a folder named Folder Name, adds files, adds a directory's files (PRJ-ADD-2) and removes it, asking when it has content; a file's menu removes it, always asking | pp:1043-1100, :1165-1205, :1288-1393 | same |
 | PRJ-PANEL-5 | Open Workspace with unsaved edits first asks "The current workspace was modified. Do you want to save the current project?" with Yes, No and Cancel: Yes saves (to its file, or through Save As for a new one) and stops if that fails or is cancelled, No goes on without saving, Cancel stops before the file dialog. Tessera's addition, since its file dialog and load do not block the panel: when the load lands, an edit made after the question (or, with no question, after the command) asks the question again, and the tree is replaced only once those edits are saved or answered No; Cancel keeps them | pp:935-962, :1092-1096 | `open_workspace_asks_before_replacing_unsaved_edits`, `an_edit_made_while_loading_is_asked_about` |
-| PRJ-PANEL-4 | A double click on a file opens it | pp:627-653 | not yet tested |
+| PRJ-PANEL-4 | A double click on a file opens it; a file not on disk opens nothing and takes the invalid-file icon (PRJ-ICON-1) | pp:627-653 | `a_double_click_opens_a_file`, `the_tree_moves_folds_and_marks_missing_files` |
+| PRJ-MENU-2 | The menus carry Notepad++'s entries in its order: the root's New Workspace, Open Workspace..., Reload Workspace, Save, Save As..., Save a Copy As..., Add New Project, Find in Projects...; a project's and folder's Move Up and Move Down before Rename and the rest; a file's Move Up, Move Down, Remove and Modify File Path | pp:256-331, `ProjectPanel.h:37-57` | `the_menus_carry_notepad_plus_pluss_entries` |
+| PRJ-WS-2 | New Workspace with unsaved edits asks "The current workspace was modified. Do you want to save the current project?" (title New Workspace; Yes saves first, No goes on, Cancel stops), then shows an empty tree titled Workspace with no file | pp:1020-1046 | `new_and_reload_workspace_ask_about_unsaved_edits` |
+| PRJ-WS-3 | Reload Workspace with unsaved edits asks "The current workspace was modified. Reloading will discard all modifications. Do you want to continue?" (Yes reloads, No keeps the edits); a workspace file gone from disk, or a new workspace, says "Cannot find the file to reload."; a file that no longer loads keeps the tree. Tessera's addition, as its load does not block: an edit made after the question keeps the tree | pp:1116-1144 | same |
+| PRJ-WS-4 | Save a Copy As... writes the tree to the chosen file through the file door (PRJ-PANEL-2), paths made relative by `getRelativePath` for the copy's folder, and keeps the panel's file and unsaved mark; a copy over the panel's own file is a save | pp:1146-1151, :1250-1270, :533-546 | `save_a_copy_as_keeps_the_workspace_and_its_mark` |
+| PRJ-MOVE-1 | Move Up and Move Down swap a node with its previous or next sibling (a project with a project) and mark the workspace unsaved; at the end of its list nothing changes | pp:1061-1073; `WinControls/TreeView/TreeView.cpp:599-678` | `npp_core` `move_up_and_down_swap_siblings`; `the_tree_moves_folds_and_marks_missing_files` |
+| PRJ-DND-1 | A folder or file dragged onto a project or folder moves to the end of its children and marks the workspace unsaved; the root and projects do not drag, and nothing drops on the root, a file, the node itself, a node inside it or the folder already holding it. Tessera's addition: a drop that would nest past PRJ-FMT-5's 256 levels is refused | pp:106-111, :149-152, :809-813; `TreeView.cpp:506-597` | `npp_core` `a_drop_moves_a_node_into_a_project_or_folder`; `the_tree_moves_folds_and_marks_missing_files` |
+| PRJ-FOLD-1 | A loaded workspace shows the root open and its projects and folders folded; a chevron, or a double click on a project, folder or the root, folds and unfolds it, with an open or closed folder icon; adding a folder, files or a directory's files opens the parent, and adding a project opens the root. The fold is not written to the file | pp:386, :789-807, :927, :1013-1014, :1306, :1386 | `the_tree_moves_folds_and_marks_missing_files` |
+| PRJ-ICON-1 | A file not on disk when the workspace loads, when it is double-clicked or when its path is modified shows the invalid-file icon (a warning in the error color) | pp:98-101, :604, :627-653, :1240-1242 | same |
+| PRJ-PATH-1 | Modify File Path replaces a file's label with an edit field holding its full path; Enter applies it (an empty or unchanged path changes nothing), the icon follows whether the new path exists, and the workspace is marked unsaved; Escape keeps the path | pp:1214-1245, :1398, :1463 | same |
+| PRJ-HIDE-1 | Hiding a panel (its View command) with unsaved edits asks `checkIfNeedSave`'s "The workspace was modified. Do you want to save it?", titled with the workspace file's name or the panel's: Yes saves and hides once saved, No hides with the edits kept, Cancel keeps the panel shown; a clean panel hides without asking | pp:224-254; `src/NppCommands.cpp:1176-1190` | `hiding_an_unsaved_workspace_asks_to_save_it` |
 | PRJ-PANEL-6 | The workspace menu's Find in Projects... opens the Find window on its Find in Projects tab with this panel alone checked (SRCH-FIP-1) | pp:280, :1159-1163; `NppBigSwitch.cpp:548-559` | `find_in_files::tests::find_in_projects_searches_the_checked_panels` |
 
 ### Deviations
@@ -234,9 +244,14 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 - `IDM_VIEW_SWITCHTO_PROJECT_PANEL_1`-`3` are in Notepad++'s shortcut table only
   (`src/Parameters.cpp:391-393`), not in a menu, so they are Tessera actions
   (`tessera::SwitchToProjectPanel1`-`3`) that show and focus the panel, not menu commands.
-- Not yet: Move Up/Down, New Workspace, Reload, Save a Copy As, Modify File
-  Path, the invalid-file icon, folding state, drag and drop, and asking to save an unsaved
-  workspace when the panel hides (`checkIfNeedSave`, pp:224-254); hiding keeps the tree.
+- Modify File Path edits the path in place, where Notepad++ opens `FileRelocalizerDlg` with an
+  edit box (pp:1395-1470); the dialog's only control is that box.
+- Move Up and Move Down are menu entries without Notepad++'s Ctrl+Up and Ctrl+Down
+  (`ProjectPanel.h:56-57`): the tree has no keyboard selection to move.
+- The invalid-file icon is Zed's warning icon, and the folder icons are Zed's, where Notepad++
+  draws its own bitmaps (pp:98-101).
+- Asking to save at quit (`checkIfNeedSave` from `Notepad_plus.cpp:1025-1046`) belongs to the
+  quit sequence, not this panel, and is not done yet.
 - Add Folder is refused, and Add Files from Directory stops, where the tree would pass
   PRJ-FMT-5's 256 levels.
 
