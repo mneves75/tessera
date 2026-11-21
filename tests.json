@@ -158,9 +158,15 @@
   },
   "releaseGate": {
     "status": "pending",
-    "preflight": "SEC-18 Run and plugin logging changes need integrated proof. SEC-16 needs approval of the revised disclosure.",
+    "preflight": "SEC-18 Run and plugin logging changes need integrated proof.",
     "rustsecAdvisoryDb": "55e1c3dfbd834237a05bbbf7b50ba3b5be27b662",
-    "dataDisclosureSha256": "9a90554e838612d90c49e46788c05dbe350af8ef7f9d4bb3e0dfdfcc1914fd9b"
+    "dataDisclosureSha256": "9a90554e838612d90c49e46788c05dbe350af8ef7f9d4bb3e0dfdfcc1914fd9b",
+    "dataDisclosureApproval": {
+      "owner": "mneves75",
+      "date": "2026-11-21",
+      "scope": "0.4.0 installed on the owner’s Mac alone",
+      "status": "approved"
+    }
   },
   "focusedKeeper": {
     "status": "pending",

@@ -264,9 +264,10 @@ records saved enablement changes. SDK Clang compiled the shim, the Cargo build s
 the archive, and pinned Rust linked it to the wrapper. The full app build and live checks remain
 pending.
 
-The data-at-rest description now reflects the reduced logging. Its earlier owner approval
-covers the previous text. The offline advisory database matched RustSec's current commit at the
-preflight check.
+The owner approved the revised data-at-rest disclosure for the Mac-only 0.4.0 release on
+2026-11-21. This approval covers SHA-256
+`9a90554e838612d90c49e46788c05dbe350af8ef7f9d4bb3e0dfdfcc1914fd9b`. The offline advisory
+database matched RustSec's current commit at the preflight check.
 
 ### Test pruning candidates before edits
 
