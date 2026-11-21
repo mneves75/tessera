@@ -279,8 +279,17 @@ mod tests {
             })
         };
         until(cx, |cx| panel(cx).is_some());
-        assert_eq!(panel(cx), Some(file));
+        assert_eq!(panel(cx), Some(file.clone()));
         assert_eq!(tabs(&workspace, cx), (vec!["small.txt".to_owned()], 0));
+        // `setWorkSpaceFilePath(0, …)` (NppIO.cpp:340): the panel shown again reopens it.
+        assert_eq!(
+            cx.update(|cx| cx
+                .global::<crate::preferences::Preferences>()
+                .config
+                .workspace_files[0]
+                .clone()),
+            file.to_string_lossy()
+        );
     }
 
     /// Review 5, P2: a session file opened as a file is asked the 2 GB question first, as a

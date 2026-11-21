@@ -763,6 +763,13 @@ pub(crate) fn open_as(path: PathBuf, kind: crate::documents::open_as::OpenAs, cx
                         .detach_and_log_err(cx);
                 }
                 crate::documents::open_as::OpenAs::Workspace => {
+                    // `setWorkSpaceFilePath(0, …)` (NppIO.cpp:340): Panel 1 shown again reopens
+                    // it (PRJ-CONFIG-4).
+                    if cx.has_global::<crate::preferences::Preferences>() {
+                        cx.global_mut::<crate::preferences::Preferences>()
+                            .config
+                            .workspace_files[0] = path.to_string_lossy().into_owned();
+                    }
                     workspace.update(cx, |workspace, cx| {
                         type Panel = crate::panels::project::ProjectPanel<1>;
                         workspace.open_panel::<Panel>(window, cx);

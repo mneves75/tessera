@@ -57,14 +57,16 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     });
 }
 
-/// View > Project > Project Panel n (`NppCommands.cpp:1168-1198`): shows the panel, or hides it
-/// once `checkIfNeedSave` lets it (Yes saved or No; Cancel keeps it shown).
+/// View > Project > Project Panel n (`NppCommands.cpp:1168-1198`): shows the panel through
+/// `launchProjectPanel` ([`relaunch`]), or hides it once `checkIfNeedSave` lets it (Yes saved or
+/// No; Cancel keeps it shown).
 pub(crate) fn toggle<const N: usize>(
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     if !super::is_shown::<ProjectPanel<N>>(workspace, cx) {
+        relaunch::<N>(workspace, window, cx);
         workspace.open_panel::<ProjectPanel<N>>(window, cx);
         return;
     }
@@ -94,14 +96,30 @@ fn add<const N: usize>(
     workspace.add_panel(panel, window, cx);
 }
 
-/// `IDM_VIEW_SWITCHTO_PROJECT_PANEL_n` (NppCommands.cpp:1200-1208): shows panel `n` and gives
-/// it focus.
+/// `IDM_VIEW_SWITCHTO_PROJECT_PANEL_n` (NppCommands.cpp:1200-1208): `launchProjectPanel`
+/// ([`relaunch`]), shown or not, then panel `n` takes focus.
 fn switch_to<const N: usize>(
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    relaunch::<N>(workspace, window, cx);
     workspace.focus_panel::<ProjectPanel<N>>(window, cx);
+}
+
+/// `launchProjectPanel` (`Notepad_plus.cpp:7865-7912`): a panel launched before in this run
+/// reopens config.xml's workspace file ([`ProjectPanel::reopen`]); the first launch is the
+/// dock's, as the panel shows ([`ProjectPanel::launch`]).
+fn relaunch<const N: usize>(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if let Some(panel) = workspace.panel::<ProjectPanel<N>>(cx)
+        && panel.read(cx).launched
+    {
+        panel.update(cx, |panel, cx| panel.reopen(window, cx));
+    }
 }
 
 /// A node's address: `[]` is the workspace root, `[p]` project `p`, then child indices.
@@ -286,6 +304,52 @@ impl<const N: usize> ProjectPanel<N> {
             panel
                 .update(cx, |panel, cx| {
                     if panel.edits == edits && panel.file.is_none() {
+                        panel.replace(loaded, cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// `launchProjectPanel`'s `else` (`Notepad_plus.cpp:7904-7907`): a panel launched before
+    /// runs `openWorkSpace(getWorkSpaceFilePath(panelID))` (pp:341-389, `force` off) on
+    /// config.xml's file for it (PRJ-CONFIG-4). A tree with that file stays as it is; a tree with
+    /// another file asks `saveWorkspaceRequest`'s question about unsaved edits first (pp:935-962;
+    /// Yes saves, No goes on, Cancel keeps the tree); a new workspace is not asked about, as the
+    /// hide already asked `checkIfNeedSave`. A file that is not there or does not load keeps the
+    /// tree (pp:355-369). The read is Open Workspace's; an edit made meanwhile keeps the tree.
+    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = cx
+            .try_global::<crate::preferences::Preferences>()
+            .map(|preferences| PathBuf::from(&preferences.config.workspace_files[N - 1]))
+            .unwrap_or_default();
+        let question = match &self.file {
+            Some((known, _)) if *known == path => return,
+            Some(_) => self.dirty.then(|| self.ask_to_save(window, cx)),
+            None => None,
+        };
+        let workspace_file = path;
+        cx.spawn_in(window, async move |panel, cx| {
+            if let Some(question) = question
+                && !Self::settle(question, &panel, cx).await
+            {
+                return;
+            }
+            if workspace_file.as_os_str().is_empty() {
+                return;
+            }
+            let Ok((edits, loading)) = panel.update(cx, |panel, cx| {
+                (panel.edits, Self::load_workspace(workspace_file, cx))
+            }) else {
+                return;
+            };
+            let Some(loaded) = loading.await else {
+                return;
+            };
+            panel
+                .update(cx, |panel, cx| {
+                    if panel.edits == edits {
                         panel.replace(loaded, cx);
                     }
                 })
@@ -2641,6 +2705,12 @@ mod tests {
         cx.run_until_parked();
         assert!(!is_shown(cx), "No hides it");
         send(cx);
+        // Shown again, it reopens config.xml's file, none here: `openWorkSpace("")` asks about
+        // the edits of a tree with another file, then finds no file (PRJ-CONFIG-4).
+        let (title, _) = cx.pending_prompt().expect("saveWorkspaceRequest asks");
+        assert_eq!(title, "Open Workspace");
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
         assert!(is_shown(cx));
         assert!(panel.read_with(cx, |p, _| p.dirty), "No saved nothing");
         send(cx);
@@ -3228,5 +3298,103 @@ mod tests {
             [named(&other), named(&gone), named(&gone)],
             "a window that never launched panel 1 leaves the file"
         );
+    }
+
+    /// Runs until parked, answering each question in turn; returns the questions asked, and
+    /// fails on a question past `answers`.
+    fn answering(cx: &mut gpui::VisualTestContext, answers: &[&str]) -> Vec<String> {
+        let mut asked = Vec::new();
+        let mut quiet = 0;
+        while quiet < 10 {
+            cx.run_until_parked();
+            if let Some((message, _)) = cx.pending_prompt() {
+                let answer = answers
+                    .get(asked.len())
+                    .unwrap_or_else(|| panic!("asked once more: {message}; before: {asked:?}"));
+                asked.push(message);
+                cx.simulate_prompt_answer(answer);
+                quiet = 0;
+                continue;
+            }
+            quiet += 1;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        asked
+    }
+
+    /// PRJ-CONFIG-4 (`launchProjectPanel`'s `else`, Notepad_plus.cpp:7904-7907; `openWorkSpace`,
+    /// pp:341-389): a panel shown again reopens config.xml's workspace file. A tree with a file
+    /// keeps it when it is that file; another file's unsaved edits are asked about first
+    /// (`saveWorkspaceRequest`, pp:935-962), Cancel keeping the tree. A new workspace, whose
+    /// edits the hide already asked about, is replaced without a question.
+    #[gpui::test]
+    async fn a_project_panel_shown_again_reopens_config_xmls_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = tempfile::tempdir().expect("folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let (one, other) = (dir.join("one.workspace"), dir.join("other.workspace"));
+        seed_workspace(&one, "One");
+        seed_workspace(&other, "Other");
+        let none = Path::new("");
+        let (workspace, mut vcx) = launch_with([&one, none, none], &[44081], cx).await;
+        let cx = &mut vcx;
+        let panel = panel_of::<1>(&workspace, cx);
+        let file =
+            |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |p, _| p.workspace_file());
+        assert_eq!(file(cx), Some(one.clone()));
+        let hide_and_show = |answers: &[&str], cx: &mut gpui::VisualTestContext| {
+            workspace.update_in(cx, toggle::<1>);
+            let mut asked = answering(cx, &answers[..answers.len().min(1)]);
+            workspace.update_in(cx, toggle::<1>);
+            asked.extend(answering(cx, &answers[asked.len().min(answers.len())..]));
+            asked
+        };
+
+        panel.update_in(cx, |p, window, cx| p.open(Some(other.clone()), window, cx));
+        cx.run_until_parked();
+        assert_eq!(file(cx), Some(other.clone()));
+        assert!(
+            hide_and_show(&[], cx).is_empty(),
+            "a clean tree: nothing asked"
+        );
+        assert_eq!(
+            file(cx),
+            Some(one.clone()),
+            "shown again, config.xml's file"
+        );
+        assert_eq!(shown(&panel, cx), ["one.workspace", "  One"]);
+
+        panel.update_in(cx, |p, window, cx| p.open(Some(other.clone()), window, cx));
+        cx.run_until_parked();
+        panel.update(cx, |p, cx| p.new_project(cx));
+        assert_eq!(
+            hide_and_show(&["No", "Cancel"], cx),
+            ["other.workspace", "Open Workspace"],
+            "the hide's question, then saveWorkspaceRequest's"
+        );
+        assert_eq!(file(cx), Some(other.clone()), "Cancel keeps the tree");
+        assert!(panel.read_with(cx, |p, _| p.dirty));
+        assert_eq!(
+            hide_and_show(&["No", "No"], cx),
+            ["other.workspace", "Open Workspace"]
+        );
+        assert_eq!(file(cx), Some(one.clone()), "No reopens config.xml's file");
+        assert!(!panel.read_with(cx, |p, _| p.dirty));
+
+        panel.update_in(cx, |p, window, cx| p.new_workspace(window, cx));
+        cx.run_until_parked();
+        panel.update(cx, |p, cx| p.new_project(cx));
+        assert_eq!(file(cx), None);
+        assert_eq!(
+            hide_and_show(&["No"], cx),
+            ["Project Panel 1"],
+            "a new workspace is replaced without saveWorkspaceRequest"
+        );
+        assert_eq!(file(cx), Some(one.clone()));
+        assert_eq!(shown(&panel, cx), ["one.workspace", "  One"]);
+
+        assert!(hide_and_show(&[], cx).is_empty());
+        assert_eq!(file(cx), Some(one), "the same file is kept");
     }
 }
