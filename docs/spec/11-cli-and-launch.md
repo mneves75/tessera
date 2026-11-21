@@ -63,10 +63,12 @@ after it comes up, VIEW-OPEN-1), what `loadCommandlineParams` applies to each of
 or `-n`/`-c`, `-monitor`, and the session file or Folder as Workspace; then the loading time,
 the help, the export and the print. A file a folder or wildcard matched takes none of the
 per-file flags, as `doOpen` opens it with its defaults. Tests: npp_core's
-`app_and_window_flags_are_read`, the app's
-`line_and_column_go_to_the_launch_file_once_it_has_loaded`, `position_lands_on_a_character`,
-`loading_time_lists_each_phase_and_the_total`, `the_export_is_notepad_plus_plus_json`,
-`command_line_help_is_notepad_plus_plus_usage`; the app's `launch_flags` tests,
+`app_and_window_flags_are_read`, `position_lands_on_a_character`,
+`position_counts_the_code_page_bytes`, `loading_time_lists_each_phase_and_the_total`,
+`the_export_is_notepad_plus_plus_json`, `command_line_help_is_notepad_plus_plus_usage`; the
+app's `launch_flags` tests (among them
+`line_and_column_go_to_the_launch_file_once_it_has_loaded` and
+`position_counts_an_ansi_documents_own_bytes`),
 `no_plugin_starts_no_plugin`, `the_plugin_message_reaches_plugins_at_launch_and_later`,
 `a_localization_flag_starts_with_the_shipped_file`.
 
