@@ -229,6 +229,11 @@ const PROMPTS: &[(&str, &str, Source)] = {
             Own("a dialog in Notepad++ (Notepad_plus.rc:1425-1434)"),
         ),
         (
+            "commands/launch_flags.rs",
+            "-loadingTime",
+            Own("fixed English text in Notepad++ (Notepad_plus_Window.cpp:419-429)"),
+        ),
+        (
             "commands/macros.rs",
             "Playback refused",
             Own("Tessera's refusal of a step it cannot play"),
