@@ -437,6 +437,10 @@ pub struct Pane {
     /// This is set to true if a user scroll has occurred more recently than a system scroll
     /// We want to suppress certain system scrolls when the user has intentionally scrolled
     suppress_scroll: bool,
+    /// Tessera: the tab layout last drawn, and the one whose first frame is drawn and whose
+    /// active tab is yet to be scrolled into view.
+    tab_layout: TabLayout,
+    tab_layout_scroll: Option<TabLayout>,
     /// Is None if navigation buttons are permanently turned off (and should not react to setting changes).
     /// Otherwise, when `display_nav_history_buttons` is Some, it determines whether nav buttons should be displayed.
     display_nav_history_buttons: Option<bool>,
@@ -544,6 +548,23 @@ pub struct TabBarLook {
     pub close: Option<Rc<dyn Fn(Entity<Pane>, EntityId, &mut Window, &mut App)>>,
     /// The label a tab shows in place of its title (`tabCompactLabelLen`), from the title.
     pub label: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
+    /// The gap around the active item while the tab bar shows (`ScintillaPrimaryView
+    /// borderWidth`).
+    pub border_width: Pixels,
+    /// How the tabs are laid out (`multiLine`, `vertical`).
+    pub layout: TabLayout,
+}
+
+/// Tessera: how a pane lays out its tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabLayout {
+    /// One row that scrolls sideways, as upstream.
+    #[default]
+    Row,
+    /// Rows the tabs wrap into (`TCS_MULTILINE`).
+    Rows,
+    /// A column beside the item (`TCS_VERTICAL`).
+    Column,
 }
 
 impl gpui::Global for TabBarLook {}
@@ -647,6 +668,8 @@ impl Pane {
             toolbar: cx.new(|_| Toolbar::new()),
             tab_bar_scroll_handle: ScrollHandle::new(),
             suppress_scroll: false,
+            tab_layout: TabLayout::Row,
+            tab_layout_scroll: None,
             drag_split_direction: None,
             workspace,
             project: project.downgrade(),
@@ -3752,8 +3775,37 @@ impl Pane {
 
         let tab_bar_settings = TabBarSettings::get_global(cx);
         let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row;
+        let layout = cx
+            .try_global::<TabBarLook>()
+            .map_or(TabLayout::Row, |look| look.layout);
 
-        if use_separate_rows && !pinned_tabs.is_empty() && !unpinned_tabs.is_empty() {
+        // Tessera: a new layout scrolls the active tab into view a frame later, since the
+        // handle measures it against the children it last laid out.
+        match self.tab_layout_scroll {
+            Some(laid_out) if laid_out == layout => {
+                self.tab_layout_scroll = None;
+                if self.items.get(self.active_item_index).is_some() {
+                    self.update_active_tab(self.active_item_index);
+                }
+            }
+            _ if layout != self.tab_layout => {
+                self.tab_layout = layout;
+                self.tab_layout_scroll = Some(layout);
+                cx.notify();
+            }
+            _ => {}
+        }
+        if layout != TabLayout::Row {
+            self.render_wrapped_tab_bar(
+                pinned_tabs,
+                unpinned_tabs,
+                tab_count,
+                navigate_backward,
+                navigate_forward,
+                window,
+                cx,
+            )
+        } else if use_separate_rows && !pinned_tabs.is_empty() && !unpinned_tabs.is_empty() {
             self.render_two_row_tab_bar(
                 pinned_tabs,
                 unpinned_tabs,
@@ -3804,6 +3856,98 @@ impl Pane {
                     tab_bar
                 }
             })
+    }
+
+    /// Tessera: the tabs wrapped into rows (`TCS_MULTILINE`, `TabBar.cpp:64`), the pinned ones
+    /// first, with the bar's buttons beside the first row and the drop target ending the last;
+    /// or stacked in a column (`TCS_VERTICAL`, `:58`), the buttons on top and the unpinned tabs
+    /// scrolling up and down, which [`Pane::render`] puts beside the item.
+    fn render_wrapped_tab_bar(
+        &mut self,
+        pinned_tabs: Vec<AnyElement>,
+        unpinned_tabs: Vec<AnyElement>,
+        tab_count: usize,
+        navigate_backward: IconButton,
+        navigate_forward: IconButton,
+        window: &mut Window,
+        cx: &mut Context<Pane>,
+    ) -> AnyElement {
+        let mut start = Vec::new();
+        let mut end = Vec::new();
+        if self.display_nav_history_buttons.unwrap_or_default() {
+            start.push(navigate_backward.into_any_element());
+            start.push(navigate_forward.into_any_element());
+        }
+        if self.show_tab_bar_buttons {
+            let render_tab_buttons = self.render_tab_bar_buttons.clone();
+            let (left, right) = render_tab_buttons(self, window, cx);
+            start.extend(left);
+            end.extend(right);
+        }
+        let buttons = |children: Vec<AnyElement>, cx: &App| {
+            (!children.is_empty()).then(|| {
+                h_flex()
+                    .flex_none()
+                    .h(Tab::container_height(cx))
+                    .gap(DynamicSpacing::Base04.rems(cx))
+                    .px(DynamicSpacing::Base06.rems(cx))
+                    .children(children)
+            })
+        };
+        let layout = cx
+            .try_global::<TabBarLook>()
+            .map_or(TabLayout::Row, |look| look.layout);
+        if layout == TabLayout::Column {
+            start.extend(end);
+            return v_flex()
+                .id("tab_bar")
+                .debug_selector(|| "TAB-COLUMN".into())
+                .h_full()
+                .flex_none()
+                .min_w(rems(8.))
+                .max_w(rems(20.))
+                .bg(cx.theme().colors().tab_bar_background)
+                .border_r_1()
+                .border_color(cx.theme().colors().border)
+                .children(buttons(start, cx))
+                .children(pinned_tabs)
+                .child(
+                    v_flex()
+                        .id("unpinned tabs")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.tab_bar_scroll_handle)
+                        .on_scroll(cx.listener(|this, _, _, _| {
+                            this.suppress_scroll = true;
+                        }))
+                        .children(unpinned_tabs)
+                        .child(self.render_tab_bar_drop_target(tab_count, cx)),
+                )
+                .into_any_element();
+        }
+        h_flex()
+            .id("tab_bar")
+            .debug_selector(|| "TAB-ROWS".into())
+            .w_full()
+            .flex_none()
+            .items_start()
+            .bg(cx.theme().colors().tab_bar_background)
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .children(buttons(start, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .flex_1()
+                    .min_w_0()
+                    .children(pinned_tabs)
+                    .children(unpinned_tabs)
+                    .child(self.render_tab_bar_drop_target(tab_count, cx)),
+            )
+            .children(buttons(end, cx))
+            .into_any_element()
     }
 
     fn render_single_row_tab_bar(
@@ -4638,7 +4782,14 @@ impl Render for Pane {
             project.is_local() || project.is_via_wsl(cx)
         };
 
+        // Tessera: a vertical tab bar stands beside the item.
+        let beside = self.active_item().is_some()
+            && display_tab_bar
+            && cx
+                .try_global::<TabBarLook>()
+                .is_some_and(|look| look.layout == TabLayout::Column);
         v_flex()
+            .when(beside, |pane| pane.flex_row())
             .key_context(key_context)
             .track_focus(&self.focus_handle(cx))
             .size_full()
@@ -4806,6 +4957,11 @@ impl Render for Pane {
             .child({
                 let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                 // main content
+                // Tessera: the gap Notepad++ leaves around the editor under its tabs.
+                let border_width = cx
+                    .try_global::<TabBarLook>()
+                    .map(|look| look.border_width)
+                    .filter(|_| self.active_item().is_some() && display_tab_bar);
                 div()
                     .flex_1()
                     .relative()
@@ -4822,12 +4978,25 @@ impl Render for Pane {
                                 .v_flex()
                                 .size_full()
                                 .overflow_hidden()
-                                // Tessera: the toolbar below the item with ToolbarAtBottom.
+                                // Tessera: the toolbar below the item with ToolbarAtBottom,
+                                // and the border width's gap around the item.
                                 .map(|div| {
+                                    let item = v_flex()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .when_some(border_width, |div, width| div.p(width))
+                                        .child(
+                                            v_flex()
+                                                .debug_selector(|| "PANE-ITEM".into())
+                                                .size_full()
+                                                .child(item.to_any_view()),
+                                        );
                                     if cx.has_global::<ToolbarAtBottom>() {
-                                        div.child(item.to_any_view()).child(self.toolbar.clone())
+                                        div.child(item).child(self.toolbar.clone())
                                     } else {
-                                        div.child(self.toolbar.clone()).child(item.to_any_view())
+                                        div.child(self.toolbar.clone()).child(item)
                                     }
                                 })
                         } else {

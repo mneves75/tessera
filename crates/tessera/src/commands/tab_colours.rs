@@ -71,6 +71,14 @@ fn apply_look(cx: &mut App) {
         show_only_pinned_button: look.show_only_pinned_button,
         double_click_to_close: look.double_click_to_close,
         close: Some(std::rc::Rc::new(super::close::close_tab)),
+        border_width: gpui::px(f32::from(look.border_width)),
+        layout: if look.vertical {
+            workspace::TabLayout::Column
+        } else if look.multi_line {
+            workspace::TabLayout::Rows
+        } else {
+            workspace::TabLayout::Row
+        },
         label: (len > 0).then(|| {
             std::rc::Rc::new(move |title: &str| {
                 npp_core::tab_bar::compact_label(title, len).map(Into::into)
@@ -602,6 +610,116 @@ mod tests {
                 .and_then(|label| label("abcdef.txt"))
         });
         assert_eq!(label.as_deref(), Some("a..."));
+    }
+
+    /// `ScintillaPrimaryView borderWidth` (`DocTabView::reSizeTo`, `DocTabView.cpp:263-284`):
+    /// the editor stands that many pixels in from the tab bar and the view's other sides while
+    /// the tabs show, and touches them with the tab bar hidden.
+    #[gpui::test]
+    async fn the_editor_keeps_border_width_from_the_tab_bar(cx: &mut TestAppContext) {
+        let (window, _) = window_with_files(cx, &[("a.txt", "a\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let item = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("PANE-ITEM").expect("the item")
+        };
+        prefer("ScintillaPrimaryView", "borderWidth", "0", cx);
+        let flush = item(cx);
+        prefer("ScintillaPrimaryView", "borderWidth", "10", cx);
+        let inset = item(cx);
+        let px = gpui::px;
+        assert_eq!(
+            inset.left() - flush.left(),
+            px(10.),
+            "{inset:?} in {flush:?}"
+        );
+        assert_eq!(inset.top() - flush.top(), px(10.));
+        assert_eq!(flush.size.width - inset.size.width, px(20.));
+        assert_eq!(flush.size.height - inset.size.height, px(20.));
+        prefer("TabBar", "hide", "yes", cx);
+        cx.update(|_, cx| crate::preferences::apply(cx));
+        let hidden = item(cx);
+        assert_eq!(hidden.left(), flush.left(), "no gap without tabs");
+        assert_eq!(hidden.size.width, flush.size.width);
+    }
+
+    /// `multiLine` (`TCS_MULTILINE`, `TabBar.cpp:64`): tabs that do not fit one row wrap onto
+    /// the next, every tab in view, where one row scrolls them out of it.
+    #[gpui::test]
+    async fn the_tabs_wrap_into_rows_with_multi_line(cx: &mut TestAppContext) {
+        let files: Vec<(String, &str)> = (0..40)
+            .map(|n| (format!("a-rather-long-file-name-{n:02}.txt"), "a\n"))
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+        let (window, _) = window_with_files(cx, &files).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let tab = |ix: usize, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let selector: &'static str = Box::leak(format!("TAB-{ix}").into());
+            cx.debug_bounds(selector).expect("the tab")
+        };
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let (first, last) = (tab(0, cx), tab(39, cx));
+        assert_eq!(first.top(), last.top(), "one row");
+        assert!(
+            first.left() < gpui::px(0.) || last.right() > viewport.width,
+            "the row scrolls tabs out of view"
+        );
+        prefer("TabBar", "multiLine", "yes", cx);
+        let (first, last) = (tab(0, cx), tab(39, cx));
+        assert!(
+            last.top() >= first.bottom(),
+            "{last:?} on a row below {first:?}"
+        );
+        for ix in 0..40 {
+            let bounds = tab(ix, cx);
+            assert!(
+                bounds.left() >= gpui::px(0.) && bounds.right() <= viewport.width,
+                "tab {ix} in view: {bounds:?}"
+            );
+        }
+        let rows = cx.debug_bounds("TAB-ROWS").expect("the rows");
+        let item = cx.debug_bounds("PANE-ITEM").expect("the item");
+        assert!(item.top() >= rows.bottom(), "the editor under every row");
+    }
+
+    /// `vertical` (`TCS_VERTICAL`, `TabBar.cpp:58`): the tabs stand in a column on the document's
+    /// left, one under another, and the editor fills the rest of the width; the active tab is
+    /// scrolled into view. It wins over `multiLine`, as Notepad++'s vertical tabs are multi-line.
+    #[gpui::test]
+    async fn the_tabs_stand_beside_the_document_with_vertical(cx: &mut TestAppContext) {
+        let files: Vec<(String, &str)> = (0..60).map(|n| (format!("f{n:02}.txt"), "a\n")).collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+        let (window, _) = window_with_files(cx, &files).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let bounds = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds(selector)
+        };
+        prefer("ScintillaPrimaryView", "borderWidth", "0", cx);
+        prefer("TabBar", "multiLine", "yes", cx);
+        prefer("TabBar", "vertical", "yes", cx);
+        let column = bounds("TAB-COLUMN", cx).expect("the column");
+        let item = bounds("PANE-ITEM", cx).expect("the item");
+        let (first, second) = (
+            bounds("TAB-0", cx).expect("a tab"),
+            bounds("TAB-1", cx).expect("a tab"),
+        );
+        assert!(
+            item.left() >= column.right(),
+            "{item:?} right of {column:?}"
+        );
+        assert_eq!(item.top(), column.top(), "side by side");
+        assert_eq!(first.left(), second.left(), "one under another");
+        assert!(second.top() >= first.bottom());
+        let active = bounds("TAB-59", cx).expect("the active tab");
+        assert!(
+            active.top() >= column.top() && active.bottom() <= column.bottom(),
+            "the active tab in view: {active:?} in {column:?}"
+        );
     }
 
     /// A double click at `at`: two presses, the second with a click count of 2.

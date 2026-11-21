@@ -958,7 +958,7 @@ impl Render for TabRename {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use editor::Editor;
@@ -968,7 +968,7 @@ pub(super) mod tests {
     /// A workspace window over a `FakeFs` folder `/root` holding `files`, each opened as a tab in
     /// order, the last one active. Set up as `main` does (`real_app_state` isolates Zed's folders
     /// first); the project's file system is fake, so nothing reaches this Mac's disk or Trash.
-    pub(in crate::commands) async fn window_with_files(
+    pub(crate) async fn window_with_files(
         cx: &mut TestAppContext,
         files: &[(&str, &str)],
     ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
@@ -976,7 +976,7 @@ pub(super) mod tests {
         window_on(cx, fs, files).await
     }
 
-    pub(in crate::commands) async fn fake_fs(
+    pub(crate) async fn fake_fs(
         cx: &mut TestAppContext,
         files: &[(&str, &str)],
     ) -> Arc<fs::FakeFs> {
@@ -991,7 +991,7 @@ pub(super) mod tests {
         fs
     }
 
-    pub(in crate::commands) async fn window_on(
+    pub(crate) async fn window_on(
         cx: &mut TestAppContext,
         fs: Arc<fs::FakeFs>,
         files: &[(&str, &str)],
@@ -2378,7 +2378,8 @@ pub(super) mod tests {
 
 /// CFG-TOOLBAR-1: the toolbar buttons file (windows-mapping.md, "Toolbar layout") is Notepad++'s
 /// toolbar layout, which it only reads
-/// (`Parameters.cpp:1660-1673`). Tessera has no toolbar, so no code reads or writes the file and
+/// (`Parameters.cpp:1660-1673`). Tessera's toolbar draws Notepad++'s default buttons
+/// (VIEW-TOOLBAR-1), so no code reads or writes the file and
 /// a copied settings folder keeps it byte for byte.
 #[cfg(test)]
 mod toolbar_buttons_conf {

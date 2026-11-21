@@ -420,6 +420,53 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   off takes no custom colour; the wrap mark is ↵,
   where Scintilla draws its own bent arrow.
 
+## The toolbar (VIEW-TOOLBAR-1)
+
+Notepad++'s toolbar sits in the top rebar under the menu bar (`Notepad_plus.cpp:794-799`); on
+macOS the menu bar is the screen's, so Tessera's toolbar runs along the top of each window, above
+the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core::toolbar`).
+
+- **Buttons.** `toolBarIcons`' 34 buttons and 7 separators in its order
+  (`Notepad_plus.cpp:110-184`): New, Open, Save, Save All, Close, Close All, Print | Cut, Copy,
+  Paste | Undo, Redo | Find, Replace | Zoom In, Zoom Out | Synchronize Vertical and Horizontal
+  Scrolling | Word wrap, Show All Characters, Show Indent Guide | Define your language, Document
+  Map, Document List, Function List, Folder as Workspace | Monitoring | Start Recording, Stop
+  Recording, Playback, Run a Macro Multiple Times, Save Current Recorded Macro. Each sends its menu
+  item's `IDM_*` command through the funnel (`menus::run`, CMD-FUNNEL-1), so it records into a
+  macro as the menu item does, and its tooltip is the menu item's label
+  (`ToolBar::getNameStrFromCmd`).
+- **Greyed** as the menu item is: a command Tessera does not perform, the macro items by the
+  recording state (`Notepad_plus.cpp:2838-2846`), Cut and Copy with nothing selected
+  (`:2710-2731`), and the two sync buttons with one view (`checkSyncState`, `:2864-2866`).
+  Show All Characters, the sync buttons and Monitoring show pressed while their menu items are
+  checked. The state is the menu bar's, which follows the active window.
+- **Shown** unless `ToolBar visible` is `no` (`Parameters.cpp:6063`, `Notepad_plus.cpp:785`,
+  `:799`; Preferences › Toolbar › Hide, `NPPM_HIDETOOLBAR`, `preferenceDlg.cpp:1174-1178`).
+- **Icon set.** Notepad++ draws the set of `DarkMode lightToolBarIconSet` in light mode and
+  `darkToolBarIconSet` in dark mode (`NppDarkMode::getToolbarIconInfo`, `NppDarkMode.cpp:582-596`,
+  `Notepad_plus.cpp:783-784`; defaults standard and small, `Parameters.h:687-688`), and only writes
+  `ToolBar`'s text from it at exit. The large sets (1, 3) draw 32-point icons and the others
+  (0, 2, 4) 16-point ones (`ToolBar.cpp:267`, `:572`). Preferences › Toolbar's five radio buttons
+  write the field of the mode Tessera paints in (`NppDarkMode::setToolbarIconSet`,
+  `preferenceDlg.cpp:1181-1216`).
+- **Icons.** Zed's icon set where an icon shows the same thing, else a text label: New `Plus`,
+  Open `FolderOpen`, Close `Close`, Cut `Scissors`, Copy `Copy`, Undo `Undo`, Redo `RotateCw`,
+  Find `MagnifyingGlass`, Replace `Replace`, Word wrap `TextWrap`, Document List `FileMultiple`,
+  Function List `ListTree`, Folder as Workspace `FileTree`, Monitoring `Eye`, Start Recording
+  `Circle`, Stop Recording `Stop`, Playback `PlayOutlined`, Run Multiple Times `FastForward`; text
+  labels Save, Save All, Close All, Print, Paste, Zoom In, Zoom Out, Sync V, Sync H, ¶ (Show All
+  Characters), Indent Guide, UDL, Doc Map, Save Macro.
+- Departures: the small, Fluent and standard sets differ only in size, since Tessera ships none of
+  Notepad++'s icon images, and the Fluent colours (`fluentColor`, `fluentCustomColor`,
+  `fluentMono` and `DarkMode`'s `*TbFluent*`) have no effect; `toolbarButtonsConf.xml`'s hidden
+  buttons and custom icons are not read (CFG-TOOLBAR-1); Word wrap and Show Indent Guide do not
+  show pressed, the menu bar not tracking their checks; the toolbar does not dock or wrap into a
+  rebar band of its own, and in a narrow window the buttons past its right edge are cut off,
+  where Notepad++'s rebar lists them behind a chevron. Tests
+  `the_toolbar_follows_config_xml`, `every_button_draws_something`, `npp_core::toolbar` tests
+  (`the_buttons_are_notepad_plus_plus_s_in_its_order` reads the table from the clone),
+  `the_toolbar_icon_sets_write_the_mode_s_field`.
+
 ## The tab bar's settings (VIEW-TABBAR-1)
 
 config.xml's `TabBar` (`Parameters.cpp:6115-6167`; Preferences › Tab Bar) and `DarkMode
@@ -455,6 +502,22 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   button closes it.
 - `tabCompactLabelLen`: a file name longer than it shows its first characters and `...`
   (`_compactFileName`, `Buffer.cpp:294-305`, `PathCompactPathExW` on a bare name).
+- `multiLine` (Preferences › Tab Bar › Multi-line): the tabs wrap into rows, pinned ones first,
+  so every tab stays in view, the bar's buttons beside the first row and its drop target ending
+  the last (`TCS_MULTILINE`, `TabBar.cpp:64`); off, one row that scrolls sideways. Notepad++'s
+  tab control moves the active tab's row next to the document; Tessera keeps the rows in tab
+  order.
+- `vertical` (Preferences › Tab Bar › Vertical): the tabs stand in a column on the document's
+  left, one under another, whatever `multiLine` says (`TCS_VERTICAL | TCS_MULTILINE`,
+  `TabBar.cpp:58`), the bar's buttons on top and the unpinned tabs scrolling up and down. A
+  change of layout scrolls the active tab into view. Departures: the labels stay upright, where
+  Notepad++ turns them 90 degrees (`lfEscapement = 900`, `TabBar.cpp:406-407`), since GPUI draws
+  no turned text, so the column is as wide as the longest label, at most 20 rem; Notepad++ wraps
+  a full column into another, Tessera's scrolls.
+- `ScintillaPrimaryView borderWidth` (0 to 30, Preferences › Margins/Border/Edge › Border Width):
+  the editor stands that many pixels in from the tab bar and from the view's other three sides,
+  and touches them while the tab bar is hidden (`DocTabView::reSizeTo`, `DocTabView.cpp:263-284`).
+  The incremental search bar stays outside the gap, as it sits in Notepad++'s rebar.
 - Departures: Notepad++ also draws the tab's text in *Active tab text* and *Inactive tabs*' colour,
   and `reduce` changes the tab font too; Tessera keeps Zed's text colours and font. Shift+wheel
   moving a tab (`TabBar.cpp:726-760`) has no Zed counterpart. Tests
@@ -462,14 +525,10 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   `closing_the_last_document_quits_when_config_says`,
   `closing_the_last_document_of_one_of_two_windows_closes_that_window`,
   `a_double_click_on_a_dirty_tab_asks_before_closing_it`, `closing_one_tab_of_a_clone_asks_nothing`,
-  `npp_core::tab_bar` tests.
+  `the_editor_keeps_border_width_from_the_tab_bar`, `the_tabs_wrap_into_rows_with_multi_line`,
+  `the_tabs_stand_beside_the_document_with_vertical`, `npp_core::tab_bar` tests.
 
 
-Not performed: `vertical` (`TCS_VERTICAL`, `TabBar.cpp:58`, labels turned by `lfEscapement = 900`
-at `:407`), since GPUI draws no turned text and the pane would need its tab bar beside the item;
-`multiLine` (`TCS_MULTILINE`, `:64`), since `ui::TabBar` is one tab high with a sideways-scrolling
-row and the pane's pinned row, drop target and scroll to the active tab assume it. Both are kept
-in config.xml as read.
 ## The window title (VIEW-TITLE-1)
 
 `Notepad_plus::setTitle` (`Notepad_plus.cpp:4360-4394`): `*` while the active document is
