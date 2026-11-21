@@ -1101,16 +1101,22 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   (EditView.cxx:446-616) with Notepad++'s defaults (no wrap visual flags, `LINEWRAP_ALIGNED` so
   `SC_WRAPINDENT_SAME`): a line wraps only when the width does not exceed it; a character fits
   only when it ends before the width; the break goes back to the start of the last word after a
-  space (C0 controls count as spaces), the spaces staying on the line before; a word with no such
+  space (C0 controls count as spaces), the spaces staying on the line before, or to where the
+  lexer's style changes, whichever comes last (`styles[pos - 1] != styles[pos]`,
+  PositionCache.cxx:372-375, under any wrap mode but `SC_WRAP_WHITESPACE`); a word with no such
   break is cut where it overflows (Scintilla does not keep it whole); continuation sublines are
   narrowed by the line's indentation unless that leaves under 15 columns. Each EOL makes a new line
   laid out in turn (Editor.cxx:1819), so a subline is wrapped again on its own.
+- The styles are the ones the document's Lexilla lexer gives each byte (`highlight::styles`,
+  styled first as far as the lines' end); a document with no current mirror splits as unstyled
+  text. A subline keeps the styles its bytes had before any EOL went in, where Scintilla styles
+  the inserted EOLs again before laying the next line out.
 - Differences: widths count one column per character and a tab to its stop, as a monospaced font
-  would (CJK glyphs that take two columns count one); no break at a lexer style boundary
-  (PositionCache.cxx:373), since Tessera has no Scintilla lexer, so code may split elsewhere than
-  in Notepad++; the 20-pixel width floor and the combining-character step back are not ported.
-- Tests: `split.rs` (hand-derived from `WrapLine`, and `an_edge_sets_the_width_to_its_last_column`),
-  `split_lines_wraps_at_the_editor_s_width` and `split_lines_wraps_at_the_edge`.
+  would (CJK glyphs that take two columns count one); the 20-pixel width floor and the
+  combining-character step back are not ported.
+- Tests: `split.rs` (hand-derived from `WrapLine`, `a_style_change_is_a_break` and
+  `an_edge_sets_the_width_to_its_last_column`), `split_lines_wraps_at_the_editor_s_width`,
+  `split_lines_wraps_at_the_edge` and `split_lines_breaks_at_a_style_change`.
 
 ## Clickable links (EDIT-URL-1)
 

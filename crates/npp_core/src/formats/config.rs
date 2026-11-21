@@ -2062,10 +2062,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "largeFileRestriction",
         "applied: a file of `fileSizeMB` or more opens in large-file mode when `isEnabled`: no styling, no snapshot, no backup on save, no language from its content, word wrap off with `deactivateWordWrap`; past 2 GB it asks first unless `suppress2GBWarning` (VIEW-LARGE-1; `a_large_file_turns_its_features_off`, `a_2gb_file_asks_first`)",
     ),
-    (
-        "multiInst",
-        "per field (VIEW-INST-2, PANEL-KEEP-1)",
-    ),
+    ("multiInst", "per field (VIEW-INST-2, PANEL-KEEP-1)"),
     (
         "MISC",
         "kept, no effect yet, or none on macOS (Windows rendering and dialogs)",

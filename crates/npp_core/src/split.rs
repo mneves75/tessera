@@ -9,9 +9,8 @@
 //! aligned with the first (`LINEWRAP_ALIGNED`, Parameters.h:914, so `SC_WRAPINDENT_SAME`,
 //! ScintillaEditView.h:412).
 //!
-//! Not ported: a break between two lexer styles (PositionCache.cxx:373), since Tessera has no
-//! Scintilla lexer (the result is Notepad++'s for unstyled text); the 20-pixel width floor
-//! (EditView.cxx:455), under three columns of a normal font; and the step back over a combining
+//! A break also goes between two lexer styles (PositionCache.cxx:373), from the styles the
+//! document's lexer gave each byte. Not ported: the 20-pixel width floor (EditView.cxx:455), under three columns of a normal font; and the step back over a combining
 //! character when a word has no break (PositionCache.cxx:390-396).
 
 /// The width Split Lines lays lines out at when an edge is set, in columns; None with no edge
@@ -35,20 +34,27 @@ pub fn edge_width(columns: &[usize], background: bool) -> Option<f64> {
 }
 
 /// The byte offsets of `text` before which Split Lines inserts an EOL, ascending. `text` is the
-/// lines split, LF-separated without their last EOL; `width` is the layout width in columns and
-/// `tab` the tab width.
+/// lines split, LF-separated without their last EOL; `styles` the lexer style of each of its
+/// bytes, or empty for unstyled text; `width` is the layout width in columns and `tab` the tab
+/// width. A subline keeps its bytes' styles, as the lexer gave them before any EOL went in.
 ///
 /// Lines are taken in turn, and each EOL inserted makes a new line that is laid out in its turn
 /// (`lineEnd` is read again after each line, Editor.cxx:1819), so a subline is wrapped again on
 /// its own, without the first subline's indentation.
-pub fn split_points(text: &str, width: f64, tab: usize) -> Vec<usize> {
+pub fn split_points(text: &str, styles: &[u8], width: f64, tab: usize) -> Vec<usize> {
+    let styles = if styles.len() == text.len() {
+        styles
+    } else {
+        &[]
+    };
     let mut points = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {
         // The lines still to lay out, as byte ranges of `text`, the next one last.
         let mut pending = vec![(start, start + line.len())];
         while let Some((from, to)) = pending.pop() {
-            let breaks = sublines(&text[from..to], width, tab);
+            let line_styles = styles.get(from..to).unwrap_or(&[]);
+            let breaks = sublines(&text[from..to], line_styles, width, tab);
             let starts: Vec<usize> = breaks.iter().map(|&at| from + at).collect();
             points.extend(&starts);
             let ends = starts.iter().skip(1).copied().chain([to]);
@@ -62,8 +68,9 @@ pub fn split_points(text: &str, width: f64, tab: usize) -> Vec<usize> {
     points
 }
 
-/// The byte offsets in `line` where `WrapLine` starts each subline after the first.
-fn sublines(line: &str, width: f64, tab: usize) -> Vec<usize> {
+/// The byte offsets in `line` where `WrapLine` starts each subline after the first; `styles`
+/// holds each byte's style, or is empty.
+fn sublines(line: &str, styles: &[u8], width: f64, tab: usize) -> Vec<usize> {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let n = chars.len();
     // `GetPosition(i)`: where character `i` starts; `position[n]` is the line's width.
@@ -94,6 +101,8 @@ fn sublines(line: &str, width: f64, tab: usize) -> Vec<usize> {
     }
     // `IsBreakSpace` (CharacterType.h:54): a C0 control character counts as a space.
     let is_break_space = |i: usize| chars[i].1 as u32 <= u32::from(b' ');
+    // "style boundary" (PositionCache.cxx:372-375): the style of character `i`'s first byte.
+    let style = |i: usize| styles.get(chars[i].0).copied();
     let mut starts = Vec::new();
     let mut last_line_start = 0;
     let mut start_offset = width;
@@ -107,6 +116,9 @@ fn sublines(line: &str, width: f64, tab: usize) -> Vec<usize> {
             let mut last_good_break = p;
             let mut pos = last_good_break;
             while pos > last_line_start {
+                if style(pos - 1) != style(pos) {
+                    break;
+                }
                 if is_break_space(pos - 1) && !is_break_space(pos) {
                     break;
                 }
@@ -139,7 +151,7 @@ mod tests {
     fn split(text: &str, width: f64) -> String {
         let mut out = String::new();
         let mut kept = 0;
-        for at in split_points(text, width, 4) {
+        for at in split_points(text, &[], width, 4) {
             out.push_str(&text[kept..at]);
             out.push('\n');
             kept = at;
@@ -208,7 +220,7 @@ mod tests {
     #[test]
     fn breaks_fall_between_characters() {
         assert_eq!(split("çã éü", 4.0), "çã \néü");
-        assert_eq!(split_points("çã éü", 4.0, 4), vec![5]);
+        assert_eq!(split_points("çã éü", &[], 4.0, 4), vec![5]);
     }
 
     /// With an edge, the width is the last edge column plus one (NppCommands.cpp:2117-2128):
@@ -227,5 +239,20 @@ mod tests {
         // One column drawn and the background mode: `SCI_SETEDGECOLUMN(_edgeMultiColumnPos[0])`.
         assert_eq!(edge_width(&[40, 9000], true), Some(41.0));
         assert_eq!(edge_width(&[0], false), Some(1.0));
+    }
+
+    /// PositionCache.cxx:372-375: a subline may also end where the lexer's style changes, the
+    /// later break kept, as at a space.
+    #[test]
+    fn a_style_change_is_a_break() {
+        let text = "ab(cdefgh";
+        let styles = [1, 1, 2, 3, 3, 3, 3, 3, 3];
+        assert_eq!(split_points(text, &styles, 6.0, 4), vec![3, 8]);
+        assert_eq!(split_points(text, &[], 6.0, 4), vec![5]);
+        assert_eq!(
+            split_points(text, &styles[..3], 6.0, 4),
+            vec![5],
+            "styles not matching the text are left"
+        );
     }
 }
