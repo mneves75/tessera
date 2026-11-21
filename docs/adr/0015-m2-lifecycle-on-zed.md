@@ -30,20 +30,27 @@ questions, wording and reloads:
    (payload deletion, recent files) hang on `pane::Event::RemovedItem` (`pane.rs:336`).
 2. **Quit** (`NppBigSwitch.cpp:2927–3041`, `crate::lifecycle::quit`). Snapshot mode is off by
    default (owner decision 2026-11-19, config.md CFG-DEV-6), so quit asks about every unsaved
-   document: the session is collected first, Zed's close sequence asks in Zed's wording (decision 3),
-   and `session.xml` is written once it agreed, when *Remember current session* is on. With
+   document: the session is collected first, Tessera's Close All sequence asks Notepad++'s
+   questions over every window and closes every tab (decision 3), Zed's close sequence follows,
+   and `session.xml` is written once both agreed, when *Remember current session* is on. With
    snapshots on (`config.xml`'s `isSnapshotMode="yes"`), quit snapshots every dirty document
    changed since its payload (SES-EX-3), reads each payload back, writes `session.xml` and asks
    nothing; launch restores the payloads' text (VIEW-LAUNCH-1). A payload that is missing or does
-   not read back sends quit through the questions, in place of Notepad++'s missing-backup question
-   (`NppIO.cpp:1241`). Closing the last window is Quit.
+   not read back sends quit through Zed's questions, in place of Notepad++'s missing-backup
+   question (`NppIO.cpp:1241`). Closing the last window is Quit.
 3. **Every close of documents is Tessera's (revised 2026-11-20, fix N).** File › Close, ⌘W, the
    tab menu's Close and macro playback run `commands::close` (`IDM_FILE_CLOSE`); the tab's close
    button, middle click and double click reach it through `TabBarLook`'s close hook in the
-   vendored pane (`TCN_TABDELETE`). Quit and window close keep Zed's question and wording, with
-   no rewording: `App::set_prompt_builder` is called only by the probe
-   `zed_close_question_shows_notepad_wording`, never by the app. The rewording planned here was
-   never built.
+   vendored pane (`TCN_TABDELETE`). Quit and window close (revised 2026-11-20, fix P) run the same
+   sequence as Close All (`commands::close::close_all_windows`, `fileCloseAll(false, false)` from
+   `WM_CLOSE`, `NppBigSwitch.cpp:2964`) over every window, or over the one window closing, before
+   Zed's `prepare_windows_to_quit` or `close_window`. Those stay as a backstop: on a workspace
+   whose tabs all closed they ask nothing, and they still ask, in Zed's words, about anything left
+   unsaved. No prompt builder rewords Zed's question: `App::set_prompt_builder` is called only by
+   the probe `zed_close_question_shows_notepad_wording`, never by the app. While the tabs close,
+   `ClosingOnQuit` stands for `_isAttemptingCloseOnQuit`: closing the last tab does not quit
+   (`NppIO.cpp:960`), and quit's closes keep off the recent list while the session is remembered
+   (`NppBigSwitch.cpp:2958-2962`).
 4. **External change.** Tessera runs its own `stat` on window activation
    (`Context::observe_window_activation`, `gpui/src/app/context.rs:410`) and on
    `pane::Event::ActivateItem` (`pane.rs:329`). The rules are pure functions in `npp_core`, after

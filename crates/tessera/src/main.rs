@@ -331,8 +331,8 @@ fn shift_held() -> bool {
     flags & SHIFT != 0
 }
 
-/// Closing a window asks about its unsaved documents (Zed does this in its `zed` crate), and
-/// closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
+/// Closing a window asks about its unsaved documents ([`close_window`]), and closing the last
+/// window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
 /// docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed` for this;
 /// Tessera does not link it.
 fn close_windows(cx: &mut gpui::App) {
@@ -344,7 +344,6 @@ fn close_windows(cx: &mut gpui::App) {
     .detach();
     cx.observe_new(|_: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else { return };
-        let multi_workspace = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             // The last window's close is Quit (VIEW-WIN-1), with its session and snapshots
             // (VIEW-QUIT-1); `menus::quit` ends the app once it may.
@@ -352,13 +351,32 @@ fn close_windows(cx: &mut gpui::App) {
                 crate::menus::quit(&crate::menus::Quit, cx);
                 return false;
             }
-            multi_workspace
-                .update(cx, |multi_workspace, cx| {
-                    multi_workspace.close_window(&workspace::CloseWindow, window, cx);
+            match window.window_handle().downcast::<MultiWorkspace>() {
+                Some(handle) => {
+                    close_window(handle, cx);
                     false
-                })
-                .unwrap_or(true)
+                }
+                None => true,
+            }
         });
+    })
+    .detach();
+}
+
+/// A window that is not the last closes as a Notepad++ instance exits, without its session:
+/// `fileCloseAll`'s questions over its documents, Yes to all and No to all while more than one is
+/// unsaved, and every tab closes once they are all answered
+/// ([`crate::commands::close::close_all_windows`]). Zed's `close_window` follows, asks again about
+/// any document still unsaved, and removes the window.
+fn close_window(handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut gpui::App) {
+    cx.spawn(async move |cx| {
+        if crate::commands::close::close_all_windows(&[handle], true, cx).await {
+            handle
+                .update(cx, |multi_workspace, window, cx| {
+                    multi_workspace.close_window(&workspace::CloseWindow, window, cx)
+                })
+                .ok();
+        }
     })
     .detach();
 }
@@ -417,11 +435,15 @@ fn never_empty(cx: &mut gpui::App) {
             // (`NppIO.cpp:957-964`; VIEW-TABBAR-1). Each window stands for a Notepad++ instance:
             // the last one quits through Tessera's quit sequence, any other closes as its close
             // button does.
-            if crate::commands::tab_colours::look(cx).quit_on_empty {
+            // Never while quit or a window close closes every tab (`!_isAttemptingCloseOnQuit`,
+            // `NppIO.cpp:960`).
+            if crate::commands::tab_colours::look(cx).quit_on_empty
+                && !crate::commands::close::closing_on_quit(cx)
+            {
                 if workspace_windows(cx) == 1 {
                     window.dispatch_action(Box::new(crate::menus::Quit), cx);
-                } else {
-                    window.dispatch_action(Box::new(workspace::CloseWindow), cx);
+                } else if let Some(handle) = window.window_handle().downcast::<MultiWorkspace>() {
+                    close_window(handle, cx);
                 }
             }
         })
@@ -1423,13 +1445,90 @@ mod tests {
         let (folder, window) = edits_and_replaced_files(cx, &["a.txt", "b.txt"], &["b.txt"]).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|_, cx| crate::menus::quit(&crate::menus::Quit, cx));
-        let named = failed_save_after(cx, "Save all");
+        let named = failed_save_after(cx, "Yes");
         assert_eq!(
             std::fs::read(folder.path().join("b.txt")).expect("b"),
             b"other\n"
         );
         let named = named.expect("a prompt names the refused save");
         assert!(named.contains("b.txt"), "{named}");
+    }
+
+    /// A window that is not the last closes as a Notepad++ instance exits (`fileCloseAll`,
+    /// `NppIO.cpp:1204-1400`, from `WM_CLOSE`, `NppBigSwitch.cpp:2964`): one unsaved document is
+    /// asked `Save file "<path>" ?` with Yes, No and Cancel only (`doSaveOrNot`,
+    /// `Notepad_plus.cpp:2585-2629`), never Zed's question. Cancel, or the question left
+    /// unanswered, keeps the window and its edit (`NppIO.cpp:1264`); No closes it with the file
+    /// as it was; Yes saves, then closes it. The other window stays.
+    #[gpui::test]
+    async fn closing_a_window_asks_notepad_s_question(cx: &mut gpui::TestAppContext) {
+        let (_a_folder, _a, _a_window, _a_buffer) = one_document("a.txt", b"a\n", cx).await;
+        let (_b_folder, b, b_window, b_buffer) = another_window("b.txt", b"b\n", cx).await;
+        let (_c_folder, c, c_window, c_buffer) = another_window("c.txt", b"c\n", cx).await;
+        for buffer in [&b_buffer, &c_buffer] {
+            buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        }
+        let close = |window: gpui::WindowHandle<workspace::MultiWorkspace>,
+                     cx: &mut gpui::TestAppContext| {
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.simulate_close();
+            visual.run_until_parked();
+        };
+        let windows = |cx: &mut gpui::TestAppContext| cx.update(|cx| super::workspace_windows(cx));
+        let question = |path: &std::path::Path| format!("Save file \"{}\" ?", path.display());
+        let wait = |cx: &mut gpui::TestAppContext,
+                    until: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
+            for _ in 0..400 {
+                cx.run_until_parked();
+                if until(cx) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        };
+        assert_eq!(windows(cx), 3);
+
+        close(b_window, cx);
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message),
+            Some(question(&b))
+        );
+        let offered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cx.simulate_prompt_answer("No to all")
+        }))
+        .is_ok();
+        assert!(!offered, "one unsaved document: Yes, No and Cancel only");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "nothing else is asked");
+        assert_eq!(windows(cx), 3, "the unanswered question keeps the window");
+
+        close(b_window, cx);
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message),
+            Some(question(&b))
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "Cancel asks no more");
+        assert_eq!(windows(cx), 3, "Cancel keeps the window");
+        assert_eq!(b_buffer.read_with(cx, |b, _| b.text()), "xb\n");
+        assert!(b_buffer.read_with(cx, |b, _| b.has_unsaved_edits()));
+
+        close(b_window, cx);
+        cx.simulate_prompt_answer("No");
+        assert!(wait(cx, &|cx| windows(cx) == 2), "No closes the window");
+        assert!(!cx.has_pending_prompt(), "Zed asks nothing after it");
+        assert_eq!(std::fs::read(&b).expect("b"), b"b\n", "No saves nothing");
+
+        close(c_window, cx);
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message),
+            Some(question(&c))
+        );
+        cx.simulate_prompt_answer("Yes");
+        assert!(wait(cx, &|cx| windows(cx) == 1), "Yes closes the window");
+        assert_eq!(std::fs::read(&c).expect("c"), b"xc\n", "Yes saves");
     }
 
     /// Opens `bytes` as `name` in a new window and returns its buffer, once the registry has it.

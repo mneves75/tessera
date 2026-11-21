@@ -160,11 +160,19 @@ Tessera (R), by close path:
   any Tessera path. Tests: `file_close_asks_notepad_s_question`, `cmd_w_asks_notepad_s_question`,
   `the_close_button_asks_notepad_s_question`, `a_middle_click_asks_notepad_s_question`,
   `the_tab_menu_s_close_asks_notepad_s_question`, `closing_a_read_only_tab_asks`.
-- Quit and window close keep Zed's `SaveIntent` questions where they ask (`prepare_windows_to_quit`,
-  `close_window`): Zed's own wording ("This buffer contains unsaved edits…", "save all changes"),
-  with Save, Don't Save and Cancel. No prompt builder rewords them: `App::set_prompt_builder`
+- Quit and window close are `fileCloseAll(false, false)` (`NppBigSwitch.cpp:2964`,
+  `NppIO.cpp:1204-1400`), Close All's sequence over every window (`close::close_all_windows`):
+  `Save file "<path>" ?` for each unsaved document, with Yes to all and No to all while more than
+  one is unsaved, counted again at each question (`getNbDirtyBuffers`, `:1270`). Cancel, or a
+  save refused or failed, stops the quit or close and closes nothing (`:1264`, `:1277-1278`).
+  Then every tab closes, and Zed's `prepare_windows_to_quit` or `close_window` asks, in Zed's
+  words, only about a document still unsaved: a backstop that asks nothing after Tessera's
+  questions. No prompt builder rewords Zed's question: `App::set_prompt_builder`
   (`gpui/src/app.rs:3102`) is called only by the probe `zed_close_question_shows_notepad_wording`
-  (`seams.rs`), which shows it could.
+  (`seams.rs`). Tests: `quit_asks_notepad_s_question_about_every_unsaved_document`,
+  `quit_yes_saves_and_no_leaves_the_file`, `quit_stops_at_a_refused_save_and_keeps_the_text`,
+  `closing_a_window_asks_notepad_s_question`,
+  `close_all_counts_the_unsaved_documents_at_each_question`.
 - Zed's *Don't Save* reloads the buffer before closing (`SaveIntent::Skip`, `pane.rs:2268–2276`).
   Tessera's No never does, and text typed while such a reload reads the file keeps the tab
   (`dont_save_then_typing_during_its_reload_keeps_the_tab`, plan ticket 6).
@@ -752,8 +760,9 @@ anything is closed. Tessera's settings keep `session.restore_unsaved_buffers` of
 restore is not used.
 
 Tessera since Wave A (`crate::lifecycle::quit`): snapshot mode is off by default (config.md
-CFG-DEV-6), so quit asks VIEW-CLOSE-1's questions through Zed's close sequence after collecting
-the session, and writes `session.xml` once they are answered, when *Remember current session* is
+CFG-DEV-6), so quit collects the session (`NppBigSwitch.cpp:2955`), asks Close All's questions
+over every window and closes every tab (`:2964`, fix P), and writes `session.xml` once they are
+answered (`:3031`), when *Remember current session* is
 on and `-nosession` was not given. In snapshot mode it snapshots, reads every payload back,
 writes `session.xml` and asks nothing. An edit that lands meanwhile is not lost: once the session
 is written, every document's version is checked again, a changed one is snapshotted again (up to
@@ -764,8 +773,12 @@ the periodic timer stops and no snapshot but quit's own registers a payload, and
 reads back, writes and checks exactly the payloads the session it commits names; Cancel
 restarts the timer (`a_timer_snapshot_during_the_quit_is_refused`,
 `a_cancelled_quit_snapshots_again`). Deviation: a payload that is missing or does not read
-back sends quit through the ordinary questions (Notepad++'s `Save file "<name>" ?`), not the
-missing-backup wording. Closing the last window is Quit and runs the same sequence. Tests:
+back sends quit through Zed's questions, in Zed's words, not the missing-backup wording.
+While quit closes the tabs, `_isAttemptingCloseOnQuit` holds (`commands::close::ClosingOnQuit`):
+closing the last tab does not quit (`NppIO.cpp:960`), and with *Remember current session* on the
+recent list is locked (`NppBigSwitch.cpp:2958-2962`); with it off each closed file joins it
+(`quit_s_closes_keep_off_the_recent_list_with_the_session`,
+`quit_s_closes_join_the_recent_list_without_the_session`). Closing the last window is Quit and runs the same sequence. Tests:
 `quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,
 `quit_with_a_payload_it_cannot_write_asks`, `quit_writes_the_session_only_when_remembered`,
 `closing_the_last_window_runs_the_quit_sequence`.
@@ -1112,7 +1125,7 @@ ADR 0015 records these with their rejected alternatives.
 - **Reload** is Zed's, with the vendored `language` patch of ADR 0016.
 - **Questions** are Tessera's close sequence on every close of one or more documents; the tab's
   own closes reach it through a hook in the vendored `workspace` crate's pane (VIEW-CLOSE-1).
-  Quit and window close keep Zed's question and wording.
+  Quit and window close run the same sequence before Zed's, which then asks nothing.
 
 ## Fixtures to capture (M2)
 
