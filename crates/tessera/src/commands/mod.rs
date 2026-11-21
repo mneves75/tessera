@@ -22,6 +22,7 @@ mod macros;
 pub(crate) mod monitoring;
 mod path_completion;
 mod print;
+pub(crate) mod quote;
 pub(crate) mod representations;
 pub(crate) mod run;
 mod search;

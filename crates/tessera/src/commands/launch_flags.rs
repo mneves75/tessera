@@ -83,6 +83,8 @@ pub(crate) async fn after_launch(
     let tabs = crate::command_line::tabs(&line, &named);
     wait_for_files(&tabs, front, cx).await;
     cx.update(|cx| crate::command_line::after_launch(&line, &named, cx));
+    // Notepad_plus_Window.cpp:361-416: the quote, once the plugins are told the app is ready.
+    super::quote::start(&line, front, cx);
     let handled = Instant::now();
     // Notepad_plus_Window.cpp:419-429. Plugins start in their own processes beside the first
     // window (PLUG-RUN-1), so the launch spends no time loading them.
@@ -701,7 +703,7 @@ mod tests {
             })
             .expect("window")
             .expect("editor");
-        let mut at = |position: u64, cx: &mut TestAppContext| {
+        let at = |position: u64, cx: &mut TestAppContext| {
             window
                 .update(cx, |_, window, cx| {
                     super::go_to_position(&editor, position, window, cx)

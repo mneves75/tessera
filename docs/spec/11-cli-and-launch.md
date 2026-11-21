@@ -137,7 +137,50 @@ them to a running instance (`winmain.cpp:823-828`). Test:
 `app_flags_reach_a_running_app_as_notepad_plus_plus_hands_them_over`; the app's
 `a_later_launch_position_counts_the_files_own_breaks`, `a_plugin_message_alone_opens_nothing`.
 
-## Not read
+## Quotes and ghost typing (CLI-APP-3)
 
-The app skips the easter-egg flags `-qn=`, `-qt=`, `-qf=` and `-qSpeed` (`getEasterEggNameFromParam`,
-`getGhostTypingSpeedFromParam`, `winmain.cpp:296-337, 745-746`).
+`-qn=<name>`, `-qt=<text>`, `-qf=<file>` and `-qSpeed<n>` (`getEasterEggNameFromParam`,
+`getGhostTypingSpeedFromParam`, `winmain.cpp:296-337, 745-746`) type a text into a new document
+once the launch's files and the session are open, after Folder as Workspace and before the
+loading time (`Notepad_plus_Window.cpp:361-416`), on a task of its own as Notepad++ types on a
+thread of its own (`showQuote`, `Notepad_plus.cpp:8669-8678`), so the launch goes on meanwhile.
+
+- **Which.** The first `-qn=`, else the first `-qt=`, else the first `-qf=`, enclosing quotes
+  stripped (a lone `"` leaves nothing); an empty value types nothing (`winmain.cpp:300-323`;
+  `:361`). None of them is a file to open.
+- **`-qn=`** names a row of Notepad++'s quotes table (`quotes[]`, `Notepad_plus.cpp:8033-8316`;
+  `npp_core::quotes::table`) by its quoter, ignoring case, or `random` for one at random;
+  `Get them all!!!` and an unknown name type nothing (`getQuoteIndexFrom`, `:8635-8655`;
+  `showQuoteFromIndex`, `:8662-8667`). The row gives the speed, the language and whether it
+  trolls; `-qSpeed` and `-l` do not apply. The table is Notepad++'s, in its order, with
+  "Notepad++" read as "Tessera" (the product name, as `COMMAND_LINE_HELP` reads it) and the
+  link to Notepad++'s donation page left out of the one quote that has it.
+- **`-qt=`** types its text, and **`-qf=`** the UTF-8 text of its file up to the first NUL
+  (`getFileContent`, `char2wchar(content.c_str(), SC_CP_UTF8)`, `Notepad_plus_Window.cpp:390-396`),
+  a relative path read against the launch's folder (`relativeFilePathToFullFilePath`,
+  `winmain.cpp:322-323`). The file is read bound through safe_save, at most 1 MiB: Notepad++ has
+  no limit, and a larger file would take days to type; a file that cannot be read, or a larger
+  one, types nothing. Both are by "Anonymous #999", rapid unless `-qSpeed1` (slow), `-qSpeed2`
+  (rapid) or `-qSpeed3` (speed of light) says otherwise, any other number none (`std::stoi`'s
+  leading number; Notepad++ throws on no number, which Tessera takes as none), in `-l`'s language,
+  and never troll.
+- **How** (`threadTextPlayer`, `Notepad_plus.cpp:8360-8483`; `npp_core::quotes::script`): File >
+  New, Encoding > UTF-8 and the language, then each character appended at the end with the caret
+  after it, after a wait of `(n + interval[n % 5]) / x * y` ms, `pause[n % 3]` for a space or full
+  stop, `n` being `rand() % 200`, `x`/`y` 1/1 slow, 2/1 rapid, 1/0 speed of light; then, unless
+  the quoter holds "Anonymous", "\n- " and the quoter, a character at a time. A trolling quote,
+  once at most, after a space past its 21st character and when `n % 30` is 20, types one of
+  `wtf[]` at full pace and takes it back one of four ways chosen by `rand() % 4` (delete back,
+  delete forward from before it, select back a character at a time, select it at once), while the
+  typing waits (`threadTextTroller`, `:8486-8592`). The typing stops once another document is
+  active (`:8452-8454`). `rand()` is a clock-seeded generator of 15 bits a call, as
+  `srand(time(NULL))` seeds C's. Characters are typed whole, where Notepad++ types UTF-16 units.
+- `tessera-cli` hands the four flags to an app it starts (`Launch::args`); a running app never
+  gets them, as `CmdLineParamsDTO` has no field for them.
+
+Tests: npp_core's `the_table_is_notepad_plus_plus_quotes` (against the clone),
+`a_quote_is_named_by_its_quoter`, `the_flags_choose_the_source_and_speed`,
+`typing_waits_before_each_character_then_types_the_quoter`, `a_troll_is_typed_and_taken_back`,
+`quote_flags_are_read`; the app's `a_quote_text_is_typed_into_a_new_document`,
+`a_named_quote_is_typed_with_its_quoter`, `a_quote_file_is_read_and_typed`,
+`a_missing_quote_file_types_nothing`.
