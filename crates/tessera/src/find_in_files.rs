@@ -782,11 +782,6 @@ mod tests {
         };
         reopen(cx);
         let dialog = state(cx);
-        eprintln!(
-            "DBG windows={} find={:?}",
-            cx.read(|cx| cx.windows().len()),
-            cx.read(|cx| dialog.read(cx).window.map(|w| w.window_id()))
-        );
         assert_eq!(
             cx.read(|cx| (
                 dialog.read(cx).dialog.tab,
