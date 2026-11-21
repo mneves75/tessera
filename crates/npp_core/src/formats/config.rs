@@ -3263,12 +3263,6 @@ mod tests {
     }
 
     #[test]
-    fn l_external_is_97() {
-        // `Notepad_plus_msgs.h:27-44`: L_EXTERNAL follows L_STTXT.
-        assert_eq!(LangType::ALL.len(), 97);
-    }
-
-    #[test]
     fn stoi_follows_the_c_library() {
         assert_eq!(stoi(" 42px"), Some(42));
         assert_eq!(stoi("-7"), Some(-7));

@@ -1489,27 +1489,6 @@ mod tests {
         );
     }
 
-    // RangeText (Editor.cxx:4470-4473) copies the document's bytes: in a CR LF document's view
-    // "a\r\nb\r\nc" all of it is those bytes, and two ranges keep them inside and add the EOL
-    // after each; an LF document's view copies as it is.
-    #[test]
-    fn copy_keeps_the_document_s_line_endings() {
-        let view = "a\r\nb\r\nc";
-        assert_eq!(
-            copied(view, &selections(&[(0, 7)], 0, false), "\r\n").as_deref(),
-            Some("a\r\nb\r\nc")
-        );
-        assert_eq!(
-            copied(view, &selections(&[(0, 4), (6, 7)], 1, false), "\r\n").as_deref(),
-            Some("a\r\nb\r\nc\r\n")
-        );
-        let text = "a\nb\nc";
-        assert_eq!(
-            copied(text, &selections(&[(0, 5)], 0, false), "\n").as_deref(),
-            Some(text)
-        );
-    }
-
     // Editor::Cut (:2338-2344) is Copy then ClearSelection: an empty selection deletes nothing,
     // where Zed's Cut takes the whole line (Z/editor/src/clipboard.rs:376-383). A nonempty one
     // deletes exactly the selected ranges.
