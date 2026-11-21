@@ -346,12 +346,7 @@ fn close_windows(cx: &mut gpui::App) {
         window.on_window_should_close(cx, move |window, cx| {
             // The last window's close is Quit (VIEW-WIN-1), with its session and snapshots
             // (VIEW-QUIT-1); `menus::quit` ends the app once it may.
-            let workspaces = cx
-                .windows()
-                .into_iter()
-                .filter(|window| window.downcast::<MultiWorkspace>().is_some())
-                .count();
-            if workspaces == 1 {
+            if workspace_windows(cx) == 1 {
                 crate::menus::quit(&crate::menus::Quit, cx);
                 return false;
             }
@@ -364,6 +359,14 @@ fn close_windows(cx: &mut gpui::App) {
         });
     })
     .detach();
+}
+
+/// How many Tessera windows are open: the find and preference windows do not count.
+fn workspace_windows(cx: &gpui::App) -> usize {
+    cx.windows()
+        .into_iter()
+        .filter(|window| window.downcast::<MultiWorkspace>().is_some())
+        .count()
 }
 
 /// A window is never left without a document, as in Notepad++ (`Notepad_plus::removeBufferFromView`,
@@ -408,10 +411,16 @@ fn never_empty(cx: &mut gpui::App) {
             } else {
                 Editor::new_file(workspace, &NewFile, window, cx);
             }
-            // `TabBar quitOnEmpty`: the user closed the last document, so File > Exit, through
-            // Tessera's quit sequence (`NppIO.cpp:957-964`; VIEW-TABBAR-1).
+            // `TabBar quitOnEmpty`: the user closed the last document, so File > Exit
+            // (`NppIO.cpp:957-964`; VIEW-TABBAR-1). Each window stands for a Notepad++ instance:
+            // the last one quits through Tessera's quit sequence, any other closes as its close
+            // button does.
             if crate::commands::tab_colours::look(cx).quit_on_empty {
-                window.dispatch_action(Box::new(crate::menus::Quit), cx);
+                if workspace_windows(cx) == 1 {
+                    window.dispatch_action(Box::new(crate::menus::Quit), cx);
+                } else {
+                    window.dispatch_action(Box::new(workspace::CloseWindow), cx);
+                }
             }
         })
         .detach();
@@ -906,6 +915,74 @@ mod tests {
         close_active_tab(cx);
         cx.run_until_parked();
         assert_eq!(quits.get(), 1, "the last one closed: File > Exit");
+    }
+
+    /// `TabBar quitOnEmpty` with two windows: each window is a Notepad++ instance, so closing the
+    /// last document of one that is not the last window closes that window and quits nothing
+    /// (`NppIO.cpp:957-964` exits only its own instance); the last window's last document then
+    /// sends File > Exit.
+    #[gpui::test]
+    async fn closing_the_last_document_of_one_of_two_windows_closes_that_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let [first, second] = ["a.txt", "b.txt"].map(|name| {
+            let file = folder.path().join(name);
+            std::fs::write(&file, "text\n").expect("write");
+            file
+        });
+        let (window, _) = launch(vec![first], cx).await;
+        let quits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = quits.clone();
+        cx.update(|cx| {
+            cx.on_action(move |_: &crate::menus::Quit, _| count.set(count.get() + 1));
+            gpui::BorrowAppContext::update_global::<crate::preferences::Preferences, _>(
+                cx,
+                |preferences, _| assert!(preferences.change("TabBar", Some("quitOnEmpty"), "yes")),
+            );
+        });
+        let app_state = cx.update(|cx| workspace::AppState::global(cx));
+        cx.update(|cx| super::open_in_new_window(vec![second], app_state, cx))
+            .await
+            .expect("a second window");
+        let windows = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<workspace::MultiWorkspace>())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let other = *windows(cx)
+            .iter()
+            .find(|other| **other != window)
+            .expect("the second window");
+        for _ in 0..200 {
+            cx.run_until_parked();
+            let tabs = other
+                .read_with(cx, |multi, cx| multi.workspace().read(cx).items(cx).count())
+                .expect("window");
+            if tabs > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        {
+            let cx = &mut gpui::VisualTestContext::from_window(other.into(), cx);
+            close_active_tab(cx);
+            cx.run_until_parked();
+        }
+        assert_eq!(quits.get(), 0, "not the last window: no quit");
+        assert_eq!(windows(cx), [window], "its window closed");
+
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        close_active_tab(cx);
+        cx.run_until_parked();
+        assert_eq!(
+            quits.get(),
+            1,
+            "the last window's last document: File > Exit"
+        );
     }
 
     /// The only tab of a view cannot be closed when it is a clean untitled document

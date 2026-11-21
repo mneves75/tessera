@@ -538,6 +538,9 @@ pub struct TabBarLook {
     pub show_only_pinned_button: bool,
     /// A double click on a tab closes it (`doubleClick2Close`).
     pub double_click_to_close: bool,
+    /// The close a double click makes, given the pane and the tab's item; unset, upstream's
+    /// `close_item_by_id` with its own question.
+    pub close: Option<Rc<dyn Fn(Entity<Pane>, EntityId, &mut Window, &mut App)>>,
     /// The label a tab shows in place of its title (`tabCompactLabelLen`), from the title.
     pub label: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
 }
@@ -2934,6 +2937,7 @@ impl Pane {
         let (drag_and_drop, double_click_to_close) = look.map_or((true, false), |look| {
             (look.drag_and_drop, look.double_click_to_close)
         });
+        let double_click_close = look.and_then(|look| look.close.clone());
         let compact = look
             .and_then(|look| look.label.clone())
             .and_then(|label| label(&item.tab_content_text(detail, cx)));
@@ -3020,9 +3024,15 @@ impl Pane {
                 let item_handle = item.boxed_clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
                     if event.click_count() > 1 && double_click_to_close {
-                        // Tessera: the close button's close (`TCN_TABDELETE`).
-                        pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
-                            .detach_and_log_err(cx);
+                        // Tessera: the close button's close (`TCN_TABDELETE`), Tessera's own
+                        // when it gives one, once this pane is no longer being updated.
+                        if let Some(close) = double_click_close.clone() {
+                            let pane = cx.entity();
+                            window.defer(cx, move |window, cx| close(pane, item_id, window, cx));
+                        } else {
+                            pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
+                                .detach_and_log_err(cx);
+                        }
                         return;
                     }
                     if event.click_count() > 1 {

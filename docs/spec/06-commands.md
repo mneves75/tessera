@@ -440,17 +440,25 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
 - `pinButton`: every tab has a pin button that pins or unpins it, next to its close button,
   and a pinned tab can still be closed (`TabBar.cpp:1632-1700`); off, no tab has one.
   `showOnlyPinnedButton`: an unpinned tab has none (`:1679-1683`, `:849-866`).
-- `doubleClick2Close`: a double click on a tab closes it, as its close button does
-  (`TCN_TABDELETE`, `TabBar.cpp:1215-1229`).
-- `quitOnEmpty`: closing the last document of the window sends File › Exit, Tessera's quit
-  sequence (`NppIO.cpp:957-964`; VIEW-QUIT-1), after the new document takes its place.
+- `doubleClick2Close`: a double click on a tab closes it (`TCN_TABDELETE`, `TabBar.cpp:1215-1229`)
+  through `fileClose` (`NppIO.cpp:1139-1185`): an unsaved document asks `doSaveOrNot`'s
+  `Save file "<name>" ?` (`Notepad_plus.cpp:2585-2629`), Cancel keeps the tab, No closes it with
+  no reload, and a document the other view shows too asks nothing (`commands::close::close_tab`).
+- `quitOnEmpty`: closing the last document of the window, after the new document takes its
+  place, sends File › Exit (`NppIO.cpp:957-964`). Each window stands for a Notepad++ instance
+  ("Open in New Instance" opens one), and `IDM_FILE_EXIT` ends only its own: in the last window it
+  is Tessera's quit sequence (VIEW-QUIT-1, ADR 0015), and any other window closes as its close
+  button closes it.
 - `tabCompactLabelLen`: a file name longer than it shows its first characters and `...`
   (`_compactFileName`, `Buffer.cpp:294-305`, `PathCompactPathExW` on a bare name).
 - Departures: Notepad++ also draws the tab's text in *Active tab text* and *Inactive tabs*' colour,
   and `reduce` changes the tab font too; Tessera keeps Zed's text colours and font. Shift+wheel
   moving a tab (`TabBar.cpp:726-760`) has no Zed counterpart. Tests
   `the_tab_bar_follows_config_xml`, `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`,
-  `closing_the_last_document_quits_when_config_says`, `npp_core::tab_bar` tests.
+  `closing_the_last_document_quits_when_config_says`,
+  `closing_the_last_document_of_one_of_two_windows_closes_that_window`,
+  `a_double_click_on_a_dirty_tab_asks_before_closing_it`, `closing_one_tab_of_a_clone_asks_nothing`,
+  `npp_core::tab_bar` tests.
 
 
 Not performed: `vertical` (`TCS_VERTICAL`, `TabBar.cpp:58`, labels turned by `lfEscapement = 900`

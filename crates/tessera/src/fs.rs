@@ -347,10 +347,11 @@ impl Door {
         Ok(())
     }
 
-    /// FILE-BACKUP-1's copy, under the save lock: the bytes of the file at `source`, read bound,
-    /// to `target` through `safe_save` with the source's mode and group, its folder made
-    /// owner-only when missing (Notepad++'s `SHCreateDirectory`). A file open in Tessera is never the target. No file at `source`
-    /// has no previous version to keep, so nothing is copied.
+    /// FILE-BACKUP-1's copy, under the save lock: the file at `source`, read bound, to `target`
+    /// through `safe_save::copy_bound` with the source's ACL, mode and group, never the umask's
+    /// nor an older backup's (review 5, P1; review 6), its folder made owner-only when missing
+    /// (Notepad++'s `SHCreateDirectory`). A file open in Tessera is never the target. No file at
+    /// `source` has no previous version to keep, so nothing is copied.
     fn backup(&self, source: &Path, target: &Path) -> std::result::Result<(), String> {
         use std::os::unix::fs::DirBuilderExt as _;
         let _one_at_a_time = self.lock();
@@ -362,12 +363,6 @@ impl Door {
         {
             return Ok(());
         }
-        let (bytes, read) = read_bound(source).map_err(|error| error.to_string())?;
-        // The copy is as private as the file it copies: never the umask's default, nor an
-        // older backup's mode (review 5, P1).
-        let safe_save::FileBinding::File { permissions, .. } = read else {
-            return Err(format!("{} could not be read", source.display()));
-        };
         if let Some(folder) = target.parent() {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -376,7 +371,7 @@ impl Door {
                 .map_err(|error| error.to_string())?;
         }
         let binding = FileBinding::destination(target).map_err(|error| error.to_string())?;
-        safe_save::write_atomically_as(target, &bytes, &binding, &permissions)
+        safe_save::copy_bound(source, target, &binding)
             .map(drop)
             .map_err(|error| error.to_string())
     }

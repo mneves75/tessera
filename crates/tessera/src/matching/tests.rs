@@ -218,7 +218,7 @@ async fn a_caret_after_a_wide_character_finds_no_brace(cx: &mut TestAppContext) 
 }
 
 /// VIEW-LARGE-1 (`allowBraceMach`, `Notepad_plus.cpp:3222`): a large document lights no brace
-/// until `largeFileRestriction` allows brace matching. Tag matching is not gated: Notepad++
+/// and scans for none until `largeFileRestriction` allows brace matching. Tag matching is not gated: Notepad++
 /// calls `tagMatch` after `braceMatch` without asking (`NppNotification.cpp:469-475`).
 #[gpui::test]
 async fn a_large_document_lights_no_brace(cx: &mut TestAppContext) {
@@ -239,10 +239,16 @@ async fn a_large_document_lights_no_brace(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     set("TagsMatchHighLight", None, "yes", cx);
+    super::SCANS.with(|scans| scans.set(0));
     caret(window, &editor, 4, cx);
     assert!(
         lit(&editor, cx).is_none_or(|(_, ranges)| ranges.is_empty()),
         "no brace in a large document"
+    );
+    assert_eq!(
+        super::SCANS.with(|scans| scans.get()),
+        0,
+        "braceMatch returns before any scan (`Notepad_plus.cpp:3222-3223`)"
     );
     let [tag, _] = cx.update(|cx| super::tag_colours(cx));
     caret(window, &editor, 1, cx);

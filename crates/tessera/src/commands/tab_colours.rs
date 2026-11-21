@@ -70,6 +70,7 @@ fn apply_look(cx: &mut App) {
         pin_button: look.pin_button,
         show_only_pinned_button: look.show_only_pinned_button,
         double_click_to_close: look.double_click_to_close,
+        close: Some(std::rc::Rc::new(super::close::close_tab)),
         label: (len > 0).then(|| {
             std::rc::Rc::new(move |title: &str| {
                 npp_core::tab_bar::compact_label(title, len).map(Into::into)
@@ -132,17 +133,26 @@ fn peek(
         return None;
     }
     let top = editor.update(cx, |editor, cx| editor.scroll_position(cx).y.max(0.)) as u32;
-    let snapshot = buffer.read(cx).snapshot();
+    let lines = peek_lines(&buffer.read(cx).snapshot(), top);
+    Some(gpui::AppContext::new(cx, |_| Peek(lines)).into())
+}
+
+/// The peek's text: [`PEEK_LINES`] lines from row `top`, each cut to [`PEEK_COLUMNS`] characters.
+fn peek_lines(snapshot: &text::BufferSnapshot, top: u32) -> Vec<gpui::SharedString> {
     let last = snapshot.max_point().row;
-    let lines: Vec<gpui::SharedString> = (top.min(last)..=(top + PEEK_LINES - 1).min(last))
+    (top.min(last)..=(top + PEEK_LINES - 1).min(last))
         .map(|row| {
             let start = snapshot.point_to_offset(text::Point::new(row, 0));
             let end = snapshot.point_to_offset(text::Point::new(row, snapshot.line_len(row)));
-            let line: String = snapshot.text_for_range(start..end).collect();
-            line.chars().take(PEEK_COLUMNS).collect::<String>().into()
+            // Chunk by chunk, stopping at the last character shown: a line is never collected.
+            snapshot
+                .text_for_range(start..end)
+                .flat_map(str::chars)
+                .take(PEEK_COLUMNS)
+                .collect::<String>()
+                .into()
         })
-        .collect();
-    Some(gpui::AppContext::new(cx, |_| Peek(lines)).into())
+        .collect()
 }
 
 /// The peek's lines.
@@ -446,6 +456,32 @@ mod tests {
         assert!(!peeked(1, cx), "the active one does not");
     }
 
+    /// `docPeekOnTab` on a huge one-line document: the peek reads at most [`PEEK_COLUMNS`]
+    /// characters of each line, never the whole line (`documentSnapshot.cpp:46-95` shows a
+    /// window's worth). 64 MB on one line takes well under the bound.
+    #[test]
+    fn the_peek_reads_only_the_start_of_a_huge_line() {
+        let mut text = "é".repeat(PEEK_COLUMNS + 1);
+        text.push_str(&"x".repeat(64 << 20));
+        text.push_str("\nsecond\n");
+        let buffer = text::Buffer::new(
+            text::ReplicaId::LOCAL,
+            text::BufferId::new(1).expect("an id"),
+            text,
+        );
+        let snapshot = buffer.snapshot();
+        let started = std::time::Instant::now();
+        let lines = peek_lines(snapshot, 0);
+        let took = started.elapsed();
+        assert_eq!(lines[0].as_ref(), "é".repeat(PEEK_COLUMNS));
+        assert_eq!(lines[1].as_ref(), "second");
+        assert_eq!(lines.len(), 3);
+        assert!(
+            took < std::time::Duration::from_millis(20),
+            "the peek took {took:?} on a 64 MB line"
+        );
+    }
+
     /// VIEW-TABBAR-1, the tints: `drawTopBar` gives the active tab Notepad++'s indicator, the
     /// focused one or the unfocused one; `drawInactiveTab` fills an inactive tab with
     /// *Inactive tabs*' background (in light mode, or dark with `darkTabUseTheme`), and off with
@@ -555,34 +591,7 @@ mod tests {
 
         prefer("TabBar", "doubleClick2Close", "yes", cx);
         let count = names(cx).len();
-        let tab = bounds("TAB-2", cx).expect("a tab").center();
-        cx.simulate_event(gpui::MouseDownEvent {
-            button: gpui::MouseButton::Left,
-            position: tab,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 1,
-            first_mouse: false,
-        });
-        cx.simulate_event(gpui::MouseUpEvent {
-            button: gpui::MouseButton::Left,
-            position: tab,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 1,
-        });
-        cx.simulate_event(gpui::MouseDownEvent {
-            button: gpui::MouseButton::Left,
-            position: tab,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 2,
-            first_mouse: false,
-        });
-        cx.simulate_event(gpui::MouseUpEvent {
-            button: gpui::MouseButton::Left,
-            position: tab,
-            modifiers: gpui::Modifiers::none(),
-            click_count: 2,
-        });
-        cx.run_until_parked();
+        double_click(bounds("TAB-2", cx).expect("a tab").center(), cx);
         assert_eq!(names(cx).len(), count - 1, "the double click closed it");
 
         prefer("TabBar", "tabCompactLabelLen", "4", cx);
@@ -593,6 +602,72 @@ mod tests {
                 .and_then(|label| label("abcdef.txt"))
         });
         assert_eq!(label.as_deref(), Some("a..."));
+    }
+
+    /// A double click at `at`: two presses, the second with a click count of 2.
+    fn double_click(at: gpui::Point<gpui::Pixels>, cx: &mut gpui::VisualTestContext) {
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count,
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    /// `doubleClick2Close` on a dirty tab is `TCN_TABDELETE` (`TabBar.cpp:1215-1229`), which is
+    /// `fileClose` (`NppIO.cpp:1155-1172`): it asks `doSaveOrNot`'s `Save file "<name>" ?`
+    /// (`Notepad_plus.cpp:2585-2629`) and never closes the tab unasked. Cancel keeps the tab and
+    /// its edit; No closes it without saving.
+    #[gpui::test]
+    async fn a_double_click_on_a_dirty_tab_asks_before_closing_it(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a\n"), ("b.txt", "b\n")]).await;
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        prefer("TabBar", "doubleClick2Close", "yes", cx);
+        let editor = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<editor::Editor>(cx)
+                .expect("an editor")
+        });
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.insert("x", window, cx));
+        });
+        let tab = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("TAB-1").expect("the dirty tab").center()
+        };
+        let count =
+            |cx: &mut gpui::VisualTestContext| pane.read_with(cx, |pane, _| pane.items_len());
+        let at = tab(cx);
+        double_click(at, cx);
+        let (message, _) = cx.pending_prompt().expect("a question");
+        assert_eq!(message, "Save file \"/root/b.txt\" ?");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(count(cx), 2, "Cancel keeps the tab");
+        assert!(
+            editor.read_with(cx, |editor, cx| editor.buffer().read(cx).is_dirty(cx)),
+            "and its edit"
+        );
+
+        let at = tab(cx);
+        double_click(at, cx);
+        assert!(cx.has_pending_prompt(), "asked again");
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert_eq!(count(cx), 1, "No closes it");
     }
 
     /// VIEW-TITLE-1: the title is the active document's full path, starred while unsaved, and

@@ -120,7 +120,8 @@ and command-line arguments; all of them go through VIEW-OPEN-1.
 7. If the view now holds a single clean untitled tab and the other view is visible, the view hides
    (`canHideView`, `Notepad_plus.cpp:4898–4908`).
 8. An existing file goes to the recent-files list once no view holds it.
-9. *Exit on close of last tab* (`TAB_QUITONEMPTY`, off by default) quits when the last tab closes.
+9. *Exit on close of last tab* (`TAB_QUITONEMPTY`, off by default) quits when the last tab closes
+   (`NppIO.cpp:957-964`); in Tessera it closes that window, and quits only in the last one.
 
 Close All, Close All But Current, Close All to the Left / Right, Close All Unchanged and Close All
 But Pinned (`IDM_FILE_CLOSEALL*`, `menuCmdID.h:26–50`) use the same rules per buffer; with more than
@@ -529,10 +530,10 @@ is Tessera's writer (`fs.rs`, `Door::backup`).
   `useCustumDir` and a `dir` that is not empty, the copy goes in `dir` instead, `%NAME%` expanded
   from the environment (`ExpandEnvironmentStrings`). A missing folder is made, owner-only.
 - The copy is document bytes: the file is read bound and written with `safe_save`, under the save
-  lock, and a file open in Tessera is never the target. The copy takes the source's mode and
-  group, never the umask's or an older copy's, and no ACL: it is staged owner-only, then given
-  that mode (`safe_save::write_atomically_as`). Tessera's
-  addition: another local user never reads a private file through its copy.
+  lock, and a file open in Tessera is never the target. The copy takes the source's extended
+  ACL, mode and group, never the umask's or an older copy's: it is staged owner-only, gets the
+  source's ACL before any byte, then that mode (`safe_save::copy_bound`). Tessera's addition:
+  another local user never reads a private file through its copy, a deny entry included.
 - A copy that cannot be made asks `FileBackupFailed`; No saves nothing, and Zed then reports the
   save as failed, where Notepad++ says nothing more. Yes saves.
 - Deviation: with no file at the path (a deleted file kept in the editor), there is no previous
@@ -540,7 +541,7 @@ is Tessera's writer (`fs.rs`, `Door::backup`).
 
 Tests: `reads_the_three_fields`, `names_and_folders`, `expands_known_names_only` (npp_core);
 `a_save_backs_up_the_file_it_replaces`, `a_backup_carries_the_source_permissions`,
-`a_failed_backup_asks_before_saving`.
+`a_failed_backup_asks_before_saving`; `a_copy_carries_its_sources_acl` (safe_save).
 
 ## Rename (VIEW-RENAME-1)
 
@@ -1440,9 +1441,10 @@ Tessera deviations. A document whose style mirror lags its text (between an edit
 repaint) is matched with every brace counting, as past the end-styled mark. Notepad++ also lights
 the indent guide at the pair's column (`SCI_SETHIGHLIGHTGUIDE`) and greys the two commands when
 there is no match (`:3247-3249`); Tessera does neither (Zed draws its own active indent guide;
-the menu's enabled state is the menu table's). In a large document `matching::refresh` lights
-no brace unless `largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`; VIEW-LARGE-1); tag
-matching is not gated, as `NppNotification.cpp:469-475` calls `tagMatch` without asking.
+the menu's enabled state is the menu table's). In a large document `matching::refresh` neither
+scans for nor lights a brace unless `largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`;
+VIEW-LARGE-1): `braceMatch` returns before `findMatchingBracePos` (`Notepad_plus.cpp:3218-3250`,
+the check at `:3221-3223`). Tag matching is not gated, as `NppNotification.cpp:469-475` calls `tagMatch` without asking.
 
 ## Margins, current line, edge, scrolling and padding (EDIT-LINE-1, EDIT-EDGE-1, EDIT-PAD-1)
 

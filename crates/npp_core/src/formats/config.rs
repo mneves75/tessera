@@ -2315,12 +2315,12 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "TabBar",
         Some("doubleClick2Close"),
-        "applied: a double click on a tab closes it (VIEW-TABBAR-1, `TabBar.cpp:1215-1229`; `the_tab_bar_follows_config_xml`)",
+        "applied: a double click on a tab closes it through fileClose, asking Notepad++'s save question for an unsaved document (VIEW-TABBAR-1, `TabBar.cpp:1215-1229`, `NppIO.cpp:1139-1185`; `the_tab_bar_follows_config_xml`, `a_double_click_on_a_dirty_tab_asks_before_closing_it`)",
     ),
     (
         "TabBar",
         Some("quitOnEmpty"),
-        "applied: closing the last document sends File > Exit through the quit sequence (VIEW-TABBAR-1, `NppIO.cpp:957-964`; `closing_the_last_document_quits_when_config_says`)",
+        "applied: closing a window's last document sends File > Exit through the quit sequence in the last window and closes any other window, each window being an instance (VIEW-TABBAR-1, `NppIO.cpp:957-964`; `closing_the_last_document_quits_when_config_says`, `closing_the_last_document_of_one_of_two_windows_closes_that_window`)",
     ),
     (
         "TabBar",

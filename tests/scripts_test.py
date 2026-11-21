@@ -88,6 +88,22 @@ class ScriptReview(unittest.TestCase):
             self.assertEqual(result.returncode, 7, result.stdout)
             self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
 
+    def test_a_missing_pinned_toolchain_prints_its_hint_under_set_e(self):
+        # build.sh runs under `set -euo pipefail`: a failing `rustup which` inside the command
+        # substitution ended the script before the hint printed.
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            stub(root / "bin" / "rustup", "exit 1")
+            env = dict(os.environ)
+            env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+            result = subprocess.run(
+                ["/bin/zsh", "-c",
+                 f'set -euo pipefail; repo="{REPO}"; source tools/pinned_toolchain.zsh; exit 0'],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
+
     def test_install_failure_restores_valid_app_with_existing_previous(self):
         # Execute the actual install block, changing only its destination to a fixture.
         source = (REPO / "build.sh").read_text()

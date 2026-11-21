@@ -1154,6 +1154,49 @@ fn k10_the_originals_acl_is_on_the_staged_file_before_its_bytes() {
     assert_eq!(read(&document), "private + edit\n");
 }
 
+/// FILE-BACKUP-1: a copy carries its source's ACL with its mode, so a file a deny entry protects
+/// never gets a more open copy. At `Staged` (bytes written) the staged file is still owner-only and
+/// already has the entry.
+#[test]
+fn a_copy_carries_its_sources_acl() {
+    let directory = temp();
+    let source = write(directory.path(), "doc.txt", "private\n");
+    chmod(&source, 0o644);
+    if !deny_nobody_reading(&source) {
+        return;
+    }
+    let target = directory.path().join("doc.txt.bak");
+    let binding = FileBinding::destination(&target).expect("a destination");
+    let mut staged = Vec::new();
+    copy_bound_with(
+        &source,
+        &target,
+        &binding,
+        &mut Seams {
+            step: Some(&mut |step| {
+                if step == Step::Staged {
+                    for name in own_entries(directory.path()) {
+                        let doc = directory.path().join(name).join("doc");
+                        staged.push((mode_of(&doc) & 0o777, acl_entry_count(&doc)));
+                    }
+                }
+                Ok(())
+            }),
+            ..Seams::default()
+        },
+    )
+    .expect("copy");
+
+    assert_eq!(
+        staged,
+        [(0o600, 1)],
+        "owner-only, with the ACL, before its mode"
+    );
+    assert_eq!(read(&target), "private\n");
+    assert_eq!(mode_of(&target) & 0o777, 0o644);
+    assert_eq!(acl_entry_count(&target), 1, "the copy keeps the deny entry");
+}
+
 // MARK: - K8
 
 /// K8 N5: the bound name is compared as bytes. The file is renamed to a canonically equivalent
