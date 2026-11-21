@@ -33,7 +33,8 @@ pub enum Request {
         wait: bool,
         /// `-nosession`: the running app takes this launch's value (`NppBigSwitch.cpp:941`).
         no_session: bool,
-        /// The rest of what `COPYDATA_PARAMS` carries for the app and window flags.
+        /// The rest of what `COPYDATA_PARAMS` carries.
+        #[serde(default)]
         params: Params,
     },
     /// The open documents, front window first.
@@ -87,16 +88,56 @@ pub fn read_stdin(input: impl io::Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The app and window flags a running app takes from a later launch: those
-/// `CmdLineParamsDTO` holds (`Parameters.h:222-258`). The others (`-noPlugin`, `-notabbar`,
-/// `-loadingTime`, `-alwaysOnTop`, `-titleAdd=`, `-x`, `-y`, `-L`) act only on the instance they
-/// start, as a later Notepad++ hands over its files and exits (`winmain.cpp:868-943`).
+/// What `COPYDATA_PARAMS` gives a running Notepad++ beyond the files, line, column, language,
+/// `-ro` and `-nosession` (`CmdLineParamsDTO`, `Parameters.h:222-258`), read by
+/// `loadCommandlineParams` (`Notepad_plus.cpp:7098-7206`). The other flags (`-noPlugin`,
+/// `-notabbar`, `-loadingTime`, `-alwaysOnTop`, `-titleAdd=`, `-x`, `-y`, `-L`, and [`Modes`])
+/// act only on the instance they start, as a later Notepad++ hands over its files and exits
+/// (`winmain.cpp:868-943`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Params {
     /// `-p<position>`: the caret's byte offset in each opened file (`Notepad_plus.cpp:7160`).
     pub position: Option<u64>,
     /// `-pluginMessage=<text>`: every running plugin gets it (`NppBigSwitch.cpp:930-937`).
     pub plugin_message: Option<String>,
+    /// `-r` (`winmain.cpp:352, 738`): a wildcard matches in sub-folders too.
+    pub recursive: bool,
+    /// `-openFoldersAsWorkspace` (`winmain.cpp:356, 739`).
+    pub folders_as_workspace: bool,
+    /// `-openSession` (`winmain.cpp:351, 737`): the one path is a session file.
+    pub session: bool,
+    /// `-udl=<name>` (`winmain.cpp:359, 792-804`).
+    pub udl: Option<String>,
+    /// `-monitor` (`winmain.cpp:361, 740`).
+    pub monitor: bool,
+}
+
+/// The flags only a starting Notepad++ reads (`Notepad_plus_Window.cpp:94-95, 177-178`), which
+/// `COPYDATA_PARAMS` does not carry: they go to the app the CLI starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes {
+    /// `-fullReadOnly` (`winmain.cpp:343, 731`).
+    pub full_read_only: bool,
+    /// `-fullReadOnlySavingForbidden` (`winmain.cpp:344, 732`).
+    pub full_read_only_saving_forbidden: bool,
+    /// `-monitoringMode` (`winmain.cpp:362, 741`).
+    pub monitoring_mode: bool,
+}
+
+impl Modes {
+    fn args(self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.full_read_only, "-fullReadOnly"),
+            (
+                self.full_read_only_saving_forbidden,
+                "-fullReadOnlySavingForbidden",
+            ),
+            (self.monitoring_mode, "-monitoringMode"),
+        ]
+        .into_iter()
+        .filter_map(|(on, flag)| on.then_some(flag))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +165,9 @@ impl Reply {
 }
 
 pub const USAGE: &str =
-    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-pPOS] [-lLANG] [-ro] [-multiInst] [-nosession] [-pluginMessage=TEXT]
+    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-pPOS] [-lLANG] [-ro] [-multiInst] [-nosession]
+         [-r] [-udl=NAME] [-monitor] [-openSession] [-openFoldersAsWorkspace] [-pluginMessage=TEXT]
+         [-fullReadOnly] [-fullReadOnlySavingForbidden] [-monitoringMode] [-z ARG REST...]
        tessera list
        tessera goto <line> [col]
        tessera run <IDM_* name or id>
@@ -142,12 +185,18 @@ pub enum Parsed {
 }
 
 /// The options for an app this CLI starts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     /// `-nosession` (`winmain.cpp:345, 733`): the started app neither loads the last session nor
     /// saves it at exit (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`). A running
     /// app takes it from the open request instead (`Request::Open::no_session`, MAC-CLI-1).
     pub no_session: bool,
+    /// Passed on to the started app; a running one never reads them.
+    pub modes: Modes,
+    /// `-openFoldersAsWorkspace` with its folders: a started app launches Folder as Workspace
+    /// with them (`Notepad_plus_Window.cpp:330-336`); a running one opens nothing
+    /// (`NppBigSwitch.cpp:962`).
+    pub workspace: Vec<PathBuf>,
 }
 
 /// How the CLI at `me` starts the app (`app` is `TESSERA_APP`): that program, else the bundle the
@@ -167,7 +216,10 @@ pub fn start_command(
         (None, Some(bundle)) => {
             let mut open = Command::new("/usr/bin/open");
             open.arg("-g").arg("-a").arg(bundle);
-            if launch.no_session {
+            if launch.no_session
+                || launch.modes.args().next().is_some()
+                || !launch.workspace.is_empty()
+            {
                 open.arg("--args");
             }
             open
@@ -176,6 +228,12 @@ pub fn start_command(
     };
     if launch.no_session {
         command.arg("-nosession");
+    }
+    command.args(launch.modes.args());
+    if !launch.workspace.is_empty() {
+        command
+            .arg("-openFoldersAsWorkspace")
+            .args(&launch.workspace);
     }
     command
 }
@@ -234,6 +292,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
     let mut launch = Launch::default();
     let mut params = Params::default();
     let mut paths = Vec::new();
+    let args = notepad_style(args.to_vec());
     let mut args = args.iter().peekable();
     let mut switches = true;
     while let Some(arg) = args.next() {
@@ -241,11 +300,31 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             paths.push(absolute(arg, cwd));
             continue;
         }
+        if let Some(name) = arg.strip_prefix("-udl=") {
+            // winmain.cpp:792-804: the first one, its enclosing quotes stripped.
+            if params.udl.is_none() {
+                let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
+                let name = if quoted {
+                    &name[1..name.len() - 1]
+                } else {
+                    name
+                };
+                params.udl = Some(name.to_owned());
+            }
+            continue;
+        }
         match arg.as_str() {
             "--" => switches = false,
             "-multiInst" => new_window = true,
             "-ro" => read_only = true,
             "-nosession" => launch.no_session = true,
+            "-r" => params.recursive = true,
+            "-openFoldersAsWorkspace" => params.folders_as_workspace = true,
+            "-openSession" => params.session = true,
+            "-monitor" => params.monitor = true,
+            "-fullReadOnly" => launch.modes.full_read_only = true,
+            "-fullReadOnlySavingForbidden" => launch.modes.full_read_only_saving_forbidden = true,
+            "-monitoringMode" => launch.modes.monitoring_mode = true,
             // `isInList` takes these before the one-letter flags (`winmain.cpp:722-741`); a
             // running app does not act on them (`Params`).
             "-noPlugin" | "-notabbar" | "-systemtray" | "-loadingTime" | "-alwaysOnTop" => {}
@@ -289,6 +368,9 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
     if wait && paths.is_empty() {
         return Err("wait needs at least one file".into());
     }
+    if params.folders_as_workspace {
+        launch.workspace = paths.clone();
+    }
     Ok((
         Request::Open {
             paths,
@@ -303,6 +385,29 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
         },
         launch,
     ))
+}
+
+/// Notepad++'s rewrite before it reads a flag, as `npp_core::command_line::notepad_style` makes
+/// it for the app (this crate does not link `npp_core`): `-z` and its argument go and the rest is
+/// one file name (`winmain.cpp:103-200, 386-400`); with `-notepadStyleCmdline`, `/p` and `/P` are
+/// `-quickPrint` (`:203-214`).
+fn notepad_style(mut args: Vec<String>) -> Vec<String> {
+    if let Some(at) = args.iter().position(|arg| arg == "-z") {
+        let rest = args.split_off(at);
+        let tail = rest.get(2..).unwrap_or_default();
+        if !tail.is_empty() {
+            args.push(tail.join(" "));
+        }
+    }
+    if let Some(at) = args.iter().position(|arg| arg == "-notepadStyleCmdline") {
+        args.remove(at);
+        for arg in &mut args {
+            if arg == "/p" || arg == "/P" {
+                *arg = "-quickPrint".into();
+            }
+        }
+    }
+    args
 }
 
 /// `tessera -` takes nothing else: the document it makes has no file for a flag to act on.
@@ -745,11 +850,17 @@ mod tests {
     fn nosession_is_a_launch_option() {
         assert_eq!(
             launch(&["a.txt", "-nosession"]),
-            Launch { no_session: true }
+            Launch {
+                no_session: true,
+                ..Launch::default()
+            }
         );
         assert_eq!(
             launch(&["wait", "-nosession", "a"]),
-            Launch { no_session: true }
+            Launch {
+                no_session: true,
+                ..Launch::default()
+            }
         );
         assert_eq!(launch(&["a.txt"]), Launch::default());
         assert_eq!(launch(&["--", "-nosession"]), Launch::default());
@@ -767,10 +878,13 @@ mod tests {
                 .map(|w| w.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         };
-        let quiet = Launch { no_session: true };
+        let quiet = Launch {
+            no_session: true,
+            ..Launch::default()
+        };
         let cli = Path::new("/A/Tessera.app/Contents/MacOS/tessera-cli");
         assert_eq!(
-            words(&start_command(quiet, cli, None)),
+            words(&start_command(quiet.clone(), cli, None)),
             [
                 "/usr/bin/open",
                 "-g",
@@ -786,17 +900,105 @@ mod tests {
         );
         let bare = Path::new("/build/debug/tessera-cli");
         assert_eq!(
-            words(&start_command(quiet, bare, None)),
+            words(&start_command(quiet.clone(), bare, None)),
             ["/build/debug/tessera", "-nosession"]
         );
         assert_eq!(
-            words(&start_command(quiet, bare, Some("/x/tessera".into()))),
+            words(&start_command(
+                quiet.clone(),
+                bare,
+                Some("/x/tessera".into())
+            )),
             ["/x/tessera", "-nosession"]
         );
         assert_eq!(
             words(&start_command(Launch::default(), bare, None)),
             ["/build/debug/tessera"]
         );
+    }
+
+    /// How files open: what `COPYDATA_PARAMS` carries to a running app (`CmdLineParamsDTO`,
+    /// `Parameters.h:223-259`) goes in the request; what only a starting app reads
+    /// (`Notepad_plus_Window.cpp:94-95, 177-178`) goes to the app the CLI starts; `-z` keeps the
+    /// rest as one file (`winmain.cpp:103-200, 386-400`).
+    #[test]
+    fn the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them() {
+        let Request::Open { paths, params, .. } = parsed(&[
+            "-r",
+            "-openFoldersAsWorkspace",
+            "-openSession",
+            "-udl=\"My Lang\"",
+            "-monitor",
+            "-fullReadOnly",
+            "-fullReadOnlySavingForbidden",
+            "-monitoringMode",
+            "-notepadStyleCmdline",
+            "-z",
+            "/Applications/TextEdit.app",
+            "my",
+            "file.txt",
+        ]) else {
+            panic!("open")
+        };
+        assert_eq!(paths, vec![PathBuf::from("/work/my file.txt")]);
+        assert_eq!(
+            params,
+            Params {
+                recursive: true,
+                folders_as_workspace: true,
+                session: true,
+                udl: Some("My Lang".into()),
+                monitor: true,
+                ..Params::default()
+            }
+        );
+        let started = launch(&[
+            "-fullReadOnly",
+            "-fullReadOnlySavingForbidden",
+            "-monitoringMode",
+            "a",
+        ]);
+        assert_eq!(
+            started.modes,
+            Modes {
+                full_read_only: true,
+                full_read_only_saving_forbidden: true,
+                monitoring_mode: true,
+            }
+        );
+        let cli = Path::new("/build/debug/tessera-cli");
+        let command = start_command(started, cli, None);
+        let words: Vec<_> = command
+            .get_args()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "-fullReadOnly",
+                "-fullReadOnlySavingForbidden",
+                "-monitoringMode"
+            ]
+        );
+    }
+
+    /// `-openFoldersAsWorkspace` (`winmain.cpp:356, 739`): an app the CLI starts reads it from
+    /// its own command line with the folders, as a first Notepad++ instance does
+    /// (`Notepad_plus_Window.cpp:330-336`); a running one is only sent the request.
+    #[test]
+    fn a_started_app_gets_open_folders_as_workspace_with_the_folders() {
+        let started = launch(&["-openFoldersAsWorkspace", "d", "/e"]);
+        let cli = Path::new("/build/debug/tessera-cli");
+        let words: Vec<_> = start_command(started, cli, None)
+            .get_args()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(words, ["-openFoldersAsWorkspace", "/work/d", "/e"]);
+        let plain: Vec<_> = start_command(launch(&["d"]), cli, None)
+            .get_args()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert!(plain.is_empty(), "{plain:?}");
     }
 
     #[test]

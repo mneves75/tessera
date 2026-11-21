@@ -57,6 +57,14 @@ impl Files {
         Some(Files::Walk { root, scope })
     }
 
+    /// Every file of the walk in its order, by the name it is shown by: a folder or wildcard on
+    /// the command line opens these (`doOpen`, `NppIO.cpp:513-531`; CLI-APP-1).
+    pub(crate) fn paths(self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        self.each(&mut |_, _| {}, &mut |listed, _| found.push(listed.path));
+        found
+    }
+
     /// Hands each file to `file` where the walk reaches it, with the test hook `at`. A folder
     /// stays open only while the walk is inside it or a `Listed` of it is alive, so the
     /// descriptors held are the folders from the searched one down to the current file.

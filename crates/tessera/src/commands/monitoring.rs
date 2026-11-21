@@ -79,6 +79,29 @@ pub(crate) fn run(
     super::done()
 }
 
+/// `-monitor` and `-monitoringMode` (`monitoringStartOrStopAndUpdateUI` and
+/// `createMonitoringThread` at `Notepad_plus.cpp:7190-7194` and `NppIO.cpp:466-470`): `buffer`'s
+/// file is monitored at once, without View › Monitoring's questions, unless it already is or has
+/// no file.
+pub(crate) fn monitor(
+    buffer: Entity<Buffer>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if monitored(buffer.entity_id(), cx) {
+        return;
+    }
+    let path = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx));
+    if let Some(path) = path {
+        start(buffer, path, workspace, window, cx);
+    }
+}
+
 /// Whether `buffer` is monitored.
 pub(crate) fn monitored(buffer: EntityId, cx: &App) -> bool {
     cx.try_global::<Monitoring>()

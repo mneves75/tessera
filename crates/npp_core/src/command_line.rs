@@ -19,20 +19,37 @@ pub struct CommandLine {
     pub lang: Option<String>,
     /// `-settingsDir=<path>`: the settings folder for this run, as given.
     pub settings_dir: Option<String>,
+    /// `-r` (`FLAG_RECURSIVE`, `winmain.cpp:352, 738`): a wildcard matches in sub-folders too.
+    pub recursive: bool,
+    /// `-openFoldersAsWorkspace` (`winmain.cpp:356, 739`): the arguments are Folder as
+    /// Workspace's roots, none is opened.
+    pub open_folders_as_workspace: bool,
+    /// `-openSession` (`winmain.cpp:351, 737`): the one argument is a session file.
+    pub open_session: bool,
+    /// `-fullReadOnly` (`winmain.cpp:343, 731`): every document starts read-only.
+    pub full_read_only: bool,
+    /// `-fullReadOnlySavingForbidden` (`winmain.cpp:344, 732`): read-only for good, no save.
+    pub full_read_only_saving_forbidden: bool,
+    /// `-udl=<name>` (`winmain.cpp:359, 792-804`): the named files' user-defined language.
+    pub udl: Option<String>,
+    /// `-monitor` (`winmain.cpp:361, 740`): the named files are monitored.
+    pub monitor: bool,
+    /// `-monitoringMode` (`winmain.cpp:362, 741`): every file opened in the run is monitored.
+    pub monitoring_mode: bool,
     /// `-noPlugin` (`FLAG_NO_PLUGIN`, `winmain.cpp:341, 729`): no plugin starts.
     pub no_plugin: bool,
-    /// `-notabbar` (`winmain.cpp:347, 728`): the tab bar is hidden for the run.
+    /// `-notabbar` (`winmain.cpp:346, 728`): the tab bar is hidden for the run.
     pub no_tab_bar: bool,
-    /// `-loadingTime` (`winmain.cpp:349, 736`): the loading times are shown once launched.
+    /// `-loadingTime` (`winmain.cpp:348, 736`): the loading times are shown once launched.
     pub loading_time: bool,
-    /// `--help` (`winmain.cpp:350, 727`): the Command Line Arguments dialog once launched.
+    /// `--help` (`winmain.cpp:349, 727`): the Command Line Arguments dialog once launched.
     pub help: bool,
-    /// `-alwaysOnTop` (`winmain.cpp:351, 735`).
+    /// `-alwaysOnTop` (`winmain.cpp:350, 735`).
     pub always_on_top: bool,
-    /// `-export=functionList` (`winmain.cpp:354, 723`): writes the front document's function
+    /// `-export=functionList` (`winmain.cpp:353, 723`): writes the front document's function
     /// list beside it and quits.
     pub export_function_list: bool,
-    /// `-quickPrint` (`winmain.cpp:355, 724`): prints the front document and quits.
+    /// `-quickPrint` (`winmain.cpp:354, 724`): prints the front document and quits.
     pub quick_print: bool,
     /// `-titleAdd=<text>` (`winmain.cpp:358, 780-791`): appended to every window title.
     pub title_add: Option<String>,
@@ -52,7 +69,7 @@ pub struct CommandLine {
 /// file; a malformed number is skipped too, as `getNumberFromParam` gives up on it.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
     let mut line = CommandLine::default();
-    for arg in args {
+    for arg in notepad_style(args.into_iter().collect()) {
         let Some(option) = arg.strip_prefix('-') else {
             line.files.push(arg);
             continue;
@@ -68,6 +85,33 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
                 };
                 line.settings_dir = Some(path.to_owned());
             }
+        } else if let Some(name) = option.strip_prefix("udl=") {
+            // winmain.cpp:792-804: the first one, its enclosing quotes stripped.
+            if line.udl.is_none() {
+                let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
+                let name = if quoted {
+                    &name[1..name.len() - 1]
+                } else {
+                    name
+                };
+                line.udl = Some(name.to_owned());
+            }
+        } else if option == "r" {
+            line.recursive = true;
+        } else if option == "openFoldersAsWorkspace" {
+            line.open_folders_as_workspace = true;
+        } else if option == "openSession" {
+            line.open_session = true;
+        } else if option == "fullReadOnly" {
+            line.full_read_only = true;
+        } else if option == "fullReadOnlySavingForbidden" {
+            line.full_read_only_saving_forbidden = true;
+        } else if option == "monitor" {
+            line.monitor = true;
+        } else if option == "monitoringMode" {
+            line.monitoring_mode = true;
+        } else if option == "notepadStyleCmdline" {
+            // `notepad_style` read it; it is never `-n`.
         } else if option == "multiInst" {
             line.multi_inst = true;
         } else if option == "nosession" {
@@ -125,6 +169,31 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
         line.no_session = true;
     }
     line
+}
+
+/// The rewrite Notepad++ makes before it reads any flag (`winmain.cpp:712-718`): `-z` and the
+/// argument after it go (`stripIgnoredParams`, `:386-400`), and the arguments after those are
+/// one file name, joined by spaces, as `parseCommandLine` keeps the rest of the command line
+/// whole after `-z`'s argument (`:103-200`) for the Notepad replacement syntax; macOS hands the
+/// arguments over already split. With `-notepadStyleCmdline`, `/p` and `/P` become
+/// `-quickPrint` (`convertParamsToNotepadStyle`, `:203-214`).
+pub fn notepad_style(mut args: Vec<String>) -> Vec<String> {
+    if let Some(at) = args.iter().position(|arg| arg == "-z") {
+        let rest = args.split_off(at);
+        let tail = rest.get(2..).unwrap_or_default();
+        if !tail.is_empty() {
+            args.push(tail.join(" "));
+        }
+    }
+    if let Some(at) = args.iter().position(|arg| arg == "-notepadStyleCmdline") {
+        args.remove(at);
+        for arg in &mut args {
+            if arg == "/p" || arg == "/P" {
+                *arg = "-quickPrint".into();
+            }
+        }
+    }
+    args
 }
 
 /// A `-titleAdd=` or `-pluginMessage=` value without its enclosing double quotes, when it has
@@ -398,6 +467,59 @@ mod tests {
             "The given path\n/nowhere\nvia command line \"-settingsDir=\" is not a valid \
              directory.\nThis argument will be ignored."
         );
+    }
+
+    /// How files open (`winmain.cpp:731-741`, `:792-804`): each flag is a whole argument
+    /// (`isInList`), never a file, `-notepadStyleCmdline` is not taken for `-n`, and `-udl=` keeps
+    /// its first value with enclosing quotes stripped.
+    #[test]
+    fn the_flags_of_how_files_open_are_read() {
+        let line = parse(args(&[
+            "-r",
+            "/a",
+            "-openFoldersAsWorkspace",
+            "-openSession",
+            "-fullReadOnly",
+            "-fullReadOnlySavingForbidden",
+            "-udl=\"My Lang\"",
+            "-udl=Other",
+            "-monitor",
+            "-monitoringMode",
+            "-notepadStyleCmdline",
+            "-n4",
+        ]));
+        assert_eq!(line.files, ["/a"]);
+        assert!(line.recursive && line.open_folders_as_workspace && line.open_session);
+        assert!(line.full_read_only && line.full_read_only_saving_forbidden);
+        assert!(line.monitor && line.monitoring_mode);
+        assert_eq!(line.udl.as_deref(), Some("My Lang"));
+        assert_eq!(line.line, Some(4));
+        assert_eq!(parse(args(&["-udl=\""])).udl.as_deref(), Some("\""));
+        assert_eq!(parse(args(&["-udl="])).udl.as_deref(), Some(""));
+        assert_eq!(parse(args(&["/a"])).udl, None);
+    }
+
+    /// `-z` drops itself and the argument after it (`stripIgnoredParams`, `winmain.cpp:386-400`)
+    /// and the rest of the command line is one file name (`parseCommandLine`, `:103-200`); with
+    /// `-notepadStyleCmdline`, `/p` and `/P` are `-quickPrint` (`convertParamsToNotepadStyle`,
+    /// `:203-214`, applied at `:714-718`).
+    #[test]
+    fn notepad_style_takes_the_rest_as_one_file() {
+        let line = parse(args(&[
+            "-notepadStyleCmdline",
+            "-z",
+            "/Applications/TextEdit.app",
+            "/my folder/my",
+            "file.txt",
+        ]));
+        assert_eq!(line.files, ["/my folder/my file.txt"]);
+        assert_eq!(
+            notepad_style(args(&["-notepadStyleCmdline", "/P", "/a"])),
+            args(&["-quickPrint", "/a"])
+        );
+        assert_eq!(notepad_style(args(&["/p", "/a"])), args(&["/p", "/a"]));
+        assert_eq!(notepad_style(args(&["/a", "-z"])), args(&["/a"]));
+        assert!(parse(args(&["/p"])).files == ["/p"]);
     }
 
     /// The app and window flags (`winmain.cpp:340-362`, read at `:716-791`): each exact flag

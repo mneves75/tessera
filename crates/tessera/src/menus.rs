@@ -119,6 +119,9 @@ pub struct MenuState {
     /// Nothing is selected in the active editor and `lineCopyCutWithoutSelection` is off, so
     /// Cut and Copy are greyed (`checkClipboard`, `Notepad_plus.cpp:2710-2731`; EDIT-LINECOPY-1).
     pub nothing_to_cut: bool,
+    /// `-fullReadOnlySavingForbidden` holds: no read-only item may clear it
+    /// (`Notepad_plus.cpp:2776-2782`; CLI-APP-1).
+    pub saving_forbidden: bool,
 }
 
 impl MenuState {
@@ -132,6 +135,9 @@ impl MenuState {
             // `Notepad_plus.cpp:2843-2845`.
             "IDM_MACRO_SAVECURRENTMACRO" => !self.has_macro || self.recording || self.macro_saved,
             "IDM_EDIT_CUT" | "IDM_EDIT_COPY" => self.nothing_to_cut,
+            "IDM_EDIT_TOGGLEREADONLY"
+            | "IDM_EDIT_SETREADONLYFORALLDOCS"
+            | "IDM_EDIT_CLEARREADONLYFORALLDOCS" => self.saving_forbidden,
             "IDM_MACRO_RUNMULTIMACRODLG" => {
                 !((self.has_macro && !self.recording) || !self.macros.is_empty())
             }
@@ -182,6 +188,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
             && workspace
                 .active_item_as::<Editor>(cx)
                 .is_some_and(|editor| nothing_selected(editor.read(cx), cx)),
+        saving_forbidden: crate::command_line::saving_forbidden(cx),
     }
 }
 

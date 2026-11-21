@@ -5,6 +5,7 @@ mod ai_panel;
 mod autocomplete;
 mod chars_in_range;
 mod cli_server;
+mod command_line;
 #[cfg(test)]
 mod command_seams;
 mod commands;
@@ -137,6 +138,8 @@ fn main() -> anyhow::Result<()> {
         &command_line.files,
         &std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
     );
+    // CLI-APP-1: a session file or Folder as Workspace's folders open no tab.
+    let (paths, named) = (crate::command_line::tabs(&command_line, &paths), paths);
 
     let (opened_tx, opened_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
     let app = gpui_platform::application().with_assets(Assets);
@@ -177,6 +180,7 @@ fn main() -> anyhow::Result<()> {
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
         lifecycle::init(settings_dir.clone(), command_line.no_session, cx);
+        crate::command_line::init(&command_line, cx);
         lifecycle::start_timer(cx);
 
         settings::init(cx);
@@ -305,7 +309,7 @@ fn main() -> anyhow::Result<()> {
         services::start(app_state.clone(), cx);
         // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
         let shift = shift_held();
-        let opening = open_in_new_window(paths, app_state, cx);
+        let opening = open_in_new_window_with(paths, command_line.recursive, app_state, cx);
         cx.spawn(async move |cx| {
             match opening.await {
                 Ok(()) => {
@@ -318,6 +322,7 @@ fn main() -> anyhow::Result<()> {
                     let restored = std::time::Instant::now();
                     // Notepad_plus_Window.cpp:311-318: the panels after the session.
                     cx.update(panels::folder_workspace::reopen_at_launch);
+                    cx.update(|cx| crate::command_line::after_launch(&command_line, &named, cx));
                     cx.update(|cx| commands::apply_command_line(&command_line, cx));
                     commands::launch_flags::after_launch(opened, restored, cx).await;
                 }
@@ -546,6 +551,17 @@ fn open_in_new_window(
     app_state: Arc<AppState>,
     cx: &mut gpui::App,
 ) -> gpui::Task<anyhow::Result<()>> {
+    open_in_new_window_with(paths, false, app_state, cx)
+}
+
+/// [`open_in_new_window`] for the command line's files: a folder or wildcard among them opens
+/// its files, a wildcard in sub-folders too when `recursive` (`-r`; CLI-APP-1).
+fn open_in_new_window_with(
+    paths: Vec<PathBuf>,
+    recursive: bool,
+    app_state: Arc<AppState>,
+    cx: &mut gpui::App,
+) -> gpui::Task<anyhow::Result<()>> {
     workspace::open_new(
         OpenOptions::default(),
         app_state,
@@ -563,6 +579,7 @@ fn open_in_new_window(
                 let handle = window.window_handle();
                 let fs = workspace.app_state().fs.clone();
                 cx.spawn_in(window, async move |workspace, cx| {
+                    let paths = command_line::open_arguments(paths, recursive, handle, cx).await;
                     let paths = documents::missing::settle_missing(paths, fs, handle, cx).await;
                     workspace.update_in(cx, |workspace, window, cx| {
                         if paths.is_empty() {
@@ -2077,5 +2094,53 @@ mod tests {
         }
         assert!(untitled, "one untitled document");
         assert!(!missing.exists());
+    }
+
+    /// CLI-APP-1 (`NppIO.cpp:513-531`): a launch's wildcard opens the files it matches, in
+    /// sub-folders too with `-r`, and is never asked about as a missing file.
+    #[gpui::test]
+    async fn a_launch_wildcard_with_r_opens_the_matching_files(cx: &mut gpui::TestAppContext) {
+        let app_state = real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        for file in ["a.log", "sub/b.log", "c.txt"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(&path, b"x\n").expect("write");
+        }
+        cx.update(|cx| {
+            super::open_in_new_window_with(vec![root.join("*.log")], true, app_state, cx)
+        })
+        .await
+        .expect("window");
+        let window = cx
+            .update(|cx| cx.windows().last()?.downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let mut opened = Vec::new();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            assert!(cx.pending_prompt().is_none(), "a wildcard asks nothing");
+            opened = window
+                .read_with(cx, |multi, cx| {
+                    multi
+                        .workspace()
+                        .read(cx)
+                        .items(cx)
+                        .filter_map(|item| item.downcast::<editor::Editor>())
+                        .filter_map(|editor| {
+                            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+                            let file = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+                            Some(file)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .expect("window");
+            if opened.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        opened.sort();
+        assert_eq!(opened, [root.join("a.log"), root.join("sub/b.log")]);
     }
 }

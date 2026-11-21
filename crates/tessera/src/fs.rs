@@ -535,6 +535,9 @@ pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> T
         Ok(door) => door,
         Err(error) => return Task::ready(Err(error)),
     };
+    if let Some(refusal) = door.forbidden(cx) {
+        return Task::ready(Err(refusal));
+    }
     let copy = match door.documents.copy_of(buffer, destination, cx) {
         Ok(copy) => copy,
         Err(refusal) => return Task::ready(Err(for_prompt(refusal))),
@@ -1119,6 +1122,9 @@ fn write_buffer(
     let abs_path = local.absolutize(&path);
     let is_private = local.is_path_private(&path);
     let fs = local.fs().clone();
+    if let Some(refusal) = door.forbidden(cx) {
+        return Task::ready(Err(refusal));
+    }
     crate::plugins::before_save(buffer, &abs_path, cx);
     let ticket = match door.documents.begin_save(buffer, save_as, &abs_path, cx) {
         Ok(ticket) => ticket,
@@ -1271,6 +1277,31 @@ impl Door {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
         error
+    }
+
+    /// `-fullReadOnlySavingForbidden` (CLI-APP-1): every save and copy is refused
+    /// (`FileManager::saveBuffer`, Buffer.cpp:1514-1520) with `FullReadOnlySavingForbidden`'s
+    /// words (`NppIO.cpp:714-720`), recorded for the quit as any refusal is.
+    fn forbidden(&self, cx: &App) -> Option<anyhow::Error> {
+        if !crate::command_line::saving_forbidden(cx) {
+            return None;
+        }
+        let (_, text) = crate::localization::message(
+            cx,
+            "FullReadOnlySavingForbidden",
+            "Save failed",
+            "Cannot save file.\nThe Notepad++ full read-only saving forbidden mode prevented the \
+             file from being saved.",
+            0,
+            None,
+        );
+        let error = for_prompt(text);
+        *self
+            .refused
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+        Some(error)
     }
 }
 

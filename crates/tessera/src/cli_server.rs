@@ -12,7 +12,7 @@ use std::{
 use editor::Editor;
 use futures::StreamExt as _;
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, WindowHandle};
-use language::{Buffer, Capability, Point};
+use language::{Buffer, Point};
 use tessera_cli::{Document, Incoming, Reply, Request};
 use workspace::{AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible};
 
@@ -71,9 +71,23 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             ..Reply::default()
         }),
         Request::Text { path } => cx.update(|cx| {
-            let found = open_documents(cx)
-                .into_iter()
-                .find(|(name, _)| Path::new(name) == path);
+            let documents = open_documents(cx);
+            // The CLI makes the argument a full path; one that is no file on disk may be an
+            // untitled tab's name ("new 2"), which has no path. A real file always wins.
+            let untitled = (!path.exists())
+                .then(|| path.file_name())
+                .flatten()
+                .map(|name| name.to_string_lossy().into_owned());
+            let found = documents
+                .iter()
+                .find(|(name, _)| Path::new(name) == path)
+                .or_else(|| {
+                    let untitled = untitled?;
+                    documents.iter().find(|(name, buffer)| {
+                        *name == untitled && buffer.read(cx).file().is_none()
+                    })
+                })
+                .cloned();
             match found {
                 Some((_, buffer)) => Reply {
                     text: Some(crate::commands::document_view(&buffer, cx).2),
@@ -125,21 +139,42 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                     return Reply::default();
                 }
             }
-            let opened = open(paths, new_window, app_state, cx).await;
+            // `loadCommandlineParams` (`Notepad_plus.cpp:7107-7140`): with
+            // `-openFoldersAsWorkspace` a running app opens nothing, as the names it returns are
+            // dropped there (`NppBigSwitch.cpp:962`; only a starting app launches the panel,
+            // `Notepad_plus_Window.cpp:330-336`); the one `-openSession` file loads as a session.
+            if params.folders_as_workspace {
+                return Reply::default();
+            }
+            if params.session && paths.len() == 1 {
+                let Some(front) = cx.update(|cx| front_window(cx)) else {
+                    return Reply::refused("Tessera has no window");
+                };
+                let path = paths[0].clone();
+                in_window(front.into(), cx, |multi, window, cx| {
+                    multi.workspace().update(cx, |_, cx| {
+                        crate::command_line::load_session(path, window, cx)
+                    })
+                });
+                return Reply::default();
+            }
+            let named = paths.clone();
+            let opened = open(paths, new_window, params.recursive, app_state, cx).await;
             let (window, editors, errors) = match opened {
                 Ok(opened) => opened,
                 Err(error) => return Reply::refused(format!("{error:#}")),
             };
-            in_window(window, cx, |_, window, cx| {
+            let each = crate::command_line::Each {
+                read_only,
+                udl: params.udl,
+                monitor: params.monitor,
+            };
+            in_window(window, cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    each.apply(&named, Some(&editors), workspace, window, cx)
+                });
                 for editor in &editors {
                     editor.update(cx, |editor, cx| {
-                        if read_only && let Some(buffer) = editor.buffer().read(cx).as_singleton() {
-                            buffer.update(cx, |buffer, cx| {
-                                if buffer.capability() == Capability::ReadWrite {
-                                    buffer.set_capability(Capability::Read, cx);
-                                }
-                            });
-                        }
                         if let Some(line) = line {
                             place_caret(editor, line, column, window, cx);
                         }
@@ -251,6 +286,7 @@ type Opened = (AnyWindowHandle, Vec<Entity<Editor>>, Vec<String>);
 async fn open(
     paths: Vec<PathBuf>,
     new_window: bool,
+    recursive: bool,
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<Opened> {
@@ -294,7 +330,9 @@ async fn open(
     if paths.is_empty() {
         return Ok((window, Vec::new(), Vec::new()));
     }
-    // VIEW-OPEN-1.2: a path that names no file is asked about first, in this window.
+    // CLI-APP-1: a folder or wildcard opens its files; then VIEW-OPEN-1.2 asks, in this window,
+    // about a path that names no file.
+    let paths = crate::command_line::open_arguments(paths, recursive, window, cx).await;
     let paths = crate::documents::missing::settle_missing(paths, fs, window, cx).await;
     if paths.is_empty() {
         // A window made for these files keeps a document, as one made for none does.
@@ -475,6 +513,7 @@ fn find_column(line: &str, column: usize) -> usize {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+    use language::Capability;
 
     async fn request(request: Request, cx: &mut TestAppContext) -> gpui::Task<Reply> {
         let app_state = cx.update(|cx| {
@@ -983,6 +1022,248 @@ mod tests {
                 .map(|(name, _)| name)
                 .collect()
         })
+    }
+
+    fn write_tree(root: &Path, files: &[&str]) {
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(&path, b"x\n").expect("write");
+        }
+    }
+
+    fn opening(paths: Vec<PathBuf>, params: tessera_cli::Params) -> Request {
+        let Request::Open { paths, .. } = open_request(paths) else {
+            unreachable!()
+        };
+        Request::Open {
+            paths,
+            line: None,
+            column: None,
+            language: None,
+            read_only: false,
+            new_window: false,
+            wait: false,
+            no_session: false,
+            params,
+        }
+    }
+
+    /// CLI-APP-1 (`doOpen`, `NppIO.cpp:513-560`): a folder opens every file under it, sub-folders
+    /// included, hidden folders left out (`getMatchedFileNames`, `Notepad_plus.cpp:1957-1962`),
+    /// in the walk's order; a wildcard that names nothing opens the files its folder holds that
+    /// it matches, ignoring case, with `-r` in sub-folders too, and asks nothing.
+    #[gpui::test]
+    async fn a_folder_or_a_wildcard_opens_the_files_it_matches(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("open.txt", b"a\n", cx).await;
+        let tree = tempfile::tempdir().expect("folder");
+        let root = tree.path().canonicalize().expect("canonical");
+        write_tree(
+            &root,
+            &["b.TXT", "a.txt", "sub/c.txt", ".hidden/d.txt", "e.md"],
+        );
+        let named = |names: &[&str]| -> Vec<String> {
+            names
+                .iter()
+                .map(|name| root.join(name).to_string_lossy().into_owned())
+                .collect()
+        };
+        let opened = |cx: &mut TestAppContext| -> Vec<String> {
+            open_names(cx)
+                .into_iter()
+                .filter(|name| name.starts_with(&*root.to_string_lossy()))
+                .collect()
+        };
+        let task = request(open_request(vec![root.join("*.txt")]), cx).await;
+        assert_eq!(question(&task, cx), None, "a wildcard asks nothing");
+        assert_eq!(finish(task, cx).await.error, None);
+        let mut found = opened(cx);
+        found.sort();
+        assert_eq!(found, named(&["a.txt", "b.TXT"]));
+        let recursive = tessera_cli::Params {
+            recursive: true,
+            ..Default::default()
+        };
+        reply(opening(vec![root.join("*.txt")], recursive), cx).await;
+        let mut found = opened(cx);
+        found.sort();
+        assert_eq!(found, named(&["a.txt", "b.TXT", "sub/c.txt"]));
+        reply(open_request(vec![root.clone()]), cx).await;
+        let mut found = opened(cx);
+        found.sort();
+        assert_eq!(found, named(&["a.txt", "b.TXT", "e.md", "sub/c.txt"]));
+    }
+
+    fn buffer_of(path: &Path, cx: &mut TestAppContext) -> Entity<Buffer> {
+        cx.update(|cx| {
+            open_documents(cx)
+                .into_iter()
+                .find(|(name, _)| Path::new(name) == path)
+                .map(|(_, buffer)| buffer)
+                .expect("open")
+        })
+    }
+
+    /// CLI-TOOL-1 (`loadCommandlineParams`, `Notepad_plus.cpp:7151-7154, 7190-7194`): `-udl=`
+    /// and `-monitor` reach a running app (`CmdLineParamsDTO`) and apply to the files named,
+    /// not to those a folder matched (`NppIO.cpp:545-547`).
+    #[gpui::test]
+    async fn udl_and_monitor_apply_to_the_files_named(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("open.txt", b"a\n", cx).await;
+        let tree = tempfile::tempdir().expect("folder");
+        let root = tree.path().canonicalize().expect("canonical");
+        write_tree(&root, &["a.txt", "dir/b.txt"]);
+        let how = tessera_cli::Params {
+            udl: Some("My Lang".into()),
+            monitor: true,
+            ..Default::default()
+        };
+        let r = reply(opening(vec![root.join("a.txt"), root.join("dir")], how), cx).await;
+        assert_eq!(r.error, None);
+        let (a, b) = (
+            buffer_of(&root.join("a.txt"), cx),
+            buffer_of(&root.join("dir/b.txt"), cx),
+        );
+        let user = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                crate::documents::global(cx).and_then(|d| d.user_name(buffer.entity_id()))
+            })
+        };
+        assert_eq!(user(&a, cx).as_deref(), Some("My Lang"));
+        assert_eq!(user(&b, cx).as_deref(), Some(""));
+        let monitored = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
+            cx.update(|cx| crate::commands::monitored(buffer.entity_id(), cx))
+        };
+        assert!(monitored(&a, cx) && !monitored(&b, cx));
+        assert_eq!(a.read_with(cx, |a, _| a.capability()), Capability::Read);
+    }
+
+    /// CLI-TOOL-1 (`Notepad_plus.cpp:7107-7140`): a running app loads the one `-openSession`
+    /// file as a session, never as a tab; with `-openFoldersAsWorkspace` it opens nothing, as
+    /// `NppBigSwitch.cpp:962` drops the names `loadCommandlineParams` returns.
+    #[gpui::test]
+    async fn a_running_app_loads_a_session_file_and_opens_no_folder(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("open.txt", b"a\n", cx).await;
+        let tree = tempfile::tempdir().expect("folder");
+        let root = tree.path().canonicalize().expect("canonical");
+        write_tree(&root, &["x.txt", "dir/y.txt"]);
+        let mut session = Session::default();
+        session.main_view.files = vec![FileEntry::new(root.join("x.txt").to_string_lossy())];
+        let file = root.join("work.session");
+        std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
+        let workspace = tessera_cli::Params {
+            folders_as_workspace: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            reply(opening(vec![root.join("dir")], workspace), cx)
+                .await
+                .error,
+            None
+        );
+        let session = tessera_cli::Params {
+            session: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            reply(opening(vec![file.clone()], session), cx).await.error,
+            None
+        );
+        let x = root.join("x.txt").to_string_lossy().into_owned();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if open_names(cx).contains(&x) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let names = open_names(cx);
+        assert!(names.contains(&x), "{names:?}");
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.ends_with("y.txt") || name.ends_with(".session"))
+        );
+    }
+
+    /// MAC-CLI-1: the CLI makes `text`'s argument a full path, so a name that is no file on disk
+    /// reaches the untitled tab of that name ("new 2"); a real file of that name wins.
+    #[gpui::test]
+    async fn text_reaches_an_untitled_document_by_its_name(cx: &mut TestAppContext) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &NewFile, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let untitled = open_names(cx)
+            .into_iter()
+            .find(|name| !name.starts_with('/'))
+            .expect("an untitled tab");
+        let buffer = cx.update(|cx| {
+            open_documents(cx)
+                .into_iter()
+                .find(|(name, _)| *name == untitled)
+                .map(|(_, buffer)| buffer)
+                .expect("open")
+        });
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "draft")], None, cx));
+        let cwd = tempfile::tempdir().expect("folder");
+        let cwd = cwd.path().canonicalize().expect("canonical");
+        let r = reply(
+            Request::Text {
+                path: cwd.join(&untitled),
+            },
+            cx,
+        )
+        .await;
+        assert_eq!((r.error, r.text.as_deref()), (None, Some("draft")));
+        std::fs::write(cwd.join(&untitled), b"on disk").expect("write");
+        let r = reply(
+            Request::Text {
+                path: cwd.join(&untitled),
+            },
+            cx,
+        )
+        .await;
+        assert!(
+            r.error.is_some(),
+            "a real file of that name wins, and it is not open"
+        );
+    }
+
+    /// CLI-APP-1 (`NppIO.cpp:533-543`): more than 200 files ask `NbFileToOpenImportantWarning`
+    /// first; No opens none of them.
+    #[gpui::test]
+    async fn more_than_two_hundred_files_are_asked_about(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("open.txt", b"a\n", cx).await;
+        let tree = tempfile::tempdir().expect("folder");
+        let root = tree.path().canonicalize().expect("canonical");
+        let names: Vec<String> = (0..201).map(|n| format!("f{n:03}.txt")).collect();
+        write_tree(&root, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let task = request(open_request(vec![root.clone()]), cx).await;
+        let asked = question(&task, cx).expect("a question");
+        assert!(
+            asked.contains("201 files are about to be opened"),
+            "{asked}"
+        );
+        cx.simulate_prompt_answer("No");
+        assert_eq!(finish(task, cx).await.error, None);
+        assert!(
+            !open_names(cx)
+                .iter()
+                .any(|name| name.starts_with(&*root.to_string_lossy())),
+            "No opens none"
+        );
     }
 
     /// MAC-06: `… | tessera -` opens standard input as a new untitled document, unsaved, decoded

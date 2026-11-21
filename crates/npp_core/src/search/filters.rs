@@ -28,6 +28,14 @@ impl Filters {
         Filters { patterns }
     }
 
+    /// One pattern as given, never cut: `doOpen`'s wildcard (`NppIO.cpp:519-526`) or a folder
+    /// argument's `*` (`:530`).
+    pub fn single(pattern: &str) -> Self {
+        Filters {
+            patterns: vec![pattern.to_owned()],
+        }
+    }
+
     pub fn patterns(&self) -> &[String] {
         &self.patterns
     }
