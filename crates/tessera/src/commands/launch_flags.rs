@@ -93,13 +93,7 @@ pub(crate) async fn after_launch(
     // it, and skips one it could not open; the loading time counts that opening. The first window
     // here opens its files after it comes up (VIEW-OPEN-1): the flags wait for every load to
     // finish, however long, and take the documents the loads gave.
-    let Ok(editors) = files.await else {
-        fail_launch(
-            "Tessera could not finish opening its launch files".into(),
-            cx,
-        );
-        return;
-    };
+    let editors = files.await.unwrap_or_default();
     crate::command_line::after_launch(&line, &named, &editors, &session, cx).await;
     cx.update(|cx| {
         let files = editors
