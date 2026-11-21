@@ -837,10 +837,14 @@ mod tests {
         assert_eq!(rows(&dialog, cx, Column::Name)[0], "a.txt*");
         select(&dialog, "a.txt", cx);
         dialog.update_in(cx, |dialog, window, cx| dialog.save(window, cx));
+        // The bytes land on a writer thread; Zed marks the buffer saved in a later turn of the
+        // executor, so wait for both.
         let a = root.join("a.txt");
         for _ in 0..400 {
             cx.run_until_parked();
-            if std::fs::read_to_string(&a).expect("read") != "aaaa" {
+            if std::fs::read_to_string(&a).expect("read") != "aaaa"
+                && rows(&dialog, cx, Column::Name)[0] == "a.txt"
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
