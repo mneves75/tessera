@@ -538,8 +538,9 @@ pub struct TabBarLook {
     pub show_only_pinned_button: bool,
     /// A double click on a tab closes it (`doubleClick2Close`).
     pub double_click_to_close: bool,
-    /// The close a double click makes, given the pane and the tab's item; unset, upstream's
-    /// `close_item_by_id` with its own question.
+    /// The close a tab's double click, close button and middle click make (Notepad++'s
+    /// `TCN_TABDELETE`), given the pane and the tab's item; unset, upstream's `close_item_by_id`
+    /// with its own question.
     pub close: Option<Rc<dyn Fn(Entity<Pane>, EntityId, &mut Window, &mut App)>>,
     /// The label a tab shows in place of its title (`tabCompactLabelLen`), from the title.
     pub label: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
@@ -2937,7 +2938,7 @@ impl Pane {
         let (drag_and_drop, double_click_to_close) = look.map_or((true, false), |look| {
             (look.drag_and_drop, look.double_click_to_close)
         });
-        let double_click_close = look.and_then(|look| look.close.clone());
+        let tab_close = look.and_then(|look| look.close.clone());
         let compact = look
             .and_then(|look| look.label.clone())
             .and_then(|label| label(&item.tab_content_text(detail, cx)));
@@ -3022,17 +3023,11 @@ impl Pane {
             .toggle_state(is_active)
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
+                let tab_close = tab_close.clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
                     if event.click_count() > 1 && double_click_to_close {
-                        // Tessera: the close button's close (`TCN_TABDELETE`), Tessera's own
-                        // when it gives one, once this pane is no longer being updated.
-                        if let Some(close) = double_click_close.clone() {
-                            let pane = cx.entity();
-                            window.defer(cx, move |window, cx| close(pane, item_id, window, cx));
-                        } else {
-                            pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
-                                .detach_and_log_err(cx);
-                        }
+                        // Tessera: the close button's close (`TCN_TABDELETE`).
+                        close_tab(pane, tab_close.clone(), item_id, window, cx);
                         return;
                     }
                     if event.click_count() > 1 {
@@ -3053,17 +3048,19 @@ impl Pane {
                     pane.activate_item(ix, true, true, window, cx)
                 }
             }))
-            .on_aux_click(
-                cx.listener(move |pane: &mut Self, event: &ClickEvent, window, cx| {
-                    if !event.is_middle_click() || is_pinned {
+            .on_aux_click(cx.listener({
+                let tab_close = tab_close.clone();
+                move |pane: &mut Self, event: &ClickEvent, window, cx| {
+                    // Tessera: a middle click is `TCN_TABDELETE`, pinned or not
+                    // (`TabBar.cpp:1204-1212`).
+                    if !event.is_middle_click() || (is_pinned && tab_close.is_none()) {
                         return;
                     }
 
-                    pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
-                        .detach_and_log_err(cx);
+                    close_tab(pane, tab_close.clone(), item_id, window, cx);
                     cx.stop_propagation();
-                }),
-            )
+                }
+            }))
             .when(drag_and_drop, |tab| {
                 tab.on_drag(
                     DraggedTab {
@@ -3163,10 +3160,17 @@ impl Pane {
                             .size(ButtonSize::None)
                             .icon_size(IconSize::Small)
                             .tooltip(Tooltip::text("Close Tab"))
-                            .on_click(cx.listener(move |pane, _, window, cx| {
-                                pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
-                                    .detach_and_log_err(cx);
+                            .on_click(cx.listener({
+                                let tab_close = tab_close.clone();
+                                move |pane, _, window, cx| {
+                                    close_tab(pane, tab_close.clone(), item_id, window, cx)
+                                }
                             }))
+                    })
+                    .map(|button| {
+                        h_flex()
+                            .debug_selector(move || format!("TAB-CLOSE-{ix}"))
+                            .child(button)
                     });
                     if pin.is_none() && close.is_none() {
                         return this;
@@ -5262,6 +5266,27 @@ pub fn tab_details(items: &[Box<dyn ItemHandle>], _window: &Window, cx: &App) ->
     util::disambiguate::compute_disambiguation_details(items, |item, detail| {
         item.tab_content_text(detail, cx)
     })
+}
+
+/// Tessera: closes the tab of `item_id` as Notepad++'s `TCN_TABDELETE` does, through the close
+/// `TabBarLook` gives once this pane is no longer being updated; without one, upstream's
+/// `close_item_by_id` with its own question.
+fn close_tab(
+    pane: &mut Pane,
+    close: Option<Rc<dyn Fn(Entity<Pane>, EntityId, &mut Window, &mut App)>>,
+    item_id: EntityId,
+    window: &mut Window,
+    cx: &mut Context<Pane>,
+) {
+    match close {
+        Some(close) => {
+            let entity = cx.entity();
+            window.defer(cx, move |window, cx| close(entity, item_id, window, cx));
+        }
+        None => pane
+            .close_item_by_id(item_id, SaveIntent::Close, window, cx)
+            .detach_and_log_err(cx),
+    }
 }
 
 pub fn render_item_indicator(item: Box<dyn ItemHandle>, cx: &App) -> Option<Indicator> {

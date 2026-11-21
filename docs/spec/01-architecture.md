@@ -112,9 +112,10 @@ Window (Zed MultiWorkspace)
   binding, so one file open in two windows binds each window to the bytes it shows.
   A conflicted buffer's *Overwrite* is refused by K1, since the file on disk is not the one that was
   read; the edits stay in the buffer for *Save As* or *Discard Edits*.
-- The File menu's closes, Quit and window close run Tessera's close sequence (ADR 0015,
-  VIEW-CLOSE-1, VIEW-QUIT-1): each unsaved document gets Notepad++'s question, and closes Zed owns
-  (the tab's button, middle click, the tab menu) are reworded through `set_prompt_builder`. Quit
+- Every close of documents, the tab's button, middle click, double click and menu included, runs
+  Tessera's close sequence (ADR 0015, VIEW-CLOSE-1): each unsaved document gets Notepad++'s
+  question. Quit and window close keep Zed's question in Zed's wording; no prompt builder
+  rewords it (VIEW-QUIT-1). Quit
   (`lifecycle::quit_then`) collects the session first; in snapshot mode (off by default) it
   snapshots every unsaved document, reads each payload back and writes the session, and asks
   nothing when all hold; otherwise Zed's `prepare_windows_to_quit` asks, and the session is

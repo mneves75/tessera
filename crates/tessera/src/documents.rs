@@ -5990,26 +5990,40 @@ mod tests {
         kept(&buffer, &paths[0], cx);
     }
 
-    /// Closing the tab asks (`fileClose`, `NppIO.cpp:1155-1172`): Cancel keeps it, and so does
-    /// Save with the Save As panel cancelled, as Notepad++'s refused Save does (`1165-1166`).
+    /// File › Close asks about a read-only document's edit as about any other (`fileClose`,
+    /// `NppIO.cpp:1155-1172`): Cancel keeps it; Yes runs `fileSave`, which refuses it in
+    /// ENC-RO-1's words (`:1777-1787`), so the close stops (`:1165-1166`) with no Save As panel;
+    /// No closes the tab and leaves the file as it was.
     #[gpui::test]
     async fn closing_a_read_only_tab_asks(cx: &mut TestAppContext) {
         let (_folder, paths, window, workspace, buffer) =
             edited_then_read_only(&["a.txt"], cx).await;
-        let tabs = |cx: &mut TestAppContext| {
-            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count())
+        let open = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .items(cx)
+                    .filter(|item| item.project_path(cx).is_some())
+                    .count()
+            })
         };
-        let close = workspace::CloseActiveItem::default;
-        cx.dispatch_action(window.into(), close());
-        answer(cx, "unsaved edits", "Cancel");
-        assert_eq!(tabs(cx), 1, "the tab stays");
+        let question = format!("Save file \"{}\" ?", paths[0].display());
+        menu("IDM_FILE_CLOSE", window, &workspace, cx);
+        answer(cx, &question, "Cancel");
+        assert_eq!(open(cx), 1, "the tab stays");
         kept(&buffer, &paths[0], cx);
 
-        cx.dispatch_action(window.into(), close());
-        answer(cx, "unsaved edits", "Save");
-        cancel_save_as(cx);
-        assert_eq!(tabs(cx), 1, "the tab stays");
+        menu("IDM_FILE_CLOSE", window, &workspace, cx);
+        answer(cx, &question, "Yes");
+        answer(cx, "Save Failed - File is Read-Only", "OK");
+        assert!(!cx.did_prompt_for_new_path(), "no Save As panel");
+        assert!(!cx.has_pending_prompt(), "the close stopped");
+        assert_eq!(open(cx), 1, "the tab stays");
         kept(&buffer, &paths[0], cx);
+
+        menu("IDM_FILE_CLOSE", window, &workspace, cx);
+        answer(cx, &question, "No");
+        run_until(cx, |cx| open(cx) == 0);
+        assert_eq!(std::fs::read(&paths[0]).expect("read"), b"a\n");
     }
 
     /// Save on a read-only document with an unsaved edit says so in Notepad++'s words
@@ -6112,13 +6126,19 @@ mod tests {
         assert!(buffer.read_with(cx, |b, _| b.is_dirty()));
     }
 
-    /// Save chosen at a close, then a file chosen in the Save As panel (ENC-EX-9): the edit is
-    /// written there and the read-only file is untouched.
+    /// Save chosen at a window close, then a file chosen in the Save As panel (ENC-EX-9): the
+    /// edit is written there, the read-only file is untouched, and the window closes. With
+    /// another window open, the native hook closes only this one (VIEW-WIN-1).
     #[gpui::test]
-    async fn closing_a_read_only_tab_saves_as_the_chosen_file(cx: &mut TestAppContext) {
+    async fn window_close_saves_a_read_only_edit_as_the_chosen_file(cx: &mut TestAppContext) {
         let (folder, paths, window, _workspace, buffer) =
             edited_then_read_only(&["a.txt"], cx).await;
-        cx.dispatch_action(window.into(), workspace::CloseActiveItem::default());
+        let app_state = cx.update(|cx| workspace::AppState::global(cx));
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("another window");
+        cx.run_until_parked();
+        press_close_button(window, cx);
         answer(cx, "unsaved edits", "Save");
         run_until(cx, |cx| cx.did_prompt_for_new_path());
         let chosen = folder

@@ -1,6 +1,6 @@
-//! File › Close All and Close All but Pinned, through Notepad++'s question loop: every unsaved
-//! document of both views is asked about once, in Notepad++'s order, before anything closes
-//! (ADR 0015 decision 1, VIEW-CLOSE-1). Yes saves as File › Save does (`documents::save_document`,
+//! File › Close, Close All and Close All but Pinned, and the tab's own closes, through Notepad++'s
+//! question loop: every unsaved document of both views is asked about once, in Notepad++'s order,
+//! before anything closes (ADR 0015 decision 1, VIEW-CLOSE-1). Yes saves as File › Save does (`documents::save_document`,
 //! then `Pane::save_item`), and a document still dirty after it stops the close; No removes the
 //! tab with no reload (`Pane::remove_item`).
 
@@ -10,7 +10,11 @@ use workspace::{Pane, Workspace, item::ItemHandle};
 
 /// Closing is counted with the editor: its only disk write is the user's own answer to the
 /// unsaved-work question (ADR 0021).
-pub(crate) const STAYS_IN: &[&str] = &["IDM_FILE_CLOSEALL", "IDM_FILE_CLOSEALL_BUT_PINNED"];
+pub(crate) const STAYS_IN: &[&str] = &[
+    "IDM_FILE_CLOSE",
+    "IDM_FILE_CLOSEALL",
+    "IDM_FILE_CLOSEALL_BUT_PINNED",
+];
 
 pub(crate) const REACHES_OUT: &[&str] = &[];
 
@@ -20,6 +24,9 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
+    if name == "IDM_FILE_CLOSE" {
+        return close_active(workspace, window, cx);
+    }
     let panes = workspace.panes().to_vec();
     let active = workspace.active_pane().clone();
     let project = workspace.project().clone();
@@ -68,10 +75,25 @@ pub(crate) fn run(
     cx.spawn_in(window, async move |_, cx| close(plan, project, cx).await)
 }
 
-/// `fileClose` of one tab (`NppIO.cpp:1139-1185`), as `TCN_TABDELETE` asks for it
-/// (`TabBar.cpp:1215-1229`; a double click with `doubleClick2Close`): an unsaved document asks
-/// `doSaveOrNot`'s question unless another view shows it too (VIEW-CLOSE-1 rule 1), and the tab
-/// closes only on Yes with the save done, or on No.
+/// File › Close (`IDM_FILE_CLOSE`, `NppCommands.cpp:394-397`): `fileClose` of the active tab;
+/// done once it closed or its question stopped it.
+pub(crate) fn close_active(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    let pane = workspace.active_pane().clone();
+    let Some(item) = pane.read(cx).active_item() else {
+        return super::done();
+    };
+    let plan = one_tab(workspace, pane, item, cx);
+    let project = workspace.project().clone();
+    cx.spawn_in(window, async move |_, cx| close(plan, project, cx).await)
+}
+
+/// `TCN_TABDELETE` (`NppNotification.cpp:858-877`) from the tab's close button, a middle click,
+/// or a double click with `doubleClick2Close` (`TabBar.cpp:1120-1132`, `:1204-1229`): `fileClose`
+/// of that tab, which is shown first when it is unsaved.
 pub(crate) fn close_tab(
     pane: Entity<Pane>,
     item: gpui::EntityId,
@@ -92,6 +114,22 @@ pub(crate) fn close_tab(
         return;
     };
     let workspace = workspace.read(cx);
+    let plan = one_tab(workspace, pane, item, cx);
+    let project = workspace.project().clone();
+    window
+        .spawn(cx, async move |cx| close(plan, project, cx).await)
+        .detach_and_log_err(cx);
+}
+
+/// `fileClose` of one tab (`NppIO.cpp:1139-1185`): an unsaved document asks `doSaveOrNot`'s
+/// question unless another view shows it too (VIEW-CLOSE-1 rule 1), and the tab closes only on
+/// Yes with the save done, or on No. A pinned tab closes too: `fileClose` has no pin check.
+fn one_tab(
+    workspace: &Workspace,
+    pane: Entity<Pane>,
+    item: Box<dyn ItemHandle>,
+    cx: &gpui::App,
+) -> Plan {
     let shown = document(item.as_ref(), cx);
     let cloned = workspace
         .panes()
@@ -104,7 +142,7 @@ pub(crate) fn close_tab(
                 .any(|other| document(other.as_ref(), cx) == shown)
         });
     let tab = (pane, item);
-    let plan = Plan {
+    Plan {
         asked: if cloned {
             Vec::new()
         } else {
@@ -112,11 +150,7 @@ pub(crate) fn close_tab(
         },
         closes: vec![tab],
         given: false,
-    };
-    let project = workspace.project().clone();
-    window
-        .spawn(cx, async move |cx| close(plan, project, cx).await)
-        .detach_and_log_err(cx);
+    }
 }
 
 struct Plan {
@@ -555,7 +589,7 @@ mod tests {
         });
         funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
         funnel(cx, window, &workspace, "IDM_FILE_CLOSE");
-        answer(cx, "Don't Save");
+        answer(cx, "No");
         assert_eq!(active_editor(cx, &workspace), b);
         funnel(cx, window, &workspace, "IDM_FILE_SAVEALL");
         assert_eq!(
@@ -564,5 +598,179 @@ mod tests {
             "the active document alone, without a question"
         );
         answer(cx, "OK");
+    }
+
+    /// How a test closes the active tab: each way a user closes one document.
+    #[derive(Clone, Copy, Debug)]
+    enum Way {
+        /// File › Close (`IDM_FILE_CLOSE`, `NppCommands.cpp:394-397`).
+        Menu,
+        /// Its default shortcut, Ctrl+W on Windows (`shortcut_table.rs`), ⌘W here.
+        Key,
+        /// The tab's close button (`TCN_TABDELETE`, `TabBar.cpp:1120-1132`).
+        Button,
+        /// A middle click on the tab (`WM_MBUTTONUP`, `TabBar.cpp:1204-1212`).
+        Middle,
+        /// The tab menu's Close (`tabContextMenu.xml`, `NppNotification.cpp:1104-1151`).
+        TabMenu,
+    }
+
+    fn close_active(
+        way: Way,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &gpui::Entity<workspace::Workspace>,
+        cx: &mut TestAppContext,
+    ) {
+        let ix = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_pane().read(cx).active_item_index()
+        });
+        let selector = |name: &str| -> &'static str { Box::leak(format!("{name}-{ix}").into()) };
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let none = gpui::Modifiers::none();
+        match way {
+            Way::Menu => funnel(cx, window, workspace, "IDM_FILE_CLOSE"),
+            Way::Key => {
+                cx.update(|window, cx| {
+                    crate::keymap::load(cx);
+                    let editor = workspace
+                        .read(cx)
+                        .active_item_as::<editor::Editor>(cx)
+                        .expect("an editor");
+                    window.focus(&gpui::Focusable::focus_handle(editor.read(cx), cx), cx);
+                });
+                cx.simulate_keystrokes("cmd-w");
+            }
+            Way::Button => {
+                draw(cx);
+                let at = cx
+                    .debug_bounds(selector("TAB-CLOSE"))
+                    .expect("the tab's close button")
+                    .center();
+                cx.simulate_mouse_move(at, None, none);
+                draw(cx);
+                cx.simulate_click(at, none);
+            }
+            Way::Middle => {
+                draw(cx);
+                let at = cx.debug_bounds(selector("TAB")).expect("the tab").center();
+                cx.simulate_mouse_move(at, None, none);
+                cx.simulate_mouse_down(at, gpui::MouseButton::Middle, none);
+                cx.simulate_mouse_up(at, gpui::MouseButton::Middle, none);
+            }
+            Way::TabMenu => {
+                draw(cx);
+                let at = cx.debug_bounds(selector("TAB")).expect("the tab").center();
+                cx.simulate_mouse_move(at, None, none);
+                cx.simulate_mouse_down(at, gpui::MouseButton::Right, none);
+                cx.simulate_mouse_up(at, gpui::MouseButton::Right, none);
+                draw(cx);
+                let at = cx
+                    .debug_bounds("MENU_ITEM-Close")
+                    .expect("Close is in the tab menu")
+                    .center();
+                cx.simulate_mouse_move(at, None, none);
+                cx.simulate_click(at, none);
+            }
+        }
+        cx.run_until_parked();
+    }
+
+    /// Every close of one dirty document is `fileClose` (`NppIO.cpp:1139-1185`), through
+    /// `TCN_TABDELETE` for the tab's own closes (`NppNotification.cpp:858-877`): it asks
+    /// `doSaveOrNot`'s `Save file "<path>" ?` with Yes, No and Cancel (`Notepad_plus.cpp:2585-2629`,
+    /// `:2613`), never Zed's question. Cancel keeps the tab and its edit (`:1168-1170`); No closes
+    /// it and leaves the file as it was, with no reload; Yes saves, then closes (`:1163-1166`).
+    async fn closes_ask_notepad_s_question(way: Way, cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let paths = ["a.txt", "b.txt"].map(|name| root.join(name));
+        for path in &paths {
+            std::fs::write(path, "a\n").expect("write");
+        }
+        let (window, workspace) = window_on_disk(cx, &paths).await;
+        let files = |cx: &mut TestAppContext| {
+            let (views, _) = views(cx, &workspace);
+            views
+                .concat()
+                .into_iter()
+                .filter(|title| title.ends_with(".txt"))
+                .map(|title| title.rsplit('/').next().unwrap_or_default().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let question = |path: &std::path::Path| format!("Save file \"{}\" ?", path.display());
+
+        let b = active_editor(cx, &workspace);
+        type_text(cx, window, &b, "x");
+        close_active(way, window, &workspace, cx);
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message),
+            Some(question(&paths[1])),
+            "{way:?}: Notepad++'s question"
+        );
+        answer(cx, "Cancel");
+        assert_eq!(
+            files(cx),
+            ["a.txt", "b.txt"],
+            "{way:?}: Cancel keeps the tab"
+        );
+        assert!(
+            b.read_with(cx, |editor, cx| editor.buffer().read(cx).is_dirty(cx)),
+            "{way:?}: and its edit"
+        );
+
+        close_active(way, window, &workspace, cx);
+        answer(cx, "No");
+        assert!(!cx.has_pending_prompt(), "{way:?}: one question");
+        assert_eq!(files(cx), ["a.txt"], "{way:?}: No closes the tab");
+        assert_eq!(std::fs::read(&paths[1]).expect("read"), b"a\n", "{way:?}");
+
+        let a = active_editor(cx, &workspace);
+        type_text(cx, window, &a, "y");
+        close_active(way, window, &workspace, cx);
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message),
+            Some(question(&paths[0])),
+            "{way:?}"
+        );
+        answer(cx, "Yes");
+        assert!(
+            reached(cx, |cx| files(cx).is_empty()),
+            "{way:?}: Yes closes the tab: {:?}",
+            files(cx)
+        );
+        assert_eq!(
+            std::fs::read(&paths[0]).expect("read"),
+            b"ya\n",
+            "{way:?}: saved"
+        );
+        assert_eq!(std::fs::read(&paths[1]).expect("read"), b"a\n", "{way:?}");
+    }
+
+    #[gpui::test]
+    async fn file_close_asks_notepad_s_question(cx: &mut TestAppContext) {
+        closes_ask_notepad_s_question(Way::Menu, cx).await;
+    }
+
+    #[gpui::test]
+    async fn cmd_w_asks_notepad_s_question(cx: &mut TestAppContext) {
+        closes_ask_notepad_s_question(Way::Key, cx).await;
+    }
+
+    #[gpui::test]
+    async fn the_close_button_asks_notepad_s_question(cx: &mut TestAppContext) {
+        closes_ask_notepad_s_question(Way::Button, cx).await;
+    }
+
+    #[gpui::test]
+    async fn a_middle_click_asks_notepad_s_question(cx: &mut TestAppContext) {
+        closes_ask_notepad_s_question(Way::Middle, cx).await;
+    }
+
+    #[gpui::test]
+    async fn the_tab_menu_s_close_asks_notepad_s_question(cx: &mut TestAppContext) {
+        closes_ask_notepad_s_question(Way::TabMenu, cx).await;
     }
 }

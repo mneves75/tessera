@@ -444,6 +444,8 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   through `fileClose` (`NppIO.cpp:1139-1185`): an unsaved document asks `doSaveOrNot`'s
   `Save file "<name>" ?` (`Notepad_plus.cpp:2585-2629`), Cancel keeps the tab, No closes it with
   no reload, and a document the other view shows too asks nothing (`commands::close::close_tab`).
+  The close button and a middle click, pinned tab or not, are the same `TCN_TABDELETE`
+  (`TabBar.cpp:1120-1132`, `:1204-1212`; VIEW-CLOSE-1).
 - `quitOnEmpty`: closing the last document of the window, after the new document takes its
   place, sends File › Exit (`NppIO.cpp:957-964`). Each window stands for a Notepad++ instance
   ("Open in New Instance" opens one), and `IDM_FILE_EXIT` ends only its own: in the last window it

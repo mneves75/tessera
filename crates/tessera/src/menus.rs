@@ -14,10 +14,7 @@ use npp_core::formats::native_lang::{self, NativeLang};
 use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
 use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
-use workspace::{
-    NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace, pane,
-    pane::CloseActiveItem,
-};
+use workspace::{NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace, pane};
 
 actions!(
     tessera,
@@ -407,10 +404,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
         "IDM_FILE_SAVE" => plain(Box::new(Save { save_intent: None })),
         "IDM_FILE_SAVEAS" => plain(Box::new(SaveAs)),
         "IDM_FILE_SAVEALL" => plain(Box::new(SaveAllDocuments)),
-        "IDM_FILE_CLOSE" => plain(Box::new(CloseActiveItem {
-            save_intent: None,
-            close_pinned: false,
-        })),
         "IDM_FILE_EXIT" => plain(Box::new(Quit)),
         "IDM_EDIT_UNDO" => Some((Box::new(editor_actions::Undo), Some(OsAction::Undo))),
         "IDM_EDIT_REDO" => Some((Box::new(editor_actions::Redo), Some(OsAction::Redo))),
@@ -591,7 +584,6 @@ const ZED_REACHES_OUT: &[&str] = &[
 /// question.
 const ZED_STAYS_IN: &[&str] = &[
     "IDM_FILE_NEW",
-    "IDM_FILE_CLOSE",
     "IDM_EDIT_UNDO",
     "IDM_EDIT_REDO",
     "IDM_EDIT_DELETE",

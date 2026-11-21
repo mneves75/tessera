@@ -6,7 +6,7 @@ use workspace::Workspace;
 
 mod binary;
 mod change_history;
-mod close;
+pub(crate) mod close;
 mod column;
 mod comment;
 mod edit;
