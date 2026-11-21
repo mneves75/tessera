@@ -279,4 +279,59 @@ mod launch_tests {
         assert!(recorded(44070, cx), "the list is open at quit");
         assert!(!recorded(44080, cx), "the map is closed at quit");
     }
+
+    /// The front window's workspace after `open_in_new_window(paths)`.
+    async fn new_window(
+        paths: Vec<std::path::PathBuf>,
+        app_state: std::sync::Arc<workspace::AppState>,
+        cx: &mut TestAppContext,
+    ) -> Entity<Workspace> {
+        let before = cx.update(|cx| cx.windows().len());
+        cx.update(|cx| crate::open_in_new_window(paths, app_state, cx))
+            .await
+            .expect("window");
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.windows()[before].downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window")
+    }
+
+    /// PANEL-KEEP-1: which panels a window shows comes from config.xml's DockingManager alone
+    /// (`Notepad_plus.cpp:897-933`). Zed's dock state, which its quit serializes for an empty
+    /// workspace (`default_dock_state`) and for one with files, is not restored into a new
+    /// window, empty or on the same file.
+    #[gpui::test]
+    async fn a_new_window_does_not_take_zeds_saved_docks(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("a.txt");
+        std::fs::write(&file, "a\n").expect("seed");
+        let app_state = crate::tests::real_app_state(cx);
+        for paths in [vec![], vec![file.clone()]] {
+            let workspace = new_window(paths.clone(), app_state.clone(), cx).await;
+            let window = cx
+                .update(|cx| cx.windows().last().copied())
+                .expect("window");
+            window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.open_panel::<DocumentListPanel>(window, cx)
+                    })
+                })
+                .expect("window");
+            assert!(shown(&workspace, cx).0);
+            let quitting = cx.update(crate::lifecycle::quit);
+            cx.run_until_parked();
+            assert!(quitting.await, "nothing to ask");
+
+            let next = new_window(paths, app_state.clone(), cx).await;
+            assert!(!shown(&next, cx).0, "config.xml records no open panel");
+        }
+    }
 }
