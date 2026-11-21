@@ -206,7 +206,7 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
   double-click in Find results, the 24 Preferences pages, the Column Editor), the version date,
   the merge to `main`, the tag, `./build.sh --install` and its smoke check.
 - App Intents (MAC-INT-2) and Quick Look (MAC-QL-1), deferred in chapter 12.
-- `-settingsDir=`; `tessera-cli` reading standard input, its install item and man page; a live run
+- `tessera-cli` reading standard input, its install item and man page; a live run
   of `tessera-cli wait` and of the agent extension with a real pi.
 - Text Direction RTL and LTR, View in IE, the updater's items; vertical and multi-line tabs; the
   DarkMode chrome colours; `docPeekOnMap`; `virtualSpace`.

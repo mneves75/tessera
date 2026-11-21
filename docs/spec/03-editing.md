@@ -954,12 +954,18 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   caret at the last line's end (`SCI_SETSELECTION(caretPos, anchorPos)`), even from a caret and
   when nothing splits; then `SCI_LINESSPLIT` (`Editor::LinesSplit`, scintilla/src/Editor.cxx:1796)
   puts an EOL where each line wraps. The EOLs go before the caret, so it ends at the new end.
-- Width: Notepad++'s default edge mode is EDGE_NONE, so the width is the text area's
-  (`GetTextRectangle`, Editor.cxx:1798-1801); Tessera has no edge setting, so it always takes that
-  path. Tessera uses the columns Zed lays the editor's text out in, `Editor::visible_column_count`,
-  set at every layout and the width Zed's own soft wrap uses (`Z/editor/src/element.rs:8654`). It
-  is 2 em narrower than Zed's whole text area (`extended_right`), and unknown before the editor's
-  first layout, when the command does nothing.
+- Width with an edge (`NppCommands.cpp:2113-2129`, `npp_core::split::edge_width`): the last edge
+  column plus one, in widths of "P" (`SCI_TEXTWIDTH(STYLE_DEFAULT, "P") * (edgeCol + 1)`), one
+  column here, whatever the window's width. The edge mode is the count of `edgeMultiColumnPos`
+  columns Notepad++ draws, those up to 8192 (`NppBigSwitch.cpp:3896-3934`): one column with
+  `isEdgeBgMode` is `EDGE_BACKGROUND`, whose `SCI_GETEDGECOLUMN` is the first column; any other
+  drawn set is `EDGE_MULTILINE`, which takes `_edgeMultiColumnPos.back()`, the last column read,
+  an undrawn one past 8192 included.
+- Width with no edge drawn (`EDGE_NONE`, Notepad++'s default): the text area's
+  (`GetTextRectangle`, Editor.cxx:1798-1801). Tessera uses the columns Zed lays the editor's text
+  out in, `Editor::visible_column_count`, set at every layout and the width Zed's own soft wrap
+  uses (`Z/editor/src/element.rs:8654`). It is 2 em narrower than Zed's whole text area
+  (`extended_right`), and unknown before the editor's first layout, when the command does nothing.
 - Wrapping is `LineLayout::WrapLine` (PositionCache.cxx:347-410) under `LayoutLine`
   (EditView.cxx:446-616) with Notepad++'s defaults (no wrap visual flags, `LINEWRAP_ALIGNED` so
   `SC_WRAPINDENT_SAME`): a line wraps only when the width does not exceed it; a character fits
@@ -972,8 +978,8 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   would (CJK glyphs that take two columns count one); no break at a lexer style boundary
   (PositionCache.cxx:373), since Tessera has no Scintilla lexer, so code may split elsewhere than
   in Notepad++; the 20-pixel width floor and the combining-character step back are not ported.
-- Tests: `split.rs` (hand-derived from `WrapLine`) and
-  `split_lines_wraps_at_the_editor_s_width`.
+- Tests: `split.rs` (hand-derived from `WrapLine`, and `an_edge_sets_the_width_to_its_last_column`),
+  `split_lines_wraps_at_the_editor_s_width` and `split_lines_wraps_at_the_edge`.
 
 ## Clickable links (EDIT-URL-1)
 

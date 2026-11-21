@@ -14,6 +14,26 @@
 //! (EditView.cxx:455), under three columns of a normal font; and the step back over a combining
 //! character when a word has no break (PositionCache.cxx:390-396).
 
+/// The width Split Lines lays lines out at when an edge is set, in columns; None with no edge
+/// (`EDGE_NONE`), when the text area's width is used (NppCommands.cpp:2113-2116). `columns` is
+/// `edgeMultiColumnPos` as read (`Parameters.cpp:7302`) and `background` its `isEdgeBgMode`.
+///
+/// The mode is the count of columns Notepad++ draws, those up to 8192 (NppBigSwitch.cpp:3896-3934):
+/// none is `EDGE_NONE`; one with `background` is `EDGE_BACKGROUND`, whose `SCI_GETEDGECOLUMN` is
+/// the first column read; otherwise `EDGE_MULTILINE`, which takes the last column read
+/// (`_edgeMultiColumnPos.back()`). The width is that column plus one, in widths of "P"
+/// (`SCI_TEXTWIDTH(STYLE_DEFAULT, "P") * (edgeCol + 1)`), one column here.
+pub fn edge_width(columns: &[usize], background: bool) -> Option<f64> {
+    const DRAWN_MAX: usize = 8192;
+    let drawn = columns.iter().filter(|&&c| c <= DRAWN_MAX).count();
+    let column = match drawn {
+        0 => return None,
+        1 if background => columns[0],
+        _ => *columns.last()?,
+    };
+    Some((column + 1) as f64)
+}
+
 /// The byte offsets of `text` before which Split Lines inserts an EOL, ascending. `text` is the
 /// lines split, LF-separated without their last EOL; `width` is the layout width in columns and
 /// `tab` the tab width.
@@ -113,7 +133,7 @@ fn sublines(line: &str, width: f64, tab: usize) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_points;
+    use super::{edge_width, split_points};
 
     /// The text with an EOL inserted at each point, as Split Lines leaves it.
     fn split(text: &str, width: f64) -> String {
@@ -189,5 +209,23 @@ mod tests {
     fn breaks_fall_between_characters() {
         assert_eq!(split("çã éü", 4.0), "çã \néü");
         assert_eq!(split_points("çã éü", 4.0, 4), vec![5]);
+    }
+
+    /// With an edge, the width is the last edge column plus one (NppCommands.cpp:2117-2128):
+    /// `EDGE_BACKGROUND` takes `SCI_GETEDGECOLUMN`, the first column; `EDGE_MULTILINE` the last.
+    /// Columns past 8192 draw no edge (NppBigSwitch.cpp:3896-3903), so with none left the mode
+    /// is `EDGE_NONE` and the text area's width is used; `back()` still reads them.
+    #[test]
+    fn an_edge_sets_the_width_to_its_last_column() {
+        assert_eq!(edge_width(&[], false), None);
+        assert_eq!(edge_width(&[], true), None);
+        assert_eq!(edge_width(&[80], false), Some(81.0));
+        assert_eq!(edge_width(&[80], true), Some(81.0));
+        assert_eq!(edge_width(&[40, 80, 60], false), Some(61.0));
+        assert_eq!(edge_width(&[9000], false), None);
+        assert_eq!(edge_width(&[40, 9000], false), Some(9001.0));
+        // One column drawn and the background mode: `SCI_SETEDGECOLUMN(_edgeMultiColumnPos[0])`.
+        assert_eq!(edge_width(&[40, 9000], true), Some(41.0));
+        assert_eq!(edge_width(&[0], false), Some(1.0));
     }
 }

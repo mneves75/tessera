@@ -13,8 +13,8 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   and 416 by Tessera code that follows Notepad++'s source. 0.3.0 performed 46. The other 5 stay
   visible and disabled, each with its reason
   ([command-coverage.md](docs/spec/command-coverage.md); see Known gaps).
-- `config.xml`: Tessera reads and writes all 309 fields at v8.9.9's layout. 229 are applied,
-  38 are kept with no effect on macOS, 33 are kept with no effect yet, and 9 are kept for other
+- `config.xml`: Tessera reads and writes all 309 fields at v8.9.9's layout. 240 are applied,
+  56 are kept with no effect on macOS, 4 are kept with no effect yet, and 9 are kept for other
   reasons: the updater's 4 rows, `HighLightNonHtmlZone`, `lightTabUseTheme`,
   `shortcutsXmlHMAC` and the 2 search-engine rows
   ([02-formats/config.md](docs/spec/02-formats/config.md), CFG-FIELD-1).
@@ -62,7 +62,8 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   columns), Blank Operations, every case conversion, Redact Selection, Insert Date Time (short,
   long and customized, with `reverseDefaultOrder`), clipboard paths, Comment and Uncomment with
   the document language's symbols, Copy, Cut and Paste Binary Content, Paste HTML and RTF
-  content, Read-Only Attribute in Windows (the owner write bit), Split Lines, Multi-select All
+  content, Read-Only Attribute in Windows (the owner write bit), Split Lines (at the edge column
+  when one is set), Multi-select All
   and Next, Begin/End Select, the Column Editor (its fields kept in `config.xml`).
 - Auto-completion from Notepad++'s `autoCompletion/` files: words, keywords, Function Completion
   and call tips, with `autoCAction`, `triggerFromNbChar`, `autoCIgnoreNumbers` and how Enter and
@@ -163,8 +164,12 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
 - `tessera-cli`, bundled in Tessera.app, takes Notepad++'s command-line flags and talks to the
   running app over a 0600 user socket: open, list, goto, run, text and wait (MAC-CLI-1).
   `-nosession` starts without the session.
+- `-settingsDir=<path>` makes that folder Notepad++'s settings tree for the run; a path that is
+  no folder gets Notepad++'s "Invalid directory" message and the default folder.
 - A question before reopening after an interrupted launch (MAC-LAUNCH-1).
 - An "Index recent files in Spotlight" preference, off by default (MAC-SPOT-1).
+- Dark mode's colour tone and custom colours (`DarkMode colorTone`, `customColor*`) colour the
+  tab bar, tabs, status bar, panels, text, borders and hovered and disabled controls.
 - Open Containing Folder's cmd and PowerShell items open Terminal; View Current File in
   Firefox, Chrome and Edge.
 
@@ -249,7 +254,7 @@ Commands left disabled, with their reasons (5 of 480):
 - ? > Update Tessera and Set Updater Proxy...: Notepad++'s updater is WinGUp (Windows); Tessera
   ships no updater and makes no unrequested network calls.
 
-`config.xml` rows kept with no effect on macOS (38):
+`config.xml` rows kept with no effect on macOS (56):
 
 - `ToolBar` (5 rows): Tessera has no toolbar.
 - `UserDefineDlg` (2): the UDL editor is a window, not a docked panel.
@@ -262,20 +267,23 @@ Commands left disabled, with their reasons (5 of 480):
 - `virtualSpace`: Zed's carets are buffer positions and cannot lie past a line's end.
 - `npcNoInputC0`: typing never inserts a C0 character, since AppKit and GPUI send control keys
   to commands.
+- `MISC writeTechnologyEngine`, `saveDlgExtFilterToAllTypes`, `hideMenuRightShortcuts`: Windows'
+  text renderers, the Windows Save dialog's "Append extension" box, and the ＋ ▼ ✕ items at the
+  right of the Win32 menu bar.
+- `ScintillaPrimaryView disableAdvancedScrolling`, `borderEdge`, `smoothFont`: a Windows touchpad
+  workaround, a Win32 frame style, and ClearType.
+- `DarkMode` (12 rows): the toolbar's icon look (8), the tabs' status icon sets (2), and
+  `customColorError` and `customColorLinkText`, which colour only Win32 controls Tessera lacks.
 
-`config.xml` rows kept with no effect yet (33):
+`config.xml` rows kept with no effect yet (4):
 
 - `TabBar vertical`: GPUI draws no turned text, and the pane would have to lay its tab bar
   beside the document.
 - `TabBar multiLine`: Zed's tab bar is one row that scrolls sideways.
 - `MISC docPeekOnMap`: the Document Map is the active editor's own minimap and cannot show
   another document.
-- `MISC writeTechnologyEngine`, `saveDlgExtFilterToAllTypes`, `hideMenuRightShortcuts`: Windows
-  rendering and dialogs.
-- `DarkMode` (23 rows: `colorTone`, the 12 custom colours, the toolbar and tab icon sets):
-  Zed's theme draws the window chrome, toolbar and tab icons.
-- `ScintillaPrimaryView disableAdvancedScrolling`, `borderEdge`, `borderWidth`, `smoothFont`:
-  no reason recorded yet.
+- `ScintillaPrimaryView borderWidth`: Zed has no setting for a gap around the editor in its
+  pane.
 
 Rows that change nothing in Notepad++ either, or wait for the user:
 
@@ -287,7 +295,6 @@ Other gaps:
 
 - App Intents (MAC-INT-2) and Quick Look previews (MAC-QL-1) are deferred, with their reasons in
   chapter 12.
-- `-settingsDir=` is not honored: the settings folder is always Tessera's own.
 - `tessera-cli` does not read standard input as an untitled document, and installs no man page.
 - The agent's `tessera_find` is a literal search by decision (ADR 0021).
 - Overlapping selections an indent makes are merged (Zed cannot hold them apart); Sort Lines In

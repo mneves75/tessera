@@ -1122,4 +1122,76 @@ pub(crate) mod tests {
         system(false, cx);
         assert!(!dark(cx), "the system's mode, light");
     }
+
+    /// `DarkMode colorTone` and `customColor*` colour the dark theme's tab bar, tabs, status
+    /// bar, panels, text and borders (`preferences::dark_chrome`); the light theme keeps Zed's.
+    #[gpui::test]
+    async fn the_dark_tone_colours_the_dark_chrome(cx: &mut gpui::TestAppContext) {
+        use theme::ActiveTheme as _;
+        let (_folder, path) = crate::highlight::tests::file("a.c", "int x;\n");
+        let (_, _, _editor) = crate::highlight::tests::window_with(path, cx).await;
+        cx.run_until_parked();
+        let set = |pairs: &[(&str, &str)], cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                for (attr, raw) in pairs {
+                    assert!(preferences.change("DarkMode", Some(attr), raw), "{attr}");
+                }
+                crate::preferences::apply(cx);
+            });
+            cx.run_until_parked();
+        };
+        let chrome = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                let colors = cx.theme().colors();
+                [
+                    colors.tab_bar_background,
+                    colors.tab_active_background,
+                    colors.tab_inactive_background,
+                    colors.status_bar_background,
+                    colors.panel_background,
+                    colors.text,
+                    colors.text_muted,
+                    colors.border,
+                    colors.text_disabled,
+                    colors.border_focused,
+                    colors.border_disabled,
+                    colors.element_hover,
+                    colors.ghost_element_hover,
+                ]
+            })
+        };
+        let rgb = |c: u32| -> Hsla { gpui::rgb(c).into() };
+        set(&[("enable", "yes"), ("colorTone", "1")], cx);
+        assert_eq!(cx.update(|cx| cx.theme().name.clone()), DARK);
+        assert_eq!(
+            chrome(cx),
+            [
+                rgb(0x302020),
+                rgb(0x483838),
+                rgb(0x302020),
+                rgb(0x302020),
+                rgb(0x302020),
+                rgb(0xE0E0E0),
+                rgb(0xC0C0C0),
+                rgb(0x908080),
+                rgb(0x808080),
+                rgb(0xAB9B9B),
+                rgb(0x584848),
+                rgb(0x554545),
+                rgb(0x554545),
+            ]
+        );
+        set(
+            &[
+                ("colorTone", "32"),
+                ("customColorTop", &0x0011_2233u32.to_string()),
+            ],
+            cx,
+        );
+        assert_eq!(chrome(cx)[0], rgb(0x332211), "customColorTop, a COLORREF");
+        set(&[("enable", "no")], cx);
+        assert_eq!(cx.update(|cx| cx.theme().name.clone()), LIGHT);
+        assert_ne!(chrome(cx)[0], rgb(0x332211), "the light theme is Zed's");
+    }
 }

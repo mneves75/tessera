@@ -263,14 +263,26 @@ fn perform(
                 }
             }
         }
-        // NppCommands.cpp:2104-2131 with Notepad++'s default EDGE_NONE (Tessera has no edge
-        // column): `SCI_LINESSPLIT` at the text area's width, here the columns Zed lays the
-        // editor's text out in, which its own soft wrap uses (Z/editor/src/element.rs:8654).
-        // Zed knows them only once the editor has been laid out.
-        "IDM_EDIT_SPLIT_LINES" => match editor.read(cx).visible_column_count() {
-            Some(width) => split_lines(&doc, width),
-            None => None,
-        },
+        // NppCommands.cpp:2104-2131: with an edge, `SCI_LINESSPLIT` at the last edge column
+        // plus one (`npp_core::split::edge_width`); with EDGE_NONE at the text area's width, here
+        // the columns Zed lays the editor's text out in, which its own soft wrap uses
+        // (Z/editor/src/element.rs:8654). Zed knows them only once the editor has been laid out.
+        "IDM_EDIT_SPLIT_LINES" => {
+            let edge = cx
+                .try_global::<crate::preferences::Preferences>()
+                .and_then(|p| {
+                    let background =
+                        p.config.value("ScintillaPrimaryView", Some("isEdgeBgMode")) == Some("yes");
+                    npp_core::split::edge_width(
+                        &crate::preferences::edge_columns(&p.config),
+                        background,
+                    )
+                });
+            match edge.or_else(|| editor.read(cx).visible_column_count()) {
+                Some(width) => split_lines(&doc, width),
+                None => None,
+            }
+        }
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" | "IDM_EDIT_INSERT_DATETIME_LONG" => {
             // NppCommands.cpp:182-194: `reverseDefaultOrder` puts the date first.
@@ -4525,6 +4537,39 @@ pub(super) mod tests {
         set_marked(&editor, "ab\ncˇd\ne", cx);
         send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
         assert_eq!(marked(&editor, cx), "ab\n«cdˇ»\ne");
+    }
+
+    /// With an edge set, Split Lines wraps at the last edge column plus one, whatever the
+    /// window's width (NppCommands.cpp:2117-2128); a column past 8192 draws no edge, so the
+    /// window's width is used again (EDIT-SPLIT-1).
+    #[gpui::test]
+    async fn split_lines_wraps_at_the_edge(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let edge = |raw: &str, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                assert!(preferences.change(
+                    "ScintillaPrimaryView",
+                    Some("edgeMultiColumnPos"),
+                    raw
+                ));
+            });
+        };
+        let line = "aaaa bbbb cccc dddd";
+        set_marked(&editor, &format!("ˇ{line}"), cx);
+        cx.run_until_parked();
+        let width = editor
+            .read_with(cx, |editor, _| editor.visible_column_count())
+            .expect("a width after a draw");
+        assert!(width > line.len() as f64, "{line:?} fits {width}");
+        edge("20 9", cx);
+        send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
+        assert_eq!(marked(&editor, cx), "«aaaa \nbbbb \ncccc ddddˇ»");
+        edge("9000", cx);
+        set_marked(&editor, &format!("ˇ{line}"), cx);
+        send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
+        assert_eq!(marked(&editor, cx), format!("«{line}ˇ»"));
     }
 
     /// A decimal sort that meets a key it cannot read says which line, one-based in the document,

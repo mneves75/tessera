@@ -362,6 +362,13 @@ const PROMPTS: &[(&str, &str, Source)] = {
             Own("the About dialog in Notepad++ (IDD_ABOUTBOX)"),
         ),
         (
+            "main.rs",
+            "Invalid directory",
+            Own(
+                "not translatable in Notepad++: it shows before nativeLang.xml is read, from the settings folder it is choosing (Parameters.cpp:1412-1413)",
+            ),
+        ),
+        (
             "menus.rs",
             "Save All: the question first",
             Own(

@@ -166,7 +166,16 @@ calls run under the tests instead:
 `~/Library/Application Support/Tessera/zed/`, so the user's own Zed setup is never read or written.
 `TESSERA_DATA_DIR` moves Zed's state for tests, and the Notepad++ tree with it into its `npp`
 folder, so a throwaway run reads and writes nothing of the user's.
-`-settingsDir=<path>` is not honored yet: the command line skips it (11-cli-and-launch.md).
+`-settingsDir=<path>` (`winmain.cpp:769-778`, `Parameters.cpp:1405-1423`) makes `<path>` the
+Notepad++ tree for the whole run: `config.xml`, `session.xml`, `langs`, `stylers.xml` and
+`themes/`, `shortcuts.xml`, the UDLs and the default `backup/` folder all go there, each through
+the settings door rooted at it (`main.rs` `folders`). The path is resolved once, so a link on it
+(`/tmp`) reaches the door as the folder it names. Only existence is checked, as
+`doesDirectoryExist` does: a missing path, or one that is no folder, gets Notepad++'s "Invalid
+directory" message in the first window and the default tree (`:1410-1417`); a folder Tessera
+cannot write is used, each failed write said as for the default folder. Zed's state and the
+plugins stay with the default tree: Notepad++ keeps its plugins in its install folder and their
+`Config` under `%APPDATA%`, both set before `-settingsDir` is read (`Parameters.cpp:1333-1365`).
 
 ## Threat model
 

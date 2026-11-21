@@ -17,6 +17,8 @@ pub struct CommandLine {
     pub column: Option<u32>,
     /// `-l<lang>`: a `langs.xml` language name.
     pub lang: Option<String>,
+    /// `-settingsDir=<path>`: the settings folder for this run, as given.
+    pub settings_dir: Option<String>,
 }
 
 /// Reads `args` (without the program): an argument starting with `-` is an option, any other a
@@ -29,7 +31,18 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
             line.files.push(arg);
             continue;
         };
-        if option == "multiInst" {
+        if let Some(path) = option.strip_prefix("settingsDir=") {
+            // winmain.cpp:769-778: the first match only, its enclosing quotes stripped.
+            if line.settings_dir.is_none() {
+                // A lone `"` is both ends: `substr(1, npos)` leaves nothing.
+                let path = match path.strip_prefix('"') {
+                    Some("") => "",
+                    Some(rest) => rest.strip_suffix('"').unwrap_or(path),
+                    None => path,
+                };
+                line.settings_dir = Some(path.to_owned());
+            }
+        } else if option == "multiInst" {
             line.multi_inst = true;
         } else if option == "nosession" {
             line.no_session = true;
@@ -43,7 +56,20 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
             line.lang = Some(lang.to_owned());
         }
     }
+    // Parameters.cpp:1408: an empty `-settingsDir=` is no folder.
+    if line.settings_dir.as_deref() == Some("") {
+        line.settings_dir = None;
+    }
     line
+}
+
+/// The message Notepad++ shows when `-settingsDir=` names no folder, before it goes on with the
+/// default one (`Parameters.cpp:1410-1417`, title "Invalid directory"); its `\r` are line breaks.
+pub fn invalid_settings_dir(path: &str) -> String {
+    format!(
+        "The given path\n{path}\nvia command line \"-settingsDir=\" is not a valid directory.\n\
+         This argument will be ignored."
+    )
 }
 
 /// The arguments a new instance gets for `file` (`Notepad_plus.cpp:5130-5166`): the file,
@@ -90,6 +116,39 @@ mod tests {
                 files: args(&["/x"]),
                 ..CommandLine::default()
             }
+        );
+    }
+
+    /// `-settingsDir=` (`winmain.cpp:769-778`): the first one is taken (`getParamValFromString`
+    /// erases the first match, `:247-265`), enclosing double quotes go, and an empty value is no
+    /// folder (`Parameters.cpp:1408`). Never a file.
+    #[test]
+    fn settings_dir_is_read() {
+        let line = parse(args(&[
+            "/a",
+            "-settingsDir=/s 1",
+            "-settingsDir=/s2",
+            "-n3",
+        ]));
+        assert_eq!(line.settings_dir.as_deref(), Some("/s 1"));
+        assert_eq!((line.files.len(), line.line), (1, Some(3)));
+        let quoted = parse(args(&["-settingsDir=\"/my folder/\""]));
+        assert_eq!(quoted.settings_dir.as_deref(), Some("/my folder/"));
+        assert_eq!(parse(args(&["-settingsDir="])).settings_dir, None);
+        assert_eq!(
+            parse(args(&["-settingsDir=", "-settingsDir=/x"])).settings_dir,
+            None
+        );
+        assert_eq!(parse(args(&["-settingsDir=\""])).settings_dir, None);
+        assert_eq!(
+            parse(args(&["-settingsDir=\"/a"])).settings_dir.as_deref(),
+            Some("\"/a")
+        );
+        assert_eq!(parse(args(&["-settingsdir=/x"])).settings_dir, None);
+        assert_eq!(
+            invalid_settings_dir("/nowhere"),
+            "The given path\n/nowhere\nvia command line \"-settingsDir=\" is not a valid \
+             directory.\nThis argument will be ignored."
         );
     }
 

@@ -38,7 +38,7 @@ which is not released: Codex review 6 and the fresh verification of the built ap
 | M4 | de75af6; the UDL dialog in 4c2ad48 | — |
 | M5 | f1466ed, the command wave e9128fd, waves A–E (5b8338d … 3912fe4) | 5 of 480 commands left with reasons ([command-coverage.md](command-coverage.md)) |
 | M6 | c74394b, fixes 2e1b79c | — |
-| M7 | 51bbe6a; the remaining Preferences rows in tracks T1–T5 (5662e41 … 9951c26) | 33 `config.xml` fields kept with no effect yet, 38 with none on macOS ([02-formats/config.md](02-formats/config.md)); `-settingsDir=` |
+| M7 | 51bbe6a; the remaining Preferences rows in tracks T1–T5 (5662e41 … 9951c26) | 4 `config.xml` fields kept with no effect yet, 56 with none on macOS ([02-formats/config.md](02-formats/config.md)) |
 | M8 | 969469f | — |
 | M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48 | App Intents (MAC-INT-2) and Quick Look (MAC-QL-1) deferred; standard input for tessera-cli ([12-macos-integration.md](12-macos-integration.md)) |
 
