@@ -698,6 +698,49 @@ mod tests {
         (folder, editor, panel, cx)
     }
 
+    /// FL-PANEL-2: each document keeps its own search text and Sort across switches
+    /// (panel:89-121, :318-334): a second document starts with neither, and switching back
+    /// restores the first document's.
+    #[gpui::test]
+    async fn search_text_and_sort_are_kept_per_document(cx: &mut gpui::TestAppContext) {
+        let (folder, first, panel, mut cx) = shown_list(cx).await;
+        let cx = &mut cx;
+        let workspace = panel
+            .read_with(cx, |p, _| p.workspace.upgrade())
+            .expect("the workspace");
+        let search = panel.read_with(cx, |p, _| p.search.clone());
+        search.update_in(cx, |editor, window, cx| editor.set_text("MOV", window, cx));
+        panel.update(cx, |p, _| p.sorted = true);
+
+        let other = folder.path().join("other.py");
+        std::fs::write(&other, SOURCE).expect("write");
+        workspace
+            .update_in(cx, |w, window, cx| {
+                w.open_abs_path(other, workspace::OpenOptions::default(), window, cx)
+            })
+            .await
+            .expect("opened");
+        let state = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |p, cx| (p.search_text(cx), p.sorted))
+        };
+        let wait_for = |want: (String, bool), cx: &mut gpui::VisualTestContext| {
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if state(cx) == want {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(state(cx), want);
+        };
+        wait_for((String::new(), false), cx);
+
+        workspace.update_in(cx, |w, window, cx| {
+            w.activate_item(&first, true, true, window, cx);
+        });
+        wait_for(("MOV".to_owned(), true), cx);
+    }
+
     /// FL-PANEL-3: while a reparse runs, a row from the previous parse does nothing, so a click
     /// never jumps by a range the document no longer has; the new rows jump.
     /// FL-PANEL-5: `MISC sortFunctionList` `yes` sorts a document the panel has not shown yet
