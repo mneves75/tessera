@@ -138,28 +138,50 @@ pub struct Walk {
 /// visited. Returns the matching files' relative paths in that order, each sub-folder walked
 /// where the listing reaches it. A folder is skipped if hidden (unless `hidden_folders`), then
 /// if `sub_folders` is off, then if it is `.` or `..` or a folder rule excludes it.
-pub fn walk(
-    filters: &Filters,
-    options: Walk,
-    mut list: impl FnMut(&str) -> Vec<Entry>,
-) -> Vec<String> {
-    let mut found = Vec::new();
-    walk_folder(filters, options, &mut list, "", 1, &mut found);
-    found
+pub fn walk(filters: &Filters, options: Walk, list: impl FnMut(&str) -> Vec<Entry>) -> Vec<String> {
+    struct Collect<L> {
+        list: L,
+        found: Vec<String>,
+    }
+    impl<L: FnMut(&str) -> Vec<Entry>> Visitor for Collect<L> {
+        fn list(&mut self, folder: &str) -> Vec<Entry> {
+            (self.list)(folder)
+        }
+        fn file(&mut self, relative: &str) {
+            self.found.push(relative.to_owned());
+        }
+        fn leave(&mut self, _folder: &str) {}
+    }
+    let mut collect = Collect {
+        list,
+        found: Vec::new(),
+    };
+    walk_with(filters, options, &mut collect);
+    collect.found
 }
 
-fn walk_folder(
-    filters: &Filters,
-    options: Walk,
-    list: &mut impl FnMut(&str) -> Vec<Entry>,
-    folder: &str,
-    level: usize,
-    found: &mut Vec<String>,
-) {
-    for entry in list(folder) {
+/// What a walk asks of its caller and tells it, folder by folder.
+pub trait Visitor {
+    /// The entries of `folder` (`""`, then `"src/"`, ...), in the order they are visited.
+    fn list(&mut self, folder: &str) -> Vec<Entry>;
+    /// A matching file, by its path relative to the searched folder, where the walk reaches it.
+    fn file(&mut self, relative: &str);
+    /// Every entry of `folder` was handled; the walk will not name it again.
+    fn leave(&mut self, folder: &str);
+}
+
+/// `getMatchedFileNames` (`Notepad_plus.cpp:1944-1995`) as events, with the decisions of
+/// [`walk`]: each matching file where the listing reaches it, then `leave` once per folder
+/// entered, the searched one (`""`) last.
+pub fn walk_with(filters: &Filters, options: Walk, visitor: &mut impl Visitor) {
+    visit(filters, options, visitor, "", 1);
+}
+
+fn visit(filters: &Filters, options: Walk, visitor: &mut impl Visitor, folder: &str, level: usize) {
+    for entry in visitor.list(folder) {
         if !entry.folder {
             if filters.matches_file(&entry.name) {
-                found.push(format!("{folder}{}", entry.name));
+                visitor.file(&format!("{folder}{}", entry.name));
             }
         } else if (options.hidden_folders || !entry.hidden)
             && options.sub_folders
@@ -168,7 +190,8 @@ fn walk_folder(
             && !filters.excludes_folder(&entry.name, level)
         {
             let inner = format!("{folder}{}/", entry.name);
-            walk_folder(filters, options, list, &inner, level + 1, found);
+            visit(filters, options, visitor, &inner, level + 1);
         }
     }
+    visitor.leave(folder);
 }

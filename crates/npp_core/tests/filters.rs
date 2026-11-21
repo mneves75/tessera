@@ -6,7 +6,7 @@
 //! folding, `*.*`, `;`) follow Wine's model of that Windows function and stay unverified until a
 //! Windows oracle runs.
 
-use npp_core::search::filters::{Entry, Filters, Walk, path_match_spec, walk};
+use npp_core::search::filters::{Entry, Filters, Visitor, Walk, path_match_spec, walk, walk_with};
 
 fn patterns(text: &str) -> Vec<String> {
     Filters::parse(text).patterns().to_vec()
@@ -179,4 +179,46 @@ fn the_walk_applies_the_filters_in_order() {
         hidden_folders: true,
     };
     assert_eq!(walk(&filters, flat, listing), ["a.cpp", ".hidden.cpp"]);
+}
+
+/// The walk as events (`getMatchedFileNames`, `Notepad_plus.cpp:1944-1995`): a file where the
+/// listing reaches it, and each folder left once, after its last entry, the searched one last.
+#[test]
+fn walk_with_names_files_where_it_reaches_them_and_leaves_each_folder_once() {
+    struct Events(Vec<String>);
+    impl Visitor for Events {
+        fn list(&mut self, folder: &str) -> Vec<Entry> {
+            match folder {
+                "" => vec![
+                    entry("a.txt", false, false),
+                    entry("sub", true, false),
+                    entry("z.txt", false, false),
+                ],
+                "sub/" => vec![entry("b.txt", false, false)],
+                other => panic!("listed an unexpected folder {other:?}"),
+            }
+        }
+        fn file(&mut self, relative: &str) {
+            self.0.push(format!("file {relative}"));
+        }
+        fn leave(&mut self, folder: &str) {
+            self.0.push(format!("leave {folder:?}"));
+        }
+    }
+    let mut events = Events(Vec::new());
+    let both = Walk {
+        sub_folders: true,
+        hidden_folders: false,
+    };
+    walk_with(&Filters::parse("*.*"), both, &mut events);
+    assert_eq!(
+        events.0,
+        [
+            "file a.txt",
+            "file sub/b.txt",
+            "leave \"sub/\"",
+            "file z.txt",
+            "leave \"\""
+        ]
+    );
 }
