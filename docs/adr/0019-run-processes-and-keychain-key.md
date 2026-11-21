@@ -27,9 +27,9 @@ secret, and splicing a file name into shell text is an injection on a Unix shell
   active document's folder, else the home folder. (Revised 2026-11-16: the first design ran
   `/bin/zsh -f -c` with values in the environment, and `$(( ))` arithmetic subscripts executed
   a value; Codex review m5d.)
-- the child inherits no open file descriptors beyond stdin (`/dev/null`), stdout and stderr (a
-  pipe to Tessera's log, capped at 1 MiB); Tessera does not wait for it, and quitting Tessera does
-  not kill it, as with `ShellExecute`;
+- the child inherits only stdin (`/dev/null`) and pipes for stdout and stderr. Tessera drains the
+  pipes and logs their byte counts and the child's exit status. Quitting Tessera leaves the
+  child running, as with `ShellExecute`;
 - Windows-only programs (`cmd`, `powershell`, `*.exe`, `*.bat`) are reported and not run.
 
 Every launch goes through one `Host` trait so tests inject a recorder. The Run tests that check

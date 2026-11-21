@@ -529,8 +529,8 @@ pub(crate) async fn login_path() -> Option<String> {
     }
     match util::shell_env::capture(util::get_system_shell(), &[], paths::home_dir()).await {
         Ok(mut environment) => environment.remove("PATH"),
-        Err(error) => {
-            log::warn!("reading the login shell's PATH: {error:#}");
+        Err(_) => {
+            log::warn!("could not read the login shell's PATH");
             None
         }
     }

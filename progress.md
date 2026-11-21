@@ -253,10 +253,16 @@ and preservation of Zed state. The locked console left nine criteria blocked. Bo
 passed strict deep code signing and contained the same executable bytes before their signatures.
 For the complete verdict and executable hashes, see `tests.json`.
 
-The independent security preflight left SEC-18 open. A user-invoked Run command can write
-program output to the default log, and plugin file grants have no historical audit trail.
-No credential disclosure was observed. The offline advisory database matched RustSec's current
-commit at the preflight check.
+The independent security preflight found two SEC-18 gaps. Plugin file grants have no historical
+audit trail. Run commands copied program output into the default log. The Run change now keeps
+stdout and stderr byte counts, exit status, and fixed-text failure diagnostics. The native
+handoff type-checked and the isolated stream check logged only the counts and exit status.
+An isolated check also confirmed the logger suppresses raw shell-capture warnings from Zed
+while retaining unrelated logs. The full app build and live Run check remain pending.
+
+The data-at-rest description now reflects the reduced logging. Its earlier owner approval
+covers the previous text. The offline advisory database matched RustSec's current commit at the
+preflight check.
 
 ### Test pruning candidates before edits
 

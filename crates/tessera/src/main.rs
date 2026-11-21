@@ -120,6 +120,8 @@ fn main() -> anyhow::Result<()> {
     env_logger::builder()
         .filter_level(log::LevelFilter::Info)
         .parse_default_env()
+        // The pinned shell-capture code can include raw shell output in its warnings.
+        .filter_module("util::shell_env", log::LevelFilter::Off)
         .init();
     raise_open_file_limit();
 

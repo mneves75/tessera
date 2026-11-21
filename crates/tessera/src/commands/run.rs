@@ -4,18 +4,13 @@
 //! program gets its arguments as an argv, so a value can move argument boundaries, as in
 //! Notepad++, but never runs anything.
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui::{App, Context, TaskExt as _};
 use npp_core::run::{self as rules, Launch};
 use workspace::Workspace;
-
-/// How much of a child's stdout and stderr, together, reaches Tessera's log (ADR 0019).
-pub(crate) const LOG_CAP: usize = 1 << 20;
 
 /// The `IDM_*` names this module performs that act only on the editor and its open documents
 /// (ADR 0021; `tessera-cli run` performs them).
@@ -498,7 +493,13 @@ pub(crate) fn view_in_browser(
 /// shell nor `open`'s option parser reads it.
 fn browser_command(app: &Path, file: &Path) -> Command {
     let mut command = Command::new("/usr/bin/open");
-    command.arg("-a").arg(app).arg(file).stdin(Stdio::null());
+    command
+        .arg("-a")
+        .arg(app)
+        .arg(file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     command
 }
 
@@ -556,7 +557,7 @@ pub(crate) fn run_line(
             Outcome::Opened(target)
         }
         Launch::WindowsOnly(program) => {
-            log::warn!("Run: {program} is a Windows program and was not run");
+            log::warn!("Run: Windows-only program was not started");
             Outcome::WindowsOnly(program)
         }
         Launch::Run(program) => {
@@ -575,7 +576,7 @@ pub(crate) fn run_line(
 
 /// The process for `child`, started directly with `execvp` semantics and no shell: a bare program
 /// name is looked up in the login shell's `PATH` when known. stdin is `/dev/null`, stdout and
-/// stderr are piped to the log; Rust opens its own descriptors close-on-exec, so the child
+/// stderr are drained for byte counts; Rust opens its own descriptors close-on-exec, so the child
 /// inherits only these three.
 fn command(child: &Child, path: Option<&str>) -> Command {
     let mut command = Command::new(&child.program);
@@ -591,42 +592,47 @@ fn command(child: &Child, path: Option<&str>) -> Command {
     command
 }
 
-/// Copies `reader` to `sink` until `used`, shared by a child's two streams, reaches `cap`, then
-/// keeps reading so the child never blocks on a full pipe, and says once what it dropped.
-fn forward_capped(
-    mut reader: impl Read,
-    used: &AtomicUsize,
-    cap: usize,
-    mut sink: impl FnMut(&str),
-) {
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => n,
-        };
-        let before = used.fetch_add(n, Ordering::Relaxed);
-        if before < cap {
-            let keep = n.min(cap - before);
-            sink(&String::from_utf8_lossy(&buf[..keep]));
-            if before + n > cap {
-                sink("[Run output past 1 MiB dropped]");
-            }
-        }
-    }
-}
-
 /// `open -a Terminal <dir>`, the folder one argv element.
 fn terminal_command(dir: &Path) -> Command {
     let mut command = Command::new("/usr/bin/open");
     command
         .args(["-a", "Terminal"])
         .arg(dir)
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     command
 }
 
-/// The real host: this process's environment, `NSWorkspace` through GPUI, and `zsh`.
+fn open_target(target: &str, is_file: bool) {
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+
+    let target = CFString::new(target);
+    // SAFETY: CFString is toll-free bridged to NSString and outlives all messages here.
+    // The URL and workspace objects are retained. Selectors use their declared types.
+    autoreleasepool(|_| unsafe {
+        let text = &*target.as_concrete_TypeRef().cast::<AnyObject>();
+        let url: Option<Retained<AnyObject>> = if is_file {
+            msg_send![class!(NSURL), fileURLWithPath: text]
+        } else {
+            msg_send![class!(NSURL), URLWithString: text]
+        };
+        if let Some(url) = url {
+            let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let opened: Bool = msg_send![&*workspace, openURL: &*url];
+            if opened.as_bool() {
+                return;
+            }
+        }
+        log::warn!("Run: could not open the target in its default application");
+    });
+}
+
+/// The real host: this process's environment, Launch Services, and `zsh`.
 pub(crate) struct System;
 
 impl Host for System {
@@ -655,9 +661,12 @@ impl Host for System {
 
     fn open(&self, target: &str, cx: &App) {
         if Path::new(target).exists() {
-            cx.open_with_system(Path::new(target));
+            let target = target.to_owned();
+            cx.background_executor()
+                .spawn(async move { open_target(&target, true) })
+                .detach();
         } else {
-            cx.open_url(target);
+            open_target(target, false);
         }
     }
 
@@ -678,11 +687,10 @@ impl Host for System {
                 let mut process = match command(&child, path.as_deref()).spawn() {
                     Ok(process) => process,
                     Err(error) => {
-                        log::error!("Run: starting {:?}: {error}", child.program);
+                        log::error!("Run: starting child: {error}");
                         return;
                     }
                 };
-                let used = Arc::new(AtomicUsize::new(0));
                 let streams: [Option<Box<dyn Read + Send>>; 2] = [
                     process
                         .stdout
@@ -693,14 +701,20 @@ impl Host for System {
                         .take()
                         .map(|s| Box::new(s) as Box<dyn Read + Send>),
                 ];
-                for stream in streams.into_iter().flatten() {
-                    let used = used.clone();
-                    std::thread::spawn(move || {
-                        forward_capped(stream, &used, LOG_CAP, |text| log::info!("Run: {text}"));
-                    });
+                for (name, stream) in ["stdout", "stderr"].into_iter().zip(streams) {
+                    if let Some(mut stream) = stream {
+                        std::thread::spawn(move || {
+                            if let Ok(bytes) = io::copy(&mut stream, &mut io::sink()) {
+                                log::info!("Run: {name} wrote {bytes} bytes");
+                            }
+                        });
+                    }
                 }
                 // Reaped on its own thread: Tessera does not wait for a Run command.
-                std::thread::spawn(move || process.wait());
+                std::thread::spawn(move || match process.wait() {
+                    Ok(status) => log::info!("Run: {status}"),
+                    Err(error) => log::warn!("Run: waiting for child: {error}"),
+                });
             })
             .detach();
     }
@@ -711,7 +725,7 @@ impl Host for System {
             Ok(mut process) => {
                 std::thread::spawn(move || process.wait());
             }
-            Err(error) => log::error!("opening Terminal at {}: {error}", dir.display()),
+            Err(error) => log::error!("opening Terminal: {error}"),
         }
     }
 
@@ -753,7 +767,7 @@ impl Host for System {
             Ok(mut process) => {
                 std::thread::spawn(move || process.wait());
             }
-            Err(error) => log::error!("opening {} in {}: {error}", file.display(), app.display()),
+            Err(error) => log::error!("opening external viewer: {error}"),
         }
     }
 }
@@ -1491,21 +1505,5 @@ mod tests {
         assert!(System.document(Path::new("/etc/hosts")));
         assert!(!System.document(Path::new("/bin/zsh")));
         assert!(!System.document(Path::new("/nonexistent/x")));
-    }
-
-    #[test]
-    fn run_log_stops_at_one_mib() {
-        let used = AtomicUsize::new(0);
-        let mut logged = String::new();
-        let mut out = std::io::Cursor::new(vec![b'o'; 700 << 10]);
-        let mut err = std::io::Cursor::new(vec![b'e'; 700 << 10]);
-        forward_capped(&mut out, &used, LOG_CAP, |text| logged.push_str(text));
-        forward_capped(&mut err, &used, LOG_CAP, |text| logged.push_str(text));
-        let notice = "[Run output past 1 MiB dropped]";
-        assert_eq!(logged.len(), LOG_CAP + notice.len());
-        assert!(logged.ends_with(notice));
-        // Both streams were read to the end, so the child never blocks.
-        assert_eq!(out.position(), 700 << 10);
-        assert_eq!(err.position(), 700 << 10);
     }
 }

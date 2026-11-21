@@ -46,8 +46,8 @@
   must be the user's and 0700, the socket is 0600 from the moment it exists, and both ends check
   the peer's uid (`docs/adr/0021-agent-cli-and-agent-mode.md`, "Agent CLI").
 - **Log lines** go to the process's standard error (`env_logger`, `crates/tessera/src/main.rs`
-  `main`); Tessera writes no log file of its own. A Run command's output is copied into those lines,
-  capped at 1 MiB (`crates/tessera/src/commands/run.rs`, `forward_capped`); pi's stderr appears
+  `main`); Tessera writes no log file of its own. A Run command contributes its exit status and
+  output byte counts (`crates/tessera/src/commands/run.rs`, `System::spawn`); pi's stderr appears
   only as a byte count and a shape, never as text (`pi_rpc::redact`; ADR 0021). Zed creates its
   telemetry log, `logs/telemetry.log` under Zed's state folder, at every launch; Tessera's
   settings turn Zed's diagnostics and metrics off (`TESSERA_SETTINGS` in
@@ -95,3 +95,4 @@ Re-signed by the owner for 0.2.2 on 2026-11-13, accepting the text as it stands 
 
 The owner approved the 0.4.0 Rust text for the release on his Mac on 2026-11-21. The reviewed
 text had SHA-256 `d77222764df15b06025e3167d08dfb528d563e2aa10b6d87376a9507b633ee3e`.
+The Run logging description above was amended after that approval.

@@ -158,11 +158,38 @@
   },
   "releaseGate": {
     "status": "pending",
-    "preflight": "SEC-18 open",
+    "preflight": "SEC-18 plugin permission history and integrated Run proof open. SEC-16 disclosure amended to describe the new diagnostics.",
     "rustsecAdvisoryDb": "55e1c3dfbd834237a05bbbf7b50ba3b5be27b662"
   },
   "focusedKeeper": {
     "status": "pending",
     "reason": "The duplicate-name guard follow-up needs an exact run with sufficient free disk space."
+  },
+  "runLoggingFollowup": {
+    "status": "partial",
+    "sourceSha256": {
+      "crates/tessera/src/commands/run.rs": "44d232d47a20477922fa2b754b4f07851333eba9f09d7596fdef510789ef1060",
+      "crates/tessera/src/ai_panel.rs": "a0a87b4356ab359a1c2e6d58b798eca790d872463fd391a7bb949523aa2fc0e1",
+      "crates/tessera/src/main.rs": "f45ae378332639766f999384895f036f95388c2444c9080108c2b7bd153deebb"
+    },
+    "rustc": "1.98.1",
+    "isolatedStreamProof": {
+      "stdoutBytes": 131072,
+      "stderrBytes": 196608,
+      "exitStatus": 7,
+      "metadataOnly": true
+    },
+    "nativeHandoffTypeCheck": {
+      "status": "pass",
+      "objc2": "0.6.3",
+      "launchedExternalApplication": false
+    },
+    "fullBuild": "pending",
+    "shellCaptureLoggerProbe": {
+      "status": "pass",
+      "envLogger": "0.11.8",
+      "positiveControlLogged": true,
+      "rawCaptureMarkerSuppressed": true
+    }
   }
 }

@@ -459,11 +459,11 @@ Tessera (ADR 0019):
   `values_reach_the_program_as_literal_argv`, `untitled_tab_runs_at_home`) and goes
   through a `Host`, so tests record opens and launches. The child is the program and its argv,
   with the login shell's `PATH`, the document's folder (else home) as working folder, stdin from
-  `/dev/null`, and stdout and stderr together logged up to 1 MiB, then read and dropped so the
-  child never blocks (test `run_log_stops_at_one_mib`). Tessera reaps it on a thread and does not
-  wait. The login shell's `PATH` is read again for each command (up to `LOGIN_SHELL_LIMIT`,
-  10 s). The tests start processes through `System`'s process builder (`command`) but not through
-  `System::spawn`, whose login-shell read and log threads were not run by a test or by hand. Deviation: an empty selection reads the word at the caret but does not select it, as
+  `/dev/null`, and stdout and stderr drained on separate threads so the child can keep writing.
+  Tessera logs each stream's byte count and the exit status. Tessera reaps the child on a thread.
+  The login shell's `PATH` is read again for each command (up to `LOGIN_SHELL_LIMIT`, 10 s). The
+  tests start processes through `System`'s process builder (`command`). Deviation: an empty
+  selection reads the word at the caret but does not select it, as
   `expandWordSelection` does. The Run dialog and the saved commands of `shortcuts.xml` (RUN-DLG-1)
   are its callers.
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
