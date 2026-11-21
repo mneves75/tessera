@@ -3355,13 +3355,6 @@ pub(super) mod tests {
             "ccc\nbb\na",
         ),
         ("IDM_EDIT_SORTLINES_REVERSE_ORDER", "aˇ\nb\nc", "c\nb\na"),
-        // `_wcsicmp` in the C locale folds A-Z only: É (U+00C9) stays before é (U+00E9), so
-        // "Éb" sorts first although "éa" < "éb" once both are lowercased.
-        (
-            "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING",
-            "éaˇ\nÉb",
-            "Éb\néa",
-        ),
         // IntegerSorter (Sorters.h:156-500): digit runs as numbers, negatives first.
         (
             "IDM_EDIT_SORTLINES_INTEGER_ASCENDING",

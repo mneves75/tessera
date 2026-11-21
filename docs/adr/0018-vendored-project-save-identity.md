@@ -237,8 +237,7 @@ panel, and the write, by an atomic save, a rename, a hard link, a re-pointed sym
 or a delete and create, gives the entry another file or none, and the save is refused
 (`a_queued_save_does_not_borrow_a_later_reload`,
 `a_rename_does_not_bind_an_unread_replacement`, and the checker's
-`save_as_replaces_only_what_the_panel_approved`, `chained_saves_stay_on_their_entry`,
-`save_as_never_rebinds_after_its_panel`, `eviction_never_binds_an_unread_replacement`).
+`every_ordering_after_the_panel_keeps_the_one_rule`).
 A name another program redirects after Tessera's read to a file Tessera then writes for
 another document leaves the first document's next save refused, because its base is not
 the file there.

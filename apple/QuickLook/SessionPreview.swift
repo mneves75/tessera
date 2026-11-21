@@ -5,19 +5,19 @@
 
 import Foundation
 
-struct SessionFile: Equatable {
+struct SessionFile {
     var fileName: String
     var lang: String
     var readOnly: Bool
     var backup: Bool
 }
 
-struct SessionView: Equatable {
+struct SessionView {
     var activeIndex = -1
     var files: [SessionFile] = []
 }
 
-struct SessionSummary: Equatable {
+struct SessionSummary {
     var activeView = 0
     var views = [SessionView(), SessionView()]
 }

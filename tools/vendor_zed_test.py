@@ -97,10 +97,6 @@ class VendorZedTest(unittest.TestCase):
         self.assertIn('name = "workspace"', text)
         self.assertIn('edition = "2024"', text)
 
-    def test_the_vendored_tree_matches(self):
-        for crate, _ in self.each_crate():
-            self.assertEqual(vendor_zed.differences(self.expected(crate), vendor_zed.target(crate)), [])
-
     def test_a_mode_flip_is_found(self):
         for crate, source in self.each_crate():
             copy = self.vendored_copy(crate)

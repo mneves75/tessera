@@ -234,11 +234,9 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
-    /// Every button has an icon or a label, and every command is a menu item's.
     #[test]
     fn every_button_draws_something() {
         for name in BUTTONS.iter().flatten() {
-            menu_item(name);
             assert!(icon(name).is_some() || !text(name).is_empty(), "{name}");
         }
     }

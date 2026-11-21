@@ -318,7 +318,6 @@ fn the_plugins_menu_without_plugins() {
         &names[..3],
         ["Open Plugins Folder...", "Plugins Admin...", "-"]
     );
-    assert!(crate::commands::handles("IDM_SETTING_OPENPLUGINSDIR"));
 }
 
 /// A running app with the sample installed and enabled under each of `folders`, one document

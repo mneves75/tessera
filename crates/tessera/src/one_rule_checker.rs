@@ -1774,59 +1774,24 @@ async fn every_ordering_keeps_the_one_rule(cx: &mut TestAppContext) {
     check(scenarios(), cx);
 }
 
-/// The r2 scenarios with these names: each fix's regression test.
-fn named(names: &[&str]) -> Vec<Scenario> {
-    let scenarios: Vec<Scenario> = r2_scenarios()
-        .into_iter()
-        .filter(|scenario| names.contains(&scenario.name))
-        .collect();
-    assert_eq!(scenarios.len(), names.len(), "every name is a scenario");
-    scenarios
-}
-
-/// Finding 1 (Codex review of e49ba0b, P1): a Save As replaces only what its panel approved.
-#[gpui::test]
-async fn save_as_replaces_only_what_the_panel_approved(cx: &mut TestAppContext) {
-    check(
-        named(&[
-            "save as onto a destination replaced after the panel",
-            "save as onto a destination made after the panel",
-        ]),
-        cx,
-    );
-}
-
-/// Finding 2 (Codex review of e49ba0b, P2): a chain moves a save only off the entry the earlier
-/// write replaced, never onto another hard link of its file.
-#[gpui::test]
-async fn chained_saves_stay_on_their_entry(cx: &mut TestAppContext) {
-    check(named(&["chained save as through a retargeted link"]), cx);
-}
-
-/// Finding 3 (Codex review of e49ba0b, P2): a Save As never rebinds after its panel: it does not
-/// recreate a destination deleted since, nor write into a folder a link took, and a Save still
-/// recreates its own deleted file.
-#[gpui::test]
-async fn save_as_never_rebinds_after_its_panel(cx: &mut TestAppContext) {
-    check(
-        named(&[
-            "save as onto a deleted destination",
-            "save as into a folder a link took",
-            "save of a deleted file",
-        ]),
-        cx,
-    );
-}
-
-/// Finding 4 (Codex review of e49ba0b, P2): search reads never evict a read a buffer may adopt.
-#[gpui::test]
-async fn eviction_never_binds_an_unread_replacement(cx: &mut TestAppContext) {
-    check(named(&["eviction of a read waiting for its buffer"]), cx);
-}
-
 #[gpui::test]
 async fn every_ordering_after_the_panel_keeps_the_one_rule(cx: &mut TestAppContext) {
-    check(r2_scenarios(), cx);
+    let scenarios = r2_scenarios();
+    for name in [
+        "save as onto a destination replaced after the panel",
+        "save as onto a destination made after the panel",
+        "chained save as through a retargeted link",
+        "save as onto a deleted destination",
+        "save as into a folder a link took",
+        "save of a deleted file",
+        "eviction of a read waiting for its buffer",
+    ] {
+        assert!(
+            scenarios.iter().any(|scenario| scenario.name == name),
+            "missing regression scenario: {name}"
+        );
+    }
+    check(scenarios, cx);
 }
 
 /// Codex review of 79041cd, P3: Save a Copy As and Move to Recycle Bin keep the one rule. A copy

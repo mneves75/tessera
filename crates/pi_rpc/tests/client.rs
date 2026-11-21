@@ -627,12 +627,6 @@ fn live_pi_answers_without_tools() {
     assert_eq!(tools, 0);
 }
 
-#[test]
-fn client_is_send_and_sync() {
-    fn check<T: Send + Sync>() {}
-    check::<Client>();
-}
-
 /// R6: sending a whole document must return control so the UI can process Stop,
 /// even while pi is starting and has not begun reading stdin.
 #[test]

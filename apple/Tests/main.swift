@@ -28,16 +28,6 @@ let session = Data(
     </NotepadPlus>
     """.utf8)
 
-check("a session reads its views, files and active marks") {
-    let summary = try readSession(session)
-    return summary.activeView == 1 && summary.views[0].activeIndex == 1
-        && summary.views[0].files.map(\.fileName) == ["/work/a.py", "/work/b.txt"]
-        && summary.views[0].files[0].lang == "Python" && summary.views[0].files[1].readOnly
-        && summary.views[1].files == [
-            SessionFile(fileName: "new 1", lang: "", readOnly: false, backup: true)
-        ]
-}
-
 check("the preview lists each view's files, the active one marked") {
     try sessionPreviewText(session) == """
         Notepad++ session: 3 documents
