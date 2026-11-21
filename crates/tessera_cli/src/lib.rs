@@ -35,7 +35,6 @@ pub enum Request {
         /// `-nosession`: the running app takes this launch's value (`NppBigSwitch.cpp:941`).
         no_session: bool,
         /// The rest of what `COPYDATA_PARAMS` carries.
-        #[serde(default)]
         params: Params,
     },
     /// The open documents, front window first.
@@ -95,7 +94,6 @@ pub fn read_stdin(input: impl io::Read) -> Result<Vec<u8>, String> {
 /// instance they start ([`Launch::args`]), as a later Notepad++ hands over its files and exits
 /// (`winmain.cpp:868-943`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Params {
     /// `-p<position>`: the caret's byte offset in each opened file (`Notepad_plus.cpp:7160`).
     pub position: Option<u64>,
@@ -1060,6 +1058,16 @@ mod tests {
             launch(&["-settingsDir=\"half"]).args,
             ["-settingsDir=/work/\"half"]
         );
+    }
+
+    /// The app and the CLI ship together: an open request names every field.
+    #[test]
+    fn an_open_request_names_its_params() {
+        let open = r#"{"cmd":"open","paths":[],"line":null,"column":null,"language":null,
+            "read_only":false,"new_window":false,"wait":false,"no_session":false}"#;
+        assert!(serde_json::from_str::<Request>(open).is_err());
+        let params = r#"{"position":null,"plugin_message":null,"recursive":false}"#;
+        assert!(serde_json::from_str::<Params>(params).is_err());
     }
 
     #[test]
