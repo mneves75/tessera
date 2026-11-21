@@ -367,22 +367,34 @@ fn close_windows(cx: &mut gpui::App) {
     cx.observe_new(|_: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else { return };
         window.on_window_should_close(cx, move |window, cx| {
-            // The last window's close is Quit (VIEW-WIN-1), with its session and snapshots
-            // (VIEW-QUIT-1); `menus::quit` ends the app once it may.
-            if workspace_windows(cx) == 1 {
-                crate::menus::quit(&crate::menus::Quit, cx);
-                return false;
-            }
-            match window.window_handle().downcast::<MultiWorkspace>() {
-                Some(handle) => {
-                    close_window(handle, cx);
-                    false
-                }
-                None => true,
-            }
+            close_instance(window, cx, |_, cx| {
+                crate::menus::quit(&crate::menus::Quit, cx)
+            })
         });
     })
     .detach();
+}
+
+/// A window closes as a Notepad++ instance exits: the last one through `quit`, the caller's way
+/// to Quit (VIEW-WIN-1, VIEW-QUIT-1, with its session and snapshots; `menus::quit` ends the app
+/// once it may), any other through [`close_window`]. False when Tessera closes it, true for a
+/// window that is no workspace's, which closes as it is.
+fn close_instance(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    quit: impl FnOnce(&mut Window, &mut gpui::App),
+) -> bool {
+    if workspace_windows(cx) == 1 {
+        quit(window, cx);
+        return false;
+    }
+    match window.window_handle().downcast::<MultiWorkspace>() {
+        Some(handle) => {
+            close_window(handle, cx);
+            false
+        }
+        None => true,
+    }
 }
 
 /// A window that is not the last closes as a Notepad++ instance exits, without its session:
@@ -462,11 +474,9 @@ fn never_empty(cx: &mut gpui::App) {
             if crate::commands::tab_colours::look(cx).quit_on_empty
                 && !crate::commands::close::closing_on_quit(cx)
             {
-                if workspace_windows(cx) == 1 {
-                    window.dispatch_action(Box::new(crate::menus::Quit), cx);
-                } else if let Some(handle) = window.window_handle().downcast::<MultiWorkspace>() {
-                    close_window(handle, cx);
-                }
+                close_instance(window, cx, |window, cx| {
+                    window.dispatch_action(Box::new(crate::menus::Quit), cx)
+                });
             }
         })
         .detach();
@@ -586,8 +596,7 @@ fn open_in_new_window_with(
             let handle = window.window_handle();
             let fs = workspace.app_state().fs.clone();
             cx.spawn_in(window, async move |workspace, cx| {
-                let paths = command_line::open_arguments(paths, recursive, handle, cx).await;
-                let paths = documents::missing::settle_missing(paths, fs, handle, cx).await;
+                let paths = command_line::files_to_open(paths, recursive, fs, handle, cx).await;
                 workspace.update_in(cx, |workspace, window, cx| {
                     if paths.is_empty() {
                         // Every file was declined: the window keeps "new 1", as with none.

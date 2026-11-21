@@ -81,11 +81,7 @@ impl Source {
             (None, None, None) => return None,
         };
         // winmain.cpp:316-319: both ends a quote; a lone `"` is both, and leaves nothing.
-        let value = match value.strip_prefix('"') {
-            Some(rest) if value.ends_with('"') => rest.strip_suffix('"').unwrap_or(rest),
-            _ => value,
-        };
-        Some(make(value.to_owned()))
+        Some(make(crate::command_line::unquoted_ends(value).to_owned()))
     }
 }
 

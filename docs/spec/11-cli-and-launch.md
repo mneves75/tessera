@@ -57,8 +57,9 @@ whose close minimizes back to it (`NppBigSwitch.cpp:2929`). macOS has no tray, a
 menu-bar extra (windows-mapping.md, tray icon; config.xml's `TrayIcon` has no effect either).
 
 The launch flags act in `commands::launch_flags::after_launch`, once the first window is up and
-the session is restored, in `Notepad_plus_Window::init`'s order: `-x`/`-y` and `-alwaysOnTop`;
-then, once every file the command line names as a tab has opened (the first window opens them
+the session is restored, in `Notepad_plus_Window::init`'s order: `-alwaysOnTop` (`-x`/`-y`
+place the first window as it opens, `app_position::init`, test
+`x_and_y_beat_app_position_and_quit_writes_them`); then, once every file the command line names as a tab has opened (the first window opens them
 after it comes up, VIEW-OPEN-1), what `loadCommandlineParams` applies to each of them
 (`Notepad_plus_Window.cpp:323-327`; `Notepad_plus.cpp:7142-7195`): `-ro`, `-udl=` or `-l`, `-p`
 or `-n`/`-c`, `-monitor`, and the session file or Folder as Workspace; then the loading time,
@@ -110,7 +111,8 @@ DTO and the file names only); it goes to the app `tessera-cli` starts, as given 
 `--help`, `-alwaysOnTop`, `-fullReadOnly`, `-fullReadOnlySavingForbidden`, `-monitoringMode`,
 `-x`, `-y`, `-L`, `-titleAdd=`, `-settingsDir=`, `-qn=`, `-qt=`, `-qf=` and `-qSpeed`
 (`winmain.cpp:722-791`). `-settingsDir=` and `-qf=` are made absolute against the CLI's folder,
-their enclosing quotes stripped, since the started app runs in another folder and Notepad++ reads
+their enclosing quotes stripped as the app strips them (a lone `"` leaves nothing, test
+`a_lone_quote_path_is_empty_as_the_app_reads_it`), since the started app runs in another folder and Notepad++ reads
 both against the folder it was started in (`winmain.cpp:323, 769-778`). So does
 `-openFoldersAsWorkspace` with its folders (`Launch::workspace`), so a started app launches
 Folder as Workspace as a first Notepad++ instance does. `-z` and

@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 hex.workspace = true
 libc.workspace = true
+npp_core = { path = "../npp_core" }
 serde.workspace = true
 serde_json.workspace = true
 
