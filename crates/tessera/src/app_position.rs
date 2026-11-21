@@ -63,7 +63,7 @@ fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
         .iter()
         .map(|display| {
             let area = display.visible_bounds();
-            [area.left(), area.top(), area.right(), area.bottom()].map(|at| at.as_f32() as i32)
+            [area.left(), area.top(), area.right(), area.bottom()].map(points)
         })
         .collect();
     let saved = AppPosition::read(&preferences.config);
@@ -75,7 +75,8 @@ fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
             y,
             maximized: false,
             ..saved
-        },
+        }
+        .fitted(&screens),
         None => saved.on_screen(&screens),
     };
     let uuid = display
@@ -109,12 +110,19 @@ fn record(window: &Window, cx: &mut App) {
         WindowBounds::Windowed(frame) => (frame, false),
     };
     cx.set_global(Placement(Some(AppPosition {
-        x: frame.origin.x.as_f32() as i32,
-        y: frame.origin.y.as_f32() as i32,
-        width: frame.size.width.as_f32() as i32,
-        height: frame.size.height.as_f32() as i32,
+        x: points(frame.origin.x),
+        y: points(frame.origin.y),
+        width: points(frame.size.width),
+        height: points(frame.size.height),
         maximized,
     })));
+}
+
+/// A GPUI length as config.xml's whole points: the fraction dropped, a length past the `int`
+/// range saturated to its end, NaN 0. Rust's float-to-int `as` is defined to do exactly this,
+/// and no `TryFrom` exists for floats.
+fn points(length: Pixels) -> i32 {
+    length.as_f32() as i32
 }
 
 fn bounds_of(position: AppPosition) -> Bounds<Pixels> {
@@ -149,6 +157,14 @@ mod tests {
     use npp_core::app_position::AppPosition;
 
     use crate::preferences::Preferences;
+
+    #[test]
+    fn points_saturate_at_the_int_range() {
+        assert_eq!(super::points(px(-12.75)), -12);
+        assert_eq!(super::points(px(1e12)), i32::MAX);
+        assert_eq!(super::points(px(-1e12)), i32::MIN);
+        assert_eq!(super::points(px(f32::NAN)), 0);
+    }
 
     /// Zed's key-value store is one per process, so the tests that write its first-window
     /// bounds take turns.

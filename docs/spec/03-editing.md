@@ -742,12 +742,18 @@ window does; later windows keep Zed's rule, the last bounds a window had. A fram
 no part of the primary display's visible area moves into it, cut to its size. The exit write
 takes the front window's normal frame and whether it is maximized or full screen, as the window
 last stood, also after it closed. With `-x` and `-y` the first window opens at that point with
-AppPosition's size, windowed, unchecked against the screens as `MoveWindow` checks none
+AppPosition's size, windowed, its place unchecked against the screens as `MoveWindow` checks none
 (`app_position::tests::x_and_y_beat_app_position_and_quit_writes_them`). Adaptations: the numbers are macOS points from the top left of
 the window's display, not Windows virtual-screen pixels, and the window opens on the primary
 display, since AppPosition names no display.
+Each number is any `int` `std::stoi` takes, and Notepad++ adds them unchecked
+(`Notepad_plus_Window.cpp:146-147`); Tessera neither panics nor wraps at the ends of the range.
+A negative width or height reads as 0, and a size larger than the box around the screens is cut
+to it, in both paths, `-x`/`-y` included, as Windows limits a window to its largest tracking size,
+the virtual screen's (`WM_GETMINMAXINFO`, `ptMaxTrackSize`).
 Tests: `app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`,
-npp_core's `app_position_is_read_and_written`, `a_frame_off_every_screen_moves_to_the_nearest`.
+`points_saturate_at_the_int_range`, npp_core's `app_position_is_read_and_written`,
+`a_frame_off_every_screen_moves_to_the_nearest`, `extreme_values_neither_panic_nor_wrap`.
 
 ## Document switcher (VIEW-SWITCH-1)
 
