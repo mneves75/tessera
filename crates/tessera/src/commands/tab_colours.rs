@@ -72,7 +72,9 @@ fn apply_look(cx: &mut App) {
         double_click_to_close: look.double_click_to_close,
         close: Some(std::rc::Rc::new(super::close::close_tab)),
         border_width: gpui::px(f32::from(look.border_width)),
-        layout: if look.multi_line {
+        layout: if look.vertical {
+            workspace::TabLayout::Column
+        } else if look.multi_line {
             workspace::TabLayout::Rows
         } else {
             workspace::TabLayout::Row
@@ -674,6 +676,40 @@ mod tests {
         let rows = cx.debug_bounds("TAB-ROWS").expect("the rows");
         let item = cx.debug_bounds("PANE-ITEM").expect("the item");
         assert!(item.top() >= rows.bottom(), "the editor under every row");
+    }
+
+    /// `vertical` (`TCS_VERTICAL`, `TabBar.cpp:58`): the tabs stand in a column on the document's
+    /// left, one under another, and the editor fills the rest of the width; the active tab is
+    /// scrolled into view. It wins over `multiLine`, as Notepad++'s vertical tabs are multi-line.
+    #[gpui::test]
+    async fn the_tabs_stand_beside_the_document_with_vertical(cx: &mut TestAppContext) {
+        let files: Vec<(String, &str)> = (0..60).map(|n| (format!("f{n:02}.txt"), "a\n")).collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+        let (window, _) = window_with_files(cx, &files).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let bounds = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds(selector)
+        };
+        prefer("ScintillaPrimaryView", "borderWidth", "0", cx);
+        prefer("TabBar", "multiLine", "yes", cx);
+        prefer("TabBar", "vertical", "yes", cx);
+        let column = bounds("TAB-COLUMN", cx).expect("the column");
+        let item = bounds("PANE-ITEM", cx).expect("the item");
+        let (first, second) = (
+            bounds("TAB-0", cx).expect("a tab"),
+            bounds("TAB-1", cx).expect("a tab"),
+        );
+        assert!(item.left() >= column.right(), "{item:?} right of {column:?}");
+        assert_eq!(item.top(), column.top(), "side by side");
+        assert_eq!(first.left(), second.left(), "one under another");
+        assert!(second.top() >= first.bottom());
+        let active = bounds("TAB-59", cx).expect("the active tab");
+        assert!(
+            active.top() >= column.top() && active.bottom() <= column.bottom(),
+            "the active tab in view: {active:?} in {column:?}"
+        );
     }
 
     /// A double click at `at`: two presses, the second with a click count of 2.

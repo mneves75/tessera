@@ -173,7 +173,8 @@ pub const PAGES: &[Page] = &[
             ),
             // VIEW-TABBAR-1 (`preferenceDlg.cpp:1397-1428`, `:1659-1760`); Lock is drag and
             // drop's inverse.
-            // `preference.rc:96`, `preferenceDlg.cpp:1610-1620` (VIEW-TABBAR-1).
+            // `preference.rc:95-96`, `preferenceDlg.cpp:1598-1620` (VIEW-TABBAR-1).
+            check(6120, "Vertical", "TabBar", Some("vertical"), "yes", "no"),
             check(6119, "Multi-line", "TabBar", Some("multiLine"), "yes", "no"),
             check(6107, "Reduce", "TabBar", Some("reduce"), "yes", "no"),
             check(6108, "Lock", "TabBar", Some("dragAndDrop"), "no", "yes"),
@@ -798,7 +799,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Global", 6122) => config::effect("MenuBar", None),
         ("Global", 6132) => config::effect("MISC", Some("hideMenuRightShortcuts")),
         ("Toolbar", _) => config::effect("ToolBar", Some("fluentColor")),
-        ("Tabbar", 6120) => config::effect("TabBar", Some("vertical")),
         ("Tabbar", _) => config::effect("TabBar", None),
         ("Scintillas", 6228..=6230) => {
             "Not performed: Zed's soft wrap has no indent for wrapped lines."

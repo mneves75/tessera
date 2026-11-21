@@ -32,6 +32,9 @@ pub struct Look {
     pub dark_tab_use_theme: bool,
     /// `TAB_MULTILINE`: the tabs wrap into rows (`TCS_MULTILINE`, `TabBar.cpp:64`).
     pub multi_line: bool,
+    /// `TAB_VERTICAL`: the tabs stand in a column beside the document, multi-line whatever
+    /// `multiLine` says (`TCS_VERTICAL | TCS_MULTILINE`, `TabBar.cpp:58`).
+    pub vertical: bool,
     /// `ScintillaPrimaryView borderWidth`, 0 to 30: the pixels `DocTabView::reSizeTo` leaves
     /// between the tab control's frame and the editor on each side, while the tabs show
     /// (`DocTabView.cpp:263-284`).
@@ -57,6 +60,7 @@ impl Look {
                 .unwrap_or(0),
             dark_tab_use_theme: yes("DarkMode", "darkTabUseTheme"),
             multi_line: tab("multiLine"),
+            vertical: tab("vertical"),
             border_width: config
                 .value("ScintillaPrimaryView", Some("borderWidth"))
                 .and_then(|n| n.parse().ok())
@@ -93,6 +97,7 @@ mod tests {
         assert!(look.reduce && look.pin_button);
         assert!(!look.show_only_pinned_button && !look.double_click_to_close);
         assert!(!look.quit_on_empty && !look.dark_tab_use_theme && !look.multi_line);
+        assert!(!look.vertical);
         assert_eq!(look.compact_label_len, 0);
         assert_eq!(look.border_width, 2, "`_borderWidth` 2 (`Parameters.h`)");
     }

@@ -2487,7 +2487,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "TabBar",
         Some("vertical"),
-        "kept, no effect yet: Notepad++ stands the tab strip beside the document with its labels turned 90 degrees (`TCS_VERTICAL`, `TabBar.cpp:58`, `lfEscapement = 900` at `:407`); GPUI draws no turned text, and the vendored pane would have to lay its tab bar beside the item, a change to `Pane::render` beyond the tab bar (VIEW-TABBAR-1)",
+        "applied: the tabs stand in a column on the document's left, one under another, scrolling up and down, whatever `multiLine` says (VIEW-TABBAR-1, `TCS_VERTICAL | TCS_MULTILINE`, `TabBar.cpp:58`; `the_tabs_stand_beside_the_document_with_vertical`); deviation: the labels stay upright, where Notepad++ turns them 90 degrees (`lfEscapement = 900`, `TabBar.cpp:406-407`), GPUI drawing no turned text",
     ),
     (
         "TabBar",

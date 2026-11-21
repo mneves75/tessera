@@ -437,6 +437,10 @@ pub struct Pane {
     /// This is set to true if a user scroll has occurred more recently than a system scroll
     /// We want to suppress certain system scrolls when the user has intentionally scrolled
     suppress_scroll: bool,
+    /// Tessera: the tab layout last drawn, and the one whose first frame is drawn and whose
+    /// active tab is yet to be scrolled into view.
+    tab_layout: TabLayout,
+    tab_layout_scroll: Option<TabLayout>,
     /// Is None if navigation buttons are permanently turned off (and should not react to setting changes).
     /// Otherwise, when `display_nav_history_buttons` is Some, it determines whether nav buttons should be displayed.
     display_nav_history_buttons: Option<bool>,
@@ -559,6 +563,8 @@ pub enum TabLayout {
     Row,
     /// Rows the tabs wrap into (`TCS_MULTILINE`).
     Rows,
+    /// A column beside the item (`TCS_VERTICAL`).
+    Column,
 }
 
 impl gpui::Global for TabBarLook {}
@@ -662,6 +668,8 @@ impl Pane {
             toolbar: cx.new(|_| Toolbar::new()),
             tab_bar_scroll_handle: ScrollHandle::new(),
             suppress_scroll: false,
+            tab_layout: TabLayout::Row,
+            tab_layout_scroll: None,
             drag_split_direction: None,
             workspace,
             project: project.downgrade(),
@@ -3771,6 +3779,22 @@ impl Pane {
             .try_global::<TabBarLook>()
             .map_or(TabLayout::Row, |look| look.layout);
 
+        // Tessera: a new layout scrolls the active tab into view a frame later, since the
+        // handle measures it against the children it last laid out.
+        match self.tab_layout_scroll {
+            Some(laid_out) if laid_out == layout => {
+                self.tab_layout_scroll = None;
+                if self.items.get(self.active_item_index).is_some() {
+                    self.update_active_tab(self.active_item_index);
+                }
+            }
+            _ if layout != self.tab_layout => {
+                self.tab_layout = layout;
+                self.tab_layout_scroll = Some(layout);
+                cx.notify();
+            }
+            _ => {}
+        }
         if layout != TabLayout::Row {
             self.render_wrapped_tab_bar(
                 pinned_tabs,
@@ -3835,7 +3859,9 @@ impl Pane {
     }
 
     /// Tessera: the tabs wrapped into rows (`TCS_MULTILINE`, `TabBar.cpp:64`), the pinned ones
-    /// first, with the bar's buttons beside the first row and the drop target ending the last.
+    /// first, with the bar's buttons beside the first row and the drop target ending the last;
+    /// or stacked in a column (`TCS_VERTICAL`, `:58`), the buttons on top and the unpinned tabs
+    /// scrolling up and down, which [`Pane::render`] puts beside the item.
     fn render_wrapped_tab_bar(
         &mut self,
         pinned_tabs: Vec<AnyElement>,
@@ -3868,6 +3894,38 @@ impl Pane {
                     .children(children)
             })
         };
+        let layout = cx
+            .try_global::<TabBarLook>()
+            .map_or(TabLayout::Row, |look| look.layout);
+        if layout == TabLayout::Column {
+            start.extend(end);
+            return v_flex()
+                .id("tab_bar")
+                .debug_selector(|| "TAB-COLUMN".into())
+                .h_full()
+                .flex_none()
+                .min_w(rems(8.))
+                .max_w(rems(20.))
+                .bg(cx.theme().colors().tab_bar_background)
+                .border_r_1()
+                .border_color(cx.theme().colors().border)
+                .children(buttons(start, cx))
+                .children(pinned_tabs)
+                .child(
+                    v_flex()
+                        .id("unpinned tabs")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.tab_bar_scroll_handle)
+                        .on_scroll(cx.listener(|this, _, _, _| {
+                            this.suppress_scroll = true;
+                        }))
+                        .children(unpinned_tabs)
+                        .child(self.render_tab_bar_drop_target(tab_count, cx)),
+                )
+                .into_any_element();
+        }
         h_flex()
             .id("tab_bar")
             .debug_selector(|| "TAB-ROWS".into())
@@ -4724,7 +4782,14 @@ impl Render for Pane {
             project.is_local() || project.is_via_wsl(cx)
         };
 
+        // Tessera: a vertical tab bar stands beside the item.
+        let beside = self.active_item().is_some()
+            && display_tab_bar
+            && cx
+                .try_global::<TabBarLook>()
+                .is_some_and(|look| look.layout == TabLayout::Column);
         v_flex()
+            .when(beside, |pane| pane.flex_row())
             .key_context(key_context)
             .track_focus(&self.focus_handle(cx))
             .size_full()
