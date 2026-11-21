@@ -1,7 +1,8 @@
 //! MAC-CLI-1: Tessera › Install Command Line Tool… links `tessera` to the `tessera-cli` beside
 //! the running app, at the place the user picks in a save panel. Nothing is written anywhere
-//! else, and an entry already at that place is replaced only after the user says so; a folder
-//! is never replaced.
+//! else, and an entry already at that place is replaced only after the user says so: in the
+//! save panel's own question, or in Tessera's for a link to nothing, which the panel does not
+//! see. A folder is never replaced.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -117,6 +118,10 @@ pub(crate) fn run(
             Ok(Found::Folder) => Err(io::Error::other(format!(
                 "{place} is a folder; choose a name for the link inside it"
             ))),
+            // NSSavePanel asked "already exists. Do you want to replace it?" for anything it
+            // sees there, which follows a link: ask nothing more.
+            Ok(Found::Other(_)) if at.exists() => link(&at, &tool, true).map(|()| true),
+            // A link to nothing is no file to the panel, so it asked nothing.
             Ok(Found::Other(what)) => {
                 let answer = workspace.update_in(cx, |_, window, cx| {
                     window.prompt(
@@ -252,8 +257,9 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// The menu command links at the place the panel returns; something there is asked about,
-    /// and Cancel keeps it; Replace links.
+    /// The menu command links at the place the panel returns. A file there was asked about by
+    /// the save panel and is replaced without a second question; a link to nothing, which the
+    /// panel does not see, is asked about, and Cancel keeps it; a folder is refused.
     #[gpui::test]
     async fn the_menu_command_asks_before_replacing(cx: &mut TestAppContext) {
         let (folder, _path, _window, _buffer) =
@@ -271,16 +277,34 @@ mod tests {
         assert!(cx.has_pending_prompt(), "it says where");
         cx.simulate_prompt_answer("OK");
 
+        // The save panel asked before replacing a file it sees: Tessera does not ask again.
         std::fs::remove_file(&at).expect("unlink");
         std::fs::write(&at, b"mine").expect("file");
         start(Ok(tool.clone()), cx);
         let chosen = at.clone();
         cx.simulate_new_path_selection(move |_| Some(chosen));
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt(), "a file there is asked about");
+        assert_eq!(
+            std::fs::read_link(&at).expect("replaced without a second question"),
+            tool
+        );
+        cx.simulate_prompt_answer("OK");
+        assert!(!cx.has_pending_prompt(), "only the result was said");
+
+        // A link to nothing is no file the panel sees, so Tessera asks; Cancel keeps it.
+        std::fs::remove_file(&at).expect("unlink");
+        std::os::unix::fs::symlink("/nonexistent/tessera", &at).expect("dangling link");
+        start(Ok(tool.clone()), cx);
+        let chosen = at.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "a link to nothing is asked about");
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
-        assert_eq!(std::fs::read(&at).expect("kept"), b"mine");
+        assert_eq!(
+            std::fs::read_link(&at).expect("kept"),
+            PathBuf::from("/nonexistent/tessera")
+        );
         assert!(!cx.has_pending_prompt());
 
         start(Ok(tool.clone()), cx);
@@ -291,6 +315,17 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(std::fs::read_link(&at).expect("replaced"), tool);
         cx.simulate_prompt_answer("OK");
+
+        // A folder is refused, never replaced.
+        let place = folder.join("bin");
+        std::fs::create_dir(&place).expect("folder");
+        start(Ok(tool.clone()), cx);
+        let chosen = place.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the refusal is said");
+        cx.simulate_prompt_answer("OK");
+        assert!(place.is_dir());
 
         start(Err(io::Error::other("no tool")), cx);
         assert!(!cx.did_prompt_for_new_path(), "no tool, no panel");

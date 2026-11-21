@@ -191,7 +191,7 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
 /// the front window, or of a new one, decoded as a file's bytes are (`doc::load` with the
 /// documents' load options, ENC-LOAD-3) and unsaved, as a snapshot's draft is put back. Bytes no
 /// file could load as text are refused before any document opens.
-async fn untitled(
+pub(crate) async fn untitled(
     bytes: Vec<u8>,
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,

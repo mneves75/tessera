@@ -40,7 +40,7 @@ which is not released: Codex review 6 and the fresh verification of the built ap
 | M6 | c74394b, fixes 2e1b79c | — |
 | M7 | 51bbe6a; the remaining Preferences rows in tracks T1–T5 (5662e41 … 9951c26) | 4 `config.xml` fields kept with no effect yet, 56 with none on macOS ([02-formats/config.md](02-formats/config.md)) |
 | M8 | 969469f | — |
-| M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48 | App Intents (MAC-INT-2) and Quick Look (MAC-QL-1) deferred ([12-macos-integration.md](12-macos-integration.md)) |
+| M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) built in the macOS wave, proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
 
 This table records the merges, not a rerun of each milestone's exit checks. The whole tree's
 proof for 0.4.0 is `./init.sh --app` at the release commit, with the pinned compiler

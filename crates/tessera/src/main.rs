@@ -42,6 +42,7 @@ mod scale;
 mod seams;
 #[cfg(test)]
 mod search_seams;
+mod services;
 mod shortcut_mapper;
 mod smart_highlight;
 mod spotlight;
@@ -301,6 +302,7 @@ fn main() -> anyhow::Result<()> {
         .detach();
 
         cli_server::start(app_state.clone(), cx);
+        services::start(app_state.clone(), cx);
         // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
         let shift = shift_held();
         let opening = open_in_new_window(paths, app_state, cx);
