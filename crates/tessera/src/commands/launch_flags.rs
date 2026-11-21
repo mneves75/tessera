@@ -62,7 +62,8 @@ pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut As
     };
     // The document flags act on the files the command line opens, and the loading time counts
     // their opening as Notepad++'s `loadCommandlineParams` (`Notepad_plus_Window.cpp:323-327`).
-    if line.position.is_some() || line.loading_time || line.export_function_list {
+    if line.position.is_some() || line.loading_time || line.export_function_list || line.quick_print
+    {
         wait_for_files(&line.files, front, cx).await;
     }
     front
@@ -125,6 +126,19 @@ pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut As
                 log::error!("-export=functionList: {error}");
             }
         }
+        end_launch(cx);
+        quit(cx);
+        return;
+    }
+    // NPPM_INTERNAL_PRNTANDQUIT (`NppBigSwitch.cpp:800-805`): Print Now, then File > Exit.
+    if line.quick_print {
+        front
+            .update(cx, |multi, _, cx| {
+                multi.workspace().clone().update(cx, |workspace, cx| {
+                    super::print::print_now_and_wait(workspace, cx)
+                })
+            })
+            .ok();
         end_launch(cx);
         quit(cx);
         return;
@@ -445,6 +459,34 @@ mod tests {
             std::fs::read_to_string(&out).expect("written"),
             r#"{"leaves":["zeta()","alpha()"],"nodes":[{"leaves":["move(self, dx)"],"name":"Point"}],"root":"shapes.py"}"#
         );
+        assert_eq!(super::QUITS.with(|quits| quits.take()), 1);
+    }
+
+    /// `-quickPrint` (`NppBigSwitch.cpp:800-805`): the launch's document goes to the printer
+    /// with no dialog, then the app quits.
+    #[gpui::test]
+    async fn quick_print_prints_the_file_then_quits(cx: &mut TestAppContext) {
+        let (_folder, path, _window, _buffer) =
+            crate::tests::one_document("a.txt", b"printed\n", cx).await;
+        let now = std::time::Instant::now();
+        let file = path.to_string_lossy().into_owned();
+        cx.update(|cx| super::init(&line(&["-quickPrint", &file]), now, cx));
+        let launched = cx.spawn(async move |mut cx| super::after_launch(now, now, &mut cx).await);
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if launched.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(launched.is_ready());
+        let jobs = super::super::print::PRINTED.with(|printed| printed.take());
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            (jobs[0].title.as_str(), jobs[0].show_dialog),
+            ("a.txt", false)
+        );
+        assert!(jobs[0].text.contains("printed"));
         assert_eq!(super::QUITS.with(|quits| quits.take()), 1);
     }
 
