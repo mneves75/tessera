@@ -127,3 +127,21 @@ fn copied_names_end_with_crlf() {
     assert_eq!(clipboard_text(["", "b.rs"]), "b.rs\r\n");
     assert_eq!(clipboard_text(Vec::<&str>::new()), "");
 }
+
+/// DL-KEY-2: Up and Down move to the row before or after the mark, clamped at the ends; with no
+/// mark shown, either takes the first row.
+#[test]
+fn arrow_keys_step_from_the_mark_and_stop_at_the_ends() {
+    let order = [10, 20, 30];
+    assert_eq!(npp_core::doc_list::step(&order, Some(20), true), Some(30));
+    assert_eq!(npp_core::doc_list::step(&order, Some(20), false), Some(10));
+    assert_eq!(npp_core::doc_list::step(&order, Some(30), true), Some(30));
+    assert_eq!(npp_core::doc_list::step(&order, Some(10), false), Some(10));
+    assert_eq!(npp_core::doc_list::step(&order, None, false), Some(10));
+    assert_eq!(
+        npp_core::doc_list::step(&order, Some(99), true),
+        Some(10),
+        "a folded mark"
+    );
+    assert_eq!(npp_core::doc_list::step::<i32>(&[], None, true), None);
+}

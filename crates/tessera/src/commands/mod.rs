@@ -27,6 +27,7 @@ pub(crate) mod representations;
 pub(crate) mod run;
 mod search;
 mod settings;
+mod switcher;
 mod symbols;
 mod sync;
 pub(crate) mod tab_colours;
@@ -168,6 +169,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (run::STAYS_IN, run::REACHES_OUT, run::run),
     (search::STAYS_IN, search::REACHES_OUT, search::run),
     (settings::STAYS_IN, settings::REACHES_OUT, settings::run),
+    (switcher::STAYS_IN, switcher::REACHES_OUT, switcher::run),
     (symbols::STAYS_IN, symbols::REACHES_OUT, symbols::run),
     (sync::STAYS_IN, sync::REACHES_OUT, sync::run),
     (
@@ -181,6 +183,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
 ];
 
 pub(crate) use edit::begin_select_mode;
+pub(crate) use instance::launch_is_new_instance;
 pub(crate) use macros::{after_command, before_command, macro_saved, play_saved_macro};
 pub(crate) use monitoring::monitored;
 #[cfg(test)]

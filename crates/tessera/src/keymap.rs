@@ -53,6 +53,9 @@ pub fn load(cx: &mut App) -> Vec<Shadowed> {
     // Running plugins' keys, after every other command's (PLUG-MENU-1).
     let plugins = crate::plugins::bindings(cx);
     cx.bind_keys(plugins);
+    // A docked panel's own keys, after every command's, so they win where the panel has the
+    // focus (PRJ-KEY-1).
+    cx.bind_keys(crate::panels::project::key_bindings());
     shadowed
 }
 
@@ -206,13 +209,14 @@ mod tests {
         (inner.modifiers, inner.key.clone())
     }
 
-    /// After `load`, the keymap is exactly the base layer and the defaults: none of Zed's own
-    /// bindings is left, and no binding is a multi-key chord.
+    /// After `load`, the keymap is exactly the base layer, the defaults and the Project panels'
+    /// keys: none of Zed's own bindings is left, and no binding is a multi-key chord.
     #[gpui::test]
     fn keymap_holds_no_zed_binding(cx: &mut TestAppContext) {
         crate::tests::real_app_state(cx);
         cx.update(|cx| {
-            let expected = base(cx).len() + defaults(cx).len();
+            let expected =
+                base(cx).len() + defaults(cx).len() + crate::panels::project::key_bindings().len();
             load(cx);
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();
@@ -258,7 +262,9 @@ mod tests {
                 );
                 let name = binding.action().name();
                 assert!(
-                    name == "tessera::NppCommand" || BASE.contains(&format!("\"{name}\"")),
+                    name == "tessera::NppCommand"
+                        || name.starts_with("project_tree::")
+                        || BASE.contains(&format!("\"{name}\"")),
                     "{name} is not Tessera's"
                 );
             }

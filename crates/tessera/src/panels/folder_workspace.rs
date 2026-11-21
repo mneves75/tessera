@@ -68,6 +68,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         toggle(workspace, window, cx);
     });
     cx.set_global(project_panel::ExtraMenu(Rc::new(extra_menu)));
+    cx.set_global(project_panel::EmptyAreaMenu(Rc::new(empty_area_menu)));
     let weak = cx.entity().downgrade();
     let catcher = cx.new(|_| FolderDrop {
         workspace: weak,
@@ -594,9 +595,18 @@ pub(crate) fn add_folder(
 /// A Notepad++ FileBrowser entry the vendored panel's menu lacks (07-panels, FAW-MENU-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Extra {
-    /// `IDM_FILEBROWSER_REMOVEALLROOTS` (fb:938-951): every root leaves the panel.
+    /// `IDM_FILEBROWSER_ADDROOT` (fb:959-969): asks for a folder and adds it as a root
+    /// (FAW-ROOT-1).
+    Add,
+    /// `IDM_FILEBROWSER_REMOVEALLROOTS` (fb:944-957): every root leaves the panel.
     RemoveAll,
-    /// `IDM_FILEBROWSER_FINDINFILES` (fb:927-932, `NPPM_LAUNCHFINDINFILESDLG`,
+    /// `IDM_FILEBROWSER_OPENINNPP` (fb:938-942, `openSelectFile`, :545-557): the file opens in
+    /// the editor when it is on disk.
+    Open,
+    /// `IDM_FILEBROWSER_COPYFILENAME` (fb:922-928): the file's name on the clipboard, as
+    /// `str2Clipboard` puts it, with no line end.
+    CopyFileName,
+    /// `IDM_FILEBROWSER_FINDINFILES` (fb:930-936, `NPPM_LAUNCHFINDINFILESDLG`,
     /// `NppBigSwitch.cpp:532-545`): the Find in Files dialog on the folder.
     FindInFiles,
     /// `IDM_FILEBROWSER_EXPLORERHERE` (fb:844-869): Finder selects the entry in its parent's
@@ -606,18 +616,18 @@ enum Extra {
     CmdHere,
 }
 
-/// The entries Notepad++'s root, folder and file menus add (`initPopupMenus`, fb:400-448),
-/// with their macOS labels: Remove All, which Notepad++ keeps in the empty area's menu
-/// (`_hGlobalMenu`), on a root's, since Zed's empty area opens the last root's menu; Find in
-/// Files on a folder; Explorer here and cmd here on every entry (PowerShell here has no macOS
-/// counterpart).
-fn extra_entries(is_root: bool, is_dir: bool) -> Vec<(&'static str, Extra)> {
+/// The entries Notepad++'s root, folder and file menus add to Zed's (`initPopupMenus`,
+/// fb:400-448), with their macOS labels: a file's Open and Copy File Name (Zed's Copy Path and
+/// Open in Default App stand for Copy path and Run by system), a folder's or root's Find in
+/// Files (Zed's Copy Path and Remove from Project stand for Copy path and Remove), and Explorer
+/// here and cmd here on every entry (PowerShell here has no macOS counterpart).
+fn extra_entries(is_dir: bool) -> Vec<(&'static str, Extra)> {
     let mut entries = Vec::new();
-    if is_root {
-        entries.push(("Remove All", Extra::RemoveAll));
-    }
     if is_dir {
         entries.push(("Find in Files...", Extra::FindInFiles));
+    } else {
+        entries.push(("Open", Extra::Open));
+        entries.push(("Copy File Name", Extra::CopyFileName));
     }
     entries.push(("Reveal in Finder", Extra::ExplorerHere));
     entries.push(("Open in Terminal", Extra::CmdHere));
@@ -625,15 +635,27 @@ fn extra_entries(is_root: bool, is_dir: bool) -> Vec<(&'static str, Extra)> {
 }
 
 /// The vendored panel's [`project_panel::ExtraMenu`]: [`extra_entries`] after a separator.
-fn extra_menu(menu: ContextMenu, path: &Path, is_root: bool, is_dir: bool) -> ContextMenu {
+fn extra_menu(menu: ContextMenu, path: &Path, _is_root: bool, is_dir: bool) -> ContextMenu {
     let mut menu = menu.separator();
-    for (label, extra) in extra_entries(is_root, is_dir) {
+    for (label, extra) in extra_entries(is_dir) {
         let path = path.to_path_buf();
         menu = menu.entry(label, None, move |window, cx| {
             run_extra(extra, &path, is_dir, window, cx)
         });
     }
     menu
+}
+
+/// The empty area's menu (`_hGlobalMenu`, fb:415-417), the one place Notepad++ shows Add and
+/// Remove All; the vendored panel's [`project_panel::EmptyAreaMenu`].
+fn empty_area_menu(menu: ContextMenu) -> ContextMenu {
+    [("Add", Extra::Add), ("Remove All", Extra::RemoveAll)]
+        .into_iter()
+        .fold(menu, |menu, (label, extra)| {
+            menu.entry(label, None, move |window, cx| {
+                run_extra(extra, Path::new(""), true, window, cx)
+            })
+        })
 }
 
 /// The workspace of `window`.
@@ -651,6 +673,7 @@ fn run_extra(extra: Extra, path: &Path, is_dir: bool, window: &mut Window, cx: &
         return;
     };
     match extra {
+        Extra::Add => workspace.update(cx, |_, cx| open_folder(window, cx)),
         Extra::RemoveAll => {
             let project = workspace.read(cx).project().clone();
             project.update(cx, |project, cx| {
@@ -679,6 +702,21 @@ fn run_extra(extra: Extra, path: &Path, is_dir: bool, window: &mut Window, cx: &
                 });
             }
         }
+        Extra::Open if path.is_file() => {
+            let path = path.to_path_buf();
+            workspace.update(cx, |workspace, cx| {
+                workspace
+                    .open_abs_path(path, OpenOptions::default(), window, cx)
+                    .detach_and_log_err(cx);
+            });
+        }
+        Extra::CopyFileName => {
+            if let Some(name) = path.file_name() {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    name.to_string_lossy().into_owned(),
+                ));
+            }
+        }
         // Revealed (`open -R`), a folder too: opening a folder that is a package (`x.app`,
         // `.pkg`, `.workflow`) would launch it (threat T1).
         Extra::ExplorerHere if path.exists() => crate::commands::run::host(cx).reveal(path, cx),
@@ -688,7 +726,7 @@ fn run_extra(extra: Extra, path: &Path, is_dir: bool, window: &mut Window, cx: &
                 crate::commands::run::host(cx).terminal(folder, cx);
             }
         }
-        Extra::ExplorerHere => {}
+        Extra::ExplorerHere | Extra::Open => {}
     }
 }
 
@@ -1996,33 +2034,106 @@ mod tests {
         }
     }
 
-    /// FAW-MENU-2: a root's menu adds Remove All, a folder's Find in Files, every entry's
-    /// Explorer here and cmd here as Reveal in Finder and Open in Terminal (fb:400-448).
+    /// FAW-MENU-2: a folder's or root's menu adds Find in Files, a file's Open and Copy File
+    /// Name, every entry's Explorer here and cmd here as Reveal in Finder and Open in Terminal
+    /// (fb:400-448); Remove All is on no entry's menu.
     #[test]
     fn notepad_plus_plus_entries_follow_the_entry_kind() {
-        let labels = |root, dir| {
-            extra_entries(root, dir)
+        let labels = |dir| {
+            extra_entries(dir)
                 .into_iter()
                 .map(|(label, _)| label)
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            labels(true, true),
+            labels(true),
+            ["Find in Files...", "Reveal in Finder", "Open in Terminal"]
+        );
+        assert_eq!(
+            labels(false),
             [
-                "Remove All",
-                "Find in Files...",
+                "Open",
+                "Copy File Name",
                 "Reveal in Finder",
                 "Open in Terminal"
             ]
         );
-        assert_eq!(
-            labels(false, true),
-            ["Find in Files...", "Reveal in Finder", "Open in Terminal"]
-        );
-        assert_eq!(
-            labels(false, false),
-            ["Reveal in Finder", "Open in Terminal"]
-        );
+    }
+
+    /// FAW-MENU-2: the empty area's menu is Notepad++'s `_hGlobalMenu`, Add and Remove All
+    /// (fb:415-417), not the last root's; a root's menu has neither, nor Zed's Add Folders to
+    /// Project, but keeps Remove from Project; a file's has Open and Copy File Name.
+    #[gpui::test]
+    async fn the_empty_area_has_add_and_remove_all_and_a_root_neither(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("root");
+        let kept = root.join("kept.txt");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(&kept, "kept\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &kept).await;
+        let cx = &mut cx;
+        let menu = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            [
+                "Add",
+                "Remove All",
+                "Add Folders to Project…",
+                "Remove from Project",
+                "Open",
+                "Copy File Name",
+                "Copy Path",
+            ]
+            .into_iter()
+            .filter(|label| {
+                cx.debug_bounds(format!("MENU_ITEM-{label}").leak())
+                    .is_some()
+            })
+            .collect::<Vec<_>>()
+        };
+
+        let blank = cx
+            .debug_bounds("project-panel-blank-area")
+            .expect("the empty area is drawn")
+            .center();
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(blank, gpui::MouseButton::Right, none);
+        cx.simulate_mouse_up(blank, gpui::MouseButton::Right, none);
+        cx.run_until_parked();
+        assert_eq!(menu(cx), ["Add", "Remove All"]);
+        cx.update(|window, cx| window.dispatch_action(Box::new(menu::Cancel), cx));
+        cx.run_until_parked();
+
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FolderPanel>(cx))
+            .expect("the panel is registered");
+        let inner = panel.read_with(cx, |p, _| p.inner().clone());
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        for (path, expected) in [
+            (&root, &["Remove from Project", "Copy Path"][..]),
+            (&kept, &["Open", "Copy File Name", "Copy Path"][..]),
+        ] {
+            let at = project
+                .read_with(cx, |p, cx| p.find_project_path(path, cx))
+                .expect("listed");
+            inner.update_in(cx, |inner, window, cx| {
+                inner.select_path_for_test(at, cx);
+                window.focus(&inner.focus_handle(cx), cx);
+            });
+            cx.update(|window, cx| {
+                window.dispatch_action(Box::new(project_panel::OpenContextMenu), cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(menu(cx), expected, "{}", path.display());
+            cx.update(|window, cx| window.dispatch_action(Box::new(menu::Cancel), cx));
+            cx.run_until_parked();
+        }
     }
 
     /// FAW-MENU-2: cmd here opens Terminal at a file's folder, Explorer here reveals a folder,
@@ -2070,6 +2181,33 @@ mod tests {
         assert!(host.opened.borrow().is_empty(), "no open of any kind");
         assert!(host.viewed.borrow().is_empty(), "no open of any kind");
         assert_eq!(host.terminals.borrow().len(), 1);
+
+        // Copy File Name puts the name alone, with no line end (`str2Clipboard`, fb:922-928);
+        // Open opens the file, and does nothing for one gone from disk (fb:545-557).
+        cx.update(|window, cx| run_extra(Extra::CopyFileName, &kept, false, window, cx));
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("kept.txt"));
+        let items =
+            |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |w, cx| w.items(cx).count());
+        let before = items(cx);
+        cx.update(|window, cx| run_extra(Extra::Open, &gone, false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(items(cx), before, "a path gone from disk opens nothing");
+        cx.update(|window, cx| run_extra(Extra::Open, &kept, false, window, cx));
+        let mut opened = None;
+        for _ in 0..200 {
+            cx.run_until_parked();
+            opened = workspace.read_with(cx, |w, cx| {
+                let editor = w.active_item_as::<editor::Editor>(cx)?;
+                let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+                Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+            });
+            if opened.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(opened.as_ref(), Some(&kept));
 
         cx.update(|window, cx| run_extra(Extra::FindInFiles, &root, true, window, cx));
         cx.run_until_parked();

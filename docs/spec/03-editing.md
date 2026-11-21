@@ -679,6 +679,90 @@ it first could lose it if the launch failed. The confirmation is to come over M9
 Tests: `a_new_instance_starts_on_the_document`,
 `an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
 
+## Multi-instance setting (VIEW-INST-2)
+
+Preferences › Multi-Instance & Date's choice, `<GUIConfig name="multiInst" setting>` (0
+mono-instance, 1 "Open session in a new instance", 2 "Always in multi-instance mode";
+`Parameters.cpp:6948-6951`, `MISC/Common/NppConstants.h:214-219`):
+
+- 2 makes every launch an instance of its own (`winmain.cpp:841-849`): it never hands its files
+  to the running instance (`:871`), and only the first instance remembers the session.
+- 1 and 2: Load Session, and opening a session file (`doOpen`, `NppIO.cpp:332-336`), start a new
+  instance with `-multiInst -nosession -openSession <file>` unless this instance is empty, one
+  clean untitled tab per view (`fileLoadSession`, `NppIO.cpp:2880-2901`). Under 1 a session
+  loaded into an empty instance is also written back at exit (`:2912-2913`,
+  `NppBigSwitch.cpp:3046-3048`).
+
+Tessera is one process, and a window stands for an instance, as Open in New Instance's `-multiInst`
+makes a window when the CLI hands it on (MAC-CLI-1). So under 2 a Finder open (`main.rs`'s
+`open_in_front_window`) and a command-line open (`cli_server.rs`) make a new window, and that
+open does not change the running app's `-nosession`; a session file named that way loads in a
+new window. Under 1 and 2 Load Session and opening a session file load it in a new window when
+this one is not empty (`commands::file::load_session_in_new_window`). Deviations: the one process
+writes one `session.xml` from every window, where Notepad++'s later instances write none, and the
+write-back of a session loaded into an empty instance under 1 is not done. Tests:
+`commands::instance::tests::a_finder_open_makes_a_window_when_always_multi_instance`,
+`commands::file::tests::load_session_opens_a_new_window_under_multi_instance`, npp_core's
+`the_setting_decides_where_launches_and_sessions_open`.
+
+## Window position (VIEW-POS-1)
+
+`<GUIConfig name="AppPosition" x y width height isMaximized>` (`Parameters.cpp:6441-6470`, an
+all-or-nothing group for the four numbers; written at `:7775-7784`; defaults `0 0 1024 700`,
+`Parameters.h:751`):
+
+- The main window opens at that frame, maximized when `isMaximized="yes"`
+  (`Notepad_plus_Window.cpp:135-153`, `:201`).
+- Notepad++ checks no screen itself. It hands the frame to `SetWindowPlacement`, which "will take
+  care of situations, where saved position was in no longer available monitor" (`:152`). Windows
+  moves a frame only when it would be completely off the screen, onto the nearest monitor.
+- At exit `saveGUIParams` takes the window's normal frame (`GetWindowPlacement`'s
+  `rcNormalPosition`, kept while maximized) and whether it is maximized
+  (`Notepad_plus.cpp:995-1003`).
+
+Tessera (`app_position.rs`, `npp_core::app_position`): before the first window opens,
+AppPosition becomes the bounds Zed opens a window at when it has none of its own (Zed's
+`default_window_bounds` record), so only the first window takes it, as only Notepad++'s main
+window does; later windows keep Zed's rule, the last bounds a window had. A frame overlapping
+no part of the primary display's visible area moves into it, cut to its size. The exit write
+takes the front window's normal frame and whether it is maximized or full screen, as the window
+last stood, also after it closed. Adaptations: the numbers are macOS points from the top left of
+the window's display, not Windows virtual-screen pixels, and the window opens on the primary
+display, since AppPosition names no display. Notepad++'s `-x`/`-y` launch options are not read.
+Tests: `app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`,
+npp_core's `app_position_is_read_and_written`, `a_frame_off_every_screen_moves_to_the_nearest`.
+
+## Document switcher (VIEW-SWITCH-1)
+
+Switch to Next Document and Switch to Previous Document, Ctrl+Tab and Ctrl+Shift+Tab
+(`IDC_NEXT_DOC`, `IDC_PREV_DOC`, `Parameters.cpp:356-357`; `NppCommands.cpp:4037-4068`), do
+nothing with one tab in the visible views. Preferences' "Enable document switcher" (`TaskList`)
+and "Enable MRU behaviour" (`MRU`, both on by default, `Parameters.cpp:6301-6308`) decide:
+
+- `TaskList` off: `activateNextDoc` (`Notepad_plus.cpp:4397-4422`) activates the current view's
+  next or previous tab; past its end the other view's first tab when that view is visible, before
+  its start the other view's last, otherwise it wraps in the view.
+- `TaskList` on: the document switcher (`TaskListDlg`) lists the current view's tabs, then the
+  other view's (`getTaskListInfo`, `Notepad_plus.cpp:6018-6042`). With `MRU` they are sorted by
+  last use, most recent first, and the current row is the first; without it the current row is
+  the active tab (`NppBigSwitch.cpp:1322-1362`). The list opens one row past the current one, or
+  before it for Ctrl+Shift+Tab, wrapping (`TaskListDlg.cpp:82-88`). While Ctrl is held, Tab and
+  Shift+Tab move the selection (`TaskList.cpp:279-289`); releasing Ctrl activates the selected row
+  (`:239-244`, `TaskListDlg.cpp:194-201`), as a click does; Escape dismisses it.
+- `MRU` also decides which tab a close activates (CLOSE rule 5).
+
+Tessera (`commands/switcher.rs`, `npp_core::doc_switch`): the chord is ⌃Tab, since ⌘Tab is the
+app switcher (CMD-MAC-2). The current view is the active pane, the other views the window's other
+panes; last use is Zed's pane activation history, one counter for every pane. The switcher is a
+modal list of full paths (the untitled tab's name otherwise) with `*` on unsaved ones; releasing
+⌃ and ⌘ picks, ↑ and ↓ move, Return picks, and the window losing focus dismisses it, as
+Notepad++ dismisses it on activation. Zed's own `tab_switcher` was not used: it is a fuzzy picker
+in last-use order only, one pane or all panes merged by path, with no tab-order mode. `MRU` sets
+Zed's `tabs.activate_on_close` (`history`, or `neighbour` when off). Tests:
+`commands::switcher::tests::the_task_list_opens_in_mru_order_and_picks`,
+`without_the_task_list_ctrl_tab_goes_to_the_next_tab`, `preferences::tests::mru_chooses_the_tab_a_close_activates`,
+npp_core's `next_doc_crosses_into_the_other_view`, `the_switcher_lists_both_views_in_tab_or_mru_order`.
+
 ## Synchronized views (VIEW-SYNC-1)
 
 View › Synchronize Vertical Scrolling and Synchronize Horizontal Scrolling (`IDM_VIEW_SYNSCROLLV`,
@@ -1018,16 +1102,22 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   (EditView.cxx:446-616) with Notepad++'s defaults (no wrap visual flags, `LINEWRAP_ALIGNED` so
   `SC_WRAPINDENT_SAME`): a line wraps only when the width does not exceed it; a character fits
   only when it ends before the width; the break goes back to the start of the last word after a
-  space (C0 controls count as spaces), the spaces staying on the line before; a word with no such
+  space (C0 controls count as spaces), the spaces staying on the line before, or to where the
+  lexer's style changes, whichever comes last (`styles[pos - 1] != styles[pos]`,
+  PositionCache.cxx:372-375, under any wrap mode but `SC_WRAP_WHITESPACE`); a word with no such
   break is cut where it overflows (Scintilla does not keep it whole); continuation sublines are
   narrowed by the line's indentation unless that leaves under 15 columns. Each EOL makes a new line
   laid out in turn (Editor.cxx:1819), so a subline is wrapped again on its own.
+- The styles are the ones the document's Lexilla lexer gives each byte (`highlight::styles`,
+  styled first as far as the lines' end); a document with no current mirror splits as unstyled
+  text. A subline keeps the styles its bytes had before any EOL went in, where Scintilla styles
+  the inserted EOLs again before laying the next line out.
 - Differences: widths count one column per character and a tab to its stop, as a monospaced font
-  would (CJK glyphs that take two columns count one); no break at a lexer style boundary
-  (PositionCache.cxx:373), since Tessera has no Scintilla lexer, so code may split elsewhere than
-  in Notepad++; the 20-pixel width floor and the combining-character step back are not ported.
-- Tests: `split.rs` (hand-derived from `WrapLine`, and `an_edge_sets_the_width_to_its_last_column`),
-  `split_lines_wraps_at_the_editor_s_width` and `split_lines_wraps_at_the_edge`.
+  would (CJK glyphs that take two columns count one); the 20-pixel width floor and the
+  combining-character step back are not ported.
+- Tests: `split.rs` (hand-derived from `WrapLine`, `a_style_change_is_a_break` and
+  `an_edge_sets_the_width_to_its_last_column`), `split_lines_wraps_at_the_editor_s_width`,
+  `split_lines_wraps_at_the_edge` and `split_lines_breaks_at_a_style_change`.
 
 ## Clickable links (EDIT-URL-1)
 

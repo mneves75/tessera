@@ -2,6 +2,7 @@
 
 mod agent;
 mod ai_panel;
+mod app_position;
 mod autocomplete;
 mod chars_in_range;
 mod cli_server;
@@ -309,6 +310,8 @@ fn main() -> anyhow::Result<()> {
         services::start(app_state.clone(), cx);
         // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
         let shift = shift_held();
+        // VIEW-POS-1: AppPosition, before the first window.
+        app_position::init(cx);
         let opening = open_in_new_window_with(paths, command_line.recursive, app_state, cx);
         cx.spawn(async move |cx| {
             match opening.await {
@@ -515,7 +518,9 @@ fn open_in_front_window(paths: Vec<PathBuf>, app_state: Arc<AppState>, cx: &mut 
     let front: Option<WindowHandle<MultiWorkspace>> = cx
         .windows()
         .into_iter()
-        .find_map(|window| window.downcast::<MultiWorkspace>());
+        .find_map(|window| window.downcast::<MultiWorkspace>())
+        // VIEW-INST-2: "Always in multi-instance mode" opens a new window.
+        .filter(|_| !commands::launch_is_new_instance(cx));
     if let Some(window) = front {
         let opened = window.update(cx, |multi_workspace, window, cx| {
             multi_workspace.workspace().update(cx, |workspace, cx| {

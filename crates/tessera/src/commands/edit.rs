@@ -279,7 +279,17 @@ fn perform(
                     )
                 });
             match edge.or_else(|| editor.read(cx).visible_column_count()) {
-                Some(width) => split_lines(&doc, width),
+                Some(width) => {
+                    // The lexer's styles, where the document has a Notepad++ lexer
+                    // (PositionCache.cxx:373).
+                    let (first, last) = doc.selection_lines();
+                    let range = doc.start(first)..doc.end(last);
+                    let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+                    let styles = buffer
+                        .and_then(|buffer| crate::highlight::styles(&buffer, range, cx))
+                        .unwrap_or_default();
+                    split_lines(&doc, &styles, width)
+                }
                 None => None,
             }
         }
@@ -2616,15 +2626,16 @@ fn remove_empty_lines(doc: &Doc, with_blanks: bool) -> Option<Change> {
 
 /// IDM_EDIT_SPLIT_LINES (NppCommands.cpp:2104-2131): with one selection, its whole lines are
 /// selected, caret at the end (`SCI_SETSELECTION(caretPos, anchorPos)`), and `SCI_LINESSPLIT`
-/// puts an EOL where each line wraps at `width` columns (`npp_core::split`, EDIT-SPLIT-1). The
+/// puts an EOL where each line wraps at `width` columns, `styles` being the lines' lexer styles
+/// (`npp_core::split`, EDIT-SPLIT-1). The
 /// EOLs go before the caret, so it moves on; the anchor stays at the first line's start.
-fn split_lines(doc: &Doc, width: f64) -> Option<Change> {
+fn split_lines(doc: &Doc, styles: &[u8], width: f64) -> Option<Change> {
     if doc.sels.len() != 1 {
         return None;
     }
     let (first, last) = doc.selection_lines();
     let (start, end) = (doc.start(first), doc.end(last));
-    let points = npp_core::split::split_points(&doc.text[start..end], width, doc.tab);
+    let points = npp_core::split::split_points(&doc.text[start..end], styles, width, doc.tab);
     let edits: Vec<_> = points
         .iter()
         .map(|&at| (start + at..start + at, "\n".to_string()))
@@ -4570,6 +4581,41 @@ pub(super) mod tests {
         set_marked(&editor, &format!("ˇ{line}"), cx);
         send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
         assert_eq!(marked(&editor, cx), format!("«{line}ˇ»"));
+    }
+
+    /// PositionCache.cxx:372-375 (EDIT-SPLIT-1): in a document with a lexer a line also breaks
+    /// where the style changes, here after C++'s `(` before its string, where unstyled text is
+    /// cut at the edge.
+    #[gpui::test]
+    async fn split_lines_breaks_at_a_style_change(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("ScintillaPrimaryView", Some("edgeMultiColumnPos"), "9"));
+        });
+        let line = "ˇaaaa(\"bbbbbbbb\")";
+        set_marked(&editor, line, cx);
+        send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
+        assert_eq!(marked(&editor, cx), "«aaaa(\"bbb\nbbbbb\")ˇ»", "unstyled");
+        set_marked(&editor, line, cx);
+        cx.update(|_, cx| {
+            let buffer = editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("one buffer");
+            crate::highlight::set_language(
+                &buffer,
+                npp_core::formats::langs::LangType::Cpp,
+                "",
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
+        assert_eq!(marked(&editor, cx), "«aaaa(\n\"bbbbbbbb\n\")ˇ»");
     }
 
     /// A decimal sort that meets a key it cannot read says which line, one-based in the document,
