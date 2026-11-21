@@ -106,6 +106,7 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             new_window,
             wait,
             no_session,
+            opening: _,
         } => {
             // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files
             // (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`.
@@ -438,6 +439,7 @@ mod tests {
             new_window: false,
             wait: false,
             no_session: false,
+            opening: Default::default(),
         }
     }
 
@@ -489,6 +491,7 @@ mod tests {
                 new_window: false,
                 wait: false,
                 no_session: false,
+                opening: Default::default(),
             },
             cx,
         )
@@ -584,6 +587,7 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
+                opening: Default::default(),
             },
             cx,
         )
@@ -969,6 +973,7 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
+                opening: Default::default(),
             },
             cx,
         )
@@ -1009,6 +1014,7 @@ mod tests {
                 new_window: true,
                 wait: false,
                 no_session: false,
+                opening: Default::default(),
             },
             cx,
         )

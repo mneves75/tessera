@@ -33,6 +33,9 @@ pub enum Request {
         wait: bool,
         /// `-nosession`: the running app takes this launch's value (`NppBigSwitch.cpp:941`).
         no_session: bool,
+        /// How the paths open.
+        #[serde(default)]
+        opening: Opening,
     },
     /// The open documents, front window first.
     List,
@@ -42,6 +45,51 @@ pub enum Request {
     Run { command: String },
     /// The text of an open document, as the editor holds it; never read from disk.
     Text { path: PathBuf },
+}
+
+/// The flags of how files open that `COPYDATA_PARAMS` gives a running Notepad++
+/// (`CmdLineParamsDTO`, `Parameters.h:223-259`), read by `loadCommandlineParams`
+/// (`Notepad_plus.cpp:7098-7206`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Opening {
+    /// `-r` (`winmain.cpp:352, 738`): a wildcard matches in sub-folders too.
+    pub recursive: bool,
+    /// `-openFoldersAsWorkspace` (`winmain.cpp:356, 739`).
+    pub folders_as_workspace: bool,
+    /// `-openSession` (`winmain.cpp:351, 737`): the one path is a session file.
+    pub session: bool,
+    /// `-udl=<name>` (`winmain.cpp:359, 792-804`).
+    pub udl: Option<String>,
+    /// `-monitor` (`winmain.cpp:361, 740`).
+    pub monitor: bool,
+}
+
+/// The flags only a starting Notepad++ reads (`Notepad_plus_Window.cpp:94-95, 177-178`), which
+/// `COPYDATA_PARAMS` does not carry: they go to the app the CLI starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes {
+    /// `-fullReadOnly` (`winmain.cpp:343, 731`).
+    pub full_read_only: bool,
+    /// `-fullReadOnlySavingForbidden` (`winmain.cpp:344, 732`).
+    pub full_read_only_saving_forbidden: bool,
+    /// `-monitoringMode` (`winmain.cpp:362, 741`).
+    pub monitoring_mode: bool,
+}
+
+impl Modes {
+    fn args(self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.full_read_only, "-fullReadOnly"),
+            (
+                self.full_read_only_saving_forbidden,
+                "-fullReadOnlySavingForbidden",
+            ),
+            (self.monitoring_mode, "-monitoringMode"),
+        ]
+        .into_iter()
+        .filter_map(|(on, flag)| on.then_some(flag))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +118,8 @@ impl Reply {
 
 pub const USAGE: &str =
     "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-lLANG] [-ro] [-multiInst] [-nosession]
+         [-r] [-udl=NAME] [-monitor] [-openSession] [-openFoldersAsWorkspace]
+         [-fullReadOnly] [-fullReadOnlySavingForbidden] [-monitoringMode] [-z ARG REST...]
        tessera list
        tessera goto <line> [col]
        tessera run <IDM_* name or id>
@@ -90,6 +140,8 @@ pub struct Launch {
     /// saves it at exit (`Notepad_plus_Window.cpp:93, 185`; `NppBigSwitch.cpp:3040`). A running
     /// app takes it from the open request instead (`Request::Open::no_session`, MAC-CLI-1).
     pub no_session: bool,
+    /// Passed on to the started app; a running one never reads them.
+    pub modes: Modes,
 }
 
 /// How the CLI at `me` starts the app (`app` is `TESSERA_APP`): that program, else the bundle the
@@ -109,7 +161,7 @@ pub fn start_command(
         (None, Some(bundle)) => {
             let mut open = Command::new("/usr/bin/open");
             open.arg("-g").arg("-a").arg(bundle);
-            if launch.no_session {
+            if launch.no_session || launch.modes.args().next().is_some() {
                 open.arg("--args");
             }
             open
@@ -119,6 +171,7 @@ pub fn start_command(
     if launch.no_session {
         command.arg("-nosession");
     }
+    command.args(launch.modes.args());
     command
 }
 
@@ -173,7 +226,9 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
     let (mut line, mut column, mut language) = (None, None, None);
     let (mut read_only, mut new_window) = (false, false);
     let mut launch = Launch::default();
+    let mut opening = Opening::default();
     let mut paths = Vec::new();
+    let args = notepad_style(args.to_vec());
     let mut args = args.iter().peekable();
     let mut switches = true;
     while let Some(arg) = args.next() {
@@ -181,11 +236,31 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             paths.push(absolute(arg, cwd));
             continue;
         }
+        if let Some(name) = arg.strip_prefix("-udl=") {
+            // winmain.cpp:792-804: the first one, its enclosing quotes stripped.
+            if opening.udl.is_none() {
+                let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
+                let name = if quoted {
+                    &name[1..name.len() - 1]
+                } else {
+                    name
+                };
+                opening.udl = Some(name.to_owned());
+            }
+            continue;
+        }
         match arg.as_str() {
             "--" => switches = false,
             "-multiInst" => new_window = true,
             "-ro" => read_only = true,
             "-nosession" => launch.no_session = true,
+            "-r" => opening.recursive = true,
+            "-openFoldersAsWorkspace" => opening.folders_as_workspace = true,
+            "-openSession" => opening.session = true,
+            "-monitor" => opening.monitor = true,
+            "-fullReadOnly" => launch.modes.full_read_only = true,
+            "-fullReadOnlySavingForbidden" => launch.modes.full_read_only_saving_forbidden = true,
+            "-monitoringMode" => launch.modes.monitoring_mode = true,
             _ => {
                 let (flag, value) = arg[1..].split_at(1);
                 let value = match (value.is_empty(), args.peek()) {
@@ -216,9 +291,33 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             new_window,
             wait,
             no_session: launch.no_session,
+            opening,
         },
         launch,
     ))
+}
+
+/// Notepad++'s rewrite before it reads a flag, as `npp_core::command_line::notepad_style` makes
+/// it for the app (this crate does not link `npp_core`): `-z` and its argument go and the rest is
+/// one file name (`winmain.cpp:103-200, 386-400`); with `-notepadStyleCmdline`, `/p` and `/P` are
+/// `-quickPrint` (`:203-214`).
+fn notepad_style(mut args: Vec<String>) -> Vec<String> {
+    if let Some(at) = args.iter().position(|arg| arg == "-z") {
+        let rest = args.split_off(at);
+        let tail = rest.get(2..).unwrap_or_default();
+        if !tail.is_empty() {
+            args.push(tail.join(" "));
+        }
+    }
+    if let Some(at) = args.iter().position(|arg| arg == "-notepadStyleCmdline") {
+        args.remove(at);
+        for arg in &mut args {
+            if arg == "/p" || arg == "/P" {
+                *arg = "-quickPrint".into();
+            }
+        }
+    }
+    args
 }
 
 fn number(arg: Option<&String>, error: &str) -> Result<u32, String> {
@@ -635,6 +734,7 @@ mod tests {
                 new_window: true,
                 wait: false,
                 no_session: true,
+                opening: Opening::default(),
             }
         );
     }
@@ -652,11 +752,17 @@ mod tests {
     fn nosession_is_a_launch_option() {
         assert_eq!(
             launch(&["a.txt", "-nosession"]),
-            Launch { no_session: true }
+            Launch {
+                no_session: true,
+                ..Launch::default()
+            }
         );
         assert_eq!(
             launch(&["wait", "-nosession", "a"]),
-            Launch { no_session: true }
+            Launch {
+                no_session: true,
+                ..Launch::default()
+            }
         );
         assert_eq!(launch(&["a.txt"]), Launch::default());
         assert_eq!(launch(&["--", "-nosession"]), Launch::default());
@@ -674,7 +780,10 @@ mod tests {
                 .map(|w| w.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         };
-        let quiet = Launch { no_session: true };
+        let quiet = Launch {
+            no_session: true,
+            ..Launch::default()
+        };
         let cli = Path::new("/A/Tessera.app/Contents/MacOS/tessera-cli");
         assert_eq!(
             words(&start_command(quiet, cli, None)),
@@ -706,6 +815,70 @@ mod tests {
         );
     }
 
+    /// How files open: what `COPYDATA_PARAMS` carries to a running app (`CmdLineParamsDTO`,
+    /// `Parameters.h:223-259`) goes in the request; what only a starting app reads
+    /// (`Notepad_plus_Window.cpp:94-95, 177-178`) goes to the app the CLI starts; `-z` keeps the
+    /// rest as one file (`winmain.cpp:103-200, 386-400`).
+    #[test]
+    fn the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them() {
+        let Request::Open { paths, opening, .. } = parsed(&[
+            "-r",
+            "-openFoldersAsWorkspace",
+            "-openSession",
+            "-udl=\"My Lang\"",
+            "-monitor",
+            "-fullReadOnly",
+            "-fullReadOnlySavingForbidden",
+            "-monitoringMode",
+            "-notepadStyleCmdline",
+            "-z",
+            "/Applications/TextEdit.app",
+            "my",
+            "file.txt",
+        ]) else {
+            panic!("open")
+        };
+        assert_eq!(paths, vec![PathBuf::from("/work/my file.txt")]);
+        assert_eq!(
+            opening,
+            Opening {
+                recursive: true,
+                folders_as_workspace: true,
+                session: true,
+                udl: Some("My Lang".into()),
+                monitor: true,
+            }
+        );
+        let started = launch(&[
+            "-fullReadOnly",
+            "-fullReadOnlySavingForbidden",
+            "-monitoringMode",
+            "a",
+        ]);
+        assert_eq!(
+            started.modes,
+            Modes {
+                full_read_only: true,
+                full_read_only_saving_forbidden: true,
+                monitoring_mode: true,
+            }
+        );
+        let cli = Path::new("/build/debug/tessera-cli");
+        let command = start_command(started, cli, None);
+        let words: Vec<_> = command
+            .get_args()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "-fullReadOnly",
+                "-fullReadOnlySavingForbidden",
+                "-monitoringMode"
+            ]
+        );
+    }
+
     #[test]
     fn open_takes_a_line_and_column_apart_and_wait_waits() {
         assert_eq!(
@@ -719,6 +892,7 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
+                opening: Opening::default(),
             }
         );
     }
