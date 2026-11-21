@@ -77,10 +77,15 @@ sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
 printf 'APPL????' > "$staging/Contents/PkgInfo"
 # Resource forks and Finder info break codesign.
 xattr -cr "$staging"
+# The Quick Look preview and the App Intents extension (MAC-QL-1, MAC-INT-2), built with swiftc
+# and signed with their sandbox entitlements; nothing registers them here.
+TESSERA_SIGN_ARGS="${(F)sign_args}" "$repo/tools/build_apple.sh" "$staging/Contents" \
+	"$version" "$build_number" "$root/apple"
 # A nested executable is signed before the bundle that seals it.
 codesign "${sign_args[@]}" "$staging/Contents/MacOS/tessera-cli"
 codesign "${sign_args[@]}" "$staging"
-codesign --verify --strict "$staging"
+codesign --verify --deep --strict "$staging"
+python3 -I "$repo/tools/check_bundle.py" "$staging"
 rm -rf -- "$built"
 mv "$staging" "$built"
 print "built $built"

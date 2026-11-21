@@ -110,6 +110,7 @@ check vendor-zed     python3 -I tools/vendor_zed.py --check
 check vendor-zed-test python3 -I tools/vendor_zed_test.py
 check sign-args      ./build.sh --print-sign-args
 check scripts        python3 -I tests/scripts_test.py
+check apple-tests    tools/apple_tests.sh
 check diff-check     git diff --check
 if (( with_app )); then
 	check app        ./build.sh

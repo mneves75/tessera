@@ -64,6 +64,29 @@
 			</array>
 		</dict>
 	</array>
+	<!-- MAC-QL-1: a saved Notepad++ session, imported (never exported or owned, MAC-DOC-1) so
+	     the Quick Look extension in Contents/PlugIns can preview it. Notepad++ has no type of its
+	     own; `.session` is the extension previewed; another sessionExt is not. -->
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.xml</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Notepad++ Session</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.mneves.tessera.npp-session</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>session</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>

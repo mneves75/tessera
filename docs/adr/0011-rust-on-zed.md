@@ -55,12 +55,13 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   picks in its save panel, and only there; an entry already at that place is replaced only after
   the user answers Replace, and a folder never (MAC-CLI-1). Nothing is linked at launch or
   without the panel.
-- **Not taken: system registration (2026-11-21).** Tessera registers nothing with Launch
-  Services or PlugInKit itself, and no test does. The Quick Look extension (MAC-QL-1) and the
-  App Intents (MAC-INT-2) both build here with `swiftc`, but proving that they work needs the
-  built bundle registered (`lsregister`, `pluginkit -a`) and, for intents, a shortcut in the
-  user's library: changes to the user's system databases outside the repository, which wait for
-  the owner's approval. Both stay deferred until then (12-macos-integration).
+- **App extensions and the text service (macOS wave, 2026-11-21).** The bundle carries a Quick
+  Look preview (MAC-QL-1) and an App Intents extension (MAC-INT-2), both sandboxed, and declares
+  the "New Tessera Document with Selection" service (MAC-SVC-1). The system registers them when
+  Launch Services registers the installed app; Tessera, `build.sh` and the tests run neither
+  `lsregister` nor `pluginkit`. The preview reads only the session file Quick Look hands it. An
+  intent starts nothing but Tessera: Launch Services opening the given files in it, or the
+  service, whose text opens as an untitled document. None reaches the network or writes a file.
 - **Where state lives.** `~/Library/Application Support/Tessera/` keeps the Notepad++ file tree
   (01-architecture). Zed's own state (its settings file, keymap file, SQLite database, logs) goes in
   `~/Library/Application Support/Tessera/zed/` through `paths::set_custom_data_dir`, called before
