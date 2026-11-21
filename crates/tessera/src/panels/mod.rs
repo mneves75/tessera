@@ -325,17 +325,13 @@ mod launch_tests {
                     })
                 })
                 .expect("window");
-            assert_eq!(shown(&workspace, cx).0, true);
+            assert!(shown(&workspace, cx).0);
             let quitting = cx.update(crate::lifecycle::quit);
             cx.run_until_parked();
             assert!(quitting.await, "nothing to ask");
 
             let next = new_window(paths, app_state.clone(), cx).await;
-            assert_eq!(
-                shown(&next, cx).0,
-                false,
-                "config.xml records no open panel"
-            );
+            assert!(!shown(&next, cx).0, "config.xml records no open panel");
         }
     }
 }

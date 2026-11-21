@@ -2988,7 +2988,7 @@ mod tests {
         let cx = &mut vcx;
         // Panels 1 and 2 share the left dock, which shows one panel: both were launched.
         assert_eq!(
-            workspace.read_with(cx, |w, cx| projects_shown(w, cx)),
+            workspace.read_with(cx, projects_shown),
             [false, true, false]
         );
 
