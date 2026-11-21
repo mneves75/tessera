@@ -218,26 +218,23 @@ mod tests {
         assert_eq!(super::points(px(f32::NAN)), 0);
     }
 
-    /// Zed's key-value store is one per process, so the tests that write its first-window
-    /// bounds take turns.
-    /// A blocking lock: each gpui test runs its own executor on its own thread, whose scheduler
-    /// forbids parking on an async one.
-    static FIRST_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// A store of Zed's state for this test alone. Without one every test app shares one
+    /// (`AppDatabase::global`'s fallback), and any test's window records its bounds as Zed's
+    /// first-window bounds (`Workspace::save_window_bounds`), which a window of another test
+    /// reads and writes back, so AppPosition's record could be overwritten between its write
+    /// and the window that reads it.
+    fn own_store(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    }
 
     /// `Notepad_plus_Window.cpp:129-153`: the first window opens at AppPosition's frame;
     /// `Notepad_plus.cpp:995-1003`: the exit write takes the frame the window last had. Both are
     /// the outer frame, `rcNormalPosition`: the content opens a title bar shorter, and the write
     /// adds the title bar back, so an unchanged window writes AppPosition's own numbers.
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the turn lasts the whole test, on its own thread"
-    )]
     #[gpui::test]
     async fn the_first_window_opens_at_app_position_and_quit_writes_it(cx: &mut TestAppContext) {
-        let _turn = FIRST_WINDOW
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let app_state = crate::tests::real_app_state(cx);
+        own_store(cx);
         let saved = AppPosition {
             x: 50,
             y: 60,
@@ -289,16 +286,10 @@ mod tests {
     /// `Notepad_plus_Window.cpp:129-131, 198-199`: `-x` and `-y` beat AppPosition, so the first
     /// window opens at that point with AppPosition's size, never maximized (`SW_SHOW`, not
     /// `SW_MAXIMIZE`); `Notepad_plus.cpp:995-1003`: quit writes that placement back.
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the turn lasts the whole test, on its own thread"
-    )]
     #[gpui::test]
     async fn x_and_y_beat_app_position_and_quit_writes_them(cx: &mut TestAppContext) {
-        let _turn = FIRST_WINDOW
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let app_state = crate::tests::real_app_state(cx);
+        own_store(cx);
         let saved = AppPosition {
             x: 50,
             y: 60,
