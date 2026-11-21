@@ -1340,16 +1340,14 @@ impl<const N: usize> ProjectPanel<N> {
 /// it into a `MAX_PATH` buffer (`npp_core::project::edit_box_text`), to the panel.
 pub(crate) struct FileRelocalizer {
     field: Entity<Editor>,
-    apply: Option<Box<dyn FnOnce(String, &mut App)>>,
+    apply: Option<Apply>,
 }
 
+/// What OK does with the box's text.
+type Apply = Box<dyn FnOnce(String, &mut App)>;
+
 impl FileRelocalizer {
-    fn new(
-        path: &str,
-        apply: Box<dyn FnOnce(String, &mut App)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(path: &str, apply: Apply, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = crate::dialog::field(path, window, cx);
         // The dialog opens with the box focused, its text selected.
         field.update(cx, |field, cx| {
