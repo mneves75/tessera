@@ -222,8 +222,12 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
 - [x] Prove both concurrent-start fixes. The signed app handled two direct CLI launches with one
   process, opened both documents once, and left the losing launch's settings and data absent.
   The app-side test sends a file and stdin during startup and confirms both use the first window.
-- [ ] Confirm the pruning list against the green baseline before removing cases.
-- [ ] Run all 13 live criteria on the final build and audit the frozen release tree.
+- [x] Record the green pruning baseline at `7799451`: 1,844 Rust tests passed, six ignored.
+  The app and Swift archive also built during this run. Source edits started after the Rust
+  test stage, so a fresh run must prove the exact release candidate.
+- [ ] Apply the proposed cuts after the owner confirms the scope, then rerun the retained tests.
+- [ ] Run all 13 live criteria on the final build and audit the frozen release tree. The provisional
+  app passed the File > New tab placement check. A locked screen blocked the active-row retest.
 - [ ] Merge, tag, install, verify, and clean the release's unused worktrees and build products.
 
 ### Test pruning candidates before edits
