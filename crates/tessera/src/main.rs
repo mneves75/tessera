@@ -311,7 +311,7 @@ fn main() -> anyhow::Result<()> {
         // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
         let shift = shift_held();
         // VIEW-POS-1: AppPosition, before the first window.
-        app_position::init(cx);
+        app_position::init(command_line.x.zip(command_line.y), cx);
         let opening = open_in_new_window_with(paths, command_line.recursive, app_state, cx);
         cx.spawn(async move |cx| {
             match opening.await {

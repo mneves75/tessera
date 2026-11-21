@@ -1,6 +1,7 @@
 //! `<GUIConfig name="AppPosition">` (VIEW-POS-1; `npp_core::app_position`): the first window
 //! opens at its frame, maximized when `isMaximized`, kept on a screen
-//! (`Notepad_plus_Window.cpp:129-153, 201`), and the exit write takes the front window's normal
+//! (`Notepad_plus_Window.cpp:129-153, 201`), or at `-x` and `-y` with its size and never
+//! maximized when both are given (`:129-131, 198-199`), and the exit write takes the front window's normal
 //! frame back (`saveGUIParams`, `Notepad_plus.cpp:995-1003`).
 //!
 //! Zed opens a window without saved bounds of its own at the last bounds it recorded (its
@@ -26,7 +27,7 @@ impl Global for Placement {}
 
 /// Before the first window: AppPosition becomes the bounds it opens at, and every workspace
 /// window's frame is followed for the exit write.
-pub(crate) fn init(cx: &mut App) {
+pub(crate) fn init(point: Option<(i32, i32)>, cx: &mut App) {
     cx.set_global(Placement::default());
     cx.observe_new(|_: &mut Workspace, window, cx| {
         let Some(window) = window else { return };
@@ -41,7 +42,7 @@ pub(crate) fn init(cx: &mut App) {
         .detach();
     })
     .detach();
-    let Some(json) = first_window_bounds(cx) else {
+    let Some(json) = first_window_bounds(point, cx) else {
         return;
     };
     let kvp = db::kvp::KeyValueStore::global(cx);
@@ -55,7 +56,7 @@ pub(crate) fn init(cx: &mut App) {
 
 /// Zed's record of AppPosition kept on the primary display, where a Tessera window opens: the
 /// display's id and the frame, `Maximized` when `isMaximized` (GPUI zooms such a window).
-fn first_window_bounds(cx: &App) -> Option<String> {
+fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
     let preferences = cx.try_global::<Preferences>()?;
     let display = cx.primary_display();
     let screens: Vec<[i32; 4]> = display
@@ -65,7 +66,18 @@ fn first_window_bounds(cx: &App) -> Option<String> {
             [area.left(), area.top(), area.right(), area.bottom()].map(|at| at.as_f32() as i32)
         })
         .collect();
-    let position = AppPosition::read(&preferences.config).on_screen(&screens);
+    let saved = AppPosition::read(&preferences.config);
+    // Notepad_plus_Window.cpp:129-131, 198-199: `-x` and `-y` beat AppPosition: the window at
+    // that point with AppPosition's size (`::MoveWindow`), shown normal, never maximized.
+    let position = match point {
+        Some((x, y)) => AppPosition {
+            x,
+            y,
+            maximized: false,
+            ..saved
+        },
+        None => saved.on_screen(&screens),
+    };
     let uuid = display
         .and_then(|display| display.uuid().ok())
         .unwrap_or_default();
@@ -138,10 +150,17 @@ mod tests {
 
     use crate::preferences::Preferences;
 
+    /// Zed's key-value store is one per process, so the tests that write its first-window
+    /// bounds take turns.
+    static FIRST_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// `Notepad_plus_Window.cpp:129-153`: the first window opens at AppPosition's frame;
     /// `Notepad_plus.cpp:995-1003`: the exit write takes the frame the window last had.
     #[gpui::test]
     async fn the_first_window_opens_at_app_position_and_quit_writes_it(cx: &mut TestAppContext) {
+        let _turn = FIRST_WINDOW
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let app_state = crate::tests::real_app_state(cx);
         let saved = AppPosition {
             x: 50,
@@ -152,7 +171,7 @@ mod tests {
         };
         cx.update(|cx| {
             saved.write(&mut cx.global_mut::<Preferences>().config);
-            super::init(cx);
+            super::init(None, cx);
         });
         cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
             .await
@@ -181,6 +200,57 @@ mod tests {
                 width: 640,
                 height: 480,
                 ..saved
+            }
+        );
+    }
+
+    /// `Notepad_plus_Window.cpp:129-131, 198-199`: `-x` and `-y` beat AppPosition, so the first
+    /// window opens at that point with AppPosition's size, never maximized (`SW_SHOW`, not
+    /// `SW_MAXIMIZE`); `Notepad_plus.cpp:995-1003`: quit writes that placement back.
+    #[gpui::test]
+    async fn x_and_y_beat_app_position_and_quit_writes_them(cx: &mut TestAppContext) {
+        let _turn = FIRST_WINDOW
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let app_state = crate::tests::real_app_state(cx);
+        let saved = AppPosition {
+            x: 50,
+            y: 60,
+            width: 800,
+            height: 500,
+            maximized: true,
+        };
+        cx.update(|cx| {
+            saved.write(&mut cx.global_mut::<Preferences>().config);
+            super::init(Some((30, 40)), cx);
+        });
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("window");
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let bounds = window
+            .update(cx, |_, window, _| window.window_bounds())
+            .expect("window");
+        assert_eq!(
+            bounds,
+            gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                gpui::point(px(30.), px(40.)),
+                size(px(800.), px(500.))
+            ))
+        );
+        cx.update(super::before_quit);
+        let written = cx.update(|cx| AppPosition::read(&cx.global::<Preferences>().config));
+        assert_eq!(
+            written,
+            AppPosition {
+                x: 30,
+                y: 40,
+                width: 800,
+                height: 500,
+                maximized: false,
             }
         );
     }
