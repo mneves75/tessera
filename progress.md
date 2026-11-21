@@ -236,9 +236,11 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
   harness passed all eight remaining checks.
 - [x] Rerun all retained tests on clean `e0d070b`. All 18 checks passed, with 1,840 Rust tests
   passed, zero failed and six ignored. The five fewer Rust passes account for the approved cuts.
-- [ ] Rerun the focused Save As checker after restoring its exact-once fixture-name guard.
-  A follow-up compile was canceled after it started rebuilding dependencies. Free space on
-  the internal disk then fell below the 20 GB build threshold.
+- [x] Rerun the focused Save As checker after restoring its exact-once fixture-name guard.
+  Both workspace runs passed the fixture guard. The largest checker completed all 1,009
+  orderings, but exceeded its 90-second budget alongside other tests. It passed alone in
+  35.8 seconds. `init.sh` now runs the three real-filesystem ordering checks serially before
+  the remaining workspace tests, with the same assertions and time budget.
 - [ ] Run all 13 live criteria on the final build and audit the frozen release tree. The provisional
   builds passed File > New tab placement and Document List keyboard navigation after clicking
   the active row. The latter also preserved both fixture files byte for byte.
@@ -263,8 +265,10 @@ logging. It tracks actual buffer access and session approvals through grant and 
 records saved enablement changes. SDK Clang compiled the shim, the Cargo build script produced
 the archive, and pinned Rust linked it to the wrapper. Workspace Clippy caught one test fixture
 still using the old save method signature. The fixture now passes a candidate record through the
-same persistence method, and Clippy passed with warnings denied. The full app build and live
-checks remain pending.
+same persistence method, and Clippy passed with warnings denied. The `3be3e17` 0.4.0 bundle
+passed strict deep code-signature verification and `tools/check_bundle.py`. Its shell-capture
+smoke verified that the synthetic shell ran and its stderr marker stayed out of Tessera's logs.
+The native Run and plugin-permission checks still need an idle desktop.
 
 The owner approved the revised data-at-rest disclosure for the Mac-only 0.4.0 release on
 2026-11-21. This approval covers SHA-256

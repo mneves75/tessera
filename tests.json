@@ -235,6 +235,29 @@
     "command": "cargo clippy --locked --offline --workspace --all-targets --jobs 1 -- -D warnings",
     "rustc": "1.98.1"
   },
+  "candidateProof": {
+    "commit": "3be3e170430af96aa8a402a0c2d7845b53de7981",
+    "tree": "ddf1dc552488c8d11972ce0eaca0f33c658299c1",
+    "bundleVersion": "1391",
+    "appExecutableSha256": "4d6c4b3b459a053602eb33a3031001b245cc9e1af712504f6ac3ebea98e3d9aa",
+    "cliExecutableSha256": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b",
+    "strictDeepSignature": "pass",
+    "bundleChecks": "pass",
+    "liveShellCaptureRedaction": "pass",
+    "independentLiveCriteriaPassed": [2, 4, 6, 9, 11, 12, 13],
+    "independentLiveVerification": "in progress",
+    "focusedSaveOrderings": {
+      "orderings": 1009,
+      "passed": 1009,
+      "elapsedSeconds": 35.8,
+      "limitSeconds": 90
+    },
+    "concurrentWorkspaceRuns": {
+      "status": "failed wall-clock limit on exhaustive Save As checker",
+      "defaultThreadsSeconds": 104.996,
+      "fourThreadsExceededLimit": true
+    }
+  },
   "securityScanFollowup": {
     "commit": "c552751bdb64f23325daa9b4bd82fbb69e723aa0",
     "rustSec": {

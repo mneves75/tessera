@@ -99,7 +99,10 @@ fi
 
 check fmt            "${cargo[@]}" fmt --all --check
 check clippy         "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
-check test           "${cargo[@]}" test --locked --workspace
+# The real-filesystem ordering checks enforce a time budget. Run them without other Rust tests.
+save_orderings="documents::one_rule_checker::"
+check save-orderings "${cargo[@]}" test --locked --workspace "$save_orderings" -- --test-threads=1
+check test           "${cargo[@]}" test --locked --workspace -- --skip "$save_orderings"
 check release-build  "${cargo[@]}" build --locked --release -p tessera
 check menu-table     generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
 check shortcut-table generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
