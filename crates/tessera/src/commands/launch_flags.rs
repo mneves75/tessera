@@ -341,7 +341,11 @@ pub(crate) fn go_to_position(
         return;
     };
     let (_, _, view, to_view) = super::document_view(&buffer, cx);
-    let at = npp_core::command_line::caret_position(&view, position);
+    // An ANSI document's positions are its code page's bytes, as Scintilla holds them.
+    let code_page = crate::documents::global(cx)
+        .and_then(|documents| documents.format_of(&buffer, cx))
+        .and_then(|(format, _)| format?.code_page);
+    let at = npp_core::command_line::caret_position(&view, code_page, position);
     let len = buffer.read(cx).len();
     let Some(offset) = npp_core::doc::lf_offset(to_view, len, at) else {
         return;
@@ -631,6 +635,48 @@ mod tests {
         assert_eq!(caret_of(&path, window, cx), (4, 0));
         launch_while_opening(&["-n5", "-c6"], &path, window, cx).await;
         assert_eq!(caret_of(&path, window, cx), (4, 2), "past the tab's stop");
+    }
+
+    /// `-p` in an ANSI document (`Notepad_plus.cpp:7160-7169`) counts its code page's bytes, as
+    /// Scintilla holds them: in CP1252 "é" is one byte, so `-p2` is after "a".
+    #[gpui::test]
+    async fn position_counts_an_ansi_documents_own_bytes(cx: &mut TestAppContext) {
+        let (_folder, _path, window, buffer) =
+            crate::tests::one_document("a.txt", b"\xe9ab\r\nc", cx).await;
+        let code_page = cx.update(|cx| {
+            crate::documents::global(cx)
+                .and_then(|documents| documents.format_of(&buffer, cx))
+                .and_then(|(format, _)| format?.code_page)
+                .map(|page| page.number())
+        });
+        assert_eq!(code_page, Some(1252));
+        let editor = window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<editor::Editor>(cx)
+            })
+            .expect("window")
+            .expect("editor");
+        let mut at = |position: u64, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    super::go_to_position(&editor, position, window, cx)
+                })
+                .expect("window");
+            cx.run_until_parked();
+            editor.update(cx, |editor, cx| {
+                let display = editor.display_snapshot(cx);
+                editor
+                    .selections
+                    .newest::<editor::MultiBufferOffset>(&display)
+                    .head()
+                    .0
+            })
+        };
+        assert_eq!(at(2, cx), 3, "after a, past é's two UTF-8 bytes");
+        assert_eq!(at(5, cx), 5, "c, past the CR LF of two bytes");
     }
 
     /// `-p` (`Notepad_plus.cpp:7160-7169`): a byte offset of the document, onto the next

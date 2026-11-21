@@ -209,13 +209,21 @@ fn unquoted(text: &str) -> &str {
 }
 
 /// Where `-p<position>` puts the caret in `text`, the document as Notepad++ holds it
-/// (`Notepad_plus.cpp:7160-7169`): past the end is the end, and a position inside a character or
-/// between a CR LF pair's two bytes moves on to the next character, as `SCI_POSITIONBEFORE` then
-/// `SCI_POSITIONAFTER` do.
-pub fn caret_position(text: &str, position: u64) -> usize {
-    let position = usize::try_from(position)
-        .unwrap_or(usize::MAX)
-        .min(text.len());
+/// (`Notepad_plus.cpp:7160-7169`), as a UTF-8 offset: past the end is the end, and a position
+/// inside a character or between a CR LF pair's two bytes moves on to the next character, as
+/// `SCI_POSITIONBEFORE` then `SCI_POSITIONAFTER` do. `position` counts the document's own bytes:
+/// UTF-8's, or `code_page`'s for an ANSI document, which Scintilla holds in that code page.
+pub fn caret_position(
+    text: &str,
+    code_page: Option<crate::codepage::CodePage>,
+    position: u64,
+) -> usize {
+    let position = usize::try_from(position).unwrap_or(usize::MAX);
+    let position = match code_page {
+        Some(page) => utf8_offset(text, page, position),
+        None => position,
+    }
+    .min(text.len());
     if position == 0 {
         return 0;
     }
@@ -237,6 +245,23 @@ pub fn caret_position(text: &str, position: u64) -> usize {
             .find(|&at| text.is_char_boundary(at))
             .unwrap_or(text.len())
     }
+}
+
+/// The UTF-8 offset of byte `position` of `text` in `page`; inside a character of several bytes
+/// there, one byte into it, so [`caret_position`] moves on past it.
+fn utf8_offset(text: &str, page: crate::codepage::CodePage, position: usize) -> usize {
+    let mut bytes = 0;
+    let mut buffer = [0u8; 4];
+    for (offset, character) in text.char_indices() {
+        if bytes == position {
+            return offset;
+        }
+        bytes += page.encode(character.encode_utf8(&mut buffer)).len();
+        if bytes > position {
+            return offset + 1;
+        }
+    }
+    text.len()
 }
 
 /// `-loadingTime`'s message box title (`Notepad_plus_Window.cpp:428`).
@@ -577,15 +602,47 @@ mod tests {
     #[test]
     fn position_lands_on_a_character() {
         let text = "aé\r\nb";
-        assert_eq!(caret_position(text, 0), 0);
-        assert_eq!(caret_position(text, 1), 1);
-        assert_eq!(caret_position(text, 2), 3, "inside é");
-        assert_eq!(caret_position(text, 3), 3);
-        assert_eq!(caret_position(text, 4), 5, "between CR and LF");
-        assert_eq!(caret_position(text, 5), 5);
-        assert_eq!(caret_position(text, 6), 6);
-        assert_eq!(caret_position(text, 99), 6);
-        assert_eq!(caret_position("a\rb", 2), 2, "a lone CR is one character");
+        assert_eq!(caret_position(text, None, 0), 0);
+        assert_eq!(caret_position(text, None, 1), 1);
+        assert_eq!(caret_position(text, None, 2), 3, "inside é");
+        assert_eq!(caret_position(text, None, 3), 3);
+        assert_eq!(caret_position(text, None, 4), 5, "between CR and LF");
+        assert_eq!(caret_position(text, None, 5), 5);
+        assert_eq!(caret_position(text, None, 6), 6);
+        assert_eq!(caret_position(text, None, 99), 6);
+        assert_eq!(
+            caret_position("a\rb", None, 2),
+            2,
+            "a lone CR is one character"
+        );
+    }
+
+    /// Notepad_plus.cpp:7160-7169: in an ANSI document Scintilla holds the code page's bytes, so
+    /// `-p` counts them, not UTF-8's: in CP1252 "é" is one byte, in CP932 "あ" two.
+    #[test]
+    fn position_counts_the_code_page_bytes() {
+        let cp1252 = crate::codepage::CodePage::new(1252).ok();
+        assert_eq!(
+            caret_position("éab", cp1252, 2),
+            3,
+            "after a, past é's two UTF-8 bytes"
+        );
+        assert_eq!(caret_position("éab", cp1252, 1), 2);
+        assert_eq!(caret_position("é\r\nb", cp1252, 2), 4, "between CR and LF");
+        assert_eq!(caret_position("éab", cp1252, 9), 4);
+        let cp932 = crate::codepage::CodePage::new(932).ok();
+        assert_eq!(
+            caret_position("あb", cp932, 1),
+            3,
+            "inside あ goes after it"
+        );
+        assert_eq!(caret_position("あb", cp932, 2), 3);
+        assert_eq!(caret_position("あb", cp932, 3), 4);
+        assert_eq!(
+            caret_position("éab", None, 2),
+            2,
+            "UTF-8 counts its own bytes"
+        );
     }
 
     /// Notepad_plus_Window.cpp:419-429: five lines, `hh:mm:ss.mmm` each, the last their sum.
