@@ -111,7 +111,8 @@ DTO and the file names only); it goes to the app `tessera-cli` starts, as given 
 `--help`, `-alwaysOnTop`, `-fullReadOnly`, `-fullReadOnlySavingForbidden`, `-monitoringMode`,
 `-x`, `-y`, `-L`, `-titleAdd=`, `-settingsDir=`, `-qn=`, `-qt=`, `-qf=` and `-qSpeed`
 (`winmain.cpp:722-791`). `-settingsDir=` and `-qf=` are made absolute against the CLI's folder,
-their enclosing quotes stripped, since the started app runs in another folder and Notepad++ reads
+their enclosing quotes stripped as the app strips them (a lone `"` leaves nothing, test
+`a_lone_quote_path_is_empty_as_the_app_reads_it`), since the started app runs in another folder and Notepad++ reads
 both against the folder it was started in (`winmain.cpp:323, 769-778`). So does
 `-openFoldersAsWorkspace` with its folders (`Launch::workspace`), so a started app launches
 Folder as Workspace as a first Notepad++ instance does. `-z` and

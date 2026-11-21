@@ -10002,6 +10002,7 @@ version = "0.4.0"
 dependencies = [
  "hex",
  "libc",
+ "npp_core",
  "serde",
  "serde_json",
  "tempfile",

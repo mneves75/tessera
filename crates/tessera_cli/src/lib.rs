@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use npp_core::command_line::{notepad_style, unquoted, unquoted_ends};
 use serde::{Deserialize, Serialize};
 
 /// The socket's file name in the per-user temp folder.
@@ -274,13 +275,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
         if let Some(name) = arg.strip_prefix("-udl=") {
             // winmain.cpp:792-804: the first one, its enclosing quotes stripped.
             if params.udl.is_none() {
-                let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
-                let name = if quoted {
-                    &name[1..name.len() - 1]
-                } else {
-                    name
-                };
-                params.udl = Some(name.to_owned());
+                params.udl = Some(unquoted(name).to_owned());
             }
             continue;
         }
@@ -313,15 +308,13 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             {
                 launch.args.push(arg.clone());
             }
-            // A path the started app, in another folder, reads as this one would.
+            // A path the started app, in another folder, reads as this one would, its quotes
+            // stripped as the app strips them.
             _ if let Some((flag, path)) = ["-settingsDir=", "-qf="]
                 .iter()
                 .find_map(|flag| Some((*flag, arg.strip_prefix(flag)?))) =>
             {
-                let path = match path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) {
-                    Some(inner) if path.len() >= 2 => inner,
-                    _ => path,
-                };
+                let path = unquoted_ends(path);
                 let path = if path.is_empty() {
                     String::new()
                 } else {
@@ -331,11 +324,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             }
             // winmain.cpp:747-756: the first one, its enclosing quotes stripped.
             _ if arg.starts_with("-pluginMessage=") => {
-                let text = &arg["-pluginMessage=".len()..];
-                let text = match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
-                    Some(inner) if text.len() >= 2 => inner,
-                    _ => text,
-                };
+                let text = unquoted(&arg["-pluginMessage=".len()..]);
                 params.plugin_message.get_or_insert_with(|| text.to_owned());
             }
             // winmain.cpp:823-828: these never go to a running instance.
@@ -391,29 +380,6 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
         },
         launch,
     ))
-}
-
-/// Notepad++'s rewrite before it reads a flag, as `npp_core::command_line::notepad_style` makes
-/// it for the app (this crate does not link `npp_core`): `-z` and its argument go and the rest is
-/// one file name (`winmain.cpp:103-200, 386-400`); with `-notepadStyleCmdline`, `/p` and `/P` are
-/// `-quickPrint` (`:203-214`).
-fn notepad_style(mut args: Vec<String>) -> Vec<String> {
-    if let Some(at) = args.iter().position(|arg| arg == "-z") {
-        let rest = args.split_off(at);
-        let tail = rest.get(2..).unwrap_or_default();
-        if !tail.is_empty() {
-            args.push(tail.join(" "));
-        }
-    }
-    if let Some(at) = args.iter().position(|arg| arg == "-notepadStyleCmdline") {
-        args.remove(at);
-        for arg in &mut args {
-            if arg == "/p" || arg == "/P" {
-                *arg = "-quickPrint".into();
-            }
-        }
-    }
-    args
 }
 
 /// `tessera -` takes nothing else: the document it makes has no file for a flag to act on.
@@ -1079,6 +1045,20 @@ mod tests {
         assert_eq!(
             launch(&["-settingsDir=/abs", "-qf=\"/q f\""]).args,
             ["-settingsDir=/abs", "-qf=/q f"]
+        );
+    }
+
+    /// `-settingsDir=` and `-qf=` take their quotes as the app does (`winmain.cpp:316-319,
+    /// 772-775`): a lone `"` is both ends and leaves nothing, which the started app ignores.
+    #[test]
+    fn a_lone_quote_path_is_empty_as_the_app_reads_it() {
+        assert_eq!(
+            launch(&["-settingsDir=\"", "-qf=\""]).args,
+            ["-settingsDir=", "-qf="]
+        );
+        assert_eq!(
+            launch(&["-settingsDir=\"half"]).args,
+            ["-settingsDir=/work/\"half"]
         );
     }
 
