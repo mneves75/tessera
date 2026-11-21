@@ -71,9 +71,23 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             ..Reply::default()
         }),
         Request::Text { path } => cx.update(|cx| {
-            let found = open_documents(cx)
-                .into_iter()
-                .find(|(name, _)| Path::new(name) == path);
+            let documents = open_documents(cx);
+            // The CLI makes the argument a full path; one that is no file on disk may be an
+            // untitled tab's name ("new 2"), which has no path. A real file always wins.
+            let untitled = (!path.exists())
+                .then(|| path.file_name())
+                .flatten()
+                .map(|name| name.to_string_lossy().into_owned());
+            let found = documents
+                .iter()
+                .find(|(name, _)| Path::new(name) == path)
+                .or_else(|| {
+                    let untitled = untitled?;
+                    documents.iter().find(|(name, buffer)| {
+                        *name == untitled && buffer.read(cx).file().is_none()
+                    })
+                })
+                .cloned();
             match found {
                 Some((_, buffer)) => Reply {
                     text: Some(crate::commands::document_view(&buffer, cx).2),
@@ -1031,6 +1045,56 @@ mod tests {
             !names
                 .iter()
                 .any(|name| name.ends_with("y.txt") || name.ends_with(".session"))
+        );
+    }
+
+    /// MAC-CLI-1: the CLI makes `text`'s argument a full path, so a name that is no file on disk
+    /// reaches the untitled tab of that name ("new 2"); a real file of that name wins.
+    #[gpui::test]
+    async fn text_reaches_an_untitled_document_by_its_name(cx: &mut TestAppContext) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &NewFile, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let untitled = open_names(cx)
+            .into_iter()
+            .find(|name| !name.starts_with('/'))
+            .expect("an untitled tab");
+        let buffer = cx.update(|cx| {
+            open_documents(cx)
+                .into_iter()
+                .find(|(name, _)| *name == untitled)
+                .map(|(_, buffer)| buffer)
+                .expect("open")
+        });
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "draft")], None, cx));
+        let cwd = tempfile::tempdir().expect("folder");
+        let cwd = cwd.path().canonicalize().expect("canonical");
+        let r = reply(
+            Request::Text {
+                path: cwd.join(&untitled),
+            },
+            cx,
+        )
+        .await;
+        assert_eq!((r.error, r.text.as_deref()), (None, Some("draft")));
+        std::fs::write(cwd.join(&untitled), b"on disk").expect("write");
+        let r = reply(
+            Request::Text {
+                path: cwd.join(&untitled),
+            },
+            cx,
+        )
+        .await;
+        assert!(
+            r.error.is_some(),
+            "a real file of that name wins, and it is not open"
         );
     }
 

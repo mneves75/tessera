@@ -97,7 +97,9 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   once (the next client is dropped unanswered), and a client that reads nothing for 5 s is dropped.
 - Commands: `open <files>`, `list`, `goto <line> [col]`, `run <IDM_* name or id>`, `text <file>`,
   `wait <files>`. Bare files mean `open`. `text` reads an open document's buffer, its breaks as
-  their own bytes, never the disk, and refuses a file that is not open. `run` goes through the
+  their own bytes, never the disk, and refuses a file that is not open; a name that is no file on
+  disk reaches the untitled tab of that name (`tessera text "new 2"`), and a real file of that name
+  wins (`text_reaches_an_untitled_document_by_its_name`). `run` goes through the
   menu's funnel (CMD-FUNNEL-1) and performs only editor commands: those the lists next to each
   handler mark as touching no disk, clipboard or directory listing, starting no other program,
   opening no URL and reaching no network (`menus::reach` is `Reach::Editor`; ADR 0021).
