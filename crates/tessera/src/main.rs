@@ -176,6 +176,7 @@ fn main() -> anyhow::Result<()> {
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
         lifecycle::init(settings_dir.clone(), command_line.no_session, cx);
+        crate::command_line::init(&command_line, cx);
         lifecycle::start_timer(cx);
 
         settings::init(cx);

@@ -14,6 +14,124 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::find_in_files::{Files, Scope};
 
+/// The run's modes, which only a starting app reads (`Notepad_plus_Window.cpp:94-95, 177-178`;
+/// a running one is never sent them, `CmdLineParamsDTO`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Modes {
+    /// `-fullReadOnly` or `-fullReadOnlySavingForbidden`: every document starts read-only
+    /// (`Buffer::Buffer`, Buffer.cpp:118-119), file, untitled or session one alike.
+    read_only: bool,
+    /// `-fullReadOnlySavingForbidden`: no document leaves read-only (`setUserReadOnly`,
+    /// Buffer.cpp:821-826) and no save is written ([`saving_forbidden`]).
+    saving_forbidden: bool,
+    /// `-monitoringMode`: every file opened is monitored (`doOpen`, NppIO.cpp:466-470), not an
+    /// untitled document, nor one a snapshot loaded dirty.
+    monitoring: bool,
+}
+
+impl gpui::Global for Modes {}
+
+/// The documents [`Modes`] took already, so a tab moved or cloned is not taken again.
+#[derive(Default)]
+struct Taken(std::collections::HashSet<gpui::EntityId>);
+
+impl gpui::Global for Taken {}
+
+/// Sets the run's modes from the launch's command line; with any, every document of every
+/// window, open now or later, takes them as it opens.
+pub(crate) fn init(line: &CommandLine, cx: &mut App) {
+    let modes = Modes {
+        read_only: line.full_read_only || line.full_read_only_saving_forbidden,
+        saving_forbidden: line.full_read_only_saving_forbidden,
+        monitoring: line.monitoring_mode,
+    };
+    if modes == Modes::default() {
+        return;
+    }
+    cx.set_global(modes);
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        if let Some(window) = window {
+            watch(workspace, window, cx);
+        }
+    })
+    .detach();
+    for window in cx.windows() {
+        if let Some(window) = window.downcast::<MultiWorkspace>() {
+            let watched = window.update(cx, |multi, window, cx| {
+                multi
+                    .workspace()
+                    .update(cx, |workspace, cx| watch(workspace, window, cx))
+            });
+            if let Err(error) = watched {
+                log::error!("the command line's modes: {error:#}");
+            }
+        }
+    }
+}
+
+/// `-fullReadOnlySavingForbidden` holds for this run: [`crate::fs`] writes no document save.
+pub(crate) fn saving_forbidden(cx: &App) -> bool {
+    cx.try_global::<Modes>()
+        .is_some_and(|modes| modes.saving_forbidden)
+}
+
+fn watch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let editors: Vec<_> = workspace.items_of_type::<Editor>(cx).collect();
+    for editor in editors {
+        take(&editor, workspace, window, cx);
+    }
+    cx.subscribe_in(&cx.entity(), window, |workspace, _, event, window, cx| {
+        if let workspace::Event::ItemAdded { item } = event
+            && let Some(editor) = item.act_as::<Editor>(cx)
+        {
+            take(&editor, workspace, window, cx);
+        }
+    })
+    .detach();
+}
+
+fn take(
+    editor: &gpui::Entity<Editor>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    use language::{BufferEvent, Capability};
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return;
+    };
+    if !cx.default_global::<Taken>().0.insert(buffer.entity_id()) {
+        return;
+    }
+    let modes = *cx.global::<Modes>();
+    let to_read_only = |buffer: &mut language::Buffer, cx: &mut Context<language::Buffer>| {
+        if buffer.capability() == Capability::ReadWrite {
+            buffer.set_capability(Capability::Read, cx);
+        }
+    };
+    if modes.read_only {
+        buffer.update(cx, to_read_only);
+    }
+    if modes.saving_forbidden {
+        // Whatever clears read-only (Toggle Read-Only, Clear Read-Only Flag of All, the end of
+        // monitoring), the document goes back to it.
+        cx.subscribe(&buffer, move |_, buffer, event, cx| {
+            if let BufferEvent::CapabilityChanged = event {
+                buffer.update(cx, to_read_only);
+            }
+        })
+        .detach();
+    }
+    let read = buffer.read(cx);
+    let on_disk = read
+        .file()
+        .and_then(|file| file.as_local())
+        .is_some_and(|file| file.abs_path(cx).exists());
+    if modes.monitoring && on_disk && !read.has_unsaved_edits() {
+        crate::commands::monitoring::monitor(buffer, workspace, window, cx);
+    }
+}
+
 /// The launch's files that open as tabs (`loadCommandlineParams`, `Notepad_plus.cpp:7098-7140`):
 /// none when they are Folder as Workspace's roots (`-openFoldersAsWorkspace`), or when the one
 /// file is a session (`-openSession`); [`after_launch`] takes them then.
@@ -235,6 +353,7 @@ mod tests {
     use std::path::PathBuf;
 
     use gpui::TestAppContext;
+    use language::Capability;
     use npp_core::command_line::CommandLine;
     use workspace::MultiWorkspace;
 
@@ -293,5 +412,121 @@ mod tests {
             .expect("window");
         assert!(launched);
         assert_eq!(roots, [root]);
+    }
+
+    fn capability(buffer: &gpui::Entity<language::Buffer>, cx: &mut TestAppContext) -> Capability {
+        buffer.read_with(cx, |buffer, _| buffer.capability())
+    }
+
+    fn toggle(window: gpui::WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+    }
+
+    /// Whether the menu bar shows `name` disabled (`Notepad_plus.cpp:2776-2782`).
+    fn greyed(
+        name: &str,
+        window: gpui::WindowHandle<MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> bool {
+        fn find(items: &[gpui::MenuItem], name: &str) -> Option<bool> {
+            items.iter().find_map(|item| match item {
+                gpui::MenuItem::Submenu(menu) => find(&menu.items, name),
+                gpui::MenuItem::Action {
+                    action, disabled, ..
+                } => {
+                    let any = action.as_any();
+                    let id = any
+                        .downcast_ref::<crate::menus::NppMissing>()
+                        .map(|missing| missing.id)
+                        .or_else(|| any.downcast_ref::<crate::menus::NppCommand>().map(|c| c.id));
+                    (id.map(|id| id.name) == Some(name)).then_some(*disabled)
+                }
+                _ => None,
+            })
+        }
+        window
+            .read_with(cx, |multi, cx| {
+                let state = crate::menus::menu_state(multi.workspace().read(cx), cx);
+                let menus = crate::menus::app_menus(&state, None);
+                menus.iter().find_map(|menu| find(&menu.items, name))
+            })
+            .expect("window")
+            .expect("the item")
+    }
+
+    /// CLI-APP-1 (`-fullReadOnly`, Buffer.cpp:118-119): every document starts read-only, and the
+    /// user may still clear it (`winmain.cpp:343`).
+    #[gpui::test]
+    async fn full_read_only_starts_every_document_read_only(cx: &mut TestAppContext) {
+        let (_folder, _path, window, buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let line = CommandLine {
+            full_read_only: true,
+            ..CommandLine::default()
+        };
+        cx.update(|cx| super::init(&line, cx));
+        cx.run_until_parked();
+        assert_eq!(capability(&buffer, cx), Capability::Read);
+        assert!(!greyed("IDM_EDIT_TOGGLEREADONLY", window, cx));
+        toggle(window, cx);
+        assert_eq!(capability(&buffer, cx), Capability::ReadWrite);
+    }
+
+    /// CLI-APP-1 (`-fullReadOnlySavingForbidden`): read-only for good (`Buffer::setUserReadOnly`,
+    /// Buffer.cpp:821-826), the read-only items greyed (`Notepad_plus.cpp:2776-2782`), and no save
+    /// written (`FileManager::saveBuffer`, Buffer.cpp:1514-1520; `NppIO.cpp:714-720`).
+    #[gpui::test]
+    async fn saving_forbidden_keeps_every_document_read_only_and_unsaved(cx: &mut TestAppContext) {
+        let (folder, path, window, buffer) = crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let line = CommandLine {
+            full_read_only_saving_forbidden: true,
+            ..CommandLine::default()
+        };
+        cx.update(|cx| super::init(&line, cx));
+        cx.run_until_parked();
+        assert_eq!(capability(&buffer, cx), Capability::Read);
+        toggle(window, cx);
+        assert_eq!(
+            capability(&buffer, cx),
+            Capability::Read,
+            "it stays read-only"
+        );
+        for name in [
+            "IDM_EDIT_TOGGLEREADONLY",
+            "IDM_EDIT_SETREADONLYFORALLDOCS",
+            "IDM_EDIT_CLEARREADONLYFORALLDOCS",
+        ] {
+            assert!(greyed(name, window, cx), "{name}");
+        }
+        let copy = folder.path().join("copy.txt");
+        let saving = cx.update(|cx| crate::fs::save_copy(&buffer, &copy, cx));
+        let error = saving.await.expect_err("refused");
+        assert!(
+            format!("{error:#}").contains("full read-only saving forbidden mode"),
+            "{error:#}"
+        );
+        assert!(!copy.exists());
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        let project = window
+            .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+            .expect("window");
+        let saving = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        assert!(saving.await.is_err(), "the save is refused");
+        assert_eq!(std::fs::read(&path).expect("file"), b"a\n");
+    }
+
+    /// CLI-APP-1 (`-monitoringMode`, NppIO.cpp:466-470): every file opened is monitored.
+    #[gpui::test]
+    async fn monitoring_mode_monitors_every_file_opened(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let line = CommandLine {
+            monitoring_mode: true,
+            ..CommandLine::default()
+        };
+        cx.update(|cx| super::init(&line, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| crate::commands::monitored(buffer.entity_id(), cx)));
     }
 }
