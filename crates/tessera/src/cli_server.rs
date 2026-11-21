@@ -952,8 +952,12 @@ mod tests {
     ) {
         let app_state = crate::tests::real_app_state(cx);
         let folder = tempfile::tempdir().expect("folder");
-        let file = folder.path().canonicalize().unwrap().join("second.txt");
-        std::fs::write(&file, "second invocation\n").unwrap();
+        let file = folder
+            .path()
+            .canonicalize()
+            .expect("canonical path")
+            .join("second.txt");
+        std::fs::write(&file, "second invocation\n").expect("write the second invocation's file");
         let mut request = open_request(vec![file.clone()]);
         tessera_cli::mark_startup(&mut request, &mut Default::default());
         let now = std::time::Instant::now();
