@@ -236,21 +236,51 @@ equals the menu command's for the same input and options.
 
 ### MAC-INT-2 — App Intents "Open in Tessera" and "New Tessera document with text" (M9, deferred)
 
-Deferred on 2026-11-19 (ADR 0021 allows it: "don't fake it"). An intent reaches Shortcuts only
-through the `Metadata.appintents` bundle Xcode's build system extracts
-(`appintentsmetadataprocessor`, fed by `swiftc -emit-const-values` outputs and dependency lists
-whose command line Apple does not document; Apple, "App Intents", "Making actions and content
-discoverable"). Tessera builds with `build.sh` and `swiftc` only; a target whose intents do not
-appear in Shortcuts would be a fake. Next step: a minimal Xcode project for the shim alone, or the
-documented `xcodebuild` path, decided by the main session.
+Deferred on 2026-11-19 (ADR 0021 allows it: "don't fake it") and kept deferred on 2026-11-21
+after a spike (macOS wave; Xcode 27.2, 27B52):
+
+- Building is not the blocker. With `swiftc` alone, an `AppIntent` compiled with
+  `-emit-const-values-path` and `-Xfrontend -const-gather-protocols-file` gives its
+  `.swiftconstvalues`, and Xcode's `appintentsmetadataprocessor`, run with the options its
+  `--help` lists (`--source-file-list`, `--swift-const-vals-list`, `--module-name`,
+  `--sdk-root`, `--target-triple`, …), writes `Metadata.appintents` whose
+  `extract.actionsdata` names the intent. No Xcode project is needed; the processor's options
+  are its own help, not an Apple document.
+- Blocker 1, where the intent runs: `perform()` must run in the process Shortcuts starts, which
+  is Tessera's Rust executable. That needs a Swift object linked into it, the Swift runtime, and
+  a C entry from Swift into Rust; whether App Intents dispatches to an app whose `main` is not
+  Swift's was not shown, and cannot be without blocker 2.
+- Blocker 2, proof: Shortcuts lists an app's actions only after Launch Services registers the
+  bundle, and `shortcuts` (subcommands `run`, `list`, `view`, `sign`) lists the user's shortcuts,
+  not actions; running one needs a shortcut in the user's library. Both change the user's system
+  databases outside the repository, which needs the owner's approval (ADR 0011). A test of
+  `extract.actionsdata` alone would ship actions no one has seen run: the fake ADR 0021 forbids.
+- Next step, the owner's call: allow registering a throwaway build bundle
+  (`lsregister`, then `lsregister -u`) and one test shortcut, then link the shim into the
+  executable and drive it with `shortcuts run`.
 
 ### MAC-QL-1 — Quick Look previews of Notepad++'s own files (M9, deferred)
 
-Deferred on 2026-11-19. A preview extension (`com.apple.quicklook.preview`,
-`QLPreviewingController`; Apple, "Quick Look") is a sandboxed `.appex` that the system registers
-only from an installed app through `pluginkit`. It can be compiled with `swiftc`, but checking that
-it registers and previews `.session`, `.udl.xml` and `shortcuts.xml` needs an installed bundle, and
-the M9 rules forbid touching `~/Applications/Tessera.app`. It ships when that check can be run.
+Deferred on 2026-11-19 and kept deferred on 2026-11-21 after a spike (macOS wave):
+
+- Building is not the blocker. A preview extension (`com.apple.quicklook.preview`,
+  `QLPreviewingController`; Apple, "Quick Look") compiles with `swiftc -application-extension`
+  linked at `_NSExtensionMain`, and signs ad hoc with `com.apple.security.app-sandbox`
+  (`codesign --verify --strict` passes); no provisioning profile is needed for that.
+- Blocker, proof: Quick Look loads an extension only once PlugInKit knows it, through Launch
+  Services registering the containing app or `pluginkit -a <appex>`. Either changes the user's
+  system databases outside the repository and needs the owner's approval (ADR 0011); `qlmanage
+  -p` then shows the preview on screen (`-o <dir>` writes output without a window; whether a
+  view-based extension writes anything there is unknown until it is registered).
+- Scope, decided: `shortcuts.xml` and `*.udl.xml` are `public.xml`, which macOS already previews
+  as text; an extension claiming `public.xml` would replace the preview of every XML file, so it
+  claims none. A saved session (File › Save Session…) takes the extension `config.xml`'s
+  `sessionExt` names, empty by default (`NppIO.cpp:2859-2866`, `Parameters.cpp:6822-6823`), so
+  it has no fixed type either: the extension could preview only an extension the bundle imports
+  as a type (`UTImportedTypeDeclarations`, `.session` as the likely one), never a type it exports
+  or owns (MAC-DOC-1). Which extensions to import is part of the deferred work.
+- Next step, the owner's call: allow `pluginkit -a` (and `-r` after) on a throwaway build
+  bundle, then ship the extension from `build.sh` in `Contents/PlugIns` with a `qlmanage` test.
 
 ### MAC-SPOT-1 — Spotlight (M9; privacy decision, ADR 0021)
 
