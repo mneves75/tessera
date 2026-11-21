@@ -40,7 +40,7 @@ pub(crate) enum StartupOpen {
     Original(Result<Vec<PathBuf>, String>),
 }
 
-/// A socket open waits for the first window. The originating request uses its launch result.
+/// A socket request waits for the first window. The originating open uses its launch result.
 pub(crate) fn opened(request_id: Option<&str>, cx: &App) -> StartupOpen {
     let Some(launch) = cx.try_global::<Launch>() else {
         return StartupOpen::Ordinary;

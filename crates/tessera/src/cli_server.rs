@@ -20,7 +20,7 @@ use workspace::{AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible};
 
 /// How often `wait` looks whether its documents are still open.
 const WAIT_POLL: Duration = Duration::from_millis(200);
-/// How often an open checks for the result of the first launch.
+/// How often a request checks for the result of the first launch.
 const LAUNCH_POLL: Duration = Duration::from_millis(50);
 /// Notepad++'s default tab size, which `SCI_FINDCOLUMN` counts a tab to.
 pub(crate) const TAB: usize = 4;
@@ -57,6 +57,23 @@ pub fn start(
 
 /// Performs one request.
 pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut AsyncApp) -> Reply {
+    let (startup_id, wait) = match &request {
+        Request::Open { params, wait, .. } => (params.startup_id.as_deref(), *wait),
+        _ => (None, false),
+    };
+    loop {
+        match cx.update(|cx| launch_flags::opened(startup_id, cx)) {
+            StartupOpen::Waiting => cx.background_executor().timer(LAUNCH_POLL).await,
+            StartupOpen::Ordinary => break,
+            StartupOpen::Original(Err(error)) => return Reply::refused(error),
+            StartupOpen::Original(Ok(names)) => {
+                if wait {
+                    until_closed(&names, cx).await;
+                }
+                return Reply::default();
+            }
+        }
+    }
     match request {
         Request::List => cx.update(|cx| Reply {
             documents: open_documents(cx)
@@ -132,21 +149,6 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             no_session,
             params,
         } => {
-            loop {
-                let startup =
-                    cx.update(|cx| launch_flags::opened(params.startup_id.as_deref(), cx));
-                match startup {
-                    StartupOpen::Waiting => cx.background_executor().timer(LAUNCH_POLL).await,
-                    StartupOpen::Ordinary => break,
-                    StartupOpen::Original(Err(error)) => return Reply::refused(error),
-                    StartupOpen::Original(Ok(names)) => {
-                        if wait {
-                            until_closed(&names, cx).await;
-                        }
-                        return Reply::default();
-                    }
-                }
-            }
             // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files or a plugin
             // message (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`,
             // and every running plugin gets the message (`:930-937`).
@@ -955,6 +957,17 @@ mod tests {
         });
         let second_state = app_state.clone();
         let task = cx.spawn(async move |mut cx| handle(request, second_state, &mut cx).await);
+        let stdin_state = app_state.clone();
+        let stdin = cx.spawn(async move |mut cx| {
+            handle(
+                Request::Untitled {
+                    bytes: b"piped text\n".to_vec(),
+                },
+                stdin_state,
+                &mut cx,
+            )
+            .await
+        });
         cx.run_until_parked();
         let initial = first.clone();
         let launched = cx.spawn(async move |mut cx| {
@@ -975,25 +988,28 @@ mod tests {
         for _ in 0..400 {
             cx.run_until_parked();
             cx.executor().advance_clock(LAUNCH_POLL);
-            if launched.is_ready() && task.is_ready() {
+            if launched.is_ready() && task.is_ready() && stdin.is_ready() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
-            launched.is_ready() && task.is_ready(),
-            "both opens completed"
+            launched.is_ready() && task.is_ready() && stdin.is_ready(),
+            "startup and queued requests completed"
         );
         assert!(task.await.error.is_none());
+        assert!(stdin.await.error.is_none());
         assert_eq!(
             cx.update(|cx| cx.windows().len()),
             1,
-            "both opens use the first window"
+            "both requests use the first window"
         );
         let names = cx.update(|cx| {
-            open_documents(cx)
-                .into_iter()
+            let docs = open_documents(cx);
+            assert_eq!(docs.len(), 3, "one document per request");
+            docs.into_iter()
                 .map(|(name, _)| PathBuf::from(name))
+                .filter(|path| path.is_absolute())
                 .collect::<Vec<_>>()
         });
         assert_eq!(names, [first, file]);

@@ -131,7 +131,7 @@ request. An app with the matching ID reports that launch's result, and `wait` wa
 files to close. A first-window failure returns an error. If Launch Services reused a process
 whose launch has a different ID, that process handles the files from the socket request as an
 ordinary open (`winmain.cpp:868-943`). Each invocation keeps its files when starts overlap, and
-the matching launch applies its files and quote once, in order. An ordinary socket open waits
+the matching launch applies its files and quote once, in order. A socket request waits
 for the first launch to finish opening its window and applying the file flags. If concurrent
 direct launches create two processes, the one that receives the CLI socket serves both open
 requests and the other exits before opening a window. Tests:

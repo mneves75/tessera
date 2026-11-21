@@ -219,7 +219,10 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
   source-blind run on `65cee47` recorded 9 pass, 2 fail, and 2 blocked. The tab and focus
   regressions went red before the fixes and passed after them.
 - [x] Independent code review of `7799451`. It confirmed two remaining concurrent-start cases.
-- [ ] Prove both concurrent-start fixes, then confirm the pruning scope against the green baseline.
+- [x] Prove both concurrent-start fixes. The signed app handled two direct CLI launches with one
+  process, opened both documents once, and left the losing launch's settings and data absent.
+  The app-side test sends a file and stdin during startup and confirms both use the first window.
+- [ ] Confirm the pruning list against the green baseline before removing cases.
 - [ ] Run all 13 live criteria on the final build and audit the frozen release tree.
 - [ ] Merge, tag, install, verify, and clean the release's unused worktrees and build products.
 
