@@ -126,7 +126,7 @@ fn main() -> anyhow::Result<()> {
         invalid_settings_dir,
     } = folders(
         std::env::var_os("TESSERA_DATA_DIR").map(PathBuf::from),
-        &paths::home_dir(),
+        paths::home_dir(),
         command_line.settings_dir.as_deref(),
     );
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
@@ -698,12 +698,12 @@ mod tests {
     async fn an_invalid_settings_dir_is_said_in_the_first_window(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(super::InvalidSettingsDir("the message".into())));
         let window = cx.add_empty_window();
-        window.update(|window, cx| super::show_invalid_settings_dir(window, cx));
+        window.update(super::show_invalid_settings_dir);
         let (title, detail) = window.pending_prompt().expect("a prompt");
         assert_eq!(title, "Invalid directory");
         assert_eq!(detail, "the message");
         window.simulate_prompt_answer("OK");
-        window.update(|window, cx| super::show_invalid_settings_dir(window, cx));
+        window.update(super::show_invalid_settings_dir);
         assert!(window.pending_prompt().is_none(), "said once");
     }
 
