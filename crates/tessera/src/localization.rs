@@ -49,6 +49,15 @@ impl Localization {
         }
     }
 
+    /// `-L<code>`'s file for the run (`Parameters.cpp:1635-1641`): the shipped `file` in place of
+    /// `nativeLang.xml`, which stays as it is; one that does not parse is English.
+    pub fn starting_with(file: &str) -> Localization {
+        Localization {
+            current: shipped(file).and_then(|bytes| NativeLang::parse(bytes).ok()),
+            ..Localization::load(None)
+        }
+    }
+
     /// The file the menus are relabeled with: none for English (`localization.cpp:173-176`).
     pub fn translation(&self) -> Option<&NativeLang> {
         self.current.as_ref().filter(|lang| !lang.is_english())
@@ -512,7 +521,11 @@ pub fn languages() -> impl Iterator<Item = &'static str> {
 
 /// Loads the user's localization from the themes' settings folder.
 pub fn init(cx: &mut App) {
-    let localization = Localization::load(cx.global::<Themes>().root.as_ref());
+    let start_with = crate::commands::launch_flags::flags(cx).and_then(|line| line.localization);
+    let localization = match start_with {
+        Some(file) => Localization::starting_with(file),
+        None => Localization::load(cx.global::<Themes>().root.as_ref()),
+    };
     cx.set_global(localization);
 }
 
@@ -542,6 +555,23 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let root = Root::open(&folder.path().canonicalize().expect("real")).expect("root");
         (folder, root)
+    }
+
+    /// `-L` (`winmain.cpp:275-282`, `Parameters.cpp:1635-1641`): the shipped file the code names,
+    /// whatever `nativeLang.xml` says; English's is English.
+    #[test]
+    fn a_localization_flag_starts_with_the_shipped_file() {
+        let file = npp_core::command_line::localization_file("fr_CA").expect("a file");
+        assert_eq!(
+            Some(Localization::starting_with(file).language()),
+            npp_core::formats::native_lang::language_of("french.xml")
+        );
+        let file = npp_core::command_line::localization_file("en").expect("a file");
+        assert_eq!(Localization::starting_with(file).language(), "English");
+        assert_eq!(
+            Localization::starting_with("nowhere.xml").language(),
+            "English"
+        );
     }
 
     /// L10N-LOAD-1: no file, a broken file or the English file is English; a translation is
