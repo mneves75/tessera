@@ -878,9 +878,7 @@ impl Render for FolderPanel {
                 .icon_size(ui::IconSize::Small)
                 .tooltip(Tooltip::text("Locate Current File"))
                 .on_click(move |_, _, cx| {
-                    workspace
-                        .update(cx, |workspace, cx| locate_current_file(workspace, cx))
-                        .ok();
+                    workspace.update(cx, locate_current_file).ok();
                 }),
         );
         // A drag's payload is private to GPUI; its moves over the panel hand it over, so the last
@@ -2050,7 +2048,7 @@ mod tests {
         cx.update(|_, cx| cx.set_global(crate::commands::run::RunHost(host.clone())));
 
         cx.update(|window, cx| run_extra(Extra::CmdHere, &kept, false, window, cx));
-        assert_eq!(*host.terminals.borrow(), [root.clone()]);
+        assert_eq!(*host.terminals.borrow(), std::slice::from_ref(&root));
         cx.update(|window, cx| run_extra(Extra::ExplorerHere, &root, true, window, cx));
         // A bundle folder is shown in Finder, never opened generically, which would launch it.
         let bundle = root.join("x.app");
@@ -2124,7 +2122,7 @@ mod tests {
             })
         };
         assert_eq!(selected(cx), Some(root.clone()));
-        workspace.update(cx, |w, cx| locate_current_file(w, cx));
+        workspace.update(cx, locate_current_file);
         cx.run_until_parked();
         assert_eq!(selected(cx), Some(kept));
     }
