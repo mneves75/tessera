@@ -452,6 +452,10 @@ fn never_empty(cx: &mut gpui::App) {
             cx.notify();
         });
         cx.subscribe_in(pane, window, |workspace, pane, event, window, cx| {
+            if let workspace::pane::Event::AddItem { item } = event {
+                replace_clean_untitled(pane, item.as_ref(), window, cx);
+                return;
+            }
             let workspace::pane::Event::RemovedItem { item } = event else {
                 return;
             };
@@ -520,6 +524,58 @@ fn never_empty(cx: &mut gpui::App) {
         .detach();
     })
     .detach();
+}
+
+/// VIEW-OPEN-1 rule 3 (`loadBufferIntoView`, `Notepad_plus.cpp:4930-4953`): a document loaded
+/// into a view whose only tab is a clean untitled one takes that tab, and the untitled document
+/// closes. Every open of a file reaches it (`doOpen`, `NppIO.cpp:489`: File > Open, Finder, a
+/// drop, the command line, `tessera-cli`, a session's files, a document moved to the other view,
+/// `Notepad_plus.cpp:5215`); File > New does not, the one caller passing `dontClose`
+/// (`NppIO.cpp:2421`), nor does any other new untitled document (a quote's, `tessera -`'s), since
+/// only a document with a file replaces. A session placeholder for a missing file is no untitled
+/// document (`Buffer.cpp:1898-1902` names it after the file).
+fn replace_clean_untitled(
+    pane: &Entity<Pane>,
+    added: &dyn workspace::item::ItemHandle,
+    window: &mut Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    let has_file = |item: &dyn workspace::item::ItemHandle, cx: &gpui::App| {
+        item.act_as::<Editor>(cx).is_some_and(|editor| {
+            editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .is_some_and(|buffer| buffer.read(cx).file().is_some())
+        })
+    };
+    let clean_untitled = |item: &dyn workspace::item::ItemHandle, cx: &gpui::App| {
+        let Some(editor) = item.downcast::<Editor>() else {
+            return false;
+        };
+        let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+            return false;
+        };
+        let placeholder = crate::documents::global(cx)
+            .is_some_and(|documents| documents.placeholder(buffer.entity_id()).is_some());
+        buffer.read(cx).file().is_none() && !item.is_dirty(cx) && !placeholder
+    };
+    let read = pane.read(cx);
+    if read.items_len() != 2 || !has_file(added, cx) {
+        return;
+    }
+    let Some(untitled) = read
+        .items()
+        .find(|item| item.item_id() != added.item_id())
+        .filter(|item| clean_untitled(item.as_ref(), cx))
+        .map(|item| item.item_id())
+    else {
+        return;
+    };
+    pane.update(cx, |pane, cx| {
+        pane.remove_item(untitled, false, false, window, cx)
+    });
 }
 
 /// The files of the command line as absolute paths: a file that exists by its real path, one
@@ -1252,14 +1308,17 @@ mod tests {
         let workspace = window
             .read_with(cx, |multi, _| multi.workspace().clone())
             .expect("window");
-        let other = folder.path().join("b.txt");
-        std::fs::write(&other, "b\n").expect("write");
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                workspace.open_abs_path(other, Default::default(), window, cx)
-            })
-            .await
-            .expect("opens");
+        // b.txt takes the clean "new 1"'s tab (VIEW-OPEN-1 rule 3), c.txt opens beside it.
+        for name in ["b.txt", "c.txt"] {
+            let other = folder.path().join(name);
+            std::fs::write(&other, "b\n").expect("write");
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_abs_path(other, Default::default(), window, cx)
+                })
+                .await
+                .expect("opens");
+        }
         close_active_tab(cx);
         cx.run_until_parked();
         assert_eq!(quits.get(), 0, "another document is still open");

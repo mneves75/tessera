@@ -108,7 +108,18 @@ arrives unpinned at the end of the other view's tab bar. Tests:
    `a_missing_file_argument_does_not_stop_the_launch` and
    `a_missing_file_launch_answered_no_opens_new_1` (`main.rs`).
 3. If the target view has exactly one tab and its buffer is untitled and not dirty, the opened
-   buffer takes that tab and the untitled buffer is closed (`Notepad_plus.cpp:4931–4952`).
+   buffer takes that tab and the untitled buffer is closed (`Notepad_plus.cpp:4931–4952`), unless
+   `dontClose`. Its one `true` caller is File > New (`fileNew`, `NppIO.cpp:2421`, "we want
+   multiple new files if possible"); every `doOpen` passes `false` (`NppIO.cpp:489`), so File >
+   Open, Finder, a drop, the command line, a running app's `COPYDATA_PARAMS` and a session's
+   files (`loadSession`, `NppIO.cpp:2541-2547`) all replace it, as does a document moved to the
+   other view (`Notepad_plus.cpp:5215`). Tessera does this when a pane gains a document with a
+   file while its only other tab is a clean untitled one (`replace_clean_untitled` in `main.rs`,
+   on Zed's `pane::Event::AddItem`); a new untitled document (New, a quote's, `tessera -`'s)
+   never replaces, and a session placeholder for a missing file is no untitled document
+   (`Buffer.cpp:1898-1902` names it after the file). Tests: `finder_replaces_a_lone_clean_new_1`,
+   `file_open_replaces_a_lone_clean_new_1`, `tessera_cli_replaces_a_lone_clean_new_1`,
+   `new_keeps_a_lone_new_1` and `a_dirty_new_1_keeps_its_tab` (`open_order_tests.rs`).
 4. Opening a session file or workspace file from the open path is deferred to M6.
 5. Several files open one after another in the order given, each tab after the one before, and
    the last is active: the command line (`loadCommandlineParams`, `Notepad_plus.cpp:7141-7146`),

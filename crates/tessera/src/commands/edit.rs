@@ -4003,8 +4003,10 @@ pub(super) mod tests {
     /// Notepad++ names it.
     #[gpui::test]
     async fn copy_to_clipboard_copies_names_and_paths(cx: &mut gpui::TestAppContext) {
-        let (window, workspace, _) = editor_window(cx).await;
+        let (window, workspace, untitled) = editor_window(cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        // Edited, so the files open beside it (VIEW-OPEN-1 rule 3 closes only a clean one).
+        set_marked(&untitled, "draftˇ", cx);
         let (_folder, root) = two_files(&workspace, cx).await;
         send("IDM_EDIT_CURRENTDIRTOCLIP", &workspace, cx);
         assert_eq!(
@@ -4031,8 +4033,9 @@ pub(super) mod tests {
     async fn read_only_for_all_documents_sets_and_clears(cx: &mut gpui::TestAppContext) {
         let (window, workspace, untitled) = editor_window(cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let (_folder, _) = two_files(&workspace, cx).await;
+        // Edited before the files open, so they open beside it (VIEW-OPEN-1 rule 3).
         set_marked(&untitled, "foˇo foo", cx);
+        let (_folder, _) = two_files(&workspace, cx).await;
         let read_only = |cx: &mut VisualTestContext| {
             workspace.read_with(cx, |workspace, cx| {
                 workspace

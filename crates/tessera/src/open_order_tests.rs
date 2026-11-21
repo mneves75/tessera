@@ -207,3 +207,133 @@ async fn tessera_cli_opens_the_files_in_the_order_given(cx: &mut TestAppContext)
     assert_eq!(tabs(window, 3, cx), order, "an open file keeps its place");
     assert_eq!(active_path(window, cx), Some(open));
 }
+
+/// VIEW-OPEN-1 rule 3 (`loadBufferIntoView`, `Notepad_plus.cpp:4930-4953`): a window whose only
+/// tab is a clean "new 1", and a small file to open into it.
+async fn lone_new_1(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, PathBuf, WindowHandle<MultiWorkspace>) {
+    let app_state = crate::tests::real_app_state(cx);
+    let dir = tempfile::tempdir().expect("folder");
+    let file = dir.path().canonicalize().expect("canonical").join("f.txt");
+    std::fs::write(&file, b"f\n").expect("seed");
+    cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+        .await
+        .expect("window");
+    let window = last_window(cx);
+    for _ in 0..300 {
+        cx.run_until_parked();
+        if tab_count(window, cx) == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(tab_count(window, cx), 1, "new 1");
+    (dir, file, window)
+}
+
+fn tab_count(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) -> usize {
+    window
+        .read_with(cx, |multi, cx| {
+            multi
+                .workspace()
+                .read(cx)
+                .active_pane()
+                .read(cx)
+                .items_len()
+        })
+        .expect("window")
+}
+
+/// The window's only tab is `file`'s: the untitled document it replaced is gone.
+fn only(window: WindowHandle<MultiWorkspace>, file: &Path, cx: &mut TestAppContext) {
+    assert_eq!(tabs(window, 1, cx), [file.to_owned()]);
+    assert_eq!(tab_count(window, cx), 1, "new 1 closed");
+}
+
+#[gpui::test]
+async fn finder_replaces_a_lone_clean_new_1(cx: &mut TestAppContext) {
+    let (_dir, file, window) = lone_new_1(cx).await;
+    let app_state = app_state(cx);
+    cx.update(|cx| crate::open_in_front_window(vec![file.clone()], app_state, cx));
+    only(window, &file, cx);
+}
+
+#[gpui::test]
+async fn tessera_cli_replaces_a_lone_clean_new_1(cx: &mut TestAppContext) {
+    let (_dir, file, window) = lone_new_1(cx).await;
+    assert_eq!(cli_open(vec![file.clone()], cx).error, None);
+    only(window, &file, cx);
+}
+
+#[gpui::test]
+async fn file_open_replaces_a_lone_clean_new_1(cx: &mut TestAppContext) {
+    let (_dir, file, window) = lone_new_1(cx).await;
+    let id = npp_core::menu::commands()
+        .into_iter()
+        .map(|(_, _, id)| id)
+        .find(|id| id.name == "IDM_FILE_OPEN")
+        .expect("File > Open");
+    window
+        .update(cx, |multi, window, cx| {
+            multi.workspace().update(cx, |workspace, cx| {
+                crate::menus::run(workspace, id, window, cx)
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    let chosen = vec![file.clone()];
+    cx.simulate_path_prompt_response(move |_| Some(chosen));
+    only(window, &file, cx);
+}
+
+/// File > New is the one caller that keeps the untitled document (`dontClose`,
+/// `NppIO.cpp:2421`); an edited "new 1" is never replaced (`buf->isDirty()`,
+/// `Notepad_plus.cpp:4936`).
+#[gpui::test]
+async fn new_keeps_a_lone_new_1(cx: &mut TestAppContext) {
+    let (_dir, _file, window) = lone_new_1(cx).await;
+    let new = npp_core::menu::commands()
+        .into_iter()
+        .map(|(_, _, id)| id)
+        .find(|id| id.name == "IDM_FILE_NEW")
+        .expect("File > New");
+    window
+        .update(cx, |multi, window, cx| {
+            multi.workspace().update(cx, |workspace, cx| {
+                crate::menus::run(workspace, new, window, cx)
+            })
+        })
+        .expect("window");
+    for _ in 0..300 {
+        cx.run_until_parked();
+        if tab_count(window, cx) == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(tab_count(window, cx), 2, "new 1 and new 2");
+}
+
+#[gpui::test]
+async fn a_dirty_new_1_keeps_its_tab(cx: &mut TestAppContext) {
+    let (_dir, file, edited) = lone_new_1(cx).await;
+    edited
+        .update(cx, |multi, window, cx| {
+            let editor = multi
+                .workspace()
+                .read(cx)
+                .active_item_as::<editor::Editor>(cx)
+                .expect("new 1");
+            editor.update(cx, |editor, cx| editor.insert("draft", window, cx));
+        })
+        .expect("window");
+    assert_eq!(cli_open(vec![file.clone()], cx).error, None);
+    let opened = tabs(edited, 1, cx);
+    assert_eq!(opened, [file.clone()]);
+    assert_eq!(
+        tab_count(edited, cx),
+        2,
+        "the edited new 1 stays beside the file"
+    );
+}
