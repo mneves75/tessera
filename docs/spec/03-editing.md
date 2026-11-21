@@ -745,7 +745,7 @@ last stood, also after it closed. With `-x` and `-y` the first window opens at t
 AppPosition's size, windowed, unchecked against the screens as `MoveWindow` checks none
 (`app_position::tests::x_and_y_beat_app_position_and_quit_writes_them`). Adaptations: the numbers are macOS points from the top left of
 the window's display, not Windows virtual-screen pixels, and the window opens on the primary
-display, since AppPosition names no display. Notepad++'s `-x`/`-y` launch options are not read.
+display, since AppPosition names no display.
 Tests: `app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`,
 npp_core's `app_position_is_read_and_written`, `a_frame_off_every_screen_moves_to_the_nearest`.
 
