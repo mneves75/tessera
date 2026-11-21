@@ -13,115 +13,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use npp_regex::{FindFlags, SearchDocument};
 
-/// Notepad++'s `LangType` names (`ScintillaEditView.cpp:99-200`, `_langName`), by index. A
-/// language without an `overrideMap.xml` entry reads `<name>.xml` (fp:168-180).
-pub const LANG_NAMES: [&str; 95] = [
-    "normal",
-    "php",
-    "c",
-    "cpp",
-    "cs",
-    "objc",
-    "java",
-    "rc",
-    "html",
-    "xml",
-    "makefile",
-    "pascal",
-    "batch",
-    "ini",
-    "nfo",
-    "udf",
-    "asp",
-    "sql",
-    "vb",
-    "javascript",
-    "css",
-    "perl",
-    "python",
-    "lua",
-    "tex",
-    "fortran",
-    "bash",
-    "actionscript",
-    "nsis",
-    "tcl",
-    "lisp",
-    "scheme",
-    "asm",
-    "diff",
-    "props",
-    "postscript",
-    "ruby",
-    "smalltalk",
-    "vhdl",
-    "kix",
-    "autoit",
-    "caml",
-    "ada",
-    "verilog",
-    "matlab",
-    "haskell",
-    "inno",
-    "searchResult",
-    "cmake",
-    "yaml",
-    "cobol",
-    "gui4cli",
-    "d",
-    "powershell",
-    "r",
-    "jsp",
-    "coffeescript",
-    "json",
-    "javascript.js",
-    "fortran77",
-    "baanc",
-    "srec",
-    "ihex",
-    "tehex",
-    "swift",
-    "asn1",
-    "avs",
-    "blitzbasic",
-    "purebasic",
-    "freebasic",
-    "csound",
-    "erlang",
-    "escript",
-    "forth",
-    "latex",
-    "mmixal",
-    "nim",
-    "nncrontab",
-    "oscript",
-    "rebol",
-    "registry",
-    "rust",
-    "spice",
-    "txt2tags",
-    "visualprolog",
-    "typescript",
-    "json5",
-    "mssql",
-    "gdscript",
-    "hollywood",
-    "go",
-    "raku",
-    "toml",
-    "sas",
-    "errorlist",
-];
+use crate::formats::langs::LangType;
 
 /// `L_JS_EMBEDDED` and `L_JAVASCRIPT` (`Notepad_plus_msgs.h`); the panel parses embedded
 /// JavaScript with JavaScript's rules (panel:276-277).
 const L_JS_EMBEDDED: usize = 19;
 const L_JAVASCRIPT: usize = 58;
-/// `L_USER`, `L_EXTERNAL` (`Notepad_plus_msgs.h`): UDL parsers take the slots after `L_EXTERNAL`.
+/// `L_USER` (`Notepad_plus_msgs.h:28`).
 pub const L_USER: usize = 15;
-const L_EXTERNAL: usize = 94;
-/// `std::size(_parsers)` (`functionParser.h`: `L_EXTERNAL + nbMaxUserDefined`, 30 UDLs).
-const PARSER_SLOTS: usize = L_EXTERNAL + 30;
+/// `L_EXTERNAL` (`Notepad_plus_msgs.h:27-44`): the number of `LangType`s, 97 after `L_STTXT`.
+/// UDL parsers take the slots after it.
+const L_EXTERNAL: usize = LangType::ALL.len();
+/// `std::size(_parsers)`: `L_EXTERNAL + nbMaxUserDefined` (`functionParser.h:136`, `:161`), 25.
+const PARSER_SLOTS: usize = L_EXTERNAL + 25;
 
 /// `overrideMap.xml`'s `<association>` list (fp:253-304).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -134,7 +38,8 @@ pub struct OverrideMap {
 
 impl OverrideMap {
     /// The rule file Notepad++ loads for a language (fp:151-180, :306-380): the map's entry, else
-    /// `<lexer name>.xml`; for a UDL only its entry. `None` when there is no parser.
+    /// `<lexer name>.xml`, the `_langName` of `_langNameInfoArray` (`ScintillaEditView.cpp:99-202`,
+    /// [`LangType::lang_name`]); for a UDL only its entry. `None` when there is no parser.
     pub fn rule_file(&self, lang: usize, udl_name: Option<&str>) -> Option<String> {
         let lang = if lang == L_JS_EMBEDDED {
             L_JAVASCRIPT
@@ -155,7 +60,7 @@ impl OverrideMap {
         }
         Some(match self.by_lang.get(&lang) {
             Some(id) => id.clone(),
-            None => format!("{}.xml", LANG_NAMES.get(lang)?),
+            None => format!("{}.xml", LangType::ALL.get(lang)?.lang_name()),
         })
     }
 }
@@ -1078,7 +983,9 @@ pub fn lang_from_extension(ext: &str) -> Option<usize> {
         list.split_ascii_whitespace()
             .any(|candidate| candidate.eq_ignore_ascii_case(ext))
     })?;
-    LANG_NAMES.iter().position(|lang| lang == name)
+    LangType::ALL
+        .iter()
+        .position(|lang| lang.lang_name() == *name)
 }
 
 /// `markEntry` (panel:374-436): the leaf the caret is in, as the index path from the root. Each

@@ -119,6 +119,48 @@ fn an_association_overrides_the_lexer_named_file() {
     assert!(parse_override_map("not xml <").is_none());
 }
 
+/// `L_ESCSEQ` (95) and `L_STTXT` (96) are the last languages before `L_EXTERNAL` (97,
+/// `Notepad_plus_msgs.h:27-44`), so they read their lexer-named files (`ScintillaEditView.cpp:201-202`).
+/// `_parsers` holds `L_EXTERNAL + nbMaxUserDefined` (122) slots (`functionParser.h:136`, `:161`):
+/// a `langID` of 121 is a language's, 122 is not, and UDLs fill slots 98 to 121, so the 25th is
+/// dropped (`functionParser.cpp:285-299`).
+#[test]
+fn the_parser_table_ends_after_structured_text_and_24_udls() {
+    let map = parse_override_map("<NotepadPlus><functionList/></NotepadPlus>").expect("loads");
+    assert_eq!(map.rule_file(95, None).as_deref(), Some("escseq.xml"));
+    assert_eq!(map.rule_file(96, None).as_deref(), Some("fcST.xml"));
+    assert_eq!(
+        map.rule_file(97, None),
+        None,
+        "L_EXTERNAL has no lexer file"
+    );
+
+    let mut xml = String::from(
+        r#"<NotepadPlus><functionList><associationMap>
+            <association id="st.xml" langID="96"/>
+            <association id="last.xml" langID="121"/>
+            <association id="past.xml" langID="122" userDefinedLangName="Past"/>"#,
+    );
+    for udl in 1..=24 {
+        xml.push_str(&format!(
+            r#"<association id="u{udl}.xml" userDefinedLangName="U{udl}"/>"#
+        ));
+    }
+    xml.push_str("</associationMap></functionList></NotepadPlus>");
+    let map = parse_override_map(&xml).expect("loads");
+    assert_eq!(map.rule_file(96, None).as_deref(), Some("st.xml"));
+    assert_eq!(map.by_lang.get(&121).map(String::as_str), Some("last.xml"));
+    assert!(!map.by_lang.contains_key(&122), "past the table");
+    assert_eq!(map.rule_file(15, Some("Past")).as_deref(), Some("past.xml"));
+    assert_eq!(map.udl.len(), 24, "slots 98 to 121");
+    assert_eq!(map.rule_file(15, Some("U23")).as_deref(), Some("u23.xml"));
+    assert_eq!(
+        map.rule_file(15, Some("U24")),
+        None,
+        "the 25th UDL has no slot"
+    );
+}
+
 /// A `(?x)` rule keeps its line breaks: the `#` comment ends at the line's end
 /// (`NppXml.h:89-91`, no `parse_wconv_attribute`). Normalizing the attribute would turn the
 /// rest of the pattern into the comment and match every position.
@@ -254,8 +296,9 @@ fn the_tree_groups_by_class_sorts_and_filters() {
 /// language that lists an extension owns it (`.tex` is LaTeX's, `langs.model.xml:337`, `:590`).
 #[test]
 fn an_extension_names_its_languages_parser() {
-    use npp_core::function_list::{LANG_NAMES, lang_from_extension};
-    let name = |ext| lang_from_extension(ext).map(|lang| LANG_NAMES[lang]);
+    use npp_core::formats::langs::LangType;
+    use npp_core::function_list::lang_from_extension;
+    let name = |ext| lang_from_extension(ext).map(|lang| LangType::ALL[lang].lang_name());
     assert_eq!(name("py"), Some("python"));
     assert_eq!(name("H"), Some("cpp"));
     assert_eq!(name("tex"), Some("latex"));
