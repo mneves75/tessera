@@ -234,6 +234,9 @@ pub struct ProjectPanel<const N: usize> {
     position: DockPosition,
     /// The folder Add Files from Directory last added (`_selDirOfFilesFromDirDlg`, pp:1388).
     added_from: Option<PathBuf>,
+    /// Whether the panel was launched in this run (`launchProjectPanel` created it), so it took
+    /// config.xml's workspace file (PRJ-CONFIG-1).
+    launched: bool,
 }
 
 impl<const N: usize> ProjectPanel<N> {
@@ -253,7 +256,42 @@ impl<const N: usize> ProjectPanel<N> {
             menu: None,
             position: DockPosition::Left,
             added_from: None,
+            launched: false,
         }
+    }
+
+    /// `launchProjectPanel`'s first launch (`Notepad_plus.cpp:7865-7873`) and the panel's
+    /// `WM_INITDIALOG` (pp:113-115): the panel opens the workspace file config.xml's
+    /// `<ProjectPanels>` names for it. A file that does not load leaves the new workspace, with no
+    /// file and no message (`openWorkSpace` fails into `newWorkSpace`, pp:341-356, :391-398).
+    /// The read is Open Workspace's, bound and off the UI thread; an edit made meanwhile keeps
+    /// the tree.
+    fn launch(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.launched, true) {
+            return;
+        }
+        let Some(path) = cx
+            .try_global::<crate::preferences::Preferences>()
+            .map(|preferences| preferences.config.workspace_files[N - 1].clone())
+            .filter(|path| !path.is_empty())
+        else {
+            return;
+        };
+        let edits = self.edits;
+        let loading = Self::load_workspace(PathBuf::from(path), cx);
+        cx.spawn(async move |panel, cx| {
+            let Some(loaded) = loading.await else {
+                return;
+            };
+            panel
+                .update(cx, |panel, cx| {
+                    if panel.edits == edits && panel.file.is_none() {
+                        panel.replace(loaded, cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// The root's label: the workspace file's name, or "Workspace" for a new one (pp:374,
@@ -1655,6 +1693,14 @@ impl<const N: usize> Panel for ProjectPanel<N> {
     fn activation_priority(&self) -> u32 {
         10 + N as u32
     }
+
+    /// The dock shows the panel: the first time in a run, it is launched (PRJ-CONFIG-1), whether
+    /// by its View command, the launch's reopening (PANEL-KEEP-1) or a workspace file opened.
+    fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if active {
+            self.launch(cx);
+        }
+    }
 }
 
 /// Which Project panels are shown, as their View menu items are checked.
@@ -2787,5 +2833,125 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(file(cx), "", "an empty box is taken, as Notepad++ takes it");
         assert!(panel.read_with(cx, |p, _| p.missing.contains("")));
+    }
+
+    /// A workspace file holding one project named `name`.
+    fn seed_workspace(path: &Path, name: &str) {
+        std::fs::write(
+            path,
+            format!(
+                "<NotepadPlus><Project name=\"{name}\"><File name=\"a.txt\" /></Project></NotepadPlus>"
+            ),
+        )
+        .expect("workspace");
+    }
+
+    /// A launch whose config.xml's `<ProjectPanels>` names `files` and whose DockingManager had
+    /// the panels `open` (44081-44083) open at the last exit: a window, then the launch's
+    /// reopening of the panels (PANEL-KEEP-1).
+    async fn launch_with(
+        files: [&Path; 3],
+        open: &[i32],
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Workspace>, gpui::VisualTestContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let panels: String = files
+            .iter()
+            .enumerate()
+            .map(|(id, file)| {
+                format!(
+                    "<ProjectPanel id=\"{id}\" workSpaceFile=\"{}\" />",
+                    file.display()
+                )
+            })
+            .collect();
+        let xml = format!("<NotepadPlus><ProjectPanels>{panels}</ProjectPanels></NotepadPlus>");
+        let mut config =
+            npp_core::formats::config::Config::parse(xml.as_bytes()).expect("config.xml");
+        for &id in open {
+            config.set_internal_panel_shown(id, true);
+        }
+        cx.update(|cx| cx.global_mut::<crate::preferences::Preferences>().config = config);
+        cx.update(|cx| crate::open_in_new_window(vec![], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        cx.update(crate::panels::reopen_at_launch);
+        cx.run_until_parked();
+        (
+            workspace,
+            gpui::VisualTestContext::from_window(window.into(), cx),
+        )
+    }
+
+    fn panel_of<const N: usize>(
+        workspace: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<ProjectPanel<N>> {
+        workspace
+            .read_with(cx, |w, cx| w.panel::<ProjectPanel<N>>(cx))
+            .expect("registered")
+    }
+
+    /// PRJ-CONFIG-1 (`launchProjectPanel`, Notepad_plus.cpp:7865-7873; `WM_INITDIALOG`,
+    /// pp:113-115): a panel loads config.xml's workspace file when it is launched, at launch for
+    /// the panels open at the last exit and at the first View command for the others. A file
+    /// that is not there gives an empty Workspace with no file and no message, as
+    /// `openWorkSpace` fails into `newWorkSpace` (pp:341-356, :391-398).
+    #[gpui::test]
+    async fn a_launched_project_panel_loads_config_xmls_workspace(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let (gone, two, three) = (
+            dir.join("gone.workspace"),
+            dir.join("two.workspace"),
+            dir.join("three.workspace"),
+        );
+        seed_workspace(&two, "Two");
+        seed_workspace(&three, "Three");
+        let (workspace, mut vcx) = launch_with([&gone, &two, &three], &[44081, 44082], cx).await;
+        let cx = &mut vcx;
+        // Panels 1 and 2 share the left dock, which shows one panel: both were launched.
+        assert_eq!(
+            workspace.read_with(cx, |w, cx| projects_shown(w, cx)),
+            [false, true, false]
+        );
+
+        let second = panel_of::<2>(&workspace, cx);
+        assert_eq!(
+            second.read_with(cx, |p, _| p.workspace_file()),
+            Some(two.clone()),
+            "panel 2 opens config.xml's workspace at launch"
+        );
+        assert_eq!(shown(&second, cx), ["two.workspace", "  Two"]);
+
+        let first = panel_of::<1>(&workspace, cx);
+        assert_eq!(first.read_with(cx, |p, _| p.workspace_file()), None);
+        assert_eq!(
+            shown(&first, cx),
+            ["Workspace"],
+            "a missing file: a new workspace"
+        );
+        assert!(!cx.has_pending_prompt(), "and no message");
+
+        let third = panel_of::<3>(&workspace, cx);
+        assert_eq!(
+            third.read_with(cx, |p, _| p.workspace_file()),
+            None,
+            "a panel not launched is not loaded"
+        );
+        workspace.update_in(cx, toggle::<3>);
+        cx.run_until_parked();
+        assert_eq!(
+            third.read_with(cx, |p, _| p.workspace_file()),
+            Some(three),
+            "its first View command loads it"
+        );
+        assert_eq!(shown(&third, cx), ["three.workspace", "  Three"]);
     }
 }
