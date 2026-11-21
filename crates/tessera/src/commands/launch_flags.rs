@@ -50,15 +50,19 @@ pub(crate) fn launch_plugin_message(cx: &App) -> Option<String> {
 /// Applies the flags that act on the first window, `opened` being when it came up and
 /// `restored` when its session was restored.
 pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut AsyncApp) {
-    let _ = (opened, restored);
-    let Some(line) = cx.update(|cx| flags(cx).cloned()) else {
+    let Some((line, started)) = cx.update(|cx| {
+        cx.try_global::<Launch>()
+            .map(|launch| (launch.line.clone(), launch.started))
+    }) else {
         return;
     };
     let Some(front) = cx.update(|cx| front_window(cx)) else {
         end_launch(cx);
         return;
     };
-    if line.position.is_some() {
+    // The document flags act on the files the command line opens, and the loading time counts
+    // their opening as Notepad++'s `loadCommandlineParams` (`Notepad_plus_Window.cpp:323-327`).
+    if line.position.is_some() || line.loading_time {
         wait_for_files(&line.files, front, cx).await;
     }
     front
@@ -67,6 +71,41 @@ pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut As
             workspace.update(cx, |workspace, cx| apply(&line, workspace, window, cx));
         })
         .ok();
+    let handled = Instant::now();
+    // Notepad_plus_Window.cpp:419-429. Plugins start in their own processes beside the first
+    // window (PLUG-RUN-1), so the launch spends no time loading them.
+    if line.loading_time {
+        let text = npp_core::command_line::loading_time(
+            opened.saturating_duration_since(started),
+            Duration::ZERO,
+            restored.saturating_duration_since(opened),
+            handled.saturating_duration_since(restored),
+        );
+        let answer = front.update(cx, |_, window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Info,
+                npp_core::command_line::LOADING_TIME_TITLE,
+                Some(&text),
+                &["OK"],
+                cx,
+            )
+        });
+        if let Ok(answer) = answer {
+            answer.await.ok();
+        }
+    }
+    // Notepad_plus_Window.cpp:431-434: `--help` opens ? > Command Line Arguments...
+    if line.help {
+        front
+            .update(cx, |multi, window, cx| {
+                multi.workspace().clone().update(cx, |workspace, cx| {
+                    if let Some(done) = super::run("IDM_CMDLINEARGUMENTS", workspace, window, cx) {
+                        done.detach();
+                    }
+                })
+            })
+            .ok();
+    }
     end_launch(cx);
 }
 
@@ -306,6 +345,32 @@ mod tests {
         assert!(!on_top(cx));
         apply(cx, window, &workspace, &["-alwaysOnTop"]);
         assert!(on_top(cx));
+    }
+
+    /// `-loadingTime` then `--help` (`Notepad_plus_Window.cpp:419-434`): the loading times, and
+    /// once they are answered the Command Line Arguments text.
+    #[gpui::test]
+    async fn loading_time_then_help_are_shown_once_launched(cx: &mut TestAppContext) {
+        let (window, _) = window_with_files(cx, &[("a.txt", "a")]).await;
+        let now = std::time::Instant::now();
+        cx.update(|cx| super::init(&line(&["-loadingTime", "--help"]), now, cx));
+        let launched = cx.spawn(async move |mut cx| super::after_launch(now, now, &mut cx).await);
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let (title, detail) = cx.pending_prompt().expect("the loading times");
+        assert_eq!(title, npp_core::command_line::LOADING_TIME_TITLE);
+        assert!(
+            detail.starts_with("Tessera initialization: 00:00:00."),
+            "{detail}"
+        );
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        let (title, detail) = cx.pending_prompt().expect("the help");
+        assert_eq!(title, "Command Line Arguments");
+        assert_eq!(detail, npp_core::about::COMMAND_LINE_HELP);
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert!(launched.is_ready());
     }
 
     /// `-notabbar` hides every tab bar for the run (`NPPM_HIDETABBAR`,

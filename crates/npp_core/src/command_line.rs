@@ -170,6 +170,39 @@ pub fn caret_position(text: &str, position: u64) -> usize {
     }
 }
 
+/// `-loadingTime`'s message box title (`Notepad_plus_Window.cpp:428`).
+pub const LOADING_TIME_TITLE: &str = "Tessera loading time (hh:mm:ss.ms)";
+
+/// `-loadingTime`'s message (`Notepad_plus_Window.cpp:419-429`): each phase and their sum as
+/// `std::chrono::hh_mm_ss` of milliseconds writes it.
+pub fn loading_time(
+    init: std::time::Duration,
+    plugins: std::time::Duration,
+    session: std::time::Duration,
+    command_line: std::time::Duration,
+) -> String {
+    let shown = |phase: std::time::Duration| {
+        let ms = phase.as_millis();
+        format!(
+            "{:02}:{:02}:{:02}.{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1000 % 60,
+            ms % 1000
+        )
+    };
+    let total = init + plugins + session + command_line;
+    format!(
+        "Tessera initialization: {}\nPlugins loading: {}\nLast session loading: {}\n\
+         Command line params handling: {}\nTotal loading time: {}",
+        shown(init),
+        shown(plugins),
+        shown(session),
+        shown(command_line),
+        shown(total)
+    )
+}
+
 /// The localization file `-L<code>` names (`getLocalizationPathFromParam`, `winmain.cpp:275-282`:
 /// lower case, `_` read as `-`; `NppParameters::getLocPathFromStr`, `Parameters.cpp:5789-5979`).
 pub fn localization_file(code: &str) -> Option<&'static str> {
@@ -431,6 +464,26 @@ mod tests {
         assert_eq!(caret_position(text, 6), 6);
         assert_eq!(caret_position(text, 99), 6);
         assert_eq!(caret_position("a\rb", 2), 2, "a lone CR is one character");
+    }
+
+    /// Notepad_plus_Window.cpp:419-429: five lines, `hh:mm:ss.mmm` each, the last their sum.
+    #[test]
+    fn loading_time_lists_each_phase_and_the_total() {
+        use std::time::Duration;
+        let text = loading_time(
+            Duration::from_micros(1_234_567),
+            Duration::ZERO,
+            Duration::from_millis(61_005),
+            Duration::from_millis(3_600_000),
+        );
+        assert_eq!(
+            text,
+            "Tessera initialization: 00:00:01.234\n\
+             Plugins loading: 00:00:00.000\n\
+             Last session loading: 00:01:01.005\n\
+             Command line params handling: 01:00:00.000\n\
+             Total loading time: 01:01:02.239"
+        );
     }
 
     #[test]
