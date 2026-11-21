@@ -144,8 +144,20 @@ pub const PAGES: &[Page] = &[
             check(6102, "Hide", "ToolBar", Some("visible"), "no", "yes"),
             radio(6103, "Fluent UI: small", "DarkMode", Some(TB_SET), "0"),
             radio(6104, "Fluent UI: large", "DarkMode", Some(TB_SET), "1"),
-            radio(6129, "Filled Fluent UI: small", "DarkMode", Some(TB_SET), "2"),
-            radio(6130, "Filled Fluent UI: large", "DarkMode", Some(TB_SET), "3"),
+            radio(
+                6129,
+                "Filled Fluent UI: small",
+                "DarkMode",
+                Some(TB_SET),
+                "2",
+            ),
+            radio(
+                6130,
+                "Filled Fluent UI: large",
+                "DarkMode",
+                Some(TB_SET),
+                "3",
+            ),
             radio(6105, "Standard icons: small", "DarkMode", Some(TB_SET), "4"),
         ],
     ),
@@ -1080,9 +1092,15 @@ mod tests {
     /// VIEW-TOOLBAR-1: the icon sets write the light mode's field, or the dark one in dark mode.
     #[test]
     fn the_toolbar_icon_sets_write_the_mode_s_field() {
-        let page = PAGES.iter().find(|page| page.key == "Toolbar").expect("page");
+        let page = PAGES
+            .iter()
+            .find(|page| page.key == "Toolbar")
+            .expect("page");
         let large = page.controls.iter().find(|c| c.id == 6104).expect("large");
-        assert_eq!(large.field(false), ("DarkMode", Some("lightToolBarIconSet")));
+        assert_eq!(
+            large.field(false),
+            ("DarkMode", Some("lightToolBarIconSet"))
+        );
         assert_eq!(large.field(true), ("DarkMode", Some("darkToolBarIconSet")));
         let hide = page.controls.iter().find(|c| c.id == 6102).expect("Hide");
         assert_eq!(hide.field(true), ("ToolBar", Some("visible")));

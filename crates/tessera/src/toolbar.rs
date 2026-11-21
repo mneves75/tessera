@@ -9,7 +9,8 @@ use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use npp_core::toolbar::{BUTTONS, IconSet, Look};
 use ui::{
     Button, ButtonCommon as _, ButtonSize, Clickable as _, Disableable as _, IconButton,
-    IconButtonShape, IconName, IconSize, LabelSize, Toggleable as _, Tooltip, prelude::*, rems_from_px,
+    IconButtonShape, IconName, IconSize, LabelSize, Toggleable as _, Tooltip, prelude::*,
+    rems_from_px,
 };
 use workspace::Workspace;
 
@@ -22,7 +23,11 @@ pub(crate) struct NppToolbar {
 
 /// Puts the toolbar at the top of `workspace`'s window; it draws again when the preferences or
 /// the menu bar's state change.
-pub(crate) fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+pub(crate) fn register(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let handle = cx.weak_entity();
     let bar = cx.new(|cx: &mut Context<NppToolbar>| {
         cx.observe_global::<crate::preferences::Preferences>(|_, cx| cx.notify())
@@ -129,7 +134,9 @@ fn pressed(name: &str, state: Option<&MenuState>) -> bool {
 impl Render for NppToolbar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = look(cx);
-        let bar = h_flex().id("npp-toolbar").debug_selector(|| "TOOLBAR".into());
+        let bar = h_flex()
+            .id("npp-toolbar")
+            .debug_selector(|| "TOOLBAR".into());
         if !look.visible {
             return bar;
         }
@@ -244,7 +251,10 @@ mod tests {
 
         let idle = MenuState::default();
         let stop = menu_item("IDM_MACRO_STOPRECORDINGMACRO").0;
-        assert!(greyed(stop, Some(&idle)), "Stop Recording greyed while nothing records");
+        assert!(
+            greyed(stop, Some(&idle)),
+            "Stop Recording greyed while nothing records"
+        );
         let recording = MenuState {
             recording: true,
             ..MenuState::default()
@@ -260,7 +270,10 @@ mod tests {
         prefer("ToolBar", "visible", "no", cx);
         assert!(bounds("TOOLBAR-IDM_FILE_NEW", cx).is_none(), "hidden");
         let bar = bounds("TOOLBAR", cx);
-        assert!(bar.is_none_or(|bar| bar.size.height == gpui::px(0.)), "{bar:?}");
+        assert!(
+            bar.is_none_or(|bar| bar.size.height == gpui::px(0.)),
+            "{bar:?}"
+        );
     }
 
     fn prefer(entry: &str, attr: &str, raw: &str, cx: &mut gpui::VisualTestContext) {

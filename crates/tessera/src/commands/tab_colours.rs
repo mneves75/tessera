@@ -629,7 +629,11 @@ mod tests {
         prefer("ScintillaPrimaryView", "borderWidth", "10", cx);
         let inset = item(cx);
         let px = gpui::px;
-        assert_eq!(inset.left() - flush.left(), px(10.), "{inset:?} in {flush:?}");
+        assert_eq!(
+            inset.left() - flush.left(),
+            px(10.),
+            "{inset:?} in {flush:?}"
+        );
         assert_eq!(inset.top() - flush.top(), px(10.));
         assert_eq!(flush.size.width - inset.size.width, px(20.));
         assert_eq!(flush.size.height - inset.size.height, px(20.));
@@ -665,7 +669,10 @@ mod tests {
         );
         prefer("TabBar", "multiLine", "yes", cx);
         let (first, last) = (tab(0, cx), tab(39, cx));
-        assert!(last.top() >= first.bottom(), "{last:?} on a row below {first:?}");
+        assert!(
+            last.top() >= first.bottom(),
+            "{last:?} on a row below {first:?}"
+        );
         for ix in 0..40 {
             let bounds = tab(ix, cx);
             assert!(
@@ -701,7 +708,10 @@ mod tests {
             bounds("TAB-0", cx).expect("a tab"),
             bounds("TAB-1", cx).expect("a tab"),
         );
-        assert!(item.left() >= column.right(), "{item:?} right of {column:?}");
+        assert!(
+            item.left() >= column.right(),
+            "{item:?} right of {column:?}"
+        );
         assert_eq!(item.top(), column.top(), "side by side");
         assert_eq!(first.left(), second.left(), "one under another");
         assert!(second.top() >= first.bottom());
