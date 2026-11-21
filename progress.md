@@ -261,8 +261,10 @@ An isolated check also confirmed the logger suppresses raw shell-capture warning
 while retaining unrelated logs. The plugin permission audit writes metadata to macOS unified
 logging. It tracks actual buffer access and session approvals through grant and expiry, and
 records saved enablement changes. SDK Clang compiled the shim, the Cargo build script produced
-the archive, and pinned Rust linked it to the wrapper. The full app build and live checks remain
-pending.
+the archive, and pinned Rust linked it to the wrapper. Workspace Clippy caught one test fixture
+still using the old save method signature. The fixture now passes a candidate record through the
+same persistence method, and Clippy passed with warnings denied. The full app build and live
+checks remain pending.
 
 The owner approved the revised data-at-rest disclosure for the Mac-only 0.4.0 release on
 2026-11-21. This approval covers SHA-256

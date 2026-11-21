@@ -2404,8 +2404,9 @@ async fn an_imported_plugin_is_listed_disabled_and_starts_nothing(cx: &mut TestA
         cx.update_global::<Plugins, _>(|plugins, _| {
             let roots: Vec<&Path> = plugin_rpc::SYSTEM_ROOTS.iter().map(Path::new).collect();
             let approval = folder::approve(&installed, &plugins.store, &roots).expect("approved");
-            plugins.enabled.enable("upper2", approval);
-            plugins.save_record().expect("saved");
+            let mut enabled = plugins.enabled.clone();
+            enabled.enable("upper2", approval);
+            plugins.save_record(enabled).expect("saved");
         })
     });
     assert!(store.join("upper2").is_dir());

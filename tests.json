@@ -225,5 +225,28 @@
       "parseErrors": 0,
       "newRepositoryTests": 0
     }
+  },
+  "currentCompileCheck": {
+    "status": "pass",
+    "baseCommit": "c552751bdb64f23325daa9b4bd82fbb69e723aa0",
+    "changedFixtureSha256": {
+      "crates/tessera/src/plugins/tests.rs": "d08c77c9f3c1edcb19cf0cb9e6bb7efab08a3feb0a72e5335e0eeb30a41c8f1d"
+    },
+    "command": "cargo clippy --locked --offline --workspace --all-targets --jobs 1 -- -D warnings",
+    "rustc": "1.98.1"
+  },
+  "securityScanFollowup": {
+    "commit": "c552751bdb64f23325daa9b4bd82fbb69e723aa0",
+    "rustSec": {
+      "status": "pass",
+      "dependenciesScanned": 1143,
+      "previouslyTriagedWarnings": 14,
+      "databaseMatchesUpstreamHead": true
+    },
+    "gitleaks": {
+      "status": "pass",
+      "commitsScanned": 1117,
+      "secretsFound": 0
+    }
   }
 }
