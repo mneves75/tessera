@@ -1,8 +1,8 @@
 //! Notepad++'s toolbar (VIEW-TOOLBAR-1, 06-commands): its buttons in `toolBarIcons` order
 //! (`npp_core::toolbar::BUTTONS`) along the top of each window, under the menu bar, as the
 //! workspace's title bar item. A button performs its menu item's command through the funnel
-//! (CMD-FUNNEL-1), greyed when the menu item is; `ToolBar visible` shows it and the mode's
-//! `DarkMode` icon set sizes it.
+//! (CMD-FUNNEL-1), greyed when the menu item is and pressed when it is checked; `ToolBar
+//! visible` shows it and the mode's `DarkMode` icon set sizes it.
 
 use gpui::{App, Context, IntoElement, Render, WeakEntity, Window};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
@@ -109,26 +109,15 @@ fn menu_item(name: &str) -> (CommandId, &'static str) {
     find(MAIN_MENU, name).expect("a menu command")
 }
 
-/// Greyed as its menu item is: a command Tessera does not perform, one the state greys, and the
-/// sync scrolls with one view (`checkSyncState`, `Notepad_plus.cpp:2864-2866`).
+/// Greyed as its menu item is: a command Tessera does not perform, or one the state greys.
 fn greyed(id: CommandId, state: Option<&MenuState>) -> bool {
     crate::menus::coverage(id) == Coverage::Missing
-        || state.is_some_and(|state| {
-            state.greys(id.name)
-                || (matches!(id.name, "IDM_VIEW_SYNSCROLLV" | "IDM_VIEW_SYNSCROLLH")
-                    && !state.two_views)
-        })
+        || state.is_some_and(|state| state.greys(id.name))
 }
 
-/// Pressed, as Notepad++'s check buttons are with their menu items checked.
-fn pressed(name: &str, state: Option<&MenuState>) -> bool {
-    state.is_some_and(|state| match name {
-        "IDM_VIEW_ALL_CHARACTERS" => state.symbols[2],
-        "IDM_VIEW_SYNSCROLLV" => state.sync[1],
-        "IDM_VIEW_SYNSCROLLH" => state.sync[2],
-        "IDM_VIEW_MONITORING" => state.monitoring,
-        _ => false,
-    })
+/// Pressed while its menu item is checked (`_toolBar.setCheck` beside each `checkMenuItem`).
+fn pressed(id: CommandId, state: Option<&MenuState>) -> bool {
+    state.is_some_and(|state| state.checks(id))
 }
 
 impl Render for NppToolbar {
@@ -174,7 +163,7 @@ impl Render for NppToolbar {
             };
             let tooltip = Tooltip::text(label.trim_end_matches("..."));
             let disabled = greyed(id, state);
-            let selected = pressed(name, state);
+            let selected = pressed(id, state);
             let element = match icon(name) {
                 Some(icon) => IconButton::new(("npp-tool", index), icon)
                     .icon_size(size)
@@ -275,6 +264,56 @@ mod tests {
             bar.is_none_or(|bar| bar.size.height == gpui::px(0.)),
             "{bar:?}"
         );
+    }
+
+    /// CMD-STATE-1 and CMD-CHECK-1 on the toolbar: Save and Undo are greyed on a clean file as
+    /// their menu items are (`enableCommand(…, MENU | TOOLBAR)`, `Notepad_plus.cpp:2769`,
+    /// `:2834`), and Word wrap, Show Indent Guide and Function List show pressed while their
+    /// items are checked, and stop when unchecked (`_toolBar.setCheck`, `NppCommands.cpp:2713`, `:2734`, `:1281`).
+    #[gpui::test]
+    async fn the_toolbar_follows_the_menu_state(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            crate::commands::file::tests::window_with_files(cx, &[("a.txt", "a\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let state = || cx.read(|cx| crate::menus::shown(cx).cloned());
+        let shown = state();
+        for name in [
+            "IDM_FILE_SAVE",
+            "IDM_FILE_SAVEALL",
+            "IDM_EDIT_UNDO",
+            "IDM_EDIT_PASTE",
+        ] {
+            assert!(greyed(menu_item(name).0, shown.as_ref()), "{name}");
+        }
+        let toggles = [
+            "IDM_VIEW_WRAP",
+            "IDM_VIEW_INDENT_GUIDE",
+            "IDM_VIEW_FUNC_LIST",
+        ];
+        let before: Vec<bool> = toggles
+            .iter()
+            .map(|name| pressed(menu_item(name).0, shown.as_ref()))
+            .collect();
+        for name in toggles {
+            let id = menu_item(name).0;
+            window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        crate::menus::run(workspace, id, window, cx)
+                    })
+                })
+                .expect("window");
+            cx.run_until_parked();
+        }
+        let shown = cx.read(|cx| crate::menus::shown(cx).cloned());
+        for (name, was) in toggles.iter().zip(before) {
+            assert_eq!(
+                pressed(menu_item(name).0, shown.as_ref()),
+                !was,
+                "{name} flips"
+            );
+        }
     }
 
     fn prefer(entry: &str, attr: &str, raw: &str, cx: &mut gpui::VisualTestContext) {

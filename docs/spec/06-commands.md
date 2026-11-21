@@ -61,6 +61,87 @@ Alt+Shift+arrows has no Tessera key, since ⌥⇧ arrows stay macOS's (deviation
 Plugin ranges (`ID_PLUGINS_CMD`, the dynamic range) have no performer (no Windows plugins,
 [00-overview.md](00-overview.md)); their ids stay valid in `shortcuts.xml`.
 
+## Greyed items (CMD-STATE-1)
+
+The menu bar and the toolbar grey the items Notepad++ disables by document state
+(`npp_core::menu_state::greys`, read from the active window's active document by
+`menus::document`). A greyed performed item carries `NppMissing`, since GPUI enables an item by
+its action's handler, and keeps its check mark.
+
+| Items | Greyed when | Source |
+|---|---|---|
+| Save | the document is clean | `checkDocState`, `Notepad_plus.cpp:2769` |
+| Save All | no document of the window is unsaved (the scope Save All saves) | `:2754-2770` |
+| Move to New Instance, Open in New Instance | dirty, untitled or a session placeholder | `:2771-2772`, `:2828-2829` |
+| Read-Only | monitored, or `-fullReadOnlySavingForbidden` | `:2775-2778` |
+| Set / Clear Read-Only Flag of All | monitored, or `-fullReadOnlySavingForbidden` | `:2779-2782` |
+| Move to Recycle Bin, Open Containing Folder (Explorer, cmd, PowerShell, Folder as Workspace), Reload from Disk, Open in Default Viewer, View Current File in (all four) | the file is not on disk | `:2788-2800` |
+| EOL Conversion's Windows, Unix, Macintosh | the document's own EOL | `enableConvertMenuItems`, `:5398-5403` |
+| Monitoring | untitled | `:2809` |
+| Save As, Rename, Move to Other View, Clone to Other View | a session placeholder (`isInaccessible`) | `:2813-2814`, `:2826-2827` |
+| Read-Only Attribute in Windows | untitled or a placeholder | `:2815-2824` |
+| Undo, Redo | nothing to undo or redo (`SCI_CANUNDO`, `SCI_CANREDO`, not gated by read-only, `UndoHistory.cxx:561-563`) | `checkUndoState`, `:2832-2836` |
+| Cut, Copy | nothing selected while `lineCopyCutWithoutSelection` is off (EDIT-LINECOPY-1) | `checkClipboard`, `:2716-2731` |
+| Paste | read-only, or no text on the pasteboard (`SCI_CANPASTE`, `Editor.cxx:2414-2416`, `ScintillaWin.cxx:3031-3035`) | `:2732` |
+| Delete, the eight Convert Case items | nothing selected | `:2733-2741` |
+| Redact Selection | read-only, or nothing selected | `:2742-2745` |
+| Synchronize Vertical / Horizontal Scrolling, Zoom Sync | one view | `checkSyncState`, `:2864-2866` |
+| Start / Stop Recording, Playback, Save Current Recorded Macro, Run a Macro Multiple Times | by the recording | `checkMacroState`, `:2838-2846` |
+
+**When.** Notepad++ rechecks on `SCN_UPDATEUI` (`checkClipboard`, `checkUndoState`,
+`NppBigSwitch.cpp:2470-2474`), on buffer activation and save (`checkDocState`,
+`Notepad_plus.cpp:7043`, `NppIO.cpp:1898`, `:1989`) and on a read-only change
+(`Notepad_plus.cpp:6944-6948`). Tessera: a caret move, a selection or an edit reads the active
+editor's part alone (`menu_state::Editor`: the selection, undo, redo, word wrap) and rebuilds the
+bar only when it changed (`menus::editor_changed`), so a caret move that changes nothing gathers
+nothing and builds nothing; a save, the dirty flag, the read-only flag, the file, tabs, panes,
+docks, window activation and every command through the funnel rebuild it whole, and only when the
+whole state changed. Paste reads the pasteboard's types, never its text, on a whole rebuild, which
+window activation and every funnel command (Copy included) make. Tests
+`the_document_greys_the_menu_bar`, `a_caret_move_rebuilds_nothing`, the `npp_core::menu_state`
+tests.
+
+Deviations: Zed keeps one read-only flag, so Read-Only is not greyed for a system read-only file
+(`:2776`); Copy is not kept enabled for the Find window's field (`allowCopyAction`, `:2722-2727`);
+Go to Matching Brace and Select All In-between are not greyed off a brace (`braceMatch`,
+`:3247-3248`), the brace scan living in `matching.rs`; Change History's three items are not greyed
+with both change-history displays off (`NppBigSwitch.cpp:3655-3657`), and ANSI is not greyed for
+a UTF-8 system code page (`Notepad_plus.cpp:727-731`), which has no macOS counterpart; a copy made
+in another application is seen when Tessera's window becomes active again.
+
+## Checked items (CMD-CHECK-1)
+
+Each item Notepad++ checks with `checkMenuItem`, `CheckMenuItem` or `doCheck` carries its mark
+(`MenuState::checks`), and the toolbar's button shows pressed with it (`_toolBar.setCheck`).
+
+| Item | Checked while | Source |
+|---|---|---|
+| Begin/End Select, in Column Mode | started (the sibling greyed) | `NppCommands.cpp:929-932` |
+| Read-Only | Edit › Read-Only is set | `Notepad_plus.cpp:2784-2785` |
+| Read-Only Attribute in Windows | never (see deviations) | `:2815-2824` |
+| Character Panel, Clipboard History | the panel shows | `NppCommands.cpp:1102-1123` |
+| Document List, Folder as Workspace, Document Map, Function List | the panel shows | `:1138-1161`, `:1222-1242`, `:1256-1265`, `:1280-1300` |
+| Project Panel 1, 2, 3 | the panel shows | `:1188`, `Notepad_plus.cpp:7910` |
+| Define your language... | the dialog shows; closing it unchecks it | `NppCommands.cpp:2052-2053`, `NppBigSwitch.cpp:477-478` |
+| Always on Top | set for the window | `NppCommands.cpp:2412-2418` |
+| Show Space and Tab, Show End of Line, Show Non-Printing Characters, Show Control Characters & Unicode EOL, Show All Characters | shown (VIEW-SYM-1) | `:2571-2674`, `Notepad_plus.cpp:5366-5371` |
+| Show Indent Guide | `indentGuideLine` is `show` | `NppCommands.cpp:2713-2714`, `Notepad_plus.cpp:5375-5376` |
+| Word wrap | the active editor wraps | `NppCommands.cpp:2734-2735`, `Notepad_plus.cpp:5381-5382` |
+| Show Wrap Symbol | shown | `NppCommands.cpp:2751`, `Notepad_plus.cpp:5383` |
+| Zoom Sync, Synchronize Vertical / Horizontal Scrolling | on (VIEW-SYNC-1) | `NppCommands.cpp:2786-2814`, `Notepad_plus.cpp:2855-2858` |
+| Monitoring | the document is monitored | `Notepad_plus.cpp:2810-2811`, `:9228-9229` |
+| The Encoding menu's radio item | a character set's item for a document in one, else the Unicode mode's (ANSI, UTF-8, UTF-8-BOM, UTF-16 BE BOM, UTF-16 LE BOM); none for UTF-16 without a BOM | `checkUnicodeMenuItems`, `:5406-5457` |
+| The Language menu's item | the document's language (LANG-MENU-3) | `checkLangsMenu`, `:2978-3008` |
+| The Window menu's document | the active one | `WindowsDlg.cpp:1339-1416` |
+| A plugin's item | the plugin checked it (PLUG-MENU-1) | `NppBigSwitch.cpp:3294-3295` |
+
+Tests `check_marks_follow_the_state`, `the_toolbar_follows_the_menu_state`,
+`the_encoding_item_is_checked`. Deviations: macOS menus cannot check a submenu, so the parents
+`doCheck` marks (Character sets and its group, the Language menu's letter, View › Project Panels,
+`checkProjectMenuItem`, `Notepad_plus.cpp:7826-7862`) carry none; Read-Only Attribute in Windows
+carries no check on a read-only file, as on the tab menu (VIEW-TABCM-1); the EOL items are greyed,
+never checked, as Notepad++'s are (`enableConvertMenuItems`).
+
 ## Recordable commands (CMD-REC-1)
 
 While recording, a performed command is appended as a type-2 step (`recordedMacroStep(id)`) when its
@@ -435,11 +516,12 @@ the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core:
   item's `IDM_*` command through the funnel (`menus::run`, CMD-FUNNEL-1), so it records into a
   macro as the menu item does, and its tooltip is the menu item's label
   (`ToolBar::getNameStrFromCmd`).
-- **Greyed** as the menu item is: a command Tessera does not perform, the macro items by the
-  recording state (`Notepad_plus.cpp:2838-2846`), Cut and Copy with nothing selected
-  (`:2710-2731`), and the two sync buttons with one view (`checkSyncState`, `:2864-2866`).
-  Show All Characters, the sync buttons and Monitoring show pressed while their menu items are
-  checked. The state is the menu bar's, which follows the active window.
+- **Greyed** as the menu item is (`enableCommand(…, MENU | TOOLBAR)`): a command Tessera does not
+  perform and every item the menu state greys (CMD-STATE-1). **Pressed** while the menu item is
+  checked (`_toolBar.setCheck` beside each `checkMenuItem`, CMD-CHECK-1): Word wrap, Show All
+  Characters, Show Indent Guide, the sync buttons, Define your language, Document Map, Document
+  List, Function List, Folder as Workspace and Monitoring. The state is the menu bar's, which
+  follows the active window. Test `the_toolbar_follows_the_menu_state`.
 - **Shown** unless `ToolBar visible` is `no` (`Parameters.cpp:6063`, `Notepad_plus.cpp:785`,
   `:799`; Preferences › Toolbar › Hide, `NPPM_HIDETOOLBAR`, `preferenceDlg.cpp:1174-1178`).
 - **Icon set.** Notepad++ draws the set of `DarkMode lightToolBarIconSet` in light mode and
@@ -459,8 +541,7 @@ the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core:
 - Departures: the small, Fluent and standard sets differ only in size, since Tessera ships none of
   Notepad++'s icon images, and the Fluent colours (`fluentColor`, `fluentCustomColor`,
   `fluentMono` and `DarkMode`'s `*TbFluent*`) have no effect; `toolbarButtonsConf.xml`'s hidden
-  buttons and custom icons are not read (CFG-TOOLBAR-1); Word wrap and Show Indent Guide do not
-  show pressed, the menu bar not tracking their checks; the toolbar does not dock or wrap into a
+  buttons and custom icons are not read (CFG-TOOLBAR-1); the toolbar does not dock or wrap into a
   rebar band of its own, and in a narrow window the buttons past its right edge are cut off,
   where Notepad++'s rebar lists them behind a chevron. Tests
   `the_toolbar_follows_config_xml`, `every_button_draws_something`, `npp_core::toolbar` tests
