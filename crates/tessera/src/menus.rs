@@ -1490,7 +1490,7 @@ pub(crate) fn run(
     }
     // A command can change what the menu bar shows (Copy fills the pasteboard, a panel opens):
     // once the action dispatched above is done.
-    cx.defer(|cx| refresh(cx));
+    cx.defer(refresh);
 }
 
 /// Commands outside the menu table: `shortcuts.xml`'s macros and Run commands, and the Mapper
