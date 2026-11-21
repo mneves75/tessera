@@ -153,7 +153,8 @@ impl Render for NppToolbar {
             .px_1()
             .py_0p5()
             .gap_0p5()
-            .flex_wrap()
+            .flex_none()
+            .overflow_hidden()
             .bg(colors.title_bar_background)
             .border_b_1()
             .border_color(colors.border);

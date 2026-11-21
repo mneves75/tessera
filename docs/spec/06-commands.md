@@ -459,7 +459,8 @@ the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core:
   `fluentMono` and `DarkMode`'s `*TbFluent*`) have no effect; `toolbarButtonsConf.xml`'s hidden
   buttons and custom icons are not read (CFG-TOOLBAR-1); Word wrap and Show Indent Guide do not
   show pressed, the menu bar not tracking their checks; the toolbar does not dock or wrap into a
-  rebar band of its own, it wraps its buttons onto a second row when the window is narrow. Tests
+  rebar band of its own, and in a narrow window the buttons past its right edge are cut off,
+  where Notepad++'s rebar lists them behind a chevron. Tests
   `the_toolbar_follows_config_xml`, `every_button_draws_something`, `npp_core::toolbar` tests
   (`the_buttons_are_notepad_plus_plus_s_in_its_order` reads the table from the clone),
   `the_toolbar_icon_sets_write_the_mode_s_field`.
