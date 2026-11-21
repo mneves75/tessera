@@ -283,18 +283,22 @@ pub const PAGES: &[Page] = &[
         ],
     ),
     page("Dark Mode", "DarkMode", &[]),
-    // `preference.rc:237`: Line Number, Display.
+    // `preference.rc:237`: Line Number, Display; `:222-224`, the Border Width slider
+    // (`preferenceDlg.cpp:3157-3162`, VIEW-TABBAR-1).
     page(
         "Margins/Border/Edge",
         "MarginsBorderEdge",
-        &[check(
-            6206,
-            "Display",
-            SPV,
-            Some("lineNumberMargin"),
-            "show",
-            "hide",
-        )],
+        &[
+            check(
+                6206,
+                "Display",
+                SPV,
+                Some("lineNumberMargin"),
+                "show",
+                "hide",
+            ),
+            number(6233, "Border Width", SPV, Some("borderWidth"), 0, 30),
+        ],
     ),
     // `preference.rc:262-271`. ANSI is not offered: on the UTF-8 code page the reader makes it
     // UTF-8 with BOM (CFG-READ, `Parameters.cpp:6540-6547`).

@@ -1,7 +1,7 @@
 diff --git a/src/pane.rs b/src/pane.rs
 --- a/src/pane.rs
 +++ b/src/pane.rs
-@@ -519,7 +519,56 @@
+@@ -519,6 +519,58 @@
      pub origin: NavigationEntry,
      pub target: NavigationEntry,
  }
@@ -13,7 +13,7 @@ diff --git a/src/pane.rs b/src/pane.rs
 +);
 +
 +impl gpui::Global for TabTint {}
- 
++
 +/// Tessera: how the tab bar behaves, from Notepad++'s `TabBar` settings; unset, as upstream.
 +pub struct TabBarLook {
 +    /// A tab can be dragged (`dragAndDrop`).
@@ -30,6 +30,9 @@ diff --git a/src/pane.rs b/src/pane.rs
 +    pub close: Option<Rc<dyn Fn(Entity<Pane>, EntityId, &mut Window, &mut App)>>,
 +    /// The label a tab shows in place of its title (`tabCompactLabelLen`), from the title.
 +    pub label: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
++    /// The gap around the active item while the tab bar shows (`ScintillaPrimaryView
++    /// borderWidth`).
++    pub border_width: Pixels,
 +}
 +
 +impl gpui::Global for TabBarLook {}
@@ -54,11 +57,10 @@ diff --git a/src/pane.rs b/src/pane.rs
 +);
 +
 +impl gpui::Global for TabMenu {}
-+
+ 
  #[derive(Clone)]
  pub struct DraggedTab {
-     pub pane: Entity<Pane>,
-@@ -2884,18 +2933,33 @@
+@@ -2884,18 +2936,33 @@
              .map(|id| id == item.item_id())
              .unwrap_or(false);
  
@@ -104,7 +106,7 @@ diff --git a/src/pane.rs b/src/pane.rs
  
          let icon = self.tab_icon_element(item, is_active, window, cx);
  
-@@ -2939,7 +3003,12 @@
+@@ -2939,7 +3006,12 @@
          let has_file_icon = icon.is_some();
  
          let capability = item.capability(cx);
@@ -117,7 +119,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .position(if is_first_item {
                  TabPosition::First
              } else if is_last_item {
-@@ -2954,7 +3023,13 @@
+@@ -2954,7 +3026,13 @@
              .toggle_state(is_active)
              .on_click(cx.listener({
                  let item_handle = item.boxed_clone();
@@ -131,7 +133,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                      if event.click_count() > 1 {
                          pane.unpreview_item_if_preview(item_id);
                          let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -2973,27 +3048,31 @@
+@@ -2973,27 +3051,31 @@
                      pane.activate_item(ix, true, true, window, cx)
                  }
              }))
@@ -180,7 +182,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
                  let mut styled_tab = tab
                      .bg(cx.theme().colors().drop_target_background)
-@@ -3032,6 +3111,72 @@
+@@ -3032,6 +3114,72 @@
              }))
              .start_slot::<Indicator>(indicator)
              .map(|this| {
@@ -253,7 +255,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                  let end_slot_action: &'static dyn Action;
                  let end_slot_tooltip_text: &'static str;
                  let end_slot = if is_pinned {
-@@ -3053,6 +3198,11 @@
+@@ -3053,6 +3201,11 @@
                      end_slot_tooltip_text = "Close Tab";
                      match show_close_button {
                          ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
@@ -265,7 +267,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                          ShowCloseButton::Hover => {
                              IconButton::new("close tab", IconName::Close).visible_on_hover("")
                          }
-@@ -3096,7 +3246,26 @@
+@@ -3096,7 +3249,26 @@
                          None
                      })
                      .child(label)
@@ -293,7 +295,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                          Some(TabTooltipContent::Text(text)) => {
                              if capability.editable() {
                                  this.tooltip(Tooltip::text(text))
-@@ -3111,6 +3280,7 @@
+@@ -3111,6 +3283,7 @@
                              this.tooltip(move |window, cx| element_fn(window, cx))
                          }
                          None => this,
@@ -301,7 +303,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                      })
                      .when(capability == Capability::Read && has_file_icon, |this| {
                          this.child(read_only_toggle(true))
-@@ -3138,6 +3308,11 @@
+@@ -3138,6 +3311,11 @@
          right_click_menu(ix)
              .trigger(|_, _, _| tab)
              .menu(move |window, cx| {
@@ -313,29 +315,52 @@ diff --git a/src/pane.rs b/src/pane.rs
                  let pane = pane.clone();
                  let menu_context = menu_context.clone();
                  let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -4647,8 +4822,14 @@
+@@ -4631,6 +4809,11 @@
+             .child({
+                 let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
+                 // main content
++                // Tessera: the gap Notepad++ leaves around the editor under its tabs.
++                let border_width = cx
++                    .try_global::<TabBarLook>()
++                    .map(|look| look.border_width)
++                    .filter(|_| self.active_item().is_some() && display_tab_bar);
+                 div()
+                     .flex_1()
+                     .relative()
+@@ -4647,8 +4830,27 @@
                                  .v_flex()
                                  .size_full()
                                  .overflow_hidden()
 -                                .child(self.toolbar.clone())
 -                                .child(item.to_any_view())
-+                                // Tessera: the toolbar below the item with ToolbarAtBottom.
++                                // Tessera: the toolbar below the item with ToolbarAtBottom,
++                                // and the border width's gap around the item.
 +                                .map(|div| {
++                                    let item = v_flex()
++                                        .flex_1()
++                                        .min_h_0()
++                                        .w_full()
++                                        .overflow_hidden()
++                                        .when_some(border_width, |div, width| div.p(width))
++                                        .child(
++                                            v_flex()
++                                                .debug_selector(|| "PANE-ITEM".into())
++                                                .size_full()
++                                                .child(item.to_any_view()),
++                                        );
 +                                    if cx.has_global::<ToolbarAtBottom>() {
-+                                        div.child(item.to_any_view()).child(self.toolbar.clone())
++                                        div.child(item).child(self.toolbar.clone())
 +                                    } else {
-+                                        div.child(self.toolbar.clone()).child(item.to_any_view())
++                                        div.child(self.toolbar.clone()).child(item)
 +                                    }
 +                                })
                          } else {
                              let placeholder = div
                                  .id("pane_placeholder")
-@@ -5085,6 +5266,27 @@
-     util::disambiguate::compute_disambiguation_details(items, |item, detail| {
-         item.tab_content_text(detail, cx)
+@@ -5087,6 +5289,27 @@
      })
-+}
-+
+ }
+ 
 +/// Tessera: closes the tab of `item_id` as Notepad++'s `TCN_TABDELETE` does, through the close
 +/// `TabBarLook` gives once this pane is no longer being updated; without one, upstream's
 +/// `close_item_by_id` with its own question.
@@ -355,9 +380,11 @@ diff --git a/src/pane.rs b/src/pane.rs
 +            .close_item_by_id(item_id, SaveIntent::Close, window, cx)
 +            .detach_and_log_err(cx),
 +    }
- }
- 
++}
++
  pub fn render_item_indicator(item: Box<dyn ItemHandle>, cx: &App) -> Option<Indicator> {
+     maybe!({
+         let indicator_color = match (item.has_conflict(cx), item.is_dirty(cx)) {
 diff --git a/src/workspace.rs b/src/workspace.rs
 --- a/src/workspace.rs
 +++ b/src/workspace.rs

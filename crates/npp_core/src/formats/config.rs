@@ -2132,7 +2132,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "ScintillaPrimaryView",
         Some("borderWidth"),
-        "kept, no effect yet: the gap in pixels between the tab control's frame and the editor, on each side (`DocTabView::reSizeTo`, `DocTabView.cpp:264-285`); Zed v1.28.1 has no setting for a gap around a pane's item (the pane lays the editor out edge to edge, and `assets/settings/default.json` has no such key), so drawing it needs a change to the vendored `workspace` pane",
+        "applied: the pixels between the tab bar and the editor and around the editor on its other sides, none while the tab bar is hidden (VIEW-TABBAR-1, `DocTabView::reSizeTo`, `DocTabView.cpp:263-284`; `the_editor_keeps_border_width_from_the_tab_bar`)",
     ),
     (
         "ScintillaPrimaryView",

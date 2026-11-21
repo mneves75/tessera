@@ -544,6 +544,9 @@ pub struct TabBarLook {
     pub close: Option<Rc<dyn Fn(Entity<Pane>, EntityId, &mut Window, &mut App)>>,
     /// The label a tab shows in place of its title (`tabCompactLabelLen`), from the title.
     pub label: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
+    /// The gap around the active item while the tab bar shows (`ScintillaPrimaryView
+    /// borderWidth`).
+    pub border_width: Pixels,
 }
 
 impl gpui::Global for TabBarLook {}
@@ -4806,6 +4809,11 @@ impl Render for Pane {
             .child({
                 let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                 // main content
+                // Tessera: the gap Notepad++ leaves around the editor under its tabs.
+                let border_width = cx
+                    .try_global::<TabBarLook>()
+                    .map(|look| look.border_width)
+                    .filter(|_| self.active_item().is_some() && display_tab_bar);
                 div()
                     .flex_1()
                     .relative()
@@ -4822,12 +4830,25 @@ impl Render for Pane {
                                 .v_flex()
                                 .size_full()
                                 .overflow_hidden()
-                                // Tessera: the toolbar below the item with ToolbarAtBottom.
+                                // Tessera: the toolbar below the item with ToolbarAtBottom,
+                                // and the border width's gap around the item.
                                 .map(|div| {
+                                    let item = v_flex()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .when_some(border_width, |div, width| div.p(width))
+                                        .child(
+                                            v_flex()
+                                                .debug_selector(|| "PANE-ITEM".into())
+                                                .size_full()
+                                                .child(item.to_any_view()),
+                                        );
                                     if cx.has_global::<ToolbarAtBottom>() {
-                                        div.child(item.to_any_view()).child(self.toolbar.clone())
+                                        div.child(item).child(self.toolbar.clone())
                                     } else {
-                                        div.child(self.toolbar.clone()).child(item.to_any_view())
+                                        div.child(self.toolbar.clone()).child(item)
                                     }
                                 })
                         } else {

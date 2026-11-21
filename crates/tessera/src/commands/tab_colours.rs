@@ -71,6 +71,7 @@ fn apply_look(cx: &mut App) {
         show_only_pinned_button: look.show_only_pinned_button,
         double_click_to_close: look.double_click_to_close,
         close: Some(std::rc::Rc::new(super::close::close_tab)),
+        border_width: gpui::px(f32::from(look.border_width)),
         label: (len > 0).then(|| {
             std::rc::Rc::new(move |title: &str| {
                 npp_core::tab_bar::compact_label(title, len).map(Into::into)
@@ -602,6 +603,34 @@ mod tests {
                 .and_then(|label| label("abcdef.txt"))
         });
         assert_eq!(label.as_deref(), Some("a..."));
+    }
+
+    /// `ScintillaPrimaryView borderWidth` (`DocTabView::reSizeTo`, `DocTabView.cpp:263-284`):
+    /// the editor stands that many pixels in from the tab bar and the view's other sides while
+    /// the tabs show, and touches them with the tab bar hidden.
+    #[gpui::test]
+    async fn the_editor_keeps_border_width_from_the_tab_bar(cx: &mut TestAppContext) {
+        let (window, _) = window_with_files(cx, &[("a.txt", "a\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let item = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("PANE-ITEM").expect("the item")
+        };
+        prefer("ScintillaPrimaryView", "borderWidth", "0", cx);
+        let flush = item(cx);
+        prefer("ScintillaPrimaryView", "borderWidth", "10", cx);
+        let inset = item(cx);
+        let px = gpui::px;
+        assert_eq!(inset.left() - flush.left(), px(10.), "{inset:?} in {flush:?}");
+        assert_eq!(inset.top() - flush.top(), px(10.));
+        assert_eq!(flush.size.width - inset.size.width, px(20.));
+        assert_eq!(flush.size.height - inset.size.height, px(20.));
+        prefer("TabBar", "hide", "yes", cx);
+        cx.update(|_, cx| crate::preferences::apply(cx));
+        let hidden = item(cx);
+        assert_eq!(hidden.left(), flush.left(), "no gap without tabs");
+        assert_eq!(hidden.size.width, flush.size.width);
     }
 
     /// A double click at `at`: two presses, the second with a click count of 2.

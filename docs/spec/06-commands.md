@@ -499,6 +499,10 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   button closes it.
 - `tabCompactLabelLen`: a file name longer than it shows its first characters and `...`
   (`_compactFileName`, `Buffer.cpp:294-305`, `PathCompactPathExW` on a bare name).
+- `ScintillaPrimaryView borderWidth` (0 to 30, Preferences › Margins/Border/Edge › Border Width):
+  the editor stands that many pixels in from the tab bar and from the view's other three sides,
+  and touches them while the tab bar is hidden (`DocTabView::reSizeTo`, `DocTabView.cpp:263-284`).
+  The incremental search bar stays outside the gap, as it sits in Notepad++'s rebar.
 - Departures: Notepad++ also draws the tab's text in *Active tab text* and *Inactive tabs*' colour,
   and `reduce` changes the tab font too; Tessera keeps Zed's text colours and font. Shift+wheel
   moving a tab (`TabBar.cpp:726-760`) has no Zed counterpart. Tests
@@ -506,7 +510,7 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   `closing_the_last_document_quits_when_config_says`,
   `closing_the_last_document_of_one_of_two_windows_closes_that_window`,
   `a_double_click_on_a_dirty_tab_asks_before_closing_it`, `closing_one_tab_of_a_clone_asks_nothing`,
-  `npp_core::tab_bar` tests.
+  `the_editor_keeps_border_width_from_the_tab_bar`, `npp_core::tab_bar` tests.
 
 
 Not performed: `vertical` (`TCS_VERTICAL`, `TabBar.cpp:58`, labels turned by `lfEscapement = 900`
