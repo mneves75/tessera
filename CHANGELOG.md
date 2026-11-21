@@ -289,6 +289,8 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   not sorted or in the order they finished loading (VIEW-OPEN-1).
 - File > New and Open append tabs to the active view when an earlier tab is active (VIEW-TAB-1).
 - Clicking the current row in Document List keeps keyboard navigation in the list (DL-KEY-1).
+- Up and Down select rows in Function List. Enter opens a file or toggles its folder in Folder
+  as Workspace (FL-PANEL-4, FAW-KEY-1).
 - With brace matching off (a large document's gate), no brace scan runs (EDIT-BRACE-1).
 - Hovering the tab of a huge one-line document reads only the peek's first 100 characters
   (VIEW-PEEK-1).

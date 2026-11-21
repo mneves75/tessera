@@ -15,8 +15,8 @@ use editor::{
     Editor, EditorEvent, MultiBufferOffset, SelectionEffects, ToOffset as _, scroll::Autoscroll,
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, WeakEntity,
-    Window, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, Subscription, Task,
+    WeakEntity, Window, prelude::*, px,
 };
 use npp_core::formats::langs::LangType;
 use npp_core::function_list::{self as fl, Item};
@@ -55,6 +55,7 @@ struct Parsed {
 pub struct FunctionListPanel {
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     search: Entity<Editor>,
     editor: Option<WeakEntity<Editor>>,
     /// The full path (or title) of the document the tree is for.
@@ -108,6 +109,7 @@ impl FunctionListPanel {
         Self {
             workspace,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             search,
             editor: None,
             key: String::new(),
@@ -321,11 +323,35 @@ impl FunctionListPanel {
     /// Enter on the list (panel:543-549): the selected row jumps, if it was selected in the tree
     /// on screen.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut rows = Vec::new();
-        self.rows(&self.shown(cx), 1, &mut Vec::new(), &mut rows);
-        if let Some(row) = rows.into_iter().find(|row| row.marked) {
+        if let Some(row) = self.visible_rows(cx).into_iter().find(|row| row.marked) {
             self.open(self.generation, &row.item, window, cx);
         }
+    }
+
+    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.stale {
+            return;
+        }
+        let rows = self.visible_rows(cx);
+        let marked = rows.iter().position(|row| row.marked);
+        let next = match (marked, down) {
+            (Some(index), true) => (index + 1).min(rows.len() - 1),
+            (Some(index), false) => index.saturating_sub(1),
+            (None, _) => 0,
+        };
+        if let Some(row) = rows.into_iter().nth(next) {
+            self.marked = Some((self.generation, row.path));
+            let headers =
+                usize::from(self.parsed.root.is_some()) + usize::from(self.parsed.stopped);
+            self.scroll.scroll_to_item(next + headers);
+            cx.notify();
+        }
+    }
+
+    fn visible_rows(&self, cx: &App) -> Vec<Row> {
+        let mut rows = Vec::new();
+        self.rows(&self.shown(cx), 1, &mut Vec::new(), &mut rows);
+        rows
     }
 
     fn rows(&self, items: &[Item], depth: usize, path: &mut Vec<usize>, out: &mut Vec<Row>) {
@@ -527,8 +553,7 @@ impl Focusable for FunctionListPanel {
 
 impl Render for FunctionListPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows = Vec::new();
-        self.rows(&self.shown(cx), 1, &mut Vec::new(), &mut rows);
+        let rows = self.visible_rows(cx);
         let selected = cx.theme().colors().element_selected;
         let generation = self.generation;
         v_flex()
@@ -536,10 +561,18 @@ impl Render for FunctionListPanel {
             .track_focus(&self.focus)
             .on_key_down(
                 cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "enter" && panel.focus.is_focused(window) {
-                        panel.confirm(window, cx);
-                        cx.stop_propagation();
+                    if !panel.focus.is_focused(window) {
+                        return;
                     }
+                    let key = &event.keystroke;
+                    match key.key.as_str() {
+                        "enter" => panel.confirm(window, cx),
+                        "up" | "down" if !key.modifiers.modified() => {
+                            panel.step(key.key == "down", cx)
+                        }
+                        _ => return,
+                    }
+                    cx.stop_propagation();
                 }),
             )
             .size_full()
@@ -577,6 +610,7 @@ impl Render for FunctionListPanel {
                     .id("fl-tree")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .when_some(self.parsed.root.clone(), |this, root| {
                         this.child(Label::new(root).size(LabelSize::Small).color(Color::Muted))
                     })
