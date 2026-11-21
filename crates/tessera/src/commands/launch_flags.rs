@@ -40,6 +40,12 @@ pub(crate) fn flags(cx: &App) -> Option<&CommandLine> {
     cx.try_global::<Launch>().map(|launch| &launch.line)
 }
 
+/// Whether the run exports or prints and quits, which Notepad++ does with its window hidden
+/// (`ShowWindow(_hSelf, SW_HIDE)`, `Notepad_plus_Window.cpp:191-195`).
+pub(crate) fn hidden(cx: &App) -> bool {
+    flags(cx).is_some_and(|line| line.export_function_list || line.quick_print)
+}
+
 /// `-pluginMessage=`'s text for a plugin run that starts now, while the launch lasts: Notepad++
 /// sends it to the plugins it loads at start (`Notepad_plus_Window.cpp:113-120`).
 pub(crate) fn launch_plugin_message(cx: &App) -> Option<String> {
