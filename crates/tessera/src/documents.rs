@@ -5896,22 +5896,10 @@ mod tests {
         assert_eq!(std::fs::read(path).expect("read"), b"a\n");
     }
 
-    /// Save chosen at a close or a quit: Zed offers the Save As panel for an item it cannot save
-    /// (`Editor::can_save`, `editor/src/items.rs:949-952`; `pane.rs:2474-2493`), where Notepad++
-    /// refuses (`NppIO.cpp:1777-1787`). Cancelling the panel stops the close or the quit.
-    fn cancel_save_as(cx: &mut TestAppContext) {
-        run_until(cx, |cx| cx.did_prompt_for_new_path());
-        cx.simulate_new_path_selection(|_| None);
-        for _ in 0..20 {
-            cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// Quit asks about an edit made before Edit › Read-Only (`fileCloseAll`, `NppIO.cpp:1228-1266`),
-    /// and Cancel keeps it. Save offers Save As ([`cancel_save_as`]); Notepad++ refuses it and the
-    /// quit stops (`1277-1278`), as it stops here when the panel is cancelled: `b.txt`, asked about
-    /// after it, is not saved. (The test platform's quit leaves the windows, so they prove nothing.)
+    /// Quit asks about an edit made before Edit › Read-Only as about any other (`fileCloseAll`,
+    /// `NppIO.cpp:1228-1266`), and Cancel keeps it. Yes runs `fileSave`, which refuses it in
+    /// ENC-RO-1's words (`:1777-1787`) with no Save As panel, and the quit stops (`:1277-1278`):
+    /// `b.txt`, asked about after it, is not saved.
     #[gpui::test]
     async fn quit_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
         let (folder, mut paths, window, workspace, buffer) =
@@ -5948,13 +5936,17 @@ mod tests {
         assert_eq!(tab_named("b.txt", &workspace, cx), 1);
         edit(&buffer_of(&editor_at(1, &workspace, cx), cx), 0, "x", cx);
         paths.push(later);
+        let question = format!("Save file \"{}\" ?", paths[0].display());
         cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
-        answer(cx, "save all changes", "Cancel");
+        answer(cx, &question, "Cancel");
+        assert!(!cx.has_pending_prompt(), "Cancel asks no more");
         kept(&buffer, &paths[0], cx);
 
         cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
-        answer(cx, "save all changes", "Save all");
-        cancel_save_as(cx);
+        answer(cx, &question, "Yes");
+        answer(cx, "Save Failed - File is Read-Only", "OK");
+        assert!(!cx.did_prompt_for_new_path(), "no Save As panel");
+        assert!(!cx.has_pending_prompt(), "the quit stopped");
         assert_eq!(
             std::fs::read(&paths[1]).expect("read"),
             b"a\n",
@@ -5971,21 +5963,23 @@ mod tests {
         visual.run_until_parked();
     }
 
-    /// The last window's close button asks the same way (`NppBigSwitch.cpp:2965`), and Cancel,
-    /// or Save with the Save As panel cancelled, keeps the window and the edit.
+    /// The last window's close button asks the same way (`NppBigSwitch.cpp:2964`): Cancel, or Yes
+    /// refused in ENC-RO-1's words, keeps the window and the edit.
     #[gpui::test]
     async fn window_close_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
         let (_folder, paths, window, _workspace, buffer) =
             edited_then_read_only(&["a.txt"], cx).await;
         let close = |cx: &mut TestAppContext| press_close_button(window, cx);
+        let question = format!("Save file \"{}\" ?", paths[0].display());
         close(cx);
-        answer(cx, "unsaved edits", "Cancel");
+        answer(cx, &question, "Cancel");
         assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
         kept(&buffer, &paths[0], cx);
 
         close(cx);
-        answer(cx, "unsaved edits", "Save");
-        cancel_save_as(cx);
+        answer(cx, &question, "Yes");
+        answer(cx, "Save Failed - File is Read-Only", "OK");
+        assert!(!cx.did_prompt_for_new_path(), "no Save As panel");
         assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
         kept(&buffer, &paths[0], cx);
     }
@@ -6126,12 +6120,13 @@ mod tests {
         assert!(buffer.read_with(cx, |b, _| b.is_dirty()));
     }
 
-    /// Save chosen at a window close, then a file chosen in the Save As panel (ENC-EX-9): the
-    /// edit is written there, the read-only file is untouched, and the window closes. With
-    /// another window open, the native hook closes only this one (VIEW-WIN-1).
+    /// Yes at a window close that is not the last refuses a read-only edit as `fileSave` does
+    /// (`NppIO.cpp:1777-1787`), with no Save As panel, and the window stays with the edit
+    /// (`:1277-1278`). With another window open, the native hook closes only this one
+    /// (VIEW-WIN-1).
     #[gpui::test]
-    async fn window_close_saves_a_read_only_edit_as_the_chosen_file(cx: &mut TestAppContext) {
-        let (folder, paths, window, _workspace, buffer) =
+    async fn window_close_refuses_to_save_a_read_only_edit(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, buffer) =
             edited_then_read_only(&["a.txt"], cx).await;
         let app_state = cx.update(|cx| workspace::AppState::global(cx));
         cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
@@ -6139,26 +6134,20 @@ mod tests {
             .expect("another window");
         cx.run_until_parked();
         press_close_button(window, cx);
-        answer(cx, "unsaved edits", "Save");
-        run_until(cx, |cx| cx.did_prompt_for_new_path());
-        let chosen = folder
-            .path()
-            .canonicalize()
-            .expect("canonical")
-            .join("b.txt");
-        let target = chosen.clone();
-        cx.simulate_new_path_selection(move |_| Some(target));
-        run_until(cx, |_| {
-            std::fs::read(&chosen).is_ok_and(|bytes| bytes == b"xa\n")
-        });
-        assert_eq!(std::fs::read(&paths[0]).expect("read"), b"a\n");
-        run_until(cx, |cx| {
-            cx.update(|cx| editors_of(buffer.entity_id(), cx).is_empty())
-        });
+        answer(
+            cx,
+            &format!("Save file \"{}\" ?", paths[0].display()),
+            "Yes",
+        );
+        answer(cx, "Save Failed - File is Read-Only", "OK");
+        assert!(!cx.did_prompt_for_new_path(), "no Save As panel");
+        assert!(!cx.has_pending_prompt(), "the close stopped");
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2, "the window stays");
+        kept(&buffer, &paths[0], cx);
     }
 
-    /// A window's close button answered Don't Save goes through, so the window count the close
-    /// test checks would change had the close not stopped. With another window open, the native
+    /// A window's close button answered No goes through, so the window count the close test
+    /// checks would change had the close not stopped. With another window open, the native
     /// hook closes only this one (VIEW-WIN-1).
     #[gpui::test]
     async fn window_close_with_dont_save_closes(cx: &mut TestAppContext) {
@@ -6171,7 +6160,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| cx.windows().len()), 2);
         press_close_button(window, cx);
-        answer(cx, "unsaved edits", "Don't Save");
+        answer(cx, "Save file", "No");
         run_until(cx, |cx| cx.update(|cx| cx.windows().len() == 1));
         assert!(
             window.update(cx, |_, _, _| ()).is_err(),

@@ -173,7 +173,11 @@ fn follow(pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::Context<Works
         // `doClose` adds a closed file no view shows any more (`NppIO.cpp:950-953`). Checked once
         // the update is over, so a tab moved to another pane is not counted as closed.
         PaneEvent::RemovedItem { item } => {
-            if let Some((_, path)) = document(item.as_ref(), cx) {
+            // Quit's closes while the session is remembered (`NppBigSwitch.cpp:2958-2962`).
+            let locked = cx
+                .try_global::<crate::commands::close::ClosingOnQuit>()
+                .is_some_and(|closing| closing.lock_recent);
+            if !locked && let Some((_, path)) = document(item.as_ref(), cx) {
                 cx.defer(move |cx| {
                     if !shown(&path, cx) {
                         update(cx, |list| list.add(&path.to_string_lossy()));

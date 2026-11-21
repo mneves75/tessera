@@ -114,12 +114,12 @@ Window (Zed MultiWorkspace)
   read; the edits stay in the buffer for *Save As* or *Discard Edits*.
 - Every close of documents, the tab's button, middle click, double click and menu included, runs
   Tessera's close sequence (ADR 0015, VIEW-CLOSE-1): each unsaved document gets Notepad++'s
-  question. Quit and window close keep Zed's question in Zed's wording; no prompt builder
-  rewords it (VIEW-QUIT-1). Quit
-  (`lifecycle::quit_then`) collects the session first; in snapshot mode (off by default) it
-  snapshots every unsaved document, reads each payload back and writes the session, and asks
-  nothing when all hold; otherwise Zed's `prepare_windows_to_quit` asks, and the session is
-  written once it agreed. Closing the last window is Quit.
+  question. Quit and window close run the same sequence as Close All over every window, or the
+  one closing, then Zed's `prepare_windows_to_quit` or `close_window`, which ask in Zed's words
+  only about a document still unsaved (VIEW-QUIT-1). Quit (`lifecycle::quit_then`) collects the
+  session first; in snapshot mode (off by default) it snapshots every unsaved document, reads
+  each payload back and writes the session, and asks nothing when all hold; otherwise it asks,
+  and the session is written once every question was answered. Closing the last window is Quit.
 - Disk full, permission denied, file deleted while open: explicit errors, buffer kept.
 
 ## Concurrency

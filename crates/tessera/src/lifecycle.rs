@@ -263,9 +263,12 @@ pub fn quit(cx: &mut App) -> Task<bool> {
 /// again after the session is written, and a changed one is snapshotted again, up to
 /// [`QUIT_ROUNDS`] times. A payload that is missing or does not read back, or edits that keep
 /// landing, fall through to the questions below, as Notepad++ asks about a buffer whose backup it
-/// cannot find (`NppIO.cpp:1241`). Otherwise the session is collected before anything closes,
-/// Zed's close sequence asks about each unsaved document with Notepad++'s wording (ADR 0015), and
-/// the session is written once it agreed.
+/// cannot find (`NppIO.cpp:1241`), which Zed's close sequence asks in Zed's words. Otherwise the
+/// session is collected before anything closes, Tessera's Close All sequence asks Notepad++'s
+/// `Save file "<path>" ?` about each unsaved document of every window and closes every tab
+/// (`fileCloseAll(false, false)`, [`crate::commands::close::close_all_windows`]), Zed's close
+/// sequence then asks only about a document still unsaved, and the session is written once both
+/// agreed.
 pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bool> {
     crate::panels::folder_workspace::before_quit(cx);
     let mode = mode(cx);
@@ -340,7 +343,14 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 .filter_map(|window| window.downcast::<MultiWorkspace>())
                 .collect()
         });
-        if !workspace::prepare_windows_to_quit(&windows, cx).await {
+        // `fileCloseAll(false, false)` (`NppBigSwitch.cpp:2964`): Notepad++'s questions, with Yes
+        // to all and No to all, over every window, after the session is collected (`:2955`) and
+        // before it is written (`:3031`). Zed's close sequence follows and asks only about a
+        // document still unsaved; in snapshot mode it alone asks about the documents whose
+        // payload did not hold.
+        let asked = mode.snapshot
+            || crate::commands::close::close_all_windows(&windows, mode.remember, cx).await;
+        if !asked || !workspace::prepare_windows_to_quit(&windows, cx).await {
             // Cancelled: snapshots go on.
             if let Some(lifecycle) = &lifecycle {
                 lifecycle.quitting.store(false, Ordering::SeqCst);
@@ -2844,6 +2854,170 @@ mod tests {
         prefer("RememberLastSession", None, "no", cx);
         assert!(unasked(cx.update(quit), cx));
         assert!(!rig.session_file().exists());
+    }
+
+    /// Runs `task` to its end, answering each question with the next of `answers`; returns its
+    /// result and each question's text. A question past the answers fails the test.
+    fn answered<T: 'static>(
+        task: Task<T>,
+        answers: &[&str],
+        cx: &mut TestAppContext,
+    ) -> (T, Vec<String>) {
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| *into.borrow_mut() = Some(task.await))
+            .detach();
+        let mut asked = Vec::new();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if let Some((message, _)) = cx.pending_prompt() {
+                let answer = answers
+                    .get(asked.len())
+                    .unwrap_or_else(|| panic!("asked once more: {message}; before: {asked:?}"));
+                asked.push(message);
+                cx.simulate_prompt_answer(answer);
+                continue;
+            }
+            if let Some(value) = done.borrow_mut().take() {
+                return (value, asked);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(10));
+        }
+        panic!("never finished; asked {asked:?}");
+    }
+
+    /// `doSaveOrNot`'s question about `path` (`Notepad_plus.cpp:2585-2629`).
+    fn save_file(path: &Path) -> String {
+        format!("Save file \"{}\" ?", path.display())
+    }
+
+    /// VIEW-QUIT-1 out of snapshot mode: quit is `fileCloseAll(false, false)`
+    /// (`NppBigSwitch.cpp:2964`, `NppIO.cpp:1204-1400`), which asks `Save file "<path>" ?` about
+    /// each unsaved document, with Yes to all and No to all while more than one is unsaved, never
+    /// Zed's question. Cancel stops the quit (`:1264`): every text stays, no file changes and no
+    /// session is written (`NppBigSwitch.cpp:2972-2989`). No to all quits with nothing saved, and
+    /// Zed's question after it asks nothing; the session, collected before the questions
+    /// (`:2955`), names both files.
+    #[gpui::test]
+    async fn quit_asks_notepad_s_question_about_every_unsaved_document(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n"), ("b.txt", b"b\n")], cx).await;
+        append(&rig.buffer(0, cx), "x\n", cx);
+        append(&rig.buffer(1, cx), "y\n", cx);
+        let questions = [save_file(&rig.paths[0]), save_file(&rig.paths[1])];
+
+        let (quits, asked) = answered(cx.update(quit), &["Cancel"], cx);
+        assert!(!quits, "Cancel keeps the app");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(questions.contains(&asked[0]), "{asked:?}");
+        assert_eq!(rig.buffer(0, cx).read_with(cx, |b, _| b.text()), "a\nx\n");
+        assert_eq!(rig.buffer(1, cx).read_with(cx, |b, _| b.text()), "b\ny\n");
+        assert!(
+            !rig.session_file().exists(),
+            "a cancelled quit writes no session"
+        );
+
+        let (quits, asked) = answered(cx.update(quit), &["No to all"], cx);
+        assert!(quits, "No to all quits");
+        assert_eq!(asked.len(), 1, "No to all asks no more: {asked:?}");
+        assert!(questions.contains(&asked[0]), "{asked:?}");
+        assert_eq!(std::fs::read(&rig.paths[0]).expect("a"), b"a\n");
+        assert_eq!(std::fs::read(&rig.paths[1]).expect("b"), b"b\n");
+        let named: Vec<_> = (rig.session().main_view.files.iter())
+            .map(|entry| entry.file_name.clone())
+            .collect();
+        for path in &rig.paths {
+            assert!(
+                named.contains(&path.to_string_lossy().into_owned()),
+                "{named:?}"
+            );
+        }
+    }
+
+    /// Yes saves the document it asks about and No leaves the other unsaved, then the app quits
+    /// (`NppIO.cpp:1259-1266`). The second question counts the unsaved documents again
+    /// (`getNbDirtyBuffers`, `:1270`): one is left, so it is the plain Yes, No and Cancel.
+    #[gpui::test]
+    async fn quit_yes_saves_and_no_leaves_the_file(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n"), ("b.txt", b"b\n")], cx).await;
+        append(&rig.buffer(0, cx), "x\n", cx);
+        append(&rig.buffer(1, cx), "y\n", cx);
+        let (quits, asked) = answered(cx.update(quit), &["Yes", "No"], cx);
+        assert!(quits, "the app may quit");
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        let first = usize::from(asked[0] != save_file(&rig.paths[0]));
+        let second = 1 - first;
+        assert_eq!(asked[0], save_file(&rig.paths[first]));
+        assert_eq!(asked[1], save_file(&rig.paths[second]));
+        let edited: [&[u8]; 2] = [b"a\nx\n", b"b\ny\n"];
+        let original: [&[u8]; 2] = [b"a\n", b"b\n"];
+        assert_eq!(
+            std::fs::read(&rig.paths[first]).expect("saved"),
+            edited[first],
+            "Yes saves"
+        );
+        assert_eq!(
+            std::fs::read(&rig.paths[second]).expect("left"),
+            original[second],
+            "No leaves the file"
+        );
+    }
+
+    /// Yes on a document `fileSave` refuses, here a read-only one, says so in Notepad++'s words
+    /// (`NppIO.cpp:1777-1787`) and stops the quit ("abort entire procedure", `:1277-1278`): the
+    /// edit stays unsaved, the file as it was, and nothing else is asked.
+    #[gpui::test]
+    async fn quit_stops_at_a_refused_save_and_keeps_the_text(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        append(&rig.buffer(0, cx), "x\n", cx);
+        let window = cx.update(|cx| cx.windows()[0]);
+        cx.dispatch_action(window, workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        let (quits, asked) = answered(cx.update(quit), &["Yes", "OK"], cx);
+        assert!(!quits, "the refused save stops the quit");
+        assert_eq!(
+            asked,
+            [
+                save_file(&rig.paths[0]),
+                "Save Failed - File is Read-Only".to_owned()
+            ]
+        );
+        let buffer = rig.buffer(0, cx);
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\nx\n");
+        assert!(buffer.read_with(cx, |b, _| b.has_unsaved_edits()));
+        assert_eq!(std::fs::read(&rig.paths[0]).expect("a"), b"a\n");
+    }
+
+    /// Quit closes every tab once its questions are answered (`fileCloseAll`,
+    /// `NppIO.cpp:1383-1399`). With *Remember current session* on, the recent list is locked
+    /// meanwhile (`_lastRecentFileList.setLock`, `NppBigSwitch.cpp:2958-2962`) and stays empty.
+    #[gpui::test]
+    async fn quit_s_closes_keep_off_the_recent_list_with_the_session(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        append(&rig.buffer(0, cx), "x\n", cx);
+        let (quits, _) = answered(cx.update(quit), &["No"], cx);
+        assert!(quits);
+        let (labels, _) = cx.update(|cx| crate::recent::menu(cx));
+        assert!(
+            labels.is_empty(),
+            "locked while the session is remembered: {labels:?}"
+        );
+    }
+
+    /// With *Remember current session* off, each file quit closes joins the recent list
+    /// (`doClose`, `NppIO.cpp:950-953`).
+    #[gpui::test]
+    async fn quit_s_closes_join_the_recent_list_without_the_session(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        prefer("RememberLastSession", None, "no", cx);
+        append(&rig.buffer(0, cx), "x\n", cx);
+        let (quits, _) = answered(cx.update(quit), &["No"], cx);
+        assert!(quits);
+        let (labels, _) = cx.update(|cx| crate::recent::menu(cx));
+        assert!(
+            labels.len() == 1 && labels[0].ends_with("a.txt"),
+            "the closed file joins the list: {labels:?}"
+        );
     }
 
     /// MAC-CLI-1 (`NppBigSwitch.cpp:941`, `COPYDATA_PARAMS`, sent only with files,

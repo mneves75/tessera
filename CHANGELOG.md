@@ -189,7 +189,9 @@ merged on `feat/integration` with review rounds against Codex. Counts, from the 
   replaced by Notepad++'s.
 - An EOL or encoding conversion is an unsaved edit, as in Notepad++; 0.3.0 saved it at once.
 - The File menu's closes, Quit and window close ask Notepad++'s questions in its words, through
-  Tessera's own close sequence (ADR 0015). Save All asks first when `SaveAllConfirm` says so.
+  Tessera's own close sequence (ADR 0015): Quit and window close ask `Save file "<path>" ?` about
+  each unsaved document, with Yes to all and No to all, before Zed's question, which then asks
+  nothing. Yes on a read-only document is refused there too, with no Save As panel. Save All asks first when `SaveAllConfirm` says so.
   A window always holds a document (VIEW-CLOSE-1), and Zed's welcome page never shows.
 - Each save carries its own document's text and format from the moment it starts, and two
   documents may be saved under new names at once

@@ -27,42 +27,15 @@ pub(crate) fn run(
     if name == "IDM_FILE_CLOSE" {
         return close_active(workspace, window, cx);
     }
-    let panes = workspace.panes().to_vec();
-    let active = workspace.active_pane().clone();
     let project = workspace.project().clone();
-    let tabs = |pane: &Entity<Pane>, pinned: bool, cx: &Context<Workspace>| {
-        let pane_read = pane.read(cx);
-        let skip = if pinned { 0 } else { pane_read.pinned_count() };
-        pane_read
-            .items()
-            .skip(skip)
-            .map(|item| (pane.clone(), item.boxed_clone()))
-            .collect::<Vec<_>>()
-    };
     let plan = if name == "IDM_FILE_CLOSEALL" {
-        // `fileCloseAll` (`NppIO.cpp:1204-1381`): the main view's tabs, then the sub view's not
-        // already asked about; Cancel or a failed save closes nothing. The closes run with the
-        // other view first, each view right to left (`:1355-1378`).
-        let mut order: Vec<_> = panes.iter().flat_map(|pane| tabs(pane, true, cx)).collect();
-        let mut seen = std::collections::HashSet::new();
-        order.retain(|(_, item)| seen.insert(document(item.as_ref(), cx)));
-        let mut closes: Vec<_> = panes
-            .iter()
-            .filter(|pane| **pane != active)
-            .chain(std::iter::once(&active))
-            .flat_map(|pane| tabs(pane, true, cx).into_iter().rev())
-            .collect();
-        closes.dedup_by_key(|(_, item)| item.item_id());
-        Plan {
-            asked: order,
-            closes,
-            given: false,
-        }
+        close_all(workspace, cx)
     } else {
         // `fileCloseAllButPinned` (`NppIO.cpp:1512-1544`) through `fileCloseAllGiven`
         // (`:1383-1458`): each view's unpinned tabs right to left, main view first; Cancel stops
         // the questions and closes the ones answered so far.
-        let order: Vec<_> = panes
+        let order: Vec<_> = workspace
+            .panes()
             .iter()
             .flat_map(|pane| tabs(pane, false, cx).into_iter().rev())
             .collect();
@@ -73,6 +46,132 @@ pub(crate) fn run(
         }
     };
     cx.spawn_in(window, async move |_, cx| close(plan, project, cx).await)
+}
+
+/// A view's tabs, the pinned ones left out unless `pinned`.
+fn tabs(pane: &Entity<Pane>, pinned: bool, cx: &gpui::App) -> Vec<Tab> {
+    let pane_read = pane.read(cx);
+    let skip = if pinned { 0 } else { pane_read.pinned_count() };
+    pane_read
+        .items()
+        .skip(skip)
+        .map(|item| (pane.clone(), item.boxed_clone()))
+        .collect()
+}
+
+/// `fileCloseAll` (`NppIO.cpp:1204-1400`): the main view's tabs, then the sub view's not already
+/// asked about; Cancel or a failed save closes nothing. The closes run with the other view first,
+/// each view right to left (`:1383-1399`).
+fn close_all(workspace: &Workspace, cx: &gpui::App) -> Plan {
+    let panes = workspace.panes();
+    let active = workspace.active_pane();
+    let mut order: Vec<_> = panes.iter().flat_map(|pane| tabs(pane, true, cx)).collect();
+    let mut seen = std::collections::HashSet::new();
+    order.retain(|(_, item)| seen.insert(document(item.as_ref(), cx)));
+    let mut closes: Vec<_> = panes
+        .iter()
+        .filter(|pane| *pane != active)
+        .chain(std::iter::once(active))
+        .flat_map(|pane| tabs(pane, true, cx).into_iter().rev())
+        .collect();
+    closes.dedup_by_key(|(_, item)| item.item_id());
+    Plan {
+        asked: order,
+        closes,
+        given: false,
+    }
+}
+
+/// Quit's `fileCloseAll(false, false)` (`NppBigSwitch.cpp:2964`, `NppIO.cpp:1204-1400`) over
+/// every workspace of `windows`, a window close's over its own: every unsaved document is asked
+/// about once, window by window, before anything closes, with Yes to all and No to all while more
+/// than one is unsaved. Cancel, or a save refused or failed, stops it and closes nothing
+/// (`:1264`, `:1277-1278`); otherwise every tab closes, with `_isAttemptingCloseOnQuit` set
+/// ([`ClosingOnQuit`]). Resolves to whether every question was answered.
+pub(crate) async fn close_all_windows(
+    windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
+    lock_recent: bool,
+    cx: &mut gpui::AsyncApp,
+) -> bool {
+    let mut plans = Vec::new();
+    for window in windows {
+        let found = window.read_with(cx, |multi, cx| {
+            multi
+                .workspaces()
+                .map(|workspace| {
+                    let workspace = workspace.read(cx);
+                    (close_all(workspace, cx), workspace.project().clone())
+                })
+                .collect::<Vec<_>>()
+        });
+        // A window already gone has nothing to ask about.
+        if let Ok(found) = found {
+            plans.extend(
+                found
+                    .into_iter()
+                    .map(|(plan, project)| (*window, plan, project)),
+            );
+        }
+    }
+    let mut asking = Asking {
+        all: std::rc::Rc::new(
+            plans
+                .iter()
+                .flat_map(|(_, plan, _)| plan.asked.iter().map(|(_, item)| item.boxed_clone()))
+                .collect(),
+        ),
+        counted: None,
+        save_to_all: false,
+        no_save_to_all: false,
+    };
+    let mut closes = Vec::new();
+    for (window, plan, project) in plans {
+        let asked = plan.asked;
+        let carried = asking.clone();
+        let task = window.update(cx, |_, window, cx| {
+            window.spawn(cx, async move |cx| {
+                let mut asking = carried;
+                let (_, finished) = ask_each(asked, &project, &mut asking, cx).await?;
+                anyhow::Ok((asking, finished))
+            })
+        });
+        match task {
+            Ok(task) => match task.await {
+                Ok((next, true)) => asking = next,
+                Ok((_, false)) => return false,
+                Err(error) => {
+                    log::error!("the close questions: {error:#}");
+                    return false;
+                }
+            },
+            // The window closed meanwhile: its documents went with it.
+            Err(_) => continue,
+        }
+        closes.push((window, plan.closes));
+    }
+    cx.update(|cx| cx.set_global(ClosingOnQuit { lock_recent }));
+    for (window, tabs) in closes {
+        window
+            .update(cx, |_, window, cx| remove(tabs, window, cx))
+            .ok();
+    }
+    cx.update(|cx| cx.remove_global::<ClosingOnQuit>());
+    true
+}
+
+/// `_isAttemptingCloseOnQuit` (`Notepad_plus.h:380`), set while quit's or a window close's
+/// [`close_all_windows`] closes the tabs: the last tab's close does not quit (`NppIO.cpp:960`),
+/// and with `lock_recent` the closed files stay off the recent list
+/// (`_lastRecentFileList.setLock`, `NppBigSwitch.cpp:2958-2962`, while the session is remembered).
+pub(crate) struct ClosingOnQuit {
+    pub(crate) lock_recent: bool,
+}
+
+impl gpui::Global for ClosingOnQuit {}
+
+/// Whether [`close_all_windows`] is closing tabs now.
+pub(crate) fn closing_on_quit(cx: &gpui::App) -> bool {
+    cx.has_global::<ClosingOnQuit>()
 }
 
 /// File › Close (`IDM_FILE_CLOSE`, `NppCommands.cpp:394-397`): `fileClose` of the active tab;
@@ -155,10 +254,10 @@ fn one_tab(
 
 struct Plan {
     /// The tabs in the order their documents are asked about.
-    asked: Vec<(Entity<Pane>, Box<dyn ItemHandle>)>,
+    asked: Vec<Tab>,
     /// `fileCloseAll`'s closes, once every question is answered; empty for a given list, which
     /// closes the tabs it asked about.
-    closes: Vec<(Entity<Pane>, Box<dyn ItemHandle>)>,
+    closes: Vec<Tab>,
     /// `fileCloseAllGiven`'s rules: no de-duplication, Cancel keeps what was answered.
     given: bool,
 }
@@ -178,30 +277,76 @@ async fn close(
     project: Entity<project::Project>,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
-    let dirty_count = cx.update(|_, cx| {
-        let mut seen = std::collections::HashSet::new();
-        plan.asked
-            .iter()
-            .filter(|(_, item)| dirty(item.as_ref(), cx))
-            .filter(|(_, item)| seen.insert(document(item.as_ref(), cx)))
-            .count()
-    })?;
-    let mut save_to_all = false;
-    let mut no_save_to_all = false;
+    let all: Vec<_> = (plan.asked.iter())
+        .map(|(_, item)| item.boxed_clone())
+        .collect();
+    // `fileCloseAllGiven` counts the unsaved documents once, before asking
+    // (`NppIO.cpp:1409-1417`); `fileClose` and `fileCloseAll` count at each question.
+    let counted = if plan.given {
+        Some(cx.update(|_, cx| unsaved(&all, cx))?)
+    } else {
+        None
+    };
+    let mut asking = Asking {
+        all: std::rc::Rc::new(all),
+        counted,
+        save_to_all: false,
+        no_save_to_all: false,
+    };
+    let (answered, finished) = ask_each(plan.asked, &project, &mut asking, cx).await?;
+    if !finished && !plan.given {
+        return Ok(());
+    }
+    let closes = if plan.given { answered } else { plan.closes };
+    cx.update(|window, cx| remove(closes, window, cx))?;
+    Ok(())
+}
+
+type Tab = (Entity<Pane>, Box<dyn ItemHandle>);
+
+/// The answers so far of one question sequence (`noSaveToAll`, `saveToAll`), and the tabs whose
+/// unsaved documents `getNbDirtyBuffers` counts (`NppIO.cpp:1270`).
+#[derive(Clone)]
+struct Asking {
+    all: std::rc::Rc<Vec<Box<dyn ItemHandle>>>,
+    /// A count taken once, for `fileCloseAllGiven`.
+    counted: Option<usize>,
+    save_to_all: bool,
+    no_save_to_all: bool,
+}
+
+/// How many documents of `items` are unsaved, each counted once.
+fn unsaved(items: &[Box<dyn ItemHandle>], cx: &gpui::App) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    items
+        .iter()
+        .filter(|item| dirty(item.as_ref(), cx))
+        .filter(|item| seen.insert(document(item.as_ref(), cx)))
+        .count()
+}
+
+/// Asks about each tab of `asked` in turn; resolves to the tabs answered and whether every one
+/// was (false after Cancel or a save that did not leave its document clean).
+async fn ask_each(
+    asked: Vec<Tab>,
+    project: &Entity<project::Project>,
+    asking: &mut Asking,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<(Vec<Tab>, bool)> {
     let mut answered = Vec::new();
-    for (pane, item) in plan.asked {
-        if no_save_to_all {
+    for (pane, item) in asked {
+        if asking.no_save_to_all || !cx.update(|_, cx| dirty(item.as_ref(), cx))? {
             answered.push((pane, item));
             continue;
         }
-        if !cx.update(|_, cx| dirty(item.as_ref(), cx))? {
-            answered.push((pane, item));
-            continue;
-        }
-        let answer = if save_to_all {
+        let answer = if asking.save_to_all {
             Answer::Yes
         } else {
-            ask(&pane, item.as_ref(), dirty_count > 1, cx).await?
+            let multi = match asking.counted {
+                Some(count) => count,
+                None => cx.update(|_, cx| unsaved(&asking.all, cx))?,
+            } > 1;
+            ask(&pane, item.as_ref(), multi, cx).await?
         };
         match answer {
             Answer::Yes | Answer::YesToAll => {
@@ -220,35 +365,28 @@ async fn close(
                 if !saved {
                     // "Abort entire procedure" (`NppIO.cpp:1264`); a given list closes what it
                     // answered so far (`:1427`).
-                    if plan.given {
-                        break;
-                    }
-                    return Ok(());
+                    return Ok((answered, false));
                 }
-                save_to_all |= answer == Answer::YesToAll;
+                asking.save_to_all |= answer == Answer::YesToAll;
                 answered.push((pane, item));
             }
             Answer::No | Answer::NoToAll => {
-                no_save_to_all |= answer == Answer::NoToAll;
+                asking.no_save_to_all |= answer == Answer::NoToAll;
                 answered.push((pane, item));
             }
-            Answer::Cancel => {
-                if plan.given {
-                    break;
-                }
-                return Ok(());
-            }
+            Answer::Cancel => return Ok((answered, false)),
         }
     }
-    let closes = if plan.given { answered } else { plan.closes };
-    cx.update(|window, cx| {
-        for (pane, item) in closes {
-            pane.update(cx, |pane, cx| {
-                pane.remove_item(item.item_id(), false, true, window, cx)
-            });
-        }
-    })?;
-    Ok(())
+    Ok((answered, true))
+}
+
+/// Closes `tabs` with no question and no reload (`Pane::remove_item`).
+fn remove(tabs: Vec<Tab>, window: &mut Window, cx: &mut gpui::App) {
+    for (pane, item) in tabs {
+        pane.update(cx, |pane, cx| {
+            pane.remove_item(item.item_id(), false, true, window, cx)
+        });
+    }
 }
 
 /// Shows `item` in its view and asks `doSaveOrNot`'s question: Yes, No and Cancel for one
@@ -488,6 +626,45 @@ mod tests {
         for path in &paths {
             assert_eq!(std::fs::read(path).expect("read"), b"xa\n", "{path:?}");
         }
+    }
+
+    /// Close All counts the unsaved documents again at each question (`getNbDirtyBuffers`,
+    /// `NppIO.cpp:1270`): after Yes saved one of two, the second question is the plain Yes, No
+    /// and Cancel. Left unanswered, it stops the close and keeps the edit.
+    #[gpui::test]
+    async fn close_all_counts_the_unsaved_documents_at_each_question(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let paths = ["a.txt", "b.txt"].map(|name| root.join(name));
+        for path in &paths {
+            std::fs::write(path, "a\n").expect("write");
+        }
+        let (window, workspace) = window_on_disk(cx, &paths).await;
+        for _ in 0..2 {
+            let editor = active_editor(cx, &workspace);
+            type_text(cx, window, &editor, "x");
+            funnel(cx, window, &workspace, "IDM_VIEW_TAB_PREV");
+        }
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
+        answer(cx, "Yes");
+        assert!(
+            reached(cx, |cx| cx.has_pending_prompt()),
+            "a second question"
+        );
+        let offered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cx.simulate_prompt_answer("No to all")
+        }))
+        .is_ok();
+        assert!(
+            !offered,
+            "one unsaved document left: Yes, No and Cancel only"
+        );
+        cx.run_until_parked();
+        let saved = paths
+            .iter()
+            .filter(|path| std::fs::read(path).expect("read") == b"xa\n")
+            .count();
+        assert_eq!(saved, 1, "Yes saved one");
+        assert_eq!(views(cx, &workspace).0[0].len(), 2, "the close stopped");
     }
 
     /// A document cloned into both views is one question (`uniqueBuffers`, `NppIO.cpp:1213`).

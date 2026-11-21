@@ -214,7 +214,8 @@ the same way (`buffer_store.rs:702-707`); the status bar shows `Read-Only` (MAC-
   prompt, as `fileSaveAll` runs `fileSave` on every tab (`NppIO.cpp:1958-1990`).
 - **Close, window close and quit** ask about a read-only document's unsaved edits as about any
   other (`fileClose`, `NppIO.cpp:1155-1172`; `fileCloseAll`, `1228-1266`, from `WM_CLOSE`,
-  `NppBigSwitch.cpp:2965`), and Cancel keeps it. Choosing Save there is ENC-EX-9.
+  `NppBigSwitch.cpp:2964`), and Cancel keeps it. Yes there is refused in the words above with no
+  Save As panel, and the close or quit stops (`NppIO.cpp:1165-1166`, `1277-1278`).
 - The Encoding menu's "Save Current Modification" saves through `fileSave`
   (`NppCommands.cpp:3169-3172`), so a read-only document is refused there too and nothing is read
   again; Tessera's save writer refuses every save of a read-only document but a Save As.
@@ -452,14 +453,10 @@ and the unlock enumerates the editors again however the command ends, so a split
   clean against other bytes. Tests: `reloading_own_save_keeps_the_document`,
   `explicit_reload_takes_the_format_from_disk`,
   `unfinished_watcher_reload_never_keeps_a_later_conversion`, `abandoned_reload_keeps_the_document`.
-- ENC-EX-9 — Save chosen when a window close or a quit asks about a read-only document opens the
-  Save As panel. A close of one tab follows Notepad++: Yes is refused in ENC-RO-1's words and the
-  tab stays (`closing_a_read_only_tab_asks`). Notepad++ refuses it and stops the quit
-  (`NppIO.cpp:1165-1166`, `1277-1278`). Zed offers Save As for an item it cannot save
-  (`Editor::can_save`, `editor/src/items.rs:949-952`; `pane.rs:2474-2493`), and matching
-  Notepad++ would need a vendored `workspace` or `editor`. Cancelling the panel keeps the
-  document and stops the window close or the quit, and a file chosen there receives the edit, so
-  nothing is lost (ENC-RO-1's window close and quit tests).
+- ENC-EX-9 — closed (fix P): a window close and a quit ask Notepad++'s question through Tessera's
+  close sequence, so Yes on a read-only document is refused in ENC-RO-1's words and stops them,
+  as a close of one tab does (`closing_a_read_only_tab_asks`, `quit_asks_about_a_read_only_edit`,
+  `window_close_asks_about_a_read_only_edit`, `window_close_refuses_to_save_a_read_only_edit`).
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
