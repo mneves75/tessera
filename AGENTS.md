@@ -74,8 +74,10 @@ TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_i
   off: Zed's git store tracks no repository, so no `git` process starts (FAW-GIT-1), and
   `GIT_NO_LAZY_FETCH=1` stays set in case anything else spawns git. pi
   starts on the first AI request, with the login shell's `PATH` and tools off (ADR 0012).
-- Every behavior cites its Notepad++ source (`path:line` at tag `v8.9.9`) in the spec chapter that
-  owns it, and ships with a test that fails without it.
+- Every behavior cites its Notepad++ source (`path:line` at tag `v8.9.9`) in the owning spec chapter.
+  Before adding a test, measure the code it guards with `cccc --no-cache --min 0`. Write new tests
+  only for code with cognitive complexity above 5 or code that contains a regular expression.
+  For other changes, use existing behavior checks and live verification to prove the result.
 - Read before editing: [docs/spec/00-overview.md](docs/spec/00-overview.md),
   [docs/spec/01-architecture.md](docs/spec/01-architecture.md), the ADRs in [docs/adr/](docs/adr/),
   and the milestone in [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).

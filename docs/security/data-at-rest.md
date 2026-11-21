@@ -93,4 +93,5 @@ Re-signed by the owner for 0.2.1 on 2026-11-12, accepting the text as edited tha
 Re-signed by the owner for 0.2.2 on 2026-11-13, accepting the text as it stands at tag `v0.2.2`
 (sha256 `45e5e8a15bbdb90b39f7d850f7b99fa7afadc33e9958782e887e285f365c40c4` of the file at that tag).
 
-Text revised for 0.4.0 on 2026-11-20 (Rust app, ADR 0011): pending owner sign-off.
+The owner approved the 0.4.0 Rust text for the release on his Mac on 2026-11-21. The reviewed
+text had SHA-256 `d77222764df15b06025e3167d08dfb528d563e2aa10b6d87376a9507b633ee3e`.

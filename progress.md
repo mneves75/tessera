@@ -212,3 +212,28 @@ Reviews 1 (65fa332) and 2 (9a2309e) were answered by fixes A–D (b167f4e, 9a230
   DarkMode chrome colours; `docPeekOnMap`; `virtualSpace`.
 - Cleanup: the run's worktrees and branches, the SSD `cargo-target-*` folders, `m9-buildroot`
   and `old-internal-cargo-target-20261117` (punchlist).
+
+## 0.4.0 release verification (2026-11-21)
+
+- [x] Reproduce and fix tab insertion, Document List keyboard focus, and false CLI success. The
+  source-blind run on `65cee47` recorded 9 pass, 2 fail, and 2 blocked. The tab and focus
+  regressions went red before the fixes and passed after them.
+- [x] Independent code review of `7799451`. It confirmed two remaining concurrent-start cases.
+- [ ] Prove both concurrent-start fixes, then confirm the pruning scope against the green baseline.
+- [ ] Run all 13 live criteria on the final build and audit the frozen release tree.
+- [ ] Merge, tag, install, verify, and clean the release's unused worktrees and build products.
+
+### Test pruning candidates before edits
+
+The read-only survey covered active first-party Rust, the script and Apple harnesses, and the
+archived Swift tests. The Swift archive has its own maintenance scope. Proposed active cuts:
+
+| Candidate | Retained proof and risk |
+| --- | --- |
+| `one_rule_checker.rs`: `save_as_replaces_only_what_the_panel_approved`, `chained_saves_stay_on_their_entry`, `save_as_never_rebinds_after_its_panel`, `eviction_never_binds_an_unread_replacement` | `every_ordering_after_the_panel_keeps_the_one_rule` executes the same seven scenarios using the same fixtures, interleavings, assertions and fresh filesystem. Preserve explicit fixture membership in that test and update ADR 0018. |
+| `pi_rpc/tests/client.rs`: `client_is_send_and_sync` | `a_whole_document_prompt_returns_before_pi_reads_stdin` moves `Arc<Client>` to another thread, requiring the same `Send + Sync` bounds at compile time. |
+| `apple/Tests/main.swift`: `a session reads its views, files and active marks` | The existing exact preview test reads the same bytes and checks the active view and file, file order, language, read-only flag and unsaved indicator. The parser refusal checks remain. |
+| `tools/vendor_zed_test.py`: `test_the_vendored_tree_matches` | The dedicated `vendor-zed` check in `init.sh` verifies the same pinned revision, reconstructed crates and differences. The standalone Python test file retains the generator's individual behavior checks. |
+| `commands/edit.rs`: repeated accented sort case in `LINE_CASES` | The first row runs the same command and asserts identical sorted output and byte-for-byte Undo against the same fixture. |
+| `toolbar.rs`: `menu_item` lookup in `every_button_draws_something` | `the_toolbar_follows_config_xml` renders each button through the same lookup. Keep the icon-or-label assertion. |
+| `plugins/tests.rs`: `commands::handles` assertion in `the_plugins_menu_without_plugins` | `coverage_doc_is_current` guards the command's exact coverage row. Keep the empty-menu order and presence checks. |
