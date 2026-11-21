@@ -831,9 +831,14 @@ pub fn content_tab_name(first_line: &str) -> String {
 
 /// `Notepad_plus::setTitle` (`Notepad_plus.cpp:4360-4394`): `*` while the document is unsaved,
 /// what the title shows of it (its file name with `titleBar short`, else its full path), then the
-/// app's name.
-pub fn window_title(dirty: bool, shown: &str) -> String {
-    format!("{}{shown} - Tessera", if dirty { "*" } else { "" })
+/// app's name, then ` - ` and `-titleAdd=`'s text when there is one (`:4387-4392`).
+pub fn window_title(dirty: bool, shown: &str, add: &str) -> String {
+    let dirty = if dirty { "*" } else { "" };
+    if add.is_empty() {
+        format!("{dirty}{shown} - Tessera")
+    } else {
+        format!("{dirty}{shown} - Tessera - {add}")
+    }
 }
 
 #[cfg(test)]

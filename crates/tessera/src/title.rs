@@ -31,5 +31,10 @@ fn title(workspace: &Workspace, cx: &App) -> Option<String> {
             .map_or(name, |name| name.to_string_lossy().into_owned()),
         (None, _) => name,
     };
-    Some(npp_core::doc::window_title(item.is_dirty(cx), &shown))
+    let add = crate::commands::launch_flags::flags(cx).and_then(|line| line.title_add.as_deref());
+    Some(npp_core::doc::window_title(
+        item.is_dirty(cx),
+        &shown,
+        add.unwrap_or_default(),
+    ))
 }

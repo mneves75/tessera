@@ -65,10 +65,106 @@ fn apply(
     window: &mut Window,
     cx: &mut gpui::Context<Workspace>,
 ) {
+    // Notepad_plus_Window.cpp:129-132: both `-x` and `-y`, or neither (`isPointValid`).
+    if let (Some(x), Some(y)) = (line.x, line.y) {
+        move_window(window, x, y);
+    }
+    // Notepad_plus_Window.cpp:181-182: View > Always on Top, as its menu item does.
+    if line.always_on_top
+        && let Some(done) = super::run("IDM_VIEW_ALWAYSONTOP", workspace, window, cx)
+    {
+        done.detach();
+    }
     if let Some(position) = line.position
         && let Some(editor) = workspace.active_item_as::<Editor>(cx)
     {
         go_to_position(&editor, position, window, cx);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The window moves the tests asked for, in place of AppKit.
+    static MOVED: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn move_window(_: &Window, x: i32, y: i32) {
+    MOVED.with(|moved| moved.borrow_mut().push((x, y)));
+}
+
+/// `-x` and `-y` (`::MoveWindow`, `Notepad_plus_Window.cpp:131`): the window's top-left corner at
+/// `x`, `y` from the top-left of the main screen, its size kept. Windows counts screen pixels from
+/// that corner; AppKit counts points up from the bottom-left (`-[NSWindow
+/// setFrameTopLeftPoint:]`), so `y` is measured down from the main screen's top.
+#[cfg(not(test))]
+fn move_window(window: &Window, x: i32, y: i32) {
+    use objc2::encode::{Encode, Encoding};
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+    // SAFETY: the layout of CGPoint on 64-bit macOS, with its Objective-C name.
+    unsafe impl Encode for Point {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Size {
+        width: f64,
+        height: f64,
+    }
+    // SAFETY: the layout of CGSize on 64-bit macOS, with its Objective-C name.
+    unsafe impl Encode for Size {
+        const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        origin: Point,
+        size: Size,
+    }
+    // SAFETY: the layout of CGRect on 64-bit macOS, with its Objective-C name.
+    unsafe impl Encode for Rect {
+        const ENCODING: Encoding = Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]);
+    }
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: AppKit calls on the main thread with the argument types their selectors declare;
+    // the view is GPUI's live NSView for `window`. `+[NSScreen screens]`' first screen is the
+    // one with the menu bar, whose bottom-left is the origin of the screen coordinates.
+    unsafe {
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        let (Some(ns_window), Some(screens)) = (ns_window.as_ref(), screens.as_ref()) else {
+            return;
+        };
+        let count: usize = msg_send![screens, count];
+        if count == 0 {
+            return;
+        }
+        let main: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
+        let Some(main) = main.as_ref() else {
+            return;
+        };
+        let frame: Rect = msg_send![main, frame];
+        let top_left = Point {
+            x: f64::from(x),
+            y: frame.size.height - f64::from(y),
+        };
+        let _: () = msg_send![ns_window, setFrameTopLeftPoint: top_left];
     }
 }
 
@@ -174,6 +270,63 @@ mod tests {
                 .head()
                 .0
         })
+    }
+
+    /// `-x` and `-y` move the window only together (`isPointValid`, `Notepad_plus_Window.cpp:
+    /// 129-132`); `-alwaysOnTop` turns View > Always on Top on (`:181-182`).
+    #[gpui::test]
+    async fn window_flags_place_the_window_and_keep_it_on_top(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
+        apply(cx, window, &workspace, &["-x10"]);
+        apply(cx, window, &workspace, &["-x-5", "-y30"]);
+        assert_eq!(super::MOVED.with(|moved| moved.take()), [(-5, 30)]);
+        let on_top = |cx: &mut TestAppContext| {
+            cx.read(|cx| crate::commands::always_on_top(window.window_id(), cx))
+        };
+        assert!(!on_top(cx));
+        apply(cx, window, &workspace, &["-alwaysOnTop"]);
+        assert!(on_top(cx));
+    }
+
+    /// `-notabbar` hides every tab bar for the run (`NPPM_HIDETABBAR`,
+    /// `Notepad_plus_Window.cpp:165-173`), and config.xml's `TabBar hide` is left as it was
+    /// (`_forceTabbarVisible`).
+    #[gpui::test]
+    async fn no_tab_bar_hides_the_tab_bar_for_the_run(cx: &mut TestAppContext) {
+        let (window, _) = window_with_files(cx, &[("a.txt", "a")]).await;
+        let shown = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    crate::commands::view::shows_tab_bar(window, cx)
+                })
+                .expect("window")
+        };
+        assert!(shown(cx));
+        cx.update(|cx| super::init(&line(&["-notabbar"]), std::time::Instant::now(), cx));
+        assert!(!shown(cx));
+    }
+
+    /// `-titleAdd=` (`Notepad_plus.cpp:4387-4392`): " - " and the text after the app's name.
+    #[gpui::test]
+    async fn title_add_ends_every_title(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
+        cx.update(|cx| {
+            super::init(
+                &line(&["-titleAdd=\"my run\""]),
+                std::time::Instant::now(),
+                cx,
+            )
+        });
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // A switch of document sets the title again.
+        workspace.update_in(cx, |workspace, window, cx| {
+            editor::Editor::new_file(workspace, &workspace::NewFile, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.window_title().as_deref(),
+            Some("new 1 - Tessera - my run")
+        );
     }
 
     /// `-p` (`Notepad_plus.cpp:7160-7169`): a byte offset of the document, onto the next

@@ -543,10 +543,12 @@ pub(crate) fn post_it(window: WindowId, cx: &App) -> bool {
     special(window, cx).post_it
 }
 
-/// Each pane's tab bar: hidden in a Post-It window, else as Zed's setting says. Installed on
-/// every pane by [`init`].
+/// Each pane's tab bar: hidden in a Post-It window or by `-notabbar`, else as Zed's setting
+/// says. Installed on every pane by [`init`].
 pub(crate) fn shows_tab_bar(window: &Window, cx: &App) -> bool {
-    !post_it(window.window_handle().window_id(), cx) && TabBarSettings::get_global(cx).show
+    !post_it(window.window_handle().window_id(), cx)
+        && !super::launch_flags::flags(cx).is_some_and(|line| line.no_tab_bar)
+        && TabBarSettings::get_global(cx).show
 }
 
 /// Gives every pane Post-It's tab bar rule, and forgets a window's view state when it closes.
