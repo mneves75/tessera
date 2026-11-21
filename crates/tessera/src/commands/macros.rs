@@ -3132,7 +3132,7 @@ mod tests {
                 "IDM_FILE_CLOSEALL_UNCHANGED",
             ]
         );
-        assert_eq!(unperformed, 6, "commands Tessera does not perform yet");
+        assert_eq!(unperformed, 4, "commands Tessera does not perform yet");
         for name in super::IMMEDIATE {
             assert!(crate::menus::zed_performs(name), "{name}");
             assert!(

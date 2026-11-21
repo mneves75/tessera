@@ -654,8 +654,63 @@ fn load_session(window: &mut Window, cx: &mut Context) -> super::Done {
 }
 
 /// `fileLoadSession(fn)`: `path`'s files open in `workspace`'s window; a file that is no session
-/// says why (`SessionFileInvalidError`).
+/// says why (`SessionFileInvalidError`). Under "Open session in a new instance" or "Always in
+/// multi-instance mode" a window that is not empty starts a new one for it instead
+/// (`NppIO.cpp:2880-2901`; VIEW-INST-2).
 async fn load_session_file(
+    path: PathBuf,
+    workspace: gpui::WeakEntity<Workspace>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let elsewhere = workspace.read_with(cx, |workspace, cx| {
+        let empty = super::instance::is_empty(workspace, cx);
+        super::instance::multi_inst(cx)
+            .session_in_new_instance(empty)
+            .then(|| workspace.app_state().clone())
+    })?;
+    if let Some(app_state) = elsewhere {
+        cx.update(|_, cx| load_session_in_new_window(path, app_state, cx))?;
+        return Ok(());
+    }
+    load_session_here(path, workspace, cx).await
+}
+
+/// A new window, an instance in Tessera's model, with `path`'s session loaded in it
+/// (`-multiInst -nosession -openSession`, `NppIO.cpp:2896`).
+pub(crate) fn load_session_in_new_window(
+    path: PathBuf,
+    app_state: std::sync::Arc<workspace::AppState>,
+    cx: &mut App,
+) {
+    let before: Vec<_> = cx
+        .windows()
+        .iter()
+        .map(|window| window.window_id())
+        .collect();
+    let opening = crate::open_in_new_window(Vec::new(), app_state, cx);
+    cx.spawn(async move |cx| {
+        opening.await?;
+        let window = cx
+            .update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter(|window| !before.contains(&window.window_id()))
+                    .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+            })
+            .ok_or_else(|| anyhow::anyhow!("no window for the session"))?;
+        window.update(cx, |multi, window, cx| {
+            let workspace = multi.workspace().downgrade();
+            window
+                .spawn(cx, async move |cx| {
+                    load_session_here(path, workspace, cx).await
+                })
+                .detach_and_log_err(cx);
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+async fn load_session_here(
     path: PathBuf,
     workspace: gpui::WeakEntity<Workspace>,
     cx: &mut gpui::AsyncWindowContext,
@@ -2153,6 +2208,59 @@ pub(super) mod tests {
             expanded.contains(&open) && !expanded.contains(&closed),
             "{expanded:?}"
         );
+    }
+
+    /// NppIO.cpp:2880-2901 (VIEW-INST-2): under "Open session in a new instance" Load Session in
+    /// a window with a document starts a new instance, a new window, with the session; this
+    /// window keeps its tab.
+    #[gpui::test]
+    async fn load_session_opens_a_new_window_under_multi_instance(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let (_folder, root) = user_folder();
+        let (x, a) = (root.join("x.txt"), root.join("a.txt"));
+        std::fs::write(&x, "x").expect("seed");
+        std::fs::write(&a, "a").expect("seed");
+        let mut session = Session::default();
+        session.main_view.files = vec![FileEntry::new(a.to_string_lossy())];
+        let file = root.join("work.session");
+        std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&x)).await;
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "multiInst",
+                Some("setting"),
+                "1",
+            );
+        });
+        run(cx, window, &workspace, "IDM_FILE_LOADSESSION");
+        let chosen = file.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+        let windows = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<MultiWorkspace>())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let opened_a = |cx: &mut TestAppContext| {
+            windows(cx).into_iter().any(|other| {
+                other.window_id() != window.window_id()
+                    && other
+                        .read_with(cx, |multi, cx| {
+                            multi
+                                .workspace()
+                                .read(cx)
+                                .items(cx)
+                                .any(|item| item.tab_content_text(0, cx).ends_with("a.txt"))
+                        })
+                        .unwrap_or(false)
+            })
+        };
+        until(cx, |cx| opened_a(cx) || cx.has_pending_prompt());
+        assert!(!cx.has_pending_prompt(), "the session loaded");
+        assert_eq!(windows(cx).len(), 2, "a new window");
+        assert_eq!(tabs(cx, &workspace).len(), 1, "this window keeps its tab");
     }
 
     /// NppIO.cpp:2494-2850 with snapshot mode off: Load Session opens every listed file that

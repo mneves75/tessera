@@ -779,6 +779,28 @@ pub(crate) fn with_mirror<R, const N: usize>(
     Some(f(&mirror.lexed, styles))
 }
 
+/// The lexer style of each byte of `range` of `buffer`, styled first that far (Split Lines'
+/// breaks, EDIT-SPLIT-1); None while the buffer has no current mirror.
+pub(crate) fn styles(
+    buffer: &gpui::Entity<Buffer>,
+    range: Range<usize>,
+    cx: &mut App,
+) -> Option<Vec<u8>> {
+    let version = buffer.read(cx).version();
+    if !cx.has_global::<Highlighter>() {
+        return None;
+    }
+    let mirror = cx
+        .global_mut::<Highlighter>()
+        .mirrors
+        .get_mut(&buffer.entity_id())?;
+    if mirror.synced.version() != &version || range.end > mirror.lexed.text().len() {
+        return None;
+    }
+    mirror.lexed.document.style_to(range.end).ok()?;
+    mirror.lexed.document.styles(range).ok()
+}
+
 /// The appearance's Default Style colours as `0xRRGGBB` (`getCurrentDefaultFgColor` and
 /// `getCurrentDefaultBgColor`, set from the global Default Style, `Notepad_plus.cpp:483-489`);
 /// black on white where a colour is unset, as Notepad++'s start (`Parameters.h:1935-1936`).

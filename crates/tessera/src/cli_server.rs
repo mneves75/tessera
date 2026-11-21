@@ -129,7 +129,11 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files or a plugin
             // message (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`,
             // and every running plugin gets the message (`:930-937`).
-            if !paths.is_empty() || params.plugin_message.is_some() {
+            // VIEW-INST-2: under "Always in multi-instance mode" every launch is an instance of
+            // its own, a new window, and hands the running one nothing (`winmain.cpp:841-849`).
+            let always = cx.update(|cx| crate::commands::launch_is_new_instance(cx));
+            let new_window = new_window || always;
+            if (!paths.is_empty() || params.plugin_message.is_some()) && !always {
                 cx.update(|cx| crate::lifecycle::set_no_session(no_session, cx));
             }
             if let Some(message) = &params.plugin_message {
@@ -144,6 +148,13 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             // dropped there (`NppBigSwitch.cpp:962`; only a starting app launches the panel,
             // `Notepad_plus_Window.cpp:330-336`); the one `-openSession` file loads as a session.
             if params.folders_as_workspace {
+                return Reply::default();
+            }
+            if params.session && paths.len() == 1 && always {
+                let (path, app_state) = (paths[0].clone(), app_state.clone());
+                cx.update(|cx| {
+                    crate::commands::file::load_session_in_new_window(path, app_state, cx)
+                });
                 return Reply::default();
             }
             if params.session && paths.len() == 1 {

@@ -1931,7 +1931,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "AppPosition",
-        "kept, no effect on macOS: Zed restores window bounds itself",
+        "applied: the first window opens at the frame, maximized when `isMaximized`, moved onto the nearest screen only when off every one, and the exit write takes the front window's normal frame, in macOS points on its display (VIEW-POS-1, `Notepad_plus_Window.cpp:129-153`, `Notepad_plus.cpp:995-1003`; `app_position::tests::the_first_window_opens_at_app_position_and_quit_writes_it`, `a_frame_off_every_screen_moves_to_the_nearest`)",
     ),
     (
         "FindWindowPosition",
@@ -1999,11 +1999,11 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "TaskList",
-        "kept, no effect on macOS: no Ctrl+Tab document switcher",
+        "applied: Ctrl+Tab and Ctrl+Shift+Tab (⌃Tab on macOS) open the document switcher of both views when `yes`, else activate the next or previous tab (VIEW-SWITCH-1, `NppCommands.cpp:4037-4068`; `the_task_list_opens_in_mru_order_and_picks`, `without_the_task_list_ctrl_tab_goes_to_the_next_tab`)",
     ),
     (
         "MRU",
-        "kept, no effect on macOS: no Ctrl+Tab document switcher",
+        "applied: the document switcher lists by last use, opening on the document used before, and a close activates the view's most recently used tab; `no` lists in tab order and a close activates the neighbour (VIEW-SWITCH-1, `NppBigSwitch.cpp:1344-1362`, `Notepad_plus.cpp:4995-5020`; `the_task_list_opens_in_mru_order_and_picks`, `mru_chooses_the_tab_a_close_activates`)",
     ),
     (
         "URL",
@@ -2062,10 +2062,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "largeFileRestriction",
         "applied: a file of `fileSizeMB` or more opens in large-file mode when `isEnabled`: no styling, no snapshot, no backup on save, no language from its content, word wrap off with `deactivateWordWrap`; past 2 GB it asks first unless `suppress2GBWarning` (VIEW-LARGE-1; `a_large_file_turns_its_features_off`, `a_2gb_file_asks_first`)",
     ),
-    (
-        "multiInst",
-        "kept, no effect on macOS: one instance, as a macOS app",
-    ),
+    ("multiInst", "per field (VIEW-INST-2, PANEL-KEEP-1)"),
     (
         "MISC",
         "kept, no effect yet, or none on macOS (Windows rendering and dialogs)",
@@ -2598,6 +2595,16 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "multiInst",
         Some("folderAsWorkspace"),
         "applied: under `-nosession`, Folder as Workspace reopens at launch only when `yes` (FAW-CONFIG-2)",
+    ),
+    (
+        "multiInst",
+        Some("setting"),
+        "applied: a window is an instance; under 2 a Finder open or a command-line launch makes a new window and leaves the running one's `-nosession` as it was, and under 1 and 2 Load Session or opening a session file in a window that is not empty loads it in a new window (VIEW-INST-2, `winmain.cpp:841-849`, `NppIO.cpp:2880-2901`; `a_finder_open_makes_a_window_when_always_multi_instance`, `load_session_opens_a_new_window_under_multi_instance`)",
+    ),
+    (
+        "multiInst",
+        Some("pluginPanels"),
+        "kept, no effect on macOS: it reopens plugins' docked panels under `-nosession` (`Notepad_plus.cpp:924`), and a Tessera plugin runs in its own process and docks no panel (ADR 0020)",
     ),
     (
         "Print",

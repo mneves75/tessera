@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod api;
+pub mod app_position;
 pub mod auto_insert;
 pub mod backup;
 pub mod brace;
@@ -20,6 +21,7 @@ pub mod dark_mode;
 pub mod date_time;
 pub mod doc;
 pub mod doc_list;
+pub mod doc_switch;
 pub mod file_browser;
 pub mod file_state;
 pub mod formats;
@@ -31,6 +33,7 @@ pub mod large_file;
 pub mod lexer_setup;
 pub mod macros;
 pub mod menu;
+pub mod multi_inst;
 #[rustfmt::skip]
 mod menu_table;
 pub mod path_completion;

@@ -103,6 +103,31 @@ fn start_process(program: &Path, args: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Preferences' multi-instance setting (VIEW-INST-2, `npp_core::multi_inst`).
+pub(crate) fn multi_inst(cx: &App) -> npp_core::multi_inst::MultiInst {
+    cx.try_global::<crate::preferences::Preferences>()
+        .map(|preferences| npp_core::multi_inst::MultiInst::read(&preferences.config))
+        .unwrap_or(npp_core::multi_inst::MultiInst::Mono)
+}
+
+/// Whether a later launch or a Finder open makes a new window, as Notepad++'s "Always in
+/// multi-instance mode" makes a new instance (`winmain.cpp:841-849`, `:871`).
+pub(crate) fn launch_is_new_instance(cx: &App) -> bool {
+    multi_inst(cx).launch_is_new_instance()
+}
+
+/// `isEmptyNpp` (`NppIO.cpp:2884-2890`): every view holds at most one tab, an untitled one with
+/// no edit.
+pub(crate) fn is_empty(workspace: &Workspace, cx: &App) -> bool {
+    workspace.panes().iter().all(|pane| {
+        let pane = pane.read(cx);
+        pane.items_len() <= 1
+            && pane
+                .items()
+                .all(|item| item.project_path(cx).is_none() && !item.is_dirty(cx))
+    })
+}
+
 /// Applies a command line's `-n`, `-c` and `-l` to the active document of the front window
 /// (`Notepad_plus::loadCommandlineParams`, `Notepad_plus.cpp:6935-7004`).
 pub(crate) fn apply_command_line(line: &npp_core::command_line::CommandLine, cx: &mut App) {
@@ -189,6 +214,49 @@ mod tests {
             1,
             "Move keeps the document"
         );
+    }
+
+    /// `winmain.cpp:841-849`, `:871` (VIEW-INST-2): under "Always in multi-instance mode" a
+    /// Finder open is a launch of its own, a new window; mono-instance hands it to the front one.
+    #[gpui::test]
+    async fn a_finder_open_makes_a_window_when_always_multi_instance(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("real");
+        let (x, y, z) = (root.join("x.txt"), root.join("y.txt"), root.join("z.txt"));
+        for path in [&x, &y, &z] {
+            std::fs::write(path, "text").expect("seed");
+        }
+        let (_, _) = super::super::file::tests::window_on_disk(cx, std::slice::from_ref(&x)).await;
+        let app_state = cx
+            .update(|cx| workspace::AppState::try_global(cx))
+            .expect("app state");
+        let count = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<workspace::MultiWorkspace>())
+                    .count()
+            })
+        };
+        cx.update(|cx| crate::open_in_front_window(vec![y], app_state.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(count(cx), 1, "mono-instance: the front window");
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "multiInst",
+                Some("setting"),
+                "2",
+            );
+        });
+        cx.update(|cx| crate::open_in_front_window(vec![z], app_state, cx));
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if count(cx) == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(count(cx), 2, "a new window");
     }
 
     /// Notepad_plus.cpp:5125: an untitled or unsaved document starts nothing.
