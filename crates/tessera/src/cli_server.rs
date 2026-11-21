@@ -468,7 +468,33 @@ fn run(command: &str, cx: &mut App) -> Reply {
     let Some(window) = front_window(cx) else {
         return Reply::refused("Tessera has no window");
     };
+    // The command acts on the front window's active document, as the menu does in a key window.
+    // With no window key (a locked screen, the app in the background) nothing in it may be
+    // focused, and macOS draws no frame, so the last one may predate that document: a Zed action
+    // would reach only the window's root, where New opens a window of its own.
+    let focused = in_window(window.into(), cx, |multi, window, cx| {
+        let item = multi.workspace().read(cx).active_item(cx)?;
+        window.focus(&item.item_focus_handle(cx), cx);
+        Some(())
+    });
+    if focused.is_none() {
+        return Reply::refused("the front window has no active document");
+    }
+    let drawn = gpui::AppContext::update_window(cx, window.into(), |_, window, cx| {
+        window.draw(cx).clear(cx)
+    });
+    if let Err(error) = drawn {
+        return Reply::refused(format!("{error:#}"));
+    }
     in_window(window.into(), cx, |multi, window, cx| {
+        if let Some((action, _)) = crate::menus::zed_action(id.name)
+            && !window.is_action_available(action.as_ref(), cx)
+        {
+            return Reply::refused(format!(
+                "{} did nothing: the front window's active document does not take it",
+                id.name
+            ));
+        }
         multi.workspace().update(cx, |workspace, cx| {
             crate::menus::run(workspace, id, window, cx)
         });
@@ -890,6 +916,87 @@ mod tests {
         )
         .await;
         assert!(r.error.is_some(), "{} is refused", missing.name);
+    }
+
+    /// `run` acts on the front window's active document when no Tessera window is key: nothing in
+    /// the window is focused and its last frame shows another document, as with a locked screen or
+    /// an app in the background, where macOS draws no frame. Select All selects that document,
+    /// Undo takes its edit back, and New adds a tab to that window, never a window of its own.
+    #[gpui::test]
+    async fn run_reaches_the_front_document_of_a_window_that_is_not_key(cx: &mut TestAppContext) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"one\ntwo\n", cx).await;
+        let creating = window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    Editor::new_in_workspace(workspace, window, cx)
+                })
+            })
+            .expect("window");
+        let untitled = creating.await.expect("a new document");
+        cx.run_until_parked();
+        let (file, tabs) = window
+            .update(cx, |multi, _, cx| {
+                let workspace = multi.workspace().read(cx);
+                let file = workspace.items_of_type::<Editor>(cx).next().expect("a.txt");
+                (file, workspace.items(cx).count())
+            })
+            .expect("window");
+        assert_ne!(file, untitled);
+        // In one turn: another tab made active, focus gone, then the command. GPUI draws a test
+        // window only once the turn's effects are done, so the command meets the old frame.
+        let unkeyed = |to: &Entity<Editor>, text: &str, command: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                window
+                    .update(cx, |multi, window, cx| {
+                        multi.workspace().update(cx, |workspace, cx| {
+                            workspace.activate_item(to, false, false, window, cx);
+                        });
+                        to.update(cx, |editor, cx| editor.insert(text, window, cx));
+                        window.blur(cx);
+                    })
+                    .expect("window");
+                run(command, cx)
+            })
+        };
+        let range = |editor: &Entity<Editor>, cx: &mut TestAppContext| {
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                let range = editor.selections.newest::<Point>(&snapshot).range();
+                (range.start, range.end)
+            })
+        };
+
+        let r = unkeyed(&file, "", "IDM_EDIT_SELECTALL", cx);
+        cx.run_until_parked();
+        assert_eq!(r.error, None);
+        assert_eq!(
+            range(&file, cx),
+            (Point::new(0, 0), Point::new(2, 0)),
+            "a.txt all selected"
+        );
+
+        let r = unkeyed(&untitled, "typed", "IDM_EDIT_UNDO", cx);
+        cx.run_until_parked();
+        assert_eq!(r.error, None);
+        let text = untitled.update(cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "", "the insert is taken back");
+
+        let windows = cx.update(|cx| cx.windows().len());
+        let r = unkeyed(&file, "", "IDM_FILE_NEW", cx);
+        cx.run_until_parked();
+        assert_eq!(r.error, None);
+        assert_eq!(
+            cx.update(|cx| cx.windows().len()),
+            windows,
+            "no window of its own"
+        );
+        let after = window
+            .update(cx, |multi, _, cx| {
+                multi.workspace().read(cx).items(cx).count()
+            })
+            .expect("window");
+        assert_eq!(after, tabs + 1, "a tab of the front window");
     }
 
     /// `run` never leaves the editor: Search on Internet, which would send the word at the caret

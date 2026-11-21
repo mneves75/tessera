@@ -108,7 +108,13 @@ below, where the user picks.
   variants, Reload, Move to Trash, Open, Open file under caret, every cut, copy and paste, path
   completion, the digests, Debug Info, Summary, Encode in and the character sets, Search on
   Internet, View Current File in, Open Containing Folder, Open in Default Viewer, the ? menu links,
-  printing, macro playback). `wait` replies once
+  printing, macro playback). A command `run` performs acts on the front window's active
+  document, as the menu does in a key window, also when no Tessera window is key (a locked
+  screen, the app in the background): that document's editor takes the focus and the window
+  draws a frame first, since macOS draws none for a window it does not show, and a Zed action
+  would otherwise reach only the window's root (where New opens a window of its own). One that
+  document's editor does not take is refused, naming it, so the tool exits non-zero rather than
+  report a command that did nothing (`run_reaches_the_front_document_of_a_window_that_is_not_key`). `wait` replies once
   every file it opened has no tab, so `EDITOR="tessera wait"` works (fixture MAC-05).
 - Notepad++'s own flags where they map, with their meaning: `-nLINE`, `-cCOL`
   (`winmain.cpp:759–760`; applied as `Notepad_plus.cpp:7162–7187` does: past the last line goes to
