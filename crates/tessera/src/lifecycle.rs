@@ -278,6 +278,19 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
     cx.spawn(async move |cx| {
         let mut then = Some(then);
         let mut timer_was_running = false;
+        let windows: Vec<_> = cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|window| window.downcast::<MultiWorkspace>())
+                .collect()
+        });
+        // `saveProjectPanelsParams` asks about each unsaved workspace after `fileCloseAll`
+        // (`NppBigSwitch.cpp:2964-2971`), which asks nothing in snapshot mode: there the
+        // workspaces are asked first, and Cancel stops the quit before any snapshot.
+        let workspaces_asked = mode.snapshot;
+        if workspaces_asked && !crate::panels::project::ask_at_quit(&windows, cx).await {
+            return false;
+        }
         if mode.snapshot
             && let Some(lifecycle) = &lifecycle
         {
@@ -337,12 +350,6 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
         let session = mode
             .remember
             .then(|| cx.update(|cx| current_session(None, cx)));
-        let windows: Vec<_> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<MultiWorkspace>())
-                .collect()
-        });
         // `fileCloseAll(false, isSnapshotMode)` (`NppBigSwitch.cpp:2964`) over every window, after
         // the session is collected (`:2955`) and before it is written (`:3031`): Notepad++'s
         // questions, with Yes to all and No to all. In snapshot mode, here only when a payload did
@@ -350,7 +357,10 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
         // and is asked `NoBackupDoSaveFile` (`NppIO.cpp:1229-1254`). Zed's close sequence follows
         // and asks only about a document still unsaved.
         let asked = crate::commands::close::close_all_windows(&windows, mode.snapshot, cx).await;
-        if !asked || !workspace::prepare_windows_to_quit(&windows, cx).await {
+        // `saveProjectPanelsParams` runs whatever `fileCloseAll` answered (`:2971`).
+        let workspaces =
+            workspaces_asked || crate::panels::project::ask_at_quit(&windows, cx).await;
+        if !asked || !workspaces || !workspace::prepare_windows_to_quit(&windows, cx).await {
             // Cancelled: snapshots go on.
             if let Some(lifecycle) = &lifecycle {
                 lifecycle.quitting.store(false, Ordering::SeqCst);
@@ -4368,5 +4378,90 @@ mod tests {
             rig.settings.path().join(LAUNCHING).exists(),
             "the marker stays for the next launch"
         );
+    }
+
+    /// Marks Project Panels 1 and 3 of the first window unsaved; panel 3 has a workspace file
+    /// in `folder`, panel 1 none. Returns panel 3's file.
+    fn dirty_workspaces(folder: &Path, cx: &mut TestAppContext) -> PathBuf {
+        use crate::panels::project::ProjectPanel;
+        let file = folder.join("three.workspace");
+        cx.update(|cx| {
+            let window = cx.windows()[0]
+                .downcast::<MultiWorkspace>()
+                .expect("window");
+            let workspace = window.read(cx).expect("window").workspace().clone();
+            let first = workspace
+                .read(cx)
+                .panel::<ProjectPanel<1>>(cx)
+                .expect("panel 1");
+            let third = workspace
+                .read(cx)
+                .panel::<ProjectPanel<3>>(cx)
+                .expect("panel 3");
+            first.update(cx, |panel, cx| panel.new_project(cx));
+            third.update(cx, |panel, cx| {
+                panel.save_to(&file, cx).expect("saved");
+                panel.new_project(cx);
+            });
+        });
+        file
+    }
+
+    /// PRJ-QUIT-1 out of snapshot mode: after `fileCloseAll`'s questions, quit asks
+    /// `checkIfNeedSave` of Project Panels 1, 2 and 3 in turn, whatever the documents' answers
+    /// were (`NppBigSwitch.cpp:2964-2989`, `Notepad_plus.cpp:1026-1046`); Cancel stops the quit
+    /// before the next panel is asked, No goes on, Yes saves the workspace file.
+    #[gpui::test]
+    async fn quit_asks_about_each_unsaved_workspace_after_the_documents(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        append(&rig.buffer(0, cx), "x\n", cx);
+        let three = dirty_workspaces(rig.paths[0].parent().expect("folder"), cx);
+        let document = save_file(&rig.paths[0]);
+
+        let (quits, asked) = answered(cx.update(quit), &["Cancel", "No", "No"], cx);
+        assert!(!quits, "the document's Cancel keeps the app");
+        assert_eq!(
+            asked,
+            [document.as_str(), "Project Panel 1", "three.workspace"],
+            "the workspaces are asked after a cancelled document too"
+        );
+
+        let (quits, asked) = answered(cx.update(quit), &["No", "Cancel"], cx);
+        assert!(!quits, "a workspace's Cancel keeps the app");
+        assert_eq!(
+            asked,
+            [document.as_str(), "Project Panel 1"],
+            "panel 3 is not asked"
+        );
+
+        let (quits, asked) = answered(cx.update(quit), &["No", "Yes"], cx);
+        assert!(quits);
+        assert_eq!(asked, ["Project Panel 1", "three.workspace"]);
+        assert!(
+            std::fs::read_to_string(&three)
+                .expect("saved")
+                .contains("Project Name"),
+            "Yes saved the workspace"
+        );
+    }
+
+    /// PRJ-QUIT-1 in snapshot mode, where `fileCloseAll` asks nothing: the workspaces are
+    /// asked, and their Cancel stops the quit before the session is written.
+    #[gpui::test]
+    async fn snapshot_quit_asks_about_unsaved_workspaces(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        snapshots_on(cx);
+        append(&rig.buffer(0, cx), "x\n", cx);
+        dirty_workspaces(rig.paths[0].parent().expect("folder"), cx);
+
+        let (quits, asked) = answered(cx.update(quit), &["Cancel"], cx);
+        assert!(!quits);
+        assert_eq!(asked, ["Project Panel 1"]);
+        assert!(!rig.session_file().exists(), "Cancel writes no session");
+
+        let (quits, asked) = answered(cx.update(quit), &["No", "No"], cx);
+        assert!(quits);
+        assert_eq!(asked, ["Project Panel 1", "three.workspace"]);
+        assert!(rig.session_file().exists());
     }
 }

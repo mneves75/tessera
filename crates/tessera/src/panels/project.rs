@@ -115,6 +115,62 @@ enum Kind {
     File,
 }
 
+/// A key the tree takes (PRJ-KEY-1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TreeKey {
+    Previous,
+    Next,
+    MoveUp,
+    MoveDown,
+    Enter,
+    Remove,
+    Rename,
+}
+
+/// The tree's keys (PRJ-KEY-1): Notepad++'s `TVN_KEYDOWN` keys (pp:747-787), with Command for
+/// its Ctrl, and the tree view's own Up and Down. The keymap loads them after the menu keys, in
+/// the panels' context, so they win while a panel has the focus, as Notepad++ hands a docked
+/// panel its key before the accelerator table sees it (`IsDialogMessage` in
+/// `Notepad_plus_Window::isDlgsMsg`, `Notepad_plus_Window.cpp:456-473`, before
+/// `TranslateAccelerator`, `winmain.cpp:990-992`); F2 there is Next Bookmark's.
+pub(crate) fn key_bindings() -> Vec<gpui::KeyBinding> {
+    const CONTEXT: Option<&str> = Some("ProjectPanels");
+    vec![
+        gpui::KeyBinding::new("up", project_tree::SelectPrevious, CONTEXT),
+        gpui::KeyBinding::new("down", project_tree::SelectNext, CONTEXT),
+        gpui::KeyBinding::new("cmd-up", project_tree::MoveUp, CONTEXT),
+        gpui::KeyBinding::new("cmd-down", project_tree::MoveDown, CONTEXT),
+        gpui::KeyBinding::new("enter", project_tree::Enter, CONTEXT),
+        gpui::KeyBinding::new("delete", project_tree::Remove, CONTEXT),
+        gpui::KeyBinding::new("backspace", project_tree::Remove, CONTEXT),
+        gpui::KeyBinding::new("f2", project_tree::Rename, CONTEXT),
+    ]
+}
+
+mod project_tree {
+    gpui::actions!(
+        project_tree,
+        [
+            SelectPrevious,
+            SelectNext,
+            MoveUp,
+            MoveDown,
+            Enter,
+            Remove,
+            Rename
+        ]
+    );
+}
+
+/// What a label edit applies to when it ends (`TVN_ENDLABELEDIT`, pp:681-724).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Edit {
+    /// A project's or folder's name.
+    Name,
+    /// A file's label, the name at the end of its path (F2).
+    Label,
+}
+
 struct Menu {
     menu: Entity<ContextMenu>,
     position: Point<Pixels>,
@@ -166,8 +222,10 @@ pub struct ProjectPanel<const N: usize> {
     /// Counts the edits, so Open Workspace sees one made after its question.
     edits: u64,
     renaming: Option<(At, Entity<Editor>)>,
-    /// The label edit is Modify File Path's (`FileRelocalizerDlg`), not a rename.
-    renaming_path: bool,
+    /// What the label edit applies to.
+    edit: Edit,
+    /// The tree's selection (`TreeView::getSelection`), which the keys act on.
+    selected: Option<At>,
     /// Files shown with the invalid-file icon (`INDEX_LEAF_INVALID`).
     missing: HashSet<String>,
     /// The root's fold (`TVIS_EXPANDED`); projects and folders keep theirs in the tree.
@@ -188,7 +246,8 @@ impl<const N: usize> ProjectPanel<N> {
             dirty: false,
             edits: 0,
             renaming: None,
-            renaming_path: false,
+            edit: Edit::Name,
+            selected: None,
             missing: HashSet::new(),
             root_expanded: true,
             menu: None,
@@ -279,6 +338,7 @@ impl<const N: usize> ProjectPanel<N> {
         self.missing = loaded.missing;
         // `openWorkSpace` expands the root only (pp:386).
         self.root_expanded = true;
+        self.selected = None;
         self.dirty = false;
         cx.notify();
     }
@@ -446,6 +506,7 @@ impl<const N: usize> ProjectPanel<N> {
                 .is_some()
         };
         if removed {
+            self.selected = None;
             self.touch(cx);
         }
     }
@@ -453,7 +514,11 @@ impl<const N: usize> ProjectPanel<N> {
     /// Move Up and Move Down (`IDM_PROJECT_MOVEUP`, `IDM_PROJECT_MOVEDOWN`, pp:1061-1073): the
     /// node swaps with its sibling; at the end of its list nothing changes.
     pub(crate) fn move_entry(&mut self, at: &[usize], up: bool, cx: &mut Context<Self>) {
-        if prj::move_sibling(&mut self.projects, at, up).is_some() {
+        if let Some(moved) = prj::move_sibling(&mut self.projects, at, up) {
+            // The selection goes with the node (`swapTreeViewItem` selects it, `TreeView.cpp:670`).
+            if self.selected.as_deref() == Some(at) {
+                self.selected = Some(moved);
+            }
             self.touch(cx);
         }
     }
@@ -467,6 +532,7 @@ impl<const N: usize> ProjectPanel<N> {
         cx: &mut Context<Self>,
     ) {
         if prj::drop_node(&mut self.projects, dragged, target).is_some() {
+            self.selected = None;
             self.touch(cx);
         }
     }
@@ -482,15 +548,12 @@ impl<const N: usize> ProjectPanel<N> {
     }
 
     /// Modify File Path's end (`IDM_PROJECT_MODIFYFILEPATH`, pp:1214-1245): the file node takes
-    /// the new full path and its icon follows whether the file exists; the same path, or an
-    /// empty one, changes nothing.
+    /// the new full path, an empty one too, and its icon follows whether the file exists; the
+    /// same path changes nothing.
     pub(crate) fn modify_path(&mut self, at: &[usize], path: &str, cx: &mut Context<Self>) {
         let Some((last, parent)) = at.split_last() else {
             return;
         };
-        if path.is_empty() {
-            return;
-        }
         let Some(Node::File(current)) = self
             .folder_mut(parent)
             .and_then(|folder| folder.children.get_mut(*last))
@@ -530,6 +593,7 @@ impl<const N: usize> ProjectPanel<N> {
             panel
                 .update(cx, |panel, cx| {
                     panel.projects.clear();
+                    panel.selected = None;
                     panel.file = None;
                     panel.missing.clear();
                     panel.root_expanded = true;
@@ -686,51 +750,143 @@ impl<const N: usize> ProjectPanel<N> {
     }
 
     fn start_rename(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
-        self.renaming_path = false;
         let name = self
             .folder_mut(&at)
             .map(|f| f.name.clone())
             .unwrap_or_default();
+        self.start_edit(at, name, Edit::Name, window, cx);
+    }
+
+    /// F2 on a file (`IDM_PROJECT_RENAME`, pp:1049-1051): its label in an edit field; Enter
+    /// replaces the name at the end of its path (PRJ-KEY-1).
+    fn start_relabel(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Node::File(path)) = self.node(&at) else {
+            return;
+        };
+        let label = prj::label(path).to_owned();
+        self.start_edit(at, label, Edit::Label, window, cx);
+    }
+
+    /// A label edit of the node at `at`, starting from `text`, all selected.
+    fn start_edit(
+        &mut self,
+        at: At,
+        text: String,
+        edit: Edit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_text(name, window, cx);
+            editor.set_text(text, window, cx);
             editor.select_all(&editor::actions::SelectAll, window, cx);
             editor
         });
         window.focus(&editor.focus_handle(cx), cx);
         self.renaming = Some((at, editor));
+        self.edit = edit;
         cx.notify();
     }
 
-    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+    /// The end of a label edit: Enter applies it, and the tree takes the keys again.
+    fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((at, editor)) = self.renaming.take() {
             let text = editor.read(cx).text(cx);
-            if self.renaming_path {
-                self.modify_path(&at, &text, cx);
-            } else {
-                self.rename(&at, &text, cx);
+            match self.edit {
+                Edit::Name => self.rename(&at, &text, cx),
+                // An empty label is refused, as an empty name is.
+                Edit::Label if text.is_empty() => {}
+                Edit::Label => {
+                    if let Some(Node::File(path)) = self.node(&at) {
+                        let path = prj::relabel(path, &text);
+                        self.modify_path(&at, &path, cx);
+                    }
+                }
             }
         }
-        self.renaming_path = false;
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Modify File Path (`FileRelocalizerDlg`, pp:1214-1245): an edit field holding the file's
-    /// full path in place of its label; Enter applies it, Escape keeps the path.
+    /// `TVN_KEYDOWN` (pp:747-787) and the tree view's own arrows (PRJ-KEY-1): Up and Down move
+    /// the selection through the rows shown; Move Up and Move Down swap the node; Enter opens a
+    /// file and folds or unfolds any other node; Delete removes a project, folder or file,
+    /// asking as the menu's Remove does; F2 renames a project or folder and edits a file's
+    /// label. The root is neither removed nor renamed.
+    fn tree_key(&mut self, key: TreeKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_some() {
+            return;
+        }
+        if let TreeKey::Previous | TreeKey::Next = key {
+            let rows: Vec<At> = self.rows().into_iter().map(|(at, ..)| at).collect();
+            let next = match self
+                .selected
+                .as_ref()
+                .and_then(|at| rows.iter().position(|row| row == at))
+            {
+                Some(ix) if key == TreeKey::Previous => ix.saturating_sub(1),
+                Some(ix) => (ix + 1).min(rows.len() - 1),
+                None => 0,
+            };
+            self.selected = rows.get(next).cloned();
+            cx.notify();
+            return;
+        }
+        let Some(at) = self.selected.clone() else {
+            return;
+        };
+        let kind = match (at.len(), self.node(&at)) {
+            (0, _) => Kind::Root,
+            (1, _) => Kind::Project,
+            (_, Some(Node::Folder(_))) => Kind::Folder,
+            (_, Some(Node::File(_))) => Kind::File,
+            (_, None) => return,
+        };
+        match (key, kind) {
+            (TreeKey::MoveUp, _) => self.move_entry(&at, true, cx),
+            (TreeKey::MoveDown, _) => self.move_entry(&at, false, cx),
+            (TreeKey::Enter, Kind::File) => {
+                if let Some(Node::File(path)) = self.node(&at) {
+                    let path = path.clone();
+                    self.open_file(&path, window, cx);
+                }
+            }
+            (TreeKey::Enter, _) => self.toggle_fold(&at, cx),
+            (TreeKey::Remove, Kind::Root) | (TreeKey::Rename, Kind::Root) => {}
+            (TreeKey::Remove, _) => self.confirm_remove(at, window, cx),
+            (TreeKey::Rename, Kind::File) => self.start_relabel(at, window, cx),
+            (TreeKey::Rename, _) => self.start_rename(at, window, cx),
+            (TreeKey::Previous | TreeKey::Next, _) => {}
+        }
+    }
+
+    /// Modify File Path (`IDM_PROJECT_MODIFYFILEPATH`, pp:1214-1245): `FileRelocalizerDlg`
+    /// (pp:1392-1466), a modal dialog whose one box holds the file's full path; OK applies the
+    /// box's text, Cancel keeps the path. The file node is the one the dialog opened on: a tree
+    /// that changed under it is left alone.
     fn start_modify(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Node::File(path)) = self.node(&at).cloned() else {
             return;
         };
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_text(path, window, cx);
-            editor.select_all(&editor::actions::SelectAll, window, cx);
-            editor
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let panel = cx.entity().downgrade();
+        let shown = path.clone();
+        let apply = move |text: String, cx: &mut App| {
+            panel
+                .update(cx, |panel, cx| {
+                    if panel.node(&at) == Some(&Node::File(path)) {
+                        panel.modify_path(&at, &text, cx);
+                    }
+                })
+                .ok();
+        };
+        workspace.update(cx, |workspace, cx| {
+            crate::dialog::open(workspace, window, cx, |window, cx| {
+                FileRelocalizer::new(&shown, Box::new(apply), window, cx)
+            });
         });
-        window.focus(&editor.focus_handle(cx), cx);
-        self.renaming = Some((at, editor));
-        self.renaming_path = true;
-        cx.notify();
     }
 
     /// `saveWorkspaceRequest`'s question (pp:935-962).
@@ -1179,6 +1335,88 @@ impl<const N: usize> ProjectPanel<N> {
     }
 }
 
+/// `FileRelocalizerDlg` (pp:1392-1466, `ProjectPanel.rc:30-39`): "Change file full path name",
+/// one box holding the path, OK and Cancel. OK hands the box's text, as `GetDlgItemText` reads
+/// it into a `MAX_PATH` buffer (`npp_core::project::edit_box_text`), to the panel.
+pub(crate) struct FileRelocalizer {
+    field: Entity<Editor>,
+    apply: Option<Apply>,
+}
+
+/// What OK does with the box's text.
+type Apply = Box<dyn FnOnce(String, &mut App)>;
+
+impl FileRelocalizer {
+    fn new(path: &str, apply: Apply, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = crate::dialog::field(path, window, cx);
+        // The dialog opens with the box focused, its text selected.
+        field.update(cx, |field, cx| {
+            field.select_all(&editor::actions::SelectAll, window, cx)
+        });
+        Self {
+            field,
+            apply: Some(apply),
+        }
+    }
+
+    /// The box's text, as the panel will take it.
+    #[cfg(test)]
+    pub(crate) fn text(&self, cx: &App) -> String {
+        crate::dialog::text(&self.field, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_text(&self, text: &str, window: &mut Window, cx: &mut App) {
+        self.field
+            .update(cx, |field, cx| field.set_text(text, window, cx));
+    }
+
+    /// OK (`IDOK`, pp:1444-1451).
+    fn confirm(&mut self, _: &menu::Confirm, _: &mut Window, cx: &mut Context<Self>) {
+        let text = prj::edit_box_text(&crate::dialog::text(&self.field, cx)).to_owned();
+        if let Some(apply) = self.apply.take() {
+            apply(text, cx);
+        }
+        cx.emit(DismissEvent);
+    }
+
+    /// Cancel (`IDCANCEL`, pp:1453-1455).
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+}
+
+impl EventEmitter<DismissEvent> for FileRelocalizer {}
+
+impl workspace::ModalView for FileRelocalizer {}
+
+impl Focusable for FileRelocalizer {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.field.focus_handle(cx)
+    }
+}
+
+impl Render for FileRelocalizer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::dialog::frame("FileRelocalizer", "Change file full path name", cx)
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .child(crate::dialog::boxed(&self.field, cx))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        ui::Button::new("relocalizer-cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    )
+                    .child(ui::Button::new("relocalizer-ok", "OK").on_click(
+                        cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                    )),
+            )
+    }
+}
+
 impl<const N: usize> EventEmitter<PanelEvent> for ProjectPanel<N> {}
 
 impl<const N: usize> Focusable for ProjectPanel<N> {
@@ -1191,15 +1429,47 @@ impl<const N: usize> Render for ProjectPanel<N> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows();
         let renaming = self.renaming.clone();
+        let selected_bg = cx.theme().colors().element_selected;
         v_flex()
-            .key_context("ProjectPanel")
+            .key_context("ProjectPanels")
             .track_focus(&self.focus)
             .size_full()
             .p_2()
-            .on_action(cx.listener(|panel, _: &menu::Confirm, _, cx| panel.finish_rename(cx)))
-            .on_action(cx.listener(|panel, _: &menu::Cancel, _, cx| {
-                panel.renaming = None;
+            .on_action(
+                cx.listener(|panel, _: &menu::Confirm, window, cx| panel.finish_rename(window, cx)),
+            )
+            .on_action(cx.listener(|panel, _: &menu::Cancel, window, cx| {
+                if panel.renaming.take().is_some() {
+                    window.focus(&panel.focus, cx);
+                }
                 cx.notify();
+            }))
+            .on_action(
+                cx.listener(|panel, _: &project_tree::SelectPrevious, window, cx| {
+                    panel.tree_key(TreeKey::Previous, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|panel, _: &project_tree::SelectNext, window, cx| {
+                    panel.tree_key(TreeKey::Next, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|panel, _: &project_tree::MoveUp, window, cx| {
+                panel.tree_key(TreeKey::MoveUp, window, cx)
+            }))
+            .on_action(
+                cx.listener(|panel, _: &project_tree::MoveDown, window, cx| {
+                    panel.tree_key(TreeKey::MoveDown, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|panel, _: &project_tree::Enter, window, cx| {
+                panel.tree_key(TreeKey::Enter, window, cx)
+            }))
+            .on_action(cx.listener(|panel, _: &project_tree::Remove, window, cx| {
+                panel.tree_key(TreeKey::Remove, window, cx)
+            }))
+            .on_action(cx.listener(|panel, _: &project_tree::Rename, window, cx| {
+                panel.tree_key(TreeKey::Rename, window, cx)
             }))
             .child(
                 v_flex()
@@ -1218,6 +1488,7 @@ impl<const N: usize> Render for ProjectPanel<N> {
                             };
                             let menu_at = at.clone();
                             let (fold_at, drag_at, drop_at) = (at.clone(), at.clone(), at.clone());
+                            let is_selected = self.selected.as_ref() == Some(&at);
                             let expanded = match kind {
                                 Kind::Root => Some(self.root_expanded),
                                 Kind::Project | Kind::Folder => {
@@ -1256,6 +1527,7 @@ impl<const N: usize> Render for ProjectPanel<N> {
                                 .id(("prj-row", ix))
                                 .gap_1()
                                 .pl(px(12. * depth as f32))
+                                .when(is_selected, |row| row.bg(selected_bg))
                                 .debug_selector(move || format!("prj-row-{ix}"))
                                 .child(div().w(px(12.)).children(chevron.map(|chevron| {
                                     div()
@@ -1295,6 +1567,10 @@ impl<const N: usize> Render for ProjectPanel<N> {
                                 }))
                                 .on_click(cx.listener(
                                     move |panel, event: &gpui::ClickEvent, window, cx| {
+                                        // A click selects the node and gives the tree the keys.
+                                        panel.selected = Some(at.clone());
+                                        window.focus(&panel.focus, cx);
+                                        cx.notify();
                                         if event.click_count() >= 2 {
                                             match &file {
                                                 Some(path) => panel.open_file(path, window, cx),
@@ -1308,6 +1584,7 @@ impl<const N: usize> Render for ProjectPanel<N> {
                                     MouseButton::Right,
                                     cx.listener(
                                         move |panel, event: &gpui::MouseDownEvent, window, cx| {
+                                            panel.selected = Some(menu_at.clone());
                                             panel.deploy_menu(
                                                 menu_at.clone(),
                                                 kind,
@@ -1387,6 +1664,48 @@ pub(crate) fn projects_shown(workspace: &Workspace, cx: &gpui::App) -> [bool; 3]
         super::is_shown::<ProjectPanel<2>>(workspace, cx),
         super::is_shown::<ProjectPanel<3>>(workspace, cx),
     ]
+}
+
+/// `saveProjectPanelsParams` at quit (`Notepad_plus.cpp:1026-1046`, from WM_CLOSE at
+/// `NppBigSwitch.cpp:2971`): each window's Project Panels 1, 2 and 3 in turn ask
+/// `checkIfNeedSave`'s question about unsaved edits, shown or hidden (a hide answered No keeps
+/// them); Yes saves through the file door, No goes on, and Cancel, or a save that fails, stops the
+/// quit before any later panel is asked. Resolves to whether the quit may go on.
+pub(crate) async fn ask_at_quit(
+    windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
+    cx: &mut gpui::AsyncApp,
+) -> bool {
+    async fn ask<const N: usize>(
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut gpui::AsyncApp,
+    ) -> bool {
+        let asking = window.update(cx, |_, window, cx| {
+            let panel = workspace.read(cx).panel::<ProjectPanel<N>>(cx)?;
+            Some(panel.update(cx, |panel, cx| panel.check_if_need_save(window, cx)))
+        });
+        match asking {
+            Ok(Some(asking)) => asking.await,
+            // A window already gone, or one without the panel, has nothing to ask about.
+            _ => true,
+        }
+    }
+    for window in windows {
+        let Ok(workspaces) = window.read_with(cx, |multi, _| {
+            multi.workspaces().cloned().collect::<Vec<_>>()
+        }) else {
+            continue;
+        };
+        for workspace in &workspaces {
+            if !ask::<1>(*window, workspace, cx).await
+                || !ask::<2>(*window, workspace, cx).await
+                || !ask::<3>(*window, workspace, cx).await
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// `createFilelistForProjects` (`Notepad_plus.cpp:2023-2045`): the files of each `checked` panel
@@ -2309,5 +2628,164 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(active, Some(file));
+    }
+
+    /// PRJ-KEY-1: Up and Down move the selection through the rows shown, Enter folds a project
+    /// and opens a file (one gone from disk takes the invalid icon), Command+Down and Command+Up
+    /// are Move Down and Move Up with the selection following the node, F2 edits a file's label
+    /// into its path, Delete asks before removing a file, and the root takes neither F2 nor
+    /// Delete (pp:747-787, :1049-1051, :685-686).
+    #[gpui::test]
+    async fn the_tree_takes_notepad_plus_pluss_keys(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(
+            &ws,
+            "<NotepadPlus><Project name=\"P\"><File name=\"a.txt\" /><File name=\"b.txt\" /></Project></NotepadPlus>",
+        )
+        .expect("write");
+        let (_, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+        // The app's keymap: Notepad++'s menu keys (F2 is Next Bookmark) and the base layer.
+        cx.update(|_, cx| drop(crate::keymap::load(cx)));
+        panel.update_in(cx, |p, window, cx| window.focus(&p.focus, cx));
+        let selected =
+            |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |p, _| p.selected.clone());
+
+        cx.simulate_keystrokes("down down");
+        assert_eq!(selected(cx), Some(vec![0]), "the last row stays");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            shown(&panel, cx),
+            ["one.workspace", "  P", "    a.txt", "    b.txt"]
+        );
+        cx.simulate_keystrokes("down cmd-down");
+        assert_eq!(
+            shown(&panel, cx),
+            ["one.workspace *", "  P", "    b.txt", "    a.txt"]
+        );
+        assert_eq!(
+            selected(cx),
+            Some(vec![0, 1]),
+            "the selection follows the node"
+        );
+        cx.simulate_keystrokes("cmd-up");
+        assert_eq!(shown(&panel, cx)[2], "    a.txt");
+        assert_eq!(selected(cx), Some(vec![0, 0]));
+
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        assert!(
+            panel.read_with(cx, |p, _| p.renaming.is_some()),
+            "a label edit"
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("c.txt");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let renamed = dir.join("c.txt").to_string_lossy().into_owned();
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.node(&[0, 0]).cloned()),
+            Some(Node::File(renamed.clone()))
+        );
+        assert!(panel.read_with(cx, |p, _| p.missing.contains(&renamed)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            selected(cx),
+            Some(vec![0, 0]),
+            "the tree has the keys again"
+        );
+
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        let (title, _) = cx.pending_prompt().expect("asked");
+        assert_eq!(title, "Remove file from project");
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert_eq!(shown(&panel, cx).len(), 4, "No keeps the file");
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Yes");
+        cx.run_until_parked();
+        assert_eq!(shown(&panel, cx), ["one.workspace *", "  P", "    b.txt"]);
+
+        cx.simulate_keystrokes("up up up f2 delete");
+        cx.run_until_parked();
+        assert_eq!(selected(cx), Some(vec![]));
+        assert!(!cx.has_pending_prompt(), "the root is not removed");
+        assert!(
+            panel.read_with(cx, |p, _| p.renaming.is_none()),
+            "nor renamed"
+        );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            shown(&panel, cx),
+            ["one.workspace *"],
+            "Enter folds the root"
+        );
+    }
+
+    /// PRJ-PATH-1: Modify File Path opens `FileRelocalizerDlg`, a modal whose box holds the
+    /// file's full path; Cancel keeps the path, OK applies the box, an empty one too, marking
+    /// the workspace unsaved and the icon following the new path (pp:1214-1245, :1392-1466).
+    #[gpui::test]
+    async fn modify_file_path_asks_in_a_dialog(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(dir.join("b.txt"), "b\n").expect("write");
+        std::fs::write(
+            &ws,
+            "<NotepadPlus><Project name=\"P\"><File name=\"a.txt\" /></Project></NotepadPlus>",
+        )
+        .expect("write");
+        let (workspace, panel, mut cx) = panel_with(cx, &ws).await;
+        let cx = &mut cx;
+        let old = dir.join("a.txt").to_string_lossy().into_owned();
+        let dialog = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |w, cx| w.active_modal::<FileRelocalizer>(cx))
+        };
+        let file = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |p, _| match p.node(&[0, 0]) {
+                Some(Node::File(path)) => path.clone(),
+                _ => panic!("a file"),
+            })
+        };
+
+        panel.update_in(cx, |p, window, cx| p.start_modify(vec![0, 0], window, cx));
+        cx.run_until_parked();
+        let open = dialog(cx).expect("the dialog is open");
+        assert_eq!(open.read_with(cx, |d, cx| d.text(cx)), old);
+        assert!(
+            panel.read_with(cx, |p, _| p.renaming.is_none()),
+            "no edit in the tree"
+        );
+        cx.update(|window, cx| window.dispatch_action(Box::new(menu::Cancel), cx));
+        cx.run_until_parked();
+        assert!(dialog(cx).is_none());
+        assert_eq!(file(cx), old, "Cancel keeps the path");
+        assert!(panel.read_with(cx, |p, _| !p.dirty));
+
+        let moved = dir.join("b.txt").to_string_lossy().into_owned();
+        panel.update_in(cx, |p, window, cx| p.start_modify(vec![0, 0], window, cx));
+        cx.run_until_parked();
+        let open = dialog(cx).expect("open again");
+        open.update_in(cx, |d, window, cx| d.set_text(&moved, window, cx));
+        cx.update(|window, cx| window.dispatch_action(Box::new(menu::Confirm), cx));
+        cx.run_until_parked();
+        assert!(dialog(cx).is_none());
+        assert_eq!(file(cx), moved, "OK applies the box");
+        assert!(panel.read_with(cx, |p, _| p.dirty && !p.missing.contains(&moved)));
+
+        panel.update_in(cx, |p, window, cx| p.start_modify(vec![0, 0], window, cx));
+        cx.run_until_parked();
+        let open = dialog(cx).expect("open again");
+        open.update_in(cx, |d, window, cx| d.set_text("", window, cx));
+        cx.update(|window, cx| window.dispatch_action(Box::new(menu::Confirm), cx));
+        cx.run_until_parked();
+        assert_eq!(file(cx), "", "an empty box is taken, as Notepad++ takes it");
+        assert!(panel.read_with(cx, |p, _| p.missing.contains("")));
     }
 }

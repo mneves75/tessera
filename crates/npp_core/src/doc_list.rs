@@ -189,6 +189,23 @@ pub fn click<T: Copy + PartialEq>(
     (vec![clicked], Some(clicked))
 }
 
+/// Up or Down in the list, a report list view's own keys (vfs:473-488 leaves them to it): the
+/// row after or before `mark` in `order`, the rows shown, clamped at the ends; with no mark among
+/// them, either key takes the first row. The caller selects that row alone and marks it; nothing
+/// switches. `None` when the list is empty.
+#[must_use]
+pub fn step<T: Copy + PartialEq>(order: &[T], mark: Option<T>, down: bool) -> Option<T> {
+    let Some(at) = mark.and_then(|mark| order.iter().position(|row| *row == mark)) else {
+        return order.first().copied();
+    };
+    let next = if down {
+        (at + 1).min(order.len() - 1)
+    } else {
+        at.saturating_sub(1)
+    };
+    order.get(next).copied()
+}
+
 /// `buf2Clipboard` (`MISC/Common/Common.cpp:1061-1080`): each name followed by CR LF, an empty
 /// name adding nothing until the text has some.
 #[must_use]

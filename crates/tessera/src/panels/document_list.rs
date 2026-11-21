@@ -338,6 +338,31 @@ impl DocumentListPanel {
         }
     }
 
+    /// Up and Down (DL-KEY-2), the list view's own keys: the row before or after the mark among
+    /// the rows shown is selected alone and marked; nothing switches until Enter.
+    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        let shown = self.shown(cx);
+        let mark = self.mark.or_else(|| {
+            shown
+                .iter()
+                .find(|entry| entry.current)
+                .map(|entry| entry.item)
+        });
+        let order: Vec<EntityId> = self
+            .listed(shown, Columns::read(cx))
+            .into_iter()
+            .filter_map(|listed| match listed {
+                Listed::Row(entry) => Some(entry.item),
+                Listed::Group(_) => None,
+            })
+            .collect();
+        if let Some(row) = dl::step(&order, mark, down) {
+            self.selected = vec![row];
+            self.mark = Some(row);
+            cx.notify();
+        }
+    }
+
     /// `closeDoc` (vfs:621-631): closes that document as its tab's Close does, asking about
     /// unsaved changes.
     fn close(entry: &Entry, window: &mut Window, cx: &mut App) {
@@ -617,10 +642,16 @@ impl Render for DocumentListPanel {
             .track_focus(&self.focus)
             .on_key_down(
                 cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                        panel.enter(window, cx);
-                        cx.stop_propagation();
+                    if event.keystroke.modifiers.modified() {
+                        return;
                     }
+                    match event.keystroke.key.as_str() {
+                        "enter" => panel.enter(window, cx),
+                        "up" => panel.step(false, cx),
+                        "down" => panel.step(true, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
                 }),
             )
             .size_full()
@@ -1177,6 +1208,51 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(active_index(&workspace, cx), before, "Enter switched");
+
+        // DL-KEY-2: Down and Up move the selection, clamped at the ends, switching nothing
+        // until Enter.
+        let order: Vec<EntityId> =
+            panel.read_with(cx, |p, cx| p.shown(cx).iter().map(|e| e.item).collect());
+        let selection = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |p, cx| {
+                let chosen: Vec<EntityId> =
+                    p.selection(&p.shown(cx)).iter().map(|e| e.item).collect();
+                (chosen, p.mark)
+            })
+        };
+        cx.update(|_, cx| drop(crate::keymap::load(cx)));
+        panel.update_in(cx, |p, window, cx| {
+            p.selected = vec![order[0]];
+            p.mark = Some(order[0]);
+            window.focus(&p.focus_handle(cx), cx);
+            cx.notify();
+        });
+        let at_first = active_index(&workspace, cx);
+        cx.simulate_keystrokes("down");
+        assert_eq!(selection(cx), (vec![order[1]], Some(order[1])));
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            selection(cx),
+            (vec![order[1]], Some(order[1])),
+            "the last stays"
+        );
+        assert_eq!(
+            active_index(&workspace, cx),
+            at_first,
+            "an arrow switches nothing"
+        );
+        cx.simulate_keystrokes("up up");
+        assert_eq!(
+            selection(cx),
+            (vec![order[0]], Some(order[0])),
+            "the first stays"
+        );
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let switched = panel.read_with(cx, |p, cx| {
+            p.shown(cx).into_iter().find(|e| e.current).map(|e| e.item)
+        });
+        assert_eq!(switched, Some(order[1]), "Enter switched to the marked row");
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let empty = cx

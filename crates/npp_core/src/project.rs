@@ -39,6 +39,33 @@ pub fn label(path: &str) -> &str {
     path.rfind(['/', '\\']).map_or(path, |at| &path[at + 1..])
 }
 
+/// What `GetDlgItemText` reads from Modify File Path's box into its `MAX_PATH` buffer
+/// (pp:1446-1448): at most 259 UTF-16 units, cut before a pair the limit would split.
+#[must_use]
+pub fn edit_box_text(text: &str) -> &str {
+    const UNITS: usize = 259;
+    let mut units = 0;
+    for (at, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > UNITS {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+/// A file's label edited to `new` (F2, `TVN_ENDLABELEDIT`, pp:690-722): the label's last
+/// occurrence in the path (`rfind`, the name at its end) is replaced by `new`, so the node names
+/// another file in the same folder. The file on disk is not touched.
+#[must_use]
+pub fn relabel(path: &str, new: &str) -> String {
+    let old = label(path);
+    match path.rfind(old) {
+        Some(at) => format!("{}{new}{}", &path[..at], &path[at + old.len()..]),
+        None => path.to_owned(),
+    }
+}
+
 /// The workspace file's folder (`PathRemoveFileSpec`): everything before its last `/`.
 fn folder_of(workspace: &str) -> &str {
     workspace.rfind('/').map_or("", |at| &workspace[..at])

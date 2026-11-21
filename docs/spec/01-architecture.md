@@ -116,7 +116,8 @@ Window (Zed MultiWorkspace)
   Tessera's close sequence (ADR 0015, VIEW-CLOSE-1): each unsaved document gets Notepad++'s
   question. Quit and window close run the same sequence as Close All over every window, or the
   one closing, then Zed's `prepare_windows_to_quit` or `close_window`, which ask in Zed's words
-  only about a document still unsaved (VIEW-QUIT-1). Quit (`lifecycle::quit_then`) collects the
+  only about a document still unsaved (VIEW-QUIT-1); quit also asks about each unsaved Project
+  Panel workspace (PRJ-QUIT-1). Quit (`lifecycle::quit_then`) collects the
   session first; in snapshot mode (off by default) it snapshots every unsaved document, reads
   each payload back and writes the session, and asks nothing when all hold; otherwise it asks
   `NoBackupDoSaveFile` through the same sequence,

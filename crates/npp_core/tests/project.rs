@@ -263,3 +263,35 @@ fn a_drop_moves_a_node_into_a_project_or_folder() {
     let mut projects = vec![folder("p", vec![deep, Node::Folder(folder("t", vec![]))])];
     assert_eq!(drop_node(&mut projects, &[0, 0], &[0, 1]), None);
 }
+
+/// PRJ-KEY-1: F2 on a file edits its label, which replaces the name at the end of its path
+/// (pp:690-722); a path with no separator is all label.
+#[test]
+fn a_files_label_edit_renames_the_name_in_its_path() {
+    assert_eq!(
+        npp_core::project::relabel("/w/src/a.txt", "b.rs"),
+        "/w/src/b.rs"
+    );
+    assert_eq!(
+        npp_core::project::relabel("/w/a.txt/a.txt", "c"),
+        "/w/a.txt/c",
+        "the last occurrence"
+    );
+    assert_eq!(npp_core::project::relabel("a.txt", "b.txt"), "b.txt");
+    assert_eq!(
+        npp_core::project::relabel(r"C:\w\a.txt", "b.txt"),
+        r"C:\w\b.txt"
+    );
+}
+
+/// PRJ-PATH-1: Modify File Path's box gives at most `MAX_PATH - 1` UTF-16 units, cut before a
+/// surrogate pair the limit would split (pp:1446-1448).
+#[test]
+fn the_path_box_gives_at_most_259_utf16_units() {
+    let long = "a".repeat(300);
+    assert_eq!(npp_core::project::edit_box_text(&long).len(), 259);
+    assert_eq!(npp_core::project::edit_box_text("/w/a.txt"), "/w/a.txt");
+    let pair = format!("{}\u{1F600}", "a".repeat(258));
+    assert_eq!(npp_core::project::edit_box_text(&pair), "a".repeat(258));
+    assert_eq!(npp_core::project::edit_box_text(""), "");
+}
