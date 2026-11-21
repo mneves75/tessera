@@ -54,6 +54,8 @@ pub enum Request {
 pub struct Params {
     /// `-p<position>`: the caret's byte offset in each opened file (`Notepad_plus.cpp:7160`).
     pub position: Option<u64>,
+    /// `-pluginMessage=<text>`: every running plugin gets it (`NppBigSwitch.cpp:930-937`).
+    pub plugin_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,7 +83,7 @@ impl Reply {
 }
 
 pub const USAGE: &str =
-    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-pPOS] [-lLANG] [-ro] [-multiInst] [-nosession]
+    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-pPOS] [-lLANG] [-ro] [-multiInst] [-nosession] [-pluginMessage=TEXT]
        tessera list
        tessera goto <line> [col]
        tessera run <IDM_* name or id>
@@ -203,6 +205,15 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             // running app does not act on them (`Params`).
             "-noPlugin" | "-notabbar" | "-systemtray" | "-loadingTime" | "-alwaysOnTop" => {}
             _ if arg.starts_with("-titleAdd=") => {}
+            // winmain.cpp:747-756: the first one, its enclosing quotes stripped.
+            _ if arg.starts_with("-pluginMessage=") => {
+                let text = &arg["-pluginMessage=".len()..];
+                let text = match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+                    Some(inner) if text.len() >= 2 => inner,
+                    _ => text,
+                };
+                params.plugin_message.get_or_insert_with(|| text.to_owned());
+            }
             // winmain.cpp:823-828: these never go to a running instance.
             "-export=functionList" | "-quickPrint" => {
                 return Err(format!(
@@ -784,6 +795,15 @@ mod tests {
         assert_eq!(paths, vec![PathBuf::from("/work/a")]);
         assert_eq!((line, language), (None, None));
         assert_eq!(params.position, Some(17));
+        let Request::Open { paths, params, .. } =
+            parsed(&["-pluginMessage=\"A=1;B=2\"", "-pluginMessage=no"])
+        else {
+            panic!("open")
+        };
+        assert_eq!(
+            (paths.len(), params.plugin_message.as_deref()),
+            (0, Some("A=1;B=2"))
+        );
         assert!(parse(&args(&["-px", "a"]), Path::new("/w")).is_err());
         for flag in ["-quickPrint", "-export=functionList"] {
             let refused = parse(&args(&[flag, "a"]), Path::new("/w")).expect_err(flag);

@@ -2832,3 +2832,68 @@ async fn a_plugins_open_of_a_session_file_opens_only_that_file(cx: &mut TestAppC
         "the session file itself, as a document"
     );
 }
+
+/// The sample installed in a fresh settings folder, plugins initialised with the launch's
+/// command line `args`, and one document open.
+async fn launched_with(
+    args: &[&str],
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, VisualTestContext) {
+    let binary = build_upper();
+    let settings = tempfile::tempdir().expect("settings");
+    let real = settings.path().canonicalize().expect("real");
+    install(&real.join("plugins"), &binary);
+    let line = npp_core::command_line::parse(args.iter().map(|arg| arg.to_string()));
+    cx.update(|cx| {
+        crate::commands::launch_flags::init(&line, Instant::now(), cx);
+        init(real.join("plugins"), real.join("store"), cx);
+        cx.update_global::<Plugins, _>(|plugins, _| {
+            plugins.login_path = Some(None);
+            plugins.timeout = Duration::from_secs(3);
+        });
+    });
+    let (_folder, _path, window, _buffer) =
+        crate::tests::one_document("doc.txt", b"text\n", cx).await;
+    (settings, VisualTestContext::from_window(window.into(), cx))
+}
+
+/// `-noPlugin` (`Notepad_plus_Window.cpp:90-91`, `PluginsManager::disable`): an enabled plugin
+/// does not start in that run.
+#[gpui::test]
+async fn no_plugin_starts_no_plugin(cx: &mut TestAppContext) {
+    let (_settings, mut cx) = launched_with(&["-noPlugin"], cx).await;
+    let cx = &mut cx;
+    enable_now(cx, "upper").expect("enabled");
+    let stopped = cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .slots
+            .iter()
+            .all(|slot| matches!(slot.run, Run::Stopped))
+    });
+    assert!(stopped, "nothing started");
+}
+
+/// `-pluginMessage=` (`Notepad_plus_Window.cpp:113-120`): a plugin the launch starts gets
+/// NPPN_CMDLINEPLUGINMSG before NPPN_READY; once launched, a later launch's message reaches every
+/// running plugin (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:930-937`).
+#[gpui::test]
+async fn the_plugin_message_reaches_plugins_at_launch_and_later(cx: &mut TestAppContext) {
+    let (_settings, mut cx) = launched_with(&["-pluginMessage=\"upper=1\""], cx).await;
+    let cx = &mut cx;
+    enable_now(cx, "upper").expect("enabled");
+    until(cx, "the plugin to start", |cx| live(cx).is_some());
+    let seen = notifications(cx);
+    let at = |name: &str| seen.iter().position(|seen| seen == name);
+    assert!(
+        at("NPPN_CMDLINEPLUGINMSG").is_some() && at("NPPN_CMDLINEPLUGINMSG") < at("NPPN_READY"),
+        "{seen:?}"
+    );
+    cx.update(|_, cx| super::command_line_message("upper=2", cx));
+    until(cx, "the later message", |cx| {
+        notifications(cx)
+            .iter()
+            .filter(|name| *name == "NPPN_CMDLINEPLUGINMSG")
+            .count()
+            == 2
+    });
+}

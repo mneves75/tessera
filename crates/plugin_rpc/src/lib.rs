@@ -54,6 +54,8 @@ pub enum Notification {
     FileSaved(String),
     BufferActivated(Option<String>),
     Shutdown,
+    /// `-pluginMessage=`'s text (`NPPN_CMDLINEPLUGINMSG`, `Notepad_plus_msgs.h:1240-1256`).
+    CmdLinePluginMsg(String),
 }
 
 impl Notification {
@@ -66,6 +68,7 @@ impl Notification {
             Notification::FileSaved(_) => ("NPPN_FILESAVED", 1008),
             Notification::Shutdown => ("NPPN_SHUTDOWN", 1009),
             Notification::BufferActivated(_) => ("NPPN_BUFFERACTIVATED", 1010),
+            Notification::CmdLinePluginMsg(_) => ("NPPN_CMDLINEPLUGINMSG", 1028),
         }
     }
 
@@ -76,9 +79,16 @@ impl Notification {
             | Notification::FileBeforeSave(path)
             | Notification::FileSaved(path) => Some(path.clone()),
             Notification::BufferActivated(path) => path.clone(),
-            Notification::Ready | Notification::Shutdown => None,
+            Notification::Ready | Notification::Shutdown | Notification::CmdLinePluginMsg(_) => {
+                None
+            }
         };
-        json!({"name": name, "code": code, "path": path})
+        match self {
+            Notification::CmdLinePluginMsg(message) => {
+                json!({"name": name, "code": code, "path": path, "message": message})
+            }
+            _ => json!({"name": name, "code": code, "path": path}),
+        }
     }
 }
 
@@ -247,6 +257,16 @@ fn parse_items(value: &Value) -> Result<Vec<FuncItem>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// NPPN_CMDLINEPLUGINMSG (`Notepad_plus_msgs.h:1240`, `NPPN_FIRST + 28`) carries the whole
+    /// `-pluginMessage=` text; each plugin picks out its own arguments.
+    #[test]
+    fn the_command_line_message_carries_its_text() {
+        assert_eq!(
+            Notification::CmdLinePluginMsg("A=1;B=2".into()).params(),
+            json!({"name": "NPPN_CMDLINEPLUGINMSG", "code": 1028, "path": null, "message": "A=1;B=2"})
+        );
+    }
 
     #[test]
     fn host_calls_parse_and_refuse_unknown_or_bad_params() {

@@ -15,6 +15,8 @@ use workspace::{MultiWorkspace, Workspace};
 pub(crate) struct Launch {
     line: CommandLine,
     started: Instant,
+    /// Set once [`after_launch`] is done: a plugin started later is not part of the launch.
+    ended: bool,
 }
 
 impl Global for Launch {}
@@ -29,12 +31,20 @@ pub(crate) fn init(line: &CommandLine, started: Instant, cx: &mut App) {
     cx.set_global(Launch {
         line: line.clone(),
         started,
+        ended: false,
     });
 }
 
 /// The run's command line; none in tests that do not set it.
 pub(crate) fn flags(cx: &App) -> Option<&CommandLine> {
     cx.try_global::<Launch>().map(|launch| &launch.line)
+}
+
+/// `-pluginMessage=`'s text for a plugin run that starts now, while the launch lasts: Notepad++
+/// sends it to the plugins it loads at start (`Notepad_plus_Window.cpp:113-120`).
+pub(crate) fn launch_plugin_message(cx: &App) -> Option<String> {
+    let launch = cx.try_global::<Launch>().filter(|launch| !launch.ended)?;
+    launch.line.plugin_message.clone()
 }
 
 /// Applies the flags that act on the first window, `opened` being when it came up and
@@ -45,6 +55,7 @@ pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut As
         return;
     };
     let Some(front) = cx.update(|cx| front_window(cx)) else {
+        end_launch(cx);
         return;
     };
     if line.position.is_some() {
@@ -56,6 +67,15 @@ pub(crate) async fn after_launch(opened: Instant, restored: Instant, cx: &mut As
             workspace.update(cx, |workspace, cx| apply(&line, workspace, window, cx));
         })
         .ok();
+    end_launch(cx);
+}
+
+fn end_launch(cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        if cx.has_global::<Launch>() {
+            cx.global_mut::<Launch>().ended = true;
+        }
+    });
 }
 
 /// The flags that act on the front window's active document, once it is open.
