@@ -44,6 +44,7 @@ Panels config, menu-state and open-order merges landed, up to f22d546
 | M8 | 969469f | — |
 | M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48; the macOS waves d0da22b and 4432cc1; the command-line waves b2b76a7, 3a2926c and 928d783 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) are built; they are proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
 
-This table records the merges, not a rerun of each milestone's exit checks. The whole tree's
-proof for 0.4.0 is `./init.sh --app` at the release commit, with the pinned compiler
-(`tools/pinned_toolchain.zsh`).
+This table records the merges. The full build proof for 0.4.0 runs
+`./init.sh --app --archive --advisories` at the release commit with the pinned compiler
+(`tools/pinned_toolchain.zsh`). Live app verification and the security gate are separate release
+checks.

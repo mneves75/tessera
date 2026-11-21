@@ -54,6 +54,8 @@ tools, macOS.
 ./init.sh             # every check: format, lints, tests, release build, generated tables,
                       # vendored Zed, sign args, diff check; results in tests.json
 ./init.sh --app       # also assemble Tessera.app
+./init.sh --app --archive --advisories
+                      # full release checks, including the Swift archive and offline RustSec scan
 ./init.sh --print-plan
 ```
 
