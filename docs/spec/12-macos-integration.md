@@ -85,7 +85,8 @@ for Find.
 
 BBEdit ships a small tool separate from the app (`Contents/Helpers/bbedit_tool`, man page
 `Resources/bbedit.1`) that hands files to the running app and can wait until they close. Tessera's
-is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as `tessera`.
+is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), linked as `tessera` by the menu command
+below, where the user picks.
 
 - It reaches the running app over a Unix socket, `tessera-cli.sock` in the per-user temp folder
   (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, Apple `confstr(3)`). Its folder, also under
@@ -131,8 +132,33 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   and an unknown flag is ignored, as Notepad++ ignores it.
 - With no app answering, the tool starts the bundle it sits in (`open -g -a`) or the `tessera`
   binary beside it, and waits up to 60 s for the socket.
-- Not yet: standard input as an untitled buffer (fixture MAC-06), the install menu item and
-  `tessera.1`. The symlink is never installed system-wide by Tessera.
+- `tessera -` (alone; anything after it is refused) reads standard input, at most 8 MiB: one
+  byte more is refused, naming the limit, and nothing opens. The bytes become a new untitled
+  document of the front window, or of a new one, decoded as a file's bytes are (`doc::load` with
+  the documents' load options, ENC-LOAD-3: BOM, uchardet unless `DetectEncoding` is off, the
+  UTF-8 check, the default code page; the first break's ending is the EOL mode and the others are
+  kept), and unsaved, as a snapshot's draft is put back (`Documents::restore_draft`). Bytes no
+  file could load as text (invalid UTF-8 after a BOM, malformed UTF-16) are refused before any
+  document opens. Empty input opens an empty, clean new document. A `-` among files, or after
+  `open`, is still a file named `-`. The bytes travel as hex in the one request line, whose
+  bound is twice the limit plus 1 MiB (fixture MAC-06, tests `a_lone_dash_reads_standard_input`,
+  `standard_input_past_the_cap_is_refused`, `standard_input_at_the_cap_reaches_the_app`,
+  `standard_input_opens_as_an_unsaved_untitled_document`).
+- Tessera › Install Command Line Tool… (`crates/tessera/src/install_cli.rs`), as BBEdit's
+  application menu has "Install Command Line Tools…" (`en.lproj/BBEditMenus.strings`; BBEdit
+  also offers it at first run, which Tessera does not): a save panel suggests `tessera` in `~/.local/bin` or `~/bin` when
+  there is one, else the home folder, and the link goes only where the user picks; Tessera never
+  picks a system folder itself. It points at the `tessera-cli` beside the running executable,
+  resolved through links. A link already there to that tool is left as it is. Anything else
+  there is named ("a file", "a link to …") and asked about, "Cancel" first, then "Replace";
+  Replace swaps the entry itself, never what a link there points to, in one
+  rename of a link made beside it, and a folder is refused, never replaced. The result, or the
+  error, is said in a message. Tests: `install_cli::tests`.
+- The man page, `crates/tessera_cli/tessera.1` in mdoc, documents every command and flag of the
+  usage; `build.sh` ships it as `Contents/Resources/tessera.1`, as BBEdit ships
+  `Resources/bbedit.1` (`man <bundle>/Contents/Resources/tessera.1`). Test
+  `the_man_page_covers_the_usage_and_lints_clean` (every usage command and flag, and
+  `mandoc -T lint -W warning`).
 - Tests: `crates/tessera_cli` (parsing, 0600 socket, stale socket, a file or link at the path and
   an open or linked folder refused, a folder swapped in after the check keeps its entry, a client
   that never reads, the reply-writer cap, refusals, start), and
@@ -212,21 +238,51 @@ equals the menu command's for the same input and options.
 
 ### MAC-INT-2 — App Intents "Open in Tessera" and "New Tessera document with text" (M9, deferred)
 
-Deferred on 2026-11-19 (ADR 0021 allows it: "don't fake it"). An intent reaches Shortcuts only
-through the `Metadata.appintents` bundle Xcode's build system extracts
-(`appintentsmetadataprocessor`, fed by `swiftc -emit-const-values` outputs and dependency lists
-whose command line Apple does not document; Apple, "App Intents", "Making actions and content
-discoverable"). Tessera builds with `build.sh` and `swiftc` only; a target whose intents do not
-appear in Shortcuts would be a fake. Next step: a minimal Xcode project for the shim alone, or the
-documented `xcodebuild` path, decided by the main session.
+Deferred on 2026-11-19 (ADR 0021 allows it: "don't fake it") and kept deferred on 2026-11-21
+after a spike (macOS wave; Xcode 27.2, 27B52):
+
+- Building is not the blocker. With `swiftc` alone, an `AppIntent` compiled with
+  `-emit-const-values-path` and `-Xfrontend -const-gather-protocols-file` gives its
+  `.swiftconstvalues`, and Xcode's `appintentsmetadataprocessor`, run with the options its
+  `--help` lists (`--source-file-list`, `--swift-const-vals-list`, `--module-name`,
+  `--sdk-root`, `--target-triple`, …), writes `Metadata.appintents` whose
+  `extract.actionsdata` names the intent. No Xcode project is needed; the processor's options
+  are its own help, not an Apple document.
+- Blocker 1, where the intent runs: `perform()` must run in the process Shortcuts starts, which
+  is Tessera's Rust executable. That needs a Swift object linked into it, the Swift runtime, and
+  a C entry from Swift into Rust; whether App Intents dispatches to an app whose `main` is not
+  Swift's was not shown, and cannot be without blocker 2.
+- Blocker 2, proof: Shortcuts lists an app's actions only after Launch Services registers the
+  bundle, and `shortcuts` (subcommands `run`, `list`, `view`, `sign`) lists the user's shortcuts,
+  not actions; running one needs a shortcut in the user's library. Both change the user's system
+  databases outside the repository, which needs the owner's approval (ADR 0011). A test of
+  `extract.actionsdata` alone would ship actions no one has seen run: the fake ADR 0021 forbids.
+- Next step, the owner's call: allow registering a throwaway build bundle
+  (`lsregister`, then `lsregister -u`) and one test shortcut, then link the shim into the
+  executable and drive it with `shortcuts run`.
 
 ### MAC-QL-1 — Quick Look previews of Notepad++'s own files (M9, deferred)
 
-Deferred on 2026-11-19. A preview extension (`com.apple.quicklook.preview`,
-`QLPreviewingController`; Apple, "Quick Look") is a sandboxed `.appex` that the system registers
-only from an installed app through `pluginkit`. It can be compiled with `swiftc`, but checking that
-it registers and previews `.session`, `.udl.xml` and `shortcuts.xml` needs an installed bundle, and
-the M9 rules forbid touching `~/Applications/Tessera.app`. It ships when that check can be run.
+Deferred on 2026-11-19 and kept deferred on 2026-11-21 after a spike (macOS wave):
+
+- Building is not the blocker. A preview extension (`com.apple.quicklook.preview`,
+  `QLPreviewingController`; Apple, "Quick Look") compiles with `swiftc -application-extension`
+  linked at `_NSExtensionMain`, and signs ad hoc with `com.apple.security.app-sandbox`
+  (`codesign --verify --strict` passes); no provisioning profile is needed for that.
+- Blocker, proof: Quick Look loads an extension only once PlugInKit knows it, through Launch
+  Services registering the containing app or `pluginkit -a <appex>`. Either changes the user's
+  system databases outside the repository and needs the owner's approval (ADR 0011); `qlmanage
+  -p` then shows the preview on screen (`-o <dir>` writes output without a window; whether a
+  view-based extension writes anything there is unknown until it is registered).
+- Scope, decided: `shortcuts.xml` and `*.udl.xml` are `public.xml`, which macOS already previews
+  as text; an extension claiming `public.xml` would replace the preview of every XML file, so it
+  claims none. A saved session (File › Save Session…) takes the extension `config.xml`'s
+  `sessionExt` names, empty by default (`NppIO.cpp:2859-2866`, `Parameters.cpp:6822-6823`), so
+  it has no fixed type either: the extension could preview only an extension the bundle imports
+  as a type (`UTImportedTypeDeclarations`, `.session` as the likely one), never a type it exports
+  or owns (MAC-DOC-1). Which extensions to import is part of the deferred work.
+- Next step, the owner's call: allow `pluginkit -a` (and `-r` after) on a throwaway build
+  bundle, then ship the extension from `build.sh` in `Contents/PlugIns` with a `qlmanage` test.
 
 ### MAC-SPOT-1 — Spotlight (M9; privacy decision, ADR 0021)
 

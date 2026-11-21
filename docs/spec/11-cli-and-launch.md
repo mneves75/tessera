@@ -34,9 +34,35 @@ does not read, and a malformed number, are skipped.
 | `-fullReadOnly` | `FLAG_FULL_READONLY`, `winmain.cpp:343, 731`; `Notepad_plus_Window.cpp:94`; `Buffer.cpp:118-119` | every document of the run starts read-only (files, untitled, session ones); Toggle Read-Only still clears it |
 | `-fullReadOnlySavingForbidden` | `FLAG_FULL_READONLY_SAVING_FORBIDDEN`, `winmain.cpp:344, 732`; `Buffer.cpp:821-826, 1514-1520`; `Notepad_plus.cpp:2776-2782, 9560-9561`; `NppIO.cpp:714-720` | as `-fullReadOnly`, and nothing clears it: Toggle Read-Only and Set/Clear Read-Only Flag of All are greyed, and any other path back (the end of monitoring) is put back to read-only; every save, Save As and Save a Copy As is refused before a byte is written, with `FullReadOnlySavingForbidden`'s message |
 | `-notepadStyleCmdline`, `-z` | `FLAG_NOTEPAD_COMPATIBILITY`, `winmain.cpp:355, 712-718`; `stripIgnoredParams`, `:386-400`; `parseCommandLine`, `:103-200`; `convertParamsToNotepadStyle`, `:203-214` | `-z` and the argument after it are dropped and the arguments after those are one file name, joined by single spaces, as Notepad++ keeps the rest of its command line whole for the Notepad replacement syntax (macOS hands the arguments over already split); with `-notepadStyleCmdline`, `/p` and `/P` read as `-quickPrint`. `asNotepad.xml` beside the program (`Parameters.cpp:1174-1178`) is not read: Tessera has no program folder of the user's |
+| `-noPlugin` | `FLAG_NO_PLUGIN`, `winmain.cpp:341, 729`; `Notepad_plus_Window.cpp:90-91` | no plugin process starts in the run, enabled ones included (`plugins::start`) |
+| `-pluginMessage=<text>` | `FLAG_PLUGIN_MESSAGE`, `winmain.cpp:360, 749-752`; `Notepad_plus_Window.cpp:113-120` | the first one, enclosing quotes stripped, reaches each plugin the launch starts as `NPPN_CMDLINEPLUGINMSG` (`Notepad_plus_msgs.h:1240`) before its `NPPN_READY`; a plugin started later in the run does not get it |
+| `-notabbar` | `FLAG_NOTABBAR`, `winmain.cpp:346, 728`; `Notepad_plus_Window.cpp:165-173` | every tab bar hidden for the run; the Tab Bar preference is left as it is (`view::shows_tab_bar`) |
+| `-alwaysOnTop` | `FLAG_ALWAYS_ON_TOP`, `winmain.cpp:350, 735`; `Notepad_plus_Window.cpp:181-182` | the first window runs View > Always on Top once it is up |
+| `-x<left>`, `-y<top>` | `getNumberFromParam('x'/'y')`, `winmain.cpp:762-763`; `Notepad_plus_Window.cpp:129-132` | with both given, the first window's top left goes there, in points from the main screen's top left (Notepad++'s are pixels); one alone is ignored, as `MoveWindow` needs both |
+| `-p<pos>` | `getNumberFromParam('p')`, `winmain.cpp:761`; `Notepad_plus.cpp:7160-7169` | the front document's caret goes to that byte, moved back then forward to a character's start as `SCI_POSITIONBEFORE`/`SCI_POSITIONAFTER` do, a CR LF one unit, past the end the end; it wins over `-n`/`-c` (`npp_core::command_line::caret_position`) |
+| `-L<code>` | `getLocalizationPathFromParam`, `winmain.cpp:275-282, 744`; `Parameters.cpp:1635-1641` | the run's localization is the shipped file the code names (`getLocPathFromStr`'s table, `localization_file`), in place of `nativeLang.xml`, which is neither read nor written; an unknown code changes nothing |
+| `-titleAdd=<text>` | `FLAG_TITLEBAR_ADD`, `winmain.cpp:358, 781-784`; `Notepad_plus.cpp:4387-4392` | ` - <text>` ends every window title in the run, the first one given, quotes stripped |
+| `-loadingTime` | `FLAG_LOADINGTIME`, `winmain.cpp:348, 736`; `Notepad_plus_Window.cpp:419-429` | once the launch's files are open, a message titled "Tessera loading time (hh:mm:ss.ms)" lists initialization, plugins (zero: they start in their own processes, PLUG-RUN-1), session, command line and their total as `hh:mm:ss.mmm` (`npp_core::command_line::loading_time`) |
+| `--help` | `FLAG_HELP`, `winmain.cpp:349, 727`; `Notepad_plus_Window.cpp:431-434` | ? > Command Line Arguments... opens once the window is up, after the loading time; its text is Notepad++'s `COMMAND_ARG_HELP` (`AboutDlg.cpp:706-750`) with "Tessera" and macOS example paths (`npp_core::about::COMMAND_LINE_HELP`) |
+| `-export=functionList` | `FLAG_FUNCLSTEXPORT`, `winmain.cpp:353, 723, 823-830`; `Notepad_plus_Window.cpp:448-449`; `NppBigSwitch.cpp:788-797`; `functionListPanel.cpp:174-238` | implies `-multiInst -nosession`; once the files are open the active document's function list is written beside it as `<path>.result.json` (compact JSON, keys sorted: `leaves`, `nodes` of `{leaves, name}`, `root`; an empty list left out; names in UTF-8 where Notepad++ uses the ANSI code page) through safe_save, then File > Exit. A document with no file writes nothing |
+| `-quickPrint` | `FLAG_PRINTANDQUIT`, `winmain.cpp:354, 724, 823-828`; `Notepad_plus_Window.cpp:451-452`; `NppBigSwitch.cpp:800-805` | implies `-multiInst -nosession`; once the files are open the active document is printed as File > Print Now prints it, with no dialog and no window sheet, so the job is spooled before File > Exit runs |
 
 A file a folder or wildcard matched takes none of `-ro`, `-udl=` or `-monitor`, as `doOpen`
 opens those with its defaults (`NppIO.cpp:545-547`); the run's modes still hold for it.
+
+`-systemtray` (`FLAG_SYSTRAY`, `winmain.cpp:347, 734`) is read and does nothing: Notepad++
+starts hidden as a notification-area icon (`_isPreLaunch`, `Notepad_plus_Window.cpp:138, 196-208`)
+whose close minimizes back to it (`NppBigSwitch.cpp:2929`). macOS has no tray, and Tessera keeps no
+menu-bar extra (windows-mapping.md, tray icon; config.xml's `TrayIcon` has no effect either).
+
+The launch flags act in `commands::launch_flags`, once the first window is up and the session is
+restored: `-x`/`-y`, `-alwaysOnTop`, `-p`, then the loading time, the help, the export and the
+print, as `Notepad_plus_Window::init` orders them. Tests: npp_core's
+`app_and_window_flags_are_read`, `position_lands_on_a_character`,
+`loading_time_lists_each_phase_and_the_total`, `the_export_is_notepad_plus_plus_json`,
+`command_line_help_is_notepad_plus_plus_usage`; the app's `launch_flags` tests,
+`no_plugin_starts_no_plugin`, `the_plugin_message_reaches_plugins_at_launch_and_later`,
+`a_localization_flag_starts_with_the_shipped_file`.
 
 New instances get `-multiInst -nosession`, `-l`, `-n` and `-c` (`npp_core::command_line::new_instance`,
 VIEW-INST-1). Tests: npp_core's `options_are_read_and_never_taken_for_files`,
@@ -62,7 +88,7 @@ its checks are MAC-CLI-1's.
 
 The flags of how files open go where Notepad++ sends them. What `COPYDATA_PARAMS` carries
 (`CmdLineParamsDTO`, `Parameters.h:223-259`), `-r`, `-openFoldersAsWorkspace`, `-openSession`,
-`-udl=` and `-monitor`, is in the open request (`Request::Open::opening`), and the running app
+`-udl=` and `-monitor`, is in the open request (`Request::Open::params`, with `-p` and `-pluginMessage=`), and the running app
 applies it as `loadCommandlineParams` does (`NppBigSwitch.cpp:946-963`): folders and wildcards
 open their files, the one session file loads, and with `-openFoldersAsWorkspace` nothing opens,
 as a running Notepad++ drops the names `loadCommandlineParams` returns (only a starting one
@@ -78,9 +104,19 @@ Tests: `the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them`,
 `udl_and_monitor_apply_to_the_files_named` and
 `a_running_app_loads_a_session_file_and_opens_no_folder`.
 
+Of the flags above, a running app gets what `CmdLineParamsDTO` carries (`Parameters.h:222-258`):
+`-p<pos>` puts each opened document's caret there as at launch, and `-pluginMessage=<text>`
+reaches every running plugin as `NPPN_CMDLINEPLUGINMSG` (`NppBigSwitch.cpp:930-937`); a message
+counts as a file for `-nosession` and, with no file, opens nothing (`winmain.cpp:902-919`). The
+window and app flags (`-noPlugin`, `-notabbar`, `-systemtray`, `-loadingTime`, `-alwaysOnTop`,
+`-titleAdd=`) are read and dropped, as Notepad++'s DTO has no field for them;
+`-export=functionList` and `-quickPrint` are an error the tool names, since Notepad++ never hands
+them to a running instance (`winmain.cpp:823-828`). Test:
+`app_flags_reach_a_running_app_as_notepad_plus_plus_hands_them_over`; the app's
+`a_later_launch_position_counts_the_files_own_breaks`, `a_plugin_message_alone_opens_nothing`.
+
 ## Not read
 
-Every other `FLAG_*` of `winmain.cpp:340-362` (`-noPlugin`, `-notabbar`, `-systemtray`,
-`-loadingTime`, `--help`, `-alwaysOnTop`, `-export=functionList`, `-quickPrint`, `-titleAdd=`,
-`-pluginMessage=`) and the one-letter `-p`, `-x`, `-y` and `-L` (`winmain.cpp:761-763`,
-`:275-282`) are skipped by the app.
+The app skips `-ro` (`FLAG_READONLY`, `winmain.cpp:342, 730`; `tessera-cli` reads it) and
+the easter-egg flags `-qn=`, `-qt=`, `-qf=` and `-qSpeed` (`getEasterEggNameFromParam`,
+`getGhostTypingSpeedFromParam`, `winmain.cpp:296-337, 745-746`).

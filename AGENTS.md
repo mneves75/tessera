@@ -64,7 +64,8 @@ TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_i
   and window close run Tessera's Close All sequence over every window first (`fileCloseAll`,
   Yes to all and No to all included), then Zed's `prepare_windows_to_quit` and `close_window`,
   which ask, in Zed's words, only about a document still unsaved; quit collects the session
-  before the questions and writes it after. In snapshot mode quit snapshots and asks nothing. Dirty means `has_unsaved_edits()`. Tessera's
+  before the questions and writes it after. In snapshot mode quit snapshots and asks nothing, or, when a payload does not hold, asks
+  Notepad++'s `NoBackupDoSaveFile` through the same sequence. Dirty means `has_unsaved_edits()`. Tessera's
   settings keep `session.restore_unsaved_buffers` off because Tessera does not restore Zed
   sessions. A change to that path needs a failing test first.
 - **Local only.** Nothing reaches the network unless the user asks (`TESSERA_SETTINGS` in

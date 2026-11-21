@@ -1,0 +1,152 @@
+.Dd November 21, 2026
+.Dt TESSERA 1
+.Os
+.Sh NAME
+.Nm tessera
+.Nd hand files and requests to the running Tessera editor
+.Sh SYNOPSIS
+.Nm
+.Op Cm open | wait
+.Ar file ...
+.Op Fl n Ns Ar line
+.Op Fl c Ns Ar column
+.Op Fl l Ns Ar language
+.Op Fl ro
+.Op Fl multiInst
+.Op Fl nosession
+.Nm
+.Cm list
+.Nm
+.Cm goto
+.Ar line
+.Op Ar column
+.Nm
+.Cm run
+.Ar command
+.Nm
+.Cm text
+.Ar file
+.Nm
+.Cm -
+.Sh DESCRIPTION
+.Nm
+is the command-line tool of Tessera, a Notepad++-compatible editor for macOS.
+It sits in the application bundle as
+.Pa Contents/MacOS/tessera-cli ;
+the Tessera menu's
+.Dq Install Command Line Tool\&...
+links it as
+.Nm
+where the user picks.
+.Pp
+It reaches the running application over a socket only the user can open.
+When no application answers, it starts the bundle it sits in and waits up to
+60 seconds for it.
+.Pp
+The commands are:
+.Bl -tag -width Ds
+.It Cm open Ar file ...
+Opens each
+.Ar file
+as a tab of the front window.
+A path that names no file is asked about first, as Notepad++ asks.
+Bare files mean
+.Cm open .
+With no file it opens a new document.
+.It Cm wait Ar file ...
+Opens the files as
+.Cm open
+does and returns once every one of them is closed, so
+.Ev EDITOR
+can be
+.Dq tessera wait .
+.It Cm list
+Prints the open documents, front window first: each one's path, or its tab
+name when it has no file, with
+.Ql *
+after an unsaved one.
+.It Cm goto Ar line Op Ar column
+Moves the caret of the active document; both count from 1.
+.It Cm run Ar command
+Performs a menu command named by its
+.Dv IDM_*
+name or its number.
+Only editor commands run: a command that writes to disk, uses the clipboard,
+lists a folder, starts a program or reaches the network is refused, naming it.
+.It Cm text Ar file
+Prints the text of an open document as the editor holds it, with its own line
+breaks.
+It never reads the disk, and refuses a file that is not open.
+.It Cm -
+Reads standard input, at most 8 MiB, and opens it as a new untitled document,
+unsaved, decoded as the bytes of a file would be.
+Nothing else may follow it.
+More input than that is refused and nothing opens.
+.El
+.Pp
+The options are Notepad++'s, and apply to
+.Cm open
+and
+.Cm wait :
+.Bl -tag -width Ds
+.It Fl n Ns Ar line
+Puts the caret on
+.Ar line ;
+past the last line goes to the last line.
+.Fl n Ar line ,
+with the value apart, is also taken.
+.It Fl c Ns Ar column
+Puts the caret at
+.Ar column
+on that line, counting a tab to its stop at 4.
+.It Fl l Ns Ar language
+Sets the language of the opened document, as the Language menu does.
+.It Fl ro
+Opens the files read-only.
+.It Fl multiInst
+Opens the files in a new window.
+.It Fl nosession
+A started application neither loads the last session nor saves one at quit;
+a running one takes the flag from this request, and a later request without it
+turns sessions back on.
+.It Fl \-
+Ends the options: every argument after it is a file.
+.El
+.Pp
+An option
+.Nm
+does not know is ignored, as Notepad++ ignores it.
+A
+.Ql -
+among files, or after
+.Cm open ,
+is a file named
+.Ql - .
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev TESSERA_CLI_SOCKET
+The socket to use instead of the default one.
+.It Ev TESSERA_APP
+The program to start when no application answers, instead of the bundle.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa $TMPDIR/tessera-cli.sock
+The socket, in the per-user temporary folder, which must be the user's and
+mode 0700; the socket itself is mode 0600.
+.El
+.Sh EXIT STATUS
+.Ex -std
+It exits 1 when Tessera refuses the request or cannot be reached, and 2 when
+the arguments are not understood.
+.Sh EXAMPLES
+Open a file at line 12, column 5:
+.Dl tessera notes.txt -n12 -c5
+.Pp
+Edit commit messages in Tessera:
+.Dl export EDITOR="tessera wait"
+.Pp
+Open a command's output as a new document:
+.Dl git log | tessera -
+.Sh SEE ALSO
+.Xr open 1

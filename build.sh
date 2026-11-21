@@ -68,8 +68,10 @@ cleanup() { rm -rf -- "$staging"; }
 trap cleanup EXIT INT TERM
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 cp "$binary" "$staging/Contents/MacOS/Tessera"
-# The agent CLI (ADR 0021); the user links it as `tessera`, Tessera never installs it.
+# The agent CLI (ADR 0021) and its man page; Tessera › Install Command Line Tool… links it as
+# `tessera` where the user picks (MAC-CLI-1).
 cp "$CARGO_TARGET_DIR/$profile/tessera-cli" "$staging/Contents/MacOS/tessera-cli"
+cp crates/tessera_cli/tessera.1 "$staging/Contents/Resources/tessera.1"
 sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
 	Info.plist.in > "$staging/Contents/Info.plist"
 printf 'APPL????' > "$staging/Contents/PkgInfo"

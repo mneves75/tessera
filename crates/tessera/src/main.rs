@@ -21,6 +21,7 @@ mod find_window;
 mod fs;
 mod highlight;
 mod incremental;
+mod install_cli;
 mod keymap;
 mod lifecycle;
 mod links;
@@ -103,6 +104,7 @@ const TESSERA_SETTINGS: &str = r#"{
 }"#;
 
 fn main() -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
     forbid_git_lazy_fetch();
     // Zed captures a login shell's environment by running this binary with `--printenv`, so the
     // variable above is in that environment too, which Zed's `git` commands are given.
@@ -153,6 +155,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     app.run(move |cx| {
+        commands::launch_flags::init(&command_line, started, cx);
         if let Some(message) = invalid_settings_dir {
             log::error!("{message}");
             cx.set_global(InvalidSettingsDir(message));
@@ -241,6 +244,9 @@ fn main() -> anyhow::Result<()> {
             menus::register(workspace);
             menus::watch(workspace, window, cx);
             recent::watch(workspace, window, cx);
+            workspace.register_action(|_, _: &menus::InstallCommandLineTool, window, cx| {
+                install_cli::run(install_cli::bundled_tool(), window, cx)
+            });
             workspace.register_action(|_, _: &menus::About, window, cx| {
                 let detail = format!(
                     "Version {}\nA Notepad++-compatible editor built on Zed's editor. GPL-3.0-or-later.",
@@ -305,15 +311,18 @@ fn main() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             match opening.await {
                 Ok(()) => {
+                    let opened = std::time::Instant::now();
                     if !command_line.no_session {
                         let keep_active = !command_line.files.is_empty();
                         cx.update(|cx| lifecycle::restore_at_launch(keep_active, shift, cx))
                             .await;
                     }
+                    let restored = std::time::Instant::now();
                     // Notepad_plus_Window.cpp:311-318: the panels after the session.
                     cx.update(panels::folder_workspace::reopen_at_launch);
                     cx.update(|cx| crate::command_line::after_launch(&command_line, &named, cx));
-                    cx.update(|cx| commands::apply_command_line(&command_line, cx))
+                    cx.update(|cx| commands::apply_command_line(&command_line, cx));
+                    commands::launch_flags::after_launch(opened, restored, cx).await;
                 }
                 Err(error) => log::error!("open failed: {error:#}"),
             }
@@ -374,7 +383,7 @@ fn close_windows(cx: &mut gpui::App) {
 /// any document still unsaved, and removes the window.
 fn close_window(handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
-        if crate::commands::close::close_all_windows(&[handle], true, cx).await {
+        if crate::commands::close::close_all_windows(&[handle], false, cx).await {
             handle
                 .update(cx, |multi_workspace, window, cx| {
                     multi_workspace.close_window(&workspace::CloseWindow, window, cx)
@@ -1626,6 +1635,99 @@ mod tests {
         cx.simulate_prompt_answer("Yes");
         assert!(wait(cx, &|cx| windows(cx) == 1), "Yes closes the window");
         assert_eq!(std::fs::read(&c).expect("c"), b"xc\n", "Yes saves");
+    }
+
+    /// A window that is not the last closes as a Notepad++ instance exits: its closes keep off
+    /// the recent list while *Remember current session* is on (`_lastRecentFileList.setLock`,
+    /// `NppBigSwitch.cpp:2958-2962`; a second instance runs with `-nosession`,
+    /// `winmain.cpp:843-849`, and the lock does not look at it), and join it with the option off
+    /// (`doClose`, `NppIO.cpp:950-953`).
+    #[gpui::test]
+    async fn closing_a_window_locks_the_recent_list_only_with_the_session(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_a_folder, _a, _a_window, _) = one_document("a.txt", b"a\n", cx).await;
+        let (_b_folder, _b, b_window, _) = another_window("b.txt", b"b\n", cx).await;
+        let windows = |cx: &mut gpui::TestAppContext| cx.update(|cx| super::workspace_windows(cx));
+        let close = |window: gpui::WindowHandle<workspace::MultiWorkspace>,
+                     cx: &mut gpui::TestAppContext| {
+            gpui::VisualTestContext::from_window(window.into(), cx).simulate_close();
+            for _ in 0..400 {
+                cx.run_until_parked();
+                assert!(!cx.has_pending_prompt(), "a clean window asks nothing");
+                if cx.update(|cx| super::workspace_windows(cx)) == 1 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the window never closed");
+        };
+        let recent = |cx: &mut gpui::TestAppContext| cx.update(|cx| crate::recent::menu(cx).0);
+        assert_eq!(windows(cx), 2);
+        close(b_window, cx);
+        assert!(
+            recent(cx).is_empty(),
+            "locked with the session: {:?}",
+            recent(cx)
+        );
+
+        cx.update(|cx| {
+            gpui::BorrowAppContext::update_global::<crate::preferences::Preferences, _>(
+                cx,
+                |preferences, _| assert!(preferences.change("RememberLastSession", None, "no")),
+            )
+        });
+        let (_c_folder, _c, c_window, _) = another_window("c.txt", b"c\n", cx).await;
+        close(c_window, cx);
+        let labels = recent(cx);
+        assert!(
+            labels.len() == 1 && labels[0].ends_with("c.txt"),
+            "the closed file joins the list without the session: {labels:?}"
+        );
+    }
+
+    /// `_isAttemptingCloseOnQuit` (`NppIO.cpp:957-964`): with `TabBar quitOnEmpty` on, quit's
+    /// closes empty the window, and that last close sends no second File > Exit.
+    #[gpui::test]
+    async fn quit_s_last_close_does_not_quit_again(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let file = folder.path().join("a.txt");
+        std::fs::write(&file, "text\n").expect("write");
+        let (window, _) = launch(vec![file], cx).await;
+        let quits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = quits.clone();
+        cx.update(|cx| {
+            cx.on_action(move |_: &crate::menus::Quit, _| count.set(count.get() + 1));
+            gpui::BorrowAppContext::update_global::<crate::preferences::Preferences, _>(
+                cx,
+                |preferences, _| assert!(preferences.change("TabBar", Some("quitOnEmpty"), "yes")),
+            );
+        });
+        let quitting = cx.update(crate::lifecycle::quit);
+        let done = std::rc::Rc::new(std::cell::Cell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| into.set(Some(quitting.await)))
+            .detach();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done.get().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(done.get(), Some(true), "the app may quit");
+        let tabs = window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .items(cx)
+                    .filter_map(|item| item.project_path(cx))
+                    .count()
+            })
+            .expect("window");
+        assert_eq!(tabs, 0, "quit closed the file's tab");
+        assert_eq!(quits.get(), 0, "quit's own closes send no File > Exit");
     }
 
     /// Opens `bytes` as `name` in a new window and returns its buffer, once the registry has it.

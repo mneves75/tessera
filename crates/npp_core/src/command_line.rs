@@ -36,6 +36,32 @@ pub struct CommandLine {
     pub monitor: bool,
     /// `-monitoringMode` (`winmain.cpp:362, 741`): every file opened in the run is monitored.
     pub monitoring_mode: bool,
+    /// `-noPlugin` (`FLAG_NO_PLUGIN`, `winmain.cpp:341, 729`): no plugin starts.
+    pub no_plugin: bool,
+    /// `-notabbar` (`winmain.cpp:346, 728`): the tab bar is hidden for the run.
+    pub no_tab_bar: bool,
+    /// `-loadingTime` (`winmain.cpp:348, 736`): the loading times are shown once launched.
+    pub loading_time: bool,
+    /// `--help` (`winmain.cpp:349, 727`): the Command Line Arguments dialog once launched.
+    pub help: bool,
+    /// `-alwaysOnTop` (`winmain.cpp:350, 735`).
+    pub always_on_top: bool,
+    /// `-export=functionList` (`winmain.cpp:353, 723`): writes the front document's function
+    /// list beside it and quits.
+    pub export_function_list: bool,
+    /// `-quickPrint` (`winmain.cpp:354, 724`): prints the front document and quits.
+    pub quick_print: bool,
+    /// `-titleAdd=<text>` (`winmain.cpp:358, 780-791`): appended to every window title.
+    pub title_add: Option<String>,
+    /// `-pluginMessage=<text>` (`winmain.cpp:360, 747-756`): given to every plugin.
+    pub plugin_message: Option<String>,
+    /// `-p<position>` (`winmain.cpp:761`): the caret's byte offset, over `-n` and `-c`.
+    pub position: Option<u64>,
+    /// `-x<left>` and `-y<top>` (`winmain.cpp:762-763`): the window's top-left corner.
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    /// `-L<code>` (`winmain.cpp:275-282, 744`): the shipped localization file for the run.
+    pub localization: Option<&'static str>,
 }
 
 /// Reads `args` (without the program): an argument starting with `-` is an option, any other a
@@ -90,6 +116,38 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
             line.multi_inst = true;
         } else if option == "nosession" {
             line.no_session = true;
+        } else if option == "noPlugin" {
+            line.no_plugin = true;
+        } else if option == "notabbar" {
+            line.no_tab_bar = true;
+        } else if option == "loadingTime" {
+            line.loading_time = true;
+        } else if option == "-help" {
+            line.help = true;
+        } else if option == "alwaysOnTop" {
+            line.always_on_top = true;
+        } else if option == "export=functionList" {
+            line.export_function_list = true;
+        } else if option == "quickPrint" {
+            line.quick_print = true;
+        } else if option == "systemtray" {
+            // No tray on macOS (docs/spec/windows-mapping.md): read, so it is no file.
+        } else if let Some(text) = option.strip_prefix("titleAdd=") {
+            line.title_add
+                .get_or_insert_with(|| unquoted(text).to_owned());
+        } else if let Some(text) = option.strip_prefix("pluginMessage=") {
+            line.plugin_message
+                .get_or_insert_with(|| unquoted(text).to_owned());
+        } else if let Some(code) = option.strip_prefix('L') {
+            // winmain.cpp:744, 806-810: an unknown code names no file and changes nothing.
+            line.localization = line.localization.or(localization_file(code));
+        } else if let Some(number) = option.strip_prefix('p') {
+            // A negative position is none (`positionNumber >= 0`, Notepad_plus.cpp:7160).
+            line.position = line.position.or(number.parse().ok());
+        } else if let Some(number) = option.strip_prefix('x') {
+            line.x = line.x.or(number.parse().ok());
+        } else if let Some(number) = option.strip_prefix('y') {
+            line.y = line.y.or(number.parse().ok());
         } else if let Some(number) = option.strip_prefix('n') {
             line.line = number.parse().ok().or(line.line);
         } else if let Some(number) = option.strip_prefix('c') {
@@ -103,6 +161,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> CommandLine {
     // Parameters.cpp:1408: an empty `-settingsDir=` is no folder.
     if line.settings_dir.as_deref() == Some("") {
         line.settings_dir = None;
+    }
+    // winmain.cpp:823-828: exporting or printing never goes to a running instance and keeps
+    // no session.
+    if line.export_function_list || line.quick_print {
+        line.multi_inst = true;
+        line.no_session = true;
     }
     line
 }
@@ -131,6 +195,190 @@ pub fn notepad_style(mut args: Vec<String>) -> Vec<String> {
     }
     args
 }
+
+/// A `-titleAdd=` or `-pluginMessage=` value without its enclosing double quotes, when it has
+/// both (`winmain.cpp:750-753, 783-788`: two characters at least).
+fn unquoted(text: &str) -> &str {
+    match text
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        Some(inner) if text.len() >= 2 => inner,
+        _ => text,
+    }
+}
+
+/// Where `-p<position>` puts the caret in `text`, the document as Notepad++ holds it
+/// (`Notepad_plus.cpp:7160-7169`): past the end is the end, and a position inside a character or
+/// between a CR LF pair's two bytes moves on to the next character, as `SCI_POSITIONBEFORE` then
+/// `SCI_POSITIONAFTER` do.
+pub fn caret_position(text: &str, position: u64) -> usize {
+    let position = usize::try_from(position)
+        .unwrap_or(usize::MAX)
+        .min(text.len());
+    if position == 0 {
+        return 0;
+    }
+    let bytes = text.as_bytes();
+    // SCI_POSITIONBEFORE: back over a whole CR LF, else to the start of the character before.
+    let before = if position >= 2 && &bytes[position - 2..position] == b"\r\n" {
+        position - 2
+    } else {
+        (0..position)
+            .rev()
+            .find(|&at| text.is_char_boundary(at))
+            .unwrap_or(0)
+    };
+    // SCI_POSITIONAFTER: on over a whole CR LF, else to the start of the next character.
+    if bytes.get(before..before + 2) == Some(b"\r\n") {
+        before + 2
+    } else {
+        (before + 1..=text.len())
+            .find(|&at| text.is_char_boundary(at))
+            .unwrap_or(text.len())
+    }
+}
+
+/// `-loadingTime`'s message box title (`Notepad_plus_Window.cpp:428`).
+pub const LOADING_TIME_TITLE: &str = "Tessera loading time (hh:mm:ss.ms)";
+
+/// `-loadingTime`'s message (`Notepad_plus_Window.cpp:419-429`): each phase and their sum as
+/// `std::chrono::hh_mm_ss` of milliseconds writes it.
+pub fn loading_time(
+    init: std::time::Duration,
+    plugins: std::time::Duration,
+    session: std::time::Duration,
+    command_line: std::time::Duration,
+) -> String {
+    let shown = |phase: std::time::Duration| {
+        let ms = phase.as_millis();
+        format!(
+            "{:02}:{:02}:{:02}.{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1000 % 60,
+            ms % 1000
+        )
+    };
+    let total = init + plugins + session + command_line;
+    format!(
+        "Tessera initialization: {}\nPlugins loading: {}\nLast session loading: {}\n\
+         Command line params handling: {}\nTotal loading time: {}",
+        shown(init),
+        shown(plugins),
+        shown(session),
+        shown(command_line),
+        shown(total)
+    )
+}
+
+/// The localization file `-L<code>` names (`getLocalizationPathFromParam`, `winmain.cpp:275-282`:
+/// lower case, `_` read as `-`; `NppParameters::getLocPathFromStr`, `Parameters.cpp:5789-5979`).
+pub fn localization_file(code: &str) -> Option<&'static str> {
+    let code = code.replace('_', "-").to_lowercase();
+    LOCALIZATION_CODES
+        .iter()
+        .find(|(codes, _)| codes.contains(&code.as_str()))
+        .map(|(_, file)| *file)
+}
+
+/// `getLocPathFromStr`'s codes and the file each names, in its order (`Parameters.cpp:5789-5979`).
+#[rustfmt::skip]
+const LOCALIZATION_CODES: &[(&[&str], &str)] = &[
+    (&["en", "en-au", "en-bz", "en-ca", "en-cb", "en-gb", "en-ie", "en-jm", "en-nz", "en-ph", "en-tt", "en-us", "en-za", "en-zw"], "english.xml"),
+    (&["af"], "afrikaans.xml"),
+    (&["sq"], "albanian.xml"),
+    (&["ar", "ar-dz", "ar-bh", "ar-eg", "ar-iq", "ar-jo", "ar-kw", "ar-lb", "ar-ly", "ar-ma", "ar-om", "ar-qa", "ar-sa", "ar-sy", "ar-tn", "ar-ae", "ar-ye"], "arabic.xml"),
+    (&["an"], "aragonese.xml"),
+    (&["az"], "azerbaijani.xml"),
+    (&["eu"], "basque.xml"),
+    (&["be"], "belarusian.xml"),
+    (&["bn"], "bengali.xml"),
+    (&["bs"], "bosnian.xml"),
+    (&["pt-br"], "brazilian_portuguese.xml"),
+    (&["br-fr"], "breton.xml"),
+    (&["bg"], "bulgarian.xml"),
+    (&["ca"], "catalan.xml"),
+    (&["zh-tw", "zh-hk", "zh-sg"], "taiwaneseMandarin.xml"),
+    (&["zh", "zh-cn"], "chineseSimplified.xml"),
+    (&["co", "co-fr"], "corsican.xml"),
+    (&["hr"], "croatian.xml"),
+    (&["cs"], "czech.xml"),
+    (&["da"], "danish.xml"),
+    (&["nl", "nl-be"], "dutch.xml"),
+    (&["eo"], "esperanto.xml"),
+    (&["et"], "estonian.xml"),
+    (&["fa"], "farsi.xml"),
+    (&["fi"], "finnish.xml"),
+    (&["fr", "fr-be", "fr-ca", "fr-fr", "fr-lu", "fr-mc", "fr-ch"], "french.xml"),
+    (&["fur"], "friulian.xml"),
+    (&["gl"], "galician.xml"),
+    (&["ka"], "georgian.xml"),
+    (&["de", "de-at", "de-de", "de-li", "de-lu", "de-ch"], "german.xml"),
+    (&["el"], "greek.xml"),
+    (&["gu"], "gujarati.xml"),
+    (&["he"], "hebrew.xml"),
+    (&["hi"], "hindi.xml"),
+    (&["hu"], "hungarian.xml"),
+    (&["id"], "indonesian.xml"),
+    (&["it", "it-ch"], "italian.xml"),
+    (&["ja"], "japanese.xml"),
+    (&["kn"], "kannada.xml"),
+    (&["kk"], "kazakh.xml"),
+    (&["ko", "ko-kp", "ko-kr"], "korean.xml"),
+    (&["ku"], "kurdish.xml"),
+    (&["ky"], "kyrgyz.xml"),
+    (&["lv"], "latvian.xml"),
+    (&["lt"], "lithuanian.xml"),
+    (&["lb"], "luxembourgish.xml"),
+    (&["mk"], "macedonian.xml"),
+    (&["ms"], "malay.xml"),
+    (&["ml"], "malayalam.xml"),
+    (&["mr"], "marathi.xml"),
+    (&["mn"], "mongolian.xml"),
+    (&["no", "nb"], "norwegian.xml"),
+    (&["nn"], "nynorsk.xml"),
+    (&["oc"], "occitan.xml"),
+    (&["pl"], "polish.xml"),
+    (&["pt", "pt-pt"], "portuguese.xml"),
+    (&["pa", "pa-in"], "punjabi.xml"),
+    (&["ro", "ro-mo"], "romanian.xml"),
+    (&["ru", "ru-mo"], "russian.xml"),
+    (&["sc"], "sardinian.xml"),
+    (&["sr"], "serbian.xml"),
+    (&["sr-cyrl-ba", "sr-cyrl-sp"], "serbianCyrillic.xml"),
+    (&["si"], "sinhala.xml"),
+    (&["sk"], "slovak.xml"),
+    (&["sl"], "slovenian.xml"),
+    (&["es", "es-bo", "es-cl", "es-co", "es-cr", "es-do", "es-ec", "es-sv", "es-gt", "es-hn", "es-mx", "es-ni", "es-pa", "es-py", "es-pe", "es-pr", "es-es", "es-uy", "es-ve"], "spanish.xml"),
+    (&["es-ar"], "spanish_ar.xml"),
+    (&["sv"], "swedish.xml"),
+    (&["tl"], "tagalog.xml"),
+    (&["tg-cyrl-tj"], "tajikCyrillic.xml"),
+    (&["ta"], "tamil.xml"),
+    (&["tt"], "tatar.xml"),
+    (&["te"], "telugu.xml"),
+    (&["th"], "thai.xml"),
+    (&["tr"], "turkish.xml"),
+    (&["uk"], "ukrainian.xml"),
+    (&["ur", "ur-pk"], "urdu.xml"),
+    (&["ug-cn"], "uyghur.xml"),
+    (&["uz"], "uzbek.xml"),
+    (&["uz-cyrl-uz"], "uzbekCyrillic.xml"),
+    (&["vec"], "venetian.xml"),
+    (&["vi", "vi-vn"], "vietnamese.xml"),
+    (&["cy-gb"], "welsh.xml"),
+    (&["zu", "zu-za"], "zulu.xml"),
+    (&["ne", "nep"], "nepali.xml"),
+    (&["oc-aranes"], "aranese.xml"),
+    (&["exy"], "extremaduran.xml"),
+    (&["kab"], "kabyle.xml"),
+    (&["lij"], "ligurian.xml"),
+    (&["ga"], "irish.xml"),
+    (&["sgs"], "samogitian.xml"),
+    (&["yue"], "hongKongCantonese.xml"),
+    (&["ab", "abk"], "abkhazian.xml"),
+];
 
 /// The message Notepad++ shows when `-settingsDir=` names no folder, before it goes on with the
 /// default one (`Parameters.cpp:1410-1417`, title "Invalid directory"); its `\r` are line breaks.
@@ -272,6 +520,92 @@ mod tests {
         assert_eq!(notepad_style(args(&["/p", "/a"])), args(&["/p", "/a"]));
         assert_eq!(notepad_style(args(&["/a", "-z"])), args(&["/a"]));
         assert!(parse(args(&["/p"])).files == ["/p"]);
+    }
+
+    /// The app and window flags (`winmain.cpp:340-362`, read at `:716-791`): each exact flag
+    /// is taken before the one-letter ones (`isInList` runs first, so `-notabbar` is no `-n` and
+    /// `-loadingTime` no `-l`), `-pluginMessage=` before `-p`, and each value flag's first
+    /// well-formed occurrence counts (`getParamVal` takes the first match).
+    #[test]
+    fn app_and_window_flags_are_read() {
+        let line = parse(args(&[
+            "-noPlugin",
+            "-notabbar",
+            "-loadingTime",
+            "--help",
+            "-alwaysOnTop",
+            "-titleAdd=\"my title\"",
+            "-titleAdd=second",
+            "-pluginMessage=\"A=1;B=2\"",
+            "-p42",
+            "-p7",
+            "-x-10",
+            "-y20",
+            "-LPT_br",
+            "-systemtray",
+            "/f.txt",
+        ]));
+        assert_eq!(line.files, ["/f.txt"]);
+        assert!(line.no_plugin && line.no_tab_bar && line.loading_time);
+        assert!(line.help && line.always_on_top);
+        assert_eq!((line.line, line.lang.as_deref()), (None, None));
+        assert_eq!(line.title_add.as_deref(), Some("my title"));
+        assert_eq!(line.plugin_message.as_deref(), Some("A=1;B=2"));
+        assert_eq!(
+            (line.position, line.x, line.y),
+            (Some(42), Some(-10), Some(20))
+        );
+        assert_eq!(line.localization, Some("brazilian_portuguese.xml"));
+        assert!(!line.export_function_list && !line.quick_print && !line.no_session);
+        // winmain.cpp:785-788, 750-753: one quote is no pair; an unknown code is no file.
+        let odd = parse(args(&["-titleAdd=\"", "-pluginMessage=\"", "-Lxx", "-p-1"]));
+        assert_eq!(odd.title_add.as_deref(), Some("\""));
+        assert_eq!(odd.plugin_message.as_deref(), Some("\""));
+        assert_eq!((odd.localization, odd.position), (None, None));
+        assert_eq!(localization_file("en_GB"), Some("english.xml"));
+        assert_eq!(localization_file("ab"), Some("abkhazian.xml"));
+        // winmain.cpp:823-828: exporting or printing is a silent instance with no session.
+        for flag in ["-export=functionList", "-quickPrint"] {
+            let quiet = parse(args(&[flag, "/f.txt"]));
+            assert!(quiet.multi_inst && quiet.no_session, "{flag}");
+            assert!(quiet.export_function_list || quiet.quick_print, "{flag}");
+        }
+    }
+
+    /// Notepad_plus.cpp:7160-7169: `-p` lands on a character start, never inside "é" (two bytes)
+    /// or between CR and LF, and stops at the end.
+    #[test]
+    fn position_lands_on_a_character() {
+        let text = "aé\r\nb";
+        assert_eq!(caret_position(text, 0), 0);
+        assert_eq!(caret_position(text, 1), 1);
+        assert_eq!(caret_position(text, 2), 3, "inside é");
+        assert_eq!(caret_position(text, 3), 3);
+        assert_eq!(caret_position(text, 4), 5, "between CR and LF");
+        assert_eq!(caret_position(text, 5), 5);
+        assert_eq!(caret_position(text, 6), 6);
+        assert_eq!(caret_position(text, 99), 6);
+        assert_eq!(caret_position("a\rb", 2), 2, "a lone CR is one character");
+    }
+
+    /// Notepad_plus_Window.cpp:419-429: five lines, `hh:mm:ss.mmm` each, the last their sum.
+    #[test]
+    fn loading_time_lists_each_phase_and_the_total() {
+        use std::time::Duration;
+        let text = loading_time(
+            Duration::from_micros(1_234_567),
+            Duration::ZERO,
+            Duration::from_millis(61_005),
+            Duration::from_millis(3_600_000),
+        );
+        assert_eq!(
+            text,
+            "Tessera initialization: 00:00:01.234\n\
+             Plugins loading: 00:00:00.000\n\
+             Last session loading: 00:01:01.005\n\
+             Command line params handling: 01:00:00.000\n\
+             Total loading time: 01:01:02.239"
+        );
     }
 
     #[test]

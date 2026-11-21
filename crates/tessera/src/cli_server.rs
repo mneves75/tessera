@@ -111,6 +111,10 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             })
         }),
         Request::Run { command } => cx.update(|cx| run(&command, cx)),
+        Request::Untitled { bytes } => match untitled(bytes, app_state, cx).await {
+            Ok(()) => Reply::default(),
+            Err(error) => Reply::refused(format!("{error:#}")),
+        },
         Request::Open {
             paths,
             line,
@@ -120,21 +124,29 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             new_window,
             wait,
             no_session,
-            opening,
+            params,
         } => {
-            // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files
-            // (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`.
-            if !paths.is_empty() {
+            // `COPYDATA_PARAMS` (`NppBigSwitch.cpp:941`), sent only with files or a plugin
+            // message (`winmain.cpp:902-919`): the running app takes this launch's `-nosession`,
+            // and every running plugin gets the message (`:930-937`).
+            if !paths.is_empty() || params.plugin_message.is_some() {
                 cx.update(|cx| crate::lifecycle::set_no_session(no_session, cx));
+            }
+            if let Some(message) = &params.plugin_message {
+                cx.update(|cx| crate::plugins::command_line_message(message, cx));
+                // A message alone opens nothing (`loadCommandlineParams` of no file).
+                if paths.is_empty() {
+                    return Reply::default();
+                }
             }
             // `loadCommandlineParams` (`Notepad_plus.cpp:7107-7140`): with
             // `-openFoldersAsWorkspace` a running app opens nothing, as the names it returns are
             // dropped there (`NppBigSwitch.cpp:962`; only a starting app launches the panel,
             // `Notepad_plus_Window.cpp:330-336`); the one `-openSession` file loads as a session.
-            if opening.folders_as_workspace {
+            if params.folders_as_workspace {
                 return Reply::default();
             }
-            if opening.session && paths.len() == 1 {
+            if params.session && paths.len() == 1 {
                 let Some(front) = cx.update(|cx| front_window(cx)) else {
                     return Reply::refused("Tessera has no window");
                 };
@@ -147,15 +159,15 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                 return Reply::default();
             }
             let named = paths.clone();
-            let opened = open(paths, new_window, opening.recursive, app_state, cx).await;
+            let opened = open(paths, new_window, params.recursive, app_state, cx).await;
             let (window, editors, errors) = match opened {
                 Ok(opened) => opened,
                 Err(error) => return Reply::refused(format!("{error:#}")),
             };
             let each = crate::command_line::Each {
                 read_only,
-                udl: opening.udl,
-                monitor: opening.monitor,
+                udl: params.udl,
+                monitor: params.monitor,
             };
             in_window(window, cx, |multi, window, cx| {
                 multi.workspace().update(cx, |workspace, cx| {
@@ -167,6 +179,10 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                             place_caret(editor, line, column, window, cx);
                         }
                     });
+                    // Notepad_plus.cpp:7158-7169: `-p` over `-n` and `-c`.
+                    if let Some(position) = params.position {
+                        crate::commands::launch_flags::go_to_position(editor, position, window, cx);
+                    }
                 }
                 Reply::default()
             });
@@ -204,6 +220,63 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             Reply::default()
         }
     }
+}
+
+/// `tessera -` (MAC-CLI-1, fixture MAC-06): standard input becomes a new untitled document of
+/// the front window, or of a new one, decoded as a file's bytes are (`doc::load` with the
+/// documents' load options, ENC-LOAD-3) and unsaved, as a snapshot's draft is put back. Bytes no
+/// file could load as text are refused before any document opens.
+async fn untitled(
+    bytes: Vec<u8>,
+    app_state: Arc<AppState>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    let loaded = cx.update(|cx| {
+        let options = crate::documents::global(cx).map_or_else(
+            || crate::documents::load_options(npp_core::doc::Encoding::Undecided),
+            |documents| documents.load_options(npp_core::doc::Encoding::Undecided),
+        );
+        npp_core::doc::load(&bytes, &options)
+    });
+    let loaded = loaded
+        .map_err(|error| anyhow::anyhow!("standard input cannot be opened as text: {error}"))?;
+    let creating = match cx.update(|cx| front_window(cx)) {
+        Some(window) => window.update(cx, |multi, window, cx| {
+            window.activate_window();
+            multi.workspace().update(cx, |workspace, cx| {
+                Editor::new_in_workspace(workspace, window, cx)
+            })
+        })?,
+        None => {
+            let (creating_tx, creating_rx) = futures::channel::oneshot::channel();
+            cx.update(|cx| {
+                workspace::open_new(
+                    OpenOptions::default(),
+                    app_state,
+                    cx,
+                    move |w, window, cx| {
+                        creating_tx
+                            .send(Editor::new_in_workspace(w, window, cx))
+                            .ok();
+                    },
+                )
+            })
+            .await?;
+            creating_rx.await?
+        }
+    };
+    let editor = creating.await?;
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    cx.update(|cx| {
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+        let (Some(buffer), Some(documents)) = (buffer, crate::documents::global(cx)) else {
+            anyhow::bail!("the new document has no buffer");
+        };
+        documents.restore_draft(&buffer, loaded.text, loaded.format, cx);
+        Ok(())
+    })
 }
 
 type Opened = (AnyWindowHandle, Vec<Entity<Editor>>, Vec<String>);
@@ -478,7 +551,7 @@ mod tests {
             new_window: false,
             wait: false,
             no_session: false,
-            opening: Default::default(),
+            params: Default::default(),
         }
     }
 
@@ -509,6 +582,75 @@ mod tests {
         assert_eq!(find_column("é\tz", 4), 3, "é is one column of two bytes");
     }
 
+    /// A later launch's `-p` (`COPYDATA_PARAMS`, `NppBigSwitch.cpp:941`; `Notepad_plus.cpp:
+    /// 7158-7169`): the byte offset counts the file's CR LF breaks as Notepad++ holds them, lands
+    /// after a pair it falls inside, and wins over `-n`.
+    #[gpui::test]
+    async fn a_later_launch_position_counts_the_files_own_breaks(cx: &mut TestAppContext) {
+        let (folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"first\n", cx).await;
+        let second = folder.path().canonicalize().expect("folder").join("b.txt");
+        std::fs::write(&second, b"one\r\ntwo\r\n").expect("write");
+        for (position, expected) in [(5, Point::new(1, 0)), (4, Point::new(1, 0))] {
+            let r = reply(
+                Request::Open {
+                    paths: vec![second.clone()],
+                    line: Some(1),
+                    column: None,
+                    language: None,
+                    read_only: false,
+                    new_window: false,
+                    wait: false,
+                    no_session: false,
+                    params: tessera_cli::Params {
+                        position: Some(position),
+                        ..Default::default()
+                    },
+                },
+                cx,
+            )
+            .await;
+            assert_eq!(r.error, None);
+            assert_eq!(
+                caret(window, cx),
+                (second.clone(), expected),
+                "-p{position}"
+            );
+        }
+    }
+
+    /// A later launch with only `-pluginMessage=` hands the message over and opens nothing
+    /// (`winmain.cpp:902-919`; `loadCommandlineParams` of no file).
+    #[gpui::test]
+    async fn a_plugin_message_alone_opens_nothing(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("a.txt", b"first\n", cx).await;
+        let before = reply(Request::List, cx).await.documents.len();
+        let Request::Open { paths, .. } = open_request(Vec::new()) else {
+            unreachable!()
+        };
+        let r = reply(
+            Request::Open {
+                paths,
+                line: None,
+                column: None,
+                language: None,
+                read_only: false,
+                new_window: false,
+                wait: false,
+                no_session: false,
+                params: tessera_cli::Params {
+                    plugin_message: Some("A=1".into()),
+                    ..Default::default()
+                },
+            },
+            cx,
+        )
+        .await;
+        assert_eq!(r.error, None);
+        assert_eq!(reply(Request::List, cx).await.documents.len(), before);
+    }
+
     /// `tessera b.txt -n3 -c5 -ro` opens b.txt as a tab of the front window, read-only, with the
     /// caret on line 3 at display column 5 (after the tab), as Notepad++'s flags do.
     #[gpui::test]
@@ -530,7 +672,7 @@ mod tests {
                 new_window: false,
                 wait: false,
                 no_session: false,
-                opening: Default::default(),
+                params: Default::default(),
             },
             cx,
         )
@@ -626,7 +768,7 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
-                opening: Default::default(),
+                params: Default::default(),
             },
             cx,
         )
@@ -890,7 +1032,7 @@ mod tests {
         }
     }
 
-    fn opening(paths: Vec<PathBuf>, opening: tessera_cli::Opening) -> Request {
+    fn opening(paths: Vec<PathBuf>, params: tessera_cli::Params) -> Request {
         let Request::Open { paths, .. } = open_request(paths) else {
             unreachable!()
         };
@@ -903,7 +1045,7 @@ mod tests {
             new_window: false,
             wait: false,
             no_session: false,
-            opening,
+            params,
         }
     }
 
@@ -939,7 +1081,7 @@ mod tests {
         let mut found = opened(cx);
         found.sort();
         assert_eq!(found, named(&["a.txt", "b.TXT"]));
-        let recursive = tessera_cli::Opening {
+        let recursive = tessera_cli::Params {
             recursive: true,
             ..Default::default()
         };
@@ -973,7 +1115,7 @@ mod tests {
         let tree = tempfile::tempdir().expect("folder");
         let root = tree.path().canonicalize().expect("canonical");
         write_tree(&root, &["a.txt", "dir/b.txt"]);
-        let how = tessera_cli::Opening {
+        let how = tessera_cli::Params {
             udl: Some("My Lang".into()),
             monitor: true,
             ..Default::default()
@@ -1013,7 +1155,7 @@ mod tests {
         session.main_view.files = vec![FileEntry::new(root.join("x.txt").to_string_lossy())];
         let file = root.join("work.session");
         std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
-        let workspace = tessera_cli::Opening {
+        let workspace = tessera_cli::Params {
             folders_as_workspace: true,
             ..Default::default()
         };
@@ -1023,7 +1165,7 @@ mod tests {
                 .error,
             None
         );
-        let session = tessera_cli::Opening {
+        let session = tessera_cli::Params {
             session: true,
             ..Default::default()
         };
@@ -1121,6 +1263,78 @@ mod tests {
                 .iter()
                 .any(|name| name.starts_with(&*root.to_string_lossy())),
             "No opens none"
+        );
+    }
+
+    /// MAC-06: `… | tessera -` opens standard input as a new untitled document, unsaved, decoded
+    /// as a file's bytes are: a UTF-16 LE BOM and mixed breaks come back as the file's format and
+    /// its own breaks. Bytes that cannot be text are refused and open nothing.
+    #[gpui::test]
+    async fn standard_input_opens_as_an_unsaved_untitled_document(cx: &mut TestAppContext) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("a.txt", b"first\n", cx).await;
+        let before = open_names(cx);
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend("h\r\ni\nj".encode_utf16().flat_map(u16::to_le_bytes));
+        let r = reply(Request::Untitled { bytes }, cx).await;
+        assert_eq!(r.error, None);
+        let added: Vec<String> = open_names(cx)
+            .into_iter()
+            .filter(|name| !before.contains(name))
+            .collect();
+        let [name] = &added[..] else {
+            panic!("one new document: {added:?}");
+        };
+        assert!(name.starts_with("new "), "{name}");
+        let buffer = window
+            .read_with(cx, |multi, cx| {
+                let editor = multi.workspace().read(cx).active_item_as::<Editor>(cx);
+                editor
+                    .expect("editor")
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+            })
+            .expect("window")
+            .expect("the new document is active");
+        let (dirty, format) = cx.update(|cx| {
+            let documents = crate::documents::global(cx).expect("documents");
+            (
+                buffer.read(cx).has_unsaved_edits(),
+                documents.format(buffer.entity_id()),
+            )
+        });
+        assert!(dirty, "piped text is unsaved");
+        let format = format.expect("a format");
+        assert_eq!(format.mode, npp_core::doc::UniMode::Utf16Le);
+        assert_eq!(format.eol, Some(npp_core::doc::Eol::Windows));
+        let text = reply(Request::Text { path: name.into() }, cx).await;
+        assert_eq!(text.text.as_deref(), Some("h\r\ni\nj"));
+
+        let before = open_names(cx);
+        let r = reply(
+            Request::Untitled {
+                bytes: vec![0xEF, 0xBB, 0xBF, 0xFF],
+            },
+            cx,
+        )
+        .await;
+        let error = r.error.expect("invalid UTF-8 after a BOM is refused");
+        assert!(error.contains("standard input"), "{error}");
+        assert_eq!(open_names(cx), before, "a refusal opens nothing");
+
+        let r = reply(Request::Untitled { bytes: Vec::new() }, cx).await;
+        assert_eq!(r.error, None);
+        let list = reply(Request::List, cx).await;
+        let added: Vec<&Document> = list
+            .documents
+            .iter()
+            .filter(|d| !before.contains(&d.name))
+            .collect();
+        assert!(
+            matches!(&added[..], [d] if !d.dirty && d.name.starts_with("new ")),
+            "empty input opens one clean new document: {added:?}"
         );
     }
 
@@ -1254,7 +1468,7 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
-                opening: Default::default(),
+                params: Default::default(),
             },
             cx,
         )
@@ -1295,7 +1509,7 @@ mod tests {
                 new_window: true,
                 wait: false,
                 no_session: false,
-                opening: Default::default(),
+                params: Default::default(),
             },
             cx,
         )

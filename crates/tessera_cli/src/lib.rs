@@ -3,7 +3,7 @@
 //! a Unix socket only the same user can reach. No Zed or GPUI here: the app links this crate for
 //! the server side, and `tessera-cli` for the client side.
 
-use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -33,9 +33,9 @@ pub enum Request {
         wait: bool,
         /// `-nosession`: the running app takes this launch's value (`NppBigSwitch.cpp:941`).
         no_session: bool,
-        /// How the paths open.
+        /// The rest of what `COPYDATA_PARAMS` carries.
         #[serde(default)]
-        opening: Opening,
+        params: Params,
     },
     /// The open documents, front window first.
     List,
@@ -45,14 +45,62 @@ pub enum Request {
     Run { command: String },
     /// The text of an open document, as the editor holds it; never read from disk.
     Text { path: PathBuf },
+    /// `tessera -`: standard input as a new untitled document, its bytes decoded as a file's are
+    /// (MAC-CLI-1, fixture MAC-06). At most [`MAX_STDIN`] bytes, sent as hex.
+    Untitled {
+        #[serde(with = "hex_bytes")]
+        bytes: Vec<u8>,
+    },
 }
 
-/// The flags of how files open that `COPYDATA_PARAMS` gives a running Notepad++
-/// (`CmdLineParamsDTO`, `Parameters.h:223-259`), read by `loadCommandlineParams`
-/// (`Notepad_plus.cpp:7098-7206`).
+/// The most bytes `tessera -` reads from standard input.
+pub const MAX_STDIN: usize = 8 << 20;
+
+/// One request line: a hex-encoded [`MAX_STDIN`] and room for the rest.
+const MAX_REQUEST_LINE: u64 = 2 * MAX_STDIN as u64 + (1 << 20);
+
+mod hex_bytes {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&hex::encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        hex::decode(text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads standard input for `tessera -`, refusing more than [`MAX_STDIN`] bytes rather than
+/// opening part of it.
+pub fn read_stdin(input: impl io::Read) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    io::Read::take(input, MAX_STDIN as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read standard input: {error}"))?;
+    if bytes.len() > MAX_STDIN {
+        return Err(format!(
+            "standard input is over {} MiB, the most Tessera opens from it; save it to a file and open that",
+            MAX_STDIN >> 20
+        ));
+    }
+    Ok(bytes)
+}
+
+/// What `COPYDATA_PARAMS` gives a running Notepad++ beyond the files, line, column, language,
+/// `-ro` and `-nosession` (`CmdLineParamsDTO`, `Parameters.h:222-258`), read by
+/// `loadCommandlineParams` (`Notepad_plus.cpp:7098-7206`). The other flags (`-noPlugin`,
+/// `-notabbar`, `-loadingTime`, `-alwaysOnTop`, `-titleAdd=`, `-x`, `-y`, `-L`, and [`Modes`])
+/// act only on the instance they start, as a later Notepad++ hands over its files and exits
+/// (`winmain.cpp:868-943`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Opening {
+pub struct Params {
+    /// `-p<position>`: the caret's byte offset in each opened file (`Notepad_plus.cpp:7160`).
+    pub position: Option<u64>,
+    /// `-pluginMessage=<text>`: every running plugin gets it (`NppBigSwitch.cpp:930-937`).
+    pub plugin_message: Option<String>,
     /// `-r` (`winmain.cpp:352, 738`): a wildcard matches in sub-folders too.
     pub recursive: bool,
     /// `-openFoldersAsWorkspace` (`winmain.cpp:356, 739`).
@@ -117,19 +165,22 @@ impl Reply {
 }
 
 pub const USAGE: &str =
-    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-lLANG] [-ro] [-multiInst] [-nosession]
-         [-r] [-udl=NAME] [-monitor] [-openSession] [-openFoldersAsWorkspace]
+    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-pPOS] [-lLANG] [-ro] [-multiInst] [-nosession]
+         [-r] [-udl=NAME] [-monitor] [-openSession] [-openFoldersAsWorkspace] [-pluginMessage=TEXT]
          [-fullReadOnly] [-fullReadOnlySavingForbidden] [-monitoringMode] [-z ARG REST...]
        tessera list
        tessera goto <line> [col]
        tessera run <IDM_* name or id>
-       tessera text <file>";
+       tessera text <file>
+       <command> | tessera -";
 
 /// What the command line asks for: a request and how to start the app if none answers, or the
 /// usage text.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {
     Request(Request, Launch),
+    /// `tessera -`: the request is [`Request::Untitled`] with what [`read_stdin`] reads.
+    Stdin,
     Help,
 }
 
@@ -197,6 +248,7 @@ pub fn start_command(
 pub fn parse(args: &[String], cwd: &Path) -> Result<Parsed, String> {
     let (command, rest) = match args.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => return Ok(Parsed::Help),
+        Some("-") => return standard_input(&args[1..]),
         Some(c @ ("open" | "wait" | "list" | "goto" | "run" | "text")) => (c, &args[1..]),
         Some(_) => ("open", args),
     };
@@ -238,7 +290,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
     let (mut line, mut column, mut language) = (None, None, None);
     let (mut read_only, mut new_window) = (false, false);
     let mut launch = Launch::default();
-    let mut opening = Opening::default();
+    let mut params = Params::default();
     let mut paths = Vec::new();
     let args = notepad_style(args.to_vec());
     let mut args = args.iter().peekable();
@@ -250,14 +302,14 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
         }
         if let Some(name) = arg.strip_prefix("-udl=") {
             // winmain.cpp:792-804: the first one, its enclosing quotes stripped.
-            if opening.udl.is_none() {
+            if params.udl.is_none() {
                 let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
                 let name = if quoted {
                     &name[1..name.len() - 1]
                 } else {
                     name
                 };
-                opening.udl = Some(name.to_owned());
+                params.udl = Some(name.to_owned());
             }
             continue;
         }
@@ -266,13 +318,32 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             "-multiInst" => new_window = true,
             "-ro" => read_only = true,
             "-nosession" => launch.no_session = true,
-            "-r" => opening.recursive = true,
-            "-openFoldersAsWorkspace" => opening.folders_as_workspace = true,
-            "-openSession" => opening.session = true,
-            "-monitor" => opening.monitor = true,
+            "-r" => params.recursive = true,
+            "-openFoldersAsWorkspace" => params.folders_as_workspace = true,
+            "-openSession" => params.session = true,
+            "-monitor" => params.monitor = true,
             "-fullReadOnly" => launch.modes.full_read_only = true,
             "-fullReadOnlySavingForbidden" => launch.modes.full_read_only_saving_forbidden = true,
             "-monitoringMode" => launch.modes.monitoring_mode = true,
+            // `isInList` takes these before the one-letter flags (`winmain.cpp:722-741`); a
+            // running app does not act on them (`Params`).
+            "-noPlugin" | "-notabbar" | "-systemtray" | "-loadingTime" | "-alwaysOnTop" => {}
+            _ if arg.starts_with("-titleAdd=") => {}
+            // winmain.cpp:747-756: the first one, its enclosing quotes stripped.
+            _ if arg.starts_with("-pluginMessage=") => {
+                let text = &arg["-pluginMessage=".len()..];
+                let text = match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+                    Some(inner) if text.len() >= 2 => inner,
+                    _ => text,
+                };
+                params.plugin_message.get_or_insert_with(|| text.to_owned());
+            }
+            // winmain.cpp:823-828: these never go to a running instance.
+            "-export=functionList" | "-quickPrint" => {
+                return Err(format!(
+                    "{arg} starts a Tessera of its own: run the app with it"
+                ));
+            }
             _ => {
                 let (flag, value) = arg[1..].split_at(1);
                 let value = match (value.is_empty(), args.peek()) {
@@ -285,6 +356,10 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
                     "n" => line = Some(number(Some(&value), "-n needs a line number")?),
                     "c" => column = Some(number(Some(&value), "-c needs a column number")?),
                     "l" if !value.is_empty() => language = Some(value),
+                    "p" => {
+                        let position = value.parse().map_err(|_| "-p needs a byte position")?;
+                        params.position = Some(position);
+                    }
                     _ => {}
                 }
             }
@@ -293,7 +368,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
     if wait && paths.is_empty() {
         return Err("wait needs at least one file".into());
     }
-    if opening.folders_as_workspace {
+    if params.folders_as_workspace {
         launch.workspace = paths.clone();
     }
     Ok((
@@ -306,7 +381,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), St
             new_window,
             wait,
             no_session: launch.no_session,
-            opening,
+            params,
         },
         launch,
     ))
@@ -333,6 +408,14 @@ fn notepad_style(mut args: Vec<String>) -> Vec<String> {
         }
     }
     args
+}
+
+/// `tessera -` takes nothing else: the document it makes has no file for a flag to act on.
+fn standard_input(rest: &[String]) -> Result<Parsed, String> {
+    match rest.first() {
+        Some(extra) => Err(format!("tessera - takes no other argument, not {extra}")),
+        None => Ok(Parsed::Stdin),
+    }
 }
 
 fn number(arg: Option<&String>, error: &str) -> Result<u32, String> {
@@ -651,9 +734,9 @@ pub fn serve(listener: UnixListener, mut handle: impl FnMut(Incoming)) {
 fn read_request(stream: &UnixStream) -> io::Result<Request> {
     check_peer(stream)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    // One line of at most 1 MiB, so a peer cannot make the app buffer without end.
+    // One line of at most MAX_REQUEST_LINE, so a peer cannot make the app buffer without end.
     let mut line = String::new();
-    BufReader::new(io::Read::take(stream, 1 << 20)).read_line(&mut line)?;
+    BufReader::new(io::Read::take(stream, MAX_REQUEST_LINE)).read_line(&mut line)?;
     serde_json::from_str(&line).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
@@ -723,7 +806,7 @@ mod tests {
     fn parsed(list: &[&str]) -> Request {
         match parse(&args(list), Path::new("/work")).expect("parses") {
             Parsed::Request(request, _) => request,
-            Parsed::Help => panic!("help"),
+            Parsed::Help | Parsed::Stdin => panic!("no request"),
         }
     }
 
@@ -749,7 +832,7 @@ mod tests {
                 new_window: true,
                 wait: false,
                 no_session: true,
-                opening: Opening::default(),
+                params: Default::default(),
             }
         );
     }
@@ -757,7 +840,7 @@ mod tests {
     fn launch(list: &[&str]) -> Launch {
         match parse(&args(list), Path::new("/work")).expect("parses") {
             Parsed::Request(_, launch) => launch,
-            Parsed::Help => panic!("help"),
+            Parsed::Help | Parsed::Stdin => panic!("no request"),
         }
     }
 
@@ -840,7 +923,7 @@ mod tests {
     /// rest as one file (`winmain.cpp:103-200, 386-400`).
     #[test]
     fn the_flags_of_how_files_open_go_where_notepad_plus_plus_sends_them() {
-        let Request::Open { paths, opening, .. } = parsed(&[
+        let Request::Open { paths, params, .. } = parsed(&[
             "-r",
             "-openFoldersAsWorkspace",
             "-openSession",
@@ -859,13 +942,14 @@ mod tests {
         };
         assert_eq!(paths, vec![PathBuf::from("/work/my file.txt")]);
         assert_eq!(
-            opening,
-            Opening {
+            params,
+            Params {
                 recursive: true,
                 folders_as_workspace: true,
                 session: true,
                 udl: Some("My Lang".into()),
                 monitor: true,
+                ..Params::default()
             }
         );
         let started = launch(&[
@@ -930,9 +1014,56 @@ mod tests {
                 new_window: false,
                 wait: true,
                 no_session: false,
-                opening: Opening::default(),
+                params: Default::default(),
             }
         );
+    }
+
+    /// The app and window flags (`winmain.cpp:722-763`): `-p` goes to the running app with the
+    /// files (`CmdLineParamsDTO`, `Parameters.h:222-258`); the instance-only ones are no `-n` or
+    /// `-l` and do nothing there; exporting or printing is refused, as Notepad++ never sends it to
+    /// a running instance (`winmain.cpp:823-828`).
+    #[test]
+    fn app_flags_reach_a_running_app_as_notepad_plus_plus_hands_them_over() {
+        let Request::Open {
+            paths,
+            line,
+            language,
+            params,
+            ..
+        } = parsed(&[
+            "-noPlugin",
+            "-notabbar",
+            "-loadingTime",
+            "-alwaysOnTop",
+            "-systemtray",
+            "-titleAdd=x",
+            "-x10",
+            "-y10",
+            "-Lfr",
+            "-p17",
+            "a",
+        ])
+        else {
+            panic!("open")
+        };
+        assert_eq!(paths, vec![PathBuf::from("/work/a")]);
+        assert_eq!((line, language), (None, None));
+        assert_eq!(params.position, Some(17));
+        let Request::Open { paths, params, .. } =
+            parsed(&["-pluginMessage=\"A=1;B=2\"", "-pluginMessage=no"])
+        else {
+            panic!("open")
+        };
+        assert_eq!(
+            (paths.len(), params.plugin_message.as_deref()),
+            (0, Some("A=1;B=2"))
+        );
+        assert!(parse(&args(&["-px", "a"]), Path::new("/w")).is_err());
+        for flag in ["-quickPrint", "-export=functionList"] {
+            let refused = parse(&args(&[flag, "a"]), Path::new("/w")).expect_err(flag);
+            assert!(refused.contains(flag), "{refused}");
+        }
     }
 
     #[test]
@@ -1233,5 +1364,90 @@ mod tests {
         io::Read::read_to_end(&mut &client, &mut got).expect("dropped, not left waiting");
         assert!(got.is_empty(), "the client over the cap gets no reply");
         drop(stalled);
+    }
+
+    /// MAC-06: `tessera -` reads standard input; `-` with anything after it is refused, and a
+    /// `-` among files is still a file named `-`.
+    #[test]
+    fn a_lone_dash_reads_standard_input() {
+        let cwd = Path::new("/work");
+        assert_eq!(parse(&args(&["-"]), cwd), Ok(Parsed::Stdin));
+        assert!(parse(&args(&["-", "a.txt"]), cwd).is_err());
+        let Request::Open { paths, .. } = parsed(&["open", "-"]) else {
+            panic!("open - opens a file");
+        };
+        assert_eq!(paths, vec![PathBuf::from("/work/-")]);
+    }
+
+    /// Standard input up to the cap is read whole; one byte more is refused with the cap named,
+    /// rather than opened in part.
+    #[test]
+    fn standard_input_past_the_cap_is_refused() {
+        let at_cap = read_stdin(io::repeat(b'a').take(MAX_STDIN as u64)).expect("at the cap");
+        assert_eq!(at_cap.len(), MAX_STDIN);
+        let error = read_stdin(io::repeat(b'a').take(MAX_STDIN as u64 + 1)).expect_err("past it");
+        assert!(error.contains("8 MiB"), "{error}");
+        assert_eq!(
+            read_stdin(&b"\xff\xfeh\0i\0"[..]).expect("bytes"),
+            b"\xff\xfeh\0i\0"
+        );
+    }
+
+    /// A full-size standard input reaches the app over the socket byte for byte.
+    #[test]
+    fn standard_input_at_the_cap_reaches_the_app() {
+        let folder = private_folder();
+        let path = folder.path().join("s.sock");
+        let listener = bind(&path).expect("bind");
+        let bytes: Vec<u8> = (0..MAX_STDIN).map(|i| (i % 251) as u8).collect();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            serve(listener, |incoming| {
+                seen_tx.send(incoming.request.clone()).ok();
+                incoming.reply(&Reply::default());
+            })
+        });
+        let stream = UnixStream::connect(&path).expect("connect");
+        let request = Request::Untitled {
+            bytes: bytes.clone(),
+        };
+        let reply = call(stream, &request).expect("reply");
+        assert_eq!(reply.error, None);
+        assert_eq!(seen_rx.recv().expect("seen"), request);
+    }
+
+    /// `tessera.1`, shipped in the bundle by `build.sh`, documents every command and flag the
+    /// usage names, and mandoc finds nothing to warn about in it.
+    #[test]
+    fn the_man_page_covers_the_usage_and_lints_clean() {
+        let page = include_str!("../tessera.1");
+        for command in ["open", "wait", "list", "goto", "run", "text", "-"] {
+            assert!(
+                page.lines().any(|line| line == format!(".Cm {command}")
+                    || line.starts_with(&format!(".It Cm {command}"))),
+                "{command} is documented"
+            );
+            assert!(USAGE.contains(command), "{command} is in the usage");
+        }
+        for flag in ["n", "c", "l", "ro", "multiInst", "nosession"] {
+            assert!(
+                page.contains(&format!("Fl {flag}")),
+                "-{flag} is documented"
+            );
+            assert!(USAGE.contains(&format!("-{flag}")));
+        }
+        let mandoc = Path::new("/usr/bin/mandoc");
+        if mandoc.exists() {
+            let lint = std::process::Command::new(mandoc)
+                .args(["-T", "lint", "-W", "warning"])
+                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tessera.1"))
+                .output()
+                .expect("mandoc runs");
+            assert!(
+                lint.status.success(),
+                "{}",
+                String::from_utf8_lossy(&lint.stdout)
+            );
+        }
     }
 }

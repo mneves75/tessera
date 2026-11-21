@@ -14,6 +14,13 @@ fn main() -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let (request, launch) = match tessera_cli::parse(&args, &cwd) {
         Ok(Parsed::Request(request, launch)) => (request, launch),
+        Ok(Parsed::Stdin) => match tessera_cli::read_stdin(std::io::stdin().lock()) {
+            Ok(bytes) => (Request::Untitled { bytes }, Launch::default()),
+            Err(error) => {
+                eprintln!("tessera: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
         Ok(Parsed::Help) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
