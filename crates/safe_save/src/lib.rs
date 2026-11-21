@@ -524,6 +524,7 @@ impl Folder {
             failure,
             &mut Seams::default(),
         )
+        .map(|(bytes, binding, _)| (bytes, binding))
     }
 
     /// [`write_atomically`] of `name` here, through this descriptor. Refused with
@@ -585,10 +586,12 @@ fn read_bound_limited(
     };
     let folder = open_folder(path, true, &mut Seams::default()).map_err(failure)?;
     read_in(path, folder, libc::O_NOFOLLOW, limit, failure, seams)
+        .map(|(bytes, binding, _)| (bytes, binding))
 }
 
 /// Reads the regular file `folder.name` in the opened folder, a link there followed only when
-/// `nofollow` is 0, and binds the bytes to it; a file larger than `limit` bytes is refused.
+/// `nofollow` is 0, and binds the bytes to it; a file larger than `limit` bytes is refused. The
+/// file's descriptor comes back still open.
 fn read_in(
     path: &Path,
     folder: OpenedFolder,
@@ -596,7 +599,7 @@ fn read_in(
     limit: u64,
     failure: impl Fn(c_int) -> SaveError,
     seams: &mut Seams<'_>,
-) -> Result<(Vec<u8>, FileBinding), SaveError> {
+) -> Result<(Vec<u8>, FileBinding, Fd), SaveError> {
     let too_large = || SaveError::NotReadable {
         path: path.to_path_buf(),
         reason: format!("it is larger than {limit} bytes"),
@@ -662,6 +665,7 @@ fn read_in(
             name: folder.name,
             permissions: FilePermissions::of(&info),
         },
+        file,
     ))
 }
 
@@ -694,23 +698,40 @@ pub fn write_atomically(
     write_atomically_with(path, bytes, binding, &mut Seams::default())
 }
 
-/// [`write_atomically`] for a file that takes `permissions` (mode and group, by `fchmod` and
-/// `fchown` on the staged file, owner-only where the group cannot be kept) rather than those of
-/// the file it replaces or the umask's, and no ACL: FILE-BACKUP-1's copy carries its source's.
-/// The staged file is owner-only until then, and private in its staging directory throughout.
-pub fn write_atomically_as(
-    path: &Path,
-    bytes: &[u8],
+/// FILE-BACKUP-1's copy: the file at `source`, read bound as [`read_bound`] reads it, written to
+/// `target` as [`write_atomically`] writes, bound by `binding`. The copy takes the source's
+/// extended ACL, mode and group (`fchown`; owner-only where the group cannot be kept), never those
+/// of a file it replaces or the umask's, so a file a deny entry protects never gets a more open
+/// copy. The staged file stays owner-only, and private in its staging directory, until the ACL
+/// is on it, before any byte (K10). Returns the target's binding.
+pub fn copy_bound(
+    source: &Path,
+    target: &Path,
     binding: &FileBinding,
-    permissions: &FilePermissions,
 ) -> Result<FileBinding, SaveError> {
-    resolve_and_write(
-        path,
-        bytes,
-        binding,
-        Some(permissions),
+    copy_bound_with(source, target, binding, &mut Seams::default())
+}
+
+pub(crate) fn copy_bound_with(
+    source: &Path,
+    target: &Path,
+    binding: &FileBinding,
+    seams: &mut Seams<'_>,
+) -> Result<FileBinding, SaveError> {
+    let failure = |code| SaveError::NotReadable {
+        path: source.to_path_buf(),
+        reason: strerror(code),
+    };
+    let folder = open_folder(source, true, &mut Seams::default()).map_err(failure)?;
+    let (bytes, _, file) = read_in(
+        source,
+        folder,
+        libc::O_NOFOLLOW,
+        u64::MAX,
+        failure,
         &mut Seams::default(),
-    )
+    )?;
+    resolve_and_write(target, &bytes, binding, Some(&file), seams)
 }
 
 pub(crate) fn write_atomically_with(
@@ -726,7 +747,7 @@ fn resolve_and_write(
     path: &Path,
     bytes: &[u8],
     binding: &FileBinding,
-    like: Option<&FilePermissions>,
+    like: Option<&Fd>,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
     seams
@@ -748,13 +769,14 @@ fn resolve_and_write(
 
 /// The writer from the opened folder on: `folder` is where `path`'s final name is, opened by
 /// [`open_folder`] or reached by [`within::within`]'s walk, and nothing is looked up by path again.
-/// `like`, when given, is the permissions the written file takes ([`write_atomically_as`]).
+/// `like`, when given, is the open file whose ACL, mode and group the written file takes
+/// ([`copy_bound`]).
 fn write_into(
     path: &Path,
     folder: &OpenedFolder,
     bytes: &[u8],
     binding: &FileBinding,
-    like: Option<&FilePermissions>,
+    like: Option<&Fd>,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
     let changed = || SaveError::FileChangedOnDisk {
@@ -861,12 +883,10 @@ fn write_into(
     stage.removable = Some(staged_identity);
     seams.at(Step::StagedFileCreated).map_err(failure)?;
     clear_inherited_acl(staged.raw(), path, &sys::set_acl_fd)?;
-    // The original's ACL goes on before any byte (hardening K10, N4): on a volume that ignores
-    // ownership it is all that keeps another user out of the staged file.
-    if let Some((original, _)) = &original
-        && like.is_none()
-    {
-        sys::copy_acl(original.raw(), staged.raw()).map_err(failure)?;
+    // The copied file's ACL, else the original's, goes on before any byte (hardening K10, N4): on
+    // a volume that ignores ownership it is all that keeps another user out of the staged file.
+    if let Some(from) = like.or(original.as_ref().map(|(original, _)| original)) {
+        sys::copy_acl(from.raw(), staged.raw()).map_err(failure)?;
     }
     write_all(staged.raw(), bytes, path)?;
     match seams.at(Step::Syncing) {
@@ -882,7 +902,8 @@ fn write_into(
     stage.removable = Some(written);
     seams.at(Step::Staged).map_err(failure)?;
     if let Some(like) = like {
-        keep_permissions(like, staged.raw(), path, seams)?;
+        let info = sys::fstat(like.raw()).map_err(failure)?;
+        keep_permissions(&FilePermissions::of(&info), staged.raw(), path, seams)?;
     } else if let Some((original, info)) = &original {
         copy_metadata(original.raw(), info, staged.raw(), path, seams)?;
     } else if let Some(previous) = previous {
