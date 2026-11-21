@@ -599,7 +599,8 @@ enum Extra {
     /// `IDM_FILEBROWSER_FINDINFILES` (fb:927-932, `NPPM_LAUNCHFINDINFILESDLG`,
     /// `NppBigSwitch.cpp:532-545`): the Find in Files dialog on the folder.
     FindInFiles,
-    /// `IDM_FILEBROWSER_EXPLORERHERE` (fb:844-869): Finder shows the folder, or the file selected.
+    /// `IDM_FILEBROWSER_EXPLORERHERE` (fb:844-869): Finder shows the folder (`open -a Finder`, so
+    /// a bundle folder is shown, never launched), or the file selected.
     ExplorerHere,
     /// `IDM_FILEBROWSER_CMDHERE` (fb:871-910): Terminal opens at the folder, a file's parent.
     CmdHere,
@@ -634,6 +635,9 @@ fn extra_menu(menu: ContextMenu, path: &Path, is_root: bool, is_dir: bool) -> Co
     }
     menu
 }
+
+/// The application Explorer here hands a folder to (`open -a Finder`).
+const FINDER: &str = "Finder";
 
 /// The workspace of `window`.
 fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -680,7 +684,9 @@ fn run_extra(extra: Extra, path: &Path, is_dir: bool, window: &mut Window, cx: &
         }
         Extra::ExplorerHere if path.exists() => {
             if is_dir {
-                crate::commands::run::host(cx).open(&path.to_string_lossy(), cx);
+                // `open -a Finder <dir>`, never the generic open: a folder that is a bundle
+                // (`x.app`, `.pkg`, `.workflow`) would be launched, not shown (threat T1).
+                crate::commands::run::host(cx).view_in(Path::new(FINDER), path, cx);
             } else {
                 cx.reveal_path(path);
             }
@@ -1964,6 +1970,7 @@ mod tests {
     struct Recorder {
         opened: RefCell<Vec<String>>,
         terminals: RefCell<Vec<PathBuf>>,
+        viewed: RefCell<Vec<(PathBuf, PathBuf)>>,
     }
 
     impl crate::commands::run::Host for Recorder {
@@ -1991,7 +1998,9 @@ mod tests {
         fn find_app(&self, _: &str) -> Option<PathBuf> {
             None
         }
-        fn view_in(&self, _: &Path, _: &Path, _: &App) {}
+        fn view_in(&self, app: &Path, file: &Path, _: &App) {
+            self.viewed.borrow_mut().push((app.into(), file.into()));
+        }
     }
 
     /// FAW-MENU-2: a root's menu adds Remove All, a folder's Find in Files, every entry's
@@ -2047,10 +2056,24 @@ mod tests {
         cx.update(|window, cx| run_extra(Extra::CmdHere, &kept, false, window, cx));
         assert_eq!(*host.terminals.borrow(), [root.clone()]);
         cx.update(|window, cx| run_extra(Extra::ExplorerHere, &root, true, window, cx));
+        // A bundle folder is shown in Finder, never opened generically, which would launch it.
+        let bundle = root.join("x.app");
+        std::fs::create_dir_all(bundle.join("Contents").join("MacOS")).expect("mkdir");
+        std::fs::write(
+            bundle.join("Contents").join("MacOS").join("x"),
+            "#!/bin/sh\n",
+        )
+        .expect("write");
+        cx.update(|window, cx| run_extra(Extra::ExplorerHere, &bundle, true, window, cx));
         let gone = root.join("gone");
         cx.update(|window, cx| run_extra(Extra::ExplorerHere, &gone, true, window, cx));
         cx.update(|window, cx| run_extra(Extra::CmdHere, &gone, true, window, cx));
-        assert_eq!(*host.opened.borrow(), [root.to_string_lossy().into_owned()]);
+        let finder = PathBuf::from("Finder");
+        assert_eq!(
+            *host.viewed.borrow(),
+            [(finder.clone(), root.clone()), (finder, bundle.clone())]
+        );
+        assert!(host.opened.borrow().is_empty(), "no generic open");
         assert_eq!(host.terminals.borrow().len(), 1);
 
         cx.update(|window, cx| run_extra(Extra::FindInFiles, &root, true, window, cx));
