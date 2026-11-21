@@ -11,13 +11,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use npp_core::formats::langs::LangType;
 use npp_core::function_list::{
-    Budget, Found, LANG_NAMES, SHIPPED, parse, parse_override_map, parse_rules,
+    Budget, Found, L_USER, SHIPPED, parse, parse_override_map, parse_rules,
 };
-
-/// `L_EXTERNAL`: `getLangIDFromStr` compares names below it (`Parameters.cpp:5765-5775`).
-const L_EXTERNAL: usize = 94;
-const L_USER: usize = 15;
 
 fn oracle() -> Option<PathBuf> {
     let root = PathBuf::from(std::env::var_os("TESSERA_NPP_ORACLE")?);
@@ -121,9 +118,10 @@ fn run_case(power_editor: &Path, dir: &Path, lang_arg: &str) -> Result<(), Strin
     let rule_file = match lang_arg.strip_prefix("udl-") {
         Some(udl) => map.rule_file(L_USER, Some(udl)),
         None => {
-            let lang = LANG_NAMES[..L_EXTERNAL]
+            // `getLangIDFromStr` compares the names below `L_EXTERNAL` (`Parameters.cpp:5765-5775`).
+            let lang = LangType::ALL
                 .iter()
-                .position(|name| *name == lang_arg)
+                .position(|lang| lang.lang_name() == lang_arg)
                 .ok_or_else(|| format!("-l{lang_arg} names no language"))?;
             map.rule_file(lang, None)
         }
@@ -157,6 +155,103 @@ fn sorted_dirs(path: &Path) -> Vec<PathBuf> {
         .collect();
     dirs.sort();
     dirs
+}
+
+/// The C++ identifiers between `enum LangType {` and `L_EXTERNAL` (`Notepad_plus_msgs.h:27-44`).
+fn header_lang_types(header: &str) -> Vec<String> {
+    let body = header
+        .split_once("enum LangType {")
+        .and_then(|(_, rest)| rest.split_once("L_EXTERNAL"))
+        .expect("Notepad_plus_msgs.h declares LangType up to L_EXTERNAL")
+        .0;
+    body.lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .flat_map(|line| line.split([',', '\\']))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `L_EXTERNAL`, `_langNameInfoArray`'s `_langName` column (`ScintillaEditView.cpp:99-203`) and
+/// `nbMaxUserDefined` (`functionParser.h:136`) read from the clone: every language before
+/// `L_EXTERNAL` has its lexer-named rule file, a `langID` is a language's below
+/// `L_EXTERNAL + nbMaxUserDefined`, and UDLs fill the slots after `L_EXTERNAL` up to it.
+#[test]
+fn the_parser_table_matches_notepad_plus_plus_headers() {
+    let Some(power_editor) = oracle() else {
+        eprintln!(
+            "skipped: set TESSERA_NPP_ORACLE to the Notepad++ v8.9.9 clone to run the oracle"
+        );
+        return;
+    };
+    let read = |path: &str| {
+        fs::read_to_string(power_editor.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    };
+    let types = header_lang_types(&read("src/MISC/PluginsManager/Notepad_plus_msgs.h"));
+    let l_external = types.len();
+    assert_eq!(types.last().map(String::as_str), Some("L_STTXT"));
+    assert_eq!(types.iter().position(|t| t == "L_USER"), Some(L_USER));
+
+    let editor_view = read("src/ScintillaComponent/ScintillaEditView.cpp");
+    let names: Vec<&str> = editor_view
+        .split_once("_langNameInfoArray[L_EXTERNAL + 1] = {")
+        .expect("_langNameInfoArray")
+        .1
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("{L\""))
+        .filter_map(|line| line.split_once('"').map(|(name, _)| name))
+        .take(l_external)
+        .collect();
+    let ours: Vec<&str> = LangType::ALL.iter().map(|lang| lang.lang_name()).collect();
+    assert_eq!(
+        ours, names,
+        "LangType is _langNameInfoArray up to L_EXTERNAL"
+    );
+
+    let parser_h = read("src/WinControls/FunctionList/functionParser.h");
+    let max_udl: usize = parser_h
+        .lines()
+        .find_map(|line| line.split_once("nbMaxUserDefined = "))
+        .and_then(|(_, rest)| rest.trim_end_matches(';').trim().parse().ok())
+        .expect("nbMaxUserDefined");
+    let slots = l_external + max_udl;
+
+    let empty = parse_override_map("<NotepadPlus><functionList/></NotepadPlus>").expect("loads");
+    let index = |name: &str| types.iter().position(|t| t == name).expect(name);
+    // functionListPanel.cpp:276-277: embedded JavaScript reads JavaScript's rules.
+    let js_embedded = index("L_JS_EMBEDDED");
+    for (lang, name) in names.iter().enumerate().filter(|&(lang, _)| lang != L_USER) {
+        let name = if lang == js_embedded {
+            names[index("L_JAVASCRIPT")]
+        } else {
+            name
+        };
+        let file = empty.rule_file(lang, None);
+        assert_eq!(file, Some(format!("{name}.xml")), "{}", types[lang]);
+    }
+    assert_eq!(empty.rule_file(l_external, None), None);
+
+    let mut xml = format!(
+        r#"<NotepadPlus><functionList><associationMap>
+            <association id="last.xml" langID="{}"/>
+            <association id="past.xml" langID="{slots}"/>"#,
+        slots - 1
+    );
+    for udl in 0..max_udl {
+        xml.push_str(&format!(
+            r#"<association id="u{udl}.xml" userDefinedLangName="U{udl}"/>"#
+        ));
+    }
+    xml.push_str("</associationMap></functionList></NotepadPlus>");
+    let map = parse_override_map(&xml).expect("loads");
+    assert_eq!(map.rule_file(slots - 1, None).as_deref(), Some("last.xml"));
+    assert!(
+        !map.by_lang.contains_key(&slots),
+        "langID {slots} is past _parsers"
+    );
+    // `++_currentUDIndex` from `L_EXTERNAL` (functionParser.cpp:293-297): slots L_EXTERNAL + 1 on.
+    assert_eq!(map.udl.len(), max_udl - 1);
 }
 
 /// `unitTestLauncher.ps1`: every folder, then each of its sub-folders with the folder's language;

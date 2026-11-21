@@ -18,6 +18,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, WeakEntity,
     Window, prelude::*, px,
 };
+use npp_core::formats::langs::LangType;
 use npp_core::function_list::{self as fl, Item};
 use safe_save::settings::Root;
 use ui::{Button, Color, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
@@ -392,7 +393,9 @@ fn lang_from_zed(name: &str) -> Option<usize> {
         "YAML" => "yaml",
         _ => return None,
     };
-    fl::LANG_NAMES.iter().position(|lang| *lang == npp)
+    LangType::ALL
+        .iter()
+        .position(|lang| lang.lang_name() == npp)
 }
 
 /// A rule file from the settings folder's `functionList/`, read through its door, else the one
