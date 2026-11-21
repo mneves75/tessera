@@ -72,6 +72,11 @@ fn apply_look(cx: &mut App) {
         double_click_to_close: look.double_click_to_close,
         close: Some(std::rc::Rc::new(super::close::close_tab)),
         border_width: gpui::px(f32::from(look.border_width)),
+        layout: if look.multi_line {
+            workspace::TabLayout::Rows
+        } else {
+            workspace::TabLayout::Row
+        },
         label: (len > 0).then(|| {
             std::rc::Rc::new(move |title: &str| {
                 npp_core::tab_bar::compact_label(title, len).map(Into::into)
@@ -631,6 +636,44 @@ mod tests {
         let hidden = item(cx);
         assert_eq!(hidden.left(), flush.left(), "no gap without tabs");
         assert_eq!(hidden.size.width, flush.size.width);
+    }
+
+    /// `multiLine` (`TCS_MULTILINE`, `TabBar.cpp:64`): tabs that do not fit one row wrap onto
+    /// the next, every tab in view, where one row scrolls them out of it.
+    #[gpui::test]
+    async fn the_tabs_wrap_into_rows_with_multi_line(cx: &mut TestAppContext) {
+        let files: Vec<(String, &str)> = (0..40)
+            .map(|n| (format!("a-rather-long-file-name-{n:02}.txt"), "a\n"))
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+        let (window, _) = window_with_files(cx, &files).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let tab = |ix: usize, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let selector: &'static str = Box::leak(format!("TAB-{ix}").into());
+            cx.debug_bounds(selector).expect("the tab")
+        };
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let (first, last) = (tab(0, cx), tab(39, cx));
+        assert_eq!(first.top(), last.top(), "one row");
+        assert!(
+            first.left() < gpui::px(0.) || last.right() > viewport.width,
+            "the row scrolls tabs out of view"
+        );
+        prefer("TabBar", "multiLine", "yes", cx);
+        let (first, last) = (tab(0, cx), tab(39, cx));
+        assert!(last.top() >= first.bottom(), "{last:?} on a row below {first:?}");
+        for ix in 0..40 {
+            let bounds = tab(ix, cx);
+            assert!(
+                bounds.left() >= gpui::px(0.) && bounds.right() <= viewport.width,
+                "tab {ix} in view: {bounds:?}"
+            );
+        }
+        let rows = cx.debug_bounds("TAB-ROWS").expect("the rows");
+        let item = cx.debug_bounds("PANE-ITEM").expect("the item");
+        assert!(item.top() >= rows.bottom(), "the editor under every row");
     }
 
     /// A double click at `at`: two presses, the second with a click count of 2.

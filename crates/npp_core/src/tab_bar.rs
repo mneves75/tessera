@@ -30,6 +30,8 @@ pub struct Look {
     /// `darkTabUseTheme`: in dark mode the tabs take the theme's colours, else dark mode's
     /// (`TabBar.cpp:1459-1464`). `lightTabUseTheme` is read only in dark mode, so never.
     pub dark_tab_use_theme: bool,
+    /// `TAB_MULTILINE`: the tabs wrap into rows (`TCS_MULTILINE`, `TabBar.cpp:64`).
+    pub multi_line: bool,
     /// `ScintillaPrimaryView borderWidth`, 0 to 30: the pixels `DocTabView::reSizeTo` leaves
     /// between the tab control's frame and the editor on each side, while the tabs show
     /// (`DocTabView.cpp:263-284`).
@@ -54,6 +56,7 @@ impl Look {
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(0),
             dark_tab_use_theme: yes("DarkMode", "darkTabUseTheme"),
+            multi_line: tab("multiLine"),
             border_width: config
                 .value("ScintillaPrimaryView", Some("borderWidth"))
                 .and_then(|n| n.parse().ok())
@@ -89,7 +92,7 @@ mod tests {
         assert!(look.drag_and_drop && look.draw_top_bar && look.draw_inactive_tab);
         assert!(look.reduce && look.pin_button);
         assert!(!look.show_only_pinned_button && !look.double_click_to_close);
-        assert!(!look.quit_on_empty && !look.dark_tab_use_theme);
+        assert!(!look.quit_on_empty && !look.dark_tab_use_theme && !look.multi_line);
         assert_eq!(look.compact_label_len, 0);
         assert_eq!(look.border_width, 2, "`_borderWidth` 2 (`Parameters.h`)");
     }

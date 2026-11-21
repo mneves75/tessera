@@ -1,7 +1,7 @@
 diff --git a/src/pane.rs b/src/pane.rs
 --- a/src/pane.rs
 +++ b/src/pane.rs
-@@ -519,6 +519,58 @@
+@@ -519,6 +519,70 @@
      pub origin: NavigationEntry,
      pub target: NavigationEntry,
  }
@@ -33,6 +33,18 @@ diff --git a/src/pane.rs b/src/pane.rs
 +    /// The gap around the active item while the tab bar shows (`ScintillaPrimaryView
 +    /// borderWidth`).
 +    pub border_width: Pixels,
++    /// How the tabs are laid out (`multiLine`, `vertical`).
++    pub layout: TabLayout,
++}
++
++/// Tessera: how a pane lays out its tabs.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum TabLayout {
++    /// One row that scrolls sideways, as upstream.
++    #[default]
++    Row,
++    /// Rows the tabs wrap into (`TCS_MULTILINE`).
++    Rows,
 +}
 +
 +impl gpui::Global for TabBarLook {}
@@ -60,7 +72,7 @@ diff --git a/src/pane.rs b/src/pane.rs
  
  #[derive(Clone)]
  pub struct DraggedTab {
-@@ -2884,18 +2936,33 @@
+@@ -2884,18 +2948,33 @@
              .map(|id| id == item.item_id())
              .unwrap_or(false);
  
@@ -106,7 +118,7 @@ diff --git a/src/pane.rs b/src/pane.rs
  
          let icon = self.tab_icon_element(item, is_active, window, cx);
  
-@@ -2939,7 +3006,12 @@
+@@ -2939,7 +3018,12 @@
          let has_file_icon = icon.is_some();
  
          let capability = item.capability(cx);
@@ -119,7 +131,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .position(if is_first_item {
                  TabPosition::First
              } else if is_last_item {
-@@ -2954,7 +3026,13 @@
+@@ -2954,7 +3038,13 @@
              .toggle_state(is_active)
              .on_click(cx.listener({
                  let item_handle = item.boxed_clone();
@@ -133,7 +145,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                      if event.click_count() > 1 {
                          pane.unpreview_item_if_preview(item_id);
                          let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -2973,27 +3051,31 @@
+@@ -2973,27 +3063,31 @@
                      pane.activate_item(ix, true, true, window, cx)
                  }
              }))
@@ -182,7 +194,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
                  let mut styled_tab = tab
                      .bg(cx.theme().colors().drop_target_background)
-@@ -3032,6 +3114,72 @@
+@@ -3032,6 +3126,72 @@
              }))
              .start_slot::<Indicator>(indicator)
              .map(|this| {
@@ -255,7 +267,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                  let end_slot_action: &'static dyn Action;
                  let end_slot_tooltip_text: &'static str;
                  let end_slot = if is_pinned {
-@@ -3053,6 +3201,11 @@
+@@ -3053,6 +3213,11 @@
                      end_slot_tooltip_text = "Close Tab";
                      match show_close_button {
                          ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
@@ -267,7 +279,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                          ShowCloseButton::Hover => {
                              IconButton::new("close tab", IconName::Close).visible_on_hover("")
                          }
-@@ -3096,7 +3249,26 @@
+@@ -3096,7 +3261,26 @@
                          None
                      })
                      .child(label)
@@ -295,7 +307,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                          Some(TabTooltipContent::Text(text)) => {
                              if capability.editable() {
                                  this.tooltip(Tooltip::text(text))
-@@ -3111,6 +3283,7 @@
+@@ -3111,6 +3295,7 @@
                              this.tooltip(move |window, cx| element_fn(window, cx))
                          }
                          None => this,
@@ -303,7 +315,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                      })
                      .when(capability == Capability::Read && has_file_icon, |this| {
                          this.child(read_only_toggle(true))
-@@ -3138,6 +3311,11 @@
+@@ -3138,6 +3323,11 @@
          right_click_menu(ix)
              .trigger(|_, _, _| tab)
              .menu(move |window, cx| {
@@ -315,7 +327,96 @@ diff --git a/src/pane.rs b/src/pane.rs
                  let pane = pane.clone();
                  let menu_context = menu_context.clone();
                  let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -4631,6 +4809,11 @@
+@@ -3577,8 +3767,21 @@
+ 
+         let tab_bar_settings = TabBarSettings::get_global(cx);
+         let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row;
+-
+-        if use_separate_rows && !pinned_tabs.is_empty() && !unpinned_tabs.is_empty() {
++        let layout = cx
++            .try_global::<TabBarLook>()
++            .map_or(TabLayout::Row, |look| look.layout);
++
++        if layout != TabLayout::Row {
++            self.render_wrapped_tab_bar(
++                pinned_tabs,
++                unpinned_tabs,
++                tab_count,
++                navigate_backward,
++                navigate_forward,
++                window,
++                cx,
++            )
++        } else if use_separate_rows && !pinned_tabs.is_empty() && !unpinned_tabs.is_empty() {
+             self.render_two_row_tab_bar(
+                 pinned_tabs,
+                 unpinned_tabs,
+@@ -3629,6 +3832,64 @@
+                     tab_bar
+                 }
+             })
++    }
++
++    /// Tessera: the tabs wrapped into rows (`TCS_MULTILINE`, `TabBar.cpp:64`), the pinned ones
++    /// first, with the bar's buttons beside the first row and the drop target ending the last.
++    fn render_wrapped_tab_bar(
++        &mut self,
++        pinned_tabs: Vec<AnyElement>,
++        unpinned_tabs: Vec<AnyElement>,
++        tab_count: usize,
++        navigate_backward: IconButton,
++        navigate_forward: IconButton,
++        window: &mut Window,
++        cx: &mut Context<Pane>,
++    ) -> AnyElement {
++        let mut start = Vec::new();
++        let mut end = Vec::new();
++        if self.display_nav_history_buttons.unwrap_or_default() {
++            start.push(navigate_backward.into_any_element());
++            start.push(navigate_forward.into_any_element());
++        }
++        if self.show_tab_bar_buttons {
++            let render_tab_buttons = self.render_tab_bar_buttons.clone();
++            let (left, right) = render_tab_buttons(self, window, cx);
++            start.extend(left);
++            end.extend(right);
++        }
++        let buttons = |children: Vec<AnyElement>, cx: &App| {
++            (!children.is_empty()).then(|| {
++                h_flex()
++                    .flex_none()
++                    .h(Tab::container_height(cx))
++                    .gap(DynamicSpacing::Base04.rems(cx))
++                    .px(DynamicSpacing::Base06.rems(cx))
++                    .children(children)
++            })
++        };
++        h_flex()
++            .id("tab_bar")
++            .debug_selector(|| "TAB-ROWS".into())
++            .w_full()
++            .flex_none()
++            .items_start()
++            .bg(cx.theme().colors().tab_bar_background)
++            .border_b_1()
++            .border_color(cx.theme().colors().border)
++            .children(buttons(start, cx))
++            .child(
++                div()
++                    .flex()
++                    .flex_wrap()
++                    .flex_1()
++                    .min_w_0()
++                    .children(pinned_tabs)
++                    .children(unpinned_tabs)
++                    .child(self.render_tab_bar_drop_target(tab_count, cx)),
++            )
++            .children(buttons(end, cx))
++            .into_any_element()
+     }
+ 
+     fn render_single_row_tab_bar(
+@@ -4631,6 +4892,11 @@
              .child({
                  let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                  // main content
@@ -327,7 +428,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                  div()
                      .flex_1()
                      .relative()
-@@ -4647,8 +4830,27 @@
+@@ -4647,8 +4913,27 @@
                                  .v_flex()
                                  .size_full()
                                  .overflow_hidden()
@@ -357,7 +458,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                          } else {
                              let placeholder = div
                                  .id("pane_placeholder")
-@@ -5087,6 +5289,27 @@
+@@ -5087,6 +5372,27 @@
      })
  }
  

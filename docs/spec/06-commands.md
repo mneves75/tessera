@@ -499,6 +499,11 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   button closes it.
 - `tabCompactLabelLen`: a file name longer than it shows its first characters and `...`
   (`_compactFileName`, `Buffer.cpp:294-305`, `PathCompactPathExW` on a bare name).
+- `multiLine` (Preferences › Tab Bar › Multi-line): the tabs wrap into rows, pinned ones first,
+  so every tab stays in view, the bar's buttons beside the first row and its drop target ending
+  the last (`TCS_MULTILINE`, `TabBar.cpp:64`); off, one row that scrolls sideways. Notepad++'s
+  tab control moves the active tab's row next to the document; Tessera keeps the rows in tab
+  order.
 - `ScintillaPrimaryView borderWidth` (0 to 30, Preferences › Margins/Border/Edge › Border Width):
   the editor stands that many pixels in from the tab bar and from the view's other three sides,
   and touches them while the tab bar is hidden (`DocTabView::reSizeTo`, `DocTabView.cpp:263-284`).
@@ -510,14 +515,13 @@ darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
   `closing_the_last_document_quits_when_config_says`,
   `closing_the_last_document_of_one_of_two_windows_closes_that_window`,
   `a_double_click_on_a_dirty_tab_asks_before_closing_it`, `closing_one_tab_of_a_clone_asks_nothing`,
-  `the_editor_keeps_border_width_from_the_tab_bar`, `npp_core::tab_bar` tests.
+  `the_editor_keeps_border_width_from_the_tab_bar`, `the_tabs_wrap_into_rows_with_multi_line`,
+  `npp_core::tab_bar` tests.
 
 
 Not performed: `vertical` (`TCS_VERTICAL`, `TabBar.cpp:58`, labels turned by `lfEscapement = 900`
-at `:407`), since GPUI draws no turned text and the pane would need its tab bar beside the item;
-`multiLine` (`TCS_MULTILINE`, `:64`), since `ui::TabBar` is one tab high with a sideways-scrolling
-row and the pane's pinned row, drop target and scroll to the active tab assume it. Both are kept
-in config.xml as read.
+at `:407`), since GPUI draws no turned text and the pane would need its tab bar beside the item.
+It is kept in config.xml as read.
 ## The window title (VIEW-TITLE-1)
 
 `Notepad_plus::setTitle` (`Notepad_plus.cpp:4360-4394`): `*` while the active document is

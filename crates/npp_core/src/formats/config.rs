@@ -2492,7 +2492,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "TabBar",
         Some("multiLine"),
-        "kept, no effect yet: `TCS_MULTILINE` (`TabBar.cpp:64`) wraps the tabs into rows; Zed's `ui::TabBar` is one tab high with a row that scrolls sideways (`tab_bar.rs:100`, `:133`), and the pane's pinned row, end drop target and scroll to the active tab assume that one row (`Pane::render_tab_bar`), so wrapping changes the ui component and the pane's scrolling and drop logic (VIEW-TABBAR-1)",
+        "applied: the tabs wrap into rows, every tab in view, the bar growing a row at a time, where one row scrolls them sideways (VIEW-TABBAR-1, `TCS_MULTILINE`, `TabBar.cpp:64`; `the_tabs_wrap_into_rows_with_multi_line`)",
     ),
     (
         "DarkMode",
