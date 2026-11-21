@@ -367,6 +367,16 @@ const PROMPTS: &[(&str, &str, Source)] = {
             ),
         ),
         (
+            "install_cli.rs",
+            "Install Command Line Tool: replace what is at the place",
+            Own("MAC-CLI-1, a Tessera-only command with no Notepad++ counterpart"),
+        ),
+        (
+            "install_cli.rs",
+            "Install Command Line Tool: the result or the error",
+            Own("MAC-CLI-1, a Tessera-only command with no Notepad++ counterpart"),
+        ),
+        (
             "lifecycle.rs",
             "Launch: reopen the last session's documents",
             Own("MAC-LAUNCH-1, a Tessera-only question with no Notepad++ counterpart"),
