@@ -246,7 +246,16 @@ mod tests {
         let now = std::time::Instant::now();
         cx.update(|cx| super::super::launch_flags::init(&line(args), now, cx));
         let launched = cx.spawn(async move |mut cx| {
-            super::super::launch_flags::after_launch(now, now, Vec::new(), &mut cx).await
+            let (_, files) = futures::channel::oneshot::channel();
+            super::super::launch_flags::after_launch(
+                now,
+                now,
+                Vec::new(),
+                files,
+                Vec::new(),
+                &mut cx,
+            )
+            .await
         });
         for _ in 0..400 {
             cx.run_until_parked();

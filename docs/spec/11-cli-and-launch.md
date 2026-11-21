@@ -19,7 +19,7 @@ does not read, and a malformed number, are skipped.
 | files | `FileNameStringSplitter`, `Notepad_plus.cpp:7105` | opened in a new window, after which the session is restored (VIEW-LAUNCH-1) |
 | `-multiInst` | `FLAG_MULTI_INSTANCE`, `winmain.cpp:340, 722` | read and not acted on: each process is its own instance; a new one is started with `open -n` (VIEW-INST-1) |
 | `-nosession` | `FLAG_NOSESSION`, `winmain.cpp:345, 733`; `_isNoSession` | no session restored, none written at quit, no snapshots (`lifecycle::init`) |
-| `-ro` | `FLAG_READONLY`, `winmain.cpp:342, 730`; `doOpen(pFn, recursive, readOnly)`, `Notepad_plus.cpp:7146`; `NppIO.cpp:477-479` | each named file opens read-only; Toggle Read-Only clears it. Tessera opens the launch's files before it restores the session, so a file the session also holds takes it too, where Notepad++, which restores the session first, keeps that document as it was (`NppIO.cpp:315-328`). Test: `read_only_opens_the_launch_file_read_only` |
+| `-ro` | `FLAG_READONLY`, `winmain.cpp:342, 730`; `doOpen(pFn, recursive, readOnly)`, `Notepad_plus.cpp:7146`; `NppIO.cpp:477-479` | each named file opens read-only; Toggle Read-Only clears it. A file the restored session holds keeps its state: Notepad++ restores the session first (`Notepad_plus_Window.cpp:188, 326`), and `doOpen` returns a file found open before it sets read-only (`NppIO.cpp:317-328`, `:478-479`); Tessera opens the launch's files while it restores the session, so it leaves the documents of the session's files. Tests: `read_only_opens_the_launch_file_read_only`, `read_only_leaves_a_document_the_session_restored` |
 | `-n<line>` | `getNumberFromParam('n')`, `winmain.cpp:284-294, 759`; applied at `Notepad_plus.cpp:7162-7187` | the caret of each file the command line names goes to the line, once that file has opened (`command_line::Each`) |
 | `-c<column>` | `getNumberFromParam('c')`, `winmain.cpp:760`; `Notepad_plus.cpp:7175-7179` | the display column on that line, a tab counted to its stop, as `SCI_FINDCOLUMN` counts it |
 | `-l<lang>` | `getLangTypeFromParam`, `winmain.cpp:267-273`; `Notepad_plus.cpp:7151-7158` | each named file's language, by its `langs.xml` name, under `-udl=`; an unknown name sets none (`getLangIDFromStr`, `Parameters.cpp:5765-5790`) |
@@ -58,18 +58,21 @@ menu-bar extra (windows-mapping.md, tray icon; config.xml's `TrayIcon` has no ef
 
 The launch flags act in `commands::launch_flags::after_launch`, once the first window is up and
 the session is restored, in `Notepad_plus_Window::init`'s order: `-x`/`-y` and `-alwaysOnTop`;
-then, once every file the command line names as a tab has opened (the first window opens them
-after it comes up, VIEW-OPEN-1), what `loadCommandlineParams` applies to each of them
+then, once every file the command line names as a tab has finished loading, however long it
+takes (the first window opens them after it comes up, VIEW-OPEN-1, and its open gives their
+documents in the order given), what `loadCommandlineParams` applies to each of them
 (`Notepad_plus_Window.cpp:323-327`; `Notepad_plus.cpp:7142-7195`): `-ro`, `-udl=` or `-l`, `-p`
-or `-n`/`-c`, `-monitor`, and the session file or Folder as Workspace; then the loading time,
+or `-n`/`-c`, `-monitor`, and the session file or Folder as Workspace. A file that did not load
+takes none of them and no other document does (`bufID == BUFFER_INVALID`, `:7146-7148`); then the loading time,
 the help, the export and the print. A file a folder or wildcard matched takes none of the
 per-file flags, as `doOpen` opens it with its defaults. Tests: npp_core's
 `app_and_window_flags_are_read`, `position_lands_on_a_character`,
 `position_counts_the_code_page_bytes`, `loading_time_lists_each_phase_and_the_total`,
 `the_export_is_notepad_plus_plus_json`, `command_line_help_is_notepad_plus_plus_usage`; the
 app's `launch_flags` tests (among them
-`line_and_column_go_to_the_launch_file_once_it_has_loaded` and
-`position_counts_an_ansi_documents_own_bytes`),
+`line_and_column_go_to_the_launch_file_once_it_has_loaded`,
+`position_counts_an_ansi_documents_own_bytes`, `the_flags_wait_for_a_slow_load` and
+`a_file_that_did_not_load_takes_no_flag`),
 `no_plugin_starts_no_plugin`, `the_plugin_message_reaches_plugins_at_launch_and_later`,
 `a_localization_flag_starts_with_the_shipped_file`.
 

@@ -455,7 +455,10 @@ fn payloads_hold_every_text(
 /// CFG-APPLY-1 (`Notepad_plus_Window.cpp:349-352`): with `addNewDocumentOnStartup` and
 /// `RememberLastSession` both `yes` in config.xml, a new document opens after the session, in
 /// front, whether the session was restored or not.
-pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
+///
+/// Resolves to the files of the session it restored, none when it restored none: the command
+/// line's files come after it, and `-ro` leaves those (`NppIO.cpp:317-328`).
+pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<Vec<PathBuf>> {
     let config = |entry: &str, attr: Option<&str>, cx: &App| {
         cx.try_global::<crate::preferences::Preferences>()
             .and_then(|preferences| preferences.config.value(entry, attr))
@@ -469,9 +472,9 @@ pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<(
         .into_iter()
         .find_map(|window| window.downcast::<MultiWorkspace>());
     cx.spawn(async move |cx| {
-        restoring.await;
+        let restored = restoring.await;
         let Some(window) = window.filter(|_| add_new) else {
-            return;
+            return restored;
         };
         // `IDM_FILE_NEW`.
         let creating = window.update(cx, |multi, window, cx| {
@@ -484,26 +487,27 @@ pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<(
         {
             log::error!("the new document at launch: {error:#}");
         }
+        restored
     })
 }
 
-fn restore_documents(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
+fn restore_documents(keep_active: bool, shift: bool, cx: &mut App) -> Task<Vec<PathBuf>> {
     let mode = mode(cx);
     let Some(lifecycle) = cx
         .try_global::<GlobalLifecycle>()
         .map(|global| global.0.clone())
     else {
-        return Task::ready(());
+        return Task::ready(Vec::new());
     };
     if !mode.remember {
-        return Task::ready(());
+        return Task::ready(Vec::new());
     }
     let Some(window) = cx
         .windows()
         .into_iter()
         .find_map(|window| window.downcast::<MultiWorkspace>())
     else {
-        return Task::ready(());
+        return Task::ready(Vec::new());
     };
     cx.spawn(async move |cx| {
         let disk = lifecycle.clone();
@@ -536,7 +540,7 @@ fn restore_documents(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
             };
             if !reopen {
                 lifecycle.skip_sessions();
-                return;
+                return Vec::new();
             }
         }
         let disk = lifecycle.clone();
@@ -546,7 +550,8 @@ fn restore_documents(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
         {
             log::error!("the launch marker: {error}");
         }
-        let clean = restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await;
+        let (clean, restored) =
+            restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await;
         // `Notepad_plus_Window.cpp:436-441`: in snapshot mode every file is checked once.
         if mode.snapshot {
             cx.update(crate::documents::external_change::check_all);
@@ -554,7 +559,7 @@ fn restore_documents(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
         if !clean {
             // The next launch asks again.
             log::error!("the last session did not load cleanly; the launch marker stays");
-            return;
+            return restored;
         }
         let disk = lifecycle.clone();
         if let Err(error) = cx
@@ -563,18 +568,19 @@ fn restore_documents(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
         {
             log::error!("the launch marker: {error}");
         }
+        restored
     })
 }
 
 /// The last session, read and opened in `window`; whether every document of it loaded without
-/// an error (no session at all is a clean load).
+/// an error (no session at all is a clean load), and the files it names.
 async fn restore_session(
     lifecycle: &Arc<Lifecycle>,
     window: gpui::WindowHandle<MultiWorkspace>,
     snapshot: bool,
     keep_active: bool,
     cx: &mut gpui::AsyncApp,
-) -> bool {
+) -> (bool, Vec<PathBuf>) {
     {
         let disk = lifecycle.clone();
         let (loaded, unreadable) = cx
@@ -599,12 +605,17 @@ async fn restore_session(
             .await;
         let session = match loaded {
             Ok(Some(loaded)) => loaded.file.session,
-            Ok(None) => return !unreadable,
+            Ok(None) => return (!unreadable, Vec::new()),
             Err(error) => {
                 log::error!("session.xml: {error}");
-                return false;
+                return (false, Vec::new());
             }
         };
+        let files: Vec<PathBuf> = [&session.main_view, &session.sub_view]
+            .into_iter()
+            .flat_map(|view| &view.files)
+            .map(|file| PathBuf::from(&file.file_name))
+            .collect();
         let restore = Restore {
             payloads: snapshot.then(|| lifecycle.clone()),
             keep_active,
@@ -616,13 +627,13 @@ async fn restore_session(
                 open_session(session, workspace, restore, cx).await
             })
         }) else {
-            return false;
+            return (false, Vec::new());
         };
         match opening.await {
-            Ok(clean) => clean && !unreadable,
+            Ok(clean) => (clean && !unreadable, files),
             Err(error) => {
                 log::error!("restoring the last session: {error:#}");
-                false
+                (false, files)
             }
         }
     }

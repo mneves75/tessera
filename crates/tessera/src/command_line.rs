@@ -149,8 +149,35 @@ pub(crate) fn tabs(line: &CommandLine, named: &[PathBuf]) -> Vec<PathBuf> {
 /// Workspace from scratch with the folders named (`launchFileBrowser(fns, "", true)`,
 /// `Notepad_plus_Window.cpp:330-336`); otherwise the named files take what [`Each`] holds. The
 /// caller waits for them to open first, as `loadCommandlineParams` opens each before it applies
-/// anything to it.
-pub(crate) fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut App) {
+/// anything to it: `opened` are the documents the window's open gave, and `-ro` leaves those of
+/// a file in `session`, the session the launch restored, as the session loads first
+/// (`Notepad_plus_Window.cpp:188, 326`) and `doOpen` returns a file found open before it sets
+/// read-only (`NppIO.cpp:317-328`, `:478-479`).
+pub(crate) fn after_launch(
+    line: &CommandLine,
+    named: &[PathBuf],
+    opened: &[gpui::Entity<Editor>],
+    session: &[PathBuf],
+    cx: &mut App,
+) {
+    let restored = |editor: &gpui::Entity<Editor>, cx: &App| {
+        editor
+            .read(cx)
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .and_then(|buffer| Some(buffer.read(cx).file()?.as_local()?.abs_path(cx)))
+            .is_some_and(|path| {
+                session.iter().any(|file| {
+                    *file == path || std::fs::canonicalize(file).ok() == Some(path.clone())
+                })
+            })
+    };
+    let fresh: Vec<gpui::Entity<Editor>> = opened
+        .iter()
+        .filter(|editor| !restored(editor, cx))
+        .cloned()
+        .collect();
     let Some(window) = cx
         .windows()
         .into_iter()
@@ -186,7 +213,7 @@ pub(crate) fn after_launch(line: &CommandLine, named: &[PathBuf], cx: &mut App) 
                     position: line.position,
                     monitor: line.monitor,
                 };
-                each.apply(&named, None, workspace, window, cx);
+                each.apply(&named, Some(&fresh), workspace, window, cx);
             }
         })
     });
@@ -422,7 +449,7 @@ mod tests {
             open_folders_as_workspace: true,
             ..CommandLine::default()
         };
-        cx.update(|cx| super::after_launch(&line, std::slice::from_ref(&root), cx));
+        cx.update(|cx| super::after_launch(&line, std::slice::from_ref(&root), &[], &[], cx));
         cx.run_until_parked();
         let (launched, roots) = window
             .read_with(cx, |multi: &MultiWorkspace, cx| {

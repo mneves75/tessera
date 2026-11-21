@@ -21,11 +21,6 @@ pub(crate) struct Launch {
 
 impl Global for Launch {}
 
-/// How long the launch waits for the command line's files to open before acting on the front
-/// document anyway.
-const OPEN_LIMIT: Duration = Duration::from_secs(10);
-const OPEN_POLL: Duration = Duration::from_millis(25);
-
 /// Keeps `line` for the run (called before the first window, the plugins and the localization).
 pub(crate) fn init(line: &CommandLine, started: Instant, cx: &mut App) {
     cx.set_global(Launch {
@@ -54,11 +49,14 @@ pub(crate) fn launch_plugin_message(cx: &App) -> Option<String> {
 }
 
 /// Applies the flags that act on the first window, `opened` being when it came up and
-/// `restored` when its session was restored.
+/// `restored` when its session was restored, `files` the documents its files opened as and
+/// `session` the files its session restored.
 pub(crate) async fn after_launch(
     opened: Instant,
     restored: Instant,
     named: Vec<PathBuf>,
+    files: futures::channel::oneshot::Receiver<Vec<gpui::Entity<Editor>>>,
+    session: Vec<PathBuf>,
     cx: &mut AsyncApp,
 ) {
     let Some((line, started)) = cx.update(|cx| {
@@ -77,12 +75,13 @@ pub(crate) async fn after_launch(
             workspace.update(cx, |workspace, cx| apply(&line, workspace, window, cx));
         })
         .ok();
-    // `loadCommandlineParams` (`Notepad_plus_Window.cpp:323-327`) opens each file before it
-    // applies `-n`, `-c`, `-p`, `-l`, `-udl=` and `-monitor` to it, and the loading time counts
-    // that opening; the first window here opens its files after it comes up (VIEW-OPEN-1).
-    let tabs = crate::command_line::tabs(&line, &named);
-    wait_for_files(&tabs, front, cx).await;
-    cx.update(|cx| crate::command_line::after_launch(&line, &named, cx));
+    // `loadCommandlineParams` (`Notepad_plus_Window.cpp:323-327`, `Notepad_plus.cpp:7141-7146`)
+    // opens each file before it applies `-ro`, `-n`, `-c`, `-p`, `-l`, `-udl=` and `-monitor` to
+    // it, and skips one it could not open; the loading time counts that opening. The first window
+    // here opens its files after it comes up (VIEW-OPEN-1): the flags wait for every load to
+    // finish, however long, and take the documents the loads gave.
+    let editors = files.await.unwrap_or_default();
+    cx.update(|cx| crate::command_line::after_launch(&line, &named, &editors, &session, cx));
     // Notepad_plus_Window.cpp:361-416: the quote, once the plugins are told the app is ready.
     super::quote::start(&line, front, cx);
     let handled = Instant::now();
@@ -302,39 +301,6 @@ fn front_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
         .find_map(|window| window.downcast::<MultiWorkspace>())
 }
 
-/// Waits until each of `files` that is a file on disk is open in `window`, up to [`OPEN_LIMIT`]:
-/// the first window opens them after it comes up (VIEW-OPEN-1).
-async fn wait_for_files(
-    files: &[PathBuf],
-    window: WindowHandle<MultiWorkspace>,
-    cx: &mut AsyncApp,
-) {
-    let wanted: Vec<PathBuf> = files
-        .iter()
-        .filter_map(|file| std::fs::canonicalize(file).ok())
-        .filter(|path| path.is_file())
-        .collect();
-    let deadline = Instant::now() + OPEN_LIMIT;
-    while Instant::now() < deadline {
-        let open = window
-            .read_with(cx, |multi, cx| {
-                let open: Vec<PathBuf> = multi
-                    .workspace()
-                    .read(cx)
-                    .items_of_type::<Editor>(cx)
-                    .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-                    .filter_map(|buffer| Some(buffer.read(cx).file()?.as_local()?.abs_path(cx)))
-                    .collect();
-                wanted.iter().all(|path| open.contains(path))
-            })
-            .unwrap_or(true);
-        if open {
-            return;
-        }
-        cx.background_executor().timer(OPEN_POLL).await;
-    }
-}
-
 /// `-p` (`Notepad_plus.cpp:7160-7169`): the caret goes to the byte offset of the document as
 /// Notepad++ holds it, its own line endings counted, on the character start at or after it.
 /// A later launch's `-p` reaches a running app through `tessera-cli` (`COPYDATA_PARAMS`,
@@ -431,8 +397,9 @@ mod tests {
         let (window, _) = window_with_files(cx, &[("a.txt", "a")]).await;
         let now = std::time::Instant::now();
         cx.update(|cx| super::init(&line(&["-loadingTime", "--help"]), now, cx));
-        let launched =
-            cx.spawn(async move |mut cx| super::after_launch(now, now, Vec::new(), &mut cx).await);
+        let launched = cx.spawn(async move |mut cx| {
+            super::after_launch(now, now, Vec::new(), no_files(), Vec::new(), &mut cx).await
+        });
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         let (title, detail) = cx.pending_prompt().expect("the loading times");
@@ -463,8 +430,9 @@ mod tests {
         let now = std::time::Instant::now();
         let file = path.to_string_lossy().into_owned();
         cx.update(|cx| super::init(&line(&["-export=functionList", &file]), now, cx));
-        let launched =
-            cx.spawn(async move |mut cx| super::after_launch(now, now, Vec::new(), &mut cx).await);
+        let launched = cx.spawn(async move |mut cx| {
+            super::after_launch(now, now, Vec::new(), no_files(), Vec::new(), &mut cx).await
+        });
         for _ in 0..500 {
             cx.run_until_parked();
             if launched.is_ready() {
@@ -489,8 +457,9 @@ mod tests {
         let now = std::time::Instant::now();
         let file = path.to_string_lossy().into_owned();
         cx.update(|cx| super::init(&line(&["-quickPrint", &file]), now, cx));
-        let launched =
-            cx.spawn(async move |mut cx| super::after_launch(now, now, Vec::new(), &mut cx).await);
+        let launched = cx.spawn(async move |mut cx| {
+            super::after_launch(now, now, Vec::new(), no_files(), Vec::new(), &mut cx).await
+        });
         for _ in 0..500 {
             cx.run_until_parked();
             if launched.is_ready() {
@@ -550,6 +519,39 @@ mod tests {
         );
     }
 
+    /// A launch whose window opens no file.
+    fn no_files() -> futures::channel::oneshot::Receiver<Vec<gpui::Entity<editor::Editor>>> {
+        futures::channel::oneshot::channel().1
+    }
+
+    /// The launch's own files: `paths` opened in `window` as the first window opens them
+    /// (`open_paths`, VIEW-OPEN-1), their documents sent once every load has finished.
+    fn open_files(
+        paths: Vec<std::path::PathBuf>,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> futures::channel::oneshot::Receiver<Vec<gpui::Entity<editor::Editor>>> {
+        let (files_tx, files) = futures::channel::oneshot::channel();
+        let opening = window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    workspace.open_paths(paths, Default::default(), None, window, cx)
+                })
+            })
+            .expect("window");
+        cx.spawn(async move |cx| {
+            let mut editors = Vec::new();
+            for item in opening.await.into_iter().flatten().flatten() {
+                if let Some(editor) = cx.update(|cx| item.act_as::<editor::Editor>(cx)) {
+                    editors.push(editor);
+                }
+            }
+            files_tx.send(editors).ok();
+        })
+        .detach();
+        files
+    }
+
     /// Runs the launch's flags while the launch's own file, `path`, is still being opened, as
     /// the first window opens its files after it comes up (VIEW-OPEN-1), and returns once done.
     async fn launch_while_opening(
@@ -563,26 +565,16 @@ mod tests {
         let mut all: Vec<&str> = args.to_vec();
         all.push(&file);
         cx.update(|cx| super::init(&line(&all), now, cx));
-        let target = path.to_path_buf();
-        window
-            .update(cx, |multi, window, cx| {
-                multi.workspace().update(cx, |workspace, cx| {
-                    workspace
-                        .open_abs_path(target, Default::default(), window, cx)
-                        .detach()
-                })
-            })
-            .expect("window");
+        let files = open_files(vec![path.to_path_buf()], window, cx);
         let named = vec![path.to_path_buf()];
-        let launched =
-            cx.spawn(async move |mut cx| super::after_launch(now, now, named, &mut cx).await);
+        let launched = cx.spawn(async move |mut cx| {
+            super::after_launch(now, now, named, files, Vec::new(), &mut cx).await
+        });
         for _ in 0..500 {
             cx.run_until_parked();
             if launched.is_ready() {
                 break;
             }
-            // The wait for the file polls on the executor's clock.
-            cx.executor().advance_clock(super::OPEN_POLL);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(launched.is_ready());
@@ -679,6 +671,165 @@ mod tests {
         assert_eq!(capability, Some(language::Capability::Read));
         let other = other.read_with(cx, |buffer, _| buffer.capability());
         assert_eq!(other, language::Capability::ReadWrite);
+    }
+
+    /// The capability of the document of `path` in `window`.
+    fn capability_of(
+        path: &std::path::Path,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> Option<language::Capability> {
+        window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .items_of_type::<editor::Editor>(cx)
+                    .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                    .find(|buffer| {
+                        buffer
+                            .read(cx)
+                            .file()
+                            .and_then(|file| file.as_local())
+                            .is_some_and(|file| file.abs_path(cx) == path)
+                    })
+                    .map(|buffer| buffer.read(cx).capability())
+            })
+            .expect("window")
+    }
+
+    /// `-ro` (`doOpen`, `NppIO.cpp:317-328` before `:478-479`): the session loads before the
+    /// command line's files (`Notepad_plus_Window.cpp:188, 326`), so a file it restored is found
+    /// open and keeps its state; another file the command line names opens read-only.
+    #[gpui::test]
+    async fn read_only_leaves_a_document_the_session_restored(cx: &mut TestAppContext) {
+        let (folder, restored, window, _) =
+            crate::tests::one_document("restored.txt", b"x\n", cx).await;
+        let fresh = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("fresh.txt");
+        std::fs::write(&fresh, b"y\n").expect("the launch's file");
+        let now = std::time::Instant::now();
+        let (restored_arg, fresh_arg) = (
+            restored.to_string_lossy().into_owned(),
+            fresh.to_string_lossy().into_owned(),
+        );
+        cx.update(|cx| super::init(&line(&["-ro", &restored_arg, &fresh_arg]), now, cx));
+        let named = vec![restored.clone(), fresh.clone()];
+        let files = open_files(named.clone(), window, cx);
+        let session = vec![restored.clone()];
+        let launched = cx.spawn(async move |mut cx| {
+            super::after_launch(now, now, named, files, session, &mut cx).await
+        });
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if launched.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(launched.is_ready());
+        assert_eq!(
+            capability_of(&restored, window, cx),
+            Some(language::Capability::ReadWrite),
+            "the session's document keeps its state"
+        );
+        assert_eq!(
+            capability_of(&fresh, window, cx),
+            Some(language::Capability::Read)
+        );
+    }
+
+    /// `loadCommandlineParams` (`Notepad_plus.cpp:7141-7146`) applies each file's flags once
+    /// `doOpen` has loaded it, however long that takes, and skips a file it could not open
+    /// (`bufID == BUFFER_INVALID`): no limit, and no flag lands on another document.
+    #[gpui::test]
+    async fn the_flags_wait_for_a_slow_load(cx: &mut TestAppContext) {
+        let (folder, _other, window, other) =
+            crate::tests::one_document("other.txt", b"1\n2\n3\n", cx).await;
+        let path = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("slow.txt");
+        std::fs::write(&path, b"1\n2\n3\n").expect("the launch's file");
+        let now = std::time::Instant::now();
+        let arg = path.to_string_lossy().into_owned();
+        cx.update(|cx| super::init(&line(&["-n3", "-ro", &arg]), now, cx));
+        let (files_tx, files) = futures::channel::oneshot::channel();
+        let named = vec![path.clone()];
+        let launched = cx.spawn(async move |mut cx| {
+            super::after_launch(now, now, named, files, Vec::new(), &mut cx).await
+        });
+        // The load takes longer than any limit the launch could set.
+        for _ in 0..30 {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+        }
+        assert!(!launched.is_ready(), "the flags wait for the load");
+        let mut opened = open_files(vec![path.clone()], window, cx);
+        let editors = loop {
+            cx.run_until_parked();
+            if let Some(editors) = futures::FutureExt::now_or_never(&mut opened) {
+                break editors.expect("opened");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        files_tx.send(editors).ok();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if launched.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(launched.is_ready());
+        assert_eq!(caret_of(&path, window, cx), (2, 0), "-n once it loaded");
+        assert_eq!(
+            capability_of(&path, window, cx),
+            Some(language::Capability::Read)
+        );
+        assert_eq!(
+            other.read_with(cx, |buffer, _| buffer.capability()),
+            language::Capability::ReadWrite
+        );
+    }
+
+    /// A file the launch named that did not load takes no flag, and the launch goes on.
+    #[gpui::test]
+    async fn a_file_that_did_not_load_takes_no_flag(cx: &mut TestAppContext) {
+        let (folder, other_path, window, other) =
+            crate::tests::one_document("other.txt", b"1\n2\n3\n", cx).await;
+        let gone = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("gone.txt");
+        let now = std::time::Instant::now();
+        let arg = gone.to_string_lossy().into_owned();
+        cx.update(|cx| super::init(&line(&["-n3", "-ro", &arg]), now, cx));
+        let (files_tx, files) = futures::channel::oneshot::channel();
+        files_tx.send(Vec::new()).ok();
+        let named = vec![gone];
+        let launched = cx.spawn(async move |mut cx| {
+            super::after_launch(now, now, named, files, Vec::new(), &mut cx).await
+        });
+        for _ in 0..50 {
+            cx.run_until_parked();
+            if launched.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(launched.is_ready(), "nothing to wait for");
+        assert_eq!(caret_of(&other_path, window, cx), (0, 0));
+        assert_eq!(
+            other.read_with(cx, |buffer, _| buffer.capability()),
+            language::Capability::ReadWrite
+        );
     }
 
     /// `-p` in an ANSI document (`Notepad_plus.cpp:7160-7169`) counts its code page's bytes, as
