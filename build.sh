@@ -11,6 +11,7 @@
 # TESSERA_SIGN_IDENTITY names a signing identity; with it the bundle gets the hardened runtime and a
 # secure timestamp (ADR 0010). Without it the signature is ad hoc.
 # TESSERA_BUILD_ROOT names the build root; it defaults to ~/Library/Developer/Tessera.
+# CARGO_TARGET_DIR can point at an existing Cargo cache when the bundle needs a separate root.
 set -euo pipefail
 
 if [[ -z "${HOME:-}" || ! -d "$HOME" ]]; then
@@ -48,7 +49,7 @@ fi
 
 repo="${0:A:h}"
 root="${TESSERA_BUILD_ROOT:-$HOME/Library/Developer/Tessera}"
-export CARGO_TARGET_DIR="$root/cargo-target"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 source "$repo/tools/pinned_toolchain.zsh"
 cd "$repo"
 
@@ -58,6 +59,22 @@ else
 	rustup run "$toolchain" cargo build --locked -p tessera -p tessera_cli
 fi
 binary="$CARGO_TARGET_DIR/$profile/tessera"
+host="$(rustc -vV | sed -n 's/^host: //p')"
+zed_assets_manifest="$(cargo metadata --locked --offline --format-version 1 --filter-platform "$host" |
+	python3 -I -c '
+import json
+import sys
+
+packages = json.load(sys.stdin)["packages"]
+for package in packages:
+    source = package["source"] or ""
+    if package["name"] == "assets" and source.startswith("git+https://github.com/zed-industries/zed?"):
+        print(package["manifest_path"])
+        break
+else:
+    sys.exit("build.sh: the pinned Zed assets package is missing")
+')"
+lilex="${zed_assets_manifest:h:h:h}/assets/fonts/lilex"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 build_number="$(git rev-list --count HEAD 2>/dev/null || print 1)"
 
@@ -66,8 +83,10 @@ built="$root/app/Tessera.app"
 staging="$root/app/.Tessera.app.building.$$"
 cleanup() { rm -rf -- "$staging"; }
 trap cleanup EXIT INT TERM
-mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
+mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
 cp "$binary" "$staging/Contents/MacOS/Tessera"
+# GPUI embeds Lilex for drawing. AppKit discovers the same faces through ATSApplicationFontsPath.
+cp "$lilex"/Lilex-{Regular,Bold,Italic,BoldItalic}.ttf "$lilex/OFL.txt" "$staging/Contents/Resources/Fonts/"
 # The agent CLI (ADR 0021) and its man page; Tessera › Install Command Line Tool… links it as
 # `tessera` where the user picks (MAC-CLI-1).
 cp "$CARGO_TARGET_DIR/$profile/tessera-cli" "$staging/Contents/MacOS/tessera-cli"

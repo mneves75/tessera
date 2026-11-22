@@ -17,7 +17,8 @@ writers are `createXmlTreeFromGUIParams` (`:7624-8298`), `writeScintillaParams` 
   (`safe_save::settings::Root`, [03-editing.md](../03-editing.md), "The settings door").
 - A missing file: Notepad++ copies `config.model.xml` from its program folder
   (`:1500-1504`), but v8.9.9 ships no such file, so it starts from `NppGUI`'s member defaults
-  (`P/Parameters.h:719-971`) and writes the file at exit. Tessera starts from the same defaults.
+  (`P/Parameters.h:719-971`) and writes the file at exit. Tessera's default appearance follows
+  macOS (STYLE-APPEAR-2 in [stylers.md](stylers.md)).
 - A file that does not load (malformed XML, not UTF-8, over the bounds below, no
   `<NotepadPlus>`): Notepad++ keeps the defaults and says nothing (`:1508-1513`), then its exit
   write replaces the file. Tessera keeps the defaults, shows a notice naming the file and the

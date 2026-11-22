@@ -9888,6 +9888,21 @@ impl Editor {
         cx.notify();
     }
 
+    pub fn highlight_text_with_font_family(
+        &mut self,
+        key: HighlightKey,
+        ranges: Vec<Range<Anchor>>,
+        style: HighlightStyle,
+        family: gpui::SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.display_map.update(cx, |map, cx| {
+            map.highlight_text(key, ranges, style, false, cx);
+            map.set_text_highlight_family(key, family);
+        });
+        cx.notify();
+    }
+
     pub fn highlight_text(
         &mut self,
         key: HighlightKey,

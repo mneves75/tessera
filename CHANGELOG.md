@@ -10,6 +10,15 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 - Preferences can switch between Light mode, Dark mode, and Follow macOS.
 - Style Configurator and Preferences fit smaller windows in Light and Dark Mode. Their content
   scrolls while the actions stay visible.
+- Style Configurator opens the macOS Fonts and Colors panels. Font and color changes preview
+  immediately. Save & Close writes the changes to the selected XML theme, and Cancel restores
+  the saved styles.
+- Choose a theme from Style Configurator, with a save or discard choice for pending edits.
+  Default extensions and keywords are visible alongside user extensions and keywords.
+- Style Configurator links to the matching Preferences page and keeps pending style edits on
+  return. Its Transparency control adjusts the popup independently of the editor.
+- The default palette follows macOS with Zed's One Light and One Dark. Imported Notepad++ theme
+  colors and explicit appearance choices still apply.
 
 ## 0.4.0 — 2026-11-21
 

@@ -25,6 +25,8 @@
 	<string>12.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
+	<key>ATSApplicationFontsPath</key>
+	<string>Fonts</string>
 	<!-- VIEW-OPEN-1: Tessera opens any file from Finder's Open With and from the Dock, and is the
 	     default for none (role Editor, rank Alternate). -->
 	<key>CFBundleDocumentTypes</key>

@@ -7532,6 +7532,7 @@ impl LineWithInvisibles {
         for highlighted_chunk in chunks.chain([HighlightedChunk {
             text: "\n",
             style: None,
+            font_family: None,
             diagnostic_underline_severity: None,
             is_tab: false,
             is_inlay: false,
@@ -7616,14 +7617,10 @@ impl LineWithInvisibles {
                             Cow::Borrowed(text_style)
                         };
 
-                        let run = TextRun {
-                            len: x.len(),
-                            font: text_style.font(),
-                            color: text_style.color,
-                            background_color: text_style.background_color,
-                            underline: text_style.underline,
-                            strikethrough: text_style.strikethrough,
-                        };
+                        let mut run = text_style.to_run(x.len());
+                        if let Some(family) = &highlighted_chunk.font_family {
+                            run.font.family = family.clone();
+                        }
 
                         let line_layout = window
                             .text_system()
@@ -7705,14 +7702,11 @@ impl LineWithInvisibles {
                             continue;
                         }
 
-                        styles.push(TextRun {
-                            len: line_chunk.len(),
-                            font: text_style.font(),
-                            color: text_style.color,
-                            background_color: text_style.background_color,
-                            underline: text_style.underline,
-                            strikethrough: text_style.strikethrough,
-                        });
+                        let mut run = text_style.to_run(line_chunk.len());
+                        if let Some(family) = &highlighted_chunk.font_family {
+                            run.font.family = family.clone();
+                        }
+                        styles.push(run);
 
                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
                             diagnostic_underline_severity_ranges.push((
@@ -13355,6 +13349,7 @@ mod tests {
                 let chunks = std::iter::once(HighlightedChunk {
                     text: "\u{00a0}",
                     style: None,
+                    font_family: None,
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay: false,
@@ -13363,6 +13358,7 @@ mod tests {
                 .chain(std::iter::once(HighlightedChunk {
                     text: "abcdefghi",
                     style: None,
+                    font_family: None,
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay: false,
@@ -13372,6 +13368,7 @@ mod tests {
                     std::iter::repeat_with(|| HighlightedChunk {
                         text: "\u{00a0}",
                         style: None,
+                        font_family: None,
                         diagnostic_underline_severity: None,
                         is_tab: false,
                         is_inlay: false,

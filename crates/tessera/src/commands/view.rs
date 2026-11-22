@@ -1025,8 +1025,8 @@ mod tests {
     /// narrow the text: a long wrapped line takes more rows with either.
     #[gpui::test]
     async fn padding_narrows_the_text(cx: &mut TestAppContext) {
-        // Long enough that a few characters fewer per row add rows.
-        let long = "word ".repeat(2000);
+        // The 30-pixel margin must cross a word boundary at the default font size.
+        let long = "x ".repeat(5000);
         let (_folder, _path, window, _) =
             crate::tests::one_document("pad.txt", long.as_bytes(), cx).await;
         let workspace = window

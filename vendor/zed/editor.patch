@@ -1,8 +1,15 @@
 diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
-index 39b941f..5586253 100644
 --- a/src/display_map/inlay_map.rs
 +++ b/src/display_map/inlay_map.rs
-@@ -25,10 +25,22 @@ use std::{
+@@ -10,6 +10,7 @@
+     inlays::{Inlay, InlayContent},
+ };
+ use collections::BTreeSet;
++use gpui::SharedString;
+ use language::{Chunk, Edit, LanguageAwareStyling, Point, TextSummary};
+ use multi_buffer::{
+     Anchor, MBTextSummary, MultiBufferOffset, MultiBufferRow, MultiBufferRows, MultiBufferSnapshot,
+@@ -25,9 +26,21 @@
  };
  use sum_tree::{Bias, Cursor, Dimensions, SumTree};
  use text::{ChunkBitmaps, Patch};
@@ -12,7 +19,7 @@ index 39b941f..5586253 100644
 +};
  
  use super::{Highlights, custom_highlights::CustomHighlightsChunks, fold_map::ChunkRendererId};
- 
++
 +/// Tessera: how a REPL-result inlay (Tessera's line-end marks) is drawn: in a rounded box or as
 +/// plain text, in `colour` (the box's, or the text's when plain) instead of the theme's.
 +#[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -22,11 +29,53 @@ index 39b941f..5586253 100644
 +}
 +
 +impl gpui::Global for EolMarkLook {}
-+
+ 
  /// Decides where the [`Inlay`]s should be displayed.
  ///
- /// See the [`display_map` module documentation](crate::display_map) for more information.
-@@ -346,11 +358,34 @@ impl<'a> Iterator for InlayChunks<'a> {
+@@ -227,7 +240,7 @@
+ pub struct InlayChunks<'a> {
+     transforms: Cursor<'a, 'static, Transform, Dimensions<InlayOffset, MultiBufferOffset>>,
+     buffer_chunks: CustomHighlightsChunks<'a>,
+-    buffer_chunk: Option<Chunk<'a>>,
++    buffer_chunk: Option<(Chunk<'a>, Option<SharedString>)>,
+     inlay_chunks: Option<text::ChunkWithBitmaps<'a>>,
+     /// text, char bitmap, tabs bitmap
+     inlay_chunk: Option<ChunkBitmaps<'a>>,
+@@ -241,6 +254,7 @@
+ #[derive(Clone)]
+ pub struct InlayChunk<'a> {
+     pub chunk: Chunk<'a>,
++    pub font_family: Option<SharedString>,
+     /// Whether the inlay should be customly rendered.
+     pub renderer: Option<ChunkRenderer>,
+ }
+@@ -275,12 +289,13 @@
+ 
+         let chunk = match self.transforms.item()? {
+             Transform::Isomorphic(_) => {
+-                let chunk = self
++                let current = self
+                     .buffer_chunk
+                     .get_or_insert_with(|| self.buffer_chunks.next().unwrap());
+-                if chunk.text.is_empty() {
+-                    *chunk = self.buffer_chunks.next().unwrap();
+-                }
++                if current.0.text.is_empty() {
++                    *current = self.buffer_chunks.next().unwrap();
++                }
++                let (chunk, font_family) = current;
+ 
+                 let desired_bytes = self.transforms.end().0.0 - self.output_offset.0;
+ 
+@@ -319,6 +334,7 @@
+                         newlines,
+                         ..chunk.clone()
+                     },
++                    font_family: font_family.clone(),
+                     renderer: None,
+                 }
+             }
+@@ -346,11 +362,34 @@
                      InlayId::Hint(_) => self.highlight_styles.inlay_hint,
                      InlayId::DebuggerValue(_) => self.highlight_styles.inlay_hint,
                      InlayId::ReplResult(_) => {
@@ -62,7 +111,7 @@ index 39b941f..5586253 100644
                                  div()
                                      .flex()
                                      .flex_row()
-@@ -358,12 +393,10 @@ impl<'a> Iterator for InlayChunks<'a> {
+@@ -358,12 +397,10 @@
                                      .child(div().w_4())
                                      .child(
                                          div()
@@ -79,6 +128,38 @@ index 39b941f..5586253 100644
                                      )
                                      .into_any_element()
                              }),
+@@ -480,6 +517,7 @@
+                         is_inlay: true,
+                         ..Chunk::default()
+                     },
++                    font_family: None,
+                     renderer,
+                 }
+             }
+@@ -1262,6 +1300,7 @@
+             buffer_range,
+             language_aware,
+             highlights.text_highlights,
++            highlights.text_highlight_families,
+             highlights.semantic_token_highlights,
+             &self.buffer,
+         );
+@@ -2546,6 +2585,7 @@
+ 
+         let highlights = crate::display_map::Highlights {
+             text_highlights: None,
++            text_highlight_families: None,
+             inlay_highlights: Some(&inlay_highlights),
+             semantic_token_highlights: None,
+             styles: crate::display_map::HighlightStyles::default(),
+@@ -2665,6 +2705,7 @@
+ 
+             let highlights = crate::display_map::Highlights {
+                 text_highlights: None,
++                text_highlight_families: None,
+                 inlay_highlights: Some(&inlay_highlights),
+                 semantic_token_highlights: None,
+                 styles: crate::display_map::HighlightStyles::default(),
 diff --git a/src/display_map/invisibles.rs b/src/display_map/invisibles.rs
 index 23fe79b..e9d4760 100644
 --- a/src/display_map/invisibles.rs
@@ -234,10 +315,9 @@ index b7501ac..e2a4351 100644
          Some(width)
      }
 diff --git a/src/display_map.rs b/src/display_map.rs
-index f4e652c..e990c61 100644
 --- a/src/display_map.rs
 +++ b/src/display_map.rs
-@@ -88,9 +88,12 @@ pub use crease_map::*;
+@@ -88,9 +88,12 @@
  pub use fold_map::{
      ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
  };
@@ -252,7 +332,113 @@ index f4e652c..e990c61 100644
  pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
  
  use collections::{HashMap, HashSet, IndexSet};
-@@ -1443,7 +1446,9 @@ impl<'a> HighlightedChunk<'a> {
+@@ -197,6 +200,7 @@
+ }
+ 
+ type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
++type TextHighlightFamilies = Arc<HashMap<HighlightKey, SharedString>>;
+ type SemanticTokensHighlights =
+     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
+ type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
+@@ -230,6 +234,7 @@
+     block_map: BlockMap,
+     /// Regions of text that should be highlighted.
+     text_highlights: TextHighlights,
++    text_highlight_families: TextHighlightFamilies,
+     /// Regions of inlays that should be highlighted.
+     inlay_highlights: InlayHighlights,
+     /// The semantic tokens from the language server.
+@@ -407,6 +412,7 @@
+             fold_placeholder,
+             diagnostics_max_severity,
+             text_highlights: Default::default(),
++            text_highlight_families: Default::default(),
+             inlay_highlights: Default::default(),
+             semantic_token_highlights: Default::default(),
+             clip_at_line_ends: false,
+@@ -661,6 +667,7 @@
+             diagnostics_max_severity: self.diagnostics_max_severity,
+             crease_snapshot: self.crease_map.snapshot(),
+             text_highlights: self.text_highlights.clone(),
++            text_highlight_families: self.text_highlight_families.clone(),
+             inlay_highlights: self.inlay_highlights.clone(),
+             semantic_token_highlights: self.semantic_token_highlights.clone(),
+             clip_at_line_ends: self.clip_at_line_ends,
+@@ -685,6 +692,7 @@
+             diagnostics_max_severity: self.diagnostics_max_severity,
+             crease_snapshot: self.crease_map.snapshot(),
+             text_highlights: self.text_highlights.clone(),
++            text_highlight_families: self.text_highlight_families.clone(),
+             inlay_highlights: self.inlay_highlights.clone(),
+             semantic_token_highlights: self.semantic_token_highlights.clone(),
+             clip_at_line_ends: self.clip_at_line_ends,
+@@ -1145,6 +1153,9 @@
+         merge: bool,
+         cx: &App,
+     ) {
++        if self.text_highlight_families.contains_key(&key) {
++            Arc::make_mut(&mut self.text_highlight_families).remove(&key);
++        }
+         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+         match Arc::make_mut(&mut self.text_highlights).entry(key) {
+             Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
+@@ -1174,6 +1185,10 @@
+         }
+     }
+ 
++    pub(crate) fn set_text_highlight_family(&mut self, key: HighlightKey, family: SharedString) {
++        Arc::make_mut(&mut self.text_highlight_families).insert(key, family);
++    }
++
+     #[instrument(skip_all)]
+     pub(crate) fn highlight_inlays(
+         &mut self,
+@@ -1218,6 +1233,9 @@
+     }
+ 
+     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
++        if self.text_highlight_families.contains_key(&key) {
++            Arc::make_mut(&mut self.text_highlight_families).remove(&key);
++        }
+         let mut cleared = Arc::make_mut(&mut self.text_highlights)
+             .remove(&key)
+             .is_some();
+@@ -1232,6 +1250,10 @@
+             cleared |= b;
+             b
+         });
++        if !self.text_highlight_families.is_empty() {
++            Arc::make_mut(&mut self.text_highlight_families)
++                .retain(|key, _| self.text_highlights.contains_key(key));
++        }
+         self.inlay_highlights.retain(|k, _| {
+             let b = !f(k);
+             cleared |= b;
+@@ -1390,6 +1412,7 @@
+ #[derive(Debug, Default)]
+ pub(crate) struct Highlights<'a> {
+     pub text_highlights: Option<&'a TextHighlights>,
++    pub text_highlight_families: Option<&'a TextHighlightFamilies>,
+     pub inlay_highlights: Option<&'a InlayHighlights>,
+     pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+     pub styles: HighlightStyles,
+@@ -1416,6 +1439,7 @@
+ pub struct HighlightedChunk<'a> {
+     pub text: &'a str,
+     pub style: Option<HighlightStyle>,
++    pub font_family: Option<SharedString>,
+     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
+     pub is_tab: bool,
+     pub is_inlay: bool,
+@@ -1430,6 +1454,7 @@
+     ) -> impl Iterator<Item = Self> + 'a {
+         let mut text = self.text;
+         let style = self.style;
++        let font_family = self.font_family;
+         let diagnostic_underline_severity = self.diagnostic_underline_severity;
+         let is_tab = self.is_tab;
+         let renderer = self.replacement;
+@@ -1443,7 +1468,9 @@
                      continue;
                  }
                  let ch_end = offset + ch.len_utf8();
@@ -263,7 +449,15 @@ index f4e652c..e990c61 100644
                      continue;
                  }
                  if offset > 0 {
-@@ -1460,10 +1465,11 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1452,6 +1479,7 @@
+                     return Some(HighlightedChunk {
+                         text: prefix,
+                         style,
++                        font_family: font_family.clone(),
+                         diagnostic_underline_severity,
+                         is_tab,
+                         is_inlay,
+@@ -1460,10 +1488,11 @@
                  }
                  let (invisible_text, suffix) = text.split_at(ch_end);
                  text = suffix;
@@ -277,11 +471,74 @@ index f4e652c..e990c61 100644
                          thickness: px(1.),
                          wavy: false,
                      }),
+@@ -1477,6 +1506,7 @@
+                 return Some(HighlightedChunk {
+                     text: invisible_text,
+                     style: Some(invisible_style),
++                    font_family: font_family.clone(),
+                     diagnostic_underline_severity: None,
+                     is_tab: false,
+                     is_inlay,
+@@ -1493,6 +1523,7 @@
+             Some(HighlightedChunk {
+                 text: remainder,
+                 style,
++                font_family: font_family.clone(),
+                 diagnostic_underline_severity,
+                 is_tab,
+                 is_inlay,
+@@ -1509,6 +1540,7 @@
+     pub crease_snapshot: CreaseSnapshot,
+     block_snapshot: BlockSnapshot,
+     text_highlights: TextHighlights,
++    text_highlight_families: TextHighlightFamilies,
+     inlay_highlights: InlayHighlights,
+     semantic_token_highlights: SemanticTokensHighlights,
+     clip_at_line_ends: bool,
+@@ -1906,6 +1938,7 @@
+             self.masked,
+             Highlights {
+                 text_highlights: Some(&self.text_highlights),
++                text_highlight_families: Some(&self.text_highlight_families),
+                 inlay_highlights: Some(&self.inlay_highlights),
+                 semantic_token_highlights: Some(&self.semantic_token_highlights),
+                 styles: highlight_styles,
+@@ -2000,6 +2033,7 @@
+                 HighlightedChunk {
+                     text: chunk.text,
+                     style,
++                    font_family: chunk.font_family,
+                     diagnostic_underline_severity: diagnostic_severity,
+                     is_tab: chunk.is_tab,
+                     is_inlay: chunk.is_inlay,
+@@ -2027,13 +2061,14 @@
+                 diagnostics: true,
+             },
+             None,
++            None,
+             Some(&self.semantic_token_highlights),
+             multibuffer,
+         );
+ 
+         let mut highlights = Vec::new();
+         let mut offset = 0usize;
+-        for chunk in chunks {
++        for (chunk, _) in chunks {
+             let chunk_len = chunk.text.len();
+             if chunk_len == 0 {
+                 continue;
+@@ -4872,6 +4907,7 @@
+         let chunk = HighlightedChunk {
+             text: pilot_emoji,
+             style: None,
++            font_family: None,
+             diagnostic_underline_severity: None,
+             is_tab: false,
+             is_inlay: false,
 diff --git a/src/editor.rs b/src/editor.rs
-index 1be08b3..7ce1f21 100644
 --- a/src/editor.rs
 +++ b/src/editor.rs
-@@ -109,9 +109,10 @@ pub use editor_settings::{
+@@ -109,9 +109,10 @@
  };
  pub use element::{
      CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
@@ -293,6 +550,28 @@ index 1be08b3..7ce1f21 100644
  pub use git::{
      DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
      HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
+@@ -9887,6 +9888,21 @@
+         cx.notify();
+     }
+ 
++    pub fn highlight_text_with_font_family(
++        &mut self,
++        key: HighlightKey,
++        ranges: Vec<Range<Anchor>>,
++        style: HighlightStyle,
++        family: gpui::SharedString,
++        cx: &mut Context<Self>,
++    ) {
++        self.display_map.update(cx, |map, cx| {
++            map.highlight_text(key, ranges, style, false, cx);
++            map.set_text_highlight_family(key, family);
++        });
++        cx.notify();
++    }
++
+     pub fn highlight_text(
+         &mut self,
+         key: HighlightKey,
 diff --git a/src/element/mouse.rs b/src/element/mouse.rs
 index 35edcc4..07f9391 100644
 --- a/src/element/mouse.rs
@@ -332,13 +611,13 @@ index 35edcc4..07f9391 100644
                  },
                  window,
 diff --git a/src/element.rs b/src/element.rs
-index 262ec45..9f5f107 100644
 --- a/src/element.rs
 +++ b/src/element.rs
-@@ -351,6 +351,29 @@ struct RenderBlocksOutput {
+@@ -350,6 +350,29 @@
+     row_block_types: HashMap<DisplayRow, bool>,
      resized_blocks: Option<HashMap<CustomBlockId, u32>>,
  }
- 
++
 +/// Tessera: paints a wrap symbol for each display row that wraps onto the next, given the row's
 +/// bounds across the text area.
 +pub struct WrapIndicator(pub Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>);
@@ -361,11 +640,10 @@ index 262ec45..9f5f107 100644
 +}
 +
 +impl gpui::Global for TextPadding {}
-+
+ 
  pub struct EditorElement {
      editor: Entity<Editor>,
-     style: EditorStyle,
-@@ -5154,7 +5177,17 @@ impl EditorElement {
+@@ -5154,7 +5177,17 @@
                                          * (end_row - start_row.0 + 1) as f32,
                                  ),
                              };
@@ -384,10 +662,11 @@ index 262ec45..9f5f107 100644
                          }
                      }
                  }
-@@ -6048,6 +6081,20 @@ impl EditorElement {
+@@ -6047,6 +6080,20 @@
+ 
          for line_element in &mut layout.line_elements {
              line_element.paint(window, cx);
-         }
++        }
 +
 +        if let Some(indicator) = cx.try_global::<WrapIndicator>().map(|hook| hook.0.clone()) {
 +            let (map, start) = (&layout.position_map, layout.visible_display_row_range.start);
@@ -401,11 +680,57 @@ index 262ec45..9f5f107 100644
 +                    indicator(Bounds::new(origin + point(px(0.), y), row_size), window, cx);
 +                }
 +            }
-+        }
+         }
      }
  
-     fn paint_lines_background(
-@@ -8610,8 +8657,14 @@ impl Element for EditorElement {
+@@ -7485,6 +7532,7 @@
+         for highlighted_chunk in chunks.chain([HighlightedChunk {
+             text: "\n",
+             style: None,
++            font_family: None,
+             diagnostic_underline_severity: None,
+             is_tab: false,
+             is_inlay: false,
+@@ -7569,14 +7617,10 @@
+                             Cow::Borrowed(text_style)
+                         };
+ 
+-                        let run = TextRun {
+-                            len: x.len(),
+-                            font: text_style.font(),
+-                            color: text_style.color,
+-                            background_color: text_style.background_color,
+-                            underline: text_style.underline,
+-                            strikethrough: text_style.strikethrough,
+-                        };
++                        let mut run = text_style.to_run(x.len());
++                        if let Some(family) = &highlighted_chunk.font_family {
++                            run.font.family = family.clone();
++                        }
+ 
+                         let line_layout = window
+                             .text_system()
+@@ -7658,14 +7702,11 @@
+                             continue;
+                         }
+ 
+-                        styles.push(TextRun {
+-                            len: line_chunk.len(),
+-                            font: text_style.font(),
+-                            color: text_style.color,
+-                            background_color: text_style.background_color,
+-                            underline: text_style.underline,
+-                            strikethrough: text_style.strikethrough,
+-                        });
++                        let mut run = text_style.to_run(line_chunk.len());
++                        if let Some(family) = &highlighted_chunk.font_family {
++                            run.font.family = family.clone();
++                        }
++                        styles.push(run);
+ 
+                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
+                             diagnostic_underline_severity_ranges.push((
+@@ -8610,8 +8651,14 @@
                      let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
                      let glyph_grid_cell = size(em_advance, line_height);
  
@@ -421,7 +746,7 @@ index 262ec45..9f5f107 100644
                      let text_width = bounds.size.width - gutter_dimensions.width;
  
                      let settings = EditorSettings::get_global(cx);
-@@ -8636,7 +8689,8 @@ impl Element for EditorElement {
+@@ -8636,7 +8683,8 @@
                      let right_margin = minimap_width + vertical_scrollbar_width;
  
                      let extended_right = 2 * em_width + right_margin;
@@ -431,6 +756,30 @@ index 262ec45..9f5f107 100644
                      let editor_margins = EditorMargins {
                          gutter: gutter_dimensions,
                          right: right_margin,
+@@ -13301,6 +13349,7 @@
+                 let chunks = std::iter::once(HighlightedChunk {
+                     text: "\u{00a0}",
+                     style: None,
++                    font_family: None,
+                     diagnostic_underline_severity: None,
+                     is_tab: false,
+                     is_inlay: false,
+@@ -13309,6 +13358,7 @@
+                 .chain(std::iter::once(HighlightedChunk {
+                     text: "abcdefghi",
+                     style: None,
++                    font_family: None,
+                     diagnostic_underline_severity: None,
+                     is_tab: false,
+                     is_inlay: false,
+@@ -13318,6 +13368,7 @@
+                     std::iter::repeat_with(|| HighlightedChunk {
+                         text: "\u{00a0}",
+                         style: None,
++                        font_family: None,
+                         diagnostic_underline_severity: None,
+                         is_tab: false,
+                         is_inlay: false,
 diff --git a/src/highlight_matching_bracket.rs b/src/highlight_matching_bracket.rs
 index ffc55b2..29e563b 100644
 --- a/src/highlight_matching_bracket.rs
@@ -518,3 +867,113 @@ index 585d959..b6c5809 100644
  
      let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
  
+diff --git a/src/display_map/custom_highlights.rs b/src/display_map/custom_highlights.rs
+--- a/src/display_map/custom_highlights.rs
++++ b/src/display_map/custom_highlights.rs
+@@ -1,10 +1,12 @@
+ use collections::BTreeMap;
+-use gpui::HighlightStyle;
++use gpui::{HighlightStyle, SharedString};
+ use language::{Chunk, LanguageAwareStyling};
+ use multi_buffer::{MultiBufferChunks, MultiBufferOffset, MultiBufferSnapshot};
+ use std::{cmp, ops::Range};
+ 
+-use crate::display_map::{HighlightKey, SemanticTokensHighlights, TextHighlights};
++use crate::display_map::{
++    HighlightKey, SemanticTokensHighlights, TextHighlightFamilies, TextHighlights,
++};
+ 
+ pub struct CustomHighlightsChunks<'a> {
+     buffer_chunks: MultiBufferChunks<'a>,
+@@ -15,6 +17,7 @@
+     highlight_endpoints: Vec<HighlightEndpoint>,
+     active_highlights: BTreeMap<HighlightKey, HighlightStyle>,
+     text_highlights: Option<&'a TextHighlights>,
++    text_highlight_families: Option<&'a TextHighlightFamilies>,
+     semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+ }
+ 
+@@ -31,6 +34,7 @@
+         range: Range<MultiBufferOffset>,
+         language_aware: LanguageAwareStyling,
+         text_highlights: Option<&'a TextHighlights>,
++        text_highlight_families: Option<&'a TextHighlightFamilies>,
+         semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+         multibuffer_snapshot: &'a MultiBufferSnapshot,
+     ) -> Self {
+@@ -47,6 +51,7 @@
+             buffer_chunk: None,
+             offset: range.start,
+             text_highlights,
++            text_highlight_families,
+             highlight_endpoints,
+             active_highlights: Default::default(),
+             multibuffer_snapshot,
+@@ -201,7 +206,7 @@
+ }
+ 
+ impl<'a> Iterator for CustomHighlightsChunks<'a> {
+-    type Item = Chunk<'a>;
++    type Item = (Chunk<'a>, Option<SharedString>);
+ 
+     #[ztracing::instrument(skip_all)]
+     fn next(&mut self) -> Option<Self::Item> {
+@@ -248,6 +253,7 @@
+         chunk.tabs = chunk.tabs.unbounded_shr(split_idx as u32);
+         chunk.newlines = chunk.newlines.unbounded_shr(split_idx as u32);
+         chunk.text = suffix;
++        let mut font_family = None;
+         if !self.active_highlights.is_empty() {
+             let mut active_highlights = self.active_highlights.iter().peekable();
+             while let Some((tag, style)) = active_highlights.next() {
+@@ -264,9 +270,15 @@
+                     Some(active_highlight) => active_highlight.highlight(*style),
+                     None => *style,
+                 });
+-            }
+-        }
+-        Some(prefix)
++                if let Some(family) = self
++                    .text_highlight_families
++                    .and_then(|families| families.get(tag))
++                {
++                    font_family = Some(family.clone());
++                }
++            }
++        }
++        Some((prefix, font_family))
+     }
+ }
+ 
+@@ -365,10 +377,11 @@
+             },
+             None,
+             None,
++            None,
+             &buffer_snapshot,
+         );
+ 
+-        for chunk in chunks {
++        for (chunk, _) in chunks {
+             let chunk_text = chunk.text;
+             let chars_bitmap = chunk.chars;
+             let tabs_bitmap = chunk.tabs;
+diff --git a/src/display_map/fold_map.rs b/src/display_map/fold_map.rs
+--- a/src/display_map/fold_map.rs
++++ b/src/display_map/fold_map.rs
+@@ -1494,6 +1494,7 @@
+     /// The highlight style that has been applied to this chunk in
+     /// the editor.
+     pub highlight_style: Option<HighlightStyle>,
++    pub font_family: Option<gpui::SharedString>,
+     /// The severity of diagnostic associated with this chunk, if any.
+     pub diagnostic_severity: Option<lsp::DiagnosticSeverity>,
+     /// Whether this chunk of text is marked as unnecessary.
+@@ -1693,6 +1694,7 @@
+                 newlines: chunk.newlines,
+                 syntax_highlight_id: chunk.syntax_highlight_id,
+                 highlight_style: chunk.highlight_style,
++                font_family: inlay_chunk.font_family,
+                 diagnostic_severity: chunk.diagnostic_severity,
+                 is_unnecessary: chunk.is_unnecessary,
+                 is_tab: chunk.is_tab,

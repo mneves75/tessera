@@ -172,9 +172,11 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   from STYLE-VIEW-1's state, where Scintilla keeps whatever the previous language left in the
   `STYLE_DEFAULT` fields the new Default Style does not name. With the shipped files Default
   Style names every field, so the two agree.
-- STYLE-VIEW-7. The overlay for a style carries its foreground, bold, italic and underline, and
-  its background only where it differs from style 32's (plan decision, 2026-11-16). Faces and
-  sizes are not painted per style (Kept for round-trip, M4 plan).
+- STYLE-VIEW-7. The overlay carries a style's foreground, bold, italic and underline, and its
+  background only where it differs from style 32's. A distinct lexer font face is resolved as
+  STYLE-FONT-1 and used to shape its text, even when the colours and traits equal Default Style's
+  (`ScintillaEditView.cpp:863–894`). Zed still estimates soft-wrap breaks using the buffer font.
+  Individual lexer sizes stay in the XML. The buffer uses Default Style's size (STYLE-FONT-2).
 - STYLE-VIEW-8. A lexed range's style bytes become runs: maximal byte ranges of one style.
 
 ### Painting (`crates/tessera/src/highlight.rs`, M4 ticket 3)
@@ -189,9 +191,9 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   the buffer's text; an edit is applied to it as the buffer took it (Scintilla's
   `Document::ModifiedAt`, `Document.cxx:1446-1449`, moves the styled mark back to the edit).
   Split panes share the buffer's document.
-- STYLE-PAINT-2. A run is painted only where its overlay (STYLE-VIEW-7) differs from Default
-  Style's (style 32): the editor's own colours are Default Style's (theme slice), so a run that
-  matches it adds nothing. Each style byte is one overlay key.
+- STYLE-PAINT-2. A run is painted where an overlay or font face differs from Default Style's
+  (style 32). An underlined Default Style also paints runs that inherit its underline. Foreground
+  and background matching Default Style's use the editor theme. Each style byte is one overlay key.
 - STYLE-PAINT-3. An editor paints its visible rows and one screen above and below (display rows:
   a window's edge may fall inside a soft-wrapped line, and the range starts and ends there), styled first
   up to the window's end, as Scintilla styles what it shows (`Editor::StyleToPositionInView`,
@@ -309,10 +311,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   listed after a restart; Zed's panel has no filter.
   The list holds no installed themes: the bundle ships no `themes` folder yet.
 - STYLE-USER-1. Tessera's styles come from its settings folder (`01-architecture.md`):
-  `stylers.xml`, copied from the shipped model when missing (`Parameters.cpp:1525-1530`), for
-  the light appearance, and `themes/DarkModeDefault.xml`, when the user has one, for the dark;
-  the shipped files otherwise. A file that cannot be read or does not parse leaves the shipped
-  styles and is logged: upstream shows a message box and keeps none of the file
+  `stylers.xml` for light, seeded when missing (`Parameters.cpp:1525-1530`), and
+  `themes/DarkModeDefault.xml` for dark. The factory styles derive from Notepad++'s models
+  with Default Style set to the One editor foreground and background and to Lilex at 11 Windows
+  points (STYLE-FONT-1/2). Existing and imported XML files retain their declared colors and
+  typography. A file that cannot be read or does not parse
+  leaves the factory styles and is logged: upstream shows a message box and keeps none of the file
   (`Parameters.cpp:1539-1557`), and Tessera has no window yet. A file the settings door
   refuses (a link, no regular file, too large) is shown instead: the first window names it in
   a notice, once (`refused_settings_files_are_noticed_once`). `themes/` is made at start-up.
@@ -320,14 +324,14 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   so a `stylers.xml` that is a link leading nowhere is left alone and its target is never
   created. The shipped styles are then used (`seeding_never_follows_a_dangling_link`). Upstream checks `doesFileExist`, then
   `CopyFile` with `bFailIfExists` (`Parameters.cpp:1526-1530`).
-- STYLE-ZED-1. Each appearance's styles become a Zed theme, *Tessera Light* and *Tessera Dark*,
-  selected by the system appearance (ADR 0017): Zed's own theme of that appearance with an
+- STYLE-ZED-1. A customized appearance's styles become a Zed theme, *Tessera Light* or *Tessera Dark*,
+  selected by STYLE-APPEAR-1 (ADR 0017): Zed's own theme of that appearance with an
   empty syntax table, whose editor colours are Default Style's foreground and background, the
   line number margin's (style 33) foreground and background, the indent guide's (style 37)
   foreground, and STYLE-GLOBAL-4's current line, selection, caret, edge and white space.
   Styles 33 and 37 are set after `SCI_STYLECLEARALL`, so a missing one is Default Style
-  (`ScintillaEditView.cpp:1750-1760`, `:2154-2174`). The buffer font is Default Style's
-  (STYLE-FONT-1/2), with Scintilla's 10 points when the file gives none. New styles repaint
+  (`ScintillaEditView.cpp:1750-1760`, `:2154-2174`). Custom buffer typography comes from Default
+  Style (STYLE-FONT-1/2), with Scintilla's 10 points when the file gives none. New styles repaint
   every editor (`highlight::set_styles`): the mirrors and paint records are dropped, which lets
   the repaint past the guard that skips unchanged paints (STYLE-PAINT-3).
 
@@ -377,12 +381,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
 - STYLE-CONF-5. Each edit applies at once (`apply(GENERAL_CHANGE)`, `:285–327`, `:495–508`):
   every view repaints with the edited styles (`highlight::set_styles`), the user extensions
   included (upstream applies those with `NO_VISUAL_CHANGE`; the next file opened is detected with
-  them either way). Refilling the boxes from a style is no edit (`:1022–1036`). Save & Close is
-  enabled once a style changed (`:1036`), so an unchanged file is never rewritten.
+  them either way). Refilling the boxes from a style is no edit (`:1022–1036`). Save & Close
+  becomes available after an edit or a theme change (`:1036`, `:914–956`).
 - STYLE-CONF-6. Save & Close (`:382–415`) writes the styles through `writeStyles`'s patch of the
-  file they were read from (STYLE-WRITE), atomically through `safe_save`: the light styles to
-  `stylers.xml`, the dark to the user's `themes/DarkModeDefault.xml`, also when they came from
-  the shipped theme, as an installed theme saves to the user's themes folder
+  file they were read from (STYLE-WRITE), atomically through `safe_save`: the light default to
+  `stylers.xml`, and named themes under the user's `themes/` directory. The shipped
+  `DarkModeDefault.xml` is written there when needed, as an installed theme saves to the user's themes folder
   (`Notepad_plus_Window.cpp:261–273`, `Parameters.cpp:8932–8937`). Tessera deviation (data
   safety): a user file that failed to load is not saved over, and the failure is shown; nor is
   a file whose save would go through a link (a link at the file or a linked `themes` folder,
@@ -391,16 +395,27 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   Escape, a click outside the dialog and closing its window (which Zed does without dismissing
   the modal, `multi_workspace.rs:555`) restore the styles at open, or at the last save, and
   repaint (`IDCANCEL`, `:338–380`).
-- STYLE-CONF-7 (Tessera deviations, controls). A colour well is a six-digit `RRGGBB` box with
-  a swatch, standing in for the colour picker: text that is not six hexadecimal digits changes
-  nothing, and a colour typed into an unset well turns its check on. The font name is a text
-  box, the size list a row of buttons. The *Global override* style shows its seven checks
+- STYLE-CONF-7. The theme selector lists the available XML themes for the current appearance
+  (`WordStyleDlg.cpp:95–113,914–956`). It previews the chosen theme and asks whether to save
+  or discard any pending edits before switching. Save & Close persists the chosen theme for
+  that appearance, and Cancel restores the last saved palette (`:338–415`).
+  The font control opens the macOS Fonts panel (`:495–508`); size and style buttons stay in
+  the dialog. The app bundle registers its Lilex faces for the app so the editor's default
+  font is available in the native panel. Colour swatches open the macOS Colors panel
+  (`:187–229,549–606`), and the adjacent
+  `RRGGBB` fields accept six hexadecimal digits. A color entered in an unset well enables it.
+  The selected-text foreground is editable when its preference enables it (`:115–148`).
+  Default extensions and keywords are read-only, and user keywords can span multiple lines
+  (`WordStyleDlg.rc:39–64`, `WordStyleDlg.cpp:1323–1349`). Transparency applies to the dialog and
+  is adjusted in steps (`WordStyleDlg.cpp:265–268,417–428,1360–1368`).
+  Go to settings opens the chosen style's Preferences page and focuses its target checkbox
+  where Tessera has one. Returning keeps the style preview
+  (`WordStyleDlg.cpp:329–335,1056–1181`, `NppBigSwitch.cpp:3702–3708`).
+  The *Global override* style shows its seven checks
   (`WordStyleDlg.rc:67–73`, `showGlobalOverrideCtrls`, `:1196–1210`): each sets that
   `globalOverride` flag in `config.xml` and restyles at once (`:432–489`), and Cancel puts the
   flags at open back (`restoreGlobalOverrideValues`, `:1419–1423`;
-  `configurator::tests::the_global_override_checks_set_the_flags`). Not built yet: the theme
-  picker (`IDC_SWITCH2THEME_COMBO`, which meets Tessera's two appearances, a product decision),
-  transparency and the Preferences link.
+  `configurator::tests::the_global_override_checks_set_the_flags`).
 
 ## Writing (M4)
 
@@ -463,6 +478,14 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
 
 ## macOS adaptation
 
+- STYLE-APPEAR-2. An uncustomized editor uses the bundled Zed One Light and One Dark palettes.
+  A new Tessera profile follows the system appearance. A named Notepad++ theme or a change to the
+  active XML global colours uses the Notepad++ palette for that appearance. `DarkMode colorTone`
+  with a non-default tone also uses the Notepad++ dark palette. Font-only changes retain the
+  current palette. The Style Configurator previews the current edits and Cancel restores the
+  appearance that was active when it opened (STYLE-CONF-5). Language token colours still come
+  from Lexilla and the XML styles, with the large-file rules in STYLE-PAINT-3.
+  [Zed factory settings at v1.28.1](https://github.com/zed-industries/zed/blob/v1.28.1/assets/settings/default.json).
 - STYLE-APPEAR-1. `config.xml`'s `DarkMode` chooses the appearance (`Parameters.cpp:
   7040-7100`, `npp_core::theme::Choice`): `enableWindowsMode` follows the system's light or dark
   mode (`NppDarkMode.cpp:482-497`); otherwise `enable` paints the dark styles and `no`, the
@@ -476,16 +499,18 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   (`Notepad_plus.cpp:8795-8835`). Tessera reads `DarkMode` when the preferences apply, so a
   change re-reads the files, re-applies the language to every view and sets the buffer font
   from that appearance's styles, as does a change of the system's mode while followed. The
-  theme picker is the Style Configurator's, not built yet (STYLE-CONF-7). Tests:
+  theme picker is in the Style Configurator (STYLE-CONF-7). Tests:
   `themes::tests::the_dark_mode_fields_choose_the_styles`,
   `npp_core::theme::tests::the_dark_mode_fields_choose_the_appearance_and_files`.
 - STYLE-FONT-1. Upstream replaces a face that is not installed with `DEFAULT_FONT_NAME`
-  (`ScintillaEditView.cpp:872–883`). The installed-font question goes to the host. The host maps
-  `Courier New` (the model's default face) and any face that is not installed to `Menlo`, and
-  uses every other installed face as written. The name in the file is never changed.
+  (`ScintillaEditView.cpp:872–883`). Tessera uses installed families as written and Menlo as
+  the macOS fallback. The factory Default Style explicitly names Zed's Lilex. Choosing
+  Courier New or another family saves that name in the selected XML theme. Style Configurator
+  previews the result immediately, including the Default Style's bold and italic.
 - STYLE-FONT-2. Point sizes are multiplied by 96/72 and rounded to the nearest integer: a Windows
-  point is 1/72 inch at 96 pixels per inch, a macOS point is one pixel at 1x. The model's 10 pt is
-  13 pt in Tessera.
+  point is 1/72 inch at 96 pixels per inch, a macOS point is one pixel at 1x. The factory's
+  11 pt appears at 15 px, and 10 pt appears at 13 px. A size change preserves the current View
+  zoom offset.
 - STYLE-TAB-1. The active tab's fill in the tab bar is the *Default Style* background of the
   current appearance, so the tab joins the editor (`archive/swift/docs/specs/ui-chrome/spec.md`, slice 2a).
 

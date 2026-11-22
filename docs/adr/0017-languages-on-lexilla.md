@@ -50,9 +50,10 @@ reads Notepad++'s user keyword lists. Zed is pinned and is not patched without a
 - **Themes.** A `stylers.xml` theme's global styles become a `theme::Theme` built in code and
   inserted with `ThemeRegistry::insert_themes` (`theme/src/registry.rs:174`), selected through the
   settings' theme name. Fields: editor foreground and background, active line, line number, indent
-  guide, invisibles, wrap guide, bracket background, selection, caret. The Default Style font is
-  the buffer font. Styles with no Zed field (fold and bookmark margins, change history,
-  EOL-filled backgrounds, per-style fonts) are kept for round-trip, not rendered.
+  guide, invisibles, wrap guide, bracket background, selection, caret. Default Style sets the
+  buffer font. Anchored lexer runs can use their own font family when shaped by the editor.
+  Lexer font sizes, fold and bookmark margins, change history and EOL-filled backgrounds are
+  kept for round-trip.
 - **Call tips** are a block below the caret's row (`BlockPlacement::Below`). The block's element
   sizes itself.
 

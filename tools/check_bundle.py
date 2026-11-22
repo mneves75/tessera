@@ -37,6 +37,10 @@ def check(app: Path) -> list[str]:
     contents = app / "Contents"
     need((contents / "Resources/tessera.1").is_file(), "Contents/Resources/tessera.1")
     info = plistlib.loads((contents / "Info.plist").read_bytes())
+    need(info.get("ATSApplicationFontsPath") == "Fonts", "app-scoped font resource path")
+    fonts = contents / "Resources/Fonts"
+    for name in ("Lilex-Regular.ttf", "Lilex-Bold.ttf", "Lilex-Italic.ttf", "Lilex-BoldItalic.ttf", "OFL.txt"):
+        need((fonts / name).is_file(), f"Contents/Resources/Fonts/{name}")
     imported = [t.get("UTTypeIdentifier") for t in info.get("UTImportedTypeDeclarations", [])]
     need(SESSION_TYPE in imported, f"the app imports {SESSION_TYPE}")
     exported = [t.get("UTTypeIdentifier") for t in info.get("UTExportedTypeDeclarations", [])]

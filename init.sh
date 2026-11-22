@@ -44,7 +44,7 @@ else
 	root="$HOME/Library/Developer/Tessera"
 	json="${json:-$repo/tests.json}"
 fi
-export CARGO_TARGET_DIR="$root/cargo-target"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 # Notepad++'s own test oracles (FunctionList, UrlDetection, xmlValidator, the model files) run
 # when the reference clone is in the main checkout; a worktree shares it from there.
 main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"

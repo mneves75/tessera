@@ -322,6 +322,16 @@ const PROMPTS: &[(&str, &str, Source)] = {
             Own("Tessera's settings door refusal; Notepad++ shows none"),
         ),
         (
+            "configurator/theme_picker.rs",
+            "Style Configurator: the theme switch with edits",
+            M(&["SwitchUnsavedThemeWarning"]),
+        ),
+        (
+            "configurator/theme_picker.rs",
+            "Style Configurator: the theme load or save failure",
+            Own("Tessera's settings door refusal to load or save the selected theme"),
+        ),
+        (
             "documents/external_change.rs",
             "VIEW-EXT-1: the file changed on disk",
             M(&["DoReloadOrNot", "DoReloadOrNotAndLooseChange"]),

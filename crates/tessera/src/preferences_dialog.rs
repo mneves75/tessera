@@ -26,6 +26,7 @@ const TESSERA_TITLE: &str = "Tessera";
 pub struct PreferencesDialog {
     focus: FocusHandle,
     page: usize,
+    target: Option<(u32, FocusHandle)>,
     /// Each text box control and its field, which writes the control's field as it changes.
     fields: Vec<(&'static Control, Entity<Editor>)>,
     _subscriptions: Vec<Subscription>,
@@ -45,6 +46,15 @@ impl PreferencesDialog {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        workspace.toggle_modal(window, cx, |window, cx| Self::new(key, None, window, cx));
+    }
+
+    pub(crate) fn new(
+        key: Option<&str>,
+        target: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let page = key
             .and_then(|key| PAGES.iter().position(|page| page.key == key))
             .unwrap_or(0);
@@ -65,33 +75,35 @@ impl PreferencesDialog {
                 choice,
             );
         }
-        workspace.toggle_modal(window, cx, |window, cx| {
-            let mut fields = Vec::new();
-            let mut subscriptions = Vec::new();
-            for control in PAGES.iter().flat_map(|page| page.controls) {
-                if !matches!(control.kind, Kind::Text { .. } | Kind::Char) {
-                    continue;
-                }
-                let value = preferences::shown(control, &field(control, cx));
-                let editor = crate::dialog::field(&value, window, cx);
-                subscriptions.push(cx.subscribe(
-                    &editor,
-                    move |this: &mut Self, editor, event: &EditorEvent, cx| {
-                        if matches!(event, EditorEvent::BufferEdited) {
-                            let text = crate::dialog::text(&editor, cx);
-                            this.type_text(control, &text, cx);
-                        }
-                    },
-                ));
-                fields.push((control, editor));
+        let mut fields = Vec::new();
+        let mut subscriptions = Vec::new();
+        for control in PAGES.iter().flat_map(|page| page.controls) {
+            if !matches!(control.kind, Kind::Text { .. } | Kind::Char) {
+                continue;
             }
-            PreferencesDialog {
-                focus: cx.focus_handle(),
-                page,
-                fields,
-                _subscriptions: subscriptions,
-            }
-        });
+            let value = preferences::shown(control, &field(control, cx));
+            let editor = crate::dialog::field(&value, window, cx);
+            subscriptions.push(cx.subscribe(
+                &editor,
+                move |this: &mut Self, editor, event: &EditorEvent, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        let text = crate::dialog::text(&editor, cx);
+                        this.type_text(control, &text, cx);
+                    }
+                },
+            ));
+            fields.push((control, editor));
+        }
+        let target = target
+            .filter(|&id| PAGES[page].controls.iter().any(|control| control.id == id))
+            .map(|id| (id, cx.focus_handle()));
+        PreferencesDialog {
+            focus: cx.focus_handle(),
+            page,
+            target,
+            fields,
+            _subscriptions: subscriptions,
+        }
     }
 
     /// Text typed into `control`'s box: the field changes and `config.xml` is written through
@@ -109,7 +121,11 @@ impl PreferencesDialog {
 
     /// Notepad++'s pages, then Tessera's own ([`TESSERA_PAGE`]).
     pub fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.page = page.min(TESSERA_PAGE);
+        let page = page.min(TESSERA_PAGE);
+        if self.page != page {
+            self.target = None;
+            self.page = page;
+        }
         cx.notify();
     }
 
@@ -169,7 +185,10 @@ impl EventEmitter<DismissEvent> for PreferencesDialog {}
 
 impl Focusable for PreferencesDialog {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.target
+            .as_ref()
+            .map_or(&self.focus, |(_, focus)| focus)
+            .clone()
     }
 }
 
@@ -282,6 +301,21 @@ impl Render for PreferencesDialog {
                     }
                 }
             };
+            let element = match &self.target {
+                Some((id, focus)) if *id == control.id => div()
+                    .id(("linked-setting", *id as usize))
+                    .track_focus(focus)
+                    .border_1()
+                    .border_color(cx.theme().colors().border_focused)
+                    .rounded_sm()
+                    .px_1()
+                    .on_action(cx.listener(move |this, _: &menu::Confirm, _, cx| {
+                        this.click(control, 0, cx);
+                    }))
+                    .child(element)
+                    .into_any_element(),
+                _ => element,
+            };
             controls = controls.child(element);
         }
         let disabled =
@@ -335,7 +369,10 @@ impl PreferencesDialog {
                     .aria_role(gpui::accesskit::Role::Button)
                     .aria_label(title.clone())
                     .toggle_state(index == self.page)
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_page(index, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_page(index, cx);
+                        window.focus(&this.focus, cx);
+                    }))
                     .child(Label::new(title).size(LabelSize::Small))
             })
             .collect();
@@ -350,6 +387,7 @@ impl PreferencesDialog {
         )
         .id("preferences")
         .track_focus(&self.focus)
+        .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
         .child(
             h_flex()
                 .gap_2()

@@ -2,9 +2,9 @@
 //! CFG-LOAD-1, CFG-DEV-3): read and written only through the settings door, from this one place,
 //! so a dialog change and the exit write never interleave.
 
-use std::path::Path;
-
+use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use gpui::{App, BorrowAppContext as _};
 use npp_core::api::Source;
@@ -24,6 +24,8 @@ pub const CONFIG: &str = "config.xml";
 /// `config.xml` as Tessera holds it.
 pub struct Preferences {
     pub config: Config,
+    /// Committed values for global overrides currently being previewed by the Style Configurator.
+    style_override_before: HashMap<&'static str, String>,
     /// Whether the file may be written. False while the file on disk is one Tessera could not
     /// read, until the user changes a preference: Notepad++ keeps its defaults and its exit write
     /// replaces the file (`Parameters.cpp:1508-1513`, `NppBigSwitch.cpp:3019-3026`); Tessera
@@ -35,8 +37,8 @@ impl gpui::Global for Preferences {}
 
 impl Preferences {
     /// Reads `config.xml` through `root`, to at most `MAX_FILE_BYTES` (CFG-LOAD-1). A missing file
-    /// gives the defaults (`NppGUI`'s members: v8.9.9 ships no `config.model.xml`). A file the
-    /// door refuses or that does not parse gives the defaults and a notice naming it.
+    /// gives the defaults (`NppGUI`'s members: v8.9.9 ships no `config.model.xml`), with system
+    /// appearance (STYLE-APPEAR-2). A refused or unreadable file uses the same defaults and a notice.
     pub fn load(root: &Root, notices: &mut Notices) -> Preferences {
         let rel = Path::new(CONFIG);
         let bytes = match root.read(rel, MAX_FILE_BYTES) {
@@ -50,6 +52,7 @@ impl Preferences {
         match Config::parse(&bytes) {
             Ok(config) => Preferences {
                 config,
+                style_override_before: HashMap::new(),
                 writable: true,
             },
             Err(error) => {
@@ -63,16 +66,19 @@ impl Preferences {
     }
 
     fn fresh() -> Preferences {
+        let mut config = Config::default();
+        config.set("DarkMode", Some("enableWindowsMode"), "yes");
         Preferences {
-            config: Config::default(),
+            config,
+            style_override_before: HashMap::new(),
             writable: true,
         }
     }
 
     fn unreadable() -> Preferences {
         Preferences {
-            config: Config::default(),
             writable: false,
+            ..Preferences::fresh()
         }
     }
 
@@ -82,6 +88,57 @@ impl Preferences {
         let known = self.config.set(entry, attr, raw);
         self.writable |= known;
         known
+    }
+
+    /// The style engine reads the live overrides. Ordinary preference saves retain the values
+    /// from before this preview until the Style Configurator's Save & Close commits them.
+    pub(crate) fn preview_style_override(&mut self, attr: &'static str, raw: &str) -> bool {
+        let Some(before) = self.config.value("globalOverride", Some(attr)) else {
+            return false;
+        };
+        if before == raw {
+            return false;
+        }
+        let original = self
+            .style_override_before
+            .entry(attr)
+            .or_insert_with(|| before.to_owned());
+        if original == raw {
+            self.style_override_before.remove(attr);
+        }
+        self.config.set("globalOverride", Some(attr), raw);
+        true
+    }
+
+    pub(crate) fn style_override_pending(&self) -> bool {
+        !self.style_override_before.is_empty()
+    }
+
+    pub(crate) fn cancel_style_preview(&mut self) -> bool {
+        if !self.style_override_pending() {
+            return false;
+        }
+        restore_overrides(&mut self.config, &self.style_override_before);
+        self.style_override_before.clear();
+        true
+    }
+
+    /// Writes the selected theme and the live overrides together. Both stay pending if the
+    /// settings door refuses the write.
+    pub(crate) fn commit_style_preview(
+        &mut self,
+        root: &Root,
+        theme: Option<(&str, &str)>,
+    ) -> door::Result<()> {
+        let mut config = self.config.clone();
+        if let Some((attr, name)) = theme {
+            config.set("DarkMode", Some(attr), name);
+        }
+        root.write(Path::new(CONFIG), &config.to_bytes())?;
+        self.config = config;
+        self.writable = true;
+        self.style_override_before.clear();
+        Ok(())
     }
 
     /// The Column Editor's fields, kept in `<ColumnEditor>` (EDIT-COLED-2). From then on the file
@@ -98,8 +155,21 @@ impl Preferences {
         if !self.writable {
             return Ok(false);
         }
-        root.write(Path::new(CONFIG), &self.config.to_bytes())?;
+        let bytes = if self.style_override_pending() {
+            let mut config = self.config.clone();
+            restore_overrides(&mut config, &self.style_override_before);
+            config.to_bytes()
+        } else {
+            self.config.to_bytes()
+        };
+        root.write(Path::new(CONFIG), &bytes)?;
         Ok(true)
+    }
+}
+
+fn restore_overrides(config: &mut Config, before: &HashMap<&'static str, String>) {
+    for (&attr, raw) in before {
+        config.set("globalOverride", Some(attr), raw);
     }
 }
 
@@ -216,9 +286,13 @@ pub(crate) fn apply_zoom(cx: &mut App) {
         })
         .unwrap_or(0)
         .clamp(-10, 60);
-    // Zed's own steps are whole pixels (View > Zoom's, `menus.rs`).
-    theme_settings::reset_buffer_font_size(cx);
     let steps = (zoom as f32 * PIXELS_PER_POINT).round() as i64;
+    set_zoom_steps(steps, cx);
+}
+
+/// Zed's public buffer zoom actions move by one pixel.
+pub(crate) fn set_zoom_steps(steps: i64, cx: &mut App) {
+    theme_settings::reset_buffer_font_size(cx);
     for _ in 0..steps.abs() {
         if steps > 0 {
             theme_settings::increase_buffer_font_size(cx);
@@ -712,7 +786,9 @@ mod tests {
         );
         assert!(preferences.save(&root).expect("saved"));
         let written = root.read(Path::new(CONFIG), MAX_FILE_BYTES).expect("read");
-        assert_eq!(written, Config::default().to_bytes());
+        let mut expected = Config::default();
+        expected.set("DarkMode", Some("enableWindowsMode"), "yes");
+        assert_eq!(written, expected.to_bytes());
     }
 
     #[test]

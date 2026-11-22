@@ -9,6 +9,56 @@
 - The Preferences regression confirmed that Light mode, Dark mode, and Follow macOS apply
   immediately and persist through the settings door.
 
+### Style Configurator acceptance
+
+- Settings opens a single Style Configurator. Its lists and properties scroll within a
+  compact window in Light and Dark Mode, while Save & Close and Cancel remain available.
+- Choose Font and the color swatches open the AppKit Fonts and Colors panels. Editing the
+  face, size, traits or color previews it in the appropriate editor text. Cancel restores the
+  saved style. Save & Close persists the edit across a new launch.
+- The current appearance follows macOS by default. Explicit Light and Dark settings use the
+  corresponding One palette until the user applies an XML color override or a named theme.
+  A theme switch with pending edits can save, discard or cancel. Opening a linked Preferences
+  page leaves pending style edits available when returning.
+- Default extensions and keywords are readable, and the user keyword box allows multiple
+  lines. When the selected-text foreground preference is off, the corresponding color
+  control cannot write a foreground value.
+
+### Appearance test review
+
+- The focused baseline passed eight checks covering appearance, style persistence, typography,
+  zoom, and wrapping. `cccc` 1.8.0 scored the exercised font-action body 8, theme transition 7,
+  and theme application 7.
+- Kept the inherited-traits regression, the Cancel-at-clamp regression, and the dirty theme
+  switch regression. They cover separate user actions. The existing rendering tests cover the
+  resulting font family, geometry, and colors. The settings tests inspect persisted defaults.
+- Native smoke testing opened AppKit Fonts and Colors, applied Courier New and Bold with a
+  foreground change, and read the result in the saved DarkModeDefault XML. The Line number
+  margin link opened Margins/Border/Edge and Done returned to the selected style.
+
+### Zed defaults and performance review
+
+- The installed Zed 1.29.3 and Tessera's pin at 1.28.1 ship byte-identical One Light and One Dark
+  theme assets. Both follow the system by default. Both use the bundled .ZedMono (Lilex) at
+  15 px in the editor and .ZedSans (IBM Plex Sans) at 16 px in the interface.
+  [Zed 1.29.3 defaults](https://github.com/zed-industries/zed/blob/v1.29.3/assets/settings/default.json).
+- Tessera selects One Light or One Dark for uncustomized editor palettes. Named Notepad++
+  themes and customized XML colors retain their own palettes. Typography changes preserve
+  the palette. Lexilla still paints language tokens and controls large-file styling.
+- The [Zed tag comparison](https://github.com/zed-industries/zed/compare/v1.28.1...v1.29.3)
+  listed 94 commits and 267 changed files. The review covered editor rendering, buffer storage,
+  grammar processing, search, filesystem access, startup, and theme assets. Tessera already
+  uses the pinned Zed rope, display map, text layout cache, Metal renderer, and background
+  grammar parser. The newer GPUI changes include [frame-time text work](https://github.com/zed-industries/zed/pull/66722),
+  [shared shaped-line text](https://github.com/zed-industries/zed/pull/66682), and
+  [focus traversal](https://github.com/zed-industries/zed/pull/66721). Those changes remain
+  upstream of Tessera's pinned crates. No runtime speedup has been measured.
+- Benchmark plan: reproduce open-buffer Find All stalls with a fixed UTF-8 fixture and a
+  representative regex using Time Profiler, then compare any worker-based change on the same
+  release profile. Append a rapid edit during the search to check stale results. Record the
+  main-thread sample distribution, wall time and match ranges. A Zed pin upgrade can be measured
+  separately by replaying the same edit and scroll sequence and comparing CPU time and frames.
+
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).
 The Swift build's own progress log is `archive/swift/progress.md`.

@@ -4,12 +4,11 @@
 //! (`WinControls/ColourPicker/WordStyleDlg.cpp`). What each control shows and how an edit changes
 //! a style is `npp_core::style_config`'s.
 
-use std::path::PathBuf;
-
 use editor::{Editor, EditorEvent};
+use futures::StreamExt;
 use gpui::{
     AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    Global, Render, Subscription, WeakEntity, Window,
+    Global, Render, Subscription, Task, WeakEntity, Window,
 };
 use npp_core::{
     formats::{
@@ -18,15 +17,21 @@ use npp_core::{
     },
     style_config::{self, FONT_SIZES, FontStyle, Panel},
 };
+use settings::Settings as _;
 use ui::{
-    Button, ButtonSize, ButtonStyle, Checkbox, Label, LabelSize, ListItem, ToggleState, Tooltip,
-    prelude::*,
+    Button, ButtonLike, ButtonSize, ButtonStyle, Checkbox, Label, LabelSize, ListItem, ToggleState,
+    Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{DismissDecision, ModalView, Workspace};
 
 use crate::highlight::{self, Defaults};
-use crate::themes::{self, Themes};
+mod color_panel;
+mod font_panel;
+mod preferences_link;
+mod theme_picker;
+use color_panel::ColorPanel;
+use font_panel::{Font, FontChange, FontPanel};
 
 /// The first entry of the language list (`loadLangListFromNppParam`, `WordStyleDlg.cpp:635`).
 const GLOBAL_STYLES: &str = "Global Styles";
@@ -45,8 +50,6 @@ struct Session {
     lexer: usize,
     style: usize,
     dirty: bool,
-    /// `config.xml`'s `globalOverride` values at open (`prepare2Cancel`, `:1405-1410`).
-    override_before: Vec<(&'static str, String)>,
 }
 
 /// The *Global override* style's seven checks (`WordStyleDlg.rc:67-73`) and the
@@ -67,17 +70,6 @@ fn override_value(attr: &str, cx: &App) -> String {
         .and_then(|preferences| preferences.config.value("globalOverride", Some(attr)))
         .unwrap_or("no")
         .to_owned()
-}
-
-/// Sets `globalOverride`'s `attr` and applies it, every view restyled (STYLE-OVR-1).
-fn set_override(attr: &str, raw: &str, cx: &mut App) {
-    if !cx.has_global::<crate::preferences::Preferences>() {
-        return;
-    }
-    let preferences = cx.global_mut::<crate::preferences::Preferences>();
-    if preferences.change("globalOverride", Some(attr), raw) {
-        crate::preferences::apply(cx);
-    }
 }
 
 impl Session {
@@ -106,10 +98,6 @@ impl Session {
             lexer: 0,
             style: 0,
             dirty: false,
-            override_before: GLOBAL_CHECKS
-                .iter()
-                .map(|(attr, _)| (*attr, override_value(attr, cx)))
-                .collect(),
         }
     }
 
@@ -229,44 +217,6 @@ impl Session {
         self.dirty = false;
         let defaults = self.defaults(&self.before, cx);
         highlight::set_styles(defaults, cx);
-        // `restoreGlobalOverrideValues` (`:363`, `:1419-1423`).
-        for (attr, raw) in self.override_before.clone() {
-            set_override(attr, &raw, cx);
-        }
-    }
-
-    /// `IDC_SAVECLOSE_BUTTON` (`:382-415`) and `writeStyles` (`Parameters.cpp:8847-8941`): the
-    /// file the styles were read from, patched with them, written atomically; the dark styles
-    /// go to the user's `themes/DarkModeDefault.xml` even when they came from the shipped theme.
-    /// A file that failed to load is not saved over (Tessera deviation, STYLE-CONF-6).
-    fn save(&mut self, cx: &mut App) -> anyhow::Result<PathBuf> {
-        let themes = cx.global::<Themes>();
-        let path = themes::save_path(themes, self.dark);
-        let file = if self.dark {
-            &themes.files.dark
-        } else {
-            &themes.files.light
-        };
-        let Some(mut file) = file.clone() else {
-            anyhow::bail!(
-                "“{}” failed to load, so it is not saved over.",
-                path.display()
-            );
-        };
-        file.stylers = self.working.clone();
-        let Some(root) = &themes.root else {
-            anyhow::bail!("{}", themes::Refusal::NoFolder(themes.folder.clone()));
-        };
-        themes::save_styles(root, &themes.choice, self.dark, &file.to_bytes())?;
-        let files = &mut cx.global_mut::<Themes>().files;
-        if self.dark {
-            files.dark = Some(file);
-        } else {
-            files.light = Some(file);
-        }
-        self.before = self.working.clone();
-        self.dirty = false;
-        Ok(path)
     }
 }
 
@@ -275,8 +225,8 @@ impl Session {
 enum Field {
     Fg,
     Bg,
-    Font,
     Ext,
+    DefaultKeywords,
     Keywords,
 }
 
@@ -286,9 +236,15 @@ pub struct StyleConfigurator {
     session: Session,
     pub(crate) fg: Entity<Editor>,
     pub(crate) bg: Entity<Editor>,
-    pub(crate) font: Entity<Editor>,
+    font_picker: Option<(FontPanel, Task<()>)>,
+    color_picker: Option<(ColorPanel, Task<()>)>,
+    theme_picker: theme_picker::ThemePicker,
+    preferences_link: Option<preferences_link::PreferencesLink>,
+    transparent: bool,
+    opacity: u8,
     pub(crate) ext: Entity<Editor>,
     pub(crate) keywords: Entity<Editor>,
+    default_keywords: Entity<Editor>,
     saved: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -298,9 +254,14 @@ pub struct StyleConfigurator {
 struct Open {
     dialog: WeakEntity<StyleConfigurator>,
     window: AnyWindowHandle,
+    zoom: gpui::Pixels,
 }
 
 impl Global for Open {}
+
+pub(crate) fn preview_zoom(cx: &App) -> Option<gpui::Pixels> {
+    cx.try_global::<Open>().map(|open| open.zoom)
+}
 
 impl StyleConfigurator {
     /// `IDM_LANGSTYLE_CONFIG_DLG` (`NppCommands.cpp:3898-3912`): `doDialog` shows the one dialog
@@ -332,7 +293,11 @@ impl StyleConfigurator {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let mut field = |which: Field, window: &mut Window, cx: &mut Context<Self>| {
-            let editor = cx.new(|cx| Editor::single_line(window, cx));
+            let editor = if which == Field::Keywords {
+                crate::dialog::text_box(false, window, cx)
+            } else {
+                cx.new(|cx| Editor::single_line(window, cx))
+            };
             subscriptions.push(cx.subscribe_in(
                 &editor,
                 window,
@@ -346,7 +311,6 @@ impl StyleConfigurator {
         };
         let fg = field(Field::Fg, window, cx);
         let bg = field(Field::Bg, window, cx);
-        let font = field(Field::Font, window, cx);
         let ext = field(Field::Ext, window, cx);
         let keywords = field(Field::Keywords, window, cx);
         let mut this = StyleConfigurator {
@@ -354,15 +318,24 @@ impl StyleConfigurator {
             session: Session::open(cx),
             fg,
             bg,
-            font,
+            font_picker: None,
+            color_picker: None,
+            theme_picker: Default::default(),
+            preferences_link: None,
+            transparent: false,
+            opacity: 150,
             ext,
             keywords,
+            default_keywords: crate::dialog::text_box(true, window, cx),
             saved: false,
             _subscriptions: subscriptions,
         };
+        let font = theme_settings::ThemeSettings::get_global(cx);
+        let zoom = font.buffer_font_size(cx) - font.buffer_font_size_settings();
         cx.set_global(Open {
             dialog: cx.entity().downgrade(),
             window: window.window_handle(),
+            zoom,
         });
         // Closing the window removes it and its modal without a dismissal
         // (`multi_workspace.rs:555`): that is Cancel too.
@@ -385,8 +358,8 @@ impl StyleConfigurator {
         match which {
             Field::Fg => &self.fg,
             Field::Bg => &self.bg,
-            Field::Font => &self.font,
             Field::Ext => &self.ext,
+            Field::DefaultKeywords => &self.default_keywords,
             Field::Keywords => &self.keywords,
         }
     }
@@ -394,7 +367,6 @@ impl StyleConfigurator {
     /// The boxes from the selected style (`setVisualFromStyleList`, `:1198-1354`).
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.session.panel(cx);
-        let style = self.session.styles().get(self.session.style).cloned();
         let hex = |colour: Option<[u8; 3]>| {
             colour.map_or(String::new(), |[r, g, b]| format!("{r:02X}{g:02X}{b:02X}"))
         };
@@ -408,15 +380,15 @@ impl StyleConfigurator {
                 panel.as_ref().map_or(String::new(), |p| hex(p.bg.colour)),
             ),
             (
-                Field::Font,
-                style
-                    .as_ref()
-                    .and_then(|s| s.font_name.clone())
-                    .unwrap_or_default(),
-            ),
-            (
                 Field::Ext,
                 self.session.user_ext().unwrap_or_default().to_owned(),
+            ),
+            (
+                Field::DefaultKeywords,
+                panel
+                    .as_ref()
+                    .and_then(|p| p.keywords.as_ref())
+                    .map_or(String::new(), |k| k.default.clone()),
             ),
             (
                 Field::Keywords,
@@ -429,9 +401,14 @@ impl StyleConfigurator {
         // Refilling is no edit (`setStyleListFromLexer`, `:1022-1036`): see `Session::edit`.
         for (which, text) in texts {
             let editor = self.editor(which).clone();
-            if editor.read(cx).text(cx) != text {
-                editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
-            }
+            let read_only = which == Field::DefaultKeywords
+                || (which == Field::Fg && !self.colour_editable(true, cx));
+            editor.update(cx, |editor, cx| {
+                if editor.text(cx) != text {
+                    editor.set_text(text, window, cx);
+                }
+                editor.set_read_only(read_only);
+            });
         }
         cx.notify();
     }
@@ -444,25 +421,10 @@ impl StyleConfigurator {
         let changed = match which {
             Field::Fg | Field::Bg => {
                 let fore = which == Field::Fg;
-                let on = panel
-                    .as_ref()
-                    .is_some_and(|p| if fore { p.fg.on } else { p.bg.on });
-                match parse_hex(&text) {
-                    // A colour typed into an unset well turns it on, as picking one does.
-                    Some(colour) => self.session.edit(|style| {
-                        let was_set = if fore { style.fg } else { style.bg }.rgb().is_some();
-                        style_config::set_colour(style, fore, colour, on || !was_set)
-                    }),
-                    None => false,
-                }
-            }
-            Field::Font => {
-                panel.as_ref().is_some_and(|p| p.font_enabled)
-                    && self
-                        .session
-                        .edit(|style| style_config::set_font_name(style, &text))
+                parse_hex(&text).is_some_and(|colour| self.edit_colour(fore, colour, cx))
             }
             Field::Ext => self.session.set_user_ext(&text),
+            Field::DefaultKeywords => false,
             Field::Keywords => {
                 panel.as_ref().is_some_and(|p| p.keywords.is_some())
                     && self
@@ -486,6 +448,8 @@ impl StyleConfigurator {
         if index > self.session.order.len() {
             return;
         }
+        self.font_picker = None;
+        self.color_picker = None;
         self.session.lexer = index;
         self.session.style = 0;
         self.fill(window, cx);
@@ -501,6 +465,8 @@ impl StyleConfigurator {
         if index >= self.session.styles().len() {
             return;
         }
+        self.font_picker = None;
+        self.color_picker = None;
         self.session.style = index;
         self.fill(window, cx);
     }
@@ -518,8 +484,12 @@ impl StyleConfigurator {
     }
 
     /// Save & Close is enabled only once something changed (`:1036`).
-    pub(crate) fn can_save(&self) -> bool {
+    pub(crate) fn can_save(&self, cx: &App) -> bool {
         self.session.dirty
+            || self.theme_changed()
+            || cx
+                .try_global::<crate::preferences::Preferences>()
+                .is_some_and(crate::preferences::Preferences::style_override_pending)
     }
 
     /// A colour well's check (`IDC_FG_CHECK`, `IDC_BG_CHECK`).
@@ -534,6 +504,147 @@ impl StyleConfigurator {
         }
     }
 
+    fn choose_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.font_picker = None;
+        self.color_picker = None;
+        let Some(style) = self.session.styles().get(self.session.style) else {
+            return;
+        };
+        let Some(family) = style.font_name.as_deref() else {
+            return;
+        };
+        let settings = theme_settings::ThemeSettings::get_global(cx);
+        let default = self.session.lexer == 0 && style.name == "Default Style";
+        let family = if default || family.is_empty() {
+            gpui::font_name_with_fallbacks(&settings.buffer_font.family, "Menlo")
+        } else {
+            family
+        };
+        let typography = if style.font_style == -1 {
+            self.session
+                .working
+                .widget("Default Style")
+                .unwrap_or(style)
+        } else {
+            style
+        };
+        let traits = style_config::panel(typography, None, &self.session.langs, false);
+        let points = if !default && style.font_size > 0 {
+            style.font_size
+        } else {
+            let size: f32 = settings.buffer_font_size_settings().into();
+            (size * 72. / 96.).round().clamp(1., 1024.) as i32
+        };
+        let selection = Font {
+            family: family.to_owned(),
+            points,
+            bold: traits.bold,
+            italic: traits.italic,
+        };
+        let Some((panel, mut changes)) = FontPanel::open(&selection) else {
+            return;
+        };
+        let task = cx.spawn_in(window, async move |view, cx| {
+            while let Some(change) = changes.next().await {
+                if !matches!(
+                    cx.update(|_, cx| {
+                        view.update(cx, |this, cx| this.apply_font_change(change, cx))
+                    }),
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+        });
+        self.font_picker = Some((panel, task));
+    }
+
+    fn colour_editable(&self, fore: bool, cx: &App) -> bool {
+        !fore
+            || !self
+                .session
+                .styles()
+                .get(self.session.style)
+                .is_some_and(|style| {
+                    style.name == "Selected text colour"
+                        && !self.session.panel(cx).is_some_and(|panel| panel.fg.enabled)
+                })
+    }
+
+    fn edit_colour(&mut self, fore: bool, colour: Colour, cx: &App) -> bool {
+        if !self.colour_editable(fore, cx) {
+            return false;
+        }
+        let Some(panel) = self.session.panel(cx) else {
+            return false;
+        };
+        let well = if fore { panel.fg } else { panel.bg };
+        self.session.edit(|style| {
+            style_config::set_colour(style, fore, colour, well.on || well.colour.is_none())
+        })
+    }
+
+    fn choose_colour(&mut self, fore: bool, rgb: [u8; 3], window: &Window, cx: &mut Context<Self>) {
+        if !self.colour_editable(fore, cx) {
+            return;
+        }
+        self.font_picker = None;
+        self.color_picker = None;
+        let Some((panel, mut changes)) = ColorPanel::open(rgb) else {
+            return;
+        };
+        let task = cx.spawn_in(window, async move |view, cx| {
+            while let Some([r, g, b]) = changes.next().await {
+                if !matches!(
+                    cx.update(|window, cx| {
+                        view.update(cx, |this, cx| {
+                            if this.edit_colour(fore, Colour(u32::from_le_bytes([r, g, b, 0])), cx)
+                            {
+                                this.session.apply(cx);
+                                this.fill(window, cx);
+                            }
+                        })
+                    }),
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+        });
+        self.color_picker = Some((panel, task));
+    }
+
+    fn apply_font_change(&mut self, change: FontChange, cx: &mut Context<Self>) {
+        let inherited_traits = self
+            .session
+            .working
+            .widget("Default Style")
+            .map_or(0, |style| style.font_style.max(0));
+        if self.session.edit(|style| {
+            if style.font_name.is_none() {
+                return;
+            }
+            if let Some(family) = &change.family {
+                style_config::set_font_name(style, family);
+            }
+            if let Some(points) = change.points {
+                style.font_size = points;
+            }
+            if style.font_style == -1 && (change.bold.is_some() || change.italic.is_some()) {
+                style.font_style = inherited_traits;
+            }
+            if let Some(bold) = change.bold {
+                style_config::set_font_style(style, FontStyle::Bold, Some(bold));
+            }
+            if let Some(italic) = change.italic {
+                style_config::set_font_style(style, FontStyle::Italic, Some(italic));
+            }
+        }) {
+            self.session.apply(cx);
+            cx.notify();
+        }
+    }
+
     /// Bold, italic or underline (`:311-327`).
     pub(crate) fn set_font_style(
         &mut self,
@@ -541,6 +652,7 @@ impl StyleConfigurator {
         checked: bool,
         cx: &mut Context<Self>,
     ) {
+        self.font_picker = None;
         if self
             .session
             .edit(|style| style_config::set_font_style(style, which, Some(checked)))
@@ -552,14 +664,26 @@ impl StyleConfigurator {
 
     /// A global override check (`IDC_GLOBAL_FG_CHECK`…`UNDERLINE_CHECK`, `:432-489`): the
     /// flag changes, the dialog is modified, and every view restyles at once.
-    pub(crate) fn set_global_check(&mut self, attr: &str, checked: bool, cx: &mut Context<Self>) {
-        self.session.dirty = true;
-        set_override(attr, if checked { "yes" } else { "no" }, cx);
-        cx.notify();
+    pub(crate) fn set_global_check(
+        &mut self,
+        attr: &'static str,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = if checked { "yes" } else { "no" };
+        if cx.has_global::<crate::preferences::Preferences>()
+            && cx
+                .global_mut::<crate::preferences::Preferences>()
+                .preview_style_override(attr, raw)
+        {
+            crate::preferences::apply(cx);
+            cx.notify();
+        }
     }
 
     /// A size of the size list (`IDC_FONTSIZE_COMBO`, `:504-508`).
     fn set_size(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.font_picker = None;
         if self
             .session
             .edit(|style| style_config::set_font_size(style, index))
@@ -570,7 +694,7 @@ impl StyleConfigurator {
     }
 
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.session.save(cx) {
+        match self.save_theme(cx) {
             Ok(_) => {
                 self.saved = true;
                 cx.emit(DismissEvent);
@@ -578,8 +702,8 @@ impl StyleConfigurator {
             Err(error) => {
                 let answer = window.prompt(
                     gpui::PromptLevel::Critical,
-                    "The styles could not be saved.",
-                    Some(&error.to_string()),
+                    "The Style Configurator could not save all changes.",
+                    Some(&format!("{error:#}")),
                     &["OK"],
                     cx,
                 );
@@ -591,8 +715,10 @@ impl StyleConfigurator {
     /// The dialog goes, by Save & Close, Cancel or its window closing: anything unsaved is
     /// restored (`IDCANCEL`, `:338-380`), and the preview has no owner any more.
     fn dismissed(&mut self, cx: &mut Context<Self>) {
+        self.font_picker = None;
+        self.color_picker = None;
         if !self.saved {
-            self.session.restore(cx);
+            self.restore_theme(cx);
         }
         let this = cx.entity().downgrade();
         if cx
@@ -608,8 +734,7 @@ impl StyleConfigurator {
     }
 }
 
-/// Six hexadecimal digits, `RRGGBB`, as the colour Notepad++ holds (Tessera: a text box stands in
-/// for the colour picker, STYLE-CONF-7).
+/// Six hexadecimal digits, `RRGGBB`, as the colour Notepad++ holds (STYLE-CONF-7).
 fn parse_hex(text: &str) -> Option<Colour> {
     let text = text.trim();
     if text.len() != 6 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -621,8 +746,11 @@ fn parse_hex(text: &str) -> Option<Colour> {
 impl EventEmitter<DismissEvent> for StyleConfigurator {}
 
 impl Focusable for StyleConfigurator {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.linked_preferences().map_or_else(
+            || self.focus.clone(),
+            |preferences| preferences.focus_handle(cx),
+        )
     }
 }
 
@@ -635,6 +763,9 @@ impl ModalView for StyleConfigurator {
 
 impl Render for StyleConfigurator {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(preferences) = self.linked_preferences() {
+            return preferences.into_any_element();
+        }
         let panel = self.session.panel(cx);
         let border = cx.theme().colors().border;
         let surface = cx.theme().colors().surface_background;
@@ -673,12 +804,33 @@ impl Render for StyleConfigurator {
         let toggle = |on: bool| ToggleState::from(on);
         let mut controls = v_flex().id("style-properties").gap_2();
         if let Some(panel) = &panel {
+            let style = self.session.styles().get(self.session.style);
+            let family = style.and_then(|style| style.font_name.as_deref());
+            let family = if self.session.lexer == 0
+                && style.is_some_and(|style| style.name == "Default Style")
+            {
+                let settings = theme_settings::ThemeSettings::get_global(cx);
+                gpui::font_name_with_fallbacks(&settings.buffer_font.family, "Menlo").to_owned()
+            } else {
+                family
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Default font")
+                    .to_owned()
+            };
+            let foreground_editable = self.colour_editable(true, cx);
             let well = |id: &'static str,
                         label: &'static str,
                         fore: bool,
                         well: &style_config::Well,
                         editor: &Entity<Editor>,
                         cx: &mut Context<Self>| {
+                let editable = !fore || foreground_editable;
+                let rgb = well.colour.unwrap_or(if fore { [0; 3] } else { [255; 3] });
+                let swatch = if fore {
+                    "Choose foreground color"
+                } else {
+                    "Choose background color"
+                };
                 h_flex()
                     .gap_2()
                     .flex_wrap()
@@ -692,14 +844,26 @@ impl Render for StyleConfigurator {
                     )
                     .child(crate::dialog::boxed(editor, cx).w(rems(5.)))
                     .child(
-                        div()
-                            .size_4()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(border)
-                            .bg(well.colour.map_or(gpui::transparent_black(), |[r, g, b]| {
-                                gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
-                            })),
+                        ButtonLike::new(("colour-picker", usize::from(fore)))
+                            .aria_label(swatch)
+                            .disabled(!editable)
+                            .tooltip(Tooltip::text(swatch))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_colour(fore, rgb, window, cx)
+                            }))
+                            .child(
+                                div()
+                                    .size_4()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(well.colour.map_or(
+                                        gpui::transparent_black(),
+                                        |[r, g, b]| {
+                                            gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
+                                        },
+                                    )),
+                            ),
                     )
             };
             controls = controls
@@ -708,8 +872,17 @@ impl Render for StyleConfigurator {
                 .child(
                     h_flex()
                         .gap_2()
+                        .flex_wrap()
                         .child(Label::new("Font").size(LabelSize::Small))
-                        .child(crate::dialog::boxed(&self.font, cx).flex_1().min_w_0()),
+                        .child(Label::new(family).size(LabelSize::Small))
+                        .child(
+                            Button::new("choose-font", "Choose Font…")
+                                .style(ButtonStyle::OutlinedGhost)
+                                .disabled(!panel.font_enabled)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.choose_font(window, cx)),
+                                ),
+                        ),
                 )
                 .child(Label::new("Font size").size(LabelSize::Small))
                 .child(
@@ -760,23 +933,36 @@ impl Render for StyleConfigurator {
                     },
                 )));
             }
-            if let Some(keywords) = &panel.keywords {
+            if panel.keywords.is_some() {
                 controls = controls
-                    .child(
-                        Label::new(keywords.default.clone())
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                    .child(self.keywords.clone());
+                    .child(Label::new("Default keywords").size(LabelSize::Small))
+                    .child(crate::dialog::boxed_area(&self.default_keywords, cx))
+                    .child(Label::new("User-defined keywords").size(LabelSize::Small))
+                    .child(crate::dialog::boxed_area(&self.keywords, cx));
             }
         }
-        if self.session.current_lexer().is_some() {
-            controls = controls.child(
-                h_flex()
-                    .gap_2()
-                    .child(Label::new("User ext.").size(LabelSize::Small))
-                    .child(crate::dialog::boxed(&self.ext, cx).flex_1().min_w_0()),
-            );
+        if let Some(lexer) = self.session.current_lexer() {
+            let lang = self.session.working.lexers[lexer].name.as_str();
+            let default = self
+                .session
+                .langs
+                .language(lang)
+                .map(|lang| lang.ext.as_str())
+                .unwrap_or_default();
+            controls = controls
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(Label::new("Default ext.").size(LabelSize::Small))
+                        .child(Label::new(default.to_owned()).size(LabelSize::Small)),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Label::new("User ext.").size(LabelSize::Small))
+                        .child(crate::dialog::boxed(&self.ext, cx).flex_1().min_w_0()),
+                );
         }
         let list = |id, heading, items: Vec<ListItem>| {
             v_flex()
@@ -798,6 +984,7 @@ impl Render for StyleConfigurator {
                         .children(items),
                 )
         };
+        controls = controls.children(self.go_to_settings(cx));
         crate::dialog::panel_frame(
             "StyleConfigurator",
             "Style Configurator",
@@ -806,8 +993,19 @@ impl Render for StyleConfigurator {
             cx,
         )
         .debug_selector(|| "STYLE-CONFIGURATOR".into())
+        .opacity(if self.transparent {
+            f32::from(self.opacity) / 255.
+        } else {
+            1.
+        })
         .track_focus(&self.focus)
         .on_action(cx.listener(Self::cancel))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(Label::new("Theme").size(LabelSize::Small))
+                .child(self.theme_selector(window, cx)),
+        )
         .child(
             h_flex()
                 .gap_2()
@@ -820,23 +1018,65 @@ impl Render for StyleConfigurator {
         )
         .child(
             h_flex()
-                .justify_end()
+                .justify_between()
+                .flex_wrap()
                 .gap_2()
                 .flex_none()
                 .pt_2()
                 .border_t_1()
                 .border_color(border)
                 .child(
-                    Button::new("cancel", "Cancel")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Checkbox::new("transparency", toggle(self.transparent))
+                                .label("Transparency")
+                                .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                                    this.transparent = state.selected();
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.transparent, |row| {
+                            row.child(
+                                Button::new("less-opaque", "−")
+                                    .aria_label("Decrease dialog opacity")
+                                    .disabled(self.opacity == 20)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.opacity = (this.opacity - 10).max(20);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Label::new(format!("{}%", u16::from(self.opacity) * 100 / 255))
+                                    .size(LabelSize::Small),
+                            )
+                            .child(
+                                Button::new("more-opaque", "+")
+                                    .aria_label("Increase dialog opacity")
+                                    .disabled(self.opacity == 200)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.opacity = (this.opacity + 10).min(200);
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                 )
                 .child(
-                    Button::new("save", "Save & Close")
-                        .style(ButtonStyle::Filled)
-                        .disabled(!self.can_save())
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("cancel", "Cancel")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                        )
+                        .child(
+                            Button::new("save", "Save & Close")
+                                .style(ButtonStyle::Filled)
+                                .disabled(!self.can_save(cx))
+                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        ),
                 ),
         )
+        .into_any_element()
     }
 }
 
@@ -849,6 +1089,7 @@ mod tests {
 
     use super::*;
     use crate::highlight::tests::{command, documents, file, menu, painted, window_with};
+    use crate::themes::Themes;
 
     fn open(
         window: WindowHandle<MultiWorkspace>,
@@ -882,6 +1123,66 @@ mod tests {
             dialog.top() >= gpui::px(0.) && dialog.bottom() <= viewport.height,
             "{dialog:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn native_bold_preserves_inherited_italic_and_underline(cx: &mut TestAppContext) {
+        let (_folder, path) = file("styled.cpp", "int value;\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        let dialog = open(window, &workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.set_font_style(FontStyle::Italic, true, cx);
+                    dialog.set_font_style(FontStyle::Underline, true, cx);
+                    let cpp = dialog
+                        .lexer_names()
+                        .iter()
+                        .position(|name| name == "C++")
+                        .unwrap();
+                    dialog.select_lexer(cpp, window, cx);
+                    let word = dialog
+                        .style_names()
+                        .iter()
+                        .position(|name| name == "INSTRUCTION WORD")
+                        .unwrap();
+                    dialog.select_style(word, window, cx);
+                    dialog.session.edit(|style| {
+                        style.font_name = Some(String::new());
+                        style.font_style = -1;
+                    });
+                    dialog.apply_font_change(
+                        FontChange {
+                            bold: Some(true),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    let panel = dialog.session.panel(cx).expect("instruction word controls");
+                    assert!(panel.bold && panel.italic && panel.underline);
+                });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn cancel_restores_zoom_after_preview_hits_font_size_limit(cx: &mut TestAppContext) {
+        let (_folder, path) = file("sample.txt", "Sample\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        let size =
+            |cx: &mut App| theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
+        let original = cx.update(|cx| {
+            crate::preferences::set_zoom_steps(-4, cx);
+            size(cx)
+        });
+        let dialog = open(window, &workspace, cx);
+        dialog.update(cx, |dialog, cx| dialog.set_size(1, cx));
+        assert_eq!(
+            cx.update(size),
+            theme_settings::clamp_font_size(gpui::px(3.))
+        );
+        dialog.update(cx, |_, cx| cx.emit(DismissEvent));
+        assert_eq!(cx.update(size), original);
     }
 
     /// Picks C++'s INSTRUCTION WORD and gives it a colour, a keyword of its own and an extension,
@@ -1105,7 +1406,7 @@ mod tests {
 
         let dialog = open(window, &workspace, cx);
         assert!(
-            dialog.read_with(cx, |dialog, _| !dialog.can_save()),
+            dialog.read_with(cx, |dialog, cx| !dialog.can_save(cx)),
             "nothing to save"
         );
         edit(&dialog, window, cx);
@@ -1114,7 +1415,7 @@ mod tests {
             painted(&editor, cx).contains(&(14..18, 5)),
             "mine is a keyword"
         );
-        assert!(dialog.read_with(cx, |dialog, _| dialog.can_save()));
+        assert!(dialog.read_with(cx, |dialog, cx| dialog.can_save(cx)));
         window
             .update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| workspace.hide_modal(window, cx))

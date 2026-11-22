@@ -200,6 +200,7 @@ pub trait ToDisplayPoint {
 }
 
 type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
+type TextHighlightFamilies = Arc<HashMap<HighlightKey, SharedString>>;
 type SemanticTokensHighlights =
     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
 type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
@@ -233,6 +234,7 @@ pub struct DisplayMap {
     block_map: BlockMap,
     /// Regions of text that should be highlighted.
     text_highlights: TextHighlights,
+    text_highlight_families: TextHighlightFamilies,
     /// Regions of inlays that should be highlighted.
     inlay_highlights: InlayHighlights,
     /// The semantic tokens from the language server.
@@ -410,6 +412,7 @@ impl DisplayMap {
             fold_placeholder,
             diagnostics_max_severity,
             text_highlights: Default::default(),
+            text_highlight_families: Default::default(),
             inlay_highlights: Default::default(),
             semantic_token_highlights: Default::default(),
             clip_at_line_ends: false,
@@ -664,6 +667,7 @@ impl DisplayMap {
             diagnostics_max_severity: self.diagnostics_max_severity,
             crease_snapshot: self.crease_map.snapshot(),
             text_highlights: self.text_highlights.clone(),
+            text_highlight_families: self.text_highlight_families.clone(),
             inlay_highlights: self.inlay_highlights.clone(),
             semantic_token_highlights: self.semantic_token_highlights.clone(),
             clip_at_line_ends: self.clip_at_line_ends,
@@ -688,6 +692,7 @@ impl DisplayMap {
             diagnostics_max_severity: self.diagnostics_max_severity,
             crease_snapshot: self.crease_map.snapshot(),
             text_highlights: self.text_highlights.clone(),
+            text_highlight_families: self.text_highlight_families.clone(),
             inlay_highlights: self.inlay_highlights.clone(),
             semantic_token_highlights: self.semantic_token_highlights.clone(),
             clip_at_line_ends: self.clip_at_line_ends,
@@ -1148,6 +1153,9 @@ impl DisplayMap {
         merge: bool,
         cx: &App,
     ) {
+        if self.text_highlight_families.contains_key(&key) {
+            Arc::make_mut(&mut self.text_highlight_families).remove(&key);
+        }
         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
         match Arc::make_mut(&mut self.text_highlights).entry(key) {
             Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
@@ -1175,6 +1183,10 @@ impl DisplayMap {
                 slot.insert(Arc::new((style, ranges)));
             }
         }
+    }
+
+    pub(crate) fn set_text_highlight_family(&mut self, key: HighlightKey, family: SharedString) {
+        Arc::make_mut(&mut self.text_highlight_families).insert(key, family);
     }
 
     #[instrument(skip_all)]
@@ -1221,6 +1233,9 @@ impl DisplayMap {
     }
 
     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
+        if self.text_highlight_families.contains_key(&key) {
+            Arc::make_mut(&mut self.text_highlight_families).remove(&key);
+        }
         let mut cleared = Arc::make_mut(&mut self.text_highlights)
             .remove(&key)
             .is_some();
@@ -1235,6 +1250,10 @@ impl DisplayMap {
             cleared |= b;
             b
         });
+        if !self.text_highlight_families.is_empty() {
+            Arc::make_mut(&mut self.text_highlight_families)
+                .retain(|key, _| self.text_highlights.contains_key(key));
+        }
         self.inlay_highlights.retain(|k, _| {
             let b = !f(k);
             cleared |= b;
@@ -1393,6 +1412,7 @@ impl DisplayMap {
 #[derive(Debug, Default)]
 pub(crate) struct Highlights<'a> {
     pub text_highlights: Option<&'a TextHighlights>,
+    pub text_highlight_families: Option<&'a TextHighlightFamilies>,
     pub inlay_highlights: Option<&'a InlayHighlights>,
     pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
     pub styles: HighlightStyles,
@@ -1419,6 +1439,7 @@ pub enum ChunkReplacement {
 pub struct HighlightedChunk<'a> {
     pub text: &'a str,
     pub style: Option<HighlightStyle>,
+    pub font_family: Option<SharedString>,
     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
     pub is_tab: bool,
     pub is_inlay: bool,
@@ -1433,6 +1454,7 @@ impl<'a> HighlightedChunk<'a> {
     ) -> impl Iterator<Item = Self> + 'a {
         let mut text = self.text;
         let style = self.style;
+        let font_family = self.font_family;
         let diagnostic_underline_severity = self.diagnostic_underline_severity;
         let is_tab = self.is_tab;
         let renderer = self.replacement;
@@ -1457,6 +1479,7 @@ impl<'a> HighlightedChunk<'a> {
                     return Some(HighlightedChunk {
                         text: prefix,
                         style,
+                        font_family: font_family.clone(),
                         diagnostic_underline_severity,
                         is_tab,
                         is_inlay,
@@ -1483,6 +1506,7 @@ impl<'a> HighlightedChunk<'a> {
                 return Some(HighlightedChunk {
                     text: invisible_text,
                     style: Some(invisible_style),
+                    font_family: font_family.clone(),
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay,
@@ -1499,6 +1523,7 @@ impl<'a> HighlightedChunk<'a> {
             Some(HighlightedChunk {
                 text: remainder,
                 style,
+                font_family: font_family.clone(),
                 diagnostic_underline_severity,
                 is_tab,
                 is_inlay,
@@ -1515,6 +1540,7 @@ pub struct DisplaySnapshot {
     pub crease_snapshot: CreaseSnapshot,
     block_snapshot: BlockSnapshot,
     text_highlights: TextHighlights,
+    text_highlight_families: TextHighlightFamilies,
     inlay_highlights: InlayHighlights,
     semantic_token_highlights: SemanticTokensHighlights,
     clip_at_line_ends: bool,
@@ -1912,6 +1938,7 @@ impl DisplaySnapshot {
             self.masked,
             Highlights {
                 text_highlights: Some(&self.text_highlights),
+                text_highlight_families: Some(&self.text_highlight_families),
                 inlay_highlights: Some(&self.inlay_highlights),
                 semantic_token_highlights: Some(&self.semantic_token_highlights),
                 styles: highlight_styles,
@@ -2006,6 +2033,7 @@ impl DisplaySnapshot {
                 HighlightedChunk {
                     text: chunk.text,
                     style,
+                    font_family: chunk.font_family,
                     diagnostic_underline_severity: diagnostic_severity,
                     is_tab: chunk.is_tab,
                     is_inlay: chunk.is_inlay,
@@ -2033,13 +2061,14 @@ impl DisplaySnapshot {
                 diagnostics: true,
             },
             None,
+            None,
             Some(&self.semantic_token_highlights),
             multibuffer,
         );
 
         let mut highlights = Vec::new();
         let mut offset = 0usize;
-        for chunk in chunks {
+        for (chunk, _) in chunks {
             let chunk_len = chunk.text.len();
             if chunk_len == 0 {
                 continue;
@@ -4878,6 +4907,7 @@ pub mod tests {
         let chunk = HighlightedChunk {
             text: pilot_emoji,
             style: None,
+            font_family: None,
             diagnostic_underline_severity: None,
             is_tab: false,
             is_inlay: false,

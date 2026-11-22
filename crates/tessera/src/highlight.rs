@@ -13,14 +13,14 @@ use editor::{
 };
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId, FontStyle, FontWeight,
-    Global, HighlightStyle, IntoElement, Render, Subscription, TaskExt as _, UnderlineStyle,
-    WeakEntity, Window, px,
+    Global, HighlightStyle, IntoElement, Render, SharedString, Subscription, TaskExt as _,
+    TextStyleRefinement, UnderlineStyle, WeakEntity, Window, px,
 };
 use language::{Buffer, BufferEvent, LanguageRegistry};
 use npp_core::{
     formats::{
         langs::{LangType, Langs, LangsFile, lang_from_path, lang_on_rename, lang_on_save},
-        stylers::{Stylers, StylersFile},
+        stylers::Stylers,
     },
     lang_menu,
     lexer_setup::{self, Call, Params},
@@ -61,17 +61,12 @@ pub struct Defaults {
 
 impl Defaults {
     pub fn shipped() -> Defaults {
-        let stylers = |bytes| {
-            StylersFile::parse(bytes)
-                .expect("shipped styles parse")
-                .stylers
-        };
         Defaults {
             langs: LangsFile::parse(LANGS)
                 .expect("shipped langs.xml parses")
                 .langs,
-            light: stylers(STYLERS),
-            dark: stylers(DARK),
+            light: crate::themes::factory_styles(false).stylers.clone(),
+            dark: crate::themes::factory_styles(true).stylers.clone(),
             udls: crate::udls::shipped(),
             params: Params::default(),
         }
@@ -179,9 +174,14 @@ impl Lexed {
     fn styled_runs(&self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         let styles = self.document.styles(range.clone())?;
         let default = self.view.highlight(STYLE_DEFAULT);
+        let default_face = &self.view.style(STYLE_DEFAULT).font;
         Ok(view_style::runs(&styles, range.start)
             .into_iter()
-            .filter(|(_, style)| self.view.highlight(*style) != default)
+            .filter(|&(_, style)| {
+                default.underline
+                    || self.view.highlight(style) != default
+                    || self.view.style(style).font != *default_face
+            })
             .collect())
     }
 
@@ -201,19 +201,27 @@ impl Lexed {
 /// lines, as Scintilla counts it: a longer line is styled whole (`Document.cxx:601-612`).
 const STYLE_BUDGET: usize = 1 << 20;
 
-/// A painted run: its bytes, its style and what that style paints.
-type Run = (Range<usize>, u8, Highlight);
+/// A painted run: its bytes, its style, its overlay and a face that overrides Default Style.
+type Run = (Range<usize>, u8, HighlightStyle, Option<String>);
 
 /// A style's overlay in Zed's terms.
-fn highlight_style(highlight: Highlight) -> HighlightStyle {
+fn highlight_style(highlight: Highlight, default_foreground: Option<[u8; 3]>) -> HighlightStyle {
     let colour = |[r, g, b]: [u8; 3]| -> gpui::Hsla {
         gpui::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
     };
     HighlightStyle {
-        color: Some(colour(highlight.fg)),
+        color: (Some(highlight.fg) != default_foreground).then(|| colour(highlight.fg)),
         background_color: highlight.bg.map(colour),
-        font_weight: highlight.bold.then_some(FontWeight::BOLD),
-        font_style: highlight.italic.then_some(FontStyle::Italic),
+        font_weight: Some(if highlight.bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        }),
+        font_style: Some(if highlight.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        }),
         underline: highlight.underline.then_some(UnderlineStyle {
             thickness: px(1.),
             color: None,
@@ -295,6 +303,7 @@ struct Highlighter {
     defaults: Arc<Defaults>,
     /// The system appearance is dark: STYLE-APPEAR-1's choice of styles.
     dark: bool,
+    default_font_style: FontStyle,
     mirrors: HashMap<EntityId, Mirror>,
     /// The editors showing each buffer, which a language change repaints.
     editors: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
@@ -344,6 +353,7 @@ pub fn init(
         documents,
         defaults: Arc::new(defaults),
         dark: crate::themes::is_dark(cx),
+        default_font_style: FontStyle::Normal,
         mirrors: HashMap::new(),
         editors: HashMap::new(),
         painted: HashMap::new(),
@@ -356,7 +366,8 @@ pub fn init(
         let highlighter = cx.global::<Highlighter>();
         (highlighter.defaults.clone(), highlighter.dark)
     };
-    crate::themes::apply(&defaults, dark, cx);
+    let font_style = crate::themes::apply(&defaults, dark, cx);
+    cx.global_mut::<Highlighter>().default_font_style = font_style;
     // Zed's workspace reloads the theme when the system appearance changes
     // (`workspace.rs:2060-2066`).
     cx.observe_global::<theme::GlobalTheme>(|cx| {
@@ -367,8 +378,9 @@ pub fn init(
         cx.global_mut::<Highlighter>().dark = dark;
         // The buffer font is the appearance's Default Style's (STYLE-FONT-1).
         let defaults = cx.global::<Highlighter>().defaults.clone();
-        crate::themes::apply(&defaults, dark, cx);
+        let font_style = crate::themes::apply(&defaults, dark, cx);
         let highlighter = cx.global_mut::<Highlighter>();
+        highlighter.default_font_style = font_style;
         let buffers: Vec<EntityId> = highlighter.editors.keys().copied().collect();
         for buffer in buffers {
             repaint(buffer, cx);
@@ -775,7 +787,7 @@ pub(crate) fn with_mirror<R, const N: usize>(
     if mirror.synced.version() != &buffer.read(cx).version() {
         return None;
     }
-    let styles = ids.map(|id| highlight_style(mirror.lexed.highlight(id)));
+    let styles = ids.map(|id| highlight_style(mirror.lexed.highlight(id), None));
     Some(f(&mirror.lexed, styles))
 }
 
@@ -882,8 +894,9 @@ pub(crate) fn set_lexer_params(params: Params, cx: &mut App) {
 
 pub fn set_styles(defaults: Defaults, cx: &mut App) {
     let dark = cx.global::<Highlighter>().dark;
-    crate::themes::apply(&defaults, dark, cx);
+    let font_style = crate::themes::apply(&defaults, dark, cx);
     let highlighter = cx.global_mut::<Highlighter>();
+    highlighter.default_font_style = font_style;
     highlighter.defaults = Arc::new(defaults);
     highlighter.mirrors.clear();
     highlighter.painted.clear();
@@ -1092,6 +1105,11 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Ok(runs) = runs else {
         return;
     };
+    editor.set_text_style_refinement(TextStyleRefinement {
+        font_style: Some(cx.global::<Highlighter>().default_font_style),
+        ..Default::default()
+    });
+    cx.notify();
     let (runs, complete) = runs.unwrap_or_default();
     if !complete {
         // Styles the next stretch on a later turn, after any input queued meanwhile.
@@ -1109,8 +1127,10 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         cx.global_mut::<Highlighter>().idle.insert(editor_id, next);
     }
     let multi = editor.buffer().read(cx).snapshot(cx);
-    let mut keys: HashMap<u8, (HighlightStyle, Vec<Range<Anchor>>)> = HashMap::new();
-    for (range, style, highlight) in runs {
+    let mut keys: HashMap<u8, (HighlightStyle, Vec<Range<Anchor>>, Option<SharedString>)> =
+        HashMap::new();
+    let mut installed = None;
+    for (range, style, highlight, face) in runs {
         // Lexers style bytes; a run boundary inside a character moves out to its edges.
         let start = multi.clip_offset(MultiBufferOffset(range.start), Bias::Left);
         let end = multi.clip_offset(MultiBufferOffset(range.end), Bias::Right);
@@ -1118,7 +1138,15 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         keys.entry(style)
-            .or_insert_with(|| (highlight_style(highlight), Vec::new()))
+            .or_insert_with(|| {
+                let face = face.as_deref().map(|face| {
+                    let installed = installed.get_or_insert_with(|| {
+                        theme::FontFamilyCache::global(cx).list_font_families(cx)
+                    });
+                    crate::themes::installed_family(Some(face), installed)
+                });
+                (highlight, Vec::new(), face)
+            })
             .1
             .push(multi.anchor_after(start)..multi.anchor_before(end));
     }
@@ -1129,14 +1157,13 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         },
         cx,
     );
-    for (style, (highlight, ranges)) in keys {
-        editor.highlight_text_key(
-            HighlightKey::ConsoleAnsiHighlight(usize::from(style)),
-            ranges,
-            highlight,
-            false,
-            cx,
-        );
+    for (style, (highlight, ranges, face)) in keys {
+        let key = HighlightKey::ConsoleAnsiHighlight(usize::from(style));
+        if let Some(face) = face {
+            editor.highlight_text_with_font_family(key, ranges, highlight, face, cx);
+        } else {
+            editor.highlight_text_key(key, ranges, highlight, false, cx);
+        }
     }
 }
 
@@ -1198,9 +1225,17 @@ impl Highlighter {
         let end = range.end.min(mirror.lexed.text().len());
         let complete = mirror.lexed.style_bounded(end)?;
         let runs = mirror.lexed.styled_runs(range.start.min(end)..end)?;
+        let default = mirror.lexed.view.style(STYLE_DEFAULT);
         let runs = runs
             .into_iter()
-            .map(|(range, style)| (range, style, mirror.lexed.highlight(style)))
+            .map(|(range, style)| {
+                let view_style = mirror.lexed.view.style(style);
+                let face = (view_style.font != default.font)
+                    .then(|| view_style.font.clone())
+                    .flatten();
+                let overlay = highlight_style(mirror.lexed.highlight(style), Some(default.fg));
+                (range, style, overlay, face)
+            })
             .collect();
         Ok((runs, complete))
     }
@@ -2234,10 +2269,13 @@ pub(crate) mod tests {
                 .widget("Default Style")
                 .expect("default")
                 .font_size,
-            10
+            11
         );
         set(&mut defaults, "Default Style", &|s| {
-            s.bg = Colour::from_attribute("123456")
+            s.fg = Colour::from_attribute("000000");
+            s.bg = Colour::from_attribute("123456");
+            s.font_size = 15;
+            s.font_style = 7;
         });
         set(&mut defaults, "Line number margin", &|s| {
             s.fg = Colour::from_attribute("654321")
@@ -2257,11 +2295,47 @@ pub(crate) mod tests {
             .find(|style| style.name == "INSTRUCTION WORD")
             .expect("instre1");
         word.fg = Colour::from_attribute("0000AB");
-        cx.update(|cx| {
+        word.font_style = 0;
+        word.font_name = Some("Helvetica".to_owned());
+        let number = cpp
+            .styles
+            .iter_mut()
+            .find(|style| style.name == "NUMBER")
+            .expect("the number style");
+        number.fg = Colour::from_attribute("000000");
+        number.bg = Colour::from_attribute("123456");
+        number.font_style = -1;
+        let initial_family = cx.update(|cx| {
             *theme::SystemAppearance::global_mut(cx) =
                 theme::SystemAppearance(theme::Appearance::Light);
             theme_settings::reload_theme(cx);
-            set_styles(defaults, cx)
+            let font = <theme_settings::ThemeSettings as settings::Settings>::get_global(cx);
+            let family = font.buffer_font.family.clone();
+            let size = font.buffer_font_size_settings();
+            let mut upstream_typography = Defaults::shipped();
+            set(&mut upstream_typography, "Default Style", &|s| {
+                s.font_name = Some("Courier New".to_owned());
+            });
+            set_styles(upstream_typography.clone(), cx);
+            let font = <theme_settings::ThemeSettings as settings::Settings>::get_global(cx);
+            let system_fonts = cx.text_system().all_font_names();
+            let courier = if system_fonts.iter().any(|name| name == "Courier New") {
+                "Courier New"
+            } else {
+                "Menlo"
+            };
+            assert_eq!(font.buffer_font.family.as_str(), courier);
+            assert_eq!(font.buffer_font_size_settings(), size);
+            set(&mut upstream_typography, "Default Style", &|s| {
+                s.font_size = 10
+            });
+            set_styles(upstream_typography, cx);
+            let font = <theme_settings::ThemeSettings as settings::Settings>::get_global(cx);
+            assert_eq!(font.buffer_font_size_settings(), px(13.));
+            set_styles(Defaults::shipped(), cx);
+            crate::preferences::set_zoom_steps(2, cx);
+            set_styles(defaults, cx);
+            family
         });
         cx.run_until_parked();
         let hsla = |rgb: u32| -> gpui::Hsla { gpui::rgb(rgb).into() };
@@ -2277,26 +2351,63 @@ pub(crate) mod tests {
             );
             let font = <theme_settings::ThemeSettings as settings::Settings>::get_global(cx);
             assert_eq!(
-                font.buffer_font.family.as_ref(),
-                "Menlo",
-                "Courier New maps to Menlo"
+                font.buffer_font.family, initial_family,
+                "size and traits leave the stock Zed family in place"
             );
-            assert_eq!(f32::from(font.buffer_font_size(cx)), 13., "10 pt is 13");
+            assert_eq!(font.buffer_font_size_settings(), px(20.), "15 pt is 20 px");
+            assert_eq!(
+                font.buffer_font_size(cx),
+                px(22.),
+                "retain the two-pixel zoom"
+            );
+            assert_eq!(font.buffer_font.weight, FontWeight::BOLD);
         });
         assert!(
             painted(&editor, cx).contains(&(13..19, 5)),
             "return is an instruction word"
         );
-        let colour = editor.update(cx, |editor, cx| {
+        let keyword_style = editor.update(cx, |editor, cx| {
+            assert_eq!(editor.style(cx).text.font_style, FontStyle::Italic);
+            let editor_style = editor.style(cx).clone();
+            let display = editor.display_snapshot(cx);
+            let face = display
+                .highlighted_chunks(
+                    DisplayRow(0)..DisplayRow(1),
+                    language::LanguageAwareStyling {
+                        tree_sitter: false,
+                        diagnostics: false,
+                    },
+                    &editor_style,
+                )
+                .find(|chunk| chunk.text.starts_with("return"))
+                .expect("the keyword's visible text")
+                .font_family;
+            let installed = cx.text_system().all_font_names();
+            let expected = if installed.iter().any(|name| name == "Helvetica") {
+                "Helvetica"
+            } else {
+                "Menlo"
+            };
+            assert_eq!(face.as_deref(), Some(expected));
+            let number = editor
+                .text_highlights(HighlightKey::ConsoleAnsiHighlight(4), cx)
+                .expect("an inherited underline makes the run visible")
+                .0;
+            assert_eq!(number.color, None);
+            assert!(number.underline.is_some());
             editor
                 .text_highlights(HighlightKey::ConsoleAnsiHighlight(5), cx)
-                .map(|(style, _)| style.color)
+                .expect("the keyword is styled")
+                .0
         });
         assert_eq!(
-            colour,
-            Some(Some(hsla(0x0000AB))),
+            keyword_style.color,
+            Some(hsla(0x0000AB)),
             "the new keyword colour is painted"
         );
+        assert_eq!(keyword_style.font_weight, Some(FontWeight::NORMAL));
+        assert_eq!(keyword_style.font_style, Some(FontStyle::Normal));
+        assert_eq!(keyword_style.underline, None);
     }
 
     /// The checked items of the menu bar, by label.
@@ -2426,8 +2537,14 @@ pub(crate) mod tests {
                 .collect();
             ids.sort();
             ids.dedup();
+            let default_foreground = Some(lexed.highlight(STYLE_DEFAULT).fg);
             ids.into_iter()
-                .map(|style| (style, highlight_style(lexed.highlight(style))))
+                .map(|style| {
+                    (
+                        style,
+                        highlight_style(lexed.highlight(style), default_foreground),
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let defaults = Defaults::shipped();

@@ -3,20 +3,21 @@
 //! folder, the Zed theme built from their global styles (ADR 0017), and the theme import.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use gpui::{App, BorrowAppContext as _, Hsla, TaskExt as _};
+use gpui::{App, BorrowAppContext as _, FontStyle, Hsla, SharedString, TaskExt as _};
 use npp_core::{
     formats::{
         FormatError, MAX_FILE_BYTES,
         langs::{LangType, Langs},
-        stylers::{Stylers, StylersFile},
+        stylers::{Colour, Stylers, StylersFile},
     },
     lexer_setup,
     theme::{Appearance, Choice, global_colours},
     view_style::{STYLE_DEFAULT, ViewStyles},
 };
 use safe_save::settings::{self as door, Root};
+use settings::Settings as _;
 
 use crate::highlight::Defaults;
 
@@ -80,7 +81,7 @@ impl Notices {
 }
 
 /// The styles Tessera paints with, read from the settings folder `root` (STYLE-USER-1). The light
-/// styles are `stylers.xml`, seeded from the model when missing (`Parameters.cpp:1525-1530`), or
+/// styles are `stylers.xml`, seeded from the factory styles when missing (`Parameters.cpp:1525-1530`), or
 /// `choice`'s light theme in `themes`; the dark are `choice`'s dark theme in `themes`, the
 /// shipped `DarkModeDefault.xml` when the user has none (STYLE-APPEAR-1). A file
 /// that cannot be read or does not parse leaves the shipped styles: upstream says so in a message
@@ -92,14 +93,14 @@ pub fn load(root: &Root, choice: &Choice, notices: &mut Notices) -> (Defaults, F
     let mut defaults = Defaults::shipped();
     let mut files = Files {
         light: None,
-        dark: Some(StylersFile::parse(crate::highlight::DARK).expect("shipped theme parses")),
+        dark: Some(factory_styles(true).clone()),
         udls: Vec::new(),
     };
     if let Err(error) = root.create_dir(Path::new(THEMES)) {
         notices.refused(&error);
     }
     // Only where no entry is, a link leading nowhere included: the door's seed keeps any entry.
-    if let Err(error) = root.seed(Path::new(STYLERS), crate::highlight::STYLERS) {
+    if let Err(error) = root.seed(Path::new(STYLERS), &factory_styles(false).to_bytes()) {
         notices.refused(&error);
     }
     files.udls = crate::udls::load(root, notices);
@@ -154,10 +155,13 @@ fn styles(
 /// appearance or a theme name that changed reloads the styles and restyles every view.
 pub(crate) fn choose(config: &npp_core::formats::config::Config, cx: &mut App) {
     let choice = Choice::from_config(config);
+    let dark_chrome_overridden = config
+        .value("DarkMode", Some("colorTone"))
+        .is_some_and(|tone| tone != "0");
     let Some(themes) = cx.try_global::<Themes>() else {
         return;
     };
-    if themes.choice == choice {
+    if themes.choice == choice && themes.dark_chrome_overridden == dark_chrome_overridden {
         return;
     }
     let files_changed = themes.choice.light != choice.light || themes.choice.dark != choice.dark;
@@ -165,6 +169,7 @@ pub(crate) fn choose(config: &npp_core::formats::config::Config, cx: &mut App) {
     let mut defaults = Defaults::clone(&current);
     let themes = cx.global_mut::<Themes>();
     themes.choice = choice.clone();
+    themes.dark_chrome_overridden = dark_chrome_overridden;
     if files_changed && let Some(root) = &themes.root {
         let shipped = Defaults::shipped();
         let mut notices = Notices::default();
@@ -184,8 +189,7 @@ pub(crate) fn choose(config: &npp_core::formats::config::Config, cx: &mut App) {
             }
             None => {
                 defaults.dark = shipped.dark;
-                themes.files.dark =
-                    Some(StylersFile::parse(crate::highlight::DARK).expect("shipped theme parses"));
+                themes.files.dark = Some(factory_styles(true).clone());
             }
         }
         themes.notices.0.extend(notices.0);
@@ -331,8 +335,20 @@ pub struct Themes {
     pub files: Files,
     /// `config.xml`'s `DarkMode` choice the styles were read for.
     pub choice: Choice,
+    dark_chrome_overridden: bool,
+    style_preview: Option<(bool, Option<String>)>,
     /// What start-up refused, until the first window shows it ([`show_notices`]).
     pub notices: Notices,
+}
+
+impl Themes {
+    pub(crate) fn set_style_preview(&mut self, dark: bool, name: Option<&str>) {
+        self.style_preview = Some((dark, name.map(str::to_owned)));
+    }
+
+    pub(crate) fn clear_style_preview(&mut self) {
+        self.style_preview = None;
+    }
 }
 
 impl gpui::Global for Themes {}
@@ -343,6 +359,10 @@ impl gpui::Global for Themes {}
 /// installed themes are listed: the app bundle ships no `themes` folder yet.
 pub fn init(folder: &Path, cx: &mut App) -> Defaults {
     let mut notices = Notices::default();
+    let choice = Choice {
+        appearance: Appearance::System,
+        ..Choice::default()
+    };
     let root = match Root::open(folder) {
         Ok(root) => Some(root),
         Err(error) => {
@@ -352,7 +372,7 @@ pub fn init(folder: &Path, cx: &mut App) -> Defaults {
     };
     let (defaults, read, files) = match &root {
         Some(root) => {
-            let (defaults, read) = load(root, &Choice::default(), &mut notices);
+            let (defaults, read) = load(root, &choice, &mut notices);
             (defaults, read, theme_files(root, &mut notices))
         }
         None => (
@@ -372,7 +392,9 @@ pub fn init(folder: &Path, cx: &mut App) -> Defaults {
         root,
         list,
         files: read,
-        choice: Choice::default(),
+        choice,
+        dark_chrome_overridden: false,
+        style_preview: None,
         notices,
     });
     defaults
@@ -484,11 +506,93 @@ pub fn import_command(window: &mut gpui::Window, cx: &mut gpui::Context<workspac
 /// Tessera's themes, one per appearance (STYLE-APPEAR-1).
 pub const LIGHT: &str = "Tessera Light";
 pub const DARK: &str = "Tessera Dark";
+const ZED_LIGHT: &str = "One Light";
+const ZED_DARK: &str = theme::DEFAULT_DARK_THEME;
 
 /// `STYLE_LINENUMBER` and `STYLE_INDENTGUIDE` (`Scintilla.h`), set after `SCI_STYLECLEARALL`
 /// (`ScintillaEditView.cpp:1750-1760`, `:2154-2174`), so a missing one is Default Style.
 const STYLE_LINENUMBER: u8 = 33;
 const STYLE_INDENTGUIDE: u8 = 37;
+
+/// The Notepad++ factory lexer styles with the bundled One themes' editor surface and Lilex.
+pub(crate) fn factory_styles(dark: bool) -> &'static StylersFile {
+    static STYLES: LazyLock<[StylersFile; 2]> = LazyLock::new(|| {
+        // Zed v1.28.1 assets/themes/one/one.json, editor.foreground and editor.background.
+        [
+            (crate::highlight::STYLERS, "242529", "FAFAFA"),
+            (crate::highlight::DARK, "ACB2BE", "282C33"),
+        ]
+        .map(|(bytes, foreground, background)| {
+            let mut file = StylersFile::parse(bytes).expect("shipped styles parse");
+            let default = file
+                .stylers
+                .widgets
+                .iter_mut()
+                .find(|style| style.name == "Default Style")
+                .expect("shipped styles have a Default Style");
+            default.font_name = Some("Lilex".to_owned());
+            // STYLE-FONT-2: 11 Windows points rounds to 15 pixels at 1x.
+            default.font_size = 11;
+            default.fg = Colour::from_attribute(foreground);
+            default.bg = Colour::from_attribute(background);
+            file
+        })
+    });
+    &STYLES[usize::from(dark)]
+}
+
+fn active_styles(defaults: &Defaults, dark: bool) -> &Stylers {
+    if dark {
+        &defaults.dark
+    } else {
+        &defaults.light
+    }
+}
+
+fn named_theme(dark: bool, cx: &App) -> bool {
+    cx.try_global::<Themes>().is_some_and(|themes| {
+        let name = match themes.style_preview.as_ref() {
+            Some((preview_dark, name)) if *preview_dark == dark => name.as_deref(),
+            _ if dark => Some(themes.choice.dark.as_str()),
+            _ => themes.choice.light.as_deref(),
+        };
+        name.is_some_and(|name| !dark || !name.eq_ignore_ascii_case(npp_core::theme::DARK_THEME))
+    })
+}
+
+fn plain_view(stylers: &Stylers, langs: &Langs, params: lexer_setup::Params) -> ViewStyles {
+    ViewStyles::from_calls(&lexer_setup::define_doc_type(
+        LangType::Text,
+        langs,
+        stylers,
+        None,
+        params,
+    ))
+}
+
+fn uses_zed_palette(defaults: &Defaults, dark: bool, cx: &App) -> bool {
+    let dark_chrome_overridden = dark
+        && cx
+            .try_global::<Themes>()
+            .is_some_and(|themes| themes.dark_chrome_overridden);
+    if named_theme(dark, cx) || dark_chrome_overridden {
+        return false;
+    }
+    let stylers = active_styles(defaults, dark);
+    let stock = &factory_styles(dark).stylers;
+    if global_colours(stylers) != global_colours(stock) {
+        return false;
+    }
+    let actual = plain_view(stylers, &defaults.langs, defaults.params);
+    let stock = plain_view(stock, &defaults.langs, lexer_setup::Params::default());
+    [STYLE_DEFAULT, STYLE_LINENUMBER, STYLE_INDENTGUIDE]
+        .into_iter()
+        .all(|id| {
+            let actual = actual.style(id);
+            let stock = stock.style(id);
+            (actual.fg, actual.bg) == (stock.fg, stock.bg)
+        })
+}
 
 /// Zed's theme for one appearance's styles (STYLE-GLOBAL-4, ADR 0017): Zed's own theme of that
 /// appearance with the editor's colours replaced and an empty syntax table, so grammars add none.
@@ -500,13 +604,7 @@ fn zed_theme(
     langs: &Langs,
     params: lexer_setup::Params,
 ) -> theme::Theme {
-    let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
-        LangType::Text,
-        langs,
-        stylers,
-        None,
-        params,
-    ));
+    let view = plain_view(stylers, langs, params);
     let global = global_colours(stylers);
     let mut theme = base.clone();
     theme.id = name.to_owned();
@@ -539,73 +637,64 @@ fn hsla([r, g, b]: [u8; 3]) -> Hsla {
     gpui::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
 }
 
-/// STYLE-FONT-1 and -2: Default Style's face, Courier New and a face that is not installed
-/// mapped to Menlo, and its size in Windows points times 96/72.
-fn buffer_font(
-    stylers: &Stylers,
-    langs: &Langs,
-    params: lexer_setup::Params,
-    cx: &App,
-) -> (String, f32) {
-    let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
-        LangType::Text,
-        langs,
-        stylers,
-        None,
-        params,
-    ));
-    let default = view.style(STYLE_DEFAULT);
-    let face = match default.font.as_deref() {
-        None | Some("") | Some("Courier New") => "Menlo".to_owned(),
-        Some(face) if cx.text_system().all_font_names().iter().any(|n| n == face) => {
-            face.to_owned()
-        }
-        Some(_) => "Menlo".to_owned(),
-    };
-    // Scintilla's own default size is 10 points (`Style.h:50`).
-    let points = default.size.filter(|size| *size > 0).unwrap_or(10);
-    (face, (points as f32 * 96. / 72.).round())
+/// STYLE-FONT-1: use an installed face as written, with Menlo for a missing face.
+pub(crate) fn installed_family(face: Option<&str>, installed: &[SharedString]) -> SharedString {
+    face.and_then(|face| installed.iter().find(|name| name.as_ref() == face))
+        .cloned()
+        .unwrap_or_else(|| "Menlo".into())
 }
 
-/// Puts `defaults`' themes in Zed's registry and selects them by the system appearance, with
-/// the buffer font of the styles `dark` names.
-pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
+/// STYLE-FONT-2: convert Windows points to macOS points at the same 1x pixel size.
+pub(crate) fn font_pixels(points: Option<i32>) -> gpui::Pixels {
+    // Scintilla's own default size is 10 points (`Style.h:50`).
+    let points = points.filter(|size| *size > 0).unwrap_or(10);
+    theme_settings::clamp_font_size(gpui::px((points as f32 * 96. / 72.).round()))
+}
+
+/// Selects One Light and One Dark where the editor palette is uncustomized, or the theme made
+/// from each appearance's XML styles, with the active appearance's buffer typography.
+pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> FontStyle {
     let registry = theme::ThemeRegistry::global(cx);
-    let base = |name: &str| {
-        registry
-            .get(name)
-            .or_else(|_| registry.get(theme::DEFAULT_DARK_THEME))
-            .map(|theme| theme.as_ref().clone())
-    };
-    let (Ok(light_base), Ok(dark_base)) = (base("One Light"), base(theme::DEFAULT_DARK_THEME))
-    else {
-        log::error!("no Zed theme to build Tessera's on");
-        return;
-    };
-    registry.insert_themes([
-        zed_theme(
-            LIGHT,
-            &light_base,
-            theme::Appearance::Light,
-            &defaults.light,
-            &defaults.langs,
-            defaults.params,
-        ),
-        zed_theme(
-            DARK,
-            &dark_base,
-            theme::Appearance::Dark,
-            &defaults.dark,
-            &defaults.langs,
-            defaults.params,
-        ),
-    ]);
-    let stylers = if dark {
-        &defaults.dark
+    let [light_theme, dark_theme] = [
+        (false, ZED_LIGHT, LIGHT, theme::Appearance::Light),
+        (true, ZED_DARK, DARK, theme::Appearance::Dark),
+    ]
+    .map(|(dark, base_name, custom_name, appearance)| {
+        if uses_zed_palette(defaults, dark, cx) {
+            return base_name;
+        }
+        match registry.get(base_name).or_else(|_| registry.get(ZED_DARK)) {
+            Ok(base) => {
+                registry.insert_themes([zed_theme(
+                    custom_name,
+                    &base,
+                    appearance,
+                    active_styles(defaults, dark),
+                    &defaults.langs,
+                    defaults.params,
+                )]);
+                custom_name
+            }
+            Err(error) => {
+                log::error!("no Zed theme to build Tessera's on: {error}");
+                base_name
+            }
+        }
+    });
+    let view = plain_view(
+        active_styles(defaults, dark),
+        &defaults.langs,
+        defaults.params,
+    );
+    let default = view.style(STYLE_DEFAULT);
+    let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+    let family = installed_family(default.font.as_deref(), &installed);
+    let size = font_pixels(default.size);
+    let weight = if default.bold {
+        settings::FontWeightContent::BOLD
     } else {
-        &defaults.light
+        settings::FontWeightContent::NORMAL
     };
-    let (face, size) = buffer_font(stylers, &defaults.langs, defaults.params, cx);
     // STYLE-APPEAR-1: Zed's own chrome follows the same choice.
     let mode = match cx
         .try_global::<Themes>()
@@ -615,18 +704,40 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
         Some(Appearance::Dark) => settings::ThemeAppearanceMode::Dark,
         Some(Appearance::System) | None => settings::ThemeAppearanceMode::System,
     };
+    let previous = theme_settings::ThemeSettings::get_global(cx);
+    let old_size = previous.buffer_font_size_settings();
+    let zoom = crate::configurator::preview_zoom(cx)
+        .unwrap_or_else(|| previous.buffer_font_size(cx) - old_size);
     cx.update_global::<settings::SettingsStore, _>(|store, cx| {
         update_user_settings(store, cx, |content| {
             content.theme.theme = Some(settings::ThemeSelection::Dynamic {
                 mode,
-                light: settings::ThemeName(LIGHT.into()),
-                dark: settings::ThemeName(DARK.into()),
+                light: settings::ThemeName(light_theme.into()),
+                dark: settings::ThemeName(dark_theme.into()),
             });
-            content.theme.buffer_font_family = Some(settings::FontFamilyName(face.into()));
-            content.theme.buffer_font_size = Some(settings::FontSize(size));
+            content.theme.buffer_font_family =
+                Some(settings::FontFamilyName(family.as_ref().into()));
+            content.theme.buffer_font_size = Some(settings::FontSize(f32::from(size)));
+            content.theme.buffer_font_weight = Some(weight);
         });
     });
     theme_settings::reload_theme(cx);
+    let new_size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size_settings();
+    // Zed's settings observer resets its absolute zoom when the base size changes.
+    if new_size != old_size && zoom != gpui::Pixels::ZERO {
+        let steps = f32::from(zoom).round().clamp(-100., 100.) as i64;
+        cx.defer(move |cx| {
+            if theme_settings::ThemeSettings::get_global(cx).buffer_font_size_settings() == new_size
+            {
+                crate::preferences::set_zoom_steps(steps, cx);
+            }
+        });
+    }
+    if default.italic {
+        FontStyle::Italic
+    } else {
+        FontStyle::Normal
+    }
 }
 
 /// Changes Zed's in-memory user settings. Zed's own `update_user_settings` is built only for its
@@ -924,18 +1035,22 @@ pub(crate) mod tests {
         import(&root, &upper).expect("an XML file in any case");
     }
 
-    /// STYLE-USER-1: a missing `stylers.xml` is the model, copied (`Parameters.cpp:1525-1530`);
-    /// a present one is read; one that does not parse leaves the shipped styles.
+    /// STYLE-USER-1: a missing `stylers.xml` is seeded from the factory styles; a present
+    /// one is read, and one that does not parse leaves the factory styles.
     #[test]
     fn user_stylers_are_read_or_seeded() {
         let (_dir, folder, root) = settings_root();
         let shipped = Defaults::shipped();
         let mut notices = Notices::default();
         let (loaded, _) = load(&root, &Choice::default(), &mut notices);
-        assert_eq!(
-            std::fs::read(folder.join("stylers.xml")).expect("seeded"),
-            MODEL
-        );
+        let seeded = std::fs::read(folder.join("stylers.xml")).expect("seeded");
+        let seeded = StylersFile::parse(&seeded).expect("valid factory styles");
+        let default = seeded
+            .stylers
+            .widget("Default Style")
+            .expect("default style");
+        assert_eq!(default.font_name.as_deref(), Some("Lilex"));
+        assert_eq!(default.font_size, 11);
         assert!(folder.join("themes").is_dir(), "the themes folder exists");
         assert_eq!(loaded.light, shipped.light);
         assert!(notices.0.is_empty(), "{:?}", notices.0);
@@ -1051,15 +1166,29 @@ pub(crate) mod tests {
         assert!(cx.update(|cx| cx.global::<Themes>().root.is_none()));
     }
 
+    fn load_zed_test_palettes(cx: &mut gpui::TestAppContext) {
+        use gpui::AssetSource as _;
+        let one = assets::Assets
+            .load("themes/one/one.json")
+            .expect("bundled One theme family")
+            .expect("One theme bytes");
+        cx.update(|cx| {
+            theme_settings::load_user_theme(&theme::ThemeRegistry::global(cx), &one)
+                .expect("valid bundled palettes");
+        });
+    }
+
     /// STYLE-APPEAR-1 (`Parameters.cpp:7040-7100`, `Notepad_plus.cpp:8795-8835`): `DarkMode`'s
     /// `enable` paints the dark styles, read from `themes/<darkThemeName>`, which the Style
     /// Configurator then saves to; `enableWindowsMode` follows the system's mode; `enable` off
     /// paints the light styles whatever the system's mode.
     #[gpui::test]
     async fn the_dark_mode_fields_choose_the_styles(cx: &mut gpui::TestAppContext) {
+        use theme::ActiveTheme as _;
         let (_folder, path) = crate::highlight::tests::file("a.c", "int x;\n");
         let (_, _, _editor) = crate::highlight::tests::window_with(path, cx).await;
         cx.run_until_parked();
+        load_zed_test_palettes(cx);
         let folder = cx.update(|cx| cx.global::<Themes>().folder.clone());
         let mut obsidian = StylersFile::parse(crate::highlight::DARK).expect("parses");
         let marker = npp_core::formats::stylers::Colour::from_attribute("123456");
@@ -1097,6 +1226,16 @@ pub(crate) mod tests {
             cx.run_until_parked();
         };
         let dark = |cx: &mut gpui::TestAppContext| cx.update(|cx| crate::highlight::current(cx).1);
+        let editor_background =
+            |cx: &mut gpui::TestAppContext| cx.update(|cx| cx.theme().colors().editor_background);
+        system(false, cx);
+        assert_eq!(cx.update(|cx| cx.theme().name.clone()), ZED_LIGHT);
+        assert_eq!(editor_background(cx), hsla([0xfa, 0xfa, 0xfa]));
+        system(true, cx);
+        assert!(dark(cx), "a new profile follows the system");
+        assert_eq!(cx.update(|cx| cx.theme().name.clone()), ZED_DARK);
+        assert_eq!(editor_background(cx), hsla([0x28, 0x2c, 0x33]));
+        set(&[("enableWindowsMode", "no"), ("enable", "no")], cx);
         system(true, cx);
         assert!(!dark(cx), "dark mode off: light, whatever the system");
         set(&[("enable", "yes"), ("darkThemeName", "Obsidian.xml")], cx);
@@ -1115,6 +1254,7 @@ pub(crate) mod tests {
             Some(marker),
             "the dark theme read from themes/Obsidian.xml"
         );
+        assert_eq!(editor_background(cx), hsla([0x12, 0x34, 0x56]));
         let saved = cx.update(|cx| save_path(cx.global::<Themes>(), true));
         assert_eq!(saved, folder.join(THEMES).join("Obsidian.xml"));
         set(&[("enable", "no"), ("enableWindowsMode", "yes")], cx);
@@ -1131,6 +1271,7 @@ pub(crate) mod tests {
         let (_folder, path) = crate::highlight::tests::file("a.c", "int x;\n");
         let (_, _, _editor) = crate::highlight::tests::window_with(path, cx).await;
         cx.run_until_parked();
+        load_zed_test_palettes(cx);
         let set = |pairs: &[(&str, &str)], cx: &mut gpui::TestAppContext| {
             cx.update(|cx| {
                 let preferences = cx.global_mut::<crate::preferences::Preferences>();
@@ -1162,7 +1303,9 @@ pub(crate) mod tests {
             })
         };
         let rgb = |c: u32| -> Hsla { gpui::rgb(c).into() };
-        set(&[("enable", "yes"), ("colorTone", "1")], cx);
+        set(&[("enableWindowsMode", "no"), ("enable", "yes")], cx);
+        assert_eq!(cx.update(|cx| cx.theme().name.clone()), ZED_DARK);
+        set(&[("colorTone", "1")], cx);
         assert_eq!(cx.update(|cx| cx.theme().name.clone()), DARK);
         assert_eq!(
             chrome(cx),
@@ -1191,7 +1334,7 @@ pub(crate) mod tests {
         );
         assert_eq!(chrome(cx)[0], rgb(0x332211), "customColorTop, a COLORREF");
         set(&[("enable", "no")], cx);
-        assert_eq!(cx.update(|cx| cx.theme().name.clone()), LIGHT);
+        assert_eq!(cx.update(|cx| cx.theme().name.clone()), ZED_LIGHT);
         assert_ne!(chrome(cx)[0], rgb(0x332211), "the light theme is Zed's");
     }
 }
