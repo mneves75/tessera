@@ -38,6 +38,12 @@
 - The Zed source review found separate paint and keyboard-motion line layouts. Both now take
   the font family from the highlighted run. Mixed point sizes still require size-aware wrapping,
   Scintilla's max-ascent baseline, and pixel tab stops.
+- The 0.4.1 build 1401 candidate at `9d1bdaf2` passed all 18 automated checks across the
+  initial run and retries. The workspace rerun passed 1,840 tests with six ignored, plus the
+  separate save-ordering check. The initial run stopped in `pi_rpc`'s client tests. Those passed
+  in isolation, and the workspace rerun passed with six test threads. The two vendor checks
+  passed under Python 3.15.2. The initial PATH selected an interpreter without `tomllib`.
+  [Automated proof](tests.json)
 
 ### Zed defaults and performance review
 

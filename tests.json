@@ -1,42 +1,50 @@
 {
-  "commit": "a5825bdffc079e572f1f57f788677fbe8b041ab9",
+  "commit": "9d1bdaf2ff56eb130d552d1b53fd8d413c8f8256",
   "dirtyTree": false,
-  "ranAt": "2026-11-21T21:24:43Z",
+  "ranAt": "2026-11-22T04:55:59Z",
   "checks": [
     {
       "name": "fmt",
       "status": "pass",
-      "seconds": 3,
+      "seconds": 1,
       "last": ""
     },
     {
       "name": "clippy",
       "status": "pass",
-      "seconds": 50,
-      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 49.86s"
+      "seconds": 7,
+      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.58s"
     },
     {
       "name": "save-orderings",
       "status": "pass",
-      "seconds": 97,
+      "seconds": 212,
       "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"
     },
     {
       "name": "test",
       "status": "pass",
-      "seconds": 316,
-      "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      "last": "1840 passed, 0 failed, 6 ignored. Save-ordering cases ran separately.",
+      "initialAttempt": {
+        "status": "fail",
+        "seconds": 72,
+        "last": "error: test failed, to rerun pass `-p pi_rpc --test client`"
+      },
+      "seconds": 358,
+      "successfulRetry": {
+        "command": "RUST_TEST_THREADS=6 cargo test --locked --workspace -- --skip documents::one_rule_checker::"
+      }
     },
     {
       "name": "release-build",
       "status": "pass",
-      "seconds": 4,
-      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 3.92s"
+      "seconds": 644,
+      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 10m 44s"
     },
     {
       "name": "menu-table",
       "status": "pass",
-      "seconds": 0,
+      "seconds": 1,
       "last": "menu table matches Notepad_plus.rc v8.9.9"
     },
     {
@@ -66,14 +74,31 @@
     {
       "name": "vendor-zed",
       "status": "pass",
-      "seconds": 5,
-      "last": "vendor/zed/workspace matches Zed v1.28.1 (e8bc16a) plus workspace.patch"
+      "last": "All seven vendored crates match pinned Zed plus their patches.",
+      "initialAttempt": {
+        "status": "fail",
+        "seconds": 0,
+        "last": "ModuleNotFoundError: No module named 'tomllib'"
+      },
+      "successfulRetry": {
+        "command": "python3 -I tools/vendor_zed.py --check",
+        "python": "3.15.2"
+      }
     },
     {
       "name": "vendor-zed-test",
       "status": "pass",
-      "seconds": 26,
-      "last": "OK"
+      "last": "10 tests passed.",
+      "initialAttempt": {
+        "status": "fail",
+        "seconds": 0,
+        "last": "ModuleNotFoundError: No module named 'tomllib'"
+      },
+      "seconds": 21,
+      "successfulRetry": {
+        "command": "python3 -I tools/vendor_zed_test.py",
+        "python": "3.15.2"
+      }
     },
     {
       "name": "sign-args",
@@ -84,7 +109,7 @@
     {
       "name": "scripts",
       "status": "pass",
-      "seconds": 3,
+      "seconds": 5,
       "last": "OK"
     },
     {
@@ -102,279 +127,19 @@
     {
       "name": "app",
       "status": "pass",
-      "seconds": 12,
-      "last": "built /Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/buildroot-ve/app/Tessera.app"
+      "seconds": 10,
+      "last": "built /Users/mneves/dev/PROJETOS/notepad++_macos/.scratch/appearance-0401/release-build/app/Tessera.app"
     },
     {
       "name": "archive",
       "status": "pass",
-      "seconds": 97,
+      "seconds": 135,
       "last": "diff-check             pass  "
-    },
-    {
-      "name": "advisories",
-      "status": "pass",
-      "seconds": 1,
-      "last": "warning: 14 allowed warnings found"
     }
   ],
-  "command": "./init.sh --app --archive --advisories",
-  "workspaceTests": {
-    "passed": 1839,
-    "failed": 0,
-    "ignored": 6
-  },
-  "pruning": {
-    "baselineRustPassed": 1845,
-    "rustTestsRemoved": 5,
-    "appleChecksRemoved": 1,
-    "pythonTestsRemoved": 1,
-    "duplicateInputsRemoved": 1,
-    "redundantAssertionsRemoved": 2
-  },
-  "appExecutableSha256": {
-    "tessera": "c26511c12784fb012cd39fe831abe57c0368041ddda6c28dbcf8704759169392",
-    "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
-  },
-  "liveVerification": {
-    "commit": "a5825bdffc079e572f1f57f788677fbe8b041ab9",
-    "status": "in progress",
-    "bundleVersion": "1394",
-    "appExecutableSha256": {
-      "tessera": "93ab2b7ba6c8661e03cf69532aa269f0b4236473ec91344d48aeabdae93c8291",
-      "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
-    },
-    "appMachOBeforeSignatureSha256": "94fdf96198847c6297521f10f5c18b541281681837b702107980879cd7e74e47",
-    "appMachOBodyMatchesSuiteBundle": true,
-    "evidence": "/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/buildroot-ve/verify-a5825bd/evidence-independent-b",
-    "passedCriteriaRecordedBeforeFreeze": [
-      2,
-      9,
-      12
-    ],
-    "panelKeyboardChecks": {
-      "functionListRowsAndCaret": "pass",
-      "functionListSearchFocus": "pass",
-      "folderWorkspaceOpenAndExpand": "pass",
-      "folderWorkspaceContextMenu": "pass"
-    }
-  },
-  "releaseGate": {
-    "status": "pending",
-    "preflight": "The independent Run and permission-log tests passed on the signed 3be3e17 bundle. The frozen candidate needs its own gate and artifact identity evidence.",
-    "rustsecAdvisoryDb": "55e1c3dfbd834237a05bbbf7b50ba3b5be27b662",
-    "dataDisclosureSha256": "9a90554e838612d90c49e46788c05dbe350af8ef7f9d4bb3e0dfdfcc1914fd9b",
-    "dataDisclosureApproval": {
-      "owner": "mneves75",
-      "date": "2026-11-21",
-      "scope": "0.4.0 installed on the owner’s Mac alone",
-      "status": "approved"
-    },
-    "target": "the owner’s Mac",
-    "exactTreeDecision": ".scratch/security-gate/<release-commit>/production.json"
-  },
-  "focusedKeeper": {
-    "status": "pass",
-    "test": "every_ordering_after_the_panel_keeps_the_one_rule",
-    "isolatedOrderingTests": 3,
-    "seconds": 16.59
-  },
-  "runLoggingFollowup": {
-    "status": "partial",
-    "sourceSha256": {
-      "crates/tessera/src/commands/run.rs": "44d232d47a20477922fa2b754b4f07851333eba9f09d7596fdef510789ef1060",
-      "crates/tessera/src/ai_panel.rs": "a0a87b4356ab359a1c2e6d58b798eca790d872463fd391a7bb949523aa2fc0e1",
-      "crates/tessera/src/main.rs": "f45ae378332639766f999384895f036f95388c2444c9080108c2b7bd153deebb"
-    },
-    "rustc": "1.98.1",
-    "isolatedStreamProof": {
-      "stdoutBytes": 131072,
-      "stderrBytes": 196608,
-      "exitStatus": 7,
-      "metadataOnly": true
-    },
-    "nativeHandoffTypeCheck": {
-      "status": "pass",
-      "objc2": "0.6.3",
-      "launchedExternalApplication": false
-    },
-    "fullBuild": "pending",
-    "shellCaptureLoggerProbe": {
-      "status": "pass",
-      "envLogger": "0.11.8",
-      "positiveControlLogged": true,
-      "rawCaptureMarkerSuppressed": true
-    }
-  },
-  "pluginPermissionAuditFollowup": {
-    "status": "partial",
-    "sourceSha256": {
-      "crates/tessera/build.rs": "10775cdafb82ef6a12f66f57ec296427067d6f44c174ade25413ae6b8600fdf3",
-      "crates/tessera/src/plugins.rs": "a995b6d70c962ccbb738e2f23e98237a8649cf87d60eec14d9fd48e882e28d0f",
-      "crates/tessera/src/plugins/audit.rs": "134c1d5b2a94be213a61abce2aeda4fb576d49c755b5031c75888e5dd756b2fa",
-      "crates/tessera/src/plugins/audit.c": "5adb652aa15b2c52c7fd552dfb6761aaef5e80b2979edfdb740a4987a4adbb8d"
-    },
-    "lockedCargoMetadata": {
-      "status": "pass",
-      "cc": "1.4.3",
-      "platform": "aarch64-apple-darwin"
-    },
-    "nativeBuildAndLink": {
-      "status": "pass",
-      "rustc": "1.98.1",
-      "minimumMacOS": "12.0"
-    },
-    "liveUnifiedLog": "pending",
-    "fullBuild": "pending",
-    "independentSourceReview": "pass",
-    "cccc": {
-      "version": "1.8.0",
-      "parseErrors": 0,
-      "newRepositoryTests": 0
-    }
-  },
-  "currentCompileCheck": {
-    "status": "pass",
-    "baseCommit": "c552751bdb64f23325daa9b4bd82fbb69e723aa0",
-    "changedFixtureSha256": {
-      "crates/tessera/src/plugins/tests.rs": "d08c77c9f3c1edcb19cf0cb9e6bb7efab08a3feb0a72e5335e0eeb30a41c8f1d"
-    },
-    "command": "cargo clippy --locked --offline --workspace --all-targets --jobs 1 -- -D warnings",
-    "rustc": "1.98.1"
-  },
-  "candidateProof": {
-    "commit": "3be3e170430af96aa8a402a0c2d7845b53de7981",
-    "tree": "ddf1dc552488c8d11972ce0eaca0f33c658299c1",
-    "bundleVersion": "1391",
-    "appExecutableSha256": "4d6c4b3b459a053602eb33a3031001b245cc9e1af712504f6ac3ebea98e3d9aa",
-    "cliExecutableSha256": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b",
-    "strictDeepSignature": "pass",
-    "bundleChecks": "pass",
-    "liveShellCaptureRedaction": "pass",
-    "independentLiveCriteriaPassed": [
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      9,
-      11,
-      12,
-      13
-    ],
-    "independentLiveVerification": "failed C8; C7 and C10 blocked",
-    "focusedSaveOrderings": {
-      "orderings": 1009,
-      "passed": 1009,
-      "elapsedSeconds": 35.8,
-      "limitSeconds": 90
-    },
-    "concurrentWorkspaceRuns": {
-      "status": "failed wall-clock limit on exhaustive Save As checker",
-      "defaultThreadsSeconds": 104.996,
-      "fourThreadsExceededLimit": true
-    }
-  },
-  "splitRunnerProof": {
-    "commit": "8ec5cb2db7ef30ce11cb254cf91f0b9e6903688e",
-    "dirtyTree": false,
-    "command": "./init.sh --app --archive --advisories",
-    "ranAt": "2026-11-21T20:56:25Z",
-    "checksPassed": 19,
-    "workspaceTests": {
-      "passed": 1839,
-      "failed": 0,
-      "ignored": 6
-    },
-    "isolatedSaveOrderingTests": {
-      "passed": 3,
-      "seconds": 30.12
-    },
-    "fixturePath": "symlink-backed /tmp",
-    "discardedRun": "A run using /private/tmp failed the fixture assertion that its parent is a symlink. The safe_save binary reproduced the failure there and passed all 110 tests under /tmp."
-  },
-  "liveSecurityProof": {
-    "commit": "3be3e170430af96aa8a402a0c2d7845b53de7981",
-    "independent": true,
-    "run": {
-      "stdoutBytes": 29,
-      "stderrBytes": 36,
-      "exitStatus": 7,
-      "rawMarkersFound": 0
-    },
-    "loginShellRawMarkersFound": 0,
-    "pluginPermissionEvents": 13,
-    "pluginUnredactedOrMalformedEvents": 0,
-    "receiptSha256": "2c5a652076e70cecb1187187a63b7ed909776916723794a8210425b105c0e2a5"
-  },
-  "securityScanFollowup": {
-    "commit": "c552751bdb64f23325daa9b4bd82fbb69e723aa0",
-    "rustSec": {
-      "status": "pass",
-      "dependenciesScanned": 1143,
-      "previouslyTriagedWarnings": 14,
-      "databaseMatchesUpstreamHead": true
-    },
-    "gitleaks": {
-      "status": "pass",
-      "commitsScanned": 1117,
-      "secretsFound": 0
-    }
-  },
-  "prunedCandidateProof": {
-    "commit": "e0d070b8c93b758d809cf038bb8140a6dece1954",
-    "ranAt": "2026-11-21T17:30:18Z",
-    "workspaceTests": {
-      "passed": 1840,
-      "failed": 0,
-      "ignored": 6
-    },
-    "appExecutableSha256": {
-      "tessera": "4e19e7b591a9b76540a92530f75932e1cf23dc61a2c52210a321b663e31c6217",
-      "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
-    },
-    "liveVerification": {
-      "status": "blocked",
-      "passed": [
-        2,
-        9,
-        12,
-        13
-      ],
-      "blocked": [
-        1,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-        10,
-        11
-      ],
-      "reason": "The macOS console remained locked. The candidate was signed and inspected from a separate bundle built at the same commit.",
-      "appExecutableSha256": {
-        "tessera": "e78c607218d41293d83e4caf563a91d801e88faf94833156234b2312e1b9706f",
-        "tessera-cli": "f65261de1ea5509e79462a099e0238bf45d27dd0f6d4c8ed3caa20745bc47e6b"
-      },
-      "evidence": "/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/verification-evidence/e0d070b-d213iyz/verdict.md"
-    }
-  },
-  "archiveTests": {
-    "passed": 390,
-    "suites": 24
-  },
-  "panelKeyboardChange": {
-    "commit": "a5825bdffc079e572f1f57f788677fbe8b041ab9",
-    "redBuild": "3be3e17",
-    "red": [
-      "Function List Up and Down left the selected symbol unchanged",
-      "Folder as Workspace Enter neither opened the selected file nor toggled the selected folder"
-    ],
-    "complexityTool": "cccc 1.8.0",
-    "navigationCognitiveComplexity": 3,
-    "keyHandlerCognitiveComplexity": 2,
-    "addedRepositoryTests": 0
+  "artifact": {
+    "version": "0.4.1",
+    "build": 1401,
+    "executableSha256": "eb94aa73b7836ca4f5a5caf0d624ab393b15277a8b715a878a8528048d8b31bf"
   }
 }
