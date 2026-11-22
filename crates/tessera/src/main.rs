@@ -50,6 +50,7 @@ mod services;
 mod shortcut_mapper;
 mod smart_highlight;
 mod spotlight;
+mod tessera_defaults;
 mod themes;
 mod title;
 mod toolbar;

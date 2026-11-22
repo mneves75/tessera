@@ -255,6 +255,18 @@ impl Render for PreferencesDialog {
                     )
                     .label(crate::spotlight::LABEL)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_spotlight(cx))),
+                )
+                .children(
+                    crate::tessera_defaults::BOOLEAN_SETTINGS
+                        .iter()
+                        .map(|&setting| {
+                            Checkbox::new(setting.key, ToggleState::from(setting.get(cx)))
+                                .label(setting.label)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    setting.set(!setting.get(cx), cx);
+                                    cx.notify();
+                                }))
+                        }),
                 );
             return self.frame(body.child(controls), &pages, Some(index), window, cx);
         }
@@ -445,7 +457,11 @@ impl PreferencesDialog {
                 Some((index, title))
             })
             .chain(
-                matches(crate::spotlight::LABEL).then(|| (TESSERA_PAGE, TESSERA_TITLE.to_owned())),
+                (matches(crate::spotlight::LABEL)
+                    || crate::tessera_defaults::BOOLEAN_SETTINGS
+                        .iter()
+                        .any(|setting| matches(setting.label)))
+                .then(|| (TESSERA_PAGE, TESSERA_TITLE.to_owned())),
             )
             .collect()
     }

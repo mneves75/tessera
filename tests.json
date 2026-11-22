@@ -433,6 +433,11 @@
         "status": "fail",
         "case": "lossy_save_warns",
         "failure": "The edited text needs a fresh answer"
+      },
+      "saveAndPreferencesFollowup": {
+        "passed": 3,
+        "failed": 1,
+        "expectedFailure": "close_all_rescues_only_after_discard_commits could not find the rescued folder"
       }
     }
   }

@@ -25,6 +25,9 @@ transformations, save confirmations, and discarded untitled recovery.
 - Preferences search passed with French control names, a Tessera label, clearing and restoring
   the selected page, and a long query with no results. The lossy-save regression reproduced an
   earlier approval taking effect after an edit, so the next Save did not ask again.
+- The follow-up save run passed the stale-approval and tab-switch regression, Save All, and
+  Preferences search. A separate Close All check reached the expected failure: no rescued text
+  after No to all. That failure establishes the baseline for discarded-untitled recovery.
 - Text direction lands in three steps. Session direction and locale defaults precede native
   glyph and caret geometry, followed by editor integration and the two View commands.
 

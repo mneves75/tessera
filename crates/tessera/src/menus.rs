@@ -1490,10 +1490,10 @@ pub(crate) fn saving_all(
             }
             // A document shown in two panes is saved once.
             if cx.update(|_, cx| item.is_dirty(cx))?
-                && let Err(error) = workspace::Pane::save_item(
+                && let Err(error) = crate::documents::save_document_with_intent(
                     project.clone(),
                     pane,
-                    &*item,
+                    item,
                     SaveIntent::SaveAll,
                     cx,
                 )

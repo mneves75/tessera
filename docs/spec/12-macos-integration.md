@@ -552,9 +552,10 @@ BBEdit warns when text cannot be represented in the target encoding and offers U
 - Snapshot payloads (VIEW-SNAP-1) and session writes never ask.
 - Fixture MAC-11: U+0100 in a 932 buffer asks; "Save Anyway" writes `?`; with the setting off no
   question appears and the bytes are the same.
-- Implemented for Save (Tessera asks ahead of Zed's Save); other saves (Save All, the close
-  question) refuse instead of asking. The `warnOnLossySave` setting is not built yet. Test:
-  `lossy_save_warns`.
+- Save, Save All, the close question's Yes and the Window dialog share the same warning.
+  Cancel is native Return's default. An answer for an edited revision no longer applies.
+  Switching tabs while the warning is open keeps the write with the original document.
+  Test: `lossy_save_warns`.
 
 ### MAC-SAVE-2 — Ask before saving over a file that changed on disk
 

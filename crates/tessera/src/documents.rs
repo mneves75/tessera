@@ -19,10 +19,7 @@ use std::{
 };
 
 use editor::Editor;
-use gpui::{
-    Action as _, App, Context, Entity, EntityId, Global, PromptLevel, Subscription, TaskExt as _,
-    WeakEntity, Window,
-};
+use gpui::{App, Context, Entity, EntityId, Global, PromptLevel, Subscription, WeakEntity, Window};
 use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
     codepage::CodePage,
@@ -497,8 +494,8 @@ struct Document {
     conversions: Vec<Conversion>,
     /// The options the next reload decodes with (Encoding > Character sets: uchardet off).
     forced: Option<LoadOptions>,
-    /// The text the user chose to save although its code page cannot hold it (MAC-SAVE-1).
-    lossy_confirmed: Option<TextId>,
+    /// The exact revision, format and path accepted for a lossy write (MAC-SAVE-1).
+    lossy_confirmed: Option<SaveRevision>,
     /// The next reload is the one Zed starts when the file changed under a clean buffer
     /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
     /// Tessera's own write. Only that reload may keep the format Tessera wrote.
@@ -655,6 +652,20 @@ pub struct Lost {
     count: usize,
     first: char,
     line: usize,
+}
+
+struct SaveRevision {
+    snapshot: BufferSnapshot,
+    format: Format,
+    path: Option<PathBuf>,
+}
+
+impl SaveRevision {
+    fn matches(&self, snapshot: &BufferSnapshot, format: &Format, path: Option<&Path>) -> bool {
+        self.snapshot.version() == snapshot.version()
+            && &self.format == format
+            && self.path.as_deref() == path
+    }
 }
 
 impl Lost {
@@ -1203,7 +1214,12 @@ impl Documents {
         if state.claimant(path, Some(id)).is_some() {
             return Err(refused(Refusal::Open));
         }
-        let (format, bytes) = encoded(document, &snapshot, path)?;
+        let (format, bytes) = encoded(
+            document,
+            &snapshot,
+            path,
+            crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx),
+        )?;
         // The file these bytes are based on. A Save writes over the file the document last read
         // and took, or last wrote; one whose base is unknown (a conflicted read, a rename onto
         // another file) is refused. A Save As writes where the panel's destination was.
@@ -1382,7 +1398,12 @@ impl Documents {
         if let Some(reason) = &document.read_only {
             return Err(Refusal::ReadOnly(destination.to_path_buf(), reason.clone()));
         }
-        let (_, bytes) = encoded(document, &snapshot, destination)?;
+        let (_, bytes) = encoded(
+            document,
+            &snapshot,
+            destination,
+            crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx),
+        )?;
         Ok(Copy {
             buffer: id,
             bytes,
@@ -2338,24 +2359,62 @@ impl Documents {
     }
 
     /// What MAC-SAVE-1 asks about before Save, if the document's code page cannot hold its text.
-    fn lossy(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<String> {
+    fn lossy(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(String, SaveRevision)> {
+        if !crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx) {
+            return None;
+        }
         let snapshot = buffer.read(cx).text_snapshot();
         let state = self.lock();
         let document = state.documents.get(&buffer.entity_id())?;
         let format = document.format_at(&snapshot)?;
-        let text = snapshot.text();
-        if document.lossy_confirmed == Some(TextId::of(&text)) {
+        if document
+            .lossy_confirmed
+            .as_ref()
+            .is_some_and(|approved| approved.matches(&snapshot, &format, document.path.as_deref()))
+        {
             return None;
         }
-        Lost::of(&text, format.code_page?).map(|lost| lost.describe(&encoding_name(&format)))
+        let lost = Lost::of(&snapshot.text(), format.code_page?)?;
+        let message = lost.describe(&encoding_name(&format));
+        Some((
+            message,
+            SaveRevision {
+                snapshot,
+                format,
+                path: document.path.clone(),
+            },
+        ))
     }
 
-    /// "Save Anyway": this text may be saved with the code page's replacements.
-    fn confirm_lossy(&self, buffer: &Entity<Buffer>, cx: &App) {
-        let text = buffer.read(cx).text();
-        if let Some(document) = self.lock().documents.get_mut(&buffer.entity_id()) {
-            document.lossy_confirmed = Some(TextId::of(&text));
+    fn answer_lossy(
+        &self,
+        buffer: &Entity<Buffer>,
+        revision: SaveRevision,
+        answer: usize,
+        cx: &mut App,
+    ) -> bool {
+        if !matches!(answer, 1 | 2) {
+            return false;
         }
+        let current = buffer.read(cx).text_snapshot();
+        let mut state = self.lock();
+        let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
+            return false;
+        };
+        let Some(format) = document.format_at(&current) else {
+            return false;
+        };
+        if !revision.matches(&current, &format, document.path.as_deref()) {
+            return false;
+        }
+        if answer == 1 {
+            document.lossy_confirmed = Some(revision);
+        } else {
+            drop(state);
+            // Convert to UTF-8 from a code page (NppCommands.cpp:3236-3241).
+            self.set_format(buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx);
+        }
+        true
     }
 
     /// A document's format now, exceptions included, and whether it is read-only: ENC-EX-7,
@@ -2579,14 +2638,19 @@ fn encoded(
     document: &Document,
     snapshot: &BufferSnapshot,
     path: &Path,
+    warn: bool,
 ) -> Result<(Format, Vec<u8>), Refusal> {
     // Only an undecodable document has no format, and it is read-only.
     let format = document
         .format_at(snapshot)
         .ok_or_else(|| Refusal::Unclaimed(path.to_path_buf()))?;
     let text = snapshot.text();
-    if let Some(page) = format.code_page
-        && document.lossy_confirmed != Some(TextId::of(&text))
+    if warn
+        && let Some(page) = format.code_page
+        && !document
+            .lossy_confirmed
+            .as_ref()
+            .is_some_and(|approved| approved.matches(snapshot, &format, Some(path)))
         && let Some(lost) = Lost::of(&text, page)
     {
         return Err(Refusal::Lossy(
@@ -3245,7 +3309,7 @@ pub fn run_encoding(
 /// with `use_system_path_prompts` off, so Save As can refuse a file another tab has open
 /// (`NppIO.cpp:2048-2088`).
 pub fn register(workspace: &mut Workspace) {
-    // Ahead of Zed's own Save, which it lets run when there is nothing to ask.
+    // Ahead of Zed's own Save, with a fallback for items outside the document editor.
     workspace.register_action(ask_before_save);
     workspace.set_prompt_for_new_path(Box::new(|_, _, suggested_name, window, cx| {
         let (answer, answered) = futures::channel::oneshot::channel();
@@ -3477,65 +3541,46 @@ pub(crate) fn global(cx: &App) -> Option<Arc<Documents>> {
 
 /// Save's own messages, registered ahead of Zed's Save, which runs when there is nothing to say: a
 /// read-only document with unsaved edits is refused in Notepad++'s words (`NppIO.cpp:1777-1787`),
-/// where Zed's Save skips it in silence (`pane.rs:2283-2288`); and MAC-SAVE-1, before Save writes
-/// text its code page cannot hold, asks.
+/// where Zed's Save skips it in silence. Keep the original pane and item through the warning.
 fn ask_before_save(
     workspace: &mut Workspace,
     save: &workspace::Save,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let editor = workspace.active_item_as::<Editor>(cx);
-    if let Some(path) = editor
-        .as_ref()
-        .and_then(|editor| read_only_path(editor, cx))
-    {
-        let (title, text) = read_only_message(&path, cx);
-        let answer = window.prompt(PromptLevel::Warning, &title, Some(&text), &["OK"], cx);
-        cx.spawn_in(window, async move |_, _| answer.await.map(drop))
-            .detach_and_log_err(cx);
+    let Some(item) = workspace.active_item(cx) else {
+        cx.propagate();
+        return;
+    };
+    if item.act_as::<Editor>(cx).is_none() {
+        cx.propagate();
         return;
     }
-    let documents = cx.try_global::<GlobalDocuments>().map(|g| g.0.clone());
-    let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
-    let (Some(documents), Some(buffer)) = (documents, buffer) else {
-        cx.propagate();
-        return;
-    };
-    let Some(lost) = documents.lossy(&buffer, cx) else {
-        cx.propagate();
-        return;
-    };
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        &lost,
-        None,
-        &["Save Anyway", "Save as UTF-8", "Cancel"],
-        cx,
-    );
-    let save = save.clone();
-    cx.spawn_in(window, async move |_, cx| {
-        let answer = answer.await?;
-        cx.update(|window, cx| {
-            match answer {
-                0 => documents.confirm_lossy(&buffer, cx),
-                // *Convert to UTF-8* from a code page (`NppCommands.cpp:3236-3241`).
-                1 => documents.set_format(&buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx),
-                _ => return,
-            }
-            window.dispatch_action(save.boxed_clone(), cx);
+    let project = workspace.project().clone();
+    let pane = workspace.active_pane().clone();
+    let intent = save.save_intent.unwrap_or(SaveIntent::Save);
+    window
+        .spawn(cx, async move |cx| {
+            save_document_with_intent(project, pane, item, intent, cx).await
         })
-    })
-    .detach_and_log_err(cx);
+        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
 }
 
-/// Saves `item` of `pane` as File > Save saves the active document (`fileSave`): a read-only
-/// document is refused with [`ask_before_save`]'s message, a lossy one asks MAC-SAVE-1's question,
-/// then Zed's save of that item writes through Tessera's `Fs`, and so through safe_save.
+/// The File › Save path used by close and the Window dialog.
 pub(crate) async fn save_document(
     project: Entity<project::Project>,
     pane: Entity<workspace::Pane>,
     item: Box<dyn ItemHandle>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<()> {
+    save_document_with_intent(project, pane, item, SaveIntent::Save, cx).await
+}
+
+pub(crate) async fn save_document_with_intent(
+    project: Entity<project::Project>,
+    pane: Entity<workspace::Pane>,
+    item: Box<dyn ItemHandle>,
+    intent: SaveIntent,
     cx: &mut gpui::AsyncWindowContext,
 ) -> anyhow::Result<()> {
     let (refusal, lossy) = cx.update(|_, cx| {
@@ -3547,8 +3592,8 @@ pub(crate) async fn save_document(
         let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
         let lossy = buffer.and_then(|buffer| {
             let documents = global(cx)?;
-            let lost = documents.lossy(&buffer, cx)?;
-            Some((documents, buffer, lost))
+            let (message, revision) = documents.lossy(&buffer, cx)?;
+            Some((documents, buffer, message, revision))
         });
         (refusal, lossy)
     })?;
@@ -3559,27 +3604,23 @@ pub(crate) async fn save_document(
         answer.await?;
         return Ok(());
     }
-    if let Some((documents, buffer, lost)) = lossy {
+    if let Some((documents, buffer, message, revision)) = lossy {
         let answer = cx.update(|window, cx| {
             window.prompt(
                 PromptLevel::Warning,
-                &lost,
+                &message,
                 None,
-                &["Save Anyway", "Save as UTF-8", "Cancel"],
+                &["Cancel", "Save Anyway", "Save as UTF-8"],
                 cx,
             )
         })?;
         let answer = answer.await?;
-        cx.update(|_, cx| match answer {
-            0 => documents.confirm_lossy(&buffer, cx),
-            1 => documents.set_format(&buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx),
-            _ => {}
-        })?;
-        if answer > 1 {
+        let approved = cx.update(|_, cx| documents.answer_lossy(&buffer, revision, answer, cx))?;
+        if !approved {
             return Ok(());
         }
     }
-    workspace::Pane::save_item(project, pane, item.as_ref(), SaveIntent::Save, cx).await?;
+    workspace::Pane::save_item(project, pane, item.as_ref(), intent, cx).await?;
     Ok(())
 }
 
@@ -4991,15 +5032,25 @@ mod tests {
         );
     }
 
-    /// MAC-SAVE-1: Save asks before writing characters the code page cannot hold; Cancel leaves
-    /// the file, Save Anyway writes ENC-CP-1's bytes, and a save nobody confirmed is refused.
+    /// MAC-SAVE-1: Save asks before writing characters the code page cannot hold. Cancel and a
+    /// stale answer leave the file untouched. A fresh answer writes ENC-CP-1's bytes to the
+    /// document named by the warning even if another tab is now active.
     #[gpui::test]
     async fn lossy_save_warns(cx: &mut TestAppContext) {
         let original = b"caf\xE9\n";
         let (_folder, path) = copy("ansi.txt", original);
-        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let sibling_path = path.with_file_name("sibling.txt");
+        std::fs::write(&sibling_path, b"sibling\n").expect("write");
+        let (window, workspace) = window_on(vec![path.clone(), sibling_path.clone()], cx).await;
+        let ansi_tab = tab_named("ansi.txt", &workspace, cx);
+        let sibling_tab = tab_named("sibling.txt", &workspace, cx);
+        let buffer = buffer_of(&editor_at(ansi_tab, &workspace, cx), cx);
+        let sibling = buffer_of(&editor_at(sibling_tab, &workspace, cx), cx);
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         edit(&buffer, 0, "\u{100}", cx);
+        edit(&sibling, 0, "edited ", cx);
+        cx.dispatch_action(window.into(), workspace::ActivateItem(ansi_tab));
+        assert_eq!(buffer_of(&active_editor(&workspace, cx), cx), buffer);
         let save_action = || workspace::Save { save_intent: None };
         cx.dispatch_action(window.into(), save_action());
         cx.run_until_parked();
@@ -5015,13 +5066,39 @@ mod tests {
 
         cx.dispatch_action(window.into(), save_action());
         cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        edit(&buffer, 0, "\u{101}", cx);
+        cx.simulate_prompt_answer("Save Anyway");
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            original,
+            "the earlier answer cannot approve the edited text"
+        );
+        buffer.read_with(cx, |buffer, _| assert!(buffer.is_dirty()));
+
+        cx.dispatch_action(window.into(), save_action());
+        cx.run_until_parked();
+        assert!(
+            cx.has_pending_prompt(),
+            "the edited text needs a fresh answer"
+        );
+        cx.dispatch_action(window.into(), workspace::ActivateItem(sibling_tab));
+        assert_eq!(buffer_of(&active_editor(&workspace, cx), cx), sibling);
         cx.simulate_prompt_answer("Save Anyway");
         run_until(cx, |cx| {
             buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
+                || sibling.read_with(cx, |buffer, _| !buffer.is_dirty())
         });
-        // `WideCharToMultiByte` with flags 0 writes U+0100's best fit, A
-        // (`archive/swift/tools/codepages/sources/WindowsBestFit/bestfit1252.txt:496`).
-        let expected: &[u8] = b"Acaf\xE9\n";
+        assert_eq!(
+            std::fs::read(&sibling_path).expect("read"),
+            b"sibling\n",
+            "the answer cannot save the newly active document"
+        );
+        sibling.read_with(cx, |buffer, _| assert!(buffer.is_dirty()));
+        // `WideCharToMultiByte` with flags 0 writes U+0101 and U+0100 as a and A
+        // (`archive/swift/tools/codepages/sources/WindowsBestFit/bestfit1252.txt:496-497`).
+        let expected: &[u8] = b"aAcaf\xE9\n";
         assert_eq!(std::fs::read(&path).expect("read"), expected);
 
         edit(&buffer, 0, "\u{101}", cx);
