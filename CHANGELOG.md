@@ -4,6 +4,10 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## Unreleased
+
+- Every toolbar button uses an icon. Command names appear in tooltips and accessibility labels.
+
 ## 0.4.0 — 2026-11-21
 
 Milestones M1 to M9 of the [roadmap](docs/spec/15-roadmap.md) on top of 0.3.0's walking skeleton,

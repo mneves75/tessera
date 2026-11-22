@@ -555,19 +555,15 @@ the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core:
   (0, 2, 4) 16-point ones (`ToolBar.cpp:267`, `:572`). Preferences › Toolbar's five radio buttons
   write the field of the mode Tessera paints in (`NppDarkMode::setToolbarIconSet`,
   `preferenceDlg.cpp:1181-1216`).
-- **Icons.** Zed's icon set where an icon shows the same thing, else a text label: New `Plus`,
-  Open `FolderOpen`, Close `Close`, Cut `Scissors`, Copy `Copy`, Undo `Undo`, Redo `RotateCw`,
-  Find `MagnifyingGlass`, Replace `Replace`, Word wrap `TextWrap`, Document List `FileMultiple`,
-  Function List `ListTree`, Folder as Workspace `FileTree`, Monitoring `Eye`, Start Recording
-  `Circle`, Stop Recording `Stop`, Playback `PlayOutlined`, Run Multiple Times `FastForward`; text
-  labels Save, Save All, Close All, Print, Paste, Zoom In, Zoom Out, Sync V, Sync H, ¶ (Show All
-  Characters), Indent Guide, UDL, Doc Map, Save Macro.
+- **Icons.** Every command is drawn as an icon, as in Notepad++'s toolbar bitmap buttons
+  (`WinControls/ToolBar/ToolBar.cpp:315-320`). Tessera uses Zed's icons and supplies its own
+  glyphs where needed. The command name is available as a tooltip and accessibility label.
 - Departures: the small, Fluent and standard sets differ only in size, since Tessera ships none of
   Notepad++'s icon images, and the Fluent colours (`fluentColor`, `fluentCustomColor`,
   `fluentMono` and `DarkMode`'s `*TbFluent*`) have no effect; the toolbar does not dock or wrap into a
   rebar band of its own, and in a narrow window the buttons past its right edge are cut off,
   where Notepad++'s rebar lists them behind a chevron. Tests
-  `the_toolbar_follows_config_xml`, `every_button_draws_something`, `npp_core::toolbar` tests
+  `the_toolbar_follows_config_xml`, `npp_core::toolbar` tests
   (`the_buttons_are_notepad_plus_plus_s_in_its_order` reads the table from the clone),
   `the_toolbar_icon_sets_write_the_mode_s_field`.
 

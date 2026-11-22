@@ -5,13 +5,12 @@
 //! visible` shows it, the mode's `DarkMode` icon set sizes it and `toolbarButtonsConf.xml` hides
 //! buttons (CFG-TOOLBAR-1).
 
-use gpui::{App, Context, IntoElement, Render, WeakEntity, Window};
+use gpui::{App, Context, IntoElement, Render, Svg, WeakEntity, Window, svg};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
-use npp_core::toolbar::{BUTTONS, IconSet, Look};
+use npp_core::toolbar::{BUTTONS, Look};
 use ui::{
-    Button, ButtonCommon as _, ButtonSize, Clickable as _, Disableable as _, IconButton,
-    IconButtonShape, IconName, IconSize, LabelSize, Toggleable as _, Tooltip, prelude::*,
-    rems_from_px,
+    ButtonCommon as _, ButtonLike, Clickable as _, Color, Disableable as _, IconName,
+    Toggleable as _, Tooltip, prelude::*, rems_from_px,
 };
 use workspace::Workspace;
 
@@ -79,20 +78,49 @@ pub(crate) fn look(cx: &App) -> Look {
         )
 }
 
-/// The icon a button draws, from Zed's set, where one shows the same thing; `None`, its
-/// [`text`] label.
-fn icon(name: &str) -> Option<IconName> {
-    Some(match name {
+fn icon(name: &str) -> Option<Svg> {
+    macro_rules! glyph {
+        ($path:literal) => {
+            return Some(svg().data(concat!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">"#,
+                r#"<path fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d=""#,
+                $path,
+                r#""/></svg>"#,
+            ).as_bytes()))
+        };
+    }
+    let zed_icon = match name {
         "IDM_FILE_NEW" => IconName::Plus,
         "IDM_FILE_OPEN" => IconName::FolderOpen,
+        "IDM_FILE_SAVE" => glyph!("M4 3h13l3 3v15H4z M8 3v7h8V3 M8 21v-7h8v7"),
+        "IDM_FILE_SAVEALL" => glyph!("M3 6h12l3 3v12H3z M7 6v5h7V6 M7 21v-6h7v6 M7 3h12l3 3v12"),
         "IDM_FILE_CLOSE" => IconName::Close,
+        "IDM_FILE_CLOSEALL" => glyph!("M3 8h14v13H3z M7 4h14v13 M7 12l6 5m0-5-6 5"),
+        "IDM_FILE_PRINT" => glyph!("M6 8V3h12v5 M6 17H3V8h18v9h-3 M6 14h12v7H6z M6 11h1"),
         "IDM_EDIT_CUT" => IconName::Scissors,
         "IDM_EDIT_COPY" => IconName::Copy,
+        "IDM_EDIT_PASTE" => glyph!("M8 5H5v16h14V5h-3 M8 3h8v5H8z M8 12h8 M8 16h8"),
         "IDM_EDIT_UNDO" => IconName::Undo,
         "IDM_EDIT_REDO" => IconName::RotateCw,
         "IDM_SEARCH_FIND" => IconName::MagnifyingGlass,
         "IDM_SEARCH_REPLACE" => IconName::Replace,
+        "IDM_VIEW_ZOOMIN" => {
+            glyph!("M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0z M14.5 14.5 21 21 M7 10h6 M10 7v6")
+        }
+        "IDM_VIEW_ZOOMOUT" => {
+            glyph!("M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0z M14.5 14.5 21 21 M7 10h6")
+        }
+        "IDM_VIEW_SYNSCROLLV" => {
+            glyph!("M6 4v16 M3 7l3-3 3 3 M3 17l3 3 3-3 M18 4v16 M15 7l3-3 3 3 M15 17l3 3 3-3")
+        }
+        "IDM_VIEW_SYNSCROLLH" => {
+            glyph!("M4 6h16 M7 3 4 6l3 3 M17 3l3 3-3 3 M4 18h16 M7 15l-3 3 3 3 M17 15l3 3-3 3")
+        }
         "IDM_VIEW_WRAP" => IconName::TextWrap,
+        "IDM_VIEW_ALL_CHARACTERS" => glyph!("M19 4H9a4.5 4.5 0 0 0 0 9h3 M12 4v16 M16 4v16"),
+        "IDM_VIEW_INDENT_GUIDE" => glyph!("M4 4h16 M9 9h11 M9 14h11 M4 20h16 M4 9v2m0 3v2"),
+        "IDM_LANG_USER_DLG" => glyph!("M8 6l-5 6 5 6 M16 6l5 6-5 6 M14 5l-4 14"),
+        "IDM_VIEW_DOC_MAP" => glyph!("M4 4h16v16H4z M14 4v16 M16.5 8h1 M16.5 11h1 M16.5 14h1"),
         "IDM_VIEW_DOCLIST" => IconName::FileMultiple,
         "IDM_VIEW_FUNC_LIST" => IconName::ListTree,
         "IDM_VIEW_FILEBROWSER" => IconName::FileTree,
@@ -100,30 +128,11 @@ fn icon(name: &str) -> Option<IconName> {
         "IDM_MACRO_STARTRECORDINGMACRO" => IconName::Circle,
         "IDM_MACRO_STOPRECORDINGMACRO" => IconName::Stop,
         "IDM_MACRO_PLAYBACKRECORDEDMACRO" => IconName::PlayOutlined,
+        "IDM_MACRO_SAVECURRENTMACRO" => glyph!("M4 3h13l3 3v15H4z M8 3v6h8V3 M10 12l5 3-5 3z"),
         "IDM_MACRO_RUNMULTIMACRODLG" => IconName::FastForward,
         _ => return None,
-    })
-}
-
-/// The label of a button Zed's set has no icon for.
-fn text(name: &str) -> &'static str {
-    match name {
-        "IDM_FILE_SAVE" => "Save",
-        "IDM_FILE_SAVEALL" => "Save All",
-        "IDM_FILE_CLOSEALL" => "Close All",
-        "IDM_FILE_PRINT" => "Print",
-        "IDM_EDIT_PASTE" => "Paste",
-        "IDM_VIEW_ZOOMIN" => "Zoom In",
-        "IDM_VIEW_ZOOMOUT" => "Zoom Out",
-        "IDM_VIEW_SYNSCROLLV" => "Sync V",
-        "IDM_VIEW_SYNSCROLLH" => "Sync H",
-        "IDM_VIEW_ALL_CHARACTERS" => "\u{b6}",
-        "IDM_VIEW_INDENT_GUIDE" => "Indent Guide",
-        "IDM_LANG_USER_DLG" => "UDL",
-        "IDM_VIEW_DOC_MAP" => "Doc Map",
-        "IDM_MACRO_SAVECURRENTMACRO" => "Save Macro",
-        _ => "",
-    }
+    };
+    Some(svg().path(zed_icon.path()))
 }
 
 /// The menu item that sends `name`: its command and label, the button's tooltip as Notepad++'s
@@ -161,11 +170,8 @@ impl Render for NppToolbar {
         }
         let state = crate::menus::shown(cx);
         let side = look.icon_set.icon_size();
-        let size = IconSize::Custom(rems_from_px(side as f32));
-        let (label_size, button_size) = match look.icon_set {
-            IconSet::Large | IconSet::Large2 => (LabelSize::Default, ButtonSize::Large),
-            _ => (LabelSize::Small, ButtonSize::Default),
-        };
+        let size = rems_from_px(side as f32);
+        let button_side = size + rems_from_px(8_f32);
         let colors = cx.theme().colors();
         let mut bar = bar
             .w_full()
@@ -198,27 +204,30 @@ impl Render for NppToolbar {
                     })
                     .ok();
             };
-            let tooltip = Tooltip::text(label.trim_end_matches("..."));
+            let label = label.trim_end_matches("...");
             let disabled = greyed(id, state);
             let selected = pressed(id, state);
-            let element = match icon(name) {
-                Some(icon) => IconButton::new(("npp-tool", index), icon)
-                    .icon_size(size)
-                    .shape(IconButtonShape::Square)
-                    .disabled(disabled)
-                    .toggle_state(selected)
-                    .tooltip(tooltip)
-                    .on_click(click)
-                    .into_any_element(),
-                None => Button::new(("npp-tool", index), text(name))
-                    .label_size(label_size)
-                    .size(button_size)
-                    .disabled(disabled)
-                    .toggle_state(selected)
-                    .tooltip(tooltip)
-                    .on_click(click)
-                    .into_any_element(),
+            let color = if disabled {
+                Color::Disabled
+            } else if selected {
+                Color::Selected
+            } else {
+                Color::Default
             };
+            let glyph = icon(name)
+                .expect("a toolbar icon for every command")
+                .size(size)
+                .flex_none()
+                .text_color(color.color(cx));
+            let element = ButtonLike::new(("npp-tool", index))
+                .aria_label(label)
+                .width(button_side)
+                .height(button_side.into())
+                .disabled(disabled)
+                .toggle_state(selected)
+                .tooltip(Tooltip::text(label))
+                .on_click(click)
+                .child(glyph);
             bar = bar.child(
                 div()
                     .debug_selector(move || format!("TOOLBAR-{}", id.name))
@@ -233,13 +242,6 @@ impl Render for NppToolbar {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
-
-    #[test]
-    fn every_button_draws_something() {
-        for name in BUTTONS.iter().flatten() {
-            assert!(icon(name).is_some() || !text(name).is_empty(), "{name}");
-        }
-    }
 
     /// VIEW-TOOLBAR-1: the toolbar sits at the top of the window, above the tabs, with
     /// Notepad++'s buttons; New performs File > New; Stop Recording is greyed while nothing
