@@ -9695,9 +9695,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Vec<(HighlightStyle, Vec<Range<DisplayPoint>>)> {
         let snapshot = self.snapshot(window, cx);
-        self.display_map.update(cx, |display_map, _| {
+        self.display_map.read_with(cx, |display_map, cx| {
             display_map
-                .all_text_highlights()
+                .all_text_highlights(cx)
                 .map(|(_, highlight)| {
                     let (style, ranges) = highlight.as_ref();
                     (
@@ -9933,7 +9933,7 @@ impl Editor {
         key: HighlightKey,
         cx: &'a App,
     ) -> Option<(HighlightStyle, &'a [Range<Anchor>])> {
-        self.display_map.read(cx).text_highlights(key)
+        self.display_map.read(cx).text_highlights(key, cx)
     }
 
     pub fn set_navigation_overlays(

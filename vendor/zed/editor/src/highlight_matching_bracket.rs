@@ -62,7 +62,7 @@ impl Editor {
                         editor
                             .display_map
                             .read(cx)
-                            .text_highlights(HighlightKey::MatchingBracket)
+                            .text_highlights(HighlightKey::MatchingBracket, cx)
                             .map(|(_, ranges)| ranges.to_vec())
                     })
                     .ok()

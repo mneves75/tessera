@@ -113,6 +113,11 @@
 - The focused test-pruning pass kept the compact and mixed-size assertions. They exercise
   separate user paths and both reproduced the earlier failures. `cccc` 1.8.0 measured
   the compact renderer at 13, row layout at 10, and wrap update at 67.
+- The workspace run at `48ec2321` stopped after 1,799 tests passed, one failed, and six
+  were ignored. The retained log identified the User Defined Language Styler regression.
+  The existing test also failed alone before the fix and passed afterward. The highlight
+  query now reads the same published lexer snapshot as the renderer, including an empty
+  snapshot that supersedes old highlights. All 10 vendoring tests passed.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).

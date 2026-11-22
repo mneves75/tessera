@@ -1,5 +1,5 @@
 use super::{
-    HighlightFont, Highlights, LexerStyleSnapshot,
+    Highlights, LexerStyleSnapshot,
     dimensions::RowDelta,
     fold_map::{Chunk, FoldRows},
     invisibles::{is_invisible, is_standalone_grapheme, replacement},
@@ -9,8 +9,8 @@ use super::{
 use collections::HashMap;
 use futures_lite::future::yield_now;
 use gpui::{
-    App, AppContext as _, Context, Entity, Font, FontId, FontRun, HighlightStyle, IndentAdjustment,
-    LineFragment, LineWrapper, Pixels, Task, TextSystem, px,
+    App, AppContext as _, Context, Entity, Font, FontId, FontRun, IndentAdjustment, LineFragment,
+    LineWrapper, Pixels, Task, TextSystem, px,
 };
 use language::{LanguageAwareStyling, Point, language_settings::SoftWrapIndent};
 use multi_buffer::RowInfo;
@@ -474,11 +474,8 @@ impl WrapMap {
         }
     }
 
-    pub(super) fn configured_fonts(&self) -> &[(HighlightFont, HighlightStyle)] {
-        self.snapshot
-            .lexer_metrics
-            .as_ref()
-            .map_or(&[], |metrics| metrics.configured_fonts.as_slice())
+    pub(super) fn published_lexer_styles(&self) -> Option<&LexerStyleSnapshot> {
+        self.snapshot.lexer_metrics.as_deref()
     }
 
     #[ztracing::instrument(skip_all)]

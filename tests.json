@@ -244,6 +244,20 @@
       }
     }
   },
+  "mixedStyleWorkspaceAttempt": {
+    "commit": "48ec2321d1985affe53b8032453de470fca9f2b7",
+    "command": "./init.sh --app --archive",
+    "status": "fail",
+    "workspaceBeforeExit": {
+      "passed": 1799,
+      "failed": 1,
+      "ignored": 6
+    },
+    "failedTest": "udl_dialog::tests::styler_edits_a_style_and_rehighlights",
+    "focusedBeforeFix": "fail",
+    "focusedAfterFix": "pass",
+    "vendoringTestsAfterFix": 10
+  },
   "archivedSwiftVerification": {
     "status": "pass",
     "verifiedAtCommit": "5be2f591a3c1867d420c70618678077e2c4fb17d",

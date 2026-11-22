@@ -195,6 +195,12 @@ pub enum HighlightKey {
     VimExchange,
 }
 
+impl HighlightKey {
+    fn is_lexer_style(self) -> bool {
+        matches!(self, Self::ConsoleAnsiHighlight(style) if u8::try_from(style).is_ok())
+    }
+}
+
 pub trait ToDisplayPoint {
     fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint;
 }
@@ -732,9 +738,8 @@ impl DisplayMap {
         let mut highlights = self.text_highlights.clone();
         let mut fonts = self.text_highlight_fonts.clone();
         if let Some(lexer) = &wrap.lexer_metrics {
-            let lexer_key = |key: &HighlightKey| matches!(key, HighlightKey::ConsoleAnsiHighlight(style) if u8::try_from(*style).is_ok());
             let highlights = Arc::make_mut(&mut highlights);
-            highlights.retain(|key, _| !lexer_key(key));
+            highlights.retain(|key, _| !key.is_lexer_style());
             highlights.extend(
                 lexer
                     .highlights
@@ -742,7 +747,7 @@ impl DisplayMap {
                     .map(|(&key, style)| (key, style.clone())),
             );
             let fonts = Arc::make_mut(&mut fonts);
-            fonts.retain(|key, _| !lexer_key(key));
+            fonts.retain(|key, _| !key.is_lexer_style());
             fonts.extend(lexer.fonts.iter().map(|(&key, font)| (key, font.clone())));
         }
         (highlights, fonts)
@@ -1267,7 +1272,10 @@ impl DisplayMap {
         &self,
         cx: &'a App,
     ) -> &'a [(HighlightFont, HighlightStyle)] {
-        self.wrap_map.read(cx).configured_fonts()
+        self.wrap_map
+            .read(cx)
+            .published_lexer_styles()
+            .map_or(&[], |styles| styles.configured_fonts.as_slice())
     }
 
     #[instrument(skip_all)]
@@ -1291,15 +1299,40 @@ impl DisplayMap {
     }
 
     #[instrument(skip_all)]
-    pub fn text_highlights(&self, key: HighlightKey) -> Option<(HighlightStyle, &[Range<Anchor>])> {
-        let highlights = self.text_highlights.get(&key)?;
+    pub fn text_highlights<'a>(
+        &'a self,
+        key: HighlightKey,
+        cx: &'a App,
+    ) -> Option<(HighlightStyle, &'a [Range<Anchor>])> {
+        let highlights = if key.is_lexer_style()
+            && let Some(lexer) = self.wrap_map.read(cx).published_lexer_styles()
+        {
+            &lexer.highlights
+        } else {
+            &self.text_highlights
+        };
+        let highlights = highlights.get(&key)?;
         Some((highlights.0, &highlights.1))
     }
 
-    pub fn all_text_highlights(
-        &self,
-    ) -> impl Iterator<Item = (&HighlightKey, &Arc<(HighlightStyle, Vec<Range<Anchor>>)>)> {
-        self.text_highlights.iter()
+    pub fn all_text_highlights<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Iterator<
+        Item = (
+            &'a HighlightKey,
+            &'a Arc<(HighlightStyle, Vec<Range<Anchor>>)>,
+        ),
+    > {
+        let lexer = self.wrap_map.read(cx).published_lexer_styles();
+        self.text_highlights
+            .iter()
+            .filter(move |(key, _)| lexer.is_none() || !key.is_lexer_style())
+            .chain(
+                lexer
+                    .into_iter()
+                    .flat_map(|styles| styles.highlights.iter()),
+            )
     }
 
     pub fn all_semantic_token_highlights(
