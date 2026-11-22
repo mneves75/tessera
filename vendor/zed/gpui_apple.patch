@@ -1,0 +1,141 @@
+diff --git a/src/text_system.rs b/src/text_system.rs
+index 74cd7cc7..2b6a0866 100644
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -7,6 +7,7 @@ use core_foundation::{
+     number::CFNumber,
+     string::CFString,
+ };
++use core_foundation_sys::string::CFStringCreateWithCharacters;
+ use core_graphics::{
+     base::{CGFloat, CGGlyph, kCGImageAlphaPremultipliedLast},
+     color_space::CGColorSpace,
+@@ -210,7 +211,24 @@ impl PlatformTextSystem for AppleTextSystem {
+     }
+ 
+     fn layout_line(&self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
+-        self.0.write().layout_line(text, font_size, font_runs)
++        self.0.write().layout_line(text, font_size, font_runs, &[])
++    }
++
++    fn supports_mixed_font_sizes(&self) -> bool {
++        true
++    }
++
++    fn layout_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        font_runs: &[FontRun],
++        sizes: &[Pixels],
++    ) -> LineLayout {
++        debug_assert_eq!(font_runs.len(), sizes.len());
++        self.0
++            .write()
++            .layout_line(text, font_size, font_runs, sizes)
+     }
+ 
+     fn recommended_rendering_mode(
+@@ -537,7 +555,13 @@ impl AppleTextSystemState {
+         }
+     }
+ 
+-    fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
++    fn layout_line(
++        &mut self,
++        text: &str,
++        font_size: Pixels,
++        font_runs: &[FontRun],
++        sizes: &[Pixels],
++    ) -> LineLayout {
+         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
+         let mut string = CFMutableAttributedString::new();
+         let mut max_ascent = 0.0f32;
+@@ -546,30 +570,44 @@ impl AppleTextSystemState {
+         {
+             let mut text = text;
+             // CoreText merges adjacent runs that end up in equal fonts, including runs of
+-            // different fonts that fall back to the same one, so every other run that inserts
+-            // text is set a hair larger to keep ligatures from forming across them. The first
+-            // run keeps its exact size: SF tracks by its exact point size, and a nudged size
+-            // draws wider or narrower than AppKit sets the same text.
+-            let mut break_ligature = false;
+-            for run in font_runs {
++            // different fonts that fall back to the same one. Different font sizes prevent
++            // ligatures across those boundaries, so nudge a size only if it matches the last
++            // nonempty range. The first run keeps its exact size for SF's point-size tracking.
++            let mut previous_font_size = None;
++            for (index, run) in font_runs.iter().enumerate() {
+                 let text_run;
+                 (text_run, text) = text.split_at(run.len);
+ 
+                 let utf16_start = string.char_len(); // insert at end of string
+-                // note: replace_str may silently ignore codepoints it dislikes (e.g., BOM at start of string)
+-                string.replace_str(&CFString::new(text_run), CFRange::init(utf16_start, 0));
++                let run_string = if !sizes.is_empty() && text_run.starts_with('\u{feff}') {
++                    // CFString's UTF-8 constructor strips a leading BOM and shifts later indices.
++                    let characters: Vec<u16> = text_run.encode_utf16().collect();
++                    unsafe {
++                        CFString::wrap_under_create_rule(CFStringCreateWithCharacters(
++                            std::ptr::null(),
++                            characters.as_ptr(),
++                            characters.len() as isize,
++                        ))
++                    }
++                } else {
++                    CFString::new(text_run)
++                };
++                string.replace_str(&run_string, CFRange::init(utf16_start, 0));
+                 let utf16_end = string.char_len();
+ 
+                 let length = utf16_end - utf16_start;
+                 let cf_range = CFRange::init(utf16_start, length);
+                 let font = &self.fonts[run.font_id.0];
++                let font_size = sizes.get(index).copied().unwrap_or(font_size);
+ 
+-                let font_metrics = font.metrics();
+-                let font_scale = f32::from(font_size) / font_metrics.units_per_em as f32;
+-                max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
+-                max_descent = max_descent.max(-font_metrics.descent * font_scale);
++                if length > 0 || sizes.is_empty() {
++                    let font_metrics = font.metrics();
++                    let font_scale = f32::from(font_size) / font_metrics.units_per_em as f32;
++                    max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
++                    max_descent = max_descent.max(-font_metrics.descent * font_scale);
++                }
+ 
+-                let font_size = if break_ligature {
++                let font_size = if previous_font_size == Some(font_size) {
+                     px(f32::from(font_size).next_up())
+                 } else {
+                     font_size
+@@ -582,7 +620,7 @@ impl AppleTextSystemState {
+                     );
+                 }
+                 if length > 0 {
+-                    break_ligature = !break_ligature;
++                    previous_font_size = Some(font_size);
+                 }
+             }
+         }
+@@ -602,7 +640,8 @@ impl AppleTextSystemState {
+             let font_id = self.id_for_native_font(font);
+ 
+             let glyphs = match runs.last_mut() {
+-                Some(run) if run.font_id == font_id => &mut run.glyphs,
++                // The native ranges in a mixed line also delimit glyph raster sizes.
++                Some(run) if sizes.is_empty() && run.font_id == font_id => &mut run.glyphs,
+                 _ => {
+                     runs.push(ShapedRun {
+                         font_id,
+@@ -632,6 +671,10 @@ impl AppleTextSystemState {
+             }
+         }
+         let typographic_bounds = line.get_typographic_bounds();
++        if !sizes.is_empty() {
++            max_ascent = max_ascent.max(typographic_bounds.ascent as f32);
++            max_descent = max_descent.max(typographic_bounds.descent as f32);
++        }
+         LineLayout {
+             runs,
+             font_size,

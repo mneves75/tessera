@@ -1,11 +1,11 @@
 use collections::BTreeMap;
-use gpui::{HighlightStyle, SharedString};
+use gpui::HighlightStyle;
 use language::{Chunk, LanguageAwareStyling};
 use multi_buffer::{MultiBufferChunks, MultiBufferOffset, MultiBufferSnapshot};
 use std::{cmp, ops::Range};
 
 use crate::display_map::{
-    HighlightKey, SemanticTokensHighlights, TextHighlightFamilies, TextHighlights,
+    HighlightFont, HighlightKey, SemanticTokensHighlights, TextHighlightFonts, TextHighlights,
 };
 
 pub struct CustomHighlightsChunks<'a> {
@@ -17,7 +17,7 @@ pub struct CustomHighlightsChunks<'a> {
     highlight_endpoints: Vec<HighlightEndpoint>,
     active_highlights: BTreeMap<HighlightKey, HighlightStyle>,
     text_highlights: Option<&'a TextHighlights>,
-    text_highlight_families: Option<&'a TextHighlightFamilies>,
+    text_highlight_fonts: Option<&'a TextHighlightFonts>,
     semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
 }
 
@@ -34,7 +34,7 @@ impl<'a> CustomHighlightsChunks<'a> {
         range: Range<MultiBufferOffset>,
         language_aware: LanguageAwareStyling,
         text_highlights: Option<&'a TextHighlights>,
-        text_highlight_families: Option<&'a TextHighlightFamilies>,
+        text_highlight_fonts: Option<&'a TextHighlightFonts>,
         semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
         multibuffer_snapshot: &'a MultiBufferSnapshot,
     ) -> Self {
@@ -51,7 +51,7 @@ impl<'a> CustomHighlightsChunks<'a> {
             buffer_chunk: None,
             offset: range.start,
             text_highlights,
-            text_highlight_families,
+            text_highlight_fonts,
             highlight_endpoints,
             active_highlights: Default::default(),
             multibuffer_snapshot,
@@ -206,7 +206,7 @@ fn create_highlight_endpoints(
 }
 
 impl<'a> Iterator for CustomHighlightsChunks<'a> {
-    type Item = (Chunk<'a>, Option<SharedString>);
+    type Item = (Chunk<'a>, Option<HighlightFont>);
 
     #[ztracing::instrument(skip_all)]
     fn next(&mut self) -> Option<Self::Item> {
@@ -253,7 +253,7 @@ impl<'a> Iterator for CustomHighlightsChunks<'a> {
         chunk.tabs = chunk.tabs.unbounded_shr(split_idx as u32);
         chunk.newlines = chunk.newlines.unbounded_shr(split_idx as u32);
         chunk.text = suffix;
-        let mut font_family = None;
+        let mut font = None;
         if !self.active_highlights.is_empty() {
             let mut active_highlights = self.active_highlights.iter().peekable();
             while let Some((tag, style)) = active_highlights.next() {
@@ -270,15 +270,14 @@ impl<'a> Iterator for CustomHighlightsChunks<'a> {
                     Some(active_highlight) => active_highlight.highlight(*style),
                     None => *style,
                 });
-                if let Some(family) = self
-                    .text_highlight_families
-                    .and_then(|families| families.get(tag))
+                if let Some(override_font) =
+                    self.text_highlight_fonts.and_then(|fonts| fonts.get(tag))
                 {
-                    font_family = Some(family.clone());
+                    font = Some(override_font.clone());
                 }
             }
         }
-        Some((prefix, font_family))
+        Some((prefix, font))
     }
 }
 

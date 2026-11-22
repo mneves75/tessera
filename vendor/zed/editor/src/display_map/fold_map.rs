@@ -1494,7 +1494,7 @@ pub struct Chunk<'a> {
     /// The highlight style that has been applied to this chunk in
     /// the editor.
     pub highlight_style: Option<HighlightStyle>,
-    pub font_family: Option<gpui::SharedString>,
+    pub font: Option<super::HighlightFont>,
     /// The severity of diagnostic associated with this chunk, if any.
     pub diagnostic_severity: Option<lsp::DiagnosticSeverity>,
     /// Whether this chunk of text is marked as unnecessary.
@@ -1694,7 +1694,7 @@ impl<'a> Iterator for FoldChunks<'a> {
                 newlines: chunk.newlines,
                 syntax_highlight_id: chunk.syntax_highlight_id,
                 highlight_style: chunk.highlight_style,
-                font_family: inlay_chunk.font_family,
+                font: inlay_chunk.font,
                 diagnostic_severity: chunk.diagnostic_severity,
                 is_unnecessary: chunk.is_unnecessary,
                 is_tab: chunk.is_tab,

@@ -1267,12 +1267,17 @@ impl EditorElement {
                                 text.as_ref().chars().all(|c| c.is_ascii_whitespace());
                             let len = text.len();
 
-                            let mut font = cursor_row_layout
-                                .font_id_for_index(cursor_column)
-                                .and_then(|cursor_font_id| {
-                                    window.text_system().get_font_for_id(cursor_font_id)
+                            let (mut font, font_size) = cursor_row_layout
+                                .font_at(cursor_column)
+                                .and_then(|(id, size)| {
+                                    window
+                                        .text_system()
+                                        .get_font_for_id(id)
+                                        .map(|font| (font, size))
                                 })
-                                .unwrap_or(self.style.text.font());
+                                .unwrap_or_else(|| {
+                                    (self.style.text.font(), cursor_row_layout.font_size)
+                                });
                             font.features = self.style.text.font_features.clone();
 
                             // Invert the text color for the block cursor. Ensure that the text
@@ -1293,7 +1298,7 @@ impl EditorElement {
 
                             let shaped = window.text_system().shape_line(
                                 text,
-                                cursor_row_layout.font_size,
+                                font_size,
                                 &[TextRun {
                                     len,
                                     font,
@@ -1355,6 +1360,7 @@ impl EditorElement {
                         line_height,
                         shape: selection.cursor_shape,
                         block_text,
+                        font_baseline: cursor_row_layout.font_baseline,
                         cursor_name: None,
                         animated_corners: None,
                     };
@@ -3254,6 +3260,7 @@ impl EditorElement {
                         diagnostic_underline_severity_ranges: Vec::new(),
                         point_diagnostics: Vec::new(),
                         font_size,
+                        font_baseline: style.font_baseline,
                     }
                 })
                 .collect()
@@ -7470,6 +7477,7 @@ pub(crate) struct LineWithInvisibles {
     len: usize,
     pub(crate) width: Pixels,
     font_size: Pixels,
+    font_baseline: Option<Pixels>,
 }
 
 enum LineFragment {
@@ -7521,18 +7529,38 @@ impl LineWithInvisibles {
         let mut width = Pixels::ZERO;
         let mut len = 0;
         let mut styles = Vec::new();
+        let mut font_sizes = Vec::new();
         let mut non_whitespace_added = false;
         let mut row = 0;
         let mut line_exceeded_max_len = false;
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let min_contrast = EditorSettings::get_global(cx).minimum_contrast_for_highlights;
+        let shape = |text: SharedString,
+                     runs: &[TextRun],
+                     sizes: &[Pixels],
+                     row: usize,
+                     offset: usize,
+                     window: &Window| {
+            let segments = bg_segments_per_row.get(row).map(|v| &v[..]).unwrap_or(&[]);
+            if segments.is_empty() {
+                window
+                    .text_system()
+                    .shape_line_with_sizes(text, font_size, runs, sizes, None)
+            } else {
+                let (runs, sizes) =
+                    Self::split_runs_with_sizes(runs, sizes, segments, min_contrast, offset);
+                window
+                    .text_system()
+                    .shape_line_with_sizes(text, font_size, &runs, &sizes, None)
+            }
+        };
 
         let ellipsis = SharedString::from("⋯");
 
         for mut highlighted_chunk in chunks.chain([HighlightedChunk {
             text: "\n",
             style: None,
-            font_family: None,
+            font: None,
             diagnostic_underline_severity: None,
             is_tab: false,
             is_inlay: false,
@@ -7549,24 +7577,15 @@ impl LineWithInvisibles {
                 }
 
                 if !line.is_empty() {
-                    let segments = bg_segments_per_row.get(row).map(|v| &v[..]).unwrap_or(&[]);
-                    let text_runs: &[TextRun] = if segments.is_empty() {
-                        &styles
-                    } else {
-                        &Self::split_runs_by_bg_segments(&styles, segments, min_contrast, len)
-                    };
-                    let shaped_line = window.text_system().shape_line(
-                        line.as_str().into(),
-                        font_size,
-                        text_runs,
-                        None,
-                    );
+                    let shaped_line =
+                        shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
                     width += shaped_line.width;
                     len += shaped_line.len;
 
                     fragments.push(LineFragment::Text(shaped_line));
                     line.clear();
                     styles.clear();
+                    font_sizes.clear();
                 }
 
                 match replacement {
@@ -7621,7 +7640,7 @@ impl LineWithInvisibles {
 
                         let line_layout = window
                             .text_system()
-                            .shape_line(x, font_size, &[run], None)
+                            .shape_line(x, highlighted_chunk.font_size(font_size), &[run], None)
                             .with_len(highlighted_chunk.text.len());
 
                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
@@ -7639,18 +7658,8 @@ impl LineWithInvisibles {
             } else {
                 for (ix, mut line_chunk) in highlighted_chunk.text.split('\n').enumerate() {
                     if ix > 0 {
-                        let segments = bg_segments_per_row.get(row).map(|v| &v[..]).unwrap_or(&[]);
-                        let text_runs = if segments.is_empty() {
-                            &styles
-                        } else {
-                            &Self::split_runs_by_bg_segments(&styles, segments, min_contrast, len)
-                        };
-                        let shaped_line = window.text_system().shape_line(
-                            line.clone().into(),
-                            font_size,
-                            text_runs,
-                            None,
-                        );
+                        let shaped_line =
+                            shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
                         width += shaped_line.width;
                         len += shaped_line.len;
 
@@ -7665,11 +7674,13 @@ impl LineWithInvisibles {
                             ),
                             point_diagnostics: Vec::new(),
                             font_size,
+                            font_baseline: editor_style.font_baseline,
                         });
 
                         line.clear();
                         line_byte_offset = 0;
                         styles.clear();
+                        font_sizes.clear();
                         row += 1;
                         line_exceeded_max_len = false;
                         non_whitespace_added = false;
@@ -7699,6 +7710,7 @@ impl LineWithInvisibles {
                             continue;
                         }
 
+                        highlighted_chunk.push_run_size(font_size, styles.len(), &mut font_sizes);
                         styles.push(highlighted_chunk.text_run(&text_style, line_chunk.len()));
 
                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
@@ -7767,17 +7779,19 @@ impl LineWithInvisibles {
 
     /// Takes text runs and non-overlapping left-to-right background ranges with color.
     /// Returns new text runs with adjusted contrast as per background ranges.
-    fn split_runs_by_bg_segments(
+    fn split_runs_with_sizes(
         text_runs: &[TextRun],
+        font_sizes: &[Pixels],
         bg_segments: &[(Range<DisplayPoint>, Hsla)],
         min_contrast: f32,
         start_col_offset: usize,
-    ) -> Vec<TextRun> {
+    ) -> (Vec<TextRun>, Vec<Pixels>) {
         let mut output_runs: Vec<TextRun> = Vec::with_capacity(text_runs.len());
+        let mut output_sizes = Vec::new();
         let mut line_col = start_col_offset;
         let mut segment_ix = 0usize;
 
-        for text_run in text_runs.iter() {
+        for (index, text_run) in text_runs.iter().enumerate() {
             let run_start_col = line_col;
             let run_end_col = run_start_col + text_run.len;
             while segment_ix < bg_segments.len()
@@ -7837,8 +7851,11 @@ impl LineWithInvisibles {
             }
             line_col = run_end_col;
             segment_ix = local_segment_ix;
+            if let Some(size) = font_sizes.get(index) {
+                output_sizes.resize(output_runs.len(), *size);
+            }
         }
-        output_runs
+        (output_runs, output_sizes)
     }
 
     fn prepaint(
@@ -7965,6 +7982,11 @@ impl LineWithInvisibles {
         for fragment in &self.fragments {
             let (fragment_len, fragment_width, line) = match fragment {
                 LineFragment::Text(line) => {
+                    let fragment_origin = fragment_origin
+                        + point(
+                            Pixels::ZERO,
+                            baseline_offset(line, line_height, self.font_baseline),
+                        );
                     if has_points {
                         let mut glyphs = line.runs.iter().flat_map(|run| &run.glyphs).peekable();
                         line.paint_with_underline_handler(
@@ -8363,7 +8385,7 @@ impl LineWithInvisibles {
         None
     }
 
-    pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
+    pub fn font_at(&self, index: usize) -> Option<(FontId, Pixels)> {
         let mut fragment_start_index = 0;
 
         for fragment in &self.fragments {
@@ -8371,7 +8393,10 @@ impl LineWithInvisibles {
                 LineFragment::Text(shaped_line) => {
                     let fragment_end_index = fragment_start_index + shaped_line.len;
                     if index < fragment_end_index {
-                        return shaped_line.font_id_for_index(index - fragment_start_index);
+                        let index = index - fragment_start_index;
+                        return shaped_line
+                            .font_id_for_index(index)
+                            .map(|id| (id, shaped_line.font_size_at(index)));
                     }
                     fragment_start_index = fragment_end_index;
                 }
@@ -11071,6 +11096,12 @@ struct NavigationOverlayLayoutContext<'a> {
 
 const LABEL_LINE_HEIGHT_PADDING_PX: f32 = 2.0;
 
+fn baseline_offset(line: &ShapedLine, height: Pixels, baseline: Option<Pixels>) -> Pixels {
+    baseline.map_or(Pixels::ZERO, |baseline| {
+        baseline - ((height - line.ascent - line.descent) / 2. + line.ascent)
+    })
+}
+
 pub struct CursorLayout {
     origin: gpui::Point<Pixels>,
     block_width: Pixels,
@@ -11078,6 +11109,7 @@ pub struct CursorLayout {
     color: Hsla,
     shape: CursorShape,
     block_text: Option<ShapedLine>,
+    font_baseline: Option<Pixels>,
     cursor_name: Option<AnyElement>,
     animated_corners: Option<[gpui::Point<Pixels>; 4]>,
 }
@@ -11105,6 +11137,7 @@ impl CursorLayout {
             color,
             shape,
             block_text,
+            font_baseline: None,
             cursor_name: None,
             animated_corners: None,
         }
@@ -11208,9 +11241,10 @@ impl CursorLayout {
         }
 
         if let Some(block_text) = &self.block_text {
+            let y = baseline_offset(block_text, self.line_height, self.font_baseline);
             block_text
                 .paint(
-                    self.origin + origin,
+                    self.origin + origin + point(Pixels::ZERO, y),
                     self.line_height,
                     TextAlign::Left,
                     None,
@@ -13342,7 +13376,7 @@ mod tests {
                 let chunks = std::iter::once(HighlightedChunk {
                     text: "\u{00a0}",
                     style: None,
-                    font_family: None,
+                    font: None,
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay: false,
@@ -13351,7 +13385,7 @@ mod tests {
                 .chain(std::iter::once(HighlightedChunk {
                     text: "abcdefghi",
                     style: None,
-                    font_family: None,
+                    font: None,
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay: false,
@@ -13361,7 +13395,7 @@ mod tests {
                     std::iter::repeat_with(|| HighlightedChunk {
                         text: "\u{00a0}",
                         style: None,
-                        font_family: None,
+                        font: None,
                         diagnostic_underline_severity: None,
                         is_tab: false,
                         is_inlay: false,
@@ -13774,7 +13808,8 @@ mod tests {
         {
             let runs = vec![generate_test_run(20, text_color)];
             let segs = vec![(dx(5, 10), bg_1), (dx(12, 16), bg_2)];
-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 0);
+            let out =
+                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 0).0;
             // Expected slices: [0,5) [5,10) [10,12) [12,16) [16,20)
             assert_eq!(
                 out.iter().map(|r| r.len).collect::<Vec<_>>(),
@@ -13794,7 +13829,8 @@ mod tests {
                 generate_test_run(7, text_color),
             ];
             let segs = vec![(dx(6, u32::MAX), bg_1)];
-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 0);
+            let out =
+                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 0).0;
             // Expected slices across runs: [0,6) [6,8) | [0,7)
             assert_eq!(out.iter().map(|r| r.len).collect::<Vec<_>>(), vec![6, 2, 7]);
             assert_eq!(out[0].color, text_color);
@@ -13813,7 +13849,8 @@ mod tests {
             ];
             // selecting "🌍 世"
             let segs = vec![(dx(6, 14), bg_1)];
-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 0);
+            let out =
+                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 0).0;
             // "Hello" | " " | "🌍 " | "世" | "界" | "!"
             assert_eq!(
                 out.iter().map(|r| r.len).collect::<Vec<_>>(),
@@ -13841,7 +13878,8 @@ mod tests {
                 generate_test_run(2, text_color), // ab
                 generate_test_run(4, text_color), // cdef
             ];
-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 0);
+            let out =
+                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 0).0;
             // new splits "ab", "cd", "ef"
             assert_eq!(out.iter().map(|r| r.len).collect::<Vec<_>>(), vec![2, 2, 2]);
             assert_eq!(out[0].color, text_color);
@@ -13854,7 +13892,8 @@ mod tests {
                 generate_test_run(2, text_color), // jk
                 generate_test_run(3, text_color), // lmn
             ];
-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 6); // 2 + 4 from first run
+            let out =
+                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 6).0; // 2 + 4 from first run
             // new splits "gh", "i", "jk", "l", "mn"
             assert_eq!(
                 out.iter().map(|r| r.len).collect::<Vec<_>>(),
@@ -13871,7 +13910,8 @@ mod tests {
                 generate_test_run(1, text_color), // o
                 generate_test_run(4, text_color), // pqrs
             ];
-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 14); // 6 + 3 + 2 + 3 from first two runs
+            let out =
+                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 14).0; // 6 + 3 + 2 + 3 from first two runs
             // new splits "o", "p", "qr", "s"
             assert_eq!(
                 out.iter().map(|r| r.len).collect::<Vec<_>>(),
@@ -14013,6 +14053,7 @@ mod tests {
             len: 1,
             width: px(3.25),
             font_size: px(13.),
+            font_baseline: None,
         };
         let underline = point_diagnostic_test_style(WARNING);
         line.add_point_diagnostic(PointDiagnostic {

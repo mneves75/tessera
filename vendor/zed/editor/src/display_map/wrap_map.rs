@@ -1,5 +1,5 @@
 use super::{
-    Highlights,
+    HighlightFont, Highlights, LexerStyleSnapshot,
     dimensions::RowDelta,
     fold_map::{Chunk, FoldRows},
     invisibles::{is_invisible, is_standalone_grapheme, replacement},
@@ -9,8 +9,8 @@ use super::{
 use collections::HashMap;
 use futures_lite::future::yield_now;
 use gpui::{
-    App, AppContext as _, Context, Entity, Font, FontId, IndentAdjustment, LineWrapper, Pixels,
-    Task, TextSystem,
+    App, AppContext as _, Context, Entity, Font, FontId, FontRun, HighlightStyle, IndentAdjustment,
+    LineFragment, LineWrapper, Pixels, Task, TextSystem, px,
 };
 use language::{LanguageAwareStyling, Point, language_settings::SoftWrapIndent};
 use multi_buffer::RowInfo;
@@ -51,11 +51,13 @@ pub struct WrapMap {
     soft_wrap_indent: SoftWrapIndent,
     background_task: Option<Task<()>>,
     font_with_size: (Font, Pixels),
+    lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
 }
 
 #[derive(Clone)]
 pub struct WrapSnapshot {
     pub(super) tab_snapshot: TabSnapshot,
+    pub(super) lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
     transforms: SumTree<Transform>,
     interpolated: bool,
 }
@@ -91,23 +93,81 @@ pub struct WrapPoint(pub Point);
 
 struct LineFragmentBuilder {
     text_system: Arc<TextSystem>,
+    font: Font,
     font_id: FontId,
     font_size: Pixels,
-    cached_replacement_widths: HashMap<&'static str, Pixels>,
+    cached_replacement_widths: HashMap<(&'static str, FontId, Pixels), Pixels>,
+    lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
+    fragment_fonts: Vec<(FontId, Pixels)>,
 }
 
 impl LineFragmentBuilder {
-    fn new(text_system: Arc<TextSystem>, font: &Font, font_size: Pixels) -> Self {
+    fn new(
+        text_system: Arc<TextSystem>,
+        font: &Font,
+        font_size: Pixels,
+        lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
+    ) -> Self {
         let font_id = text_system.resolve_font(font);
         Self {
             text_system,
+            font: font.clone(),
             font_id,
             font_size,
             cached_replacement_widths: HashMap::default(),
+            lexer_metrics,
+            fragment_fonts: Vec::new(),
         }
     }
 
-    fn push_fragments<'a>(&mut self, fragments: &mut Vec<gpui::LineFragment<'a>>, text: &'a str) {
+    fn push_chunk<'a>(
+        &mut self,
+        fragments: &mut Vec<LineFragment<'a>>,
+        chunk: &Chunk<'a>,
+        text: &'a str,
+        element_width: Option<Pixels>,
+    ) {
+        let base = (self.font_id, self.font_size);
+        let metrics = if self.lexer_metrics.is_some() {
+            let mut font = self.font.clone();
+            let mut size = self.font_size;
+            if let Some(style) = chunk.highlight_style {
+                font.weight = style.font_weight.unwrap_or(font.weight);
+                font.style = style.font_style.unwrap_or(font.style);
+            }
+            if let Some(metrics) = &chunk.font {
+                if let Some(family) = &metrics.family {
+                    font.family = family.clone();
+                }
+                size = (size + metrics.size_delta).max(px(1.));
+            }
+            let font_id = if font == self.font {
+                self.font_id
+            } else {
+                self.text_system.resolve_font(&font)
+            };
+            (font_id, size)
+        } else {
+            base
+        };
+        let start = fragments.len();
+        if let Some(width) = element_width {
+            fragments.push(LineFragment::element(width, text.len()));
+        } else {
+            self.push_fragments(fragments, text, metrics);
+        }
+        if self.lexer_metrics.is_some() {
+            self.fragment_fonts
+                .extend(std::iter::repeat_n(metrics, fragments.len() - start));
+        }
+    }
+
+    fn push_fragments<'a>(
+        &mut self,
+        fragments: &mut Vec<gpui::LineFragment<'a>>,
+        text: &'a str,
+        font: (FontId, Pixels),
+    ) {
         let mut prefix_start = 0;
         for (offset, ch) in text.char_indices() {
             if !is_invisible(ch) {
@@ -119,7 +179,7 @@ impl LineFragmentBuilder {
             {
                 continue;
             }
-            let Some(width) = self.replacement_width(ch) else {
+            let Some(width) = self.replacement_width(ch, font) else {
                 continue;
             };
             if prefix_start < offset {
@@ -133,21 +193,127 @@ impl LineFragmentBuilder {
         }
     }
 
-    fn replacement_width(&mut self, ch: char) -> Option<Pixels> {
+    fn replacement_width(&mut self, ch: char, (font_id, size): (FontId, Pixels)) -> Option<Pixels> {
         let replacement_text = replacement(ch)?;
         let width = *self
             .cached_replacement_widths
-            .entry(replacement_text)
+            .entry((replacement_text, font_id, size))
             .or_insert_with(|| {
-                replacement_text
-                    .chars()
-                    .map(|c| {
-                        self.text_system
-                            .layout_width(self.font_id, self.font_size, c)
-                    })
-                    .sum()
+                if (font_id, size) == (self.font_id, self.font_size) {
+                    replacement_text
+                        .chars()
+                        .map(|c| self.text_system.layout_width(font_id, size, c))
+                        .sum()
+                } else {
+                    let run = FontRun {
+                        font_id,
+                        len: replacement_text.len(),
+                    };
+                    self.text_system
+                        .measure_line_with_sizes(replacement_text, size, &[run], &[])
+                        .width
+                }
             });
         Some(width)
+    }
+
+    fn measure_line(&self, line: &str, fragments: &[LineFragment], advances: &mut Vec<Pixels>) {
+        advances.clear();
+        if !self
+            .fragment_fonts
+            .iter()
+            .zip(fragments)
+            .any(|(&font, fragment)| {
+                matches!(fragment, LineFragment::Text { text } if !text.is_empty())
+                    && font != (self.font_id, self.font_size)
+            })
+        {
+            return;
+        }
+
+        advances.resize(line.len(), Pixels::ZERO);
+        let mut start = 0;
+        let mut end = 0;
+        let mut runs = Vec::<FontRun>::new();
+        let mut sizes = Vec::new();
+        for (fragment, &(font_id, size)) in fragments.iter().zip(&self.fragment_fonts) {
+            match fragment {
+                LineFragment::Text { text } => {
+                    let len = text.trim_end_matches('\n').len();
+                    if len == 0 {
+                        continue;
+                    }
+                    if let Some(run) = runs.last_mut()
+                        && run.font_id == font_id
+                        && sizes.last() == Some(&size)
+                    {
+                        run.len += len;
+                    } else {
+                        runs.push(FontRun { len, font_id });
+                        sizes.push(size);
+                    }
+                    end += len;
+                }
+                LineFragment::Element { len_utf8, .. } => {
+                    self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
+                    runs.clear();
+                    sizes.clear();
+                    end += len_utf8;
+                    start = end;
+                }
+            }
+        }
+        self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
+    }
+
+    fn measure_text(
+        &self,
+        text: &str,
+        runs: &[FontRun],
+        sizes: &[Pixels],
+        advances: &mut [Pixels],
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let layout = self
+            .text_system
+            .measure_line_with_sizes(text, self.font_size, runs, sizes);
+        let mut previous = (0, Pixels::ZERO);
+        let mut glyphs = layout.runs.iter().flat_map(|run| &run.glyphs).peekable();
+        // The same cluster advances as the shaped line are usable when the native
+        // positions increase in logical order. Do not reorder bidirectional glyphs.
+        let usable = glyphs.peek().is_some()
+            && glyphs.all(|glyph| {
+                let (index, x) = (glyph.index, glyph.position.x);
+                if index == previous.0 {
+                    return true;
+                }
+                if index < previous.0
+                    || index >= text.len()
+                    || !text.is_char_boundary(index)
+                    || x < previous.1
+                    || !f32::from(x).is_finite()
+                {
+                    return false;
+                }
+                advances[previous.0] = x - previous.1;
+                previous = (index, x);
+                true
+            });
+        if usable && layout.width >= previous.1 && f32::from(layout.width).is_finite() {
+            advances[previous.0] = layout.width - previous.1;
+            return;
+        }
+
+        let mut offset = 0;
+        for (run, &size) in runs.iter().zip(sizes) {
+            let end = offset + run.len;
+            for (index, c) in text[offset..end].char_indices() {
+                advances[offset + index] = self.text_system.layout_width(run.font_id, size, c);
+            }
+            offset = end;
+        }
     }
 }
 
@@ -205,6 +371,7 @@ impl WrapMap {
                 edits_since_sync: Default::default(),
                 snapshot: WrapSnapshot::new(tab_snapshot),
                 background_task: None,
+                lexer_metrics: None,
             };
             this.set_wrap_width(wrap_width, cx);
             mem::take(&mut this.edits_since_sync);
@@ -289,6 +456,31 @@ impl WrapMap {
         indent_adjustment_for(self.soft_wrap_indent, tab_size)
     }
 
+    pub(super) fn set_lexer_metrics(
+        &mut self,
+        metrics: Option<Arc<LexerStyleSnapshot>>,
+        cx: &mut Context<Self>,
+    ) {
+        match (&self.lexer_metrics, &metrics) {
+            (None, None) => return,
+            (Some(current), Some(next)) if Arc::ptr_eq(current, next) => return,
+            _ => {}
+        }
+        self.lexer_metrics = metrics;
+        if self.wrap_width.is_some() {
+            self.rewrap(cx);
+        } else {
+            self.snapshot.lexer_metrics = self.lexer_metrics.clone();
+        }
+    }
+
+    pub(super) fn configured_fonts(&self) -> &[(HighlightFont, HighlightStyle)] {
+        self.snapshot
+            .lexer_metrics
+            .as_ref()
+            .map_or(&[], |metrics| metrics.configured_fonts.as_slice())
+    }
+
     #[ztracing::instrument(skip_all)]
     fn rewrap(&mut self, cx: &mut Context<Self>) {
         self.background_task.take();
@@ -300,8 +492,12 @@ impl WrapMap {
 
             let text_system = cx.text_system();
             let (font, font_size) = self.font_with_size.clone();
-            let mut fragment_builder =
-                LineFragmentBuilder::new(text_system.clone(), &font, font_size);
+            let mut fragment_builder = LineFragmentBuilder::new(
+                text_system.clone(),
+                &font,
+                font_size,
+                self.lexer_metrics.clone(),
+            );
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
             let tab_snapshot = new_snapshot.tab_snapshot.clone();
             let total_rows = tab_snapshot.max_point().row() as usize + 1;
@@ -365,6 +561,7 @@ impl WrapMap {
                 }
             }
         } else {
+            self.snapshot.lexer_metrics = self.lexer_metrics.clone();
             let old_rows = self.snapshot.transforms.summary().output.lines.row + 1;
             self.snapshot.transforms = SumTree::default();
             let summary = self.snapshot.tab_snapshot.text_summary();
@@ -407,8 +604,12 @@ impl WrapMap {
             let mut snapshot = self.snapshot.clone();
             let text_system = cx.text_system().clone();
             let (font, font_size) = self.font_with_size.clone();
-            let mut fragment_builder =
-                LineFragmentBuilder::new(text_system.clone(), &font, font_size);
+            let mut fragment_builder = LineFragmentBuilder::new(
+                text_system.clone(),
+                &font,
+                font_size,
+                self.lexer_metrics.clone(),
+            );
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
 
             let update_passes = pending_edits.len();
@@ -512,6 +713,7 @@ impl WrapSnapshot {
         Self {
             transforms,
             tab_snapshot,
+            lexer_metrics: None,
             interpolated: true,
         }
     }
@@ -575,11 +777,13 @@ impl WrapSnapshot {
             }
         }
 
+        let lexer_metrics = self.lexer_metrics.clone();
         let old_snapshot = mem::replace(
             self,
             WrapSnapshot {
                 tab_snapshot: new_tab_snapshot,
                 transforms: new_transforms,
+                lexer_metrics,
                 interpolated: true,
             },
         );
@@ -627,6 +831,7 @@ impl WrapSnapshot {
         }
 
         let mut new_transforms;
+        let lexer_metrics = fragment_builder.lexer_metrics.clone();
         if row_edits.is_empty() {
             new_transforms = self.transforms.clone();
         } else {
@@ -649,21 +854,34 @@ impl WrapSnapshot {
 
                 let mut line = String::new();
                 let mut line_fragments = Vec::new();
+                let mut advances = Vec::new();
                 let mut remaining = None;
+                let highlights = lexer_metrics
+                    .as_ref()
+                    .map_or_else(Highlights::default, |lexer| Highlights {
+                        text_highlights: Some(&lexer.highlights),
+                        text_highlight_fonts: Some(&lexer.fonts),
+                        ..Highlights::default()
+                    });
+                let end = if lexer_metrics.is_some() {
+                    TabPoint::new(edit.new_rows.end, 0).min(new_tab_snapshot.max_point())
+                } else {
+                    new_tab_snapshot.max_point()
+                };
                 let mut chunks = new_tab_snapshot.chunks(
-                    TabPoint::new(edit.new_rows.start, 0)..new_tab_snapshot.max_point(),
+                    TabPoint::new(edit.new_rows.start, 0)..end,
                     LanguageAwareStyling {
                         tree_sitter: false,
                         diagnostics: false,
                     },
-                    Highlights::default(),
+                    highlights,
                 );
                 let mut edit_transforms = Vec::<Transform>::new();
                 for (i, _) in (edit.new_rows.start..edit.new_rows.end).enumerate() {
                     while let Some(chunk) = remaining.take().or_else(|| chunks.next()) {
                         if let Some(ix) = chunk.text.find('\n') {
                             let (prefix, suffix) = chunk.text.split_at(ix + 1);
-                            fragment_builder.push_fragments(&mut line_fragments, prefix);
+                            fragment_builder.push_chunk(&mut line_fragments, &chunk, prefix, None);
                             line.push_str(prefix);
                             remaining = Some(Chunk {
                                 text: suffix,
@@ -671,14 +889,13 @@ impl WrapSnapshot {
                             });
                             break;
                         } else {
-                            if let Some(width) =
-                                chunk.renderer.as_ref().and_then(|r| r.measured_width)
-                            {
-                                line_fragments
-                                    .push(gpui::LineFragment::element(width, chunk.text.len()));
-                            } else {
-                                fragment_builder.push_fragments(&mut line_fragments, chunk.text);
-                            }
+                            let width = chunk.renderer.as_ref().and_then(|r| r.measured_width);
+                            fragment_builder.push_chunk(
+                                &mut line_fragments,
+                                &chunk,
+                                chunk.text,
+                                width,
+                            );
                             line.push_str(chunk.text);
                         }
                     }
@@ -687,10 +904,14 @@ impl WrapSnapshot {
                         break;
                     }
 
+                    fragment_builder.measure_line(&line, &line_fragments, &mut advances);
                     let mut prev_boundary_ix = 0;
-                    for boundary in
-                        line_wrapper.wrap_line(&line_fragments, wrap_width, indent_adjustment)
-                    {
+                    for boundary in line_wrapper.wrap_line_with_advances(
+                        &line_fragments,
+                        wrap_width,
+                        indent_adjustment,
+                        &advances,
+                    ) {
                         let wrapped = &line[prev_boundary_ix..boundary.ix];
                         push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
                         edit_transforms.push(Transform::wrap(boundary.next_indent));
@@ -706,6 +927,7 @@ impl WrapSnapshot {
 
                     line.clear();
                     line_fragments.clear();
+                    fragment_builder.fragment_fonts.clear();
                     if i % WRAP_YIELD_ROW_INTERVAL == WRAP_YIELD_ROW_INTERVAL - 1 {
                         yield_now().await;
                     }
@@ -752,6 +974,7 @@ impl WrapSnapshot {
             WrapSnapshot {
                 tab_snapshot: new_tab_snapshot,
                 transforms: new_transforms,
+                lexer_metrics,
                 interpolated: false,
             },
         );
@@ -1691,10 +1914,14 @@ mod tests {
         let text_system = cx.read(|cx| cx.text_system().clone());
         let font = test_font();
         let font_size = px(14.0);
-        let mut fragment_builder = LineFragmentBuilder::new(text_system, &font, font_size);
+        let mut fragment_builder = LineFragmentBuilder::new(text_system, &font, font_size, None);
 
         let mut fragments = Vec::new();
-        fragment_builder.push_fragments(&mut fragments, "ab\u{7f}cd\u{80}\u{81}e");
+        fragment_builder.push_fragments(
+            &mut fragments,
+            "ab\u{7f}cd\u{80}\u{81}e",
+            (fragment_builder.font_id, fragment_builder.font_size),
+        );
         let shapes = fragments
             .iter()
             .map(|fragment| match fragment {
@@ -1725,7 +1952,11 @@ mod tests {
         );
 
         let mut plain_fragments = Vec::new();
-        fragment_builder.push_fragments(&mut plain_fragments, "plain text");
+        fragment_builder.push_fragments(
+            &mut plain_fragments,
+            "plain text",
+            (fragment_builder.font_id, fragment_builder.font_size),
+        );
         assert_eq!(
             plain_fragments.len(),
             1,
@@ -1740,7 +1971,11 @@ mod tests {
         );
 
         let mut preserved_fragments = Vec::new();
-        fragment_builder.push_fragments(&mut preserved_fragments, "a\u{200d}b");
+        fragment_builder.push_fragments(
+            &mut preserved_fragments,
+            "a\u{200d}b",
+            (fragment_builder.font_id, fragment_builder.font_size),
+        );
         assert_eq!(
             preserved_fragments.len(),
             1,

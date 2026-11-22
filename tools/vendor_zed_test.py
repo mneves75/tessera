@@ -24,6 +24,8 @@ CHECKOUT = vendor_zed.checkout(REV)
 # One committed source file of each vendored crate, for the tests that change one.
 SOURCES = {
     "editor": "src/hover_links.rs",
+    "gpui": "src/text_system.rs",
+    "gpui_apple": "src/text_system.rs",
     "language": "src/text_diff.rs",
     "paths": "src/paths.rs",
     "project": "src/buffer_store.rs",
@@ -87,7 +89,7 @@ class VendorZedTest(unittest.TestCase):
     def test_the_vendored_crates_are_listed(self):
         self.assertEqual(
             sorted(vendor_zed.CRATES),
-            ["editor", "language", "paths", "project", "project_panel", "ui", "workspace"],
+            ["editor", "gpui", "gpui_apple", "language", "paths", "project", "project_panel", "ui", "workspace"],
         )
 
     def test_a_crate_named_workspace_keeps_its_name(self):

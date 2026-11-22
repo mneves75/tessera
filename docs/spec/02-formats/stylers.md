@@ -173,10 +173,14 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   `STYLE_DEFAULT` fields the new Default Style does not name. With the shipped files Default
   Style names every field, so the two agree.
 - STYLE-VIEW-7. The overlay carries a style's foreground, bold, italic and underline, and its
-  background only where it differs from style 32's. A distinct lexer font face is resolved as
-  STYLE-FONT-1 and used for painting and caret coordinates, even when colors and traits equal
-  Default Style's (`ScintillaEditView.cpp:863–894`). Zed estimates soft-wrap breaks using the buffer font.
-  Individual lexer sizes stay in the XML. The buffer uses Default Style's size (STYLE-FONT-2).
+  background only where it differs from style 32's. A distinct lexer face or point size reaches
+  the painted text and caret coordinates even when colors and traits equal Default Style's
+  (`ScintillaEditView.cpp:863–894`, STYLE-FONT-1/2).
+  With mixed sizes, uniform rows share a baseline from the configured styles' maximum ascent
+  and descent (`ViewStyle.cxx:381–423,799–809`). Painting and wrapping publish the same
+  document-wide lexer ranges. The wrapper measures actual advances for logical native glyph
+  order and uses sized character widths for reordered glyphs. Zed still expands tabs into
+  spaces. See [Mixed lexer font sizes](../../specs/mixed-style-metrics/spec.md).
 - STYLE-VIEW-8. A lexed range's style bytes become runs: maximal byte ranges of one style.
 
 ### Painting (`crates/tessera/src/highlight.rs`, M4 ticket 3)
@@ -191,7 +195,7 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   the buffer's text; an edit is applied to it as the buffer took it (Scintilla's
   `Document::ModifiedAt`, `Document.cxx:1446-1449`, moves the styled mark back to the edit).
   Split panes share the buffer's document.
-- STYLE-PAINT-2. A run is painted where an overlay or font face differs from Default Style's
+- STYLE-PAINT-2. A run is painted where an overlay, font face or size differs from Default Style's
   (style 32). An underlined Default Style also paints runs that inherit its underline. Foreground
   and background matching Default Style's use the editor theme. Each style byte is one overlay key.
 - STYLE-PAINT-3. An editor paints its visible rows and one screen above and below (display rows:
@@ -216,7 +220,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   whole in one turn, in Tessera as in Notepad++. Styling part of a line would lex it again from
   its start on every step (`EnsureStyledTo`, `Document.cxx:2652-2666`). A 52 MB single-line file
   therefore takes the whole lex on its first paint, about a second optimised at the measured
-  rate. Deviation: idle styling stops at the window's end, not the document's.
+  rate. Idle styling stops at the window's end for uniform sizes. With mixed sizes it continues
+  through the document and publishes the complete style snapshot with the wrap map.
   Cost, measured optimised (`million_lines_first_paint_at_the_end`, 1,000,000 lines, 52 MB of
   C++): one bounded step and its paint, 18.7 and 20.1 ms in two runs; an edit at the top and its
   first screen, 2.3-2.9 ms. Unbounded, a far window took 0.9-1.2 s; bounded, it fills in about
@@ -408,7 +413,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   palette. The swatches and document preview show the style's colors.
   The selected-text foreground is editable when its preference enables it (`:211–215,1250–1261`).
   Default extensions and keywords are read-only, and user keywords can span multiple lines
-  (`WordStyleDlg.rc:39–64`, `WordStyleDlg.cpp:1323–1349`). Transparency applies to the dialog and
+  (`WordStyleDlg.rc:39–64`, `WordStyleDlg.cpp:1323–1349`). Both keyword boxes keep their height
+  inside the scrolling properties pane of a compact window. Transparency applies to the dialog and
   is adjusted in steps (`WordStyleDlg.cpp:265–268,417–428,1360–1368`).
   Go to settings opens the chosen style's Preferences page and focuses its target checkbox
   where Tessera has one. Returning keeps the style preview

@@ -200,7 +200,31 @@ pub trait ToDisplayPoint {
 }
 
 type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
-type TextHighlightFamilies = Arc<HashMap<HighlightKey, SharedString>>;
+type TextHighlightFonts = Arc<HashMap<HighlightKey, HighlightFont>>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HighlightFont {
+    pub family: Option<SharedString>,
+    pub size_delta: Pixels,
+}
+
+pub struct LexerWrapStyle {
+    pub key: HighlightKey,
+    pub highlight: HighlightStyle,
+    pub font: HighlightFont,
+    pub ranges: Vec<Range<Anchor>>,
+}
+
+pub struct LexerStyles {
+    pub ranges: Vec<LexerWrapStyle>,
+    pub configured_fonts: Vec<(HighlightFont, HighlightStyle)>,
+}
+
+pub(super) struct LexerStyleSnapshot {
+    pub highlights: TextHighlights,
+    pub fonts: TextHighlightFonts,
+    pub configured_fonts: Vec<(HighlightFont, HighlightStyle)>,
+}
 type SemanticTokensHighlights =
     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
 type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
@@ -234,7 +258,7 @@ pub struct DisplayMap {
     block_map: BlockMap,
     /// Regions of text that should be highlighted.
     text_highlights: TextHighlights,
-    text_highlight_families: TextHighlightFamilies,
+    text_highlight_fonts: TextHighlightFonts,
     /// Regions of inlays that should be highlighted.
     inlay_highlights: InlayHighlights,
     /// The semantic tokens from the language server.
@@ -412,7 +436,7 @@ impl DisplayMap {
             fold_placeholder,
             diagnostics_max_severity,
             text_highlights: Default::default(),
-            text_highlight_families: Default::default(),
+            text_highlight_fonts: Default::default(),
             inlay_highlights: Default::default(),
             semantic_token_highlights: Default::default(),
             clip_at_line_ends: false,
@@ -613,6 +637,7 @@ impl DisplayMap {
     #[instrument(skip_all)]
     pub fn snapshot(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
         let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
+        let (text_highlights, text_highlight_fonts) = self.snapshot_fonts(&self_wrap_snapshot);
         let companion_wrap_data = self.companion.as_ref().and_then(|(companion_dm, _)| {
             companion_dm
                 .update(cx, |dm, cx| dm.sync_through_wrap(cx))
@@ -666,8 +691,8 @@ impl DisplayMap {
             block_snapshot,
             diagnostics_max_severity: self.diagnostics_max_severity,
             crease_snapshot: self.crease_map.snapshot(),
-            text_highlights: self.text_highlights.clone(),
-            text_highlight_families: self.text_highlight_families.clone(),
+            text_highlights,
+            text_highlight_fonts,
             inlay_highlights: self.inlay_highlights.clone(),
             semantic_token_highlights: self.semantic_token_highlights.clone(),
             clip_at_line_ends: self.clip_at_line_ends,
@@ -679,6 +704,7 @@ impl DisplayMap {
 
     fn snapshot_simple(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
         let (wrap_snapshot, wrap_edits) = self.sync_through_wrap(cx);
+        let (text_highlights, text_highlight_fonts) = self.snapshot_fonts(&wrap_snapshot);
 
         let block_snapshot = self
             .block_map
@@ -691,8 +717,8 @@ impl DisplayMap {
             block_snapshot,
             diagnostics_max_severity: self.diagnostics_max_severity,
             crease_snapshot: self.crease_map.snapshot(),
-            text_highlights: self.text_highlights.clone(),
-            text_highlight_families: self.text_highlight_families.clone(),
+            text_highlights,
+            text_highlight_fonts,
             inlay_highlights: self.inlay_highlights.clone(),
             semantic_token_highlights: self.semantic_token_highlights.clone(),
             clip_at_line_ends: self.clip_at_line_ends,
@@ -700,6 +726,26 @@ impl DisplayMap {
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
             fold_placeholder: self.fold_placeholder.clone(),
         }
+    }
+
+    fn snapshot_fonts(&self, wrap: &WrapSnapshot) -> (TextHighlights, TextHighlightFonts) {
+        let mut highlights = self.text_highlights.clone();
+        let mut fonts = self.text_highlight_fonts.clone();
+        if let Some(lexer) = &wrap.lexer_metrics {
+            let lexer_key = |key: &HighlightKey| matches!(key, HighlightKey::ConsoleAnsiHighlight(style) if u8::try_from(*style).is_ok());
+            let highlights = Arc::make_mut(&mut highlights);
+            highlights.retain(|key, _| !lexer_key(key));
+            highlights.extend(
+                lexer
+                    .highlights
+                    .iter()
+                    .map(|(&key, style)| (key, style.clone())),
+            );
+            let fonts = Arc::make_mut(&mut fonts);
+            fonts.retain(|key, _| !lexer_key(key));
+            fonts.extend(lexer.fonts.iter().map(|(&key, font)| (key, font.clone())));
+        }
+        (highlights, fonts)
     }
 
     pub fn crease_snapshot(&self) -> CreaseSnapshot {
@@ -1153,8 +1199,8 @@ impl DisplayMap {
         merge: bool,
         cx: &App,
     ) {
-        if self.text_highlight_families.contains_key(&key) {
-            Arc::make_mut(&mut self.text_highlight_families).remove(&key);
+        if self.text_highlight_fonts.contains_key(&key) {
+            Arc::make_mut(&mut self.text_highlight_fonts).remove(&key);
         }
         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
         match Arc::make_mut(&mut self.text_highlights).entry(key) {
@@ -1185,8 +1231,43 @@ impl DisplayMap {
         }
     }
 
-    pub(crate) fn set_text_highlight_family(&mut self, key: HighlightKey, family: SharedString) {
-        Arc::make_mut(&mut self.text_highlight_families).insert(key, family);
+    pub(crate) fn set_text_highlight_font(&mut self, key: HighlightKey, font: HighlightFont) {
+        Arc::make_mut(&mut self.text_highlight_fonts).insert(key, font);
+    }
+
+    pub(crate) fn set_lexer_wrap_styles(
+        &mut self,
+        styles: Option<LexerStyles>,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = styles.map(|styles| {
+            let mut highlights = HashMap::default();
+            let mut fonts = HashMap::default();
+            for LexerWrapStyle {
+                key,
+                highlight,
+                font,
+                ranges,
+            } in styles.ranges
+            {
+                highlights.insert(key, Arc::new((highlight, ranges)));
+                fonts.insert(key, font);
+            }
+            Arc::new(LexerStyleSnapshot {
+                highlights: Arc::new(highlights),
+                fonts: Arc::new(fonts),
+                configured_fonts: styles.configured_fonts,
+            })
+        });
+        self.wrap_map
+            .update(cx, |map, cx| map.set_lexer_metrics(snapshot, cx));
+    }
+
+    pub(crate) fn configured_lexer_fonts<'a>(
+        &self,
+        cx: &'a App,
+    ) -> &'a [(HighlightFont, HighlightStyle)] {
+        self.wrap_map.read(cx).configured_fonts()
     }
 
     #[instrument(skip_all)]
@@ -1233,8 +1314,8 @@ impl DisplayMap {
     }
 
     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
-        if self.text_highlight_families.contains_key(&key) {
-            Arc::make_mut(&mut self.text_highlight_families).remove(&key);
+        if self.text_highlight_fonts.contains_key(&key) {
+            Arc::make_mut(&mut self.text_highlight_fonts).remove(&key);
         }
         let mut cleared = Arc::make_mut(&mut self.text_highlights)
             .remove(&key)
@@ -1250,8 +1331,8 @@ impl DisplayMap {
             cleared |= b;
             b
         });
-        if !self.text_highlight_families.is_empty() {
-            Arc::make_mut(&mut self.text_highlight_families)
+        if !self.text_highlight_fonts.is_empty() {
+            Arc::make_mut(&mut self.text_highlight_fonts)
                 .retain(|key, _| self.text_highlights.contains_key(key));
         }
         self.inlay_highlights.retain(|k, _| {
@@ -1412,7 +1493,7 @@ impl DisplayMap {
 #[derive(Debug, Default)]
 pub(crate) struct Highlights<'a> {
     pub text_highlights: Option<&'a TextHighlights>,
-    pub text_highlight_families: Option<&'a TextHighlightFamilies>,
+    pub text_highlight_fonts: Option<&'a TextHighlightFonts>,
     pub inlay_highlights: Option<&'a InlayHighlights>,
     pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
     pub styles: HighlightStyles,
@@ -1439,7 +1520,7 @@ pub enum ChunkReplacement {
 pub struct HighlightedChunk<'a> {
     pub text: &'a str,
     pub style: Option<HighlightStyle>,
-    pub font_family: Option<SharedString>,
+    pub font: Option<HighlightFont>,
     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
     pub is_tab: bool,
     pub is_inlay: bool,
@@ -1449,10 +1530,24 @@ pub struct HighlightedChunk<'a> {
 impl<'a> HighlightedChunk<'a> {
     pub(crate) fn text_run(&self, style: &TextStyle, len: usize) -> TextRun {
         let mut run = style.to_run(len);
-        if let Some(family) = &self.font_family {
+        if let Some(family) = self.font.as_ref().and_then(|font| font.family.as_ref()) {
             run.font.family = family.clone();
         }
         run
+    }
+
+    pub(crate) fn font_size(&self, base: Pixels) -> Pixels {
+        self.font
+            .as_ref()
+            .map_or(base, |font| (base + font.size_delta).max(gpui::px(1.)))
+    }
+
+    pub(crate) fn push_run_size(&self, base: Pixels, run_index: usize, sizes: &mut Vec<Pixels>) {
+        let size = self.font_size(base);
+        if size != base || !sizes.is_empty() {
+            sizes.resize(run_index, base);
+            sizes.push(size);
+        }
     }
 
     #[instrument(skip_all)]
@@ -1462,7 +1557,7 @@ impl<'a> HighlightedChunk<'a> {
     ) -> impl Iterator<Item = Self> + 'a {
         let mut text = self.text;
         let style = self.style;
-        let font_family = self.font_family;
+        let font = self.font;
         let diagnostic_underline_severity = self.diagnostic_underline_severity;
         let is_tab = self.is_tab;
         let renderer = self.replacement;
@@ -1487,7 +1582,7 @@ impl<'a> HighlightedChunk<'a> {
                     return Some(HighlightedChunk {
                         text: prefix,
                         style,
-                        font_family: font_family.clone(),
+                        font: font.clone(),
                         diagnostic_underline_severity,
                         is_tab,
                         is_inlay,
@@ -1514,7 +1609,7 @@ impl<'a> HighlightedChunk<'a> {
                 return Some(HighlightedChunk {
                     text: invisible_text,
                     style: Some(invisible_style),
-                    font_family: font_family.clone(),
+                    font: font.clone(),
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay,
@@ -1531,7 +1626,7 @@ impl<'a> HighlightedChunk<'a> {
             Some(HighlightedChunk {
                 text: remainder,
                 style,
-                font_family: font_family.clone(),
+                font: font.clone(),
                 diagnostic_underline_severity,
                 is_tab,
                 is_inlay,
@@ -1548,7 +1643,7 @@ pub struct DisplaySnapshot {
     pub crease_snapshot: CreaseSnapshot,
     block_snapshot: BlockSnapshot,
     text_highlights: TextHighlights,
-    text_highlight_families: TextHighlightFamilies,
+    text_highlight_fonts: TextHighlightFonts,
     inlay_highlights: InlayHighlights,
     semantic_token_highlights: SemanticTokensHighlights,
     clip_at_line_ends: bool,
@@ -1946,7 +2041,7 @@ impl DisplaySnapshot {
             self.masked,
             Highlights {
                 text_highlights: Some(&self.text_highlights),
-                text_highlight_families: Some(&self.text_highlight_families),
+                text_highlight_fonts: Some(&self.text_highlight_fonts),
                 inlay_highlights: Some(&self.inlay_highlights),
                 semantic_token_highlights: Some(&self.semantic_token_highlights),
                 styles: highlight_styles,
@@ -2041,7 +2136,7 @@ impl DisplaySnapshot {
                 HighlightedChunk {
                     text: chunk.text,
                     style,
-                    font_family: chunk.font_family,
+                    font: chunk.font,
                     diagnostic_underline_severity: diagnostic_severity,
                     is_tab: chunk.is_tab,
                     is_inlay: chunk.is_inlay,
@@ -2115,7 +2210,9 @@ impl DisplaySnapshot {
             vertical_scroll_margin: _,
         }: &TextLayoutDetails,
     ) -> Arc<LineLayout> {
+        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
         let mut runs = Vec::new();
+        let mut sizes = Vec::new();
         let mut line = String::new();
 
         let range = display_row..display_row.next_row();
@@ -2135,6 +2232,7 @@ impl DisplaySnapshot {
                 Cow::Borrowed(&editor_style.text)
             };
 
+            chunk.push_run_size(font_size, runs.len(), &mut sizes);
             runs.push(chunk.text_run(&text_style, chunk.text.len()))
         }
 
@@ -2144,12 +2242,12 @@ impl DisplaySnapshot {
                 last_run.len -= 1;
                 if last_run.len == 0 {
                     runs.pop();
+                    sizes.pop();
                 }
             }
         }
 
-        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
-        text_system.layout_line(&line, font_size, &runs, None)
+        text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None)
     }
 
     pub fn x_for_display_point(
@@ -4915,7 +5013,7 @@ pub mod tests {
         let chunk = HighlightedChunk {
             text: pilot_emoji,
             style: None,
-            font_family: None,
+            font: None,
             diagnostic_underline_severity: None,
             is_tab: false,
             is_inlay: false,

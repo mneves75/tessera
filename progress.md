@@ -100,6 +100,19 @@
   dirty result in both modes, as Notepad++ opens results
   (`FindReplaceDlg.cpp:583–597`). At 720 × 470, both C++ keyword boxes collapsed to horizontal
   rules. Their regular-size layout showed the default list and the typed user keyword.
+- The compact layout regression now checks both keyword boxes at 720 × 470. The properties
+  scroll area gives its content its natural height. The focused regression passed.
+- The mixed-size regression uses macOS Core Text through GPUI. Before the fix, doubling the
+  C++ keyword's configured size left its caret span at 54.18 px. After the fix, the larger
+  keyword increased that span, the suffix retained its width, and a size-only change added
+  a wrap. Restoring the original size removed the wrap.
+- Configured row metrics and lexical text ranges publish with the wrap snapshot. A source
+  review checked empty styles, wrap cancellation, and geometry consistency during a size
+  change. Tabs still expand to Zed's space count, and reordered glyphs use sized character
+  advances in the wrapping fallback.
+- The focused test-pruning pass kept the compact and mixed-size assertions. They exercise
+  separate user paths and both reproduced the earlier failures. `cccc` 1.8.0 measured
+  the compact renderer at 13, row layout at 10, and wrap update at 67.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).

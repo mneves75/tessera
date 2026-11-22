@@ -8,13 +8,12 @@
 use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
 use editor::{
-    Anchor, DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset,
-    display_map::DisplayRow,
+    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow,
 };
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId, FontStyle, FontWeight,
-    Global, HighlightStyle, IntoElement, Render, SharedString, Subscription, TaskExt as _,
-    TextStyleRefinement, UnderlineStyle, WeakEntity, Window, px,
+    Global, HighlightStyle, IntoElement, Render, Subscription, TaskExt as _, TextStyleRefinement,
+    UnderlineStyle, WeakEntity, Window, px,
 };
 use language::{Buffer, BufferEvent, LanguageRegistry};
 use npp_core::{
@@ -174,13 +173,15 @@ impl Lexed {
     fn styled_runs(&self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         let styles = self.document.styles(range.clone())?;
         let default = self.view.highlight(STYLE_DEFAULT);
-        let default_face = &self.view.style(STYLE_DEFAULT).font;
+        let default_font = self.view.style(STYLE_DEFAULT);
         Ok(view_style::runs(&styles, range.start)
             .into_iter()
             .filter(|&(_, style)| {
+                let font = self.view.style(style);
                 default.underline
                     || self.view.highlight(style) != default
-                    || self.view.style(style).font != *default_face
+                    || font.font != default_font.font
+                    || font.size != default_font.size
             })
             .collect())
     }
@@ -201,8 +202,24 @@ impl Lexed {
 /// lines, as Scintilla counts it: a longer line is styled whole (`Document.cxx:601-612`).
 const STYLE_BUDGET: usize = 1 << 20;
 
-/// A painted run: its bytes, its style, its overlay and a face that overrides Default Style.
-type Run = (Range<usize>, u8, HighlightStyle, Option<String>);
+struct Run {
+    range: Range<usize>,
+    style: u8,
+    highlight: HighlightStyle,
+    face: Option<String>,
+    size_delta: gpui::Pixels,
+}
+
+struct PaintRuns {
+    visible: Option<Vec<Run>>,
+    metrics: Option<MetricsUpdate>,
+    complete: bool,
+}
+
+enum MetricsUpdate {
+    Clear,
+    Replace(Vec<Run>),
+}
 
 /// A style's overlay in Zed's terms.
 fn highlight_style(highlight: Highlight, default_foreground: Option<[u8; 3]>) -> HighlightStyle {
@@ -1062,16 +1079,19 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         // Large-file mode paints no styles (`SC_DOCUMENTOPTION_STYLES_NONE`, `Buffer.cpp:997`).
         let lang =
             doc_lang(&highlighter.documents, id).filter(|_| !highlighter.documents.is_large(id));
-        let unchanged = highlighter.painted.get(&editor_id).is_some_and(|last| {
-            last.range == range
-                && last.lang == lang
+        let previous = highlighter.painted.get(&editor_id);
+        let same_metrics = |last: &Painted| {
+            last.lang == lang
                 && last.dark == highlighter.dark
                 && last.text.version() == snapshot.version()
-                && (last.complete || last.pending)
+        };
+        let unchanged = previous.is_some_and(|last| {
+            last.range == range && same_metrics(last) && (last.complete || last.pending)
         });
         if unchanged {
             return Err(());
         }
+        let need_metrics = !previous.is_some_and(|last| same_metrics(last) && last.complete);
         highlighter.painted.insert(
             editor_id,
             Painted {
@@ -1087,30 +1107,35 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         let Some(lang) = lang else {
             return Ok(None);
         };
-        Ok(match highlighter.runs(id, &lang, snapshot, range) {
-            Ok((runs, complete)) => {
-                if let Some(last) = highlighter.painted.get_mut(&editor_id) {
-                    last.complete = complete;
-                    last.pending = !complete;
+        Ok(
+            match highlighter.runs(id, &lang, snapshot, range, need_metrics) {
+                Ok(runs) => {
+                    if let Some(last) = highlighter.painted.get_mut(&editor_id) {
+                        last.complete = runs.complete;
+                        last.pending = !runs.complete;
+                    }
+                    Some(runs)
                 }
-                Some((runs, complete))
-            }
-            Err(error) => {
-                log::error!("colouring {}: {error:?}", lang.0.lang_name());
-                highlighter.mirrors.remove(&id);
-                None
-            }
-        })
+                Err(error) => {
+                    log::error!("colouring {}: {error:?}", lang.0.lang_name());
+                    highlighter.mirrors.remove(&id);
+                    None
+                }
+            },
+        )
     });
     let Ok(runs) = runs else {
         return;
     };
-    editor.set_text_style_refinement(TextStyleRefinement {
-        font_style: Some(cx.global::<Highlighter>().default_font_style),
-        ..Default::default()
+    let PaintRuns {
+        visible,
+        metrics,
+        complete,
+    } = runs.unwrap_or_else(|| PaintRuns {
+        metrics: Some(MetricsUpdate::Clear),
+        visible: Some(Vec::new()),
+        complete: true,
     });
-    cx.notify();
-    let (runs, complete) = runs.unwrap_or_default();
     if !complete {
         // Styles the next stretch on a later turn, after any input queued meanwhile.
         let next = cx.spawn(async move |editor, cx| {
@@ -1126,15 +1151,64 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         });
         cx.global_mut::<Highlighter>().idle.insert(editor_id, next);
     }
-    let multi = editor.buffer().read(cx).snapshot(cx);
-    struct StyleRanges {
-        highlight: HighlightStyle,
-        ranges: Vec<Range<Anchor>>,
-        face: Option<SharedString>,
+    if visible.is_none() && metrics.is_none() {
+        return;
     }
+    editor.set_text_style_refinement(TextStyleRefinement {
+        font_style: Some(cx.global::<Highlighter>().default_font_style),
+        ..Default::default()
+    });
+    cx.notify();
+    let multi = editor.buffer().read(cx).snapshot(cx);
+    if let Some(metrics) = metrics {
+        let styles = match metrics {
+            MetricsUpdate::Clear => None,
+            MetricsUpdate::Replace(runs) => Some(editor::display_map::LexerStyles {
+                ranges: anchored_styles(runs, &multi, cx).into_values().collect(),
+                configured_fonts: mixed_lexer_fonts(id, cx),
+            }),
+        };
+        editor.set_lexer_wrap_styles(styles, cx);
+    }
+    let Some(visible) = visible else { return };
+    let keys = anchored_styles(visible, &multi, cx);
+    editor.clear_highlights_with(
+        &mut |key| {
+            matches!(key, HighlightKey::ConsoleAnsiHighlight(style)
+                if u8::try_from(*style).is_ok_and(|style| !keys.contains_key(&style)))
+        },
+        cx,
+    );
+    for editor::display_map::LexerWrapStyle {
+        key,
+        highlight,
+        ranges,
+        font,
+    } in keys.into_values()
+    {
+        if font.family.is_some() || font.size_delta != gpui::Pixels::ZERO {
+            editor.highlight_text_with_font(key, ranges, highlight, font, cx);
+        } else {
+            editor.highlight_text_key(key, ranges, highlight, false, cx);
+        }
+    }
+}
+
+fn anchored_styles(
+    runs: Vec<Run>,
+    multi: &editor::MultiBufferSnapshot,
+    cx: &mut App,
+) -> HashMap<u8, editor::display_map::LexerWrapStyle> {
     let mut keys = HashMap::new();
     let mut installed = None;
-    for (range, style, highlight, face) in runs {
+    for Run {
+        range,
+        style,
+        highlight,
+        face,
+        size_delta,
+    } in runs
+    {
         // Lexers style bytes; a run boundary inside a character moves out to its edges.
         let start = multi.clip_offset(MultiBufferOffset(range.start), Bias::Left);
         let end = multi.clip_offset(MultiBufferOffset(range.end), Bias::Right);
@@ -1149,49 +1223,90 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                     });
                     crate::themes::installed_family(Some(face), installed)
                 });
-                StyleRanges {
+                editor::display_map::LexerWrapStyle {
+                    key: HighlightKey::ConsoleAnsiHighlight(usize::from(style)),
                     highlight,
                     ranges: Vec::new(),
-                    face,
+                    font: editor::display_map::HighlightFont {
+                        family: face,
+                        size_delta,
+                    },
                 }
             })
             .ranges
             .push(multi.anchor_after(start)..multi.anchor_before(end));
     }
-    editor.clear_highlights_with(
-        &mut |key| {
-            matches!(key, HighlightKey::ConsoleAnsiHighlight(style)
-                if u8::try_from(*style).is_ok_and(|style| !keys.contains_key(&style)))
-        },
-        cx,
-    );
-    for (
-        style,
-        StyleRanges {
-            highlight,
-            ranges,
-            face,
-        },
-    ) in keys
-    {
-        let key = HighlightKey::ConsoleAnsiHighlight(usize::from(style));
-        if let Some(face) = face {
-            editor.highlight_text_with_font_family(key, ranges, highlight, face, cx);
-        } else {
-            editor.highlight_text_key(key, ranges, highlight, false, cx);
-        }
+    keys
+}
+
+fn has_mixed_sizes(view: &ViewStyles) -> bool {
+    let default = view.style(STYLE_DEFAULT).size;
+    (0..=u8::MAX).any(|style| style != 38 && view.style(style).size != default)
+}
+
+fn mixed_lexer_fonts(
+    id: EntityId,
+    cx: &mut App,
+) -> Vec<(editor::display_map::HighlightFont, HighlightStyle)> {
+    let Some(mirror) = cx.global::<Highlighter>().mirrors.get(&id) else {
+        return Vec::new();
+    };
+    let view = &mirror.lexed.view;
+    let default = view.style(STYLE_DEFAULT);
+    let base_size = crate::themes::font_pixels(default.size);
+    let ids = (0..=u8::MAX).filter(|&style| style != 38);
+    if !has_mixed_sizes(view) {
+        return Vec::new();
     }
+    let variants: std::collections::BTreeSet<_> = ids
+        .map(|id| {
+            let style = view.style(id);
+            let family = (style.font != default.font)
+                .then(|| style.font.clone())
+                .flatten();
+            (family, style.size, style.bold, style.italic)
+        })
+        .collect();
+    let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+    variants
+        .into_iter()
+        .map(|(family, points, bold, italic)| {
+            let family = family
+                .as_deref()
+                .map(|name| crate::themes::installed_family(Some(name), &installed));
+            (
+                editor::display_map::HighlightFont {
+                    family,
+                    size_delta: crate::themes::font_pixels(points) - base_size,
+                },
+                HighlightStyle {
+                    font_weight: Some(if bold {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::NORMAL
+                    }),
+                    font_style: Some(if italic {
+                        FontStyle::Italic
+                    } else {
+                        FontStyle::Normal
+                    }),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
 }
 
 impl Highlighter {
-    /// The runs of `range` in buffer `id`, whose text is now `snapshot`.
+    /// The viewport's paint runs, and the complete geometry overlay if wrapping needs one.
     fn runs(
         &mut self,
         id: EntityId,
         lang: &DocLang,
         snapshot: BufferSnapshot,
         range: Range<usize>,
-    ) -> Result<(Vec<Run>, bool), lexilla::Error> {
+        need_metrics: bool,
+    ) -> Result<PaintRuns, lexilla::Error> {
         let dark = self.dark;
         let current = self
             .mirrors
@@ -1238,22 +1353,51 @@ impl Highlighter {
             );
         }
         let mirror = self.mirrors.get_mut(&id).expect("set above");
-        let end = range.end.min(mirror.lexed.text().len());
-        let complete = mirror.lexed.style_bounded(end)?;
-        let runs = mirror.lexed.styled_runs(range.start.min(end)..end)?;
-        let default = mirror.lexed.view.style(STYLE_DEFAULT);
-        let runs = runs
+        let len = mirror.lexed.text().len();
+        let end = range.end.min(len);
+        let mixed = has_mixed_sizes(&mirror.lexed.view);
+        let complete = mirror.lexed.style_bounded(if mixed { len } else { end })?;
+        let (visible, metrics) = if mixed {
+            // Keep the previous overlay until layout can publish its replacement with wrap geometry.
+            let metrics = if need_metrics && complete {
+                Some(MetricsUpdate::Replace(mirror.lexed.paint_runs(0..len)?))
+            } else {
+                None
+            };
+            (None, metrics)
+        } else {
+            let visible = mirror.lexed.paint_runs(range.start.min(end)..end)?;
+            (Some(visible), need_metrics.then_some(MetricsUpdate::Clear))
+        };
+        Ok(PaintRuns {
+            visible,
+            metrics,
+            complete,
+        })
+    }
+}
+
+impl Lexed {
+    fn paint_runs(&self, range: Range<usize>) -> Result<Vec<Run>, lexilla::Error> {
+        let runs = self.styled_runs(range)?;
+        let default = self.view.style(STYLE_DEFAULT);
+        let default_size = crate::themes::font_pixels(default.size);
+        Ok(runs
             .into_iter()
             .map(|(range, style)| {
-                let view_style = mirror.lexed.view.style(style);
+                let view_style = self.view.style(style);
                 let face = (view_style.font != default.font)
                     .then(|| view_style.font.clone())
                     .flatten();
-                let overlay = highlight_style(mirror.lexed.highlight(style), Some(default.fg));
-                (range, style, overlay, face)
+                Run {
+                    range,
+                    style,
+                    highlight: highlight_style(self.highlight(style), Some(default.fg)),
+                    face,
+                    size_delta: crate::themes::font_pixels(view_style.size) - default_size,
+                }
             })
-            .collect();
-        Ok((runs, complete))
+            .collect())
     }
 }
 
@@ -2397,7 +2541,8 @@ pub(crate) mod tests {
                 )
                 .find(|chunk| chunk.text.starts_with("return"))
                 .expect("the keyword's visible text")
-                .font_family;
+                .font
+                .and_then(|font| font.family);
             let installed = cx.text_system().all_font_names();
             let expected = if installed.iter().any(|name| name == "Helvetica") {
                 "Helvetica"
@@ -2424,6 +2569,95 @@ pub(crate) mod tests {
         assert_eq!(keyword_style.font_weight, Some(FontWeight::NORMAL));
         assert_eq!(keyword_style.font_style, Some(FontStyle::Normal));
         assert_eq!(keyword_style.underline, None);
+    }
+
+    #[test]
+    fn a_lexer_point_size_changes_its_caret_span() {
+        let dispatcher = gpui::TestDispatcher::new(0);
+        let text_system = Arc::new(gpui_apple::AppleTextSystem::new());
+        let mut cx = TestAppContext::build_with_text_system(
+            dispatcher,
+            Some("a_lexer_point_size_changes_its_caret_span"),
+            text_system,
+        );
+        cx.foreground_executor()
+            .clone()
+            .block_test(check_lexer_point_size_caret_span(&mut cx));
+    }
+
+    async fn check_lexer_point_size_caret_span(cx: &mut TestAppContext) {
+        let (_folder, path) = file("metrics.cpp", "return café;\n");
+        let (window, _workspace, editor) = window_with(path, cx).await;
+        let widths = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let details = editor.text_layout_details(window, cx);
+                        let row = editor
+                            .display_snapshot(cx)
+                            .layout_row(DisplayRow(0), &details);
+                        let keyword = row.x_for_index("return".len());
+                        (keyword, row.width - keyword)
+                    })
+                })
+                .expect("editor window")
+        };
+        let (keyword, suffix) = widths(cx);
+        let mut defaults = Defaults::shipped();
+        for styles in [&mut defaults.light, &mut defaults.dark] {
+            let word = styles
+                .lexers
+                .iter_mut()
+                .find(|lexer| lexer.name == "cpp")
+                .expect("C++ lexer")
+                .styles
+                .iter_mut()
+                .find(|style| style.name == "INSTRUCTION WORD")
+                .expect("C++ keyword style");
+            word.font_size = 22;
+        }
+        cx.update(|cx| set_styles(defaults.clone(), cx));
+        cx.run_until_parked();
+        let (larger_keyword, same_suffix) = widths(cx);
+        assert!(
+            larger_keyword > keyword * 1.5,
+            "the caret after the larger keyword should move from {keyword:?}, got {larger_keyword:?}"
+        );
+        assert!(
+            (same_suffix - suffix).abs() < px(0.1),
+            "the suffix keeps its size"
+        );
+
+        cx.update(|cx| {
+            set_styles(Defaults::shipped(), cx);
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let defaults = &mut settings.project.all_languages.defaults;
+                    defaults.preferred_line_length = Some(15);
+                    defaults.soft_wrap = Some(language::language_settings::SoftWrap::Bounded);
+                });
+            });
+        });
+        cx.run_until_parked();
+        let last_row = |cx: &mut TestAppContext| {
+            editor.update(cx, |editor, cx| {
+                editor.display_snapshot(cx).max_point().row()
+            })
+        };
+        let original_row = last_row(cx);
+        cx.update(|cx| set_styles(defaults, cx));
+        cx.run_until_parked();
+        assert!(
+            last_row(cx) > original_row,
+            "a wider keyword should add a wrap without a text edit"
+        );
+        cx.update(|cx| set_styles(Defaults::shipped(), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            last_row(cx),
+            original_row,
+            "resetting the size restores wrapping"
+        );
     }
 
     /// The checked items of the menu bar, by label.

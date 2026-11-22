@@ -9,7 +9,8 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 - Every toolbar button uses an icon. Command names appear in tooltips and accessibility labels.
 - Preferences can switch between Light mode, Dark mode, and Follow macOS.
 - Style Configurator and Preferences fit smaller windows in Light and Dark Mode. Their content
-  scrolls while the actions stay visible.
+  scrolls while the actions stay visible. Both keyword boxes keep their multiline height in a
+  compact Style Configurator.
 - Style Configurator opens the macOS Fonts and Colors panels. Font and color changes preview
   immediately. Save & Close writes the changes to the selected XML theme, and Cancel restores
   the saved styles.
@@ -19,6 +20,8 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   return. Its Transparency control adjusts the popup independently of the editor.
 - The default palette follows macOS with Zed's One Light and One Dark. Imported Notepad++ theme
   colors and explicit appearance choices still apply.
+- Lexer styles show their own font sizes. The editor uses the styled advances for caret
+  placement and word wrapping, with a common baseline across the document.
 - Normal and Extended Find in Files and Find in Projects search matching open buffers in the
   background, using the unsaved text from when Find All started.
 

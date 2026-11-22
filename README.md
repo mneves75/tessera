@@ -84,6 +84,6 @@ your login shell's `PATH`.
   [archive/swift/](archive/swift/) and still builds there.
 
 Notepad++ is © Don Ho and contributors, GPL-3. Zed is © Zed Industries; `Cargo.lock` lists 123
-Zed crates (116 from the v1.28.1 tag and 7 vendored copies), each GPL-3.0-or-later or Apache-2.0
+Zed crates (114 from the v1.28.1 tag and 9 vendored copies), each GPL-3.0-or-later or Apache-2.0
 (two declare it only by a `LICENSE-GPL` file). pi is © Earendil Works and runs as a separate
 program.

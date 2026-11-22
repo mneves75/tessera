@@ -32,7 +32,8 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # The Zed crates Tessera vendors, each with a row in docs/spec/portability-ledger.csv.
-CRATES = ("editor", "language", "paths", "project", "project_panel", "ui", "workspace")
+CRATES = ("editor", "gpui", "gpui_apple", "language", "paths", "project", "project_panel", "ui", "workspace")
+APACHE_CRATES = {"gpui", "gpui_apple"}
 ZED_URL = "https://github.com/zed-industries/zed"
 DROPPED_SECTIONS = {"lints", "dev-dependencies"}
 FILE_MODES = {"100644": 0o644, "100755": 0o755}
@@ -97,7 +98,7 @@ def resolve_dependency(name, local, workspace_deps, tag):
     if "path" in spec:
         del spec["path"]
         spec = {"git": ZED_URL, "tag": tag, **spec}
-    unknown = set(local) - {"workspace", "features", "optional"}
+    unknown = set(local) - {"workspace", "features", "optional", "default-features"}
     if unknown:
         fail(f"{name}: cannot inherit with {sorted(unknown)}")
     features = list(spec.get("features", []))
@@ -106,6 +107,8 @@ def resolve_dependency(name, local, workspace_deps, tag):
         spec["features"] = features
     if local.get("optional"):
         spec["optional"] = True
+    if "default-features" in local:
+        spec["default-features"] = local["default-features"]
     if list(spec) == ["version"]:
         return f"{name} = {toml_value(spec['version'])}"
     fields = ", ".join(f"{key} = {toml_value(value)}" for key, value in spec.items())
@@ -119,10 +122,11 @@ def manifest(crate, upstream_text, zed_manifest, tag):
         "# Zed's workspace keys are written out; [lints] and [dev-dependencies] are left out (ADR 0016).",
     ]
     section = None
-    for line in upstream_text.splitlines():
+    lines = iter(upstream_text.splitlines())
+    for line in lines:
         header = re.fullmatch(r"\[\[?([^\]]+)\]\]?", line.strip())
         if header:
-            section = header.group(1)
+            section = header.group(1).rsplit(".", 1)[-1]
         if section in DROPPED_SECTIONS:
             continue
         # An inherited key (`edition.workspace = true`, `{ workspace = true }`): not a value that
@@ -130,13 +134,18 @@ def manifest(crate, upstream_text, zed_manifest, tag):
         # "workspace/test-support" (editor's).
         inherits = re.search(r"\bworkspace\s*=\s*true\b", line)
         if inherits and re.match(r"\s*[A-Za-z0-9_.-]+\s*=", line):
+            if line.rstrip().endswith("["):
+                for continuation in lines:
+                    line += "\n" + continuation
+                    if continuation.strip() == "] }":
+                        break
             parsed = tomllib.loads(line)
             ((key, local),) = parsed.items()
             if not (isinstance(local, dict) and local.get("workspace") is True):
                 fail(f"unexpected workspace line: {line}")
             if section == "package":
                 line = f"{key} = {toml_value(workspace['package'][key])}"
-            elif section == "dependencies":
+            elif section in {"dependencies", "build-dependencies"}:
                 line = resolve_dependency(key, local, workspace["dependencies"], tag)
             else:
                 fail(f"workspace key in [{section}]: {line}")
@@ -180,6 +189,9 @@ def build(crate, into, zed_root, tag, rev):
     upstream_manifest = None
     omitted = set()
     for mode, relative, content in upstream_entries(crate, zed_root, rev):
+        if crate in APACHE_CRATES and mode == "120000" and relative == "LICENSE-APACHE" and content == b"../../LICENSE-APACHE":
+            mode = "100644"
+            content = git_bytes(zed_root, "show", f"{rev}:LICENSE-APACHE")
         if mode == "120000":
             if relative not in OMITTED_SYMLINKS:
                 fail(f"crates/{crate}/{relative} is a symlink; vendor it or name it in OMITTED_SYMLINKS")
@@ -193,8 +205,9 @@ def build(crate, into, zed_root, tag, rev):
         target.chmod(FILE_MODES[mode])
         if relative == "Cargo.toml":
             upstream_manifest = content.decode("utf-8")
-    if omitted != set(OMITTED_SYMLINKS):
-        fail(f"OMITTED_SYMLINKS names {sorted(set(OMITTED_SYMLINKS) - omitted)}, which {rev} lacks")
+    expected_omissions = set() if crate in APACHE_CRATES else set(OMITTED_SYMLINKS)
+    if omitted != expected_omissions:
+        fail(f"crates/{crate} omitted {sorted(omitted)}, expected {sorted(expected_omissions)}")
     if upstream_manifest is None:
         fail(f"crates/{crate}/Cargo.toml is missing at {rev}")
     zed_manifest = git_bytes(zed_root, "show", f"{rev}:Cargo.toml").decode("utf-8")

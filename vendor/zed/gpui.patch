@@ -1,0 +1,557 @@
+diff --git a/src/platform.rs b/src/platform.rs
+index 6ddbac4c..91988e1e 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1573,6 +1573,20 @@ pub trait PlatformTextSystem: Send + Sync {
+     ) -> Result<(Size<DevicePixels>, Vec<u8>)>;
+     /// Layout a line of text with the given font runs.
+     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
++    /// Whether layouts from this backend honor one font size per run.
++    fn supports_mixed_font_sizes(&self) -> bool {
++        false
++    }
++    /// Layout a line with one font size per run on backends that support it.
++    fn layout_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[FontRun],
++        _sizes: &[Pixels],
++    ) -> LineLayout {
++        self.layout_line(text, font_size, runs)
++    }
+     /// Returns the recommended text rendering mode for the given font and size.
+     fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
+     -> TextRenderingMode;
+diff --git a/src/text_system.rs b/src/text_system.rs
+index 1eea420b..92f00ea1 100644
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -428,6 +428,38 @@ impl TextSystem {
+             .width
+     }
+ 
++    /// Shapes one line for measurement without requiring a window.
++    /// `sizes` contains one absolute pixel size per font run, or is empty to use `font_size`.
++    pub fn measure_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++    ) -> LineLayout {
++        let (font_size, sizes) = self.resolve_line_sizes(font_size, runs.len(), sizes);
++        if sizes.is_empty() {
++            self.platform_text_system.layout_line(text, font_size, runs)
++        } else {
++            self.platform_text_system
++                .layout_line_with_sizes(text, font_size, runs, sizes)
++        }
++    }
++
++    fn resolve_line_sizes<'a>(
++        &self,
++        font_size: Pixels,
++        run_count: usize,
++        sizes: &'a [Pixels],
++    ) -> (Pixels, &'a [Pixels]) {
++        assert!(sizes.is_empty() || run_count == sizes.len());
++        match sizes.first() {
++            Some(&size) if sizes.iter().all(|&other| other == size) => (size, &[]),
++            Some(_) if self.platform_text_system.supports_mixed_font_sizes() => (font_size, sizes),
++            _ => (font_size, &[]),
++        }
++    }
++
+     /// Returns the width of an `em`.
+     ///
+     /// Uses the width of the `m` character in the given font and size.
+@@ -675,6 +707,33 @@ impl WindowTextSystem {
+         font_size: Pixels,
+         runs: &[TextRun],
+         force_width: Option<Pixels>,
++    ) -> ShapedLine {
++        self.shape_line_at_sizes(text, font_size, runs, &[], force_width)
++    }
++
++    /// Shape and decorate a line using one absolute size in pixels per text run.
++    /// Empty sizes and backends without mixed-size shaping use the given base size.
++    pub fn shape_line_with_sizes(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> ShapedLine {
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        self.shape_line_at_sizes(text, font_size, runs, sizes, force_width)
++    }
++
++    fn shape_line_at_sizes(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
+     ) -> ShapedLine {
+         debug_assert!(
+             text.find('\n').is_none(),
+@@ -701,12 +760,13 @@ impl WindowTextSystem {
+             });
+         }
+ 
+-        let layout = self.layout_line(&text, font_size, runs, force_width);
++        let layout = self.layout_line_at_sizes(&text, font_size, runs, sizes, force_width);
+ 
+         ShapedLine {
+             layout,
+             text,
+             decoration_runs,
++            font_sizes: FontSizeSpans::new(runs, sizes),
+         }
+     }
+ 
+@@ -855,12 +915,40 @@ impl WindowTextSystem {
+         font_size: Pixels,
+         runs: &[TextRun],
+         force_width: Option<Pixels>,
++    ) -> Arc<LineLayout> {
++        self.layout_line_at_sizes(text, font_size, runs, &[], force_width)
++    }
++
++    /// Measure a line using one absolute size in pixels per text run, or the base size if empty.
++    /// For painting, use [`Self::shape_line_with_sizes`] to retain the glyph sizes.
++    pub fn layout_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> Arc<LineLayout> {
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        self.layout_line_at_sizes(text, font_size, runs, sizes, force_width)
++    }
++
++    fn layout_line_at_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
+     ) -> Arc<LineLayout> {
+         let mut last_run = None::<&TextRun>;
+         let mut font_runs = self.font_runs_buffer.take();
++        let mut font_run_sizes = SmallVec::<[Pixels; 16]>::new();
+         font_runs.clear();
+ 
+-        for run in runs.iter() {
++        for (index, run) in runs.iter().enumerate() {
+             let decoration_changed = if let Some(last_run) = last_run
+                 && last_run.color == run.color
+                 && last_run.underline == run.underline
+@@ -878,6 +966,7 @@ impl WindowTextSystem {
+             if let Some(font_run) = font_runs.last_mut()
+                 && font_id == font_run.font_id
+                 && !decoration_changed
++                && sizes.get(index) == font_run_sizes.last()
+             {
+                 font_run.len += run.len;
+             } else {
+@@ -885,13 +974,17 @@ impl WindowTextSystem {
+                     len: run.len,
+                     font_id,
+                 });
++                if let Some(&size) = sizes.get(index) {
++                    font_run_sizes.push(size);
++                }
+             }
+         }
+ 
+-        let layout = self.line_layout_cache.layout_line(
++        let layout = self.line_layout_cache.layout_line_at_sizes(
+             &SharedString::new(text),
+             font_size,
+             &font_runs,
++            &font_run_sizes,
+             force_width,
+         );
+ 
+diff --git a/src/text_system/line.rs b/src/text_system/line.rs
+index 56917821..dc9dbc9e 100644
+--- a/src/text_system/line.rs
++++ b/src/text_system/line.rs
+@@ -1,7 +1,7 @@
+ use crate::{
+     App, Bounds, DevicePixels, Half, Hsla, LineLayout, Pixels, Point, RenderGlyphParams, Result,
+-    SharedString, StrikethroughStyle, TextAlign, UnderlineStyle, Window, WrapBoundary,
+-    WrappedLineLayout, black, fill, point, px, size, underline_y_offset,
++    ShapedRun, SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window,
++    WrapBoundary, WrappedLineLayout, black, fill, point, px, size, underline_y_offset,
+ };
+ use derive_more::{Deref, DerefMut};
+ use smallvec::SmallVec;
+@@ -47,9 +47,59 @@ pub struct ShapedLine {
+     /// The text that was shaped for this line.
+     pub text: SharedString,
+     pub(crate) decoration_runs: SmallVec<[DecorationRun; 32]>,
++    pub(crate) font_sizes: Option<FontSizeSpans>,
++}
++
++#[derive(Clone, Debug)]
++pub(crate) struct FontSizeSpans {
++    spans: Arc<[(usize, Pixels)]>,
++    offset: usize,
++}
++
++impl FontSizeSpans {
++    pub(crate) fn new(runs: &[TextRun], sizes: &[Pixels]) -> Option<Self> {
++        if sizes.is_empty() {
++            return None;
++        }
++        let mut end = 0;
++        let spans = runs
++            .iter()
++            .zip(sizes)
++            .map(|(run, &size)| {
++                end += run.len;
++                (end, size)
++            })
++            .collect();
++        Some(Self { spans, offset: 0 })
++    }
++
++    fn shifted(&self, bytes: usize) -> Self {
++        Self {
++            spans: self.spans.clone(),
++            offset: self.offset + bytes,
++        }
++    }
++}
++
++fn font_size_at(font_sizes: Option<&FontSizeSpans>, index: usize, base: Pixels) -> Pixels {
++    let Some(sizes) = font_sizes else { return base };
++    let index = sizes.offset + index;
++    let span = sizes.spans.partition_point(|&(end, _)| end <= index);
++    sizes.spans.get(span).map_or(base, |&(_, size)| size)
++}
++
++fn run_font_size(font_sizes: Option<&FontSizeSpans>, run: &ShapedRun, base: Pixels) -> Pixels {
++    run.glyphs
++        .first()
++        .map_or(base, |glyph| font_size_at(font_sizes, glyph.index, base))
+ }
+ 
+ impl ShapedLine {
++    /// The size used to draw the text at a logical byte offset.
++    pub fn font_size_at(&self, index: usize) -> Pixels {
++        font_size_at(self.font_sizes.as_ref(), index, self.font_size)
++    }
++
+     /// Returns a forward-only cursor for this shaped line.
+     pub fn cursor(&self) -> ShapedLineCursor<'_> {
+         assert_eq!(
+@@ -145,6 +195,7 @@ impl ShapedLine {
+         paint_line(
+             origin,
+             &self.layout,
++            self.font_sizes.as_ref(),
+             line_height,
+             align,
+             align_width,
+@@ -169,6 +220,7 @@ impl ShapedLine {
+         paint_line_background(
+             origin,
+             &self.layout,
++            self.font_sizes.as_ref(),
+             line_height,
+             align,
+             align_width,
+@@ -244,12 +296,17 @@ impl ShapedLine {
+             layout: Arc::new(left_layout),
+             text: left_text,
+             decoration_runs: left_decorations,
++            font_sizes: self.font_sizes.clone(),
+         };
+ 
+         let right = ShapedLine {
+             layout: Arc::new(right_layout),
+             text: right_text,
+             decoration_runs: right_decorations,
++            font_sizes: self
++                .font_sizes
++                .as_ref()
++                .map(|sizes| sizes.shifted(byte_index)),
+         };
+ 
+         (left, right)
+@@ -370,6 +427,11 @@ impl<'a> ShapedLineCursor<'a> {
+             }),
+             text: SharedString::new(&self.line.text[previous_index..byte_index]),
+             decoration_runs: decorations,
++            font_sizes: self
++                .line
++                .font_sizes
++                .as_ref()
++                .map(|sizes| sizes.shifted(previous_index)),
+         }
+     }
+ 
+@@ -398,6 +460,7 @@ impl LineLayout {
+         paint_line(
+             origin,
+             self,
++            None,
+             line_height,
+             align,
+             align_width,
+@@ -427,6 +490,7 @@ impl LineLayout {
+         paint_line_background(
+             origin,
+             self,
++            None,
+             line_height,
+             align,
+             align_width,
+@@ -474,6 +538,7 @@ impl WrappedLine {
+         paint_line(
+             origin,
+             &self.layout.unwrapped_layout,
++            None,
+             line_height,
+             align,
+             align_width,
+@@ -505,6 +570,7 @@ impl WrappedLine {
+         paint_line_background(
+             origin,
+             &self.layout.unwrapped_layout,
++            None,
+             line_height,
+             align,
+             align_width,
+@@ -521,6 +587,7 @@ impl WrappedLine {
+ fn paint_line(
+     origin: Point<Pixels>,
+     layout: &LineLayout,
++    font_sizes: Option<&FontSizeSpans>,
+     line_height: Pixels,
+     align: TextAlign,
+     align_width: Option<Pixels>,
+@@ -570,7 +637,8 @@ fn paint_line(
+         let mut max_glyph_size = size(px(0.), px(0.));
+         let mut first_glyph_x = origin.x;
+         for (run_ix, run) in layout.runs.iter().enumerate() {
+-            max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
++            let font_size = run_font_size(font_sizes, run, layout.font_size);
++            max_glyph_size = text_system.bounding_box(run.font_id, font_size).size;
+ 
+             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+@@ -736,14 +804,14 @@ fn paint_line(
+                             glyph_origin + baseline_offset + vertical_offset,
+                             run.font_id,
+                             glyph.id,
+-                            layout.font_size,
++                            font_size,
+                         )?;
+                     } else {
+                         window.paint_glyph(
+                             glyph_origin + baseline_offset + vertical_offset,
+                             run.font_id,
+                             glyph.id,
+-                            layout.font_size,
++                            font_size,
+                             color,
+                         )?;
+                     }
+@@ -791,6 +859,7 @@ fn paint_line(
+ fn paint_line_background(
+     origin: Point<Pixels>,
+     layout: &LineLayout,
++    font_sizes: Option<&FontSizeSpans>,
+     line_height: Pixels,
+     align: TextAlign,
+     align_width: Option<Pixels>,
+@@ -827,7 +896,8 @@ fn paint_line_background(
+         let mut prev_glyph_position = Point::default();
+         let mut max_glyph_size = size(px(0.), px(0.));
+         for (run_ix, run) in layout.runs.iter().enumerate() {
+-            max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
++            let font_size = run_font_size(font_sizes, run, layout.font_size);
++            max_glyph_size = text_system.bounding_box(run.font_id, font_size).size;
+ 
+             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+@@ -1047,6 +1117,7 @@ mod tests {
+             }),
+             text: SharedString::new(text),
+             decoration_runs: SmallVec::from(decorations.to_vec()),
++            font_sizes: None,
+         }
+     }
+ 
+@@ -1391,6 +1462,7 @@ mod tests {
+                 paint_line(
+                     origin,
+                     &wrapped.unwrapped_layout,
++                    None,
+                     line_height,
+                     TextAlign::Left,
+                     Some(px(16.)),
+@@ -1537,6 +1609,7 @@ mod tests {
+             }),
+             text: "abcdef".into(),
+             decoration_runs: SmallVec::new(),
++            font_sizes: None,
+         };
+ 
+         // First split at byte 2 — mid-run in run A
+@@ -1777,6 +1850,7 @@ mod tests {
+             }),
+             text: "a😀bcdef".into(),
+             decoration_runs: SmallVec::new(),
++            font_sizes: None,
+         };
+         let mut cursor = line.cursor();
+         let first = cursor.take_until(5);
+diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
+index bfccb8b7..50b1ee15 100644
+--- a/src/text_system/line_layout.rs
++++ b/src/text_system/line_layout.rs
+@@ -611,6 +611,7 @@ impl LineLayoutCache {
+             text: text.as_ref(),
+             font_size,
+             runs,
++            sizes: &[],
+             wrap_width,
+             force_width: None,
+         } as &dyn AsCacheKeyRef;
+@@ -653,6 +654,7 @@ impl LineLayoutCache {
+                 text,
+                 font_size,
+                 runs: SmallVec::from(runs),
++                sizes: SmallVec::new(),
+                 wrap_width,
+                 force_width: None,
+             });
+@@ -675,6 +677,21 @@ impl LineLayoutCache {
+         runs: &[FontRun],
+         force_width: Option<Pixels>,
+     ) -> Arc<LineLayout>
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
++        self.layout_line_at_sizes(text, font_size, runs, &[], force_width)
++    }
++
++    pub(crate) fn layout_line_at_sizes<Text>(
++        &self,
++        text: Text,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> Arc<LineLayout>
+     where
+         Text: AsRef<str>,
+         SharedString: From<Text>,
+@@ -684,6 +701,7 @@ impl LineLayoutCache {
+             text: text.as_ref(),
+             font_size,
+             runs,
++            sizes,
+             wrap_width: None,
+             force_width,
+         } as &dyn AsCacheKeyRef;
+@@ -705,9 +723,13 @@ impl LineLayoutCache {
+             layout
+         } else {
+             let text = SharedString::from(text);
+-            let mut layout = self
+-                .platform_text_system
+-                .layout_line(&text, font_size, runs);
++            let mut layout = if sizes.is_empty() {
++                self.platform_text_system
++                    .layout_line(&text, font_size, runs)
++            } else {
++                self.platform_text_system
++                    .layout_line_with_sizes(&text, font_size, runs, sizes)
++            };
+ 
+             if let Some(force_width) = force_width {
+                 apply_force_width_to_layout(&mut layout, force_width);
+@@ -717,6 +739,7 @@ impl LineLayoutCache {
+                 text,
+                 font_size,
+                 runs: SmallVec::from(runs),
++                sizes: SmallVec::from(sizes),
+                 wrap_width: None,
+                 force_width,
+             });
+@@ -792,6 +815,7 @@ struct CacheKey {
+     text: SharedString,
+     font_size: Pixels,
+     runs: SmallVec<[FontRun; 1]>,
++    sizes: SmallVec<[Pixels; 1]>,
+     wrap_width: Option<Pixels>,
+     force_width: Option<Pixels>,
+ }
+@@ -801,6 +825,7 @@ struct CacheKeyRef<'a> {
+     text: &'a str,
+     font_size: Pixels,
+     runs: &'a [FontRun],
++    sizes: &'a [Pixels],
+     wrap_width: Option<Pixels>,
+     force_width: Option<Pixels>,
+ }
+@@ -825,6 +850,7 @@ impl AsCacheKeyRef for CacheKey {
+             text: &self.text,
+             font_size: self.font_size,
+             runs: self.runs.as_slice(),
++            sizes: self.sizes.as_slice(),
+             wrap_width: self.wrap_width,
+             force_width: self.force_width,
+         }
+diff --git a/src/text_system/line_wrapper.rs b/src/text_system/line_wrapper.rs
+index fea2c792..3bce0092 100644
+--- a/src/text_system/line_wrapper.rs
++++ b/src/text_system/line_wrapper.rs
+@@ -79,6 +79,18 @@ impl LineWrapper {
+         fragments: &'a [LineFragment],
+         wrap_width: Pixels,
+         indent_adjustment: IndentAdjustment,
++    ) -> impl Iterator<Item = Boundary> + 'a {
++        self.wrap_line_with_advances(fragments, wrap_width, indent_adjustment, &[])
++    }
++
++    /// Wraps using measured advances indexed by each character's starting UTF-8 byte.
++    /// Missing advances use the wrapper's font. Elements retain their explicit widths.
++    pub fn wrap_line_with_advances<'a>(
++        &'a mut self,
++        fragments: &'a [LineFragment],
++        wrap_width: Pixels,
++        indent_adjustment: IndentAdjustment,
++        advances: &'a [Pixels],
+     ) -> impl Iterator<Item = Boundary> + 'a {
+         let mut width = px(0.);
+         let mut first_non_whitespace_ix = None;
+@@ -150,7 +162,10 @@ impl LineWrapper {
+                             first_non_whitespace_ix = Some(ix);
+                         }
+ 
+-                        width_for_char(c)
++                        advances
++                            .get(ix)
++                            .copied()
++                            .unwrap_or_else(|| width_for_char(c))
+                     }
+                     WrapBoundaryCandidate::Element {
+                         width: element_width,

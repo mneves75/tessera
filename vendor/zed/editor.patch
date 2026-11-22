@@ -1,15 +1,521 @@
+diff --git a/src/display_map.rs b/src/display_map.rs
+index f4e652c7..749ba238 100644
+--- a/src/display_map.rs
++++ b/src/display_map.rs
+@@ -88,15 +88,18 @@ pub use crease_map::*;
+ pub use fold_map::{
+     ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
+ };
+-pub use inlay_map::{InlayOffset, InlayPoint};
++pub use inlay_map::{EolMarkLook, InlayOffset, InlayPoint};
+ use invisibles::is_standalone_grapheme;
+-pub use invisibles::{is_invisible, replacement};
++pub use invisibles::{
++    Representation, is_invisible, replacement, representation_colour, set_drawn_alone,
++    set_representation_colours, set_representations,
++};
+ pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
+ 
+ use collections::{HashMap, HashSet, IndexSet};
+ use gpui::{
+-    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, UnderlineStyle,
+-    WeakEntity,
++    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, TextRun,
++    TextStyle, UnderlineStyle, WeakEntity,
+ };
+ use language::{
+     LanguageAwareStyling, Point, Subscription as BufferSubscription,
+@@ -197,6 +200,31 @@ pub trait ToDisplayPoint {
+ }
+ 
+ type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
++type TextHighlightFonts = Arc<HashMap<HighlightKey, HighlightFont>>;
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct HighlightFont {
++    pub family: Option<SharedString>,
++    pub size_delta: Pixels,
++}
++
++pub struct LexerWrapStyle {
++    pub key: HighlightKey,
++    pub highlight: HighlightStyle,
++    pub font: HighlightFont,
++    pub ranges: Vec<Range<Anchor>>,
++}
++
++pub struct LexerStyles {
++    pub ranges: Vec<LexerWrapStyle>,
++    pub configured_fonts: Vec<(HighlightFont, HighlightStyle)>,
++}
++
++pub(super) struct LexerStyleSnapshot {
++    pub highlights: TextHighlights,
++    pub fonts: TextHighlightFonts,
++    pub configured_fonts: Vec<(HighlightFont, HighlightStyle)>,
++}
+ type SemanticTokensHighlights =
+     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
+ type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
+@@ -230,6 +258,7 @@ pub struct DisplayMap {
+     block_map: BlockMap,
+     /// Regions of text that should be highlighted.
+     text_highlights: TextHighlights,
++    text_highlight_fonts: TextHighlightFonts,
+     /// Regions of inlays that should be highlighted.
+     inlay_highlights: InlayHighlights,
+     /// The semantic tokens from the language server.
+@@ -407,6 +436,7 @@ impl DisplayMap {
+             fold_placeholder,
+             diagnostics_max_severity,
+             text_highlights: Default::default(),
++            text_highlight_fonts: Default::default(),
+             inlay_highlights: Default::default(),
+             semantic_token_highlights: Default::default(),
+             clip_at_line_ends: false,
+@@ -607,6 +637,7 @@ impl DisplayMap {
+     #[instrument(skip_all)]
+     pub fn snapshot(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
+         let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
++        let (text_highlights, text_highlight_fonts) = self.snapshot_fonts(&self_wrap_snapshot);
+         let companion_wrap_data = self.companion.as_ref().and_then(|(companion_dm, _)| {
+             companion_dm
+                 .update(cx, |dm, cx| dm.sync_through_wrap(cx))
+@@ -660,7 +691,8 @@ impl DisplayMap {
+             block_snapshot,
+             diagnostics_max_severity: self.diagnostics_max_severity,
+             crease_snapshot: self.crease_map.snapshot(),
+-            text_highlights: self.text_highlights.clone(),
++            text_highlights,
++            text_highlight_fonts,
+             inlay_highlights: self.inlay_highlights.clone(),
+             semantic_token_highlights: self.semantic_token_highlights.clone(),
+             clip_at_line_ends: self.clip_at_line_ends,
+@@ -672,6 +704,7 @@ impl DisplayMap {
+ 
+     fn snapshot_simple(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
+         let (wrap_snapshot, wrap_edits) = self.sync_through_wrap(cx);
++        let (text_highlights, text_highlight_fonts) = self.snapshot_fonts(&wrap_snapshot);
+ 
+         let block_snapshot = self
+             .block_map
+@@ -684,7 +717,8 @@ impl DisplayMap {
+             block_snapshot,
+             diagnostics_max_severity: self.diagnostics_max_severity,
+             crease_snapshot: self.crease_map.snapshot(),
+-            text_highlights: self.text_highlights.clone(),
++            text_highlights,
++            text_highlight_fonts,
+             inlay_highlights: self.inlay_highlights.clone(),
+             semantic_token_highlights: self.semantic_token_highlights.clone(),
+             clip_at_line_ends: self.clip_at_line_ends,
+@@ -694,6 +728,26 @@ impl DisplayMap {
+         }
+     }
+ 
++    fn snapshot_fonts(&self, wrap: &WrapSnapshot) -> (TextHighlights, TextHighlightFonts) {
++        let mut highlights = self.text_highlights.clone();
++        let mut fonts = self.text_highlight_fonts.clone();
++        if let Some(lexer) = &wrap.lexer_metrics {
++            let lexer_key = |key: &HighlightKey| matches!(key, HighlightKey::ConsoleAnsiHighlight(style) if u8::try_from(*style).is_ok());
++            let highlights = Arc::make_mut(&mut highlights);
++            highlights.retain(|key, _| !lexer_key(key));
++            highlights.extend(
++                lexer
++                    .highlights
++                    .iter()
++                    .map(|(&key, style)| (key, style.clone())),
++            );
++            let fonts = Arc::make_mut(&mut fonts);
++            fonts.retain(|key, _| !lexer_key(key));
++            fonts.extend(lexer.fonts.iter().map(|(&key, font)| (key, font.clone())));
++        }
++        (highlights, fonts)
++    }
++
+     pub fn crease_snapshot(&self) -> CreaseSnapshot {
+         self.crease_map.snapshot()
+     }
+@@ -1145,6 +1199,9 @@ impl DisplayMap {
+         merge: bool,
+         cx: &App,
+     ) {
++        if self.text_highlight_fonts.contains_key(&key) {
++            Arc::make_mut(&mut self.text_highlight_fonts).remove(&key);
++        }
+         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+         match Arc::make_mut(&mut self.text_highlights).entry(key) {
+             Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
+@@ -1174,6 +1231,45 @@ impl DisplayMap {
+         }
+     }
+ 
++    pub(crate) fn set_text_highlight_font(&mut self, key: HighlightKey, font: HighlightFont) {
++        Arc::make_mut(&mut self.text_highlight_fonts).insert(key, font);
++    }
++
++    pub(crate) fn set_lexer_wrap_styles(
++        &mut self,
++        styles: Option<LexerStyles>,
++        cx: &mut Context<Self>,
++    ) {
++        let snapshot = styles.map(|styles| {
++            let mut highlights = HashMap::default();
++            let mut fonts = HashMap::default();
++            for LexerWrapStyle {
++                key,
++                highlight,
++                font,
++                ranges,
++            } in styles.ranges
++            {
++                highlights.insert(key, Arc::new((highlight, ranges)));
++                fonts.insert(key, font);
++            }
++            Arc::new(LexerStyleSnapshot {
++                highlights: Arc::new(highlights),
++                fonts: Arc::new(fonts),
++                configured_fonts: styles.configured_fonts,
++            })
++        });
++        self.wrap_map
++            .update(cx, |map, cx| map.set_lexer_metrics(snapshot, cx));
++    }
++
++    pub(crate) fn configured_lexer_fonts<'a>(
++        &self,
++        cx: &'a App,
++    ) -> &'a [(HighlightFont, HighlightStyle)] {
++        self.wrap_map.read(cx).configured_fonts()
++    }
++
+     #[instrument(skip_all)]
+     pub(crate) fn highlight_inlays(
+         &mut self,
+@@ -1218,6 +1314,9 @@ impl DisplayMap {
+     }
+ 
+     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
++        if self.text_highlight_fonts.contains_key(&key) {
++            Arc::make_mut(&mut self.text_highlight_fonts).remove(&key);
++        }
+         let mut cleared = Arc::make_mut(&mut self.text_highlights)
+             .remove(&key)
+             .is_some();
+@@ -1232,6 +1331,10 @@ impl DisplayMap {
+             cleared |= b;
+             b
+         });
++        if !self.text_highlight_fonts.is_empty() {
++            Arc::make_mut(&mut self.text_highlight_fonts)
++                .retain(|key, _| self.text_highlights.contains_key(key));
++        }
+         self.inlay_highlights.retain(|k, _| {
+             let b = !f(k);
+             cleared |= b;
+@@ -1390,6 +1493,7 @@ impl DisplayMap {
+ #[derive(Debug, Default)]
+ pub(crate) struct Highlights<'a> {
+     pub text_highlights: Option<&'a TextHighlights>,
++    pub text_highlight_fonts: Option<&'a TextHighlightFonts>,
+     pub inlay_highlights: Option<&'a InlayHighlights>,
+     pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+     pub styles: HighlightStyles,
+@@ -1416,6 +1520,7 @@ pub enum ChunkReplacement {
+ pub struct HighlightedChunk<'a> {
+     pub text: &'a str,
+     pub style: Option<HighlightStyle>,
++    pub font: Option<HighlightFont>,
+     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
+     pub is_tab: bool,
+     pub is_inlay: bool,
+@@ -1423,6 +1528,28 @@ pub struct HighlightedChunk<'a> {
+ }
+ 
+ impl<'a> HighlightedChunk<'a> {
++    pub(crate) fn text_run(&self, style: &TextStyle, len: usize) -> TextRun {
++        let mut run = style.to_run(len);
++        if let Some(family) = self.font.as_ref().and_then(|font| font.family.as_ref()) {
++            run.font.family = family.clone();
++        }
++        run
++    }
++
++    pub(crate) fn font_size(&self, base: Pixels) -> Pixels {
++        self.font
++            .as_ref()
++            .map_or(base, |font| (base + font.size_delta).max(gpui::px(1.)))
++    }
++
++    pub(crate) fn push_run_size(&self, base: Pixels, run_index: usize, sizes: &mut Vec<Pixels>) {
++        let size = self.font_size(base);
++        if size != base || !sizes.is_empty() {
++            sizes.resize(run_index, base);
++            sizes.push(size);
++        }
++    }
++
+     #[instrument(skip_all)]
+     fn highlight_invisibles(
+         self,
+@@ -1430,6 +1557,7 @@ impl<'a> HighlightedChunk<'a> {
+     ) -> impl Iterator<Item = Self> + 'a {
+         let mut text = self.text;
+         let style = self.style;
++        let font = self.font;
+         let diagnostic_underline_severity = self.diagnostic_underline_severity;
+         let is_tab = self.is_tab;
+         let renderer = self.replacement;
+@@ -1443,7 +1571,9 @@ impl<'a> HighlightedChunk<'a> {
+                     continue;
+                 }
+                 let ch_end = offset + ch.len_utf8();
+-                if !is_standalone_grapheme(text, offset, ch_end) {
++                if !invisibles::is_drawn_alone(text, offset, ch)
++                    && !is_standalone_grapheme(text, offset, ch_end)
++                {
+                     continue;
+                 }
+                 if offset > 0 {
+@@ -1452,6 +1582,7 @@ impl<'a> HighlightedChunk<'a> {
+                     return Some(HighlightedChunk {
+                         text: prefix,
+                         style,
++                        font: font.clone(),
+                         diagnostic_underline_severity,
+                         is_tab,
+                         is_inlay,
+@@ -1460,10 +1591,11 @@ impl<'a> HighlightedChunk<'a> {
+                 }
+                 let (invisible_text, suffix) = text.split_at(ch_end);
+                 text = suffix;
++                let custom = invisibles::representation_colour(ch);
+                 let invisible_highlight = HighlightStyle {
+-                    background_color: Some(editor_style.status.hint_background),
++                    background_color: Some(custom.unwrap_or(editor_style.status.hint_background)),
+                     underline: Some(UnderlineStyle {
+-                        color: Some(editor_style.status.hint),
++                        color: Some(custom.unwrap_or(editor_style.status.hint)),
+                         thickness: px(1.),
+                         wavy: false,
+                     }),
+@@ -1477,6 +1609,7 @@ impl<'a> HighlightedChunk<'a> {
+                 return Some(HighlightedChunk {
+                     text: invisible_text,
+                     style: Some(invisible_style),
++                    font: font.clone(),
+                     diagnostic_underline_severity: None,
+                     is_tab: false,
+                     is_inlay,
+@@ -1493,6 +1626,7 @@ impl<'a> HighlightedChunk<'a> {
+             Some(HighlightedChunk {
+                 text: remainder,
+                 style,
++                font: font.clone(),
+                 diagnostic_underline_severity,
+                 is_tab,
+                 is_inlay,
+@@ -1509,6 +1643,7 @@ pub struct DisplaySnapshot {
+     pub crease_snapshot: CreaseSnapshot,
+     block_snapshot: BlockSnapshot,
+     text_highlights: TextHighlights,
++    text_highlight_fonts: TextHighlightFonts,
+     inlay_highlights: InlayHighlights,
+     semantic_token_highlights: SemanticTokensHighlights,
+     clip_at_line_ends: bool,
+@@ -1906,6 +2041,7 @@ impl DisplaySnapshot {
+             self.masked,
+             Highlights {
+                 text_highlights: Some(&self.text_highlights),
++                text_highlight_fonts: Some(&self.text_highlight_fonts),
+                 inlay_highlights: Some(&self.inlay_highlights),
+                 semantic_token_highlights: Some(&self.semantic_token_highlights),
+                 styles: highlight_styles,
+@@ -2000,6 +2136,7 @@ impl DisplaySnapshot {
+                 HighlightedChunk {
+                     text: chunk.text,
+                     style,
++                    font: chunk.font,
+                     diagnostic_underline_severity: diagnostic_severity,
+                     is_tab: chunk.is_tab,
+                     is_inlay: chunk.is_inlay,
+@@ -2027,13 +2164,14 @@ impl DisplaySnapshot {
+                 diagnostics: true,
+             },
+             None,
++            None,
+             Some(&self.semantic_token_highlights),
+             multibuffer,
+         );
+ 
+         let mut highlights = Vec::new();
+         let mut offset = 0usize;
+-        for chunk in chunks {
++        for (chunk, _) in chunks {
+             let chunk_len = chunk.text.len();
+             if chunk_len == 0 {
+                 continue;
+@@ -2072,7 +2210,9 @@ impl DisplaySnapshot {
+             vertical_scroll_margin: _,
+         }: &TextLayoutDetails,
+     ) -> Arc<LineLayout> {
++        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
+         let mut runs = Vec::new();
++        let mut sizes = Vec::new();
+         let mut line = String::new();
+ 
+         let range = display_row..display_row.next_row();
+@@ -2092,7 +2232,8 @@ impl DisplaySnapshot {
+                 Cow::Borrowed(&editor_style.text)
+             };
+ 
+-            runs.push(text_style.to_run(chunk.text.len()))
++            chunk.push_run_size(font_size, runs.len(), &mut sizes);
++            runs.push(chunk.text_run(&text_style, chunk.text.len()))
+         }
+ 
+         if line.ends_with('\n') {
+@@ -2101,12 +2242,12 @@ impl DisplaySnapshot {
+                 last_run.len -= 1;
+                 if last_run.len == 0 {
+                     runs.pop();
++                    sizes.pop();
+                 }
+             }
+         }
+ 
+-        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
+-        text_system.layout_line(&line, font_size, &runs, None)
++        text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None)
+     }
+ 
+     pub fn x_for_display_point(
+@@ -4872,6 +5013,7 @@ pub mod tests {
+         let chunk = HighlightedChunk {
+             text: pilot_emoji,
+             style: None,
++            font: None,
+             diagnostic_underline_severity: None,
+             is_tab: false,
+             is_inlay: false,
+diff --git a/src/display_map/custom_highlights.rs b/src/display_map/custom_highlights.rs
+index 828d86ed..2715b44b 100644
+--- a/src/display_map/custom_highlights.rs
++++ b/src/display_map/custom_highlights.rs
+@@ -4,7 +4,9 @@ use language::{Chunk, LanguageAwareStyling};
+ use multi_buffer::{MultiBufferChunks, MultiBufferOffset, MultiBufferSnapshot};
+ use std::{cmp, ops::Range};
+ 
+-use crate::display_map::{HighlightKey, SemanticTokensHighlights, TextHighlights};
++use crate::display_map::{
++    HighlightFont, HighlightKey, SemanticTokensHighlights, TextHighlightFonts, TextHighlights,
++};
+ 
+ pub struct CustomHighlightsChunks<'a> {
+     buffer_chunks: MultiBufferChunks<'a>,
+@@ -15,6 +17,7 @@ pub struct CustomHighlightsChunks<'a> {
+     highlight_endpoints: Vec<HighlightEndpoint>,
+     active_highlights: BTreeMap<HighlightKey, HighlightStyle>,
+     text_highlights: Option<&'a TextHighlights>,
++    text_highlight_fonts: Option<&'a TextHighlightFonts>,
+     semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+ }
+ 
+@@ -31,6 +34,7 @@ impl<'a> CustomHighlightsChunks<'a> {
+         range: Range<MultiBufferOffset>,
+         language_aware: LanguageAwareStyling,
+         text_highlights: Option<&'a TextHighlights>,
++        text_highlight_fonts: Option<&'a TextHighlightFonts>,
+         semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+         multibuffer_snapshot: &'a MultiBufferSnapshot,
+     ) -> Self {
+@@ -47,6 +51,7 @@ impl<'a> CustomHighlightsChunks<'a> {
+             buffer_chunk: None,
+             offset: range.start,
+             text_highlights,
++            text_highlight_fonts,
+             highlight_endpoints,
+             active_highlights: Default::default(),
+             multibuffer_snapshot,
+@@ -201,7 +206,7 @@ fn create_highlight_endpoints(
+ }
+ 
+ impl<'a> Iterator for CustomHighlightsChunks<'a> {
+-    type Item = Chunk<'a>;
++    type Item = (Chunk<'a>, Option<HighlightFont>);
+ 
+     #[ztracing::instrument(skip_all)]
+     fn next(&mut self) -> Option<Self::Item> {
+@@ -248,6 +253,7 @@ impl<'a> Iterator for CustomHighlightsChunks<'a> {
+         chunk.tabs = chunk.tabs.unbounded_shr(split_idx as u32);
+         chunk.newlines = chunk.newlines.unbounded_shr(split_idx as u32);
+         chunk.text = suffix;
++        let mut font = None;
+         if !self.active_highlights.is_empty() {
+             let mut active_highlights = self.active_highlights.iter().peekable();
+             while let Some((tag, style)) = active_highlights.next() {
+@@ -264,9 +270,14 @@ impl<'a> Iterator for CustomHighlightsChunks<'a> {
+                     Some(active_highlight) => active_highlight.highlight(*style),
+                     None => *style,
+                 });
++                if let Some(override_font) =
++                    self.text_highlight_fonts.and_then(|fonts| fonts.get(tag))
++                {
++                    font = Some(override_font.clone());
++                }
+             }
+         }
+-        Some(prefix)
++        Some((prefix, font))
+     }
+ }
+ 
+@@ -365,10 +376,11 @@ mod tests {
+             },
+             None,
+             None,
++            None,
+             &buffer_snapshot,
+         );
+ 
+-        for chunk in chunks {
++        for (chunk, _) in chunks {
+             let chunk_text = chunk.text;
+             let chars_bitmap = chunk.chars;
+             let tabs_bitmap = chunk.tabs;
+diff --git a/src/display_map/fold_map.rs b/src/display_map/fold_map.rs
+index 32a810d6..a6f62212 100644
+--- a/src/display_map/fold_map.rs
++++ b/src/display_map/fold_map.rs
+@@ -1494,6 +1494,7 @@ pub struct Chunk<'a> {
+     /// The highlight style that has been applied to this chunk in
+     /// the editor.
+     pub highlight_style: Option<HighlightStyle>,
++    pub font: Option<super::HighlightFont>,
+     /// The severity of diagnostic associated with this chunk, if any.
+     pub diagnostic_severity: Option<lsp::DiagnosticSeverity>,
+     /// Whether this chunk of text is marked as unnecessary.
+@@ -1693,6 +1694,7 @@ impl<'a> Iterator for FoldChunks<'a> {
+                 newlines: chunk.newlines,
+                 syntax_highlight_id: chunk.syntax_highlight_id,
+                 highlight_style: chunk.highlight_style,
++                font: inlay_chunk.font,
+                 diagnostic_severity: chunk.diagnostic_severity,
+                 is_unnecessary: chunk.is_unnecessary,
+                 is_tab: chunk.is_tab,
 diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
+index 39b941fc..f092ec1c 100644
 --- a/src/display_map/inlay_map.rs
 +++ b/src/display_map/inlay_map.rs
-@@ -10,6 +10,7 @@
+@@ -5,6 +5,7 @@
+ //! The core of this module is the [`InlayMap`] struct, which maintains a vec of [`Inlay`]s, and
+ //! [`InlaySnapshot`], which holds a sum tree of [`Transform`]s.
+ 
++use super::HighlightFont;
+ use crate::{
+     ChunkRenderer, HighlightStyles,
      inlays::{Inlay, InlayContent},
- };
- use collections::BTreeSet;
-+use gpui::SharedString;
- use language::{Chunk, Edit, LanguageAwareStyling, Point, TextSummary};
- use multi_buffer::{
-     Anchor, MBTextSummary, MultiBufferOffset, MultiBufferRow, MultiBufferRows, MultiBufferSnapshot,
-@@ -25,9 +26,21 @@
+@@ -25,10 +26,22 @@ use std::{
  };
  use sum_tree::{Bias, Cursor, Dimensions, SumTree};
  use text::{ChunkBitmaps, Patch};
@@ -19,7 +525,7 @@ diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
 +};
  
  use super::{Highlights, custom_highlights::CustomHighlightsChunks, fold_map::ChunkRendererId};
-+
+ 
 +/// Tessera: how a REPL-result inlay (Tessera's line-end marks) is drawn: in a rounded box or as
 +/// plain text, in `colour` (the box's, or the text's when plain) instead of the theme's.
 +#[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -29,27 +535,28 @@ diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
 +}
 +
 +impl gpui::Global for EolMarkLook {}
- 
++
  /// Decides where the [`Inlay`]s should be displayed.
  ///
-@@ -227,7 +240,7 @@
+ /// See the [`display_map` module documentation](crate::display_map) for more information.
+@@ -227,7 +240,7 @@ pub struct InlayBufferRows<'a> {
  pub struct InlayChunks<'a> {
      transforms: Cursor<'a, 'static, Transform, Dimensions<InlayOffset, MultiBufferOffset>>,
      buffer_chunks: CustomHighlightsChunks<'a>,
 -    buffer_chunk: Option<Chunk<'a>>,
-+    buffer_chunk: Option<(Chunk<'a>, Option<SharedString>)>,
++    buffer_chunk: Option<(Chunk<'a>, Option<HighlightFont>)>,
      inlay_chunks: Option<text::ChunkWithBitmaps<'a>>,
      /// text, char bitmap, tabs bitmap
      inlay_chunk: Option<ChunkBitmaps<'a>>,
-@@ -241,6 +254,7 @@
+@@ -241,6 +254,7 @@ pub struct InlayChunks<'a> {
  #[derive(Clone)]
  pub struct InlayChunk<'a> {
      pub chunk: Chunk<'a>,
-+    pub font_family: Option<SharedString>,
++    pub font: Option<HighlightFont>,
      /// Whether the inlay should be customly rendered.
      pub renderer: Option<ChunkRenderer>,
  }
-@@ -275,12 +289,13 @@
+@@ -275,12 +289,13 @@ impl<'a> Iterator for InlayChunks<'a> {
  
          let chunk = match self.transforms.item()? {
              Transform::Isomorphic(_) => {
@@ -59,31 +566,34 @@ diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
                      .get_or_insert_with(|| self.buffer_chunks.next().unwrap());
 -                if chunk.text.is_empty() {
 -                    *chunk = self.buffer_chunks.next().unwrap();
--                }
 +                if current.0.text.is_empty() {
 +                    *current = self.buffer_chunks.next().unwrap();
-+                }
-+                let (chunk, font_family) = current;
+                 }
++                let (chunk, font) = current;
  
                  let desired_bytes = self.transforms.end().0.0 - self.output_offset.0;
  
-@@ -319,6 +334,7 @@
+@@ -319,6 +334,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                          newlines,
                          ..chunk.clone()
                      },
-+                    font_family: font_family.clone(),
++                    font: font.clone(),
                      renderer: None,
                  }
              }
-@@ -346,11 +362,34 @@
+@@ -346,11 +362,38 @@ impl<'a> Iterator for InlayChunks<'a> {
                      InlayId::Hint(_) => self.highlight_styles.inlay_hint,
                      InlayId::DebuggerValue(_) => self.highlight_styles.inlay_hint,
                      InlayId::ReplResult(_) => {
 -                        let text = inlay.text().to_string();
 +                        // Tessera: a mark naming several characters ("CR LF") draws one label
 +                        // for each, as Scintilla draws one representation per character.
-+                        let names: Vec<String> =
-+                            inlay.text().to_string().split_whitespace().map(str::to_owned).collect();
++                        let names: Vec<String> = inlay
++                            .text()
++                            .to_string()
++                            .split_whitespace()
++                            .map(str::to_owned)
++                            .collect();
                          renderer = Some(ChunkRenderer {
                              id: ChunkRendererId::Inlay(inlay.id),
                              render: Arc::new(move |cx| {
@@ -111,7 +621,7 @@ diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
                                  div()
                                      .flex()
                                      .flex_row()
-@@ -358,12 +397,10 @@
+@@ -358,12 +401,10 @@ impl<'a> Iterator for InlayChunks<'a> {
                                      .child(div().w_4())
                                      .child(
                                          div()
@@ -128,40 +638,40 @@ diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
                                      )
                                      .into_any_element()
                              }),
-@@ -480,6 +517,7 @@
+@@ -480,6 +521,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                          is_inlay: true,
                          ..Chunk::default()
                      },
-+                    font_family: None,
++                    font: None,
                      renderer,
                  }
              }
-@@ -1262,6 +1300,7 @@
+@@ -1262,6 +1304,7 @@ impl InlaySnapshot {
              buffer_range,
              language_aware,
              highlights.text_highlights,
-+            highlights.text_highlight_families,
++            highlights.text_highlight_fonts,
              highlights.semantic_token_highlights,
              &self.buffer,
          );
-@@ -2546,6 +2585,7 @@
+@@ -2546,6 +2589,7 @@ mod tests {
  
          let highlights = crate::display_map::Highlights {
              text_highlights: None,
-+            text_highlight_families: None,
++            text_highlight_fonts: None,
              inlay_highlights: Some(&inlay_highlights),
              semantic_token_highlights: None,
              styles: crate::display_map::HighlightStyles::default(),
-@@ -2665,6 +2705,7 @@
+@@ -2665,6 +2709,7 @@ mod tests {
  
              let highlights = crate::display_map::Highlights {
                  text_highlights: None,
-+                text_highlight_families: None,
++                text_highlight_fonts: None,
                  inlay_highlights: Some(&inlay_highlights),
                  semantic_token_highlights: None,
                  styles: crate::display_map::HighlightStyles::default(),
 diff --git a/src/display_map/invisibles.rs b/src/display_map/invisibles.rs
-index 23fe79b..e9d4760 100644
+index 23fe79bc..e9d47602 100644
 --- a/src/display_map/invisibles.rs
 +++ b/src/display_map/invisibles.rs
 @@ -32,8 +32,66 @@
@@ -268,19 +778,126 @@ index 23fe79b..e9d4760 100644
 -const DEL: char = '␡';
 +const DEL: &str = "␡";
 diff --git a/src/display_map/wrap_map.rs b/src/display_map/wrap_map.rs
-index b7501ac..e2a4351 100644
+index b7501acd..652726d4 100644
 --- a/src/display_map/wrap_map.rs
 +++ b/src/display_map/wrap_map.rs
-@@ -93,7 +93,7 @@ struct LineFragmentBuilder {
+@@ -1,5 +1,5 @@
+ use super::{
+-    Highlights,
++    HighlightFont, Highlights, LexerStyleSnapshot,
+     dimensions::RowDelta,
+     fold_map::{Chunk, FoldRows},
+     invisibles::{is_invisible, is_standalone_grapheme, replacement},
+@@ -9,8 +9,8 @@ use super::{
+ use collections::HashMap;
+ use futures_lite::future::yield_now;
+ use gpui::{
+-    App, AppContext as _, Context, Entity, Font, FontId, IndentAdjustment, LineWrapper, Pixels,
+-    Task, TextSystem,
++    App, AppContext as _, Context, Entity, Font, FontId, FontRun, HighlightStyle, IndentAdjustment,
++    LineFragment, LineWrapper, Pixels, Task, TextSystem, px,
+ };
+ use language::{LanguageAwareStyling, Point, language_settings::SoftWrapIndent};
+ use multi_buffer::RowInfo;
+@@ -51,11 +51,13 @@ pub struct WrapMap {
+     soft_wrap_indent: SoftWrapIndent,
+     background_task: Option<Task<()>>,
+     font_with_size: (Font, Pixels),
++    lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
+ }
+ 
+ #[derive(Clone)]
+ pub struct WrapSnapshot {
+     pub(super) tab_snapshot: TabSnapshot,
++    pub(super) lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
+     transforms: SumTree<Transform>,
+     interpolated: bool,
+ }
+@@ -91,33 +93,93 @@ pub struct WrapPoint(pub Point);
+ 
+ struct LineFragmentBuilder {
      text_system: Arc<TextSystem>,
++    font: Font,
      font_id: FontId,
      font_size: Pixels,
 -    cached_replacement_widths: HashMap<char, Pixels>,
-+    cached_replacement_widths: HashMap<&'static str, Pixels>,
++    cached_replacement_widths: HashMap<(&'static str, FontId, Pixels), Pixels>,
++    lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
++    fragment_fonts: Vec<(FontId, Pixels)>,
  }
  
  impl LineFragmentBuilder {
-@@ -114,7 +114,9 @@ impl LineFragmentBuilder {
+-    fn new(text_system: Arc<TextSystem>, font: &Font, font_size: Pixels) -> Self {
++    fn new(
++        text_system: Arc<TextSystem>,
++        font: &Font,
++        font_size: Pixels,
++        lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
++    ) -> Self {
+         let font_id = text_system.resolve_font(font);
+         Self {
+             text_system,
++            font: font.clone(),
+             font_id,
+             font_size,
+             cached_replacement_widths: HashMap::default(),
++            lexer_metrics,
++            fragment_fonts: Vec::new(),
++        }
++    }
++
++    fn push_chunk<'a>(
++        &mut self,
++        fragments: &mut Vec<LineFragment<'a>>,
++        chunk: &Chunk<'a>,
++        text: &'a str,
++        element_width: Option<Pixels>,
++    ) {
++        let base = (self.font_id, self.font_size);
++        let metrics = if self.lexer_metrics.is_some() {
++            let mut font = self.font.clone();
++            let mut size = self.font_size;
++            if let Some(style) = chunk.highlight_style {
++                font.weight = style.font_weight.unwrap_or(font.weight);
++                font.style = style.font_style.unwrap_or(font.style);
++            }
++            if let Some(metrics) = &chunk.font {
++                if let Some(family) = &metrics.family {
++                    font.family = family.clone();
++                }
++                size = (size + metrics.size_delta).max(px(1.));
++            }
++            let font_id = if font == self.font {
++                self.font_id
++            } else {
++                self.text_system.resolve_font(&font)
++            };
++            (font_id, size)
++        } else {
++            base
++        };
++        let start = fragments.len();
++        if let Some(width) = element_width {
++            fragments.push(LineFragment::element(width, text.len()));
++        } else {
++            self.push_fragments(fragments, text, metrics);
++        }
++        if self.lexer_metrics.is_some() {
++            self.fragment_fonts
++                .extend(std::iter::repeat_n(metrics, fragments.len() - start));
+         }
+     }
+ 
+-    fn push_fragments<'a>(&mut self, fragments: &mut Vec<gpui::LineFragment<'a>>, text: &'a str) {
++    fn push_fragments<'a>(
++        &mut self,
++        fragments: &mut Vec<gpui::LineFragment<'a>>,
++        text: &'a str,
++        font: (FontId, Pixels),
++    ) {
+         let mut prefix_start = 0;
+         for (offset, ch) in text.char_indices() {
+             if !is_invisible(ch) {
                  continue;
              }
              let ch_end = offset + ch.len_utf8();
@@ -290,321 +907,462 @@ index b7501ac..e2a4351 100644
 +            {
                  continue;
              }
-             let Some(width) = self.replacement_width(ch) else {
-@@ -132,13 +134,18 @@ impl LineFragmentBuilder {
+-            let Some(width) = self.replacement_width(ch) else {
++            let Some(width) = self.replacement_width(ch, font) else {
+                 continue;
+             };
+             if prefix_start < offset {
+@@ -131,17 +193,128 @@ impl LineFragmentBuilder {
+         }
      }
  
-     fn replacement_width(&mut self, ch: char) -> Option<Pixels> {
+-    fn replacement_width(&mut self, ch: char) -> Option<Pixels> {
 -        let replacement_char = replacement(ch)?;
++    fn replacement_width(&mut self, ch: char, (font_id, size): (FontId, Pixels)) -> Option<Pixels> {
 +        let replacement_text = replacement(ch)?;
          let width = *self
              .cached_replacement_widths
 -            .entry(replacement_char)
-+            .entry(replacement_text)
++            .entry((replacement_text, font_id, size))
              .or_insert_with(|| {
 -                self.text_system
 -                    .layout_width(self.font_id, self.font_size, replacement_char)
-+                replacement_text
-+                    .chars()
-+                    .map(|c| {
-+                        self.text_system
-+                            .layout_width(self.font_id, self.font_size, c)
-+                    })
-+                    .sum()
++                if (font_id, size) == (self.font_id, self.font_size) {
++                    replacement_text
++                        .chars()
++                        .map(|c| self.text_system.layout_width(font_id, size, c))
++                        .sum()
++                } else {
++                    let run = FontRun {
++                        font_id,
++                        len: replacement_text.len(),
++                    };
++                    self.text_system
++                        .measure_line_with_sizes(replacement_text, size, &[run], &[])
++                        .width
++                }
              });
          Some(width)
      }
-diff --git a/src/display_map.rs b/src/display_map.rs
---- a/src/display_map.rs
-+++ b/src/display_map.rs
-@@ -88,15 +88,18 @@
- pub use fold_map::{
-     ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
- };
--pub use inlay_map::{InlayOffset, InlayPoint};
-+pub use inlay_map::{EolMarkLook, InlayOffset, InlayPoint};
- use invisibles::is_standalone_grapheme;
--pub use invisibles::{is_invisible, replacement};
-+pub use invisibles::{
-+    Representation, is_invisible, replacement, representation_colour, set_drawn_alone,
-+    set_representation_colours, set_representations,
-+};
- pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
- 
- use collections::{HashMap, HashSet, IndexSet};
- use gpui::{
--    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, UnderlineStyle,
--    WeakEntity,
-+    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, TextRun,
-+    TextStyle, UnderlineStyle, WeakEntity,
- };
- use language::{
-     LanguageAwareStyling, Point, Subscription as BufferSubscription,
-@@ -197,6 +200,7 @@
++
++    fn measure_line(&self, line: &str, fragments: &[LineFragment], advances: &mut Vec<Pixels>) {
++        advances.clear();
++        if !self
++            .fragment_fonts
++            .iter()
++            .zip(fragments)
++            .any(|(&font, fragment)| {
++                matches!(fragment, LineFragment::Text { text } if !text.is_empty())
++                    && font != (self.font_id, self.font_size)
++            })
++        {
++            return;
++        }
++
++        advances.resize(line.len(), Pixels::ZERO);
++        let mut start = 0;
++        let mut end = 0;
++        let mut runs = Vec::<FontRun>::new();
++        let mut sizes = Vec::new();
++        for (fragment, &(font_id, size)) in fragments.iter().zip(&self.fragment_fonts) {
++            match fragment {
++                LineFragment::Text { text } => {
++                    let len = text.trim_end_matches('\n').len();
++                    if len == 0 {
++                        continue;
++                    }
++                    if let Some(run) = runs.last_mut()
++                        && run.font_id == font_id
++                        && sizes.last() == Some(&size)
++                    {
++                        run.len += len;
++                    } else {
++                        runs.push(FontRun { len, font_id });
++                        sizes.push(size);
++                    }
++                    end += len;
++                }
++                LineFragment::Element { len_utf8, .. } => {
++                    self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
++                    runs.clear();
++                    sizes.clear();
++                    end += len_utf8;
++                    start = end;
++                }
++            }
++        }
++        self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
++    }
++
++    fn measure_text(
++        &self,
++        text: &str,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++        advances: &mut [Pixels],
++    ) {
++        if text.is_empty() {
++            return;
++        }
++        let layout = self
++            .text_system
++            .measure_line_with_sizes(text, self.font_size, runs, sizes);
++        let mut previous = (0, Pixels::ZERO);
++        let mut glyphs = layout.runs.iter().flat_map(|run| &run.glyphs).peekable();
++        // The same cluster advances as the shaped line are usable when the native
++        // positions increase in logical order. Do not reorder bidirectional glyphs.
++        let usable = glyphs.peek().is_some()
++            && glyphs.all(|glyph| {
++                let (index, x) = (glyph.index, glyph.position.x);
++                if index == previous.0 {
++                    return true;
++                }
++                if index < previous.0
++                    || index >= text.len()
++                    || !text.is_char_boundary(index)
++                    || x < previous.1
++                    || !f32::from(x).is_finite()
++                {
++                    return false;
++                }
++                advances[previous.0] = x - previous.1;
++                previous = (index, x);
++                true
++            });
++        if usable && layout.width >= previous.1 && f32::from(layout.width).is_finite() {
++            advances[previous.0] = layout.width - previous.1;
++            return;
++        }
++
++        let mut offset = 0;
++        for (run, &size) in runs.iter().zip(sizes) {
++            let end = offset + run.len;
++            for (index, c) in text[offset..end].char_indices() {
++                advances[offset + index] = self.text_system.layout_width(run.font_id, size, c);
++            }
++            offset = end;
++        }
++    }
  }
  
- type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
-+type TextHighlightFamilies = Arc<HashMap<HighlightKey, SharedString>>;
- type SemanticTokensHighlights =
-     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
- type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
-@@ -230,6 +234,7 @@
-     block_map: BlockMap,
-     /// Regions of text that should be highlighted.
-     text_highlights: TextHighlights,
-+    text_highlight_families: TextHighlightFamilies,
-     /// Regions of inlays that should be highlighted.
-     inlay_highlights: InlayHighlights,
-     /// The semantic tokens from the language server.
-@@ -407,6 +412,7 @@
-             fold_placeholder,
-             diagnostics_max_severity,
-             text_highlights: Default::default(),
-+            text_highlight_families: Default::default(),
-             inlay_highlights: Default::default(),
-             semantic_token_highlights: Default::default(),
-             clip_at_line_ends: false,
-@@ -661,6 +667,7 @@
-             diagnostics_max_severity: self.diagnostics_max_severity,
-             crease_snapshot: self.crease_map.snapshot(),
-             text_highlights: self.text_highlights.clone(),
-+            text_highlight_families: self.text_highlight_families.clone(),
-             inlay_highlights: self.inlay_highlights.clone(),
-             semantic_token_highlights: self.semantic_token_highlights.clone(),
-             clip_at_line_ends: self.clip_at_line_ends,
-@@ -685,6 +692,7 @@
-             diagnostics_max_severity: self.diagnostics_max_severity,
-             crease_snapshot: self.crease_map.snapshot(),
-             text_highlights: self.text_highlights.clone(),
-+            text_highlight_families: self.text_highlight_families.clone(),
-             inlay_highlights: self.inlay_highlights.clone(),
-             semantic_token_highlights: self.semantic_token_highlights.clone(),
-             clip_at_line_ends: self.clip_at_line_ends,
-@@ -1145,6 +1153,9 @@
-         merge: bool,
-         cx: &App,
-     ) {
-+        if self.text_highlight_families.contains_key(&key) {
-+            Arc::make_mut(&mut self.text_highlight_families).remove(&key);
+ pub struct WrapChunks<'a> {
+@@ -198,6 +371,7 @@ impl WrapMap {
+                 edits_since_sync: Default::default(),
+                 snapshot: WrapSnapshot::new(tab_snapshot),
+                 background_task: None,
++                lexer_metrics: None,
+             };
+             this.set_wrap_width(wrap_width, cx);
+             mem::take(&mut this.edits_since_sync);
+@@ -282,6 +456,31 @@ impl WrapMap {
+         indent_adjustment_for(self.soft_wrap_indent, tab_size)
+     }
+ 
++    pub(super) fn set_lexer_metrics(
++        &mut self,
++        metrics: Option<Arc<LexerStyleSnapshot>>,
++        cx: &mut Context<Self>,
++    ) {
++        match (&self.lexer_metrics, &metrics) {
++            (None, None) => return,
++            (Some(current), Some(next)) if Arc::ptr_eq(current, next) => return,
++            _ => {}
 +        }
-         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
-         match Arc::make_mut(&mut self.text_highlights).entry(key) {
-             Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
-@@ -1174,6 +1185,10 @@
++        self.lexer_metrics = metrics;
++        if self.wrap_width.is_some() {
++            self.rewrap(cx);
++        } else {
++            self.snapshot.lexer_metrics = self.lexer_metrics.clone();
++        }
++    }
++
++    pub(super) fn configured_fonts(&self) -> &[(HighlightFont, HighlightStyle)] {
++        self.snapshot
++            .lexer_metrics
++            .as_ref()
++            .map_or(&[], |metrics| metrics.configured_fonts.as_slice())
++    }
++
+     #[ztracing::instrument(skip_all)]
+     fn rewrap(&mut self, cx: &mut Context<Self>) {
+         self.background_task.take();
+@@ -293,8 +492,12 @@ impl WrapMap {
+ 
+             let text_system = cx.text_system();
+             let (font, font_size) = self.font_with_size.clone();
+-            let mut fragment_builder =
+-                LineFragmentBuilder::new(text_system.clone(), &font, font_size);
++            let mut fragment_builder = LineFragmentBuilder::new(
++                text_system.clone(),
++                &font,
++                font_size,
++                self.lexer_metrics.clone(),
++            );
+             let mut line_wrapper = text_system.line_wrapper(font, font_size);
+             let tab_snapshot = new_snapshot.tab_snapshot.clone();
+             let total_rows = tab_snapshot.max_point().row() as usize + 1;
+@@ -358,6 +561,7 @@ impl WrapMap {
+                 }
+             }
+         } else {
++            self.snapshot.lexer_metrics = self.lexer_metrics.clone();
+             let old_rows = self.snapshot.transforms.summary().output.lines.row + 1;
+             self.snapshot.transforms = SumTree::default();
+             let summary = self.snapshot.tab_snapshot.text_summary();
+@@ -400,8 +604,12 @@ impl WrapMap {
+             let mut snapshot = self.snapshot.clone();
+             let text_system = cx.text_system().clone();
+             let (font, font_size) = self.font_with_size.clone();
+-            let mut fragment_builder =
+-                LineFragmentBuilder::new(text_system.clone(), &font, font_size);
++            let mut fragment_builder = LineFragmentBuilder::new(
++                text_system.clone(),
++                &font,
++                font_size,
++                self.lexer_metrics.clone(),
++            );
+             let mut line_wrapper = text_system.line_wrapper(font, font_size);
+ 
+             let update_passes = pending_edits.len();
+@@ -505,6 +713,7 @@ impl WrapSnapshot {
+         Self {
+             transforms,
+             tab_snapshot,
++            lexer_metrics: None,
+             interpolated: true,
          }
      }
+@@ -568,11 +777,13 @@ impl WrapSnapshot {
+             }
+         }
  
-+    pub(crate) fn set_text_highlight_family(&mut self, key: HighlightKey, family: SharedString) {
-+        Arc::make_mut(&mut self.text_highlight_families).insert(key, family);
-+    }
-+
-     #[instrument(skip_all)]
-     pub(crate) fn highlight_inlays(
-         &mut self,
-@@ -1218,6 +1233,9 @@
-     }
- 
-     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
-+        if self.text_highlight_families.contains_key(&key) {
-+            Arc::make_mut(&mut self.text_highlight_families).remove(&key);
-+        }
-         let mut cleared = Arc::make_mut(&mut self.text_highlights)
-             .remove(&key)
-             .is_some();
-@@ -1232,6 +1250,10 @@
-             cleared |= b;
-             b
-         });
-+        if !self.text_highlight_families.is_empty() {
-+            Arc::make_mut(&mut self.text_highlight_families)
-+                .retain(|key, _| self.text_highlights.contains_key(key));
-+        }
-         self.inlay_highlights.retain(|k, _| {
-             let b = !f(k);
-             cleared |= b;
-@@ -1390,6 +1412,7 @@
- #[derive(Debug, Default)]
- pub(crate) struct Highlights<'a> {
-     pub text_highlights: Option<&'a TextHighlights>,
-+    pub text_highlight_families: Option<&'a TextHighlightFamilies>,
-     pub inlay_highlights: Option<&'a InlayHighlights>,
-     pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
-     pub styles: HighlightStyles,
-@@ -1416,6 +1439,7 @@
- pub struct HighlightedChunk<'a> {
-     pub text: &'a str,
-     pub style: Option<HighlightStyle>,
-+    pub font_family: Option<SharedString>,
-     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
-     pub is_tab: bool,
-     pub is_inlay: bool,
-@@ -1423,6 +1447,14 @@
- }
- 
- impl<'a> HighlightedChunk<'a> {
-+    pub(crate) fn text_run(&self, style: &TextStyle, len: usize) -> TextRun {
-+        let mut run = style.to_run(len);
-+        if let Some(family) = &self.font_family {
-+            run.font.family = family.clone();
-+        }
-+        run
-+    }
-+
-     #[instrument(skip_all)]
-     fn highlight_invisibles(
-         self,
-@@ -1430,6 +1462,7 @@
-     ) -> impl Iterator<Item = Self> + 'a {
-         let mut text = self.text;
-         let style = self.style;
-+        let font_family = self.font_family;
-         let diagnostic_underline_severity = self.diagnostic_underline_severity;
-         let is_tab = self.is_tab;
-         let renderer = self.replacement;
-@@ -1443,7 +1476,9 @@
-                     continue;
-                 }
-                 let ch_end = offset + ch.len_utf8();
--                if !is_standalone_grapheme(text, offset, ch_end) {
-+                if !invisibles::is_drawn_alone(text, offset, ch)
-+                    && !is_standalone_grapheme(text, offset, ch_end)
-+                {
-                     continue;
-                 }
-                 if offset > 0 {
-@@ -1452,6 +1487,7 @@
-                     return Some(HighlightedChunk {
-                         text: prefix,
-                         style,
-+                        font_family: font_family.clone(),
-                         diagnostic_underline_severity,
-                         is_tab,
-                         is_inlay,
-@@ -1460,10 +1496,11 @@
-                 }
-                 let (invisible_text, suffix) = text.split_at(ch_end);
-                 text = suffix;
-+                let custom = invisibles::representation_colour(ch);
-                 let invisible_highlight = HighlightStyle {
--                    background_color: Some(editor_style.status.hint_background),
-+                    background_color: Some(custom.unwrap_or(editor_style.status.hint_background)),
-                     underline: Some(UnderlineStyle {
--                        color: Some(editor_style.status.hint),
-+                        color: Some(custom.unwrap_or(editor_style.status.hint)),
-                         thickness: px(1.),
-                         wavy: false,
-                     }),
-@@ -1477,6 +1514,7 @@
-                 return Some(HighlightedChunk {
-                     text: invisible_text,
-                     style: Some(invisible_style),
-+                    font_family: font_family.clone(),
-                     diagnostic_underline_severity: None,
-                     is_tab: false,
-                     is_inlay,
-@@ -1493,6 +1531,7 @@
-             Some(HighlightedChunk {
-                 text: remainder,
-                 style,
-+                font_family: font_family.clone(),
-                 diagnostic_underline_severity,
-                 is_tab,
-                 is_inlay,
-@@ -1509,6 +1548,7 @@
-     pub crease_snapshot: CreaseSnapshot,
-     block_snapshot: BlockSnapshot,
-     text_highlights: TextHighlights,
-+    text_highlight_families: TextHighlightFamilies,
-     inlay_highlights: InlayHighlights,
-     semantic_token_highlights: SemanticTokensHighlights,
-     clip_at_line_ends: bool,
-@@ -1906,6 +1946,7 @@
-             self.masked,
-             Highlights {
-                 text_highlights: Some(&self.text_highlights),
-+                text_highlight_families: Some(&self.text_highlight_families),
-                 inlay_highlights: Some(&self.inlay_highlights),
-                 semantic_token_highlights: Some(&self.semantic_token_highlights),
-                 styles: highlight_styles,
-@@ -2000,6 +2041,7 @@
-                 HighlightedChunk {
-                     text: chunk.text,
-                     style,
-+                    font_family: chunk.font_family,
-                     diagnostic_underline_severity: diagnostic_severity,
-                     is_tab: chunk.is_tab,
-                     is_inlay: chunk.is_inlay,
-@@ -2027,13 +2069,14 @@
-                 diagnostics: true,
++        let lexer_metrics = self.lexer_metrics.clone();
+         let old_snapshot = mem::replace(
+             self,
+             WrapSnapshot {
+                 tab_snapshot: new_tab_snapshot,
+                 transforms: new_transforms,
++                lexer_metrics,
+                 interpolated: true,
              },
-             None,
-+            None,
-             Some(&self.semantic_token_highlights),
-             multibuffer,
+         );
+@@ -620,6 +831,7 @@ impl WrapSnapshot {
+         }
+ 
+         let mut new_transforms;
++        let lexer_metrics = fragment_builder.lexer_metrics.clone();
+         if row_edits.is_empty() {
+             new_transforms = self.transforms.clone();
+         } else {
+@@ -642,21 +854,34 @@ impl WrapSnapshot {
+ 
+                 let mut line = String::new();
+                 let mut line_fragments = Vec::new();
++                let mut advances = Vec::new();
+                 let mut remaining = None;
++                let highlights = lexer_metrics
++                    .as_ref()
++                    .map_or_else(Highlights::default, |lexer| Highlights {
++                        text_highlights: Some(&lexer.highlights),
++                        text_highlight_fonts: Some(&lexer.fonts),
++                        ..Highlights::default()
++                    });
++                let end = if lexer_metrics.is_some() {
++                    TabPoint::new(edit.new_rows.end, 0).min(new_tab_snapshot.max_point())
++                } else {
++                    new_tab_snapshot.max_point()
++                };
+                 let mut chunks = new_tab_snapshot.chunks(
+-                    TabPoint::new(edit.new_rows.start, 0)..new_tab_snapshot.max_point(),
++                    TabPoint::new(edit.new_rows.start, 0)..end,
+                     LanguageAwareStyling {
+                         tree_sitter: false,
+                         diagnostics: false,
+                     },
+-                    Highlights::default(),
++                    highlights,
+                 );
+                 let mut edit_transforms = Vec::<Transform>::new();
+                 for (i, _) in (edit.new_rows.start..edit.new_rows.end).enumerate() {
+                     while let Some(chunk) = remaining.take().or_else(|| chunks.next()) {
+                         if let Some(ix) = chunk.text.find('\n') {
+                             let (prefix, suffix) = chunk.text.split_at(ix + 1);
+-                            fragment_builder.push_fragments(&mut line_fragments, prefix);
++                            fragment_builder.push_chunk(&mut line_fragments, &chunk, prefix, None);
+                             line.push_str(prefix);
+                             remaining = Some(Chunk {
+                                 text: suffix,
+@@ -664,14 +889,13 @@ impl WrapSnapshot {
+                             });
+                             break;
+                         } else {
+-                            if let Some(width) =
+-                                chunk.renderer.as_ref().and_then(|r| r.measured_width)
+-                            {
+-                                line_fragments
+-                                    .push(gpui::LineFragment::element(width, chunk.text.len()));
+-                            } else {
+-                                fragment_builder.push_fragments(&mut line_fragments, chunk.text);
+-                            }
++                            let width = chunk.renderer.as_ref().and_then(|r| r.measured_width);
++                            fragment_builder.push_chunk(
++                                &mut line_fragments,
++                                &chunk,
++                                chunk.text,
++                                width,
++                            );
+                             line.push_str(chunk.text);
+                         }
+                     }
+@@ -680,10 +904,14 @@ impl WrapSnapshot {
+                         break;
+                     }
+ 
++                    fragment_builder.measure_line(&line, &line_fragments, &mut advances);
+                     let mut prev_boundary_ix = 0;
+-                    for boundary in
+-                        line_wrapper.wrap_line(&line_fragments, wrap_width, indent_adjustment)
+-                    {
++                    for boundary in line_wrapper.wrap_line_with_advances(
++                        &line_fragments,
++                        wrap_width,
++                        indent_adjustment,
++                        &advances,
++                    ) {
+                         let wrapped = &line[prev_boundary_ix..boundary.ix];
+                         push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
+                         edit_transforms.push(Transform::wrap(boundary.next_indent));
+@@ -699,6 +927,7 @@ impl WrapSnapshot {
+ 
+                     line.clear();
+                     line_fragments.clear();
++                    fragment_builder.fragment_fonts.clear();
+                     if i % WRAP_YIELD_ROW_INTERVAL == WRAP_YIELD_ROW_INTERVAL - 1 {
+                         yield_now().await;
+                     }
+@@ -745,6 +974,7 @@ impl WrapSnapshot {
+             WrapSnapshot {
+                 tab_snapshot: new_tab_snapshot,
+                 transforms: new_transforms,
++                lexer_metrics,
+                 interpolated: false,
+             },
+         );
+@@ -1684,10 +1914,14 @@ mod tests {
+         let text_system = cx.read(|cx| cx.text_system().clone());
+         let font = test_font();
+         let font_size = px(14.0);
+-        let mut fragment_builder = LineFragmentBuilder::new(text_system, &font, font_size);
++        let mut fragment_builder = LineFragmentBuilder::new(text_system, &font, font_size, None);
+ 
+         let mut fragments = Vec::new();
+-        fragment_builder.push_fragments(&mut fragments, "ab\u{7f}cd\u{80}\u{81}e");
++        fragment_builder.push_fragments(
++            &mut fragments,
++            "ab\u{7f}cd\u{80}\u{81}e",
++            (fragment_builder.font_id, fragment_builder.font_size),
++        );
+         let shapes = fragments
+             .iter()
+             .map(|fragment| match fragment {
+@@ -1718,7 +1952,11 @@ mod tests {
          );
  
-         let mut highlights = Vec::new();
-         let mut offset = 0usize;
--        for chunk in chunks {
-+        for (chunk, _) in chunks {
-             let chunk_len = chunk.text.len();
-             if chunk_len == 0 {
-                 continue;
-@@ -2092,7 +2135,7 @@
-                 Cow::Borrowed(&editor_style.text)
-             };
+         let mut plain_fragments = Vec::new();
+-        fragment_builder.push_fragments(&mut plain_fragments, "plain text");
++        fragment_builder.push_fragments(
++            &mut plain_fragments,
++            "plain text",
++            (fragment_builder.font_id, fragment_builder.font_size),
++        );
+         assert_eq!(
+             plain_fragments.len(),
+             1,
+@@ -1733,7 +1971,11 @@ mod tests {
+         );
  
--            runs.push(text_style.to_run(chunk.text.len()))
-+            runs.push(chunk.text_run(&text_style, chunk.text.len()))
-         }
- 
-         if line.ends_with('\n') {
-@@ -4872,6 +4915,7 @@
-         let chunk = HighlightedChunk {
-             text: pilot_emoji,
-             style: None,
-+            font_family: None,
-             diagnostic_underline_severity: None,
-             is_tab: false,
-             is_inlay: false,
+         let mut preserved_fragments = Vec::new();
+-        fragment_builder.push_fragments(&mut preserved_fragments, "a\u{200d}b");
++        fragment_builder.push_fragments(
++            &mut preserved_fragments,
++            "a\u{200d}b",
++            (fragment_builder.font_id, fragment_builder.font_size),
++        );
+         assert_eq!(
+             preserved_fragments.len(),
+             1,
 diff --git a/src/editor.rs b/src/editor.rs
+index 1be08b38..e41c4356 100644
 --- a/src/editor.rs
 +++ b/src/editor.rs
-@@ -109,9 +109,10 @@
+@@ -108,8 +108,8 @@ pub use editor_settings::{
+     ui_scrollbar_settings_from_raw,
  };
  pub use element::{
-     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
+-    CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
 -    file_status_label_color, render_breadcrumb_text,
-+    CurrentLineFrame, TextPadding, WrapIndicator, file_status_label_color, render_breadcrumb_text,
++    CurrentLineFrame, CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine,
++    PointForPosition, TextPadding, WrapIndicator, file_status_label_color, render_breadcrumb_text,
  };
  pub use git::blame::{BlameRenderer, GitBlame};
-+pub use highlight_matching_bracket::{NoMatchingBracketHighlight, NoMultipleSelection};
  pub use git::{
-     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
-     HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
-@@ -9887,6 +9888,21 @@
+@@ -119,6 +119,7 @@ pub use git::{
+ pub(crate) use git::{DiffHunkKey, StoredReviewComment};
+ use git::{DiffReviewDragState, DiffReviewOverlay, InlineBlamePopover};
+ pub(crate) use git::{DisplayDiffHunk, PhantomDiffReviewIndicator};
++pub use highlight_matching_bracket::{NoMatchingBracketHighlight, NoMultipleSelection};
+ pub use hover_popover::hover_markdown_style;
+ pub use inlays::Inlay;
+ pub use inline_input::InlineInputState;
+@@ -550,6 +551,7 @@ pub struct EditorStyle {
+     pub border: Hsla,
+     pub local_player: PlayerColor,
+     pub text: TextStyle,
++    pub font_baseline: Option<Pixels>,
+     pub scrollbar_width: Pixels,
+     pub syntax: Arc<SyntaxTheme>,
+     pub status: StatusColors,
+@@ -568,6 +570,7 @@ impl Default for EditorStyle {
+             border: Hsla::default(),
+             local_player: PlayerColor::default(),
+             text: TextStyle::default(),
++            font_baseline: None,
+             scrollbar_width: Pixels::default(),
+             syntax: NONE_SYNTAX.clone(),
+             // HACK: Status colors don't have a real default.
+@@ -9887,6 +9890,31 @@ impl Editor {
          cx.notify();
      }
  
-+    pub fn highlight_text_with_font_family(
++    pub fn highlight_text_with_font(
 +        &mut self,
 +        key: HighlightKey,
 +        ranges: Vec<Range<Anchor>>,
 +        style: HighlightStyle,
-+        family: gpui::SharedString,
++        font: display_map::HighlightFont,
 +        cx: &mut Context<Self>,
 +    ) {
 +        self.display_map.update(cx, |map, cx| {
 +            map.highlight_text(key, ranges, style, false, cx);
-+            map.set_text_highlight_family(key, family);
++            map.set_text_highlight_font(key, font);
 +        });
++        cx.notify();
++    }
++
++    pub fn set_lexer_wrap_styles(
++        &mut self,
++        styles: Option<display_map::LexerStyles>,
++        cx: &mut Context<Self>,
++    ) {
++        self.display_map
++            .update(cx, |map, cx| map.set_lexer_wrap_styles(styles, cx));
 +        cx.notify();
 +    }
 +
      pub fn highlight_text(
          &mut self,
          key: HighlightKey,
-@@ -11630,10 +11646,11 @@
+@@ -11630,10 +11658,11 @@ impl Editor {
  
      fn create_style(&self, cx: &App) -> EditorStyle {
          let settings = ThemeSettings::get_global(cx);
@@ -617,12 +1375,49 @@ diff --git a/src/editor.rs b/src/editor.rs
                  font_family: settings.ui_font.family.clone(),
                  font_features: settings.ui_font.features.clone(),
                  font_fallbacks: settings.ui_font.fallbacks.clone(),
-@@ -11663,11 +11680,16 @@
+@@ -11656,6 +11685,33 @@ impl Editor {
+         if let Some(text_style_refinement) = &self.text_style_refinement {
+             text_style.refine(text_style_refinement)
+         }
++        let lexer_fonts = self.display_map.read(cx).configured_lexer_fonts(cx);
++        let font_baseline = if self.mode.is_full() && !lexer_fonts.is_empty() {
++            let text_system = cx.text_system();
++            let size = settings.buffer_font_size(cx);
++            let base_id = text_system.resolve_font(&text_style.font());
++            let base_ascent = text_system.ascent(base_id, size);
++            let base_descent = text_system.descent(base_id, size).abs();
++            let mut ascent = base_ascent;
++            let mut descent = base_descent;
++            for (override_font, highlight) in lexer_fonts {
++                let mut font = text_style.clone().highlight(*highlight).font();
++                if let Some(family) = &override_font.family {
++                    font.family = family.clone();
++                }
++                let font_id = text_system.resolve_font(&font);
++                let font_size = (size + override_font.size_delta).max(px(1.));
++                ascent = ascent.max(text_system.ascent(font_id, font_size));
++                descent = descent.max(text_system.descent(font_id, font_size).abs());
++            }
++            let extra = (text_style.line_height_in_pixels(px(0.)) - base_ascent - base_descent)
++                .max(Pixels::ZERO);
++            let line_height = (ascent + descent + extra).ceil();
++            text_style.line_height = line_height.into();
++            Some(ascent + (line_height - ascent - descent) / 2.)
++        } else {
++            None
++        };
+ 
+         let background = match self.mode {
+             EditorMode::SingleLine => cx.theme().system().transparent,
+@@ -11663,12 +11719,21 @@ impl Editor {
              EditorMode::Full { .. } => cx.theme().colors().editor_background,
              EditorMode::Minimap { .. } => cx.theme().colors().editor_background.opacity(0.7),
          };
 +        let mut local_player = cx.theme().players().local();
-+        if matches!(self.mode, EditorMode::SingleLine | EditorMode::AutoHeight { .. }) {
++        if matches!(
++            self.mode,
++            EditorMode::SingleLine | EditorMode::AutoHeight { .. }
++        ) {
 +            local_player.cursor = colors.text;
 +            local_player.selection = colors.element_selected;
 +        }
@@ -633,10 +1428,518 @@ diff --git a/src/editor.rs b/src/editor.rs
 -            local_player: cx.theme().players().local(),
 +            local_player,
              text: text_style,
++            font_baseline,
              scrollbar_width: EditorElement::SCROLLBAR_WIDTH,
              syntax: cx.theme().syntax().clone(),
+             status: cx.theme().status().clone(),
+diff --git a/src/element.rs b/src/element.rs
+index 262ec456..509ce659 100644
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -351,6 +351,29 @@ struct RenderBlocksOutput {
+     resized_blocks: Option<HashMap<CustomBlockId, u32>>,
+ }
+ 
++/// Tessera: paints a wrap symbol for each display row that wraps onto the next, given the row's
++/// bounds across the text area.
++pub struct WrapIndicator(pub Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>);
++
++impl gpui::Global for WrapIndicator {}
++
++/// Tessera (03-editing, EDIT-LINE-1): while set, the current line is drawn as a frame of this
++/// width in its background colour, as Scintilla's `SC_ELEMENT_CARET_LINE_BACK` with
++/// `SCI_SETCARETLINEFRAME`, instead of filled.
++pub struct CurrentLineFrame(pub Pixels);
++
++impl gpui::Global for CurrentLineFrame {}
++
++/// Tessera (03-editing, EDIT-PAD-1): blank pixels a full editor keeps between its gutter and its
++/// text, and before its right edge, as Scintilla's `SCI_SETMARGINLEFT` and `SCI_SETMARGINRIGHT`.
++#[derive(Clone, Copy, Default)]
++pub struct TextPadding {
++    pub left: Pixels,
++    pub right: Pixels,
++}
++
++impl gpui::Global for TextPadding {}
++
+ pub struct EditorElement {
+     editor: Entity<Editor>,
+     style: EditorStyle,
+@@ -1244,12 +1267,17 @@ impl EditorElement {
+                                 text.as_ref().chars().all(|c| c.is_ascii_whitespace());
+                             let len = text.len();
+ 
+-                            let mut font = cursor_row_layout
+-                                .font_id_for_index(cursor_column)
+-                                .and_then(|cursor_font_id| {
+-                                    window.text_system().get_font_for_id(cursor_font_id)
++                            let (mut font, font_size) = cursor_row_layout
++                                .font_at(cursor_column)
++                                .and_then(|(id, size)| {
++                                    window
++                                        .text_system()
++                                        .get_font_for_id(id)
++                                        .map(|font| (font, size))
+                                 })
+-                                .unwrap_or(self.style.text.font());
++                                .unwrap_or_else(|| {
++                                    (self.style.text.font(), cursor_row_layout.font_size)
++                                });
+                             font.features = self.style.text.font_features.clone();
+ 
+                             // Invert the text color for the block cursor. Ensure that the text
+@@ -1270,7 +1298,7 @@ impl EditorElement {
+ 
+                             let shaped = window.text_system().shape_line(
+                                 text,
+-                                cursor_row_layout.font_size,
++                                font_size,
+                                 &[TextRun {
+                                     len,
+                                     font,
+@@ -1332,6 +1360,7 @@ impl EditorElement {
+                         line_height,
+                         shape: selection.cursor_shape,
+                         block_text,
++                        font_baseline: cursor_row_layout.font_baseline,
+                         cursor_name: None,
+                         animated_corners: None,
+                     };
+@@ -3231,6 +3260,7 @@ impl EditorElement {
+                         diagnostic_underline_severity_ranges: Vec::new(),
+                         point_diagnostics: Vec::new(),
+                         font_size,
++                        font_baseline: style.font_baseline,
+                     }
+                 })
+                 .collect()
+@@ -5154,7 +5184,17 @@ impl EditorElement {
+                                         * (end_row - start_row.0 + 1) as f32,
+                                 ),
+                             };
+-                            window.paint_quad(fill(bounds, active_line_bg));
++                            match cx.try_global::<CurrentLineFrame>() {
++                                Some(CurrentLineFrame(width)) => window.paint_quad(quad(
++                                    bounds,
++                                    Corners::default(),
++                                    transparent_black(),
++                                    Edges::all(*width),
++                                    active_line_bg,
++                                    BorderStyle::Solid,
++                                )),
++                                None => window.paint_quad(fill(bounds, active_line_bg)),
++                            }
+                         }
+                     }
+                 }
+@@ -6048,6 +6088,20 @@ impl EditorElement {
+         for line_element in &mut layout.line_elements {
+             line_element.paint(window, cx);
+         }
++
++        if let Some(indicator) = cx.try_global::<WrapIndicator>().map(|hook| hook.0.clone()) {
++            let (map, start) = (&layout.position_map, layout.visible_display_row_range.start);
++            let rows = map.snapshot.row_infos(start).skip(1);
++            for (ix, next) in rows.take(map.line_layouts.len()).enumerate() {
++                if next.wrapped_buffer_row.is_some() {
++                    let row = (start.0 + ix as u32) as f64 - map.scroll_position.y;
++                    let origin = point(map.text_hitbox.origin.x, layout.content_origin.y);
++                    let y = map.line_height * row as f32;
++                    let row_size = size(map.text_hitbox.size.width, map.line_height);
++                    indicator(Bounds::new(origin + point(px(0.), y), row_size), window, cx);
++                }
++            }
++        }
+     }
+ 
+     fn paint_lines_background(
+@@ -7423,6 +7477,7 @@ pub(crate) struct LineWithInvisibles {
+     len: usize,
+     pub(crate) width: Pixels,
+     font_size: Pixels,
++    font_baseline: Option<Pixels>,
+ }
+ 
+ enum LineFragment {
+@@ -7474,23 +7529,44 @@ impl LineWithInvisibles {
+         let mut width = Pixels::ZERO;
+         let mut len = 0;
+         let mut styles = Vec::new();
++        let mut font_sizes = Vec::new();
+         let mut non_whitespace_added = false;
+         let mut row = 0;
+         let mut line_exceeded_max_len = false;
+         let font_size = text_style.font_size.to_pixels(window.rem_size());
+         let min_contrast = EditorSettings::get_global(cx).minimum_contrast_for_highlights;
++        let shape = |text: SharedString,
++                     runs: &[TextRun],
++                     sizes: &[Pixels],
++                     row: usize,
++                     offset: usize,
++                     window: &Window| {
++            let segments = bg_segments_per_row.get(row).map(|v| &v[..]).unwrap_or(&[]);
++            if segments.is_empty() {
++                window
++                    .text_system()
++                    .shape_line_with_sizes(text, font_size, runs, sizes, None)
++            } else {
++                let (runs, sizes) =
++                    Self::split_runs_with_sizes(runs, sizes, segments, min_contrast, offset);
++                window
++                    .text_system()
++                    .shape_line_with_sizes(text, font_size, &runs, &sizes, None)
++            }
++        };
+ 
+         let ellipsis = SharedString::from("⋯");
+ 
+-        for highlighted_chunk in chunks.chain([HighlightedChunk {
++        for mut highlighted_chunk in chunks.chain([HighlightedChunk {
+             text: "\n",
+             style: None,
++            font: None,
+             diagnostic_underline_severity: None,
+             is_tab: false,
+             is_inlay: false,
+             replacement: None,
+         }]) {
+-            if let Some(replacement) = highlighted_chunk.replacement {
++            if let Some(replacement) = highlighted_chunk.replacement.take() {
+                 if line_exceeded_max_len {
+                     continue;
+                 }
+@@ -7501,24 +7577,15 @@ impl LineWithInvisibles {
+                 }
+ 
+                 if !line.is_empty() {
+-                    let segments = bg_segments_per_row.get(row).map(|v| &v[..]).unwrap_or(&[]);
+-                    let text_runs: &[TextRun] = if segments.is_empty() {
+-                        &styles
+-                    } else {
+-                        &Self::split_runs_by_bg_segments(&styles, segments, min_contrast, len)
+-                    };
+-                    let shaped_line = window.text_system().shape_line(
+-                        line.as_str().into(),
+-                        font_size,
+-                        text_runs,
+-                        None,
+-                    );
++                    let shaped_line =
++                        shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
+                     width += shaped_line.width;
+                     len += shaped_line.len;
+ 
+                     fragments.push(LineFragment::Text(shaped_line));
+                     line.clear();
+                     styles.clear();
++                    font_sizes.clear();
+                 }
+ 
+                 match replacement {
+@@ -7569,18 +7636,11 @@ impl LineWithInvisibles {
+                             Cow::Borrowed(text_style)
+                         };
+ 
+-                        let run = TextRun {
+-                            len: x.len(),
+-                            font: text_style.font(),
+-                            color: text_style.color,
+-                            background_color: text_style.background_color,
+-                            underline: text_style.underline,
+-                            strikethrough: text_style.strikethrough,
+-                        };
++                        let run = highlighted_chunk.text_run(&text_style, x.len());
+ 
+                         let line_layout = window
+                             .text_system()
+-                            .shape_line(x, font_size, &[run], None)
++                            .shape_line(x, highlighted_chunk.font_size(font_size), &[run], None)
+                             .with_len(highlighted_chunk.text.len());
+ 
+                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
+@@ -7598,18 +7658,8 @@ impl LineWithInvisibles {
+             } else {
+                 for (ix, mut line_chunk) in highlighted_chunk.text.split('\n').enumerate() {
+                     if ix > 0 {
+-                        let segments = bg_segments_per_row.get(row).map(|v| &v[..]).unwrap_or(&[]);
+-                        let text_runs = if segments.is_empty() {
+-                            &styles
+-                        } else {
+-                            &Self::split_runs_by_bg_segments(&styles, segments, min_contrast, len)
+-                        };
+-                        let shaped_line = window.text_system().shape_line(
+-                            line.clone().into(),
+-                            font_size,
+-                            text_runs,
+-                            None,
+-                        );
++                        let shaped_line =
++                            shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
+                         width += shaped_line.width;
+                         len += shaped_line.len;
+ 
+@@ -7624,11 +7674,13 @@ impl LineWithInvisibles {
+                             ),
+                             point_diagnostics: Vec::new(),
+                             font_size,
++                            font_baseline: editor_style.font_baseline,
+                         });
+ 
+                         line.clear();
+                         line_byte_offset = 0;
+                         styles.clear();
++                        font_sizes.clear();
+                         row += 1;
+                         line_exceeded_max_len = false;
+                         non_whitespace_added = false;
+@@ -7658,14 +7710,8 @@ impl LineWithInvisibles {
+                             continue;
+                         }
+ 
+-                        styles.push(TextRun {
+-                            len: line_chunk.len(),
+-                            font: text_style.font(),
+-                            color: text_style.color,
+-                            background_color: text_style.background_color,
+-                            underline: text_style.underline,
+-                            strikethrough: text_style.strikethrough,
+-                        });
++                        highlighted_chunk.push_run_size(font_size, styles.len(), &mut font_sizes);
++                        styles.push(highlighted_chunk.text_run(&text_style, line_chunk.len()));
+ 
+                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
+                             diagnostic_underline_severity_ranges.push((
+@@ -7733,17 +7779,19 @@ impl LineWithInvisibles {
+ 
+     /// Takes text runs and non-overlapping left-to-right background ranges with color.
+     /// Returns new text runs with adjusted contrast as per background ranges.
+-    fn split_runs_by_bg_segments(
++    fn split_runs_with_sizes(
+         text_runs: &[TextRun],
++        font_sizes: &[Pixels],
+         bg_segments: &[(Range<DisplayPoint>, Hsla)],
+         min_contrast: f32,
+         start_col_offset: usize,
+-    ) -> Vec<TextRun> {
++    ) -> (Vec<TextRun>, Vec<Pixels>) {
+         let mut output_runs: Vec<TextRun> = Vec::with_capacity(text_runs.len());
++        let mut output_sizes = Vec::new();
+         let mut line_col = start_col_offset;
+         let mut segment_ix = 0usize;
+ 
+-        for text_run in text_runs.iter() {
++        for (index, text_run) in text_runs.iter().enumerate() {
+             let run_start_col = line_col;
+             let run_end_col = run_start_col + text_run.len;
+             while segment_ix < bg_segments.len()
+@@ -7803,8 +7851,11 @@ impl LineWithInvisibles {
+             }
+             line_col = run_end_col;
+             segment_ix = local_segment_ix;
++            if let Some(size) = font_sizes.get(index) {
++                output_sizes.resize(output_runs.len(), *size);
++            }
+         }
+-        output_runs
++        (output_runs, output_sizes)
+     }
+ 
+     fn prepaint(
+@@ -7931,6 +7982,11 @@ impl LineWithInvisibles {
+         for fragment in &self.fragments {
+             let (fragment_len, fragment_width, line) = match fragment {
+                 LineFragment::Text(line) => {
++                    let fragment_origin = fragment_origin
++                        + point(
++                            Pixels::ZERO,
++                            baseline_offset(line, line_height, self.font_baseline),
++                        );
+                     if has_points {
+                         let mut glyphs = line.runs.iter().flat_map(|run| &run.glyphs).peekable();
+                         line.paint_with_underline_handler(
+@@ -8329,7 +8385,7 @@ impl LineWithInvisibles {
+         None
+     }
+ 
+-    pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
++    pub fn font_at(&self, index: usize) -> Option<(FontId, Pixels)> {
+         let mut fragment_start_index = 0;
+ 
+         for fragment in &self.fragments {
+@@ -8337,7 +8393,10 @@ impl LineWithInvisibles {
+                 LineFragment::Text(shaped_line) => {
+                     let fragment_end_index = fragment_start_index + shaped_line.len;
+                     if index < fragment_end_index {
+-                        return shaped_line.font_id_for_index(index - fragment_start_index);
++                        let index = index - fragment_start_index;
++                        return shaped_line
++                            .font_id_for_index(index)
++                            .map(|id| (id, shaped_line.font_size_at(index)));
+                     }
+                     fragment_start_index = fragment_end_index;
+                 }
+@@ -8610,8 +8669,14 @@ impl Element for EditorElement {
+                     let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
+                     let glyph_grid_cell = size(em_advance, line_height);
+ 
+-                    let gutter_dimensions =
++                    let mut gutter_dimensions =
+                         snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
++                    let padding = if self.editor.read(cx).mode.is_full() {
++                        cx.try_global::<TextPadding>().copied().unwrap_or_default()
++                    } else {
++                        TextPadding::default()
++                    };
++                    gutter_dimensions.margin += padding.left;
+                     let text_width = bounds.size.width - gutter_dimensions.width;
+ 
+                     let settings = EditorSettings::get_global(cx);
+@@ -8636,7 +8701,8 @@ impl Element for EditorElement {
+                     let right_margin = minimap_width + vertical_scrollbar_width;
+ 
+                     let extended_right = 2 * em_width + right_margin;
+-                    let editor_width = text_width - gutter_dimensions.margin - extended_right;
++                    let editor_width =
++                        text_width - gutter_dimensions.margin - extended_right - padding.right;
+                     let editor_margins = EditorMargins {
+                         gutter: gutter_dimensions,
+                         right: right_margin,
+@@ -11030,6 +11096,12 @@ struct NavigationOverlayLayoutContext<'a> {
+ 
+ const LABEL_LINE_HEIGHT_PADDING_PX: f32 = 2.0;
+ 
++fn baseline_offset(line: &ShapedLine, height: Pixels, baseline: Option<Pixels>) -> Pixels {
++    baseline.map_or(Pixels::ZERO, |baseline| {
++        baseline - ((height - line.ascent - line.descent) / 2. + line.ascent)
++    })
++}
++
+ pub struct CursorLayout {
+     origin: gpui::Point<Pixels>,
+     block_width: Pixels,
+@@ -11037,6 +11109,7 @@ pub struct CursorLayout {
+     color: Hsla,
+     shape: CursorShape,
+     block_text: Option<ShapedLine>,
++    font_baseline: Option<Pixels>,
+     cursor_name: Option<AnyElement>,
+     animated_corners: Option<[gpui::Point<Pixels>; 4]>,
+ }
+@@ -11064,6 +11137,7 @@ impl CursorLayout {
+             color,
+             shape,
+             block_text,
++            font_baseline: None,
+             cursor_name: None,
+             animated_corners: None,
+         }
+@@ -11167,9 +11241,10 @@ impl CursorLayout {
+         }
+ 
+         if let Some(block_text) = &self.block_text {
++            let y = baseline_offset(block_text, self.line_height, self.font_baseline);
+             block_text
+                 .paint(
+-                    self.origin + origin,
++                    self.origin + origin + point(Pixels::ZERO, y),
+                     self.line_height,
+                     TextAlign::Left,
+                     None,
+@@ -13301,6 +13376,7 @@ mod tests {
+                 let chunks = std::iter::once(HighlightedChunk {
+                     text: "\u{00a0}",
+                     style: None,
++                    font: None,
+                     diagnostic_underline_severity: None,
+                     is_tab: false,
+                     is_inlay: false,
+@@ -13309,6 +13385,7 @@ mod tests {
+                 .chain(std::iter::once(HighlightedChunk {
+                     text: "abcdefghi",
+                     style: None,
++                    font: None,
+                     diagnostic_underline_severity: None,
+                     is_tab: false,
+                     is_inlay: false,
+@@ -13318,6 +13395,7 @@ mod tests {
+                     std::iter::repeat_with(|| HighlightedChunk {
+                         text: "\u{00a0}",
+                         style: None,
++                        font: None,
+                         diagnostic_underline_severity: None,
+                         is_tab: false,
+                         is_inlay: false,
+@@ -13730,7 +13808,8 @@ mod tests {
+         {
+             let runs = vec![generate_test_run(20, text_color)];
+             let segs = vec![(dx(5, 10), bg_1), (dx(12, 16), bg_2)];
+-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 0);
++            let out =
++                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 0).0;
+             // Expected slices: [0,5) [5,10) [10,12) [12,16) [16,20)
+             assert_eq!(
+                 out.iter().map(|r| r.len).collect::<Vec<_>>(),
+@@ -13750,7 +13829,8 @@ mod tests {
+                 generate_test_run(7, text_color),
+             ];
+             let segs = vec![(dx(6, u32::MAX), bg_1)];
+-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 0);
++            let out =
++                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 0).0;
+             // Expected slices across runs: [0,6) [6,8) | [0,7)
+             assert_eq!(out.iter().map(|r| r.len).collect::<Vec<_>>(), vec![6, 2, 7]);
+             assert_eq!(out[0].color, text_color);
+@@ -13769,7 +13849,8 @@ mod tests {
+             ];
+             // selecting "🌍 世"
+             let segs = vec![(dx(6, 14), bg_1)];
+-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 0);
++            let out =
++                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 0).0;
+             // "Hello" | " " | "🌍 " | "世" | "界" | "!"
+             assert_eq!(
+                 out.iter().map(|r| r.len).collect::<Vec<_>>(),
+@@ -13797,7 +13878,8 @@ mod tests {
+                 generate_test_run(2, text_color), // ab
+                 generate_test_run(4, text_color), // cdef
+             ];
+-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 0);
++            let out =
++                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 0).0;
+             // new splits "ab", "cd", "ef"
+             assert_eq!(out.iter().map(|r| r.len).collect::<Vec<_>>(), vec![2, 2, 2]);
+             assert_eq!(out[0].color, text_color);
+@@ -13810,7 +13892,8 @@ mod tests {
+                 generate_test_run(2, text_color), // jk
+                 generate_test_run(3, text_color), // lmn
+             ];
+-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 6); // 2 + 4 from first run
++            let out =
++                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 6).0; // 2 + 4 from first run
+             // new splits "gh", "i", "jk", "l", "mn"
+             assert_eq!(
+                 out.iter().map(|r| r.len).collect::<Vec<_>>(),
+@@ -13827,7 +13910,8 @@ mod tests {
+                 generate_test_run(1, text_color), // o
+                 generate_test_run(4, text_color), // pqrs
+             ];
+-            let out = LineWithInvisibles::split_runs_by_bg_segments(&runs, &segs, min_contrast, 14); // 6 + 3 + 2 + 3 from first two runs
++            let out =
++                LineWithInvisibles::split_runs_with_sizes(&runs, &[], &segs, min_contrast, 14).0; // 6 + 3 + 2 + 3 from first two runs
+             // new splits "o", "p", "qr", "s"
+             assert_eq!(
+                 out.iter().map(|r| r.len).collect::<Vec<_>>(),
+@@ -13969,6 +14053,7 @@ mod tests {
+             len: 1,
+             width: px(3.25),
+             font_size: px(13.),
++            font_baseline: None,
+         };
+         let underline = point_diagnostic_test_style(WARNING);
+         line.add_point_diagnostic(PointDiagnostic {
 diff --git a/src/element/mouse.rs b/src/element/mouse.rs
-index 35edcc4..07f9391 100644
+index 35edcc48..07f9391e 100644
 --- a/src/element/mouse.rs
 +++ b/src/element/mouse.rs
 @@ -654,6 +654,23 @@ impl EditorElement {
@@ -673,182 +1976,8 @@ index 35edcc4..07f9391 100644
                      click_count,
                  },
                  window,
-diff --git a/src/element.rs b/src/element.rs
---- a/src/element.rs
-+++ b/src/element.rs
-@@ -350,6 +350,29 @@
-     row_block_types: HashMap<DisplayRow, bool>,
-     resized_blocks: Option<HashMap<CustomBlockId, u32>>,
- }
-+
-+/// Tessera: paints a wrap symbol for each display row that wraps onto the next, given the row's
-+/// bounds across the text area.
-+pub struct WrapIndicator(pub Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>);
-+
-+impl gpui::Global for WrapIndicator {}
-+
-+/// Tessera (03-editing, EDIT-LINE-1): while set, the current line is drawn as a frame of this
-+/// width in its background colour, as Scintilla's `SC_ELEMENT_CARET_LINE_BACK` with
-+/// `SCI_SETCARETLINEFRAME`, instead of filled.
-+pub struct CurrentLineFrame(pub Pixels);
-+
-+impl gpui::Global for CurrentLineFrame {}
-+
-+/// Tessera (03-editing, EDIT-PAD-1): blank pixels a full editor keeps between its gutter and its
-+/// text, and before its right edge, as Scintilla's `SCI_SETMARGINLEFT` and `SCI_SETMARGINRIGHT`.
-+#[derive(Clone, Copy, Default)]
-+pub struct TextPadding {
-+    pub left: Pixels,
-+    pub right: Pixels,
-+}
-+
-+impl gpui::Global for TextPadding {}
- 
- pub struct EditorElement {
-     editor: Entity<Editor>,
-@@ -5154,7 +5177,17 @@
-                                         * (end_row - start_row.0 + 1) as f32,
-                                 ),
-                             };
--                            window.paint_quad(fill(bounds, active_line_bg));
-+                            match cx.try_global::<CurrentLineFrame>() {
-+                                Some(CurrentLineFrame(width)) => window.paint_quad(quad(
-+                                    bounds,
-+                                    Corners::default(),
-+                                    transparent_black(),
-+                                    Edges::all(*width),
-+                                    active_line_bg,
-+                                    BorderStyle::Solid,
-+                                )),
-+                                None => window.paint_quad(fill(bounds, active_line_bg)),
-+                            }
-                         }
-                     }
-                 }
-@@ -6047,6 +6080,20 @@
- 
-         for line_element in &mut layout.line_elements {
-             line_element.paint(window, cx);
-+        }
-+
-+        if let Some(indicator) = cx.try_global::<WrapIndicator>().map(|hook| hook.0.clone()) {
-+            let (map, start) = (&layout.position_map, layout.visible_display_row_range.start);
-+            let rows = map.snapshot.row_infos(start).skip(1);
-+            for (ix, next) in rows.take(map.line_layouts.len()).enumerate() {
-+                if next.wrapped_buffer_row.is_some() {
-+                    let row = (start.0 + ix as u32) as f64 - map.scroll_position.y;
-+                    let origin = point(map.text_hitbox.origin.x, layout.content_origin.y);
-+                    let y = map.line_height * row as f32;
-+                    let row_size = size(map.text_hitbox.size.width, map.line_height);
-+                    indicator(Bounds::new(origin + point(px(0.), y), row_size), window, cx);
-+                }
-+            }
-         }
-     }
- 
-@@ -7482,15 +7529,16 @@
- 
-         let ellipsis = SharedString::from("⋯");
- 
--        for highlighted_chunk in chunks.chain([HighlightedChunk {
-+        for mut highlighted_chunk in chunks.chain([HighlightedChunk {
-             text: "\n",
-             style: None,
-+            font_family: None,
-             diagnostic_underline_severity: None,
-             is_tab: false,
-             is_inlay: false,
-             replacement: None,
-         }]) {
--            if let Some(replacement) = highlighted_chunk.replacement {
-+            if let Some(replacement) = highlighted_chunk.replacement.take() {
-                 if line_exceeded_max_len {
-                     continue;
-                 }
-@@ -7569,14 +7617,7 @@
-                             Cow::Borrowed(text_style)
-                         };
- 
--                        let run = TextRun {
--                            len: x.len(),
--                            font: text_style.font(),
--                            color: text_style.color,
--                            background_color: text_style.background_color,
--                            underline: text_style.underline,
--                            strikethrough: text_style.strikethrough,
--                        };
-+                        let run = highlighted_chunk.text_run(&text_style, x.len());
- 
-                         let line_layout = window
-                             .text_system()
-@@ -7658,14 +7699,7 @@
-                             continue;
-                         }
- 
--                        styles.push(TextRun {
--                            len: line_chunk.len(),
--                            font: text_style.font(),
--                            color: text_style.color,
--                            background_color: text_style.background_color,
--                            underline: text_style.underline,
--                            strikethrough: text_style.strikethrough,
--                        });
-+                        styles.push(highlighted_chunk.text_run(&text_style, line_chunk.len()));
- 
-                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
-                             diagnostic_underline_severity_ranges.push((
-@@ -8610,8 +8644,14 @@
-                     let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
-                     let glyph_grid_cell = size(em_advance, line_height);
- 
--                    let gutter_dimensions =
-+                    let mut gutter_dimensions =
-                         snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
-+                    let padding = if self.editor.read(cx).mode.is_full() {
-+                        cx.try_global::<TextPadding>().copied().unwrap_or_default()
-+                    } else {
-+                        TextPadding::default()
-+                    };
-+                    gutter_dimensions.margin += padding.left;
-                     let text_width = bounds.size.width - gutter_dimensions.width;
- 
-                     let settings = EditorSettings::get_global(cx);
-@@ -8636,7 +8676,8 @@
-                     let right_margin = minimap_width + vertical_scrollbar_width;
- 
-                     let extended_right = 2 * em_width + right_margin;
--                    let editor_width = text_width - gutter_dimensions.margin - extended_right;
-+                    let editor_width =
-+                        text_width - gutter_dimensions.margin - extended_right - padding.right;
-                     let editor_margins = EditorMargins {
-                         gutter: gutter_dimensions,
-                         right: right_margin,
-@@ -13301,6 +13342,7 @@
-                 let chunks = std::iter::once(HighlightedChunk {
-                     text: "\u{00a0}",
-                     style: None,
-+                    font_family: None,
-                     diagnostic_underline_severity: None,
-                     is_tab: false,
-                     is_inlay: false,
-@@ -13309,6 +13351,7 @@
-                 .chain(std::iter::once(HighlightedChunk {
-                     text: "abcdefghi",
-                     style: None,
-+                    font_family: None,
-                     diagnostic_underline_severity: None,
-                     is_tab: false,
-                     is_inlay: false,
-@@ -13318,6 +13361,7 @@
-                     std::iter::repeat_with(|| HighlightedChunk {
-                         text: "\u{00a0}",
-                         style: None,
-+                        font_family: None,
-                         diagnostic_underline_severity: None,
-                         is_tab: false,
-                         is_inlay: false,
 diff --git a/src/highlight_matching_bracket.rs b/src/highlight_matching_bracket.rs
-index ffc55b2..29e563b 100644
+index ffc55b2b..29e563b1 100644
 --- a/src/highlight_matching_bracket.rs
 +++ b/src/highlight_matching_bracket.rs
 @@ -4,6 +4,19 @@ use language::CursorShape;
@@ -882,7 +2011,7 @@ index ffc55b2..29e563b 100644
          // Don't highlight brackets if the selection isn't empty
          if !newest_selection.is_empty() {
 diff --git a/src/hover_links.rs b/src/hover_links.rs
-index 585d959..b6c5809 100644
+index 585d959a..b6c58091 100644
 --- a/src/hover_links.rs
 +++ b/src/hover_links.rs
 @@ -761,12 +761,38 @@ pub fn show_link_definition(
@@ -934,113 +2063,3 @@ index 585d959..b6c5809 100644
  
      let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
  
-diff --git a/src/display_map/custom_highlights.rs b/src/display_map/custom_highlights.rs
---- a/src/display_map/custom_highlights.rs
-+++ b/src/display_map/custom_highlights.rs
-@@ -1,10 +1,12 @@
- use collections::BTreeMap;
--use gpui::HighlightStyle;
-+use gpui::{HighlightStyle, SharedString};
- use language::{Chunk, LanguageAwareStyling};
- use multi_buffer::{MultiBufferChunks, MultiBufferOffset, MultiBufferSnapshot};
- use std::{cmp, ops::Range};
- 
--use crate::display_map::{HighlightKey, SemanticTokensHighlights, TextHighlights};
-+use crate::display_map::{
-+    HighlightKey, SemanticTokensHighlights, TextHighlightFamilies, TextHighlights,
-+};
- 
- pub struct CustomHighlightsChunks<'a> {
-     buffer_chunks: MultiBufferChunks<'a>,
-@@ -15,6 +17,7 @@
-     highlight_endpoints: Vec<HighlightEndpoint>,
-     active_highlights: BTreeMap<HighlightKey, HighlightStyle>,
-     text_highlights: Option<&'a TextHighlights>,
-+    text_highlight_families: Option<&'a TextHighlightFamilies>,
-     semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
- }
- 
-@@ -31,6 +34,7 @@
-         range: Range<MultiBufferOffset>,
-         language_aware: LanguageAwareStyling,
-         text_highlights: Option<&'a TextHighlights>,
-+        text_highlight_families: Option<&'a TextHighlightFamilies>,
-         semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
-         multibuffer_snapshot: &'a MultiBufferSnapshot,
-     ) -> Self {
-@@ -47,6 +51,7 @@
-             buffer_chunk: None,
-             offset: range.start,
-             text_highlights,
-+            text_highlight_families,
-             highlight_endpoints,
-             active_highlights: Default::default(),
-             multibuffer_snapshot,
-@@ -201,7 +206,7 @@
- }
- 
- impl<'a> Iterator for CustomHighlightsChunks<'a> {
--    type Item = Chunk<'a>;
-+    type Item = (Chunk<'a>, Option<SharedString>);
- 
-     #[ztracing::instrument(skip_all)]
-     fn next(&mut self) -> Option<Self::Item> {
-@@ -248,6 +253,7 @@
-         chunk.tabs = chunk.tabs.unbounded_shr(split_idx as u32);
-         chunk.newlines = chunk.newlines.unbounded_shr(split_idx as u32);
-         chunk.text = suffix;
-+        let mut font_family = None;
-         if !self.active_highlights.is_empty() {
-             let mut active_highlights = self.active_highlights.iter().peekable();
-             while let Some((tag, style)) = active_highlights.next() {
-@@ -264,9 +270,15 @@
-                     Some(active_highlight) => active_highlight.highlight(*style),
-                     None => *style,
-                 });
--            }
--        }
--        Some(prefix)
-+                if let Some(family) = self
-+                    .text_highlight_families
-+                    .and_then(|families| families.get(tag))
-+                {
-+                    font_family = Some(family.clone());
-+                }
-+            }
-+        }
-+        Some((prefix, font_family))
-     }
- }
- 
-@@ -365,10 +377,11 @@
-             },
-             None,
-             None,
-+            None,
-             &buffer_snapshot,
-         );
- 
--        for chunk in chunks {
-+        for (chunk, _) in chunks {
-             let chunk_text = chunk.text;
-             let chars_bitmap = chunk.chars;
-             let tabs_bitmap = chunk.tabs;
-diff --git a/src/display_map/fold_map.rs b/src/display_map/fold_map.rs
---- a/src/display_map/fold_map.rs
-+++ b/src/display_map/fold_map.rs
-@@ -1494,6 +1494,7 @@
-     /// The highlight style that has been applied to this chunk in
-     /// the editor.
-     pub highlight_style: Option<HighlightStyle>,
-+    pub font_family: Option<gpui::SharedString>,
-     /// The severity of diagnostic associated with this chunk, if any.
-     pub diagnostic_severity: Option<lsp::DiagnosticSeverity>,
-     /// Whether this chunk of text is marked as unnecessary.
-@@ -1693,6 +1694,7 @@
-                 newlines: chunk.newlines,
-                 syntax_highlight_id: chunk.syntax_highlight_id,
-                 highlight_style: chunk.highlight_style,
-+                font_family: inlay_chunk.font_family,
-                 diagnostic_severity: chunk.diagnostic_severity,
-                 is_unnecessary: chunk.is_unnecessary,
-                 is_tab: chunk.is_tab,

@@ -5,12 +5,12 @@
 //! The core of this module is the [`InlayMap`] struct, which maintains a vec of [`Inlay`]s, and
 //! [`InlaySnapshot`], which holds a sum tree of [`Transform`]s.
 
+use super::HighlightFont;
 use crate::{
     ChunkRenderer, HighlightStyles,
     inlays::{Inlay, InlayContent},
 };
 use collections::BTreeSet;
-use gpui::SharedString;
 use language::{Chunk, Edit, LanguageAwareStyling, Point, TextSummary};
 use multi_buffer::{
     Anchor, MBTextSummary, MultiBufferOffset, MultiBufferRow, MultiBufferRows, MultiBufferSnapshot,
@@ -240,7 +240,7 @@ pub struct InlayBufferRows<'a> {
 pub struct InlayChunks<'a> {
     transforms: Cursor<'a, 'static, Transform, Dimensions<InlayOffset, MultiBufferOffset>>,
     buffer_chunks: CustomHighlightsChunks<'a>,
-    buffer_chunk: Option<(Chunk<'a>, Option<SharedString>)>,
+    buffer_chunk: Option<(Chunk<'a>, Option<HighlightFont>)>,
     inlay_chunks: Option<text::ChunkWithBitmaps<'a>>,
     /// text, char bitmap, tabs bitmap
     inlay_chunk: Option<ChunkBitmaps<'a>>,
@@ -254,7 +254,7 @@ pub struct InlayChunks<'a> {
 #[derive(Clone)]
 pub struct InlayChunk<'a> {
     pub chunk: Chunk<'a>,
-    pub font_family: Option<SharedString>,
+    pub font: Option<HighlightFont>,
     /// Whether the inlay should be customly rendered.
     pub renderer: Option<ChunkRenderer>,
 }
@@ -295,7 +295,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                 if current.0.text.is_empty() {
                     *current = self.buffer_chunks.next().unwrap();
                 }
-                let (chunk, font_family) = current;
+                let (chunk, font) = current;
 
                 let desired_bytes = self.transforms.end().0.0 - self.output_offset.0;
 
@@ -334,7 +334,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                         newlines,
                         ..chunk.clone()
                     },
-                    font_family: font_family.clone(),
+                    font: font.clone(),
                     renderer: None,
                 }
             }
@@ -364,8 +364,12 @@ impl<'a> Iterator for InlayChunks<'a> {
                     InlayId::ReplResult(_) => {
                         // Tessera: a mark naming several characters ("CR LF") draws one label
                         // for each, as Scintilla draws one representation per character.
-                        let names: Vec<String> =
-                            inlay.text().to_string().split_whitespace().map(str::to_owned).collect();
+                        let names: Vec<String> = inlay
+                            .text()
+                            .to_string()
+                            .split_whitespace()
+                            .map(str::to_owned)
+                            .collect();
                         renderer = Some(ChunkRenderer {
                             id: ChunkRendererId::Inlay(inlay.id),
                             render: Arc::new(move |cx| {
@@ -517,7 +521,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                         is_inlay: true,
                         ..Chunk::default()
                     },
-                    font_family: None,
+                    font: None,
                     renderer,
                 }
             }
@@ -1300,7 +1304,7 @@ impl InlaySnapshot {
             buffer_range,
             language_aware,
             highlights.text_highlights,
-            highlights.text_highlight_families,
+            highlights.text_highlight_fonts,
             highlights.semantic_token_highlights,
             &self.buffer,
         );
@@ -2585,7 +2589,7 @@ mod tests {
 
         let highlights = crate::display_map::Highlights {
             text_highlights: None,
-            text_highlight_families: None,
+            text_highlight_fonts: None,
             inlay_highlights: Some(&inlay_highlights),
             semantic_token_highlights: None,
             styles: crate::display_map::HighlightStyles::default(),
@@ -2705,7 +2709,7 @@ mod tests {
 
             let highlights = crate::display_map::Highlights {
                 text_highlights: None,
-                text_highlight_families: None,
+                text_highlight_fonts: None,
                 inlay_highlights: Some(&inlay_highlights),
                 semantic_token_highlights: None,
                 styles: crate::display_map::HighlightStyles::default(),

@@ -108,11 +108,10 @@ pub use editor_settings::{
     ui_scrollbar_settings_from_raw,
 };
 pub use element::{
-    CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
-    CurrentLineFrame, TextPadding, WrapIndicator, file_status_label_color, render_breadcrumb_text,
+    CurrentLineFrame, CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine,
+    PointForPosition, TextPadding, WrapIndicator, file_status_label_color, render_breadcrumb_text,
 };
 pub use git::blame::{BlameRenderer, GitBlame};
-pub use highlight_matching_bracket::{NoMatchingBracketHighlight, NoMultipleSelection};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
     HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
@@ -120,6 +119,7 @@ pub use git::{
 pub(crate) use git::{DiffHunkKey, StoredReviewComment};
 use git::{DiffReviewDragState, DiffReviewOverlay, InlineBlamePopover};
 pub(crate) use git::{DisplayDiffHunk, PhantomDiffReviewIndicator};
+pub use highlight_matching_bracket::{NoMatchingBracketHighlight, NoMultipleSelection};
 pub use hover_popover::hover_markdown_style;
 pub use inlays::Inlay;
 pub use inline_input::InlineInputState;
@@ -551,6 +551,7 @@ pub struct EditorStyle {
     pub border: Hsla,
     pub local_player: PlayerColor,
     pub text: TextStyle,
+    pub font_baseline: Option<Pixels>,
     pub scrollbar_width: Pixels,
     pub syntax: Arc<SyntaxTheme>,
     pub status: StatusColors,
@@ -569,6 +570,7 @@ impl Default for EditorStyle {
             border: Hsla::default(),
             local_player: PlayerColor::default(),
             text: TextStyle::default(),
+            font_baseline: None,
             scrollbar_width: Pixels::default(),
             syntax: NONE_SYNTAX.clone(),
             // HACK: Status colors don't have a real default.
@@ -9888,18 +9890,28 @@ impl Editor {
         cx.notify();
     }
 
-    pub fn highlight_text_with_font_family(
+    pub fn highlight_text_with_font(
         &mut self,
         key: HighlightKey,
         ranges: Vec<Range<Anchor>>,
         style: HighlightStyle,
-        family: gpui::SharedString,
+        font: display_map::HighlightFont,
         cx: &mut Context<Self>,
     ) {
         self.display_map.update(cx, |map, cx| {
             map.highlight_text(key, ranges, style, false, cx);
-            map.set_text_highlight_family(key, family);
+            map.set_text_highlight_font(key, font);
         });
+        cx.notify();
+    }
+
+    pub fn set_lexer_wrap_styles(
+        &mut self,
+        styles: Option<display_map::LexerStyles>,
+        cx: &mut Context<Self>,
+    ) {
+        self.display_map
+            .update(cx, |map, cx| map.set_lexer_wrap_styles(styles, cx));
         cx.notify();
     }
 
@@ -11673,6 +11685,33 @@ impl Editor {
         if let Some(text_style_refinement) = &self.text_style_refinement {
             text_style.refine(text_style_refinement)
         }
+        let lexer_fonts = self.display_map.read(cx).configured_lexer_fonts(cx);
+        let font_baseline = if self.mode.is_full() && !lexer_fonts.is_empty() {
+            let text_system = cx.text_system();
+            let size = settings.buffer_font_size(cx);
+            let base_id = text_system.resolve_font(&text_style.font());
+            let base_ascent = text_system.ascent(base_id, size);
+            let base_descent = text_system.descent(base_id, size).abs();
+            let mut ascent = base_ascent;
+            let mut descent = base_descent;
+            for (override_font, highlight) in lexer_fonts {
+                let mut font = text_style.clone().highlight(*highlight).font();
+                if let Some(family) = &override_font.family {
+                    font.family = family.clone();
+                }
+                let font_id = text_system.resolve_font(&font);
+                let font_size = (size + override_font.size_delta).max(px(1.));
+                ascent = ascent.max(text_system.ascent(font_id, font_size));
+                descent = descent.max(text_system.descent(font_id, font_size).abs());
+            }
+            let extra = (text_style.line_height_in_pixels(px(0.)) - base_ascent - base_descent)
+                .max(Pixels::ZERO);
+            let line_height = (ascent + descent + extra).ceil();
+            text_style.line_height = line_height.into();
+            Some(ascent + (line_height - ascent - descent) / 2.)
+        } else {
+            None
+        };
 
         let background = match self.mode {
             EditorMode::SingleLine => cx.theme().system().transparent,
@@ -11681,7 +11720,10 @@ impl Editor {
             EditorMode::Minimap { .. } => cx.theme().colors().editor_background.opacity(0.7),
         };
         let mut local_player = cx.theme().players().local();
-        if matches!(self.mode, EditorMode::SingleLine | EditorMode::AutoHeight { .. }) {
+        if matches!(
+            self.mode,
+            EditorMode::SingleLine | EditorMode::AutoHeight { .. }
+        ) {
             local_player.cursor = colors.text;
             local_player.selection = colors.element_selected;
         }
@@ -11691,6 +11733,7 @@ impl Editor {
             border: cx.theme().colors().border,
             local_player,
             text: text_style,
+            font_baseline,
             scrollbar_width: EditorElement::SCROLLBAR_WIDTH,
             syntax: cx.theme().syntax().clone(),
             status: cx.theme().status().clone(),
