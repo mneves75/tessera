@@ -802,7 +802,7 @@ impl Render for StyleConfigurator {
                 })
                 .collect::<Vec<_>>();
         let toggle = |on: bool| ToggleState::from(on);
-        let mut controls = v_flex().id("style-properties").gap_2();
+        let mut controls = v_flex().flex_none().gap_2();
         if let Some(panel) = &panel {
             let style = self.session.styles().get(self.session.style);
             let family = style.and_then(|style| style.font_name.as_deref());
@@ -936,9 +936,15 @@ impl Render for StyleConfigurator {
             if panel.keywords.is_some() {
                 controls = controls
                     .child(Label::new("Default keywords").size(LabelSize::Small))
-                    .child(crate::dialog::boxed_area(&self.default_keywords, cx))
+                    .child(
+                        crate::dialog::boxed_area(&self.default_keywords, cx)
+                            .debug_selector(|| "STYLE-DEFAULT-KEYWORDS".into()),
+                    )
                     .child(Label::new("User-defined keywords").size(LabelSize::Small))
-                    .child(crate::dialog::boxed_area(&self.keywords, cx));
+                    .child(
+                        crate::dialog::boxed_area(&self.keywords, cx)
+                            .debug_selector(|| "STYLE-USER-KEYWORDS".into()),
+                    );
             }
         }
         if let Some(lexer) = self.session.current_lexer() {
@@ -1014,7 +1020,15 @@ impl Render for StyleConfigurator {
                 .min_h_0()
                 .child(list("lexers", "Language", lexers))
                 .child(list("styles", "Style", styles))
-                .child(controls.flex_1().min_w_0().h_full().overflow_y_scroll()),
+                .child(
+                    v_flex()
+                        .id("style-properties")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .child(controls),
+                ),
         )
         .child(
             h_flex()
@@ -1108,9 +1122,27 @@ mod tests {
     async fn style_configurator_fits_a_compact_window(cx: &mut TestAppContext) {
         let (_folder, path) = file("example.txt", "sample\n");
         let (window, workspace, _) = window_with(path, cx).await;
-        open(window, &workspace, cx);
+        let modal = open(window, &workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                modal.update(cx, |dialog, cx| {
+                    let cpp = dialog
+                        .lexer_names()
+                        .iter()
+                        .position(|name| name == "C++")
+                        .expect("C++ is listed");
+                    dialog.select_lexer(cpp, window, cx);
+                    let word = dialog
+                        .style_names()
+                        .iter()
+                        .position(|name| name == "INSTRUCTION WORD")
+                        .expect("C++ instruction word style");
+                    dialog.select_style(word, window, cx);
+                });
+            })
+            .expect("editor window");
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let viewport = gpui::size(gpui::px(700.), gpui::px(500.));
+        let viewport = gpui::size(gpui::px(720.), gpui::px(470.));
         cx.simulate_resize(viewport);
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1123,6 +1155,13 @@ mod tests {
             dialog.top() >= gpui::px(0.) && dialog.bottom() <= viewport.height,
             "{dialog:?}"
         );
+        for selector in ["STYLE-DEFAULT-KEYWORDS", "STYLE-USER-KEYWORDS"] {
+            let field = cx.debug_bounds(selector).expect("keyword field");
+            assert!(
+                field.size.height >= gpui::px(64.),
+                "{selector} should retain room for several lines: {field:?}"
+            );
+        }
     }
 
     #[gpui::test]
