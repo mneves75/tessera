@@ -11646,10 +11646,11 @@ impl Editor {
 
     fn create_style(&self, cx: &App) -> EditorStyle {
         let settings = ThemeSettings::get_global(cx);
+        let colors = cx.theme().colors();
 
         let mut text_style = match self.mode {
             EditorMode::SingleLine | EditorMode::AutoHeight { .. } => TextStyle {
-                color: cx.theme().colors().editor_foreground,
+                color: colors.text,
                 font_family: settings.ui_font.family.clone(),
                 font_features: settings.ui_font.features.clone(),
                 font_fallbacks: settings.ui_font.fallbacks.clone(),
@@ -11679,11 +11680,16 @@ impl Editor {
             EditorMode::Full { .. } => cx.theme().colors().editor_background,
             EditorMode::Minimap { .. } => cx.theme().colors().editor_background.opacity(0.7),
         };
+        let mut local_player = cx.theme().players().local();
+        if matches!(self.mode, EditorMode::SingleLine | EditorMode::AutoHeight { .. }) {
+            local_player.cursor = colors.text;
+            local_player.selection = colors.element_selected;
+        }
 
         EditorStyle {
             background,
             border: cx.theme().colors().border,
-            local_player: cx.theme().players().local(),
+            local_player,
             text: text_style,
             scrollbar_width: EditorElement::SCROLLBAR_WIDTH,
             syntax: cx.theme().syntax().clone(),

@@ -404,6 +404,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   font is available in the native panel. Colour swatches open the macOS Colors panel
   (`:187–229,549–606`), and the adjacent
   `RRGGBB` fields accept six hexadecimal digits. A color entered in an unset well enables it.
+  Text, carets and selections in the dialog's transparent color fields use the interface
+  palette. The swatches and document preview show the style's colors.
   The selected-text foreground is editable when its preference enables it (`:115–148`).
   Default extensions and keywords are read-only, and user keywords can span multiple lines
   (`WordStyleDlg.rc:39–64`, `WordStyleDlg.cpp:1323–1349`). Transparency applies to the dialog and

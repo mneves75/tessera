@@ -44,6 +44,9 @@
   in isolation, and the workspace rerun passed with six test threads. The two vendor checks
   passed under Python 3.15.2. The initial PATH selected an interpreter without `tomllib`.
   [Automated proof](tests.json)
+- Independent native verification of build 1401 passed five of six criteria. Meadow's dark-mode
+  dialog hex text was black on `#2F343E`, giving 1.68:1 contrast. Transparent editor inputs now use
+  the interface palette for text, the caret and selection. A fresh full native recheck is pending.
 
 ### Zed defaults and performance review
 
