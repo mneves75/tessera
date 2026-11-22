@@ -20,7 +20,7 @@ Only the latest release gets security fixes.
   `crates/plugin_rpc` and `crates/tessera_cli`, the example plugins in `examples/plugins/`, the
   scripts in `tools/`, and `build.sh` and `init.sh`.
 - Third-party code is reported upstream, and Tessera ships a fix by moving the pin or the vendored
-  copy: Zed's crates at tag `v1.28.1` as git dependencies, seven of them vendored with patches
+  copy: Zed's crates at tag `v1.28.1` as git dependencies, nine of them vendored with patches
   under `vendor/zed/` ([docs/spec/portability-ledger.csv](docs/spec/portability-ledger.csv));
   Notepad++'s Lexilla 5.5.5 (`crates/lexilla/upstream`), its Boost regex code
   (`crates/npp_regex/upstream`) and its uchardet (`crates/uchardet/upstream`), with the Scintilla

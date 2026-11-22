@@ -124,6 +124,9 @@
   and caret motion. The review caught mismatches with Arabic shaping, visible control labels, and
   the Document Map scale. The correction keeps measurement consistent at those boundaries and
   bounds the extra shaping work on lines over 16 KiB of expanded display bytes.
+- Build 1418's combined tree passed the two focused Core Text and UDL regressions and all ten
+  vendoring tests. Clippy rejected three unlabelled test-fixture assertions. The next candidate
+  gives each fixture assertion an explicit failure message.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).

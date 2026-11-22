@@ -2592,14 +2592,16 @@ pub(crate) mod tests {
         let rtl = format!("return \"{}\"\tcafé;", "لا".repeat(16));
         let control = "return \u{1}\tcafé;";
         let source = format!("return café;\n{latin}\n    x\n{rtl}\n{control}\n");
-        let tab_offsets = [latin, rtl.as_str(), control]
-            .map(|row| source.find(row).unwrap() + row.find('\t').unwrap());
+        let tab_offsets = [latin, rtl.as_str(), control].map(|row| {
+            source.find(row).expect("fixture row") + row.find('\t').expect("fixture tab")
+        });
         let (_folder, path) = file("metrics.cpp", &source);
         let (window, _workspace, editor) = window_with(path, cx).await;
         cx.update(|cx| {
             cx.update_global::<settings::SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
-                    settings.project.all_languages.defaults.tab_size = Some(4.try_into().unwrap());
+                    settings.project.all_languages.defaults.tab_size =
+                        Some(4.try_into().expect("four-space tab size"));
                 });
             });
         });

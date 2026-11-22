@@ -265,6 +265,13 @@
       "independentPublishedHighlightSourceReview": "pass"
     }
   },
+  "pixelTabVerification": {
+    "commit": "ee31c4d3d6150fc231d4eb49d4a73f40152fc598",
+    "focusedGeometryAndUdlTests": "2 passed",
+    "vendoringTests": "10 passed",
+    "independentSourceReview": "pass",
+    "clippy": "fail: three test-fixture unwrap_used violations"
+  },
   "archivedSwiftVerification": {
     "status": "pass",
     "verifiedAtCommit": "5be2f591a3c1867d420c70618678077e2c4fb17d",
