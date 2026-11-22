@@ -7,7 +7,10 @@
 
 use editor::{Editor, EditorEvent};
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Subscription};
-use npp_core::preferences::{self, Control, Kind, PAGES, Row};
+use npp_core::{
+    preferences::{self, Control, Kind, PAGES, Row},
+    theme::{Appearance, Choice},
+};
 use ui::{Button, Checkbox, Label, LabelSize, ListItem, ToggleState, Tooltip, prelude::*};
 use workspace::{ModalView, Workspace};
 
@@ -137,6 +140,20 @@ impl PreferencesDialog {
         }
         cx.notify();
     }
+
+    fn pick_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        let system_dark = theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark;
+        let settings = cx.global_mut::<Preferences>();
+        for (attr, enabled) in [
+            ("enable", appearance.is_dark(system_dark)),
+            ("enableWindowsMode", appearance == Appearance::System),
+        ] {
+            settings.change("DarkMode", Some(attr), if enabled { "yes" } else { "no" });
+        }
+        crate::preferences::apply(cx);
+        crate::preferences::save(cx);
+        cx.notify();
+    }
 }
 
 fn field(control: &Control, cx: &App) -> String {
@@ -159,7 +176,7 @@ impl Focusable for PreferencesDialog {
 impl ModalView for PreferencesDialog {}
 
 impl Render for PreferencesDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page == TESSERA_PAGE {
             let controls = v_flex().gap_1().child(
                 Checkbox::new(
@@ -169,7 +186,7 @@ impl Render for PreferencesDialog {
                 .label(crate::spotlight::LABEL)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_spotlight(cx))),
             );
-            return self.frame(TESSERA_TITLE.to_owned(), controls, Vec::new(), cx);
+            return self.frame(TESSERA_TITLE.to_owned(), controls, Vec::new(), window, cx);
         }
         let page = &PAGES[self.page];
         let localization = cx.global::<Localization>();
@@ -201,6 +218,27 @@ impl Render for PreferencesDialog {
                         ),
                 );
             }
+        }
+        if page.key == "DarkMode" {
+            let current = Choice::from_config(&cx.global::<Preferences>().config).appearance;
+            controls = controls.child(h_flex().gap_1().flex_wrap().children(
+                preferences::APPEARANCE_CHOICES.map(|(id, fallback, appearance)| {
+                    let title = items
+                        .iter()
+                        .find(|(item, _)| *item == id && appearance != Appearance::System)
+                        .map(|(_, text)| npp_core::formats::native_lang::plain(text))
+                        .unwrap_or_else(|| fallback.to_owned());
+                    div()
+                        .debug_selector(move || format!("PREFERENCE-APPEARANCE-{id}"))
+                        .child(
+                            Button::new(("appearance", id as usize), title)
+                                .toggle_state(appearance == current)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pick_appearance(appearance, cx);
+                                })),
+                        )
+                }),
+            ));
         }
         for (index, control) in page.controls.iter().enumerate() {
             let value = field(control, cx);
@@ -265,7 +303,7 @@ impl Render for PreferencesDialog {
                         ),
                 });
         let disabled = disabled.map(IntoElement::into_any_element).collect();
-        self.frame(page_title, controls, disabled, cx)
+        self.frame(page_title, controls, disabled, window, cx)
     }
 }
 
@@ -276,6 +314,7 @@ impl PreferencesDialog {
         page_title: String,
         controls: gpui::Div,
         disabled: Vec<gpui::AnyElement>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let localization = cx.global::<Localization>();
@@ -293,39 +332,69 @@ impl PreferencesDialog {
             .enumerate()
             .map(|(index, title)| {
                 ListItem::new(("page", index))
+                    .aria_role(gpui::accesskit::Role::Button)
+                    .aria_label(title.clone())
                     .toggle_state(index == self.page)
                     .on_click(cx.listener(move |this, _, _, cx| this.select_page(index, cx)))
                     .child(Label::new(title).size(LabelSize::Small))
             })
             .collect();
-        h_flex()
-            .id("preferences")
-            .key_context("Preferences")
-            .track_focus(&self.focus)
-            .elevation_3(cx)
-            .w(px(720.))
-            .h(px(480.))
-            .items_start()
-            .child(
-                v_flex()
-                    .id("pages")
-                    .w(px(190.))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .children(list),
-            )
-            .child(
-                v_flex()
-                    .id("page")
-                    .flex_1()
-                    .h_full()
-                    .p_2()
-                    .gap_2()
-                    .overflow_y_scroll()
-                    .child(Label::new(page_title))
-                    .child(controls)
-                    .children(disabled),
-            )
+        let border = cx.theme().colors().border;
+        let surface = cx.theme().colors().surface_background;
+        crate::dialog::panel_frame(
+            "Preferences",
+            "Preferences",
+            gpui::size(px(720.), px(480.)),
+            window,
+            cx,
+        )
+        .id("preferences")
+        .track_focus(&self.focus)
+        .child(
+            h_flex()
+                .gap_2()
+                .items_start()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    v_flex()
+                        .id("pages")
+                        .w(gpui::relative(0.27))
+                        .h_full()
+                        .flex_none()
+                        .overflow_y_scroll()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(border)
+                        .bg(surface)
+                        .children(list),
+                )
+                .child(
+                    v_flex()
+                        .id("page")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap_2()
+                        .overflow_y_scroll()
+                        .child(Label::new(page_title))
+                        .child(controls)
+                        .children(disabled),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .justify_end()
+                .pt_2()
+                .border_t_1()
+                .border_color(border)
+                .child(
+                    Button::new("done", "Done")
+                        .style(ui::ButtonStyle::Filled)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                ),
+        )
     }
 }
 
@@ -381,6 +450,57 @@ mod tests {
             let config = Config::parse(&bytes).expect("parses");
             assert_eq!(config.value("TabSetting", Some("size")), Some("5"));
         });
+    }
+
+    #[gpui::test]
+    async fn preferences_appearance_choices_apply_and_persist(cx: &mut TestAppContext) {
+        use npp_core::theme::{Appearance, Choice};
+
+        let (_folder, path) = file("example.txt", "sample\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        menu(command("IDM_SETTING_PREFERENCE"), window, &workspace, cx);
+        let dialog = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<PreferencesDialog>(cx)
+            })
+            .expect("the dialog opens");
+        let page = PAGES
+            .iter()
+            .position(|page| page.key == "DarkMode")
+            .expect("Dark Mode");
+        dialog.update(cx, |dialog, cx| dialog.select_page(page, cx));
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for (selector, appearance) in [
+            ("PREFERENCE-APPEARANCE-7132", Appearance::Dark),
+            ("PREFERENCE-APPEARANCE-7133", Appearance::System),
+            ("PREFERENCE-APPEARANCE-7131", Appearance::Light),
+        ] {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = cx.debug_bounds(selector).expect("appearance control");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let dark = match appearance {
+                    Appearance::Light => false,
+                    Appearance::Dark => true,
+                    Appearance::System => {
+                        theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark
+                    }
+                };
+                assert_eq!(crate::themes::is_dark(cx), dark);
+                let root = cx
+                    .global::<crate::themes::Themes>()
+                    .root
+                    .as_ref()
+                    .expect("settings folder");
+                let bytes = root
+                    .read(Path::new(crate::preferences::CONFIG), MAX_FILE_BYTES)
+                    .expect("config.xml written");
+                let config = Config::parse(&bytes).expect("parses");
+                assert_eq!(Choice::from_config(&config).appearance, appearance);
+            });
+        }
     }
 
     fn menu_names(cx: &mut TestAppContext) -> Vec<String> {

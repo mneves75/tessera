@@ -5,7 +5,9 @@
 //! keymap's), Tab and ⇧Tab move between the fields ([`next_field`]).
 
 use editor::Editor;
-use gpui::{AnyElement, App, Context, Div, Entity, FocusHandle, SharedString, Window};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, FocusHandle, Pixels, SharedString, Size, Window,
+};
 use ui::{Button, Color, Label, LabelSize, ToggleState, h_flex, prelude::*, v_flex};
 use workspace::{ModalView, Workspace};
 
@@ -53,6 +55,22 @@ pub(crate) fn frame(key_context: &'static str, title: &str, cx: &App) -> Div {
         .gap_2()
         .elevation_3(cx)
         .child(Label::new(title.to_string()).size(LabelSize::Large))
+}
+
+pub(crate) fn panel_frame(
+    key_context: &'static str,
+    title: &str,
+    preferred: Size<Pixels>,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let viewport = window.viewport_size();
+    // The workspace positions modals five rems from the top. Leave a margin on the other edges.
+    let width = preferred.width.min((viewport.width - px(24.)).max(px(0.)));
+    let height = preferred
+        .height
+        .min((viewport.height - window.rem_size() * 6.).max(px(0.)));
+    frame(key_context, title, cx).w(width).h(height)
 }
 
 /// `label` beside `child`, the dialog's label column first.

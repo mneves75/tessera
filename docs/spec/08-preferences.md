@@ -21,7 +21,8 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   `P/NppCommands.cpp:3509-3519`) opens the dialog, with Notepad++'s 24 pages in its order
   (`preferenceDlg.cpp:313-336`). Each page keeps its nativeLang key (`Global`, `Scintillas`, …).
   Deviation: the dialog is a modal over the window, as the Style Configurator is; Notepad++'s is
-  modeless.
+  modeless. The titled Preferences dialog (`preference.rc:26-29`) fits its editor window in
+  either appearance. Its page list and controls scroll within the dialog, and Done closes it.
 - **PREF-CTRL-1.** The controls Tessera performs carry Notepad++'s label and resource ID
   (`preference.rc`, `preference_rc.h`), named by the localization file when one is loaded:
   Editing 1's caret width and blink (`preference.rc:125-133`);
@@ -33,6 +34,10 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   URL box writes `searchEngineCustom` as it is typed, at most 259 characters (`EN_CHANGE` into a
   `MAX_PATH` buffer, `preferenceDlg.cpp:7183-7189`). Deviation: the box is editable whatever the
   choice; Notepad++ disables it unless the custom choice is picked.
+- **Appearance.** Dark Mode offers Light mode, Dark mode and Follow macOS
+  (`preference.rc:183-185`, `preferenceDlg.cpp:2709-2736`). A choice writes
+  `DarkMode enable` and `enableWindowsMode` together, then applies the resulting
+  appearance to the editor, toolbar and dialogs (STYLE-APPEAR-1).
 - **PREF-SE-1.** Edit > On Selection > Change Search Engine... (`NppCommands.cpp:888-893`) opens
   the dialog at Search Engine (`showDialogByName`). Opening it settles the choice as
   `WM_INITDIALOG` does (`preferenceDlg.cpp:7138-7149`): custom with no URL becomes Google, Bing

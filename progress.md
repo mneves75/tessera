@@ -1,5 +1,14 @@
 # Progress — Tessera on Rust and Zed
 
+## Toolbar and appearance follow-up
+
+- The icon-only toolbar passed seven focused tests and an independent native check of all
+  32 icons, accessibility labels, New and Zoom In.
+- A 700 × 500 regression caught the clipped Style Configurator and passed with the bounded
+  dialog. The native dark window showed its title, lists, fields, and footer.
+- The Preferences regression confirmed that Light mode, Dark mode, and Follow macOS apply
+  immediately and persist through the settings door.
+
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).
 The Swift build's own progress log is `archive/swift/progress.md`.

@@ -371,6 +371,9 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   has one `WordStyleDlg` (`Notepad_plus.h:363`) that the command shows again
   (`WordStyleDlg.cpp:1372–1384`): with it open, the command in its window or another brings it
   forward and opens no second one, so one dialog owns the preview.
+  Tessera titles the dialog and labels its language and style lists as in `WordStyleDlg.rc:28–38`.
+  The dialog fits its editor window in either appearance. The two lists and style properties
+  scroll within the dialog, leaving Save & Close and Cancel visible.
 - STYLE-CONF-5. Each edit applies at once (`apply(GENERAL_CHANGE)`, `:285–327`, `:495–508`):
   every view repaints with the edited styles (`highlight::set_styles`), the user extensions
   included (upstream applies those with `NO_VISUAL_CHANGE`; the next file opened is detected with

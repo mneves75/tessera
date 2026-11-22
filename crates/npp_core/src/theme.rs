@@ -304,6 +304,17 @@ pub enum Appearance {
     System,
 }
 
+impl Appearance {
+    /// Whether this choice paints dark styles for the given system appearance.
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::Light => false,
+            Self::Dark => true,
+            Self::System => system_dark,
+        }
+    }
+}
+
 /// `config.xml`'s `DarkMode` choice of appearance and theme files (`Parameters.cpp:7040-7100`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
@@ -358,11 +369,7 @@ impl Choice {
 
     /// Whether the dark styles paint, given the system's mode.
     pub fn is_dark(&self, system_dark: bool) -> bool {
-        match self.appearance {
-            Appearance::Light => false,
-            Appearance::Dark => true,
-            Appearance::System => system_dark,
-        }
+        self.appearance.is_dark(system_dark)
     }
 }
 

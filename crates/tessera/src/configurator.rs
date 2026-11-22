@@ -18,7 +18,10 @@ use npp_core::{
     },
     style_config::{self, FONT_SIZES, FontStyle, Panel},
 };
-use ui::{Button, Checkbox, Label, LabelSize, ListItem, ToggleState, prelude::*};
+use ui::{
+    Button, ButtonSize, ButtonStyle, Checkbox, Label, LabelSize, ListItem, ToggleState, Tooltip,
+    prelude::*,
+};
 use util::ResultExt as _;
 use workspace::{DismissDecision, ModalView, Workspace};
 
@@ -631,19 +634,24 @@ impl ModalView for StyleConfigurator {
 }
 
 impl Render for StyleConfigurator {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.session.panel(cx);
+        let border = cx.theme().colors().border;
+        let surface = cx.theme().colors().surface_background;
         let lexers =
             self.lexer_names()
                 .into_iter()
                 .enumerate()
                 .map(|(index, name)| {
                     ListItem::new(("lexer", index))
+                        .aria_role(gpui::accesskit::Role::Button)
+                        .aria_label(name.clone())
+                        .tooltip(Tooltip::text(name.clone()))
                         .toggle_state(index == self.session.lexer)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.select_lexer(index, window, cx)
                         }))
-                        .child(Label::new(name).size(LabelSize::Small))
+                        .child(Label::new(name).size(LabelSize::Small).line_clamp(1))
                 })
                 .collect::<Vec<_>>();
         let styles =
@@ -652,15 +660,18 @@ impl Render for StyleConfigurator {
                 .enumerate()
                 .map(|(index, name)| {
                     ListItem::new(("style", index))
+                        .aria_role(gpui::accesskit::Role::Button)
+                        .aria_label(name.clone())
+                        .tooltip(Tooltip::text(name.clone()))
                         .toggle_state(index == self.session.style)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.select_style(index, window, cx)
                         }))
-                        .child(Label::new(name).size(LabelSize::Small))
+                        .child(Label::new(name).size(LabelSize::Small).line_clamp(1))
                 })
                 .collect::<Vec<_>>();
         let toggle = |on: bool| ToggleState::from(on);
-        let mut controls = v_flex().gap_2().w(px(380.));
+        let mut controls = v_flex().id("style-properties").gap_2();
         if let Some(panel) = &panel {
             let well = |id: &'static str,
                         label: &'static str,
@@ -670,6 +681,7 @@ impl Render for StyleConfigurator {
                         cx: &mut Context<Self>| {
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .child(
                         Checkbox::new(id, toggle(well.on))
                             .label(label)
@@ -678,12 +690,17 @@ impl Render for StyleConfigurator {
                                 this.set_well(fore, state.selected(), cx)
                             })),
                     )
-                    .child(div().w(px(90.)).child(editor.clone()))
-                    .child(div().size_4().bg(
-                        well.colour.map_or(gpui::transparent_black(), |[r, g, b]| {
-                            gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
-                        }),
-                    ))
+                    .child(crate::dialog::boxed(editor, cx).w(rems(5.)))
+                    .child(
+                        div()
+                            .size_4()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(border)
+                            .bg(well.colour.map_or(gpui::transparent_black(), |[r, g, b]| {
+                                gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
+                            })),
+                    )
             };
             controls = controls
                 .child(well("fg", "Foreground", true, &panel.fg, &self.fg, cx))
@@ -692,14 +709,16 @@ impl Render for StyleConfigurator {
                     h_flex()
                         .gap_2()
                         .child(Label::new("Font").size(LabelSize::Small))
-                        .child(div().w(px(200.)).child(self.font.clone())),
+                        .child(crate::dialog::boxed(&self.font, cx).flex_1().min_w_0()),
                 )
+                .child(Label::new("Font size").size(LabelSize::Small))
                 .child(
                     h_flex()
                         .flex_wrap()
                         .gap_1()
                         .children(FONT_SIZES.iter().enumerate().map(|(index, size)| {
                             Button::new(("size", index), if size.is_empty() { "-" } else { size })
+                                .size(ButtonSize::Compact)
                                 .toggle_state(panel.size == Some(index))
                                 .disabled(!panel.font_enabled)
                                 .on_click(
@@ -708,7 +727,7 @@ impl Render for StyleConfigurator {
                         })),
                 )
                 .child(
-                    h_flex().gap_2().children(
+                    h_flex().gap_2().flex_wrap().children(
                         [
                             ("bold", "Bold", FontStyle::Bold, panel.bold),
                             ("italic", "Italic", FontStyle::Italic, panel.italic),
@@ -756,55 +775,68 @@ impl Render for StyleConfigurator {
                 h_flex()
                     .gap_2()
                     .child(Label::new("User ext.").size(LabelSize::Small))
-                    .child(div().w(px(200.)).child(self.ext.clone())),
+                    .child(crate::dialog::boxed(&self.ext, cx).flex_1().min_w_0()),
             );
         }
-        v_flex()
-            .key_context("StyleConfigurator")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::cancel))
-            .elevation_3(cx)
-            .p_2()
-            .gap_2()
-            .w(px(860.))
-            .h(px(520.))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .id("lexers")
-                            .w(px(200.))
-                            .h_full()
-                            .overflow_y_scroll()
-                            .children(lexers),
-                    )
-                    .child(
-                        v_flex()
-                            .id("styles")
-                            .w(px(240.))
-                            .h_full()
-                            .overflow_y_scroll()
-                            .children(styles),
-                    )
-                    .child(controls),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("save", "Save & Close")
-                            .disabled(!self.can_save())
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel", "Cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                    ),
-            )
+        let list = |id, heading, items: Vec<ListItem>| {
+            v_flex()
+                .w(gpui::relative(0.24))
+                .h_full()
+                .flex_none()
+                .gap_1()
+                .child(Label::new(heading).size(LabelSize::Small))
+                .child(
+                    v_flex()
+                        .id(id)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(border)
+                        .bg(surface)
+                        .children(items),
+                )
+        };
+        crate::dialog::panel_frame(
+            "StyleConfigurator",
+            "Style Configurator",
+            gpui::size(px(860.), px(520.)),
+            window,
+            cx,
+        )
+        .debug_selector(|| "STYLE-CONFIGURATOR".into())
+        .track_focus(&self.focus)
+        .on_action(cx.listener(Self::cancel))
+        .child(
+            h_flex()
+                .gap_2()
+                .items_start()
+                .flex_1()
+                .min_h_0()
+                .child(list("lexers", "Language", lexers))
+                .child(list("styles", "Style", styles))
+                .child(controls.flex_1().min_w_0().h_full().overflow_y_scroll()),
+        )
+        .child(
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .flex_none()
+                .pt_2()
+                .border_t_1()
+                .border_color(border)
+                .child(
+                    Button::new("cancel", "Cancel")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                )
+                .child(
+                    Button::new("save", "Save & Close")
+                        .style(ButtonStyle::Filled)
+                        .disabled(!self.can_save())
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                ),
+        )
     }
 }
 
@@ -829,6 +861,27 @@ mod tests {
                 workspace.active_modal::<StyleConfigurator>(cx)
             })
             .expect("the dialog opens")
+    }
+
+    #[gpui::test]
+    async fn style_configurator_fits_a_compact_window(cx: &mut TestAppContext) {
+        let (_folder, path) = file("example.txt", "sample\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        open(window, &workspace, cx);
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let viewport = gpui::size(gpui::px(700.), gpui::px(500.));
+        cx.simulate_resize(viewport);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dialog = cx.debug_bounds("STYLE-CONFIGURATOR").expect("style dialog");
+        assert!(
+            dialog.left() >= gpui::px(0.) && dialog.right() <= viewport.width,
+            "{dialog:?}"
+        );
+        assert!(
+            dialog.top() >= gpui::px(0.) && dialog.bottom() <= viewport.height,
+            "{dialog:?}"
+        );
     }
 
     /// Picks C++'s INSTRUCTION WORD and gives it a colour, a keyword of its own and an extension,

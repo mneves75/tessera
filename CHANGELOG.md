@@ -7,6 +7,9 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 ## Unreleased
 
 - Every toolbar button uses an icon. Command names appear in tooltips and accessibility labels.
+- Preferences can switch between Light mode, Dark mode, and Follow macOS.
+- Style Configurator and Preferences fit smaller windows in Light and Dark Mode. Their content
+  scrolls while the actions stay visible.
 
 ## 0.4.0 — 2026-11-21
 

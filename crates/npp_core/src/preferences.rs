@@ -5,6 +5,7 @@
 
 use crate::formats::config;
 use crate::formats::native_lang::plain;
+use crate::theme::Appearance;
 
 /// What a control does to its field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -742,6 +743,13 @@ pub const PAGES: &[Page] = &[
 /// Tessera performs as the language list (L10N-SWITCH-1).
 pub const LOCALIZATION: u32 = 6123;
 
+/// Dark Mode's appearance radios (`preference.rc:183-185`), which set two fields together.
+pub const APPEARANCE_CHOICES: [(u32, &str, Appearance); 3] = [
+    (7131, "Light mode", Appearance::Light),
+    (7132, "Dark mode", Appearance::Dark),
+    (7133, "Follow macOS", Appearance::System),
+];
+
 /// One of the page's items Tessera does not perform, in the order of the localization file's
 /// `<Dialog><Preference><key>` (PREF-CTRL-2).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -762,6 +770,9 @@ pub fn rows(page: &Page, items: &[(u32, String)]) -> Vec<Row> {
     items
         .iter()
         .filter(|(id, _)| *id != LOCALIZATION && !page.controls.iter().any(|c| c.id == *id))
+        .filter(|(id, _)| {
+            page.key != "DarkMode" || !APPEARANCE_CHOICES.iter().any(|(radio, _, _)| radio == id)
+        })
         .map(|(id, name)| {
             let label = plain(name);
             let page_label = PAGE_LABELS
