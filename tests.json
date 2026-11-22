@@ -152,9 +152,44 @@
     "isolatedFixtureRemoved": true
   },
   "nativeVerification": {
-    "verdict": "blocked",
-    "blocker": "macOS refused the first targeted native input with screen_locked",
-    "attempt": {
+    "verdict": "fail",
+    "build": 1406,
+    "criteria": [
+      {
+        "name": "Appearance and compact layout",
+        "status": "fail",
+        "observed": "Light and Dark, readable Meadow hex fields, compact scrolling and footer controls passed. At 720 by 470 the C++ default and user keyword boxes collapsed."
+      },
+      {
+        "name": "Native Fonts",
+        "status": "pass",
+        "observed": "Courier New Bold Italic 18 previewed, persisted across launch and was restored after canceling a later preview."
+      },
+      {
+        "name": "Native Colors",
+        "status": "pass",
+        "observed": "Foreground BFE835 appeared in the live swatch and persisted in the style file and relaunched dialog."
+      },
+      {
+        "name": "Named theme persistence and pending changes",
+        "status": "pass"
+      },
+      {
+        "name": "Linked Preferences and C++ controls in a regular window",
+        "status": "pass"
+      },
+      {
+        "name": "Icon-only toolbar",
+        "status": "pass",
+        "observed": "All 32 icon controls had accessible names."
+      },
+      {
+        "name": "Normal and Extended dirty-buffer Find in Files",
+        "status": "pass",
+        "observed": "Both modes found the dirty text and listed path, excluded an empty sibling directory, and opened the dirty hit on double-click, as specified by SRCH-FINDER-1."
+      }
+    ],
+    "lockedAttempt": {
       "verifier": "GPT-6.2 Astra",
       "method": "Independent source-blind CUA Driver session with a fresh profile",
       "build": 1406,

@@ -89,12 +89,17 @@
   focused tests. Build 1406 from `c95cf9b6` passed all 17 checks in `./init.sh --app`, and the
   bundle passed strict signature verification. A fresh source-blind verifier captured the
   isolated app window, and macOS refused the first targeted input with `screen_locked`.
-  All seven native criteria remain blocked. The archived Swift source is identical to the
+  That first run blocked all seven native checks. The archived Swift source is identical to the
   version checked with build 1403. [Verification records](tests.json)
 - Independent CLI verification of signed build 1406 passed opening and reading a UTF-8 path
   with spaces, waiting for a document to close, and refusing closed-file reads and Save.
   The fixtures kept their content hashes and modification times. The CLI accepted a goto
   command and exposes no caret position for checking the resulting location.
+- The unlocked native run of signed build 1406 passed Fonts, Colors, named theme persistence,
+  linked Preferences, toolbar accessibility, and dirty-buffer search. Double-click reached the
+  dirty result in both modes, as Notepad++ opens results
+  (`FindReplaceDlg.cpp:583–597`). At 720 × 470, both C++ keyword boxes collapsed to horizontal
+  rules. Their regular-size layout showed the default list and the typed user keyword.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).
