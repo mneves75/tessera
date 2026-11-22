@@ -81,9 +81,10 @@
   existing behavior checks. No timing comparison has been run.
 - An independent verifier passed all four search criteria and reran the patched binary's 19
   focused tests. Build 1406 from `c95cf9b6` passed all 17 checks in `./init.sh --app`, and the
-  bundle passed strict signature verification. macOS was locked, blocking native verification
-  of this candidate. The archived Swift source is identical to the version checked with
-  build 1403. [Verification records](tests.json)
+  bundle passed strict signature verification. A fresh source-blind verifier captured the
+  isolated app window, and macOS refused the first targeted input with `screen_locked`.
+  All seven native criteria remain blocked. The archived Swift source is identical to the
+  version checked with build 1403. [Verification records](tests.json)
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).

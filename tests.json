@@ -129,7 +129,17 @@
   },
   "nativeVerification": {
     "verdict": "blocked",
-    "blocker": "macOS screen locked before native verification of build 1406",
+    "blocker": "macOS refused the first targeted native input with screen_locked",
+    "attempt": {
+      "verifier": "GPT-6.2 Astra",
+      "method": "Independent source-blind CUA Driver session with a fresh profile",
+      "build": 1406,
+      "windowCapture": "pass",
+      "accessibilityElementsReported": 0,
+      "inputStepsExecuted": 0,
+      "criteriaBlocked": 7,
+      "isolatedFixtureRemoved": true
+    },
     "lastNativeRun": {
       "artifact": {
         "version": "0.4.1",
