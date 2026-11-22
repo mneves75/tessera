@@ -1,7 +1,7 @@
 {
-  "commit": "5be2f591a3c1867d420c70618678077e2c4fb17d",
+  "commit": "c95cf9b6bef41dc75b19a8ef5024f8535e534556",
   "dirtyTree": false,
-  "ranAt": "2026-11-22T05:22:52Z",
+  "ranAt": "2026-11-22T05:56:57Z",
   "checks": [
     {
       "name": "fmt",
@@ -13,25 +13,25 @@
       "name": "clippy",
       "status": "pass",
       "seconds": 2,
-      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.10s"
+      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.05s"
     },
     {
       "name": "save-orderings",
       "status": "pass",
-      "seconds": 118,
+      "seconds": 15,
       "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"
     },
     {
       "name": "test",
       "status": "pass",
-      "seconds": 295,
+      "seconds": 314,
       "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
     },
     {
       "name": "release-build",
       "status": "pass",
-      "seconds": 397,
-      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 6m 36s"
+      "seconds": 276,
+      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 4m 35s"
     },
     {
       "name": "menu-table",
@@ -42,7 +42,7 @@
     {
       "name": "shortcut-table",
       "status": "pass",
-      "seconds": 1,
+      "seconds": 0,
       "last": "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
     },
     {
@@ -66,13 +66,13 @@
     {
       "name": "vendor-zed",
       "status": "pass",
-      "seconds": 11,
+      "seconds": 4,
       "last": "vendor/zed/workspace matches Zed v1.28.1 (e8bc16a) plus workspace.patch"
     },
     {
       "name": "vendor-zed-test",
       "status": "pass",
-      "seconds": 30,
+      "seconds": 22,
       "last": "OK"
     },
     {
@@ -84,7 +84,7 @@
     {
       "name": "scripts",
       "status": "pass",
-      "seconds": 2,
+      "seconds": 3,
       "last": "OK"
     },
     {
@@ -102,55 +102,82 @@
     {
       "name": "app",
       "status": "pass",
-      "seconds": 8,
-      "last": "Tessera.app assembled and passed its signature and bundle checks."
-    },
-    {
-      "name": "archive",
-      "status": "pass",
-      "seconds": 112,
-      "last": "diff-check             pass  "
+      "seconds": 13,
+      "last": "built /Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/appearance-0401/search-build/app/Tessera.app"
     }
   ],
   "artifact": {
     "version": "0.4.1",
-    "build": 1403,
-    "executableSha256": "3f8380a344be816b1c8d35493c093e2a7ee96d0a97c014c1d144bbf3c0064781"
+    "build": 1406,
+    "bundle": "/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/appearance-0401/search-build/app/Tessera.app",
+    "executableSha256": "d846b401ff1960d764117433095e2cd7296af3ac7a895d7b61a4d9382adcdc04",
+    "strictDeepSignature": "pass"
+  },
+  "searchVerification": {
+    "verdict": "pass",
+    "method": "Independent code review and direct patched test-binary execution",
+    "verifier": "GPT-6.2 Astra",
+    "criteriaPassed": 4,
+    "focusedTestsPassedBefore": 19,
+    "focusedTestsPassedAfter": 19,
+    "focusedTestsPassedIndependently": 19,
+    "testPruning": {
+      "scope": "find_in_files::tests::",
+      "removed": 0,
+      "rewritten": 0
+    }
   },
   "nativeVerification": {
     "verdict": "blocked",
-    "method": "Fresh source-blind GUI verification",
-    "blocker": "macOS screen locked during the recheck",
-    "criteria": [
-      {
-        "name": "Appearance and compact scrolling",
-        "status": "blocked",
-        "observed": "One Light and One Dark, Lilex 11, 9.37:1 contrast with Meadow, and compact footer and Preferences scrolling verified. Style properties scrolling pending."
+    "blocker": "macOS screen locked before native verification of build 1406",
+    "lastNativeRun": {
+      "artifact": {
+        "version": "0.4.1",
+        "build": 1403,
+        "executableSha256": "3f8380a344be816b1c8d35493c093e2a7ee96d0a97c014c1d144bbf3c0064781"
       },
-      {
-        "name": "Fonts, preview, save and cancel",
-        "status": "blocked",
-        "observed": "Native Fonts opened with Lilex 11. A change to 18 pt visibly enlarged the preview. Full Fonts selection, relaunch and cancellation pending."
-      },
-      {
-        "name": "Native color selection",
-        "status": "blocked",
-        "observed": "Foreground swatch and accessible name verified. AppKit Colors selection pending."
-      },
-      {
-        "name": "Named theme preview and persistence",
-        "status": "pass"
-      },
-      {
-        "name": "Linked Preferences and C++ style fields",
-        "status": "pass"
-      },
-      {
-        "name": "Icon-only toolbar",
-        "status": "pass"
+      "receiptCommit": "3df45b369d5b89cc68d214fb2871f89c25deb4aa",
+      "verification": {
+        "verdict": "blocked",
+        "method": "Fresh source-blind GUI verification",
+        "blocker": "macOS screen locked during the recheck",
+        "criteria": [
+          {
+            "name": "Appearance and compact scrolling",
+            "status": "blocked",
+            "observed": "One Light and One Dark, Lilex 11, 9.37:1 contrast with Meadow, and compact footer and Preferences scrolling verified. Style properties scrolling pending."
+          },
+          {
+            "name": "Fonts, preview, save and cancel",
+            "status": "blocked",
+            "observed": "Native Fonts opened with Lilex 11. A change to 18 pt visibly enlarged the preview. Full Fonts selection, relaunch and cancellation pending."
+          },
+          {
+            "name": "Native color selection",
+            "status": "blocked",
+            "observed": "Foreground swatch and accessible name verified. AppKit Colors selection pending."
+          },
+          {
+            "name": "Named theme preview and persistence",
+            "status": "pass"
+          },
+          {
+            "name": "Linked Preferences and C++ style fields",
+            "status": "pass"
+          },
+          {
+            "name": "Icon-only toolbar",
+            "status": "pass"
+          }
+        ],
+        "earlierBuild": 1401,
+        "earlierBuildNativeFontsAndColors": "pass"
       }
-    ],
-    "earlierBuild": 1401,
-    "earlierBuildNativeFontsAndColors": "pass"
+    }
+  },
+  "archivedSwiftVerification": {
+    "status": "pass",
+    "verifiedAtCommit": "5be2f591a3c1867d420c70618678077e2c4fb17d",
+    "archiveSourceUnchanged": true
   }
 }
