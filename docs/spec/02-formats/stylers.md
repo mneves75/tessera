@@ -515,10 +515,14 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   the macOS fallback. The factory Default Style explicitly names Zed's Lilex. Choosing
   Courier New or another family saves that name in the selected XML theme. Style Configurator
   previews the result immediately, including the Default Style's bold and italic.
+  Zed uses GPUI to browse font families. Tessera's AppKit Fonts panel gives access to the
+  family's faces and point sizes. [Zed font-family picker at v1.28.1](https://github.com/zed-industries/zed/blob/v1.28.1/crates/settings_ui/src/components/font_picker.rs#L9-L33).
 - STYLE-FONT-2. Point sizes are multiplied by 96/72 and rounded to the nearest integer: a Windows
   point is 1/72 inch at 96 pixels per inch, a macOS point is one pixel at 1x. The factory's
   11 pt appears at 15 px, and 10 pt appears at 13 px. A size change preserves the current View
   zoom offset.
+- [Mixed lexer font sizes](../../specs/mixed-style-metrics/spec.md) define the shared baseline,
+  styled caret geometry, and physical-line tab stops.
 - STYLE-TAB-1. The active tab's fill in the tab bar is the *Default Style* background of the
   current appearance, so the tab joins the editor (`archive/swift/docs/specs/ui-chrome/spec.md`, slice 2a).
 

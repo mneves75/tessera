@@ -46,6 +46,8 @@ python3 -I tools/gen_shortcuts.py [--check] # regenerates crates/npp_core/src/sh
 TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_is_current  # docs/spec/command-coverage.md
 ```
 
+`init.sh` prints the build-root path to the retained log when a check fails.
+
 ## Rules
 
 - **Crates.** `crates/npp_core` (Notepad++ behavior as data and pure functions), `crates/safe_save`

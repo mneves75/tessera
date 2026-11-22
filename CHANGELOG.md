@@ -20,8 +20,8 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   return. Its Transparency control adjusts the popup independently of the editor.
 - The default palette follows macOS with Zed's One Light and One Dark. Imported Notepad++ theme
   colors and explicit appearance choices still apply.
-- Lexer styles show their own font sizes. The editor uses the styled advances for caret
-  placement and word wrapping, with a common baseline across the document.
+- Lexer styles show their own font sizes on a shared baseline. Caret placement and wrapping
+  account for the styled advances. Mixed-size lines place tabs on the default font's pixel grid.
 - Normal and Extended Find in Files and Find in Projects search matching open buffers in the
   background, using the unsaved text from when Find All started.
 

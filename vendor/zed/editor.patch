@@ -1,5 +1,5 @@
 diff --git a/src/display_map.rs b/src/display_map.rs
-index f4e652c7..72aea4bf 100644
+index f4e652c7..1cefa1f5 100644
 --- a/src/display_map.rs
 +++ b/src/display_map.rs
 @@ -88,15 +88,18 @@ pub use crease_map::*;
@@ -281,17 +281,38 @@ index f4e652c7..72aea4bf 100644
      pub inlay_highlights: Option<&'a InlayHighlights>,
      pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
      pub styles: HighlightStyles,
-@@ -1416,6 +1553,7 @@ pub enum ChunkReplacement {
+@@ -1416,13 +1553,69 @@ pub enum ChunkReplacement {
  pub struct HighlightedChunk<'a> {
      pub text: &'a str,
      pub style: Option<HighlightStyle>,
 +    pub font: Option<HighlightFont>,
      pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
      pub is_tab: bool,
++    pub(crate) pixel_tab_width: Option<Pixels>,
++    pub(crate) measured_font_size: Option<Pixels>,
      pub is_inlay: bool,
-@@ -1423,6 +1561,28 @@ pub struct HighlightedChunk<'a> {
+     pub replacement: Option<ChunkReplacement>,
  }
  
++pub(crate) fn nearest_tab_edge(
++    tabs: &[Range<usize>],
++    index: usize,
++    x: Pixels,
++    x_for_index: impl Fn(usize) -> Pixels,
++) -> Option<usize> {
++    let tab = tabs.get(tabs.partition_point(|tab| tab.end <= index))?;
++    if !tab.contains(&index) {
++        return None;
++    }
++    let left = x_for_index(tab.start);
++    let right = x_for_index(tab.end);
++    Some(if x - left > right - x {
++        tab.end
++    } else {
++        tab.start
++    })
++}
++
  impl<'a> HighlightedChunk<'a> {
 +    pub(crate) fn text_run(&self, style: &TextStyle, len: usize) -> TextRun {
 +        let mut run = style.to_run(len);
@@ -301,10 +322,22 @@ index f4e652c7..72aea4bf 100644
 +        run
 +    }
 +
++    fn scale_at_size(&self, size: Pixels) -> f32 {
++        self.measured_font_size
++            .filter(|source| *source > Pixels::ZERO)
++            .map_or(1., |source| size / source)
++    }
++
++    pub(crate) fn tab_width(&self, base: Pixels) -> Option<Pixels> {
++        self.pixel_tab_width
++            .map(|width| width * self.scale_at_size(base))
++    }
++
 +    pub(crate) fn font_size(&self, base: Pixels) -> Pixels {
-+        self.font
-+            .as_ref()
-+            .map_or(base, |font| (base + font.size_delta).max(gpui::px(1.)))
++        let source = self.measured_font_size.unwrap_or(base);
++        self.font.as_ref().map_or(base, |font| {
++            (source + font.size_delta).max(gpui::px(1.)) * self.scale_at_size(base)
++        })
 +    }
 +
 +    pub(crate) fn push_run_size(&self, base: Pixels, run_index: usize, sizes: &mut Vec<Pixels>) {
@@ -318,15 +351,19 @@ index f4e652c7..72aea4bf 100644
      #[instrument(skip_all)]
      fn highlight_invisibles(
          self,
-@@ -1430,6 +1590,7 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1430,8 +1623,11 @@ impl<'a> HighlightedChunk<'a> {
      ) -> impl Iterator<Item = Self> + 'a {
          let mut text = self.text;
          let style = self.style;
 +        let font = self.font;
          let diagnostic_underline_severity = self.diagnostic_underline_severity;
          let is_tab = self.is_tab;
++        let pixel_tab_width = self.pixel_tab_width;
++        let measured_font_size = self.measured_font_size;
          let renderer = self.replacement;
-@@ -1443,7 +1604,9 @@ impl<'a> HighlightedChunk<'a> {
+         let is_inlay = self.is_inlay;
+         iter::from_fn(move || {
+@@ -1443,7 +1639,9 @@ impl<'a> HighlightedChunk<'a> {
                      continue;
                  }
                  let ch_end = offset + ch.len_utf8();
@@ -337,15 +374,18 @@ index f4e652c7..72aea4bf 100644
                      continue;
                  }
                  if offset > 0 {
-@@ -1452,6 +1615,7 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1452,18 +1650,22 @@ impl<'a> HighlightedChunk<'a> {
                      return Some(HighlightedChunk {
                          text: prefix,
                          style,
 +                        font: font.clone(),
                          diagnostic_underline_severity,
                          is_tab,
++                        pixel_tab_width,
++                        measured_font_size,
                          is_inlay,
-@@ -1460,10 +1624,11 @@ impl<'a> HighlightedChunk<'a> {
+                         replacement: renderer.clone(),
+                     });
                  }
                  let (invisible_text, suffix) = text.split_at(ch_end);
                  text = suffix;
@@ -359,23 +399,31 @@ index f4e652c7..72aea4bf 100644
                          thickness: px(1.),
                          wavy: false,
                      }),
-@@ -1477,6 +1642,7 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1477,8 +1679,11 @@ impl<'a> HighlightedChunk<'a> {
                  return Some(HighlightedChunk {
                      text: invisible_text,
                      style: Some(invisible_style),
 +                    font: font.clone(),
                      diagnostic_underline_severity: None,
                      is_tab: false,
++                    pixel_tab_width: None,
++                    measured_font_size,
                      is_inlay,
-@@ -1493,6 +1659,7 @@ impl<'a> HighlightedChunk<'a> {
+                     replacement: match replacement(ch) {
+                         Some(replacement) => {
+@@ -1493,8 +1698,11 @@ impl<'a> HighlightedChunk<'a> {
              Some(HighlightedChunk {
                  text: remainder,
                  style,
 +                font: font.clone(),
                  diagnostic_underline_severity,
                  is_tab,
++                pixel_tab_width,
++                measured_font_size,
                  is_inlay,
-@@ -1509,6 +1676,7 @@ pub struct DisplaySnapshot {
+                 replacement: renderer.clone(),
+             })
+@@ -1509,6 +1717,7 @@ pub struct DisplaySnapshot {
      pub crease_snapshot: CreaseSnapshot,
      block_snapshot: BlockSnapshot,
      text_highlights: TextHighlights,
@@ -383,7 +431,7 @@ index f4e652c7..72aea4bf 100644
      inlay_highlights: InlayHighlights,
      semantic_token_highlights: SemanticTokensHighlights,
      clip_at_line_ends: bool,
-@@ -1906,6 +2074,7 @@ impl DisplaySnapshot {
+@@ -1906,6 +2115,7 @@ impl DisplaySnapshot {
              self.masked,
              Highlights {
                  text_highlights: Some(&self.text_highlights),
@@ -391,15 +439,27 @@ index f4e652c7..72aea4bf 100644
                  inlay_highlights: Some(&self.inlay_highlights),
                  semantic_token_highlights: Some(&self.semantic_token_highlights),
                  styles: highlight_styles,
-@@ -2000,6 +2169,7 @@ impl DisplaySnapshot {
+@@ -1920,6 +2130,7 @@ impl DisplaySnapshot {
+         language_aware: LanguageAwareStyling,
+         editor_style: &'a EditorStyle,
+     ) -> impl Iterator<Item = HighlightedChunk<'a>> {
++        let measured_font_size = self.wrap_snapshot().measured_font_size();
+         self.chunks(
+             display_rows,
+             language_aware,
+@@ -2000,8 +2211,11 @@ impl DisplaySnapshot {
                  HighlightedChunk {
                      text: chunk.text,
                      style,
 +                    font: chunk.font,
                      diagnostic_underline_severity: diagnostic_severity,
                      is_tab: chunk.is_tab,
++                    pixel_tab_width: chunk.pixel_tab_width,
++                    measured_font_size,
                      is_inlay: chunk.is_inlay,
-@@ -2027,13 +2197,14 @@ impl DisplaySnapshot {
+                     replacement: chunk.renderer.map(ChunkReplacement::Renderer),
+                 }
+@@ -2027,13 +2241,14 @@ impl DisplaySnapshot {
                  diagnostics: true,
              },
              None,
@@ -415,27 +475,96 @@ index f4e652c7..72aea4bf 100644
              let chunk_len = chunk.text.len();
              if chunk_len == 0 {
                  continue;
-@@ -2072,7 +2243,9 @@ impl DisplaySnapshot {
+@@ -2061,6 +2276,15 @@ impl DisplaySnapshot {
+ 
+     #[instrument(skip_all)]
+     pub fn layout_row(
++        &self,
++        display_row: DisplayRow,
++        text_layout_details: &TextLayoutDetails,
++    ) -> Arc<LineLayout> {
++        self.layout_row_with_tabs(display_row, text_layout_details)
++            .0
++    }
++
++    fn layout_row_with_tabs(
+         &self,
+         display_row: DisplayRow,
+         TextLayoutDetails {
+@@ -2071,9 +2295,14 @@ impl DisplaySnapshot {
+             visible_rows: _,
              vertical_scroll_margin: _,
          }: &TextLayoutDetails,
-     ) -> Arc<LineLayout> {
+-    ) -> Arc<LineLayout> {
++    ) -> (Arc<LineLayout>, Vec<Range<usize>>) {
 +        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
          let mut runs = Vec::new();
 +        let mut sizes = Vec::new();
          let mut line = String::new();
++        let mut combined = None::<LineLayout>;
++        let mixed_sizes = self.wrap_snapshot().lexer_metrics.is_some();
++        let mut tabs = Vec::new();
  
          let range = display_row..display_row.next_row();
-@@ -2092,7 +2265,8 @@ impl DisplaySnapshot {
+         for chunk in self.highlighted_chunks(
+@@ -2084,15 +2313,53 @@ impl DisplaySnapshot {
+             },
+             editor_style,
+         ) {
+-            line.push_str(chunk.text);
+-
+             let text_style = if let Some(style) = chunk.style {
+                 Cow::Owned(editor_style.text.clone().highlight(style))
+             } else {
                  Cow::Borrowed(&editor_style.text)
              };
  
 -            runs.push(text_style.to_run(chunk.text.len()))
-+            chunk.push_run_size(font_size, runs.len(), &mut sizes);
-+            runs.push(chunk.text_run(&text_style, chunk.text.len()))
++            let label = match &chunk.replacement {
++                Some(ChunkReplacement::Str(label)) if mixed_sizes => Some(label.as_ref()),
++                _ => None,
++            };
++            let tab_width = chunk.tab_width(font_size);
++            let tab = tab_width.map(|_| chunk.text);
++            if let Some(visual_text) = tab.or(label) {
++                let layout = combined.get_or_insert_with(|| LineLayout {
++                    font_size,
++                    ..Default::default()
++                });
++                if !line.is_empty() {
++                    layout.append(
++                        &text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None),
++                    );
++                    line.clear();
++                    runs.clear();
++                    sizes.clear();
++                }
++                let run = chunk.text_run(&text_style, visual_text.len());
++                let size = chunk.font_size(font_size);
++                let visual =
++                    text_system.layout_line_with_sizes(visual_text, size, &[run], &[], None);
++                let section = if let Some(tab_width) = tab_width {
++                    tabs.push(layout.len..layout.len + chunk.text.len());
++                    visual.with_tab_width(tab_width)
++                } else {
++                    let mut label = visual.with_len(chunk.text.len());
++                    // The label replaces one source character. Its individual
++                    // glyph offsets are not positions in the editor's text.
++                    for glyph in label.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
++                        glyph.index = 0;
++                    }
++                    label
++                };
++                layout.append(&section);
++            } else {
++                line.push_str(chunk.text);
++                chunk.push_run_size(font_size, runs.len(), &mut sizes);
++                runs.push(chunk.text_run(&text_style, chunk.text.len()));
++            }
          }
  
          if line.ends_with('\n') {
-@@ -2101,12 +2275,12 @@ impl DisplaySnapshot {
+@@ -2101,12 +2368,18 @@ impl DisplaySnapshot {
                  last_run.len -= 1;
                  if last_run.len == 0 {
                      runs.pop();
@@ -446,18 +575,46 @@ index f4e652c7..72aea4bf 100644
  
 -        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
 -        text_system.layout_line(&line, font_size, &runs, None)
-+        text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None)
++        let remainder = text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None);
++        if let Some(mut layout) = combined {
++            layout.append(&remainder);
++            (Arc::new(layout), tabs)
++        } else {
++            (remainder, tabs)
++        }
      }
  
      pub fn x_for_display_point(
-@@ -4872,6 +5046,7 @@ pub mod tests {
+@@ -2124,8 +2397,15 @@ impl DisplaySnapshot {
+         x: Pixels,
+         details: &TextLayoutDetails,
+     ) -> u32 {
+-        let layout_line = self.layout_row(display_row, details);
+-        layout_line.closest_index_for_x(x) as u32
++        let (layout, tabs) = self.layout_row_with_tabs(display_row, details);
++        let tab_edge = if tabs.is_empty() {
++            None
++        } else {
++            layout
++                .index_for_x(x)
++                .and_then(|index| nearest_tab_edge(&tabs, index, x, |i| layout.x_for_index(i)))
++        };
++        tab_edge.unwrap_or_else(|| layout.closest_index_for_x(x)) as u32
+     }
+ 
+     #[instrument(skip_all)]
+@@ -4872,8 +5152,11 @@ pub mod tests {
          let chunk = HighlightedChunk {
              text: pilot_emoji,
              style: None,
 +            font: None,
              diagnostic_underline_severity: None,
              is_tab: false,
++            pixel_tab_width: None,
++            measured_font_size: None,
              is_inlay: false,
+             replacement: None,
+         };
 diff --git a/src/display_map/custom_highlights.rs b/src/display_map/custom_highlights.rs
 index 828d86ed..2715b44b 100644
 --- a/src/display_map/custom_highlights.rs
@@ -544,7 +701,7 @@ index 828d86ed..2715b44b 100644
              let chars_bitmap = chunk.chars;
              let tabs_bitmap = chunk.tabs;
 diff --git a/src/display_map/fold_map.rs b/src/display_map/fold_map.rs
-index 32a810d6..a6f62212 100644
+index 32a810d6..973f4c27 100644
 --- a/src/display_map/fold_map.rs
 +++ b/src/display_map/fold_map.rs
 @@ -1494,6 +1494,7 @@ pub struct Chunk<'a> {
@@ -555,7 +712,15 @@ index 32a810d6..a6f62212 100644
      /// The severity of diagnostic associated with this chunk, if any.
      pub diagnostic_severity: Option<lsp::DiagnosticSeverity>,
      /// Whether this chunk of text is marked as unnecessary.
-@@ -1693,6 +1694,7 @@ impl<'a> Iterator for FoldChunks<'a> {
+@@ -1502,6 +1503,7 @@ pub struct Chunk<'a> {
+     pub underline: bool,
+     /// Whether this chunk of text was originally a tab character.
+     pub is_tab: bool,
++    pub pixel_tab_width: Option<Pixels>,
+     /// Whether this chunk of text was originally a tab character.
+     pub is_inlay: bool,
+     /// An optional recipe for how the chunk should be presented.
+@@ -1693,9 +1695,11 @@ impl<'a> Iterator for FoldChunks<'a> {
                  newlines: chunk.newlines,
                  syntax_highlight_id: chunk.syntax_highlight_id,
                  highlight_style: chunk.highlight_style,
@@ -563,6 +728,10 @@ index 32a810d6..a6f62212 100644
                  diagnostic_severity: chunk.diagnostic_severity,
                  is_unnecessary: chunk.is_unnecessary,
                  is_tab: chunk.is_tab,
++                pixel_tab_width: None,
+                 is_inlay: chunk.is_inlay,
+                 underline: chunk.underline,
+                 renderer: inlay_chunk.renderer,
 diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
 index 39b941fc..f092ec1c 100644
 --- a/src/display_map/inlay_map.rs
@@ -838,7 +1007,7 @@ index 23fe79bc..e9d47602 100644
 -const DEL: char = '␡';
 +const DEL: &str = "␡";
 diff --git a/src/display_map/wrap_map.rs b/src/display_map/wrap_map.rs
-index b7501acd..85d5c382 100644
+index b7501acd..82840484 100644
 --- a/src/display_map/wrap_map.rs
 +++ b/src/display_map/wrap_map.rs
 @@ -1,5 +1,5 @@
@@ -859,7 +1028,16 @@ index b7501acd..85d5c382 100644
  };
  use language::{LanguageAwareStyling, Point, language_settings::SoftWrapIndent};
  use multi_buffer::RowInfo;
-@@ -51,11 +51,13 @@ pub struct WrapMap {
+@@ -34,6 +34,8 @@ pub type WrapPatch = text::Patch<WrapRow>;
+ pub struct WrapRow(pub u32);
+ 
+ const WRAP_YIELD_ROW_INTERVAL: usize = 100;
++const MAX_SHAPED_ROW_BYTES: usize = 16 * 1024;
++const MAX_SCALAR_WIDTHS: usize = 4096;
+ 
+ impl_for_row_types! {
+     WrapRow => RowDelta
+@@ -51,12 +53,15 @@ pub struct WrapMap {
      soft_wrap_indent: SoftWrapIndent,
      background_task: Option<Task<()>>,
      font_with_size: (Font, Pixels),
@@ -871,16 +1049,82 @@ index b7501acd..85d5c382 100644
      pub(super) tab_snapshot: TabSnapshot,
 +    pub(super) lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
      transforms: SumTree<Transform>,
++    tab_advances: Option<MeasuredTabs>,
      interpolated: bool,
  }
-@@ -91,33 +93,93 @@ pub struct WrapPoint(pub Point);
  
+@@ -89,35 +94,168 @@ impl TransformSummary {
+ #[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialOrd, PartialEq)]
+ pub struct WrapPoint(pub Point);
+ 
++#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
++struct TabRowCount(u32);
++
++impl sum_tree::ContextLessSummary for TabRowCount {
++    fn zero() -> Self {
++        Self(0)
++    }
++
++    fn add_summary(&mut self, summary: &Self) {
++        self.0 += summary.0;
++    }
++}
++
++#[derive(Clone)]
++struct MeasuredTabs {
++    rows: SumTree<MeasuredTabRow>,
++    font_size: Pixels,
++}
++
++#[derive(Clone, Default)]
++struct MeasuredTabRow(Option<Arc<[(u32, Pixels)]>>);
++
++impl sum_tree::Item for MeasuredTabRow {
++    type Summary = TabRowCount;
++
++    fn summary(&self, (): ()) -> Self::Summary {
++        TabRowCount(1)
++    }
++}
++
++struct RowEdit {
++    old_rows: Range<u32>,
++    new_rows: Range<u32>,
++}
++
++fn edited_rows(tab_edits: &[TabEdit]) -> Vec<RowEdit> {
++    let mut edits = tab_edits.iter().peekable();
++    let mut rows = Vec::with_capacity(tab_edits.len());
++    while let Some(edit) = edits.next() {
++        let mut row = RowEdit {
++            old_rows: edit.old.start.row()..edit.old.end.row() + 1,
++            new_rows: edit.new.start.row()..edit.new.end.row() + 1,
++        };
++        while let Some(next) = edits.next_if(|next| next.old.start.row() <= row.old_rows.end) {
++            row.old_rows.end = row.old_rows.end.max(next.old.end.row() + 1);
++            row.new_rows.end = row.new_rows.end.max(next.new.end.row() + 1);
++        }
++        rows.push(row);
++    }
++    rows
++}
++
++type ScalarWidthKey = (FontId, Pixels, char);
++
++#[derive(Default)]
++struct ScalarWidthCache {
++    widths: HashMap<ScalarWidthKey, Pixels>,
++    last_overflow: Option<(ScalarWidthKey, Pixels)>,
++}
++
  struct LineFragmentBuilder {
      text_system: Arc<TextSystem>,
 +    font: Font,
      font_id: FontId,
      font_size: Pixels,
 -    cached_replacement_widths: HashMap<char, Pixels>,
++    space_width: Option<Pixels>,
++    cached_scalar_widths: ScalarWidthCache,
 +    cached_replacement_widths: HashMap<(&'static str, FontId, Pixels), Pixels>,
 +    lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
 +    fragment_fonts: Vec<(FontId, Pixels)>,
@@ -900,6 +1144,8 @@ index b7501acd..85d5c382 100644
 +            font: font.clone(),
              font_id,
              font_size,
++            space_width: None,
++            cached_scalar_widths: ScalarWidthCache::default(),
              cached_replacement_widths: HashMap::default(),
 +            lexer_metrics,
 +            fragment_fonts: Vec::new(),
@@ -937,7 +1183,16 @@ index b7501acd..85d5c382 100644
 +            base
 +        };
 +        let start = fragments.len();
-+        if let Some(width) = element_width {
++        if chunk.is_tab
++            && !chunk.is_inlay
++            && chunk.renderer.is_none()
++            && self.lexer_metrics.is_some()
++        {
++            fragments.push(LineFragment::Tab {
++                width: Pixels::ZERO,
++                len_utf8: text.len(),
++            });
++        } else if let Some(width) = element_width {
 +            fragments.push(LineFragment::element(width, text.len()));
 +        } else {
 +            self.push_fragments(fragments, text, metrics);
@@ -972,7 +1227,7 @@ index b7501acd..85d5c382 100644
                  continue;
              };
              if prefix_start < offset {
-@@ -131,17 +193,128 @@ impl LineFragmentBuilder {
+@@ -131,17 +269,266 @@ impl LineFragmentBuilder {
          }
      }
  
@@ -987,7 +1242,7 @@ index b7501acd..85d5c382 100644
              .or_insert_with(|| {
 -                self.text_system
 -                    .layout_width(self.font_id, self.font_size, replacement_char)
-+                if (font_id, size) == (self.font_id, self.font_size) {
++                if self.lexer_metrics.is_none() {
 +                    replacement_text
 +                        .chars()
 +                        .map(|c| self.text_system.layout_width(font_id, size, c))
@@ -1005,27 +1260,46 @@ index b7501acd..85d5c382 100644
          Some(width)
      }
 +
-+    fn measure_line(&self, line: &str, fragments: &[LineFragment], advances: &mut Vec<Pixels>) {
++    fn measure_line(
++        &mut self,
++        line: &str,
++        fragments: &mut [LineFragment],
++        tab_size: NonZeroU32,
++        advances: &mut Vec<Pixels>,
++    ) -> MeasuredTabRow {
 +        advances.clear();
 +        if !self
 +            .fragment_fonts
 +            .iter()
-+            .zip(fragments)
-+            .any(|(&font, fragment)| {
-+                matches!(fragment, LineFragment::Text { text } if !text.is_empty())
-+                    && font != (self.font_id, self.font_size)
++            .zip(&*fragments)
++            .any(|(&font, fragment)| match fragment {
++                LineFragment::Text { text } => {
++                    !text.is_empty() && font != (self.font_id, self.font_size)
++                }
++                LineFragment::Tab { .. } => true,
++                LineFragment::Element { .. } => false,
 +            })
 +        {
-+            return;
++            return MeasuredTabRow::default();
 +        }
 +
++        let space = *self.space_width.get_or_insert_with(|| {
++            self.text_system
++                .layout_width(self.font_id, self.font_size, ' ')
++        });
++        let grid = space * tab_size.get() as f32;
++        if line.len() > MAX_SHAPED_ROW_BYTES {
++            return self.measure_long_row_tabs(fragments, grid);
++        }
 +        advances.resize(line.len(), Pixels::ZERO);
++        let mut x = Pixels::ZERO;
 +        let mut start = 0;
 +        let mut end = 0;
 +        let mut runs = Vec::<FontRun>::new();
 +        let mut sizes = Vec::new();
-+        for (fragment, &(font_id, size)) in fragments.iter().zip(&self.fragment_fonts) {
-+            match fragment {
++        let mut tabs = Vec::new();
++        for (fragment, &(font_id, size)) in fragments.iter_mut().zip(&self.fragment_fonts) {
++            let (width, len, is_tab) = match fragment {
 +                LineFragment::Text { text } => {
 +                    let len = text.trim_end_matches('\n').len();
 +                    if len == 0 {
@@ -1041,17 +1315,94 @@ index b7501acd..85d5c382 100644
 +                        sizes.push(size);
 +                    }
 +                    end += len;
++                    continue;
 +                }
-+                LineFragment::Element { len_utf8, .. } => {
-+                    self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
-+                    runs.clear();
-+                    sizes.clear();
-+                    end += len_utf8;
-+                    start = end;
++                LineFragment::Element { width, len_utf8 } => (width, *len_utf8, false),
++                LineFragment::Tab { width, len_utf8 } => (width, *len_utf8, true),
++            };
++
++            x += self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
++            if is_tab {
++                *width = tab_advance(x, grid);
++                tabs.push((end as u32, *width));
++            }
++            x += *width;
++            runs.clear();
++            sizes.clear();
++            end += len;
++            start = end;
++        }
++        self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
++        MeasuredTabRow((!tabs.is_empty()).then(|| tabs.into()))
++    }
++
++    fn measure_long_row_tabs(
++        &mut self,
++        fragments: &mut [LineFragment],
++        grid: Pixels,
++    ) -> MeasuredTabRow {
++        let Some(last_tab) = fragments
++            .iter()
++            .rposition(|fragment| matches!(fragment, LineFragment::Tab { .. }))
++        else {
++            return MeasuredTabRow::default();
++        };
++        let mut tabs = Vec::new();
++        let mut x = Pixels::ZERO;
++        let mut column = 0;
++        for (fragment, &font) in fragments[..=last_tab].iter_mut().zip(&self.fragment_fonts) {
++            match fragment {
++                LineFragment::Text { text } => {
++                    x += text
++                        .chars()
++                        .map(|ch| {
++                            scalar_width(
++                                &self.text_system,
++                                &mut self.cached_scalar_widths,
++                                font,
++                                ch,
++                            )
++                        })
++                        .sum::<Pixels>();
++                    column += text.len();
++                }
++                LineFragment::Element { width, len_utf8 } => {
++                    x += *width;
++                    column += *len_utf8;
++                }
++                LineFragment::Tab { width, len_utf8 } => {
++                    *width = tab_advance(x, grid);
++                    tabs.push((column as u32, *width));
++                    x += *width;
++                    column += *len_utf8;
 +                }
 +            }
 +        }
-+        self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
++        MeasuredTabRow(Some(tabs.into()))
++    }
++
++    fn scalar_advances<'a>(
++        &'a mut self,
++        fragments: &'a [LineFragment],
++    ) -> impl FnMut(usize, char) -> Option<Pixels> + 'a {
++        let mut font = (self.font_id, self.font_size);
++        let mut end = 0;
++        let mut fragments = fragments.iter().zip(&self.fragment_fonts);
++        let text_system = &self.text_system;
++        let cache = &mut self.cached_scalar_widths;
++        move |offset, ch| {
++            while offset >= end {
++                let (fragment, &next_font) = fragments.next()?;
++                end += match fragment {
++                    LineFragment::Text { text } => text.len(),
++                    LineFragment::Element { len_utf8, .. } | LineFragment::Tab { len_utf8, .. } => {
++                        *len_utf8
++                    }
++                };
++                font = next_font;
++            }
++            Some(scalar_width(text_system, cache, font, ch))
++        }
 +    }
 +
 +    fn measure_text(
@@ -1060,9 +1411,9 @@ index b7501acd..85d5c382 100644
 +        runs: &[FontRun],
 +        sizes: &[Pixels],
 +        advances: &mut [Pixels],
-+    ) {
++    ) -> Pixels {
 +        if text.is_empty() {
-+            return;
++            return Pixels::ZERO;
 +        }
 +        let layout = self
 +            .text_system
@@ -1089,24 +1440,66 @@ index b7501acd..85d5c382 100644
 +                previous = (index, x);
 +                true
 +            });
-+        if usable && layout.width >= previous.1 && f32::from(layout.width).is_finite() {
++        let valid_width = f32::from(layout.width).is_finite() && layout.width >= Pixels::ZERO;
++        if usable && valid_width && layout.width >= previous.1 {
 +            advances[previous.0] = layout.width - previous.1;
-+            return;
++            return layout.width;
 +        }
 +
 +        let mut offset = 0;
++        let mut width = Pixels::ZERO;
 +        for (run, &size) in runs.iter().zip(sizes) {
 +            let end = offset + run.len;
 +            for (index, c) in text[offset..end].char_indices() {
-+                advances[offset + index] = self.text_system.layout_width(run.font_id, size, c);
++                let advance = self.text_system.layout_width(run.font_id, size, c);
++                advances[offset + index] = advance;
++                width += advance;
 +            }
 +            offset = end;
 +        }
++        // Tab stops need the native segment total even when its glyph order
++        // cannot provide logical per-character wrapping advances.
++        if valid_width { layout.width } else { width }
++    }
++}
++
++fn scalar_width(
++    text_system: &TextSystem,
++    cache: &mut ScalarWidthCache,
++    (font, size): (FontId, Pixels),
++    ch: char,
++) -> Pixels {
++    let key = (font, size, ch);
++    if let Some(&width) = cache.widths.get(&key) {
++        return width;
++    }
++    if let Some((recent, width)) = cache.last_overflow
++        && recent == key
++    {
++        return width;
++    }
++    let width = text_system.layout_width(font, size, ch);
++    if cache.widths.len() < MAX_SCALAR_WIDTHS {
++        cache.widths.insert(key, width);
++    } else {
++        cache.last_overflow = Some((key, width));
++    }
++    width
++}
++
++fn tab_advance(x: Pixels, grid: Pixels) -> Pixels {
++    // Scintilla adds two pixels before choosing the next stop.
++    if grid > Pixels::ZERO && f32::from(grid).is_finite() && f32::from(x).is_finite() {
++        let current = f64::from(f32::from(x));
++        let grid = f64::from(f32::from(grid));
++        px((grid * (((current + 2.) / grid).floor() + 1.) - current) as f32)
++    } else {
++        Pixels::ZERO
 +    }
  }
  
  pub struct WrapChunks<'a> {
-@@ -198,6 +371,7 @@ impl WrapMap {
+@@ -198,6 +585,7 @@ impl WrapMap {
                  edits_since_sync: Default::default(),
                  snapshot: WrapSnapshot::new(tab_snapshot),
                  background_task: None,
@@ -1114,7 +1507,40 @@ index b7501acd..85d5c382 100644
              };
              this.set_wrap_width(wrap_width, cx);
              mem::take(&mut this.edits_since_sync);
-@@ -282,6 +456,28 @@ impl WrapMap {
+@@ -208,7 +596,11 @@ impl WrapMap {
+     }
+ 
+     pub fn is_rewrapping(&self) -> bool {
+-        self.background_task.is_some() || (self.wrap_width.is_some() && self.snapshot.interpolated)
++        self.background_task.is_some() || (self.measures_rows() && self.snapshot.interpolated)
++    }
++
++    fn measures_rows(&self) -> bool {
++        self.wrap_width.is_some() || self.lexer_metrics.is_some()
+     }
+ 
+     #[ztracing::instrument(skip_all)]
+@@ -218,7 +610,7 @@ impl WrapMap {
+         edits: Vec<TabEdit>,
+         cx: &mut Context<Self>,
+     ) -> (WrapSnapshot, WrapPatch) {
+-        if self.wrap_width.is_some() {
++        if self.measures_rows() {
+             self.pending_edits.push_back((tab_snapshot, edits));
+             self.flush_edits(cx);
+         } else {
+@@ -229,9 +621,7 @@ impl WrapMap {
+         }
+ 
+         debug_assert!(
+-            self.background_task.is_some()
+-                || self.wrap_width.is_none()
+-                || !self.snapshot.interpolated,
++            self.background_task.is_some() || !self.measures_rows() || !self.snapshot.interpolated,
+             "an interpolated snapshot must always have a background task rewrapping it, \
+              otherwise is_rewrapping never settles and frozen scrollbar ranges leak"
+         );
+@@ -282,19 +672,42 @@ impl WrapMap {
          indent_adjustment_for(self.soft_wrap_indent, tab_size)
      }
  
@@ -1129,11 +1555,7 @@ index b7501acd..85d5c382 100644
 +            _ => {}
 +        }
 +        self.lexer_metrics = metrics;
-+        if self.wrap_width.is_some() {
-+            self.rewrap(cx);
-+        } else {
-+            self.snapshot.lexer_metrics = self.lexer_metrics.clone();
-+        }
++        self.rewrap(cx);
 +    }
 +
 +    pub(super) fn published_lexer_styles(&self) -> Option<&LexerStyleSnapshot> {
@@ -1143,7 +1565,13 @@ index b7501acd..85d5c382 100644
      #[ztracing::instrument(skip_all)]
      fn rewrap(&mut self, cx: &mut Context<Self>) {
          self.background_task.take();
-@@ -293,8 +489,12 @@ impl WrapMap {
+         self.interpolated_edits.clear();
+         self.pending_edits.clear();
+ 
+-        if let Some(wrap_width) = self.wrap_width {
++        if self.measures_rows() {
++            let wrap_width = self.wrap_width;
+             let mut new_snapshot = self.snapshot.clone();
  
              let text_system = cx.text_system();
              let (font, font_size) = self.font_with_size.clone();
@@ -1158,15 +1586,25 @@ index b7501acd..85d5c382 100644
              let mut line_wrapper = text_system.line_wrapper(font, font_size);
              let tab_snapshot = new_snapshot.tab_snapshot.clone();
              let total_rows = tab_snapshot.max_point().row() as usize + 1;
-@@ -358,6 +558,7 @@ impl WrapMap {
+@@ -358,6 +771,8 @@ impl WrapMap {
                  }
              }
          } else {
 +            self.snapshot.lexer_metrics = self.lexer_metrics.clone();
++            self.snapshot.tab_advances = None;
              let old_rows = self.snapshot.transforms.summary().output.lines.row + 1;
              self.snapshot.transforms = SumTree::default();
              let summary = self.snapshot.tab_snapshot.text_summary();
-@@ -400,8 +601,12 @@ impl WrapMap {
+@@ -393,15 +808,18 @@ impl WrapMap {
+             return;
+         }
+ 
+-        if let Some(wrap_width) = self.wrap_width
+-            && self.background_task.is_none()
+-        {
++        if self.measures_rows() && self.background_task.is_none() {
++            let wrap_width = self.wrap_width;
+             let pending_edits = self.pending_edits.clone();
              let mut snapshot = self.snapshot.clone();
              let text_system = cx.text_system().clone();
              let (font, font_size) = self.font_with_size.clone();
@@ -1181,15 +1619,56 @@ index b7501acd..85d5c382 100644
              let mut line_wrapper = text_system.line_wrapper(font, font_size);
  
              let update_passes = pending_edits.len();
-@@ -505,6 +710,7 @@ impl WrapSnapshot {
+@@ -505,12 +923,48 @@ impl WrapSnapshot {
          Self {
              transforms,
              tab_snapshot,
 +            lexer_metrics: None,
++            tab_advances: None,
              interpolated: true,
          }
      }
-@@ -568,11 +774,13 @@ impl WrapSnapshot {
+ 
++    pub(super) fn measured_font_size(&self) -> Option<Pixels> {
++        self.tab_advances.as_ref().map(|tabs| tabs.font_size)
++    }
++
+     #[ztracing::instrument(skip_all)]
+     fn interpolate(&mut self, new_tab_snapshot: TabSnapshot, tab_edits: &[TabEdit]) -> WrapPatch {
++        let mut whole_row_edits = Vec::new();
++        let tab_advances = self.tab_advances.as_ref().map(|old_tabs| {
++            let mut cursor = old_tabs.rows.cursor::<TabRowCount>(());
++            let mut tabs = SumTree::default();
++            for edit in edited_rows(tab_edits) {
++                // A change before a tab can move every later tab on that physical row.
++                whole_row_edits.push(TabEdit {
++                    old: TabPoint::new(edit.old_rows.start, 0)
++                        ..TabPoint::new(edit.old_rows.end, 0).min(self.tab_snapshot.max_point()),
++                    new: TabPoint::new(edit.new_rows.start, 0)
++                        ..TabPoint::new(edit.new_rows.end, 0).min(new_tab_snapshot.max_point()),
++                });
++                tabs.append(
++                    cursor.slice(&TabRowCount(edit.old_rows.start), Bias::Right),
++                    (),
++                );
++                cursor.seek_forward(&TabRowCount(edit.old_rows.end), Bias::Right);
++                tabs.extend(edit.new_rows.map(|_| MeasuredTabRow::default()), ());
++            }
++            tabs.append(cursor.suffix(), ());
++            MeasuredTabs {
++                rows: tabs,
++                font_size: old_tabs.font_size,
++            }
++        });
++        let tab_edits = if tab_advances.is_some() {
++            whole_row_edits.as_slice()
++        } else {
++            tab_edits
++        };
+         let mut new_transforms;
+         if tab_edits.is_empty() {
+             new_transforms = self.transforms.clone();
+@@ -568,11 +1022,14 @@ impl WrapSnapshot {
              }
          }
  
@@ -1200,18 +1679,75 @@ index b7501acd..85d5c382 100644
                  tab_snapshot: new_tab_snapshot,
                  transforms: new_transforms,
 +                lexer_metrics,
++                tab_advances,
                  interpolated: true,
              },
          );
-@@ -620,6 +828,7 @@ impl WrapSnapshot {
-         }
- 
+@@ -585,41 +1042,19 @@ impl WrapSnapshot {
+         &mut self,
+         new_tab_snapshot: TabSnapshot,
+         tab_edits: &[TabEdit],
+-        wrap_width: Pixels,
++        wrap_width: Option<Pixels>,
+         indent_adjustment: IndentAdjustment,
+         line_wrapper: &mut LineWrapper,
+         fragment_builder: &mut LineFragmentBuilder,
+     ) -> WrapPatch {
+-        #[derive(Debug)]
+-        struct RowEdit {
+-            old_rows: Range<u32>,
+-            new_rows: Range<u32>,
+-        }
+-
+-        let mut tab_edits_iter = tab_edits.iter().peekable();
+-        let mut row_edits = Vec::with_capacity(tab_edits.len());
+-        while let Some(edit) = tab_edits_iter.next() {
+-            let mut row_edit = RowEdit {
+-                old_rows: edit.old.start.row()..edit.old.end.row() + 1,
+-                new_rows: edit.new.start.row()..edit.new.end.row() + 1,
+-            };
+-
+-            while let Some(next_edit) = tab_edits_iter.peek() {
+-                if next_edit.old.start.row() <= row_edit.old_rows.end {
+-                    row_edit.old_rows.end =
+-                        cmp::max(row_edit.old_rows.end, next_edit.old.end.row() + 1);
+-                    row_edit.new_rows.end =
+-                        cmp::max(row_edit.new_rows.end, next_edit.new.end.row() + 1);
+-                    tab_edits_iter.next();
+-                } else {
+-                    break;
+-                }
+-            }
+-
+-            row_edits.push(row_edit);
+-        }
+-
++        let row_edits = edited_rows(tab_edits);
          let mut new_transforms;
 +        let lexer_metrics = fragment_builder.lexer_metrics.clone();
++        let mut tab_advances = lexer_metrics.as_ref().map(|_| SumTree::default());
++        let mut old_tab_rows = self
++            .tab_advances
++            .as_ref()
++            .map(|tabs| tabs.rows.cursor::<TabRowCount>(()));
          if row_edits.is_empty() {
              new_transforms = self.transforms.clone();
          } else {
-@@ -642,21 +851,34 @@ impl WrapSnapshot {
+@@ -632,6 +1067,13 @@ impl WrapSnapshot {
+             );
+ 
+             while let Some(edit) = row_edits.next() {
++                if let Some((new, old)) = tab_advances.as_mut().zip(old_tab_rows.as_mut()) {
++                    new.append(
++                        old.slice(&TabRowCount(edit.old_rows.start), Bias::Right),
++                        (),
++                    );
++                    old.seek_forward(&TabRowCount(edit.old_rows.end), Bias::Right);
++                }
+                 if edit.new_rows.start > new_transforms.summary().input.lines.row {
+                     let summary = new_tab_snapshot.text_summary_for_range(
+                         TabPoint(new_transforms.summary().input.lines)
+@@ -642,21 +1084,34 @@ impl WrapSnapshot {
  
                  let mut line = String::new();
                  let mut line_fragments = Vec::new();
@@ -1249,7 +1785,7 @@ index b7501acd..85d5c382 100644
                              line.push_str(prefix);
                              remaining = Some(Chunk {
                                  text: suffix,
-@@ -664,14 +886,13 @@ impl WrapSnapshot {
+@@ -664,30 +1119,48 @@ impl WrapSnapshot {
                              });
                              break;
                          } else {
@@ -1271,25 +1807,52 @@ index b7501acd..85d5c382 100644
                              line.push_str(chunk.text);
                          }
                      }
-@@ -680,10 +901,14 @@ impl WrapSnapshot {
-                         break;
-                     }
  
-+                    fragment_builder.measure_line(&line, &line_fragments, &mut advances);
+-                    if line.is_empty() {
+-                        break;
++                    let content = line.strip_suffix('\n').unwrap_or(line.as_str());
++                    let tabs = fragment_builder.measure_line(
++                        content,
++                        &mut line_fragments,
++                        new_tab_snapshot.tab_size,
++                        &mut advances,
++                    );
++                    if let Some(rows) = &mut tab_advances {
++                        rows.push(tabs, ());
+                     }
+-
                      let mut prev_boundary_ix = 0;
 -                    for boundary in
 -                        line_wrapper.wrap_line(&line_fragments, wrap_width, indent_adjustment)
 -                    {
-+                    for boundary in line_wrapper.wrap_line_with_advances(
-+                        &line_fragments,
-+                        wrap_width,
-+                        indent_adjustment,
-+                        &advances,
-+                    ) {
-                         let wrapped = &line[prev_boundary_ix..boundary.ix];
-                         push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
-                         edit_transforms.push(Transform::wrap(boundary.next_indent));
-@@ -699,6 +924,7 @@ impl WrapSnapshot {
+-                        let wrapped = &line[prev_boundary_ix..boundary.ix];
+-                        push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
+-                        edit_transforms.push(Transform::wrap(boundary.next_indent));
+-                        prev_boundary_ix = boundary.ix;
++                    if let Some(wrap_width) = wrap_width {
++                        let mut scalar_width = fragment_builder.scalar_advances(&line_fragments);
++                        let advance = |offset, ch| {
++                            if content.len() > MAX_SHAPED_ROW_BYTES {
++                                scalar_width(offset, ch)
++                            } else {
++                                advances.get(offset).copied()
++                            }
++                        };
++                        for boundary in line_wrapper.wrap_line_with_advances(
++                            &line_fragments,
++                            wrap_width,
++                            indent_adjustment,
++                            advance,
++                        ) {
++                            let wrapped = &line[prev_boundary_ix..boundary.ix];
++                            push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
++                            edit_transforms.push(Transform::wrap(boundary.next_indent));
++                            prev_boundary_ix = boundary.ix;
++                        }
+                     }
+ 
+                     if prev_boundary_ix < line.len() {
+@@ -699,6 +1172,7 @@ impl WrapSnapshot {
  
                      line.clear();
                      line_fragments.clear();
@@ -1297,15 +1860,74 @@ index b7501acd..85d5c382 100644
                      if i % WRAP_YIELD_ROW_INTERVAL == WRAP_YIELD_ROW_INTERVAL - 1 {
                          yield_now().await;
                      }
-@@ -745,6 +971,7 @@ impl WrapSnapshot {
+@@ -740,11 +1214,19 @@ impl WrapSnapshot {
+             }
+         }
+ 
++        if let Some((new, mut old)) = tab_advances.as_mut().zip(old_tab_rows) {
++            new.append(old.suffix(), ());
++        }
+         let old_snapshot = mem::replace(
+             self,
              WrapSnapshot {
                  tab_snapshot: new_tab_snapshot,
                  transforms: new_transforms,
 +                lexer_metrics,
++                tab_advances: tab_advances.map(|rows| MeasuredTabs {
++                    rows,
++                    font_size: fragment_builder.font_size,
++                }),
                  interpolated: false,
              },
          );
-@@ -1684,10 +1911,14 @@ mod tests {
+@@ -1115,6 +1597,13 @@ impl WrapSnapshot {
+                 self.tab_snapshot.max_point()
+             );
+ 
++            if let Some(tabs) = &self.tab_advances {
++                assert_eq!(
++                    tabs.rows.summary().0,
++                    self.tab_snapshot.max_point().row() + 1
++                );
++            }
++
+             {
+                 let mut transforms = self.transforms.cursor::<()>(()).peekable();
+                 while let Some(transform) = transforms.next() {
+@@ -1235,6 +1724,24 @@ impl<'a> Iterator for WrapChunks<'a> {
+             self.input_chunk = self.input_chunks.next()?;
+         }
+ 
++        let pixel_tab_width = if self.input_chunk.is_tab {
++            let offset = self.output_position.0 - self.transforms.start().0.0;
++            let point = TabPoint(self.transforms.start().1.0 + offset);
++            self.snapshot.tab_advances.as_ref().and_then(|measurement| {
++                let (_, _, row) = measurement.rows.find::<TabRowCount, _>(
++                    (),
++                    &TabRowCount(point.row()),
++                    Bias::Right,
++                );
++                let tabs = row?.0.as_ref()?;
++                let index = tabs
++                    .binary_search_by_key(&point.column(), |entry| entry.0)
++                    .ok()?;
++                Some(tabs[index].1)
++            })
++        } else {
++            None
++        };
+         let mut input_len = 0;
+         let transform_end = self.transforms.end().0;
+         for c in self.input_chunk.text.chars() {
+@@ -1269,6 +1776,7 @@ impl<'a> Iterator for WrapChunks<'a> {
+             chars,
+             tabs,
+             newlines,
++            pixel_tab_width,
+             ..self.input_chunk.clone()
+         })
+     }
+@@ -1684,10 +2192,14 @@ mod tests {
          let text_system = cx.read(|cx| cx.text_system().clone());
          let font = test_font();
          let font_size = px(14.0);
@@ -1322,7 +1944,7 @@ index b7501acd..85d5c382 100644
          let shapes = fragments
              .iter()
              .map(|fragment| match fragment {
-@@ -1718,7 +1949,11 @@ mod tests {
+@@ -1718,7 +2230,11 @@ mod tests {
          );
  
          let mut plain_fragments = Vec::new();
@@ -1335,7 +1957,7 @@ index b7501acd..85d5c382 100644
          assert_eq!(
              plain_fragments.len(),
              1,
-@@ -1733,7 +1968,11 @@ mod tests {
+@@ -1733,7 +2249,11 @@ mod tests {
          );
  
          let mut preserved_fragments = Vec::new();
@@ -1511,7 +2133,7 @@ index 1be08b38..d5cf7cdd 100644
              syntax: cx.theme().syntax().clone(),
              status: cx.theme().status().clone(),
 diff --git a/src/element.rs b/src/element.rs
-index 262ec456..509ce659 100644
+index 262ec456..2fb554ae 100644
 --- a/src/element.rs
 +++ b/src/element.rs
 @@ -351,6 +351,29 @@ struct RenderBlocksOutput {
@@ -1584,7 +2206,11 @@ index 262ec456..509ce659 100644
                          cursor_name: None,
                          animated_corners: None,
                      };
-@@ -3231,6 +3260,7 @@ impl EditorElement {
+@@ -3228,9 +3257,11 @@ impl EditorElement {
+                         len: line.len,
+                         fragments: smallvec![LineFragment::Text(line)],
+                         invisibles: Vec::new(),
++                        pixel_tabs: Vec::new(),
                          diagnostic_underline_severity_ranges: Vec::new(),
                          point_diagnostics: Vec::new(),
                          font_size,
@@ -1592,7 +2218,7 @@ index 262ec456..509ce659 100644
                      }
                  })
                  .collect()
-@@ -5154,7 +5184,17 @@ impl EditorElement {
+@@ -5154,7 +5185,17 @@ impl EditorElement {
                                          * (end_row - start_row.0 + 1) as f32,
                                  ),
                              };
@@ -1611,7 +2237,7 @@ index 262ec456..509ce659 100644
                          }
                      }
                  }
-@@ -6048,6 +6088,20 @@ impl EditorElement {
+@@ -6048,6 +6089,20 @@ impl EditorElement {
          for line_element in &mut layout.line_elements {
              line_element.paint(window, cx);
          }
@@ -1632,7 +2258,13 @@ index 262ec456..509ce659 100644
      }
  
      fn paint_lines_background(
-@@ -7423,6 +7477,7 @@ pub(crate) struct LineWithInvisibles {
+@@ -7418,11 +7473,13 @@ fn render_blame_entry(
+ pub(crate) struct LineWithInvisibles {
+     fragments: SmallVec<[LineFragment; 1]>,
+     invisibles: Vec<Invisible>,
++    pixel_tabs: Vec<Range<usize>>,
+     diagnostic_underline_severity_ranges: Vec<(Range<usize>, lsp::DiagnosticSeverity)>,
+     point_diagnostics: Vec<PointDiagnostic>,
      len: usize,
      pub(crate) width: Pixels,
      font_size: Pixels,
@@ -1640,7 +2272,12 @@ index 262ec456..509ce659 100644
  }
  
  enum LineFragment {
-@@ -7474,23 +7529,44 @@ impl LineWithInvisibles {
+@@ -7470,27 +7527,51 @@ impl LineWithInvisibles {
+         // mid-line inlays/replacements, so marker offsets stay correct in that case.
+         let mut line_byte_offset: usize = 0;
+         let mut invisibles = Vec::new();
++        let mut pixel_tabs = Vec::new();
+         let mut diagnostic_underline_severity_ranges = Vec::new();
          let mut width = Pixels::ZERO;
          let mut len = 0;
          let mut styles = Vec::new();
@@ -1679,6 +2316,8 @@ index 262ec456..509ce659 100644
 +            font: None,
              diagnostic_underline_severity: None,
              is_tab: false,
++            pixel_tab_width: None,
++            measured_font_size: None,
              is_inlay: false,
              replacement: None,
          }]) {
@@ -1687,7 +2326,7 @@ index 262ec456..509ce659 100644
                  if line_exceeded_max_len {
                      continue;
                  }
-@@ -7501,24 +7577,15 @@ impl LineWithInvisibles {
+@@ -7501,24 +7582,15 @@ impl LineWithInvisibles {
                  }
  
                  if !line.is_empty() {
@@ -1715,7 +2354,7 @@ index 262ec456..509ce659 100644
                  }
  
                  match replacement {
-@@ -7569,18 +7636,11 @@ impl LineWithInvisibles {
+@@ -7569,18 +7641,11 @@ impl LineWithInvisibles {
                              Cow::Borrowed(text_style)
                          };
  
@@ -1736,7 +2375,7 @@ index 262ec456..509ce659 100644
                              .with_len(highlighted_chunk.text.len());
  
                          if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
-@@ -7598,18 +7658,8 @@ impl LineWithInvisibles {
+@@ -7598,18 +7663,8 @@ impl LineWithInvisibles {
              } else {
                  for (ix, mut line_chunk) in highlighted_chunk.text.split('\n').enumerate() {
                      if ix > 0 {
@@ -1757,7 +2396,13 @@ index 262ec456..509ce659 100644
                          width += shaped_line.width;
                          len += shaped_line.len;
  
-@@ -7624,11 +7674,13 @@ impl LineWithInvisibles {
+@@ -7619,16 +7674,19 @@ impl LineWithInvisibles {
+                             len: mem::take(&mut len),
+                             fragments: mem::take(&mut fragments),
+                             invisibles: std::mem::take(&mut invisibles),
++                            pixel_tabs: mem::take(&mut pixel_tabs),
+                             diagnostic_underline_severity_ranges: mem::take(
+                                 &mut diagnostic_underline_severity_ranges,
                              ),
                              point_diagnostics: Vec::new(),
                              font_size,
@@ -1771,7 +2416,23 @@ index 262ec456..509ce659 100644
                          row += 1;
                          line_exceeded_max_len = false;
                          non_whitespace_added = false;
-@@ -7658,14 +7710,8 @@ impl LineWithInvisibles {
+@@ -7646,26 +7704,35 @@ impl LineWithInvisibles {
+ 
+                         let current_line_len = len + line.len();
+                         if current_line_len + line_chunk.len() > max_line_len {
++                            line_exceeded_max_len = true;
++                            if highlighted_chunk.pixel_tab_width.is_some() {
++                                continue;
++                            }
+                             let mut chunk_len = max_line_len - current_line_len;
+                             while !line_chunk.is_char_boundary(chunk_len) {
+                                 chunk_len -= 1;
+                             }
+                             line_chunk = &line_chunk[..chunk_len];
+-                            line_exceeded_max_len = true;
+                         }
+ 
+                         if line_chunk.is_empty() {
                              continue;
                          }
  
@@ -1783,12 +2444,45 @@ index 262ec456..509ce659 100644
 -                            underline: text_style.underline,
 -                            strikethrough: text_style.strikethrough,
 -                        });
++                        let tab_width = highlighted_chunk.tab_width(font_size);
++                        if tab_width.is_some() && !line.is_empty() {
++                            let shaped_line =
++                                shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
++                            width += shaped_line.width;
++                            len += shaped_line.len;
++                            fragments.push(LineFragment::Text(shaped_line));
++                            line.clear();
++                            styles.clear();
++                            font_sizes.clear();
++                        }
++
 +                        highlighted_chunk.push_run_size(font_size, styles.len(), &mut font_sizes);
 +                        styles.push(highlighted_chunk.text_run(&text_style, line_chunk.len()));
  
                          if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
                              diagnostic_underline_severity_ranges.push((
-@@ -7733,17 +7779,19 @@ impl LineWithInvisibles {
+@@ -7707,7 +7774,19 @@ impl LineWithInvisibles {
+                             }
+                         }
+ 
+-                        line.push_str(line_chunk);
++                        if let Some(tab_width) = tab_width {
++                            let shaped_tab =
++                                shape(line_chunk.into(), &styles, &font_sizes, row, len, window)
++                                    .with_tab_width(tab_width);
++                            pixel_tabs.push(len..len + shaped_tab.len);
++                            width += shaped_tab.width;
++                            len += shaped_tab.len;
++                            fragments.push(LineFragment::Text(shaped_tab));
++                            styles.clear();
++                            font_sizes.clear();
++                        } else {
++                            line.push_str(line_chunk);
++                        }
+                         line_byte_offset += line_chunk.len();
+                     }
+                 }
+@@ -7733,17 +7812,19 @@ impl LineWithInvisibles {
  
      /// Takes text runs and non-overlapping left-to-right background ranges with color.
      /// Returns new text runs with adjusted contrast as per background ranges.
@@ -1811,7 +2505,7 @@ index 262ec456..509ce659 100644
              let run_start_col = line_col;
              let run_end_col = run_start_col + text_run.len;
              while segment_ix < bg_segments.len()
-@@ -7803,8 +7851,11 @@ impl LineWithInvisibles {
+@@ -7803,8 +7884,11 @@ impl LineWithInvisibles {
              }
              line_col = run_end_col;
              segment_ix = local_segment_ix;
@@ -1824,7 +2518,7 @@ index 262ec456..509ce659 100644
      }
  
      fn prepaint(
-@@ -7931,6 +7982,11 @@ impl LineWithInvisibles {
+@@ -7931,6 +8015,11 @@ impl LineWithInvisibles {
          for fragment in &self.fragments {
              let (fragment_len, fragment_width, line) = match fragment {
                  LineFragment::Text(line) => {
@@ -1836,7 +2530,25 @@ index 262ec456..509ce659 100644
                      if has_points {
                          let mut glyphs = line.runs.iter().flat_map(|run| &run.glyphs).peekable();
                          line.paint_with_underline_handler(
-@@ -8329,7 +8385,7 @@ impl LineWithInvisibles {
+@@ -8308,8 +8397,16 @@ impl LineWithInvisibles {
+                 LineFragment::Text(shaped_line) => {
+                     let fragment_end_x = fragment_start_x + shaped_line.width;
+                     if x < fragment_end_x {
++                        let index =
++                            fragment_start_index + shaped_line.index_for_x(x - fragment_start_x)?;
+                         return Some(
+-                            fragment_start_index + shaped_line.index_for_x(x - fragment_start_x)?,
++                            crate::display_map::nearest_tab_edge(
++                                &self.pixel_tabs,
++                                fragment_start_index,
++                                x,
++                                |index| self.x_for_index(index),
++                            )
++                            .unwrap_or(index),
+                         );
+                     }
+                     fragment_start_x = fragment_end_x;
+@@ -8329,7 +8426,7 @@ impl LineWithInvisibles {
          None
      }
  
@@ -1845,7 +2557,7 @@ index 262ec456..509ce659 100644
          let mut fragment_start_index = 0;
  
          for fragment in &self.fragments {
-@@ -8337,7 +8393,10 @@ impl LineWithInvisibles {
+@@ -8337,7 +8434,10 @@ impl LineWithInvisibles {
                  LineFragment::Text(shaped_line) => {
                      let fragment_end_index = fragment_start_index + shaped_line.len;
                      if index < fragment_end_index {
@@ -1857,7 +2569,7 @@ index 262ec456..509ce659 100644
                      }
                      fragment_start_index = fragment_end_index;
                  }
-@@ -8610,8 +8669,14 @@ impl Element for EditorElement {
+@@ -8610,8 +8710,14 @@ impl Element for EditorElement {
                      let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
                      let glyph_grid_cell = size(em_advance, line_height);
  
@@ -1873,7 +2585,7 @@ index 262ec456..509ce659 100644
                      let text_width = bounds.size.width - gutter_dimensions.width;
  
                      let settings = EditorSettings::get_global(cx);
-@@ -8636,7 +8701,8 @@ impl Element for EditorElement {
+@@ -8636,7 +8742,8 @@ impl Element for EditorElement {
                      let right_margin = minimap_width + vertical_scrollbar_width;
  
                      let extended_right = 2 * em_width + right_margin;
@@ -1883,7 +2595,7 @@ index 262ec456..509ce659 100644
                      let editor_margins = EditorMargins {
                          gutter: gutter_dimensions,
                          right: right_margin,
-@@ -11030,6 +11096,12 @@ struct NavigationOverlayLayoutContext<'a> {
+@@ -11030,6 +11137,12 @@ struct NavigationOverlayLayoutContext<'a> {
  
  const LABEL_LINE_HEIGHT_PADDING_PX: f32 = 2.0;
  
@@ -1896,7 +2608,7 @@ index 262ec456..509ce659 100644
  pub struct CursorLayout {
      origin: gpui::Point<Pixels>,
      block_width: Pixels,
-@@ -11037,6 +11109,7 @@ pub struct CursorLayout {
+@@ -11037,6 +11150,7 @@ pub struct CursorLayout {
      color: Hsla,
      shape: CursorShape,
      block_text: Option<ShapedLine>,
@@ -1904,7 +2616,7 @@ index 262ec456..509ce659 100644
      cursor_name: Option<AnyElement>,
      animated_corners: Option<[gpui::Point<Pixels>; 4]>,
  }
-@@ -11064,6 +11137,7 @@ impl CursorLayout {
+@@ -11064,6 +11178,7 @@ impl CursorLayout {
              color,
              shape,
              block_text,
@@ -1912,7 +2624,7 @@ index 262ec456..509ce659 100644
              cursor_name: None,
              animated_corners: None,
          }
-@@ -11167,9 +11241,10 @@ impl CursorLayout {
+@@ -11167,9 +11282,10 @@ impl CursorLayout {
          }
  
          if let Some(block_text) = &self.block_text {
@@ -1924,31 +2636,42 @@ index 262ec456..509ce659 100644
                      self.line_height,
                      TextAlign::Left,
                      None,
-@@ -13301,6 +13376,7 @@ mod tests {
+@@ -13301,16 +13417,22 @@ mod tests {
                  let chunks = std::iter::once(HighlightedChunk {
                      text: "\u{00a0}",
                      style: None,
 +                    font: None,
                      diagnostic_underline_severity: None,
                      is_tab: false,
++                    pixel_tab_width: None,
++                    measured_font_size: None,
                      is_inlay: false,
-@@ -13309,6 +13385,7 @@ mod tests {
+                     replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
+                 })
                  .chain(std::iter::once(HighlightedChunk {
                      text: "abcdefghi",
                      style: None,
 +                    font: None,
                      diagnostic_underline_severity: None,
                      is_tab: false,
++                    pixel_tab_width: None,
++                    measured_font_size: None,
                      is_inlay: false,
-@@ -13318,6 +13395,7 @@ mod tests {
+                     replacement: None,
+                 }))
+@@ -13318,8 +13440,11 @@ mod tests {
                      std::iter::repeat_with(|| HighlightedChunk {
                          text: "\u{00a0}",
                          style: None,
 +                        font: None,
                          diagnostic_underline_severity: None,
                          is_tab: false,
++                        pixel_tab_width: None,
++                        measured_font_size: None,
                          is_inlay: false,
-@@ -13730,7 +13808,8 @@ mod tests {
+                         replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
+                     })
+@@ -13730,7 +13855,8 @@ mod tests {
          {
              let runs = vec![generate_test_run(20, text_color)];
              let segs = vec![(dx(5, 10), bg_1), (dx(12, 16), bg_2)];
@@ -1958,7 +2681,7 @@ index 262ec456..509ce659 100644
              // Expected slices: [0,5) [5,10) [10,12) [12,16) [16,20)
              assert_eq!(
                  out.iter().map(|r| r.len).collect::<Vec<_>>(),
-@@ -13750,7 +13829,8 @@ mod tests {
+@@ -13750,7 +13876,8 @@ mod tests {
                  generate_test_run(7, text_color),
              ];
              let segs = vec![(dx(6, u32::MAX), bg_1)];
@@ -1968,7 +2691,7 @@ index 262ec456..509ce659 100644
              // Expected slices across runs: [0,6) [6,8) | [0,7)
              assert_eq!(out.iter().map(|r| r.len).collect::<Vec<_>>(), vec![6, 2, 7]);
              assert_eq!(out[0].color, text_color);
-@@ -13769,7 +13849,8 @@ mod tests {
+@@ -13769,7 +13896,8 @@ mod tests {
              ];
              // selecting "🌍 世"
              let segs = vec![(dx(6, 14), bg_1)];
@@ -1978,7 +2701,7 @@ index 262ec456..509ce659 100644
              // "Hello" | " " | "🌍 " | "世" | "界" | "!"
              assert_eq!(
                  out.iter().map(|r| r.len).collect::<Vec<_>>(),
-@@ -13797,7 +13878,8 @@ mod tests {
+@@ -13797,7 +13925,8 @@ mod tests {
                  generate_test_run(2, text_color), // ab
                  generate_test_run(4, text_color), // cdef
              ];
@@ -1988,7 +2711,7 @@ index 262ec456..509ce659 100644
              // new splits "ab", "cd", "ef"
              assert_eq!(out.iter().map(|r| r.len).collect::<Vec<_>>(), vec![2, 2, 2]);
              assert_eq!(out[0].color, text_color);
-@@ -13810,7 +13892,8 @@ mod tests {
+@@ -13810,7 +13939,8 @@ mod tests {
                  generate_test_run(2, text_color), // jk
                  generate_test_run(3, text_color), // lmn
              ];
@@ -1998,7 +2721,7 @@ index 262ec456..509ce659 100644
              // new splits "gh", "i", "jk", "l", "mn"
              assert_eq!(
                  out.iter().map(|r| r.len).collect::<Vec<_>>(),
-@@ -13827,7 +13910,8 @@ mod tests {
+@@ -13827,7 +13957,8 @@ mod tests {
                  generate_test_run(1, text_color), // o
                  generate_test_run(4, text_color), // pqrs
              ];
@@ -2008,7 +2731,13 @@ index 262ec456..509ce659 100644
              // new splits "o", "p", "qr", "s"
              assert_eq!(
                  out.iter().map(|r| r.len).collect::<Vec<_>>(),
-@@ -13969,6 +14053,7 @@ mod tests {
+@@ -13964,11 +14095,13 @@ mod tests {
+         let mut line = LineWithInvisibles {
+             fragments: SmallVec::new(),
+             invisibles: Vec::new(),
++            pixel_tabs: Vec::new(),
+             diagnostic_underline_severity_ranges: vec![(0..1, ERROR)],
+             point_diagnostics: Vec::new(),
              len: 1,
              width: px(3.25),
              font_size: px(13.),

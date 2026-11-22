@@ -23,10 +23,11 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
 - **Editing and search:** Notepad++'s Find window, Find in Files and Projects with its Boost regex
   code, marks, the results panel and the incremental bar; brace, tag and smart highlighting;
   auto-completion; macros, Run commands and the Shortcut Mapper.
-- **Window:** Notepad++'s toolbar, its menu bar greyed and checked by document state, multi-line
+- **Window:** An icon-only toolbar, menu items enabled and checked by document state, multi-line
   and vertical tabs, the Ctrl+Tab switcher, `AppPosition` and multi-instance windows.
 - **Appearance:** Follow macOS with Zed's One Light and One Dark, or select a fixed appearance
   and an XML theme. Style Configurator uses the macOS Fonts and Colors panels for live previews.
+  The editor respects each lexer style's font size, including caret placement, tabs, and wrapping.
 - **Languages and panels:** every language in Notepad++'s `langs.model.xml` coloured by its
   Lexilla, themes, the Style Configurator and user-defined languages; Function List, Document
   List, Document Map, Folder as Workspace, Project Panels, Clipboard History and the Character
@@ -68,6 +69,7 @@ is. Both scripts source `tools/pinned_toolchain.zsh`, which puts the pinned tool
 cargo by hand, set the same environment as [AGENTS.md](AGENTS.md) shows. `TESSERA_BUILD_ROOT`
 moves the build products; the generated-table checks and Notepad++'s oracle tests need the
 Notepad++ v8.9.9 clone in the main checkout's `.scratch/upstream/npp`.
+`init.sh` retains failed check logs in the build root and prints their paths.
 
 ## AI
 

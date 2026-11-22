@@ -17,16 +17,35 @@ The same measured positions control drawing, caret motion, selections, and soft 
   autocomplete. Preserve the editor's configured extra spacing.
   (`scintilla/src/ViewStyle.cxx:381–423,799–809`.)
 - Soft wrapping sees the actual advances of the styled text and uses pixel tab stops.
-  A wrap-width or font change invalidates the affected rows. Drawing, pointer hit testing, and
-  up/down movement must agree about the byte offsets at those wraps.
-  (`scintilla/src/EditView.cxx:236–240,446–614,662–759`,
-  `scintilla/src/PositionCache.cxx:347–435`.)
+  A tab moves to the first stop beyond the current physical-line x plus two pixels. Stops
+  are spaced by the default font's space advance multiplied by the configured tab size.
+  Each tab stays intact at a soft wrap and its two edges are the only caret positions.
+  Text, font and wrap-width changes invalidate the affected measurements. Painting, pointer
+  hit testing, and up/down movement use the same tab widths and wrap boundaries.
+  (`scintilla/src/EditView.cxx:187,236–240,446–614,662–759`,
+  `scintilla/src/PositionCache.cxx:347–435`, `scintilla/src/ViewStyle.cxx:432–434`.)
 - When the user changes style settings, Save & Close writes the new value to the selected
   theme and Cancel restores the previous geometry. Reuse the existing appearance and save
   paths. A geometry snapshot must belong to the same text and style versions used to draw it.
 - Keep Core Text's shaping and character boundaries. Preserve Lexilla's bounded styling,
   including the large-file path. The default editor must continue to use Zed's existing
   uniform-size layout when all sizes are equal.
+
+## Layout choice
+
+Keep the logical lengths of tabs in Zed's display map. Publish the measured tab widths in a
+physical-row tree with the wrap snapshot. This lets edits replace only the affected rows and
+gives wrapped and unwrapped layout the same widths. Store the measurement's font size so the
+minimap and editor can scale the same proportions. String replacements keep their source byte
+length and use the label's shaped width. Measuring from each visual row's left edge would
+move every tab after a soft wrap.
+
+Mixed-size wrap measurement shapes up to 16 KiB of expanded display bytes per physical line
+with Core Text, excluding the line ending. Right-to-left runs keep their shaped width for tab
+placement when glyph positions do not support logical per-character wrapping advances.
+Longer lines use the selected font's character advances for wrapping and tab placement, with
+a bounded width cache. Drawing still shapes the visible text. On those outlier lines,
+contextual shaping can differ from the estimated wrap widths.
 
 ## Acceptance
 

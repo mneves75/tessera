@@ -139,18 +139,16 @@ impl ShapedLine {
         self.layout.width
     }
 
+    /// Give a line containing only the spaces of one tab its measured advance.
+    pub fn with_tab_width(mut self, width: Pixels) -> Self {
+        self.layout = Arc::new(self.layout.with_tab_width(width));
+        self
+    }
+
     /// Override the len, useful if you're rendering text a
     /// as text b (e.g. rendering invisibles).
     pub fn with_len(mut self, len: usize) -> Self {
-        let layout = self.layout.as_ref();
-        self.layout = Arc::new(LineLayout {
-            font_size: layout.font_size,
-            width: layout.width,
-            ascent: layout.ascent,
-            descent: layout.descent,
-            runs: layout.runs.clone(),
-            len,
-        });
+        self.layout = Arc::new(self.layout.with_len(len));
         self
     }
 

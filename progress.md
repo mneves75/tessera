@@ -118,6 +118,12 @@
   The existing test also failed alone before the fix and passed afterward. The highlight
   query now reads the same published lexer snapshot as the renderer, including an empty
   snapshot that supersedes old highlights. All 10 vendoring tests passed.
+- The workspace rerun at `02d07dbc` passed 1,841 tests with six ignored. An independent source
+  review confirmed the published style lookup and unchanged bracket and link highlights.
+- Mixed-size wrap snapshots carry physical-line tab widths for wrapping, painting, pointer hits,
+  and caret motion. The review caught mismatches with Arabic shaping, visible control labels, and
+  the Document Map scale. The correction keeps measurement consistent at those boundaries and
+  bounds the extra shaping work on lines over 16 KiB of expanded display bytes.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).

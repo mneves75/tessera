@@ -256,7 +256,14 @@
     "failedTest": "udl_dialog::tests::styler_edits_a_style_and_rehighlights",
     "focusedBeforeFix": "fail",
     "focusedAfterFix": "pass",
-    "vendoringTestsAfterFix": 10
+    "vendoringTestsAfterFix": 10,
+    "workspaceRecheck": {
+      "commit": "02d07dbc1eb4dccd5958c4b89fe1b8c91683a9b1",
+      "passed": 1841,
+      "failed": 0,
+      "ignored": 6,
+      "independentPublishedHighlightSourceReview": "pass"
+    }
   },
   "archivedSwiftVerification": {
     "status": "pass",

@@ -58,6 +58,51 @@ pub struct ShapedGlyph {
 }
 
 impl LineLayout {
+    /// Append an independently shaped section after this layout, preserving its metrics.
+    pub fn append(&mut self, suffix: &Self) {
+        let x = self.width;
+        let index = self.len;
+        self.runs.extend(suffix.runs.iter().cloned().map(|mut run| {
+            for glyph in &mut run.glyphs {
+                glyph.position.x += x;
+                glyph.index += index;
+            }
+            run
+        }));
+        self.width += suffix.width;
+        self.len += suffix.len;
+        self.ascent = self.ascent.max(suffix.ascent);
+        self.descent = self.descent.max(suffix.descent);
+    }
+
+    /// Set the logical byte length of a layout shaped from replacement text.
+    pub fn with_len(&self, len: usize) -> Self {
+        Self {
+            font_size: self.font_size,
+            width: self.width,
+            ascent: self.ascent,
+            descent: self.descent,
+            runs: self.runs.clone(),
+            len,
+        }
+    }
+
+    /// Give a separately shaped run of ASCII spaces the width of its source tab.
+    pub fn with_tab_width(&self, width: Pixels) -> Self {
+        let mut runs = self.runs.clone();
+        for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+            glyph.position.x = width * (glyph.index as f32 / self.len as f32);
+        }
+        Self {
+            width,
+            runs,
+            font_size: self.font_size,
+            ascent: self.ascent,
+            descent: self.descent,
+            len: self.len,
+        }
+    }
+
     /// The index for the character at the given x coordinate
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         if x >= self.width {
