@@ -57,8 +57,8 @@ cd "$repo" || exit 1
 
 results=()
 failed=0
-# check <name> <command…>: runs the command, prints its last line, records pass or fail. Under
-# --print-plan it prints the command instead, so the plan is the run's own list.
+# check <name> <command…>: records the outcome and keeps the log on failure. Under --print-plan
+# it prints the command instead, so the plan is the run's own list.
 check() {
 	local name="$1"; shift
 	if (( print_plan )); then
@@ -71,7 +71,11 @@ check() {
 	local last; last="$(grep -v '^[[:space:]]*$' "$log" | tail -1 | tr -d '"\\' | cut -c1-200)"
 	printf '%-16s %s  %s\n' "$name" "$outcome" "$last"
 	results+=("{\"name\":\"$name\",\"status\":\"$outcome\",\"seconds\":$(( SECONDS - started )),\"last\":\"$last\"}")
-	rm -f "$log"
+	if [[ "$outcome" == pass ]]; then
+		rm -f "$log"
+	else
+		print -u2 "  $name log saved at $log"
+	fi
 }
 
 # The menu, shortcut, character-category and search tables, and the expected UDL model, are
