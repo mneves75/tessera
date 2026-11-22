@@ -46,8 +46,8 @@ The [changelog](CHANGELOG.md) lists the changes and the known gaps; the
 
 ## Build and check
 
-Requirements: rustup with Rust 1.98.1 (`rustup toolchain install 1.98.1`), Xcode's command line
-tools, macOS.
+Building and checking Tessera requires macOS, Xcode's command-line tools, Python 3.11 or later,
+and rustup with Rust 1.98.1 (`rustup toolchain install 1.98.1`).
 
 ```bash
 ./build.sh            # release build of Tessera.app under ~/Library/Developer/Tessera/app

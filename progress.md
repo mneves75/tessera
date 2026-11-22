@@ -43,10 +43,11 @@
   separate save-ordering check. The initial run stopped in `pi_rpc`'s client tests. Those passed
   in isolation, and the workspace rerun passed with six test threads. The two vendor checks
   passed under Python 3.15.2. The initial PATH selected an interpreter without `tomllib`.
-  [Automated proof](tests.json)
 - Independent native verification of build 1401 passed five of six criteria. Meadow's dark-mode
   dialog hex text was black on `#2F343E`, giving 1.68:1 contrast. Transparent editor inputs now use
   the interface palette for text, the caret and selection. A fresh full native recheck is pending.
+- Build 1403 at `5be2f591` passed all 18 checks in one `./init.sh --app --archive` run, including
+  the release bundle's signature and resource checks. [Automated proof](tests.json)
 
 ### Zed defaults and performance review
 

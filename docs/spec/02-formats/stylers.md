@@ -406,7 +406,7 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   `RRGGBB` fields accept six hexadecimal digits. A color entered in an unset well enables it.
   Text, carets and selections in the dialog's transparent color fields use the interface
   palette. The swatches and document preview show the style's colors.
-  The selected-text foreground is editable when its preference enables it (`:115–148`).
+  The selected-text foreground is editable when its preference enables it (`:211–215,1250–1261`).
   Default extensions and keywords are read-only, and user keywords can span multiple lines
   (`WordStyleDlg.rc:39–64`, `WordStyleDlg.cpp:1323–1349`). Transparency applies to the dialog and
   is adjusted in steps (`WordStyleDlg.cpp:265–268,417–428,1360–1368`).

@@ -1,7 +1,7 @@
 {
-  "commit": "9d1bdaf2ff56eb130d552d1b53fd8d413c8f8256",
+  "commit": "5be2f591a3c1867d420c70618678077e2c4fb17d",
   "dirtyTree": false,
-  "ranAt": "2026-11-22T04:55:59Z",
+  "ranAt": "2026-11-22T05:22:52Z",
   "checks": [
     {
       "name": "fmt",
@@ -12,45 +12,37 @@
     {
       "name": "clippy",
       "status": "pass",
-      "seconds": 7,
-      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.58s"
+      "seconds": 2,
+      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.10s"
     },
     {
       "name": "save-orderings",
       "status": "pass",
-      "seconds": 212,
+      "seconds": 118,
       "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"
     },
     {
       "name": "test",
       "status": "pass",
-      "last": "1840 passed, 0 failed, 6 ignored. Save-ordering cases ran separately.",
-      "initialAttempt": {
-        "status": "fail",
-        "seconds": 72,
-        "last": "error: test failed, to rerun pass `-p pi_rpc --test client`"
-      },
-      "seconds": 358,
-      "successfulRetry": {
-        "command": "RUST_TEST_THREADS=6 cargo test --locked --workspace -- --skip documents::one_rule_checker::"
-      }
+      "seconds": 295,
+      "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
     },
     {
       "name": "release-build",
       "status": "pass",
-      "seconds": 644,
-      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 10m 44s"
+      "seconds": 397,
+      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 6m 36s"
     },
     {
       "name": "menu-table",
       "status": "pass",
-      "seconds": 1,
+      "seconds": 0,
       "last": "menu table matches Notepad_plus.rc v8.9.9"
     },
     {
       "name": "shortcut-table",
       "status": "pass",
-      "seconds": 0,
+      "seconds": 1,
       "last": "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
     },
     {
@@ -74,31 +66,14 @@
     {
       "name": "vendor-zed",
       "status": "pass",
-      "last": "All seven vendored crates match pinned Zed plus their patches.",
-      "initialAttempt": {
-        "status": "fail",
-        "seconds": 0,
-        "last": "ModuleNotFoundError: No module named 'tomllib'"
-      },
-      "successfulRetry": {
-        "command": "python3 -I tools/vendor_zed.py --check",
-        "python": "3.15.2"
-      }
+      "seconds": 11,
+      "last": "vendor/zed/workspace matches Zed v1.28.1 (e8bc16a) plus workspace.patch"
     },
     {
       "name": "vendor-zed-test",
       "status": "pass",
-      "last": "10 tests passed.",
-      "initialAttempt": {
-        "status": "fail",
-        "seconds": 0,
-        "last": "ModuleNotFoundError: No module named 'tomllib'"
-      },
-      "seconds": 21,
-      "successfulRetry": {
-        "command": "python3 -I tools/vendor_zed_test.py",
-        "python": "3.15.2"
-      }
+      "seconds": 30,
+      "last": "OK"
     },
     {
       "name": "sign-args",
@@ -109,7 +84,7 @@
     {
       "name": "scripts",
       "status": "pass",
-      "seconds": 5,
+      "seconds": 2,
       "last": "OK"
     },
     {
@@ -127,19 +102,19 @@
     {
       "name": "app",
       "status": "pass",
-      "seconds": 10,
-      "last": "built /Users/mneves/dev/PROJETOS/notepad++_macos/.scratch/appearance-0401/release-build/app/Tessera.app"
+      "seconds": 8,
+      "last": "Tessera.app assembled and passed its signature and bundle checks."
     },
     {
       "name": "archive",
       "status": "pass",
-      "seconds": 135,
+      "seconds": 112,
       "last": "diff-check             pass  "
     }
   ],
   "artifact": {
     "version": "0.4.1",
-    "build": 1401,
-    "executableSha256": "eb94aa73b7836ca4f5a5caf0d624ab393b15277a8b715a878a8528048d8b31bf"
+    "build": 1403,
+    "executableSha256": "3f8380a344be816b1c8d35493c093e2a7ee96d0a97c014c1d144bbf3c0064781"
   }
 }
