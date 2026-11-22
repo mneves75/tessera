@@ -61,7 +61,7 @@ pub struct WrapSnapshot {
     pub(super) tab_snapshot: TabSnapshot,
     pub(super) lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
     transforms: SumTree<Transform>,
-    tab_advances: Option<SumTree<MeasuredTabRow>>,
+    tab_advances: Option<MeasuredTabs>,
     interpolated: bool,
 }
 
@@ -107,6 +107,12 @@ impl sum_tree::ContextLessSummary for TabRowCount {
     }
 }
 
+#[derive(Clone)]
+struct MeasuredTabs {
+    rows: SumTree<MeasuredTabRow>,
+    font_size: Pixels,
+}
+
 #[derive(Clone, Default)]
 struct MeasuredTabRow(Option<Arc<[(u32, Pixels)]>>);
 
@@ -140,13 +146,21 @@ fn edited_rows(tab_edits: &[TabEdit]) -> Vec<RowEdit> {
     rows
 }
 
+type ScalarWidthKey = (FontId, Pixels, char);
+
+#[derive(Default)]
+struct ScalarWidthCache {
+    widths: HashMap<ScalarWidthKey, Pixels>,
+    last_overflow: Option<(ScalarWidthKey, Pixels)>,
+}
+
 struct LineFragmentBuilder {
     text_system: Arc<TextSystem>,
     font: Font,
     font_id: FontId,
     font_size: Pixels,
     space_width: Option<Pixels>,
-    cached_scalar_widths: HashMap<(FontId, Pixels, char), Pixels>,
+    cached_scalar_widths: ScalarWidthCache,
     cached_replacement_widths: HashMap<(&'static str, FontId, Pixels), Pixels>,
     lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
     fragment_fonts: Vec<(FontId, Pixels)>,
@@ -166,7 +180,7 @@ impl LineFragmentBuilder {
             font_id,
             font_size,
             space_width: None,
-            cached_scalar_widths: HashMap::default(),
+            cached_scalar_widths: ScalarWidthCache::default(),
             cached_replacement_widths: HashMap::default(),
             lexer_metrics,
             fragment_fonts: Vec::new(),
@@ -261,7 +275,7 @@ impl LineFragmentBuilder {
             .cached_replacement_widths
             .entry((replacement_text, font_id, size))
             .or_insert_with(|| {
-                if (font_id, size) == (self.font_id, self.font_size) {
+                if self.lexer_metrics.is_none() {
                     replacement_text
                         .chars()
                         .map(|c| self.text_system.layout_width(font_id, size, c))
@@ -459,7 +473,8 @@ impl LineFragmentBuilder {
                 previous = (index, x);
                 true
             });
-        if usable && layout.width >= previous.1 && f32::from(layout.width).is_finite() {
+        let valid_width = f32::from(layout.width).is_finite() && layout.width >= Pixels::ZERO;
+        if usable && valid_width && layout.width >= previous.1 {
             advances[previous.0] = layout.width - previous.1;
             return layout.width;
         }
@@ -475,23 +490,32 @@ impl LineFragmentBuilder {
             }
             offset = end;
         }
-        width
+        // Tab stops need the native segment total even when its glyph order
+        // cannot provide logical per-character wrapping advances.
+        if valid_width { layout.width } else { width }
     }
 }
 
 fn scalar_width(
     text_system: &TextSystem,
-    cache: &mut HashMap<(FontId, Pixels, char), Pixels>,
+    cache: &mut ScalarWidthCache,
     (font, size): (FontId, Pixels),
     ch: char,
 ) -> Pixels {
     let key = (font, size, ch);
-    if let Some(&width) = cache.get(&key) {
+    if let Some(&width) = cache.widths.get(&key) {
+        return width;
+    }
+    if let Some((recent, width)) = cache.last_overflow
+        && recent == key
+    {
         return width;
     }
     let width = text_system.layout_width(font, size, ch);
-    if cache.len() < MAX_SCALAR_WIDTHS {
-        cache.insert(key, width);
+    if cache.widths.len() < MAX_SCALAR_WIDTHS {
+        cache.widths.insert(key, width);
+    } else {
+        cache.last_overflow = Some((key, width));
     }
     width
 }
@@ -908,11 +932,15 @@ impl WrapSnapshot {
         }
     }
 
+    pub(super) fn measured_font_size(&self) -> Option<Pixels> {
+        self.tab_advances.as_ref().map(|tabs| tabs.font_size)
+    }
+
     #[ztracing::instrument(skip_all)]
     fn interpolate(&mut self, new_tab_snapshot: TabSnapshot, tab_edits: &[TabEdit]) -> WrapPatch {
         let mut whole_row_edits = Vec::new();
         let tab_advances = self.tab_advances.as_ref().map(|old_tabs| {
-            let mut cursor = old_tabs.cursor::<TabRowCount>(());
+            let mut cursor = old_tabs.rows.cursor::<TabRowCount>(());
             let mut tabs = SumTree::default();
             for edit in edited_rows(tab_edits) {
                 // A change before a tab can move every later tab on that physical row.
@@ -930,7 +958,10 @@ impl WrapSnapshot {
                 tabs.extend(edit.new_rows.map(|_| MeasuredTabRow::default()), ());
             }
             tabs.append(cursor.suffix(), ());
-            tabs
+            MeasuredTabs {
+                rows: tabs,
+                font_size: old_tabs.font_size,
+            }
         });
         let tab_edits = if tab_advances.is_some() {
             whole_row_edits.as_slice()
@@ -1026,7 +1057,7 @@ impl WrapSnapshot {
         let mut old_tab_rows = self
             .tab_advances
             .as_ref()
-            .map(|tabs| tabs.cursor::<TabRowCount>(()));
+            .map(|tabs| tabs.rows.cursor::<TabRowCount>(()));
         if row_edits.is_empty() {
             new_transforms = self.transforms.clone();
         } else {
@@ -1102,8 +1133,9 @@ impl WrapSnapshot {
                         }
                     }
 
+                    let content = line.strip_suffix('\n').unwrap_or(line.as_str());
                     let tabs = fragment_builder.measure_line(
-                        &line,
+                        content,
                         &mut line_fragments,
                         new_tab_snapshot.tab_size,
                         &mut advances,
@@ -1115,7 +1147,7 @@ impl WrapSnapshot {
                     if let Some(wrap_width) = wrap_width {
                         let mut scalar_width = fragment_builder.scalar_advances(&line_fragments);
                         let advance = |offset, ch| {
-                            if line.len() > MAX_SHAPED_ROW_BYTES {
+                            if content.len() > MAX_SHAPED_ROW_BYTES {
                                 scalar_width(offset, ch)
                             } else {
                                 advances.get(offset).copied()
@@ -1194,7 +1226,10 @@ impl WrapSnapshot {
                 tab_snapshot: new_tab_snapshot,
                 transforms: new_transforms,
                 lexer_metrics,
-                tab_advances,
+                tab_advances: tab_advances.map(|rows| MeasuredTabs {
+                    rows,
+                    font_size: fragment_builder.font_size,
+                }),
                 interpolated: false,
             },
         );
@@ -1566,7 +1601,10 @@ impl WrapSnapshot {
             );
 
             if let Some(tabs) = &self.tab_advances {
-                assert_eq!(tabs.summary().0, self.tab_snapshot.max_point().row() + 1);
+                assert_eq!(
+                    tabs.rows.summary().0,
+                    self.tab_snapshot.max_point().row() + 1
+                );
             }
 
             {
@@ -1692,9 +1730,12 @@ impl<'a> Iterator for WrapChunks<'a> {
         let pixel_tab_width = if self.input_chunk.is_tab {
             let offset = self.output_position.0 - self.transforms.start().0.0;
             let point = TabPoint(self.transforms.start().1.0 + offset);
-            self.snapshot.tab_advances.as_ref().and_then(|rows| {
-                let (_, _, row) =
-                    rows.find::<TabRowCount, _>((), &TabRowCount(point.row()), Bias::Right);
+            self.snapshot.tab_advances.as_ref().and_then(|measurement| {
+                let (_, _, row) = measurement.rows.find::<TabRowCount, _>(
+                    (),
+                    &TabRowCount(point.row()),
+                    Bias::Right,
+                );
                 let tabs = row?.0.as_ref()?;
                 let index = tabs
                     .binary_search_by_key(&point.column(), |entry| entry.0)

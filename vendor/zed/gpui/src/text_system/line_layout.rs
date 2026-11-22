@@ -75,6 +75,18 @@ impl LineLayout {
         self.descent = self.descent.max(suffix.descent);
     }
 
+    /// Set the logical byte length of a layout shaped from replacement text.
+    pub fn with_len(&self, len: usize) -> Self {
+        Self {
+            font_size: self.font_size,
+            width: self.width,
+            ascent: self.ascent,
+            descent: self.descent,
+            runs: self.runs.clone(),
+            len,
+        }
+    }
+
     /// Give a separately shaped run of ASCII spaces the width of its source tab.
     pub fn with_tab_width(&self, width: Pixels) -> Self {
         let mut runs = self.runs.clone();

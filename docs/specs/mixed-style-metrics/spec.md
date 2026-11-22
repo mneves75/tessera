@@ -35,11 +35,14 @@ The same measured positions control drawing, caret motion, selections, and soft 
 
 Keep the logical lengths of tabs in Zed's display map. Publish the measured tab widths in a
 physical-row tree with the wrap snapshot. This lets edits replace only the affected rows and
-gives wrapped and unwrapped layout the same widths. Measuring from each visual row's left
-edge would move every tab after a soft wrap.
+gives wrapped and unwrapped layout the same widths. Store the measurement's font size so the
+minimap and editor can scale the same proportions. String replacements keep their source byte
+length and use the label's shaped width. Measuring from each visual row's left edge would
+move every tab after a soft wrap.
 
-Mixed-size wrap measurement shapes up to 16 KiB of a physical line with Core Text. Longer
-lines use the selected font's character advances for wrapping and tab placement, with a
+Mixed-size wrap measurement shapes up to 16 KiB of physical-line content with Core Text.
+Right-to-left runs keep their shaped width for tab placement when glyph positions do not
+support logical per-character wrapping advances. Longer lines use the selected font's character advances for wrapping and tab placement, with a
 bounded width cache. Drawing still shapes the visible text. On those outlier lines,
 contextual shaping can differ from the estimated wrap widths.
 

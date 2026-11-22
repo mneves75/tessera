@@ -2588,7 +2588,13 @@ pub(crate) mod tests {
     async fn check_lexer_point_size_caret_span(cx: &mut TestAppContext) {
         use editor::display_map::ToDisplayPoint as _;
 
-        let (_folder, path) = file("metrics.cpp", "return café;\nreturn\tcafé;\n    x\n");
+        let latin = "return\tcafé;";
+        let rtl = format!("return \"{}\"\tcafé;", "لا".repeat(16));
+        let control = "return \u{1}\tcafé;";
+        let source = format!("return café;\n{latin}\n    x\n{rtl}\n{control}\n");
+        let tab_offsets = [latin, rtl.as_str(), control]
+            .map(|row| source.find(row).unwrap() + row.find('\t').unwrap());
+        let (_folder, path) = file("metrics.cpp", &source);
         let (window, _workspace, editor) = window_with(path, cx).await;
         cx.update(|cx| {
             cx.update_global::<settings::SettingsStore, _>(|store, cx| {
@@ -2643,27 +2649,34 @@ pub(crate) mod tests {
                 editor.update(cx, |editor, cx| {
                     let details = editor.text_layout_details(window, cx);
                     let map = editor.display_snapshot(cx);
-                    let tab_start =
-                        MultiBufferOffset("return café;\nreturn".len()).to_display_point(&map);
-                    let tab_end =
-                        MultiBufferOffset("return café;\nreturn\t".len()).to_display_point(&map);
-                    let tab_row = tab_start.row();
-                    let left = map.x_for_display_point(tab_start, &details);
-                    let right = map.x_for_display_point(tab_end, &details);
                     let grid = map.layout_row(DisplayRow(2), &details).x_for_index(4);
-                    let next_stop = grid * (((left + px(2.)) / grid).floor() + 1.);
-                    assert!(
-                        (right - next_stop).abs() < px(0.1),
-                        "the tab ends at {next_stop:?}, got {right:?}"
-                    );
-                    assert_eq!(
-                        map.display_column_for_x(tab_row, left + (right - left) * 0.25, &details),
-                        tab_start.column()
-                    );
-                    assert_eq!(
-                        map.display_column_for_x(tab_row, left + (right - left) * 0.75, &details),
-                        tab_end.column()
-                    );
+                    for offset in tab_offsets {
+                        let tab_start = MultiBufferOffset(offset).to_display_point(&map);
+                        let tab_end = MultiBufferOffset(offset + 1).to_display_point(&map);
+                        let left = map.x_for_display_point(tab_start, &details);
+                        let right = map.x_for_display_point(tab_end, &details);
+                        let next_stop = grid * (((left + px(2.)) / grid).floor() + 1.);
+                        assert!(
+                            (right - next_stop).abs() < px(0.1),
+                            "the tab at offset {offset} ends at {next_stop:?}, got {right:?}"
+                        );
+                        assert_eq!(
+                            map.display_column_for_x(
+                                tab_start.row(),
+                                left + (right - left) * 0.25,
+                                &details
+                            ),
+                            tab_start.column()
+                        );
+                        assert_eq!(
+                            map.display_column_for_x(
+                                tab_start.row(),
+                                left + (right - left) * 0.75,
+                                &details
+                            ),
+                            tab_end.column()
+                        );
+                    }
                 });
             })
             .expect("editor window");

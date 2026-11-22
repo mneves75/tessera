@@ -7567,6 +7567,7 @@ impl LineWithInvisibles {
             diagnostic_underline_severity: None,
             is_tab: false,
             pixel_tab_width: None,
+            measured_font_size: None,
             is_inlay: false,
             replacement: None,
         }]) {
@@ -7718,7 +7719,7 @@ impl LineWithInvisibles {
                             continue;
                         }
 
-                        let tab_width = highlighted_chunk.pixel_tab_width;
+                        let tab_width = highlighted_chunk.tab_width(font_size);
                         if tab_width.is_some() && !line.is_empty() {
                             let shaped_line =
                                 shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
@@ -8401,7 +8402,7 @@ impl LineWithInvisibles {
                         return Some(
                             crate::display_map::nearest_tab_edge(
                                 &self.pixel_tabs,
-                                index,
+                                fragment_start_index,
                                 x,
                                 |index| self.x_for_index(index),
                             )
@@ -13420,6 +13421,7 @@ mod tests {
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     pixel_tab_width: None,
+                    measured_font_size: None,
                     is_inlay: false,
                     replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
                 })
@@ -13430,6 +13432,7 @@ mod tests {
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     pixel_tab_width: None,
+                    measured_font_size: None,
                     is_inlay: false,
                     replacement: None,
                 }))
@@ -13441,6 +13444,7 @@ mod tests {
                         diagnostic_underline_severity: None,
                         is_tab: false,
                         pixel_tab_width: None,
+                        measured_font_size: None,
                         is_inlay: false,
                         replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
                     })
