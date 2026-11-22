@@ -715,14 +715,25 @@ diff --git a/src/element.rs b/src/element.rs
          }
      }
  
-@@ -7485,6 +7532,7 @@
-         for highlighted_chunk in chunks.chain([HighlightedChunk {
+@@ -7482,15 +7529,16 @@
+ 
+         let ellipsis = SharedString::from("⋯");
+ 
+-        for highlighted_chunk in chunks.chain([HighlightedChunk {
++        for mut highlighted_chunk in chunks.chain([HighlightedChunk {
              text: "\n",
              style: None,
 +            font_family: None,
              diagnostic_underline_severity: None,
              is_tab: false,
              is_inlay: false,
+             replacement: None,
+         }]) {
+-            if let Some(replacement) = highlighted_chunk.replacement {
++            if let Some(replacement) = highlighted_chunk.replacement.take() {
+                 if line_exceeded_max_len {
+                     continue;
+                 }
 @@ -7569,14 +7617,7 @@
                              Cow::Borrowed(text_style)
                          };

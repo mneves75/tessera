@@ -7529,7 +7529,7 @@ impl LineWithInvisibles {
 
         let ellipsis = SharedString::from("⋯");
 
-        for highlighted_chunk in chunks.chain([HighlightedChunk {
+        for mut highlighted_chunk in chunks.chain([HighlightedChunk {
             text: "\n",
             style: None,
             font_family: None,
@@ -7538,7 +7538,7 @@ impl LineWithInvisibles {
             is_inlay: false,
             replacement: None,
         }]) {
-            if let Some(replacement) = highlighted_chunk.replacement {
+            if let Some(replacement) = highlighted_chunk.replacement.take() {
                 if line_exceeded_max_len {
                     continue;
                 }
