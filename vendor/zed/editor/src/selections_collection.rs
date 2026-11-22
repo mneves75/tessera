@@ -429,20 +429,31 @@ impl SelectionsCollection {
         }
         let is_empty = positions.start == positions.end;
         let line_len = display_map.line_len(row);
-        let line = display_map.layout_row(row, text_layout_details);
-        let start_col = line.closest_index_for_x(positions.start) as u32;
+        let legacy_layout = display_map
+            .text_direction
+            .is_none()
+            .then(|| display_map.layout_row(row, text_layout_details));
+        let column_at = |x| {
+            legacy_layout.as_ref().map_or_else(
+                || display_map.display_column_for_x(row, x, text_layout_details),
+                |line| line.closest_index_for_x(x) as u32,
+            )
+        };
+        let start_col = column_at(positions.start);
 
-        let (start, end) = if is_empty {
+        let (start, end, reversed) = if is_empty {
             let point = DisplayPoint::new(row, std::cmp::min(start_col, line_len));
-            (point, point)
+            (point, point, reversed)
         } else {
-            if start_col >= line_len {
+            if start_col >= line_len && !display_map.is_right_to_left() {
                 return None;
             }
-            let start = DisplayPoint::new(row, start_col);
-            let end_col = line.closest_index_for_x(positions.end) as u32;
-            let end = DisplayPoint::new(row, end_col);
-            (start, end)
+            let end_col = column_at(positions.end);
+            (
+                DisplayPoint::new(row, start_col.min(end_col)),
+                DisplayPoint::new(row, start_col.max(end_col)),
+                reversed != (start_col > end_col),
+            )
         };
 
         Some(Selection {

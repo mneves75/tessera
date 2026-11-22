@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use editor::Editor;
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Window};
 use language::Buffer;
+use npp_core::codepage::CodePage;
 use project::DirectoryLister;
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -134,7 +135,7 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
 
 /// NppCommands.cpp:453 (`fileSaveAs(BUFFER_INVALID, true)`, NppIO.cpp:1994): the document's text,
 /// encoded as Save encodes it, is written to a chosen path through M1's document door
-/// (`crate::fs::save_copy`, `safe_save`; ADR 0018), never Zed's raw `Fs`. The document keeps its
+/// (`crate::fs::save_prepared_copy`, `safe_save`; ADR 0018), never Zed's raw `Fs`. The document keeps its
 /// path and its unsaved state (Buffer.cpp:1706-1710). A path open in another tab is refused, and
 /// that tab is shown, as Notepad++ does (NppIO.cpp:2076); the door refuses any other claim.
 fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> super::Done {
@@ -144,52 +145,17 @@ fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return super::done();
     };
-    let project = workspace.project().clone();
-    let lister = DirectoryLister::Local(project.clone(), project.read(cx).fs().clone());
+    let folder = starting_folder(workspace, cx);
     let suggested = buffer
         .read(cx)
         .file()
         .map(|file| file.file_name(cx).to_string());
-    let chosen = workspace.prompt_for_new_path(lister, suggested, window, cx);
-    let saved = cx.spawn_in(window, async move |workspace, cx| {
-        let Some(path) = chosen.await.ok().flatten().into_iter().flatten().next() else {
-            return anyhow::Ok(());
-        };
-        let other = workspace.update_in(cx, |workspace, window, cx| {
-            let other = workspace.items(cx).find(|item| {
-                let item_buffer = item
-                    .act_as::<Editor>(cx)
-                    .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
-                item_buffer.as_ref() != Some(&buffer)
-                    && item_buffer
-                        .and_then(|buffer| buffer.read(cx).file().cloned())
-                        .and_then(|file| file.as_local().map(|file| file.abs_path(cx)))
-                        .is_some_and(|open| open == path)
-            });
-            let other = other.map(|item| item.boxed_clone());
-            if let Some(other) = &other {
-                workspace.activate_item(other.as_ref(), true, true, window, cx);
-            }
-            other.is_some()
-        })?;
-        if other {
-            let answer = workspace.update_in(cx, |_, window, cx| {
-                // `FileAlreadyOpenedInNpp` (`NppIO.cpp:2079-2087`): its title is the error one.
-                let (_, text) = crate::localization::message(
-                    cx,
-                    "FileAlreadyOpenedInNpp",
-                    "",
-                    "The file is already opened in Notepad++.",
-                    0,
-                    None,
-                );
-                window.prompt(PromptLevel::Critical, &text, None, &["OK"], cx)
-            })?;
-            answer.await.ok();
+    let saved = window.spawn(cx, async move |cx| {
+        let Some(path) = crate::documents::plain_save_path(&folder, suggested.as_deref(), cx).await
+        else {
             return Ok(());
-        }
-        cx.update(|_, cx| crate::fs::save_copy(&buffer, &path, cx))?
-            .await
+        };
+        crate::documents::save_copy_with_confirmation(&buffer, path, cx).await
     });
     let prompted = saved.prompt_err("Failed to save a copy", window, cx, |_, _, _| None);
     cx.spawn(async move |_, _| {
@@ -461,6 +427,117 @@ pub(crate) fn open_panel(
     open_panel_in(cx.entity().downgrade(), None, options, cx)
 }
 
+pub(crate) struct SelectedDocuments {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) code_page: Option<CodePage>,
+}
+
+type OpenAnswer<T> = futures::channel::oneshot::Receiver<anyhow::Result<Option<T>>>;
+
+pub(crate) fn open_document_panel(cx: &mut Context) -> OpenAnswer<SelectedDocuments> {
+    let workspace = cx.entity().downgrade();
+    panel(
+        move |cx| Some(starting_folder(workspace.upgrade()?.read(cx), cx)),
+        None,
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        },
+        OpenAccessory::Encoding,
+        |selected| selected,
+        cx,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum OpenAccessory {
+    None,
+    Encoding,
+}
+
+#[cfg(not(test))]
+fn character_sets() -> Vec<(String, CodePage)> {
+    npp_core::menu::commands()
+        .into_iter()
+        .filter_map(|(_, label, id)| {
+            let page = crate::documents::character_set(id.value)?;
+            Some((npp_core::formats::native_lang::plain(label), page))
+        })
+        .collect()
+}
+
+pub(crate) struct SavePanelSelection {
+    pub(crate) path: PathBuf,
+    pub(crate) encoding: Option<(npp_core::doc::UniMode, Option<CodePage>)>,
+    pub(crate) eol: Option<npp_core::doc::Eol>,
+}
+
+#[cfg(not(test))]
+pub(crate) fn save_document_panel(
+    folder: &std::path::Path,
+    suggested_name: Option<&str>,
+    current: &npp_core::doc::Format,
+    can_convert_eol: bool,
+) -> Option<SavePanelSelection> {
+    use npp_core::doc::{Eol, UniMode};
+
+    let current_encoding = (current.mode, current.code_page);
+    let mut encodings = vec![(crate::documents::encoding_name(current), current_encoding)];
+    let unicode_modes = [
+        ("UTF-8", UniMode::Utf8NoBom),
+        ("UTF-8-BOM", UniMode::Utf8),
+        ("UTF-16 BE BOM", UniMode::Utf16Be),
+        ("UTF-16 LE BOM", UniMode::Utf16Le),
+    ];
+    encodings.extend(
+        unicode_modes
+            .into_iter()
+            .map(|(label, mode)| (label.to_owned(), (mode, None)))
+            .chain(
+                character_sets()
+                    .into_iter()
+                    .map(|(label, page)| (label, (UniMode::Utf8NoBom, Some(page)))),
+            )
+            .filter(|(_, encoding)| *encoding != current_encoding),
+    );
+    let labels = encodings
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    let current_eol = current.eol.unwrap_or(Eol::Unix);
+    let endings = if can_convert_eol {
+        &[Eol::Windows, Eol::Unix, Eol::Mac]
+    } else {
+        std::slice::from_ref(&current_eol)
+    };
+    let selected_eol = endings.iter().position(|eol| *eol == current_eol)?;
+    let eol_labels: Vec<_> = endings
+        .iter()
+        .map(|eol| crate::documents::eol_name(*eol).to_owned())
+        .collect();
+    let (path, encoding, eol) = super::native_file_panel::save(
+        folder,
+        suggested_name,
+        super::native_file_panel::Choices {
+            label: "Encoding:",
+            values: &labels,
+            selected: 0,
+        },
+        super::native_file_panel::Choices {
+            label: "Line endings:",
+            values: &eol_labels,
+            selected: selected_eol,
+        },
+    )?;
+    Some(SavePanelSelection {
+        path,
+        encoding: (encoding != 0).then(|| encodings[encoding].1),
+        eol: (eol != selected_eol).then(|| endings[eol]),
+    })
+}
+
 /// What the test build's open panel was started in, for the tests of FILE-DIR-1's callers.
 #[cfg(test)]
 pub(crate) struct PanelFolder(pub(crate) PathBuf);
@@ -481,7 +558,14 @@ pub(crate) fn open_panel_in(
         let workspace = workspace.upgrade()?;
         Some(starting_folder(workspace.read(cx), cx))
     };
-    panel(start, initial, options, cx)
+    panel(
+        start,
+        initial,
+        options,
+        OpenAccessory::None,
+        |selected| selected.paths,
+        cx,
+    )
 }
 
 /// [`open_panel_in`] for the workspace of `window`, for a dialog drawn there; a window with no
@@ -497,7 +581,14 @@ pub(crate) fn open_panel_on(
         .flatten()
         .map(|multi| multi.downgrade());
     let start = move |cx: &App| Some(starting_folder_of(multi, cx));
-    panel(start, initial, options, cx)
+    panel(
+        start,
+        initial,
+        options,
+        OpenAccessory::None,
+        |selected| selected.paths,
+        cx,
+    )
 }
 
 /// [`starting_folder`] for the workspace `multi` shows; the home folder when it has none.
@@ -514,12 +605,14 @@ pub(crate) fn starting_folder_of(
 
 /// The open panel in `initial`, else in the folder `start` gives once the caller's update has
 /// returned; nothing when `start` gives none (its workspace is gone).
-fn panel(
+fn panel<T: 'static>(
     start: impl FnOnce(&App) -> Option<PathBuf> + 'static,
     initial: Option<PathBuf>,
     options: gpui::PathPromptOptions,
+    accessory: OpenAccessory,
+    value: fn(SelectedDocuments) -> T,
     cx: &mut App,
-) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+) -> OpenAnswer<T> {
     let (answer, answered) = futures::channel::oneshot::channel();
     cx.spawn(async move |cx| {
         let initial = initial.filter(|folder| folder.is_dir());
@@ -528,103 +621,52 @@ fn panel(
             return;
         };
         #[cfg(not(test))]
-        let chosen = Ok(open_panel::run(&options, &folder));
+        let chosen = Ok({
+            let pages = match accessory {
+                OpenAccessory::Encoding => character_sets(),
+                OpenAccessory::None => Vec::new(),
+            };
+            let labels: Vec<_> = std::iter::once("Automatic".into())
+                .chain(pages.iter().map(|(name, _)| name.clone()))
+                .collect();
+            let picker = matches!(accessory, OpenAccessory::Encoding).then_some(
+                super::native_file_panel::Choices {
+                    label: "Encoding:",
+                    values: &labels,
+                    selected: 0,
+                },
+            );
+            super::native_file_panel::open(&options, &folder, picker).map(|(paths, choice)| {
+                let code_page = choice
+                    .checked_sub(1)
+                    .and_then(|index| pages.get(index))
+                    .map(|(_, page)| *page);
+                SelectedDocuments { paths, code_page }
+            })
+        });
         #[cfg(test)]
         let chosen = {
+            let _ = accessory;
             let chosen = cx.update(|cx| {
                 cx.set_global(PanelFolder(folder));
                 cx.prompt_for_paths(options)
             });
-            chosen.await.unwrap_or_else(|_| Ok(None))
+            chosen.await.unwrap_or_else(|_| Ok(None)).map(|chosen| {
+                chosen.map(|paths| SelectedDocuments {
+                    paths,
+                    code_page: None,
+                })
+            })
         };
-        if let Ok(Some(paths)) = &chosen
-            && let Some(first) = paths.first()
+        if let Ok(Some(selected)) = &chosen
+            && let Some(first) = selected.paths.first()
         {
             cx.update(|cx| remember_folder(first, cx));
         }
-        answer.send(chosen).ok();
+        answer.send(chosen.map(|chosen| chosen.map(value))).ok();
     })
     .detach();
     answered
-}
-
-#[cfg(not(test))]
-mod open_panel {
-    use std::ffi::c_void;
-    use std::path::{Path, PathBuf};
-
-    use objc2::rc::{Allocated, Retained};
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{class, msg_send};
-
-    fn ns_string(text: &str) -> Option<Retained<AnyObject>> {
-        const NS_UTF8_STRING_ENCODING: usize = 4;
-        // SAFETY: NSString copies `text.len()` valid UTF-8 bytes.
-        unsafe {
-            let string: Allocated<AnyObject> = msg_send![class!(NSString), alloc];
-            msg_send![
-                string,
-                initWithBytes: text.as_ptr().cast::<c_void>(),
-                length: text.len(),
-                encoding: NS_UTF8_STRING_ENCODING
-            ]
-        }
-    }
-
-    /// An application-modal NSOpenPanel in `folder`; the chosen files, or None when cancelled.
-    pub(super) fn run(options: &gpui::PathPromptOptions, folder: &Path) -> Option<Vec<PathBuf>> {
-        const NS_MODAL_RESPONSE_OK: isize = 1;
-        // SAFETY: AppKit on the main thread (GPUI's foreground executor); each message is one
-        // NSOpenPanel, NSURL or NSArray declares, and nil is checked before use.
-        unsafe {
-            let panel: Option<Retained<AnyObject>> = msg_send![class!(NSOpenPanel), openPanel];
-            let panel = panel?;
-            let _: () = msg_send![&*panel, setCanChooseFiles: Bool::new(options.files)];
-            let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::new(options.directories)];
-            let _: () = msg_send![&*panel, setAllowsMultipleSelection: Bool::new(options.multiple)];
-            let _: () = msg_send![&*panel, setCanCreateDirectories: Bool::YES];
-            let _: () = msg_send![&*panel, setResolvesAliases: Bool::NO];
-            if let Some(path) = ns_string(&folder.to_string_lossy()) {
-                let url: Option<Retained<AnyObject>> = msg_send![
-                    class!(NSURL),
-                    fileURLWithPath: &*path,
-                    isDirectory: Bool::YES
-                ];
-                if let Some(url) = url {
-                    let _: () = msg_send![&*panel, setDirectoryURL: &*url];
-                }
-            }
-            if let Some(prompt) = options.prompt.as_ref().and_then(|text| ns_string(text)) {
-                let _: () = msg_send![&*panel, setPrompt: &*prompt];
-            }
-            let response: isize = msg_send![&*panel, runModal];
-            if response != NS_MODAL_RESPONSE_OK {
-                return None;
-            }
-            let urls: Option<Retained<AnyObject>> = msg_send![&*panel, URLs];
-            let urls = urls?;
-            let count: usize = msg_send![&*urls, count];
-            let mut paths = Vec::with_capacity(count);
-            for index in 0..count {
-                let url: *mut AnyObject = msg_send![&*urls, objectAtIndex: index];
-                let Some(url) = url.as_ref() else {
-                    continue;
-                };
-                let path: *mut AnyObject = msg_send![url, path];
-                let Some(path) = path.as_ref() else {
-                    continue;
-                };
-                let utf8: *const std::ffi::c_char = msg_send![path, UTF8String];
-                if !utf8.is_null() {
-                    let text = std::ffi::CStr::from_ptr(utf8)
-                        .to_string_lossy()
-                        .into_owned();
-                    paths.push(PathBuf::from(text));
-                }
-            }
-            Some(paths)
-        }
-    }
 }
 
 /// NppCommands.cpp:457 (`fileLoadSession`, NppIO.cpp:2852-2918): an open panel picks one

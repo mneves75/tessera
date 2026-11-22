@@ -2,42 +2,50 @@ use super::*;
 
 impl Editor {
     pub fn move_left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.change_selections(Default::default(), window, cx, |s| {
-            s.move_with(&mut |map, selection| {
-                let cursor = if selection.is_empty() {
-                    movement::left(map, selection.start)
-                } else {
-                    selection.start
-                };
-                selection.collapse_to(cursor, SelectionGoal::None);
-            });
-        })
+        self.move_horizontally(false, false, window, cx);
     }
 
     pub fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.change_selections(Default::default(), window, cx, |s| {
-            s.move_heads_with(&mut |map, head, _| (movement::left(map, head), SelectionGoal::None));
-        })
+        self.move_horizontally(false, true, window, cx);
     }
 
     pub fn move_right(&mut self, _: &MoveRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.change_selections(Default::default(), window, cx, |s| {
-            s.move_with(&mut |map, selection| {
-                let cursor = if selection.is_empty() {
-                    movement::right(map, selection.end)
-                } else {
-                    selection.end
-                };
-                selection.collapse_to(cursor, SelectionGoal::None)
-            });
-        })
+        self.move_horizontally(true, false, window, cx);
     }
 
     pub fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_horizontally(true, true, window, cx);
+    }
+
+    fn move_horizontally(
+        &mut self,
+        right: bool,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let byte_forward =
+            right != (self.text_direction(cx) == Some(gpui::TextDirection::RightToLeft));
+        let step = if byte_forward {
+            movement::right
+        } else {
+            movement::left
+        };
         self.change_selections(Default::default(), window, cx, |s| {
-            s.move_heads_with(&mut |map, head, _| {
-                (movement::right(map, head), SelectionGoal::None)
-            });
+            if extend {
+                s.move_heads_with(&mut |map, head, _| (step(map, head), SelectionGoal::None));
+            } else {
+                s.move_with(&mut |map, selection| {
+                    let cursor = if selection.is_empty() {
+                        step(map, selection.start)
+                    } else if byte_forward {
+                        selection.end
+                    } else {
+                        selection.start
+                    };
+                    selection.collapse_to(cursor, SelectionGoal::None);
+                });
+            }
         });
     }
 

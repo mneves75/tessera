@@ -312,8 +312,8 @@ after verification round 6's A10 event, where a question destroyed without an an
 and refused New, Close, Save and Quit until Force Quit):
 
 - Every question is GPUI's window prompt (`Window::prompt`), an `NSAlert` sheet
-  (`gpui_macos/src/window.rs:1804`); Tessera installs no prompt builder. Open and Save panels are
-  GPUI's (`App::prompt_for_paths`, `prompt_for_new_path`, `gpui/src/app.rs:2032`, `:2045`).
+  (`gpui_macos/src/window.rs:1804`); Tessera installs no prompt builder. Document Open and Save
+  As use AppKit panels with the format controls in MAC-OPEN-1.
 - Questions and panels pass one prompt gate and begin one at a time; GPUI refuses a second prompt
   while one is being built in a window (`gpui/src/window.rs:6970`). An error alert is not a
   question and is not held by the gate.
@@ -331,9 +331,9 @@ whatever the path names at save time): Save stays bound to the file that was ope
 - The binding is the device and inode of the file whose bytes the buffer holds and of its real
   folder, and the file's resolved name in that folder (a link at the path followed), taken from the descriptors that read them (load, reload: the folder opened with
   `O_NOFOLLOW_ANY` after the path is resolved, the file with `openat` from it) or wrote them
-  (save), never from a later look at the path. A deletion found by the check above records that no
-  file is there, in the folder already bound, so Save recreates a file the user kept while the
-  path still names nothing, in that folder (MAC-SAVE-2: a missing file is not a change). Bytes
+  (save), never from a later look at the path. Keep at the deletion question records the
+  acknowledged absence in that bound folder. A later Save can recreate it while the name is
+  still vacant (MAC-SAVE-2). Bytes
   that came from no file (a snapshot payload restored under the file's name) bind to what the path
   names at restore: that file and folder, or no file there; when even that cannot be looked up,
   no file in no known folder, so any folder or file found later is a change.
@@ -509,11 +509,12 @@ whatever the path names at save time): Save stays bound to the file that was ope
     of their own in place of the staged one. A kept deletion there has no ACL to copy, so its
     recreated file keeps out no one. Whether a second user can rewrite such an ACL is not
     established (gate records N4, N4-K, N4-S, 0.2.1).
-  - A write in place that keeps the inode (another program truncating and rewriting the file) is
-    the same file, so the binding does not see it; MAC-SAVE-2's last-write-time question, not
-    implemented yet, would cover it.
+  - A write in place keeps the original file identity. With MAC-SAVE-2 enabled, a change in
+    modification time requires Overwrite approval, and the writer rechecks the approved time
+    when publishing. That check compares the filesystem's reported time at its available
+    precision.
   - Bytes restored from a snapshot payload are bound to whatever the path names at restore, which
-    is not necessarily the file they were taken from. The app does not restore snapshots yet.
+    is not necessarily the file they were taken from.
   - The staging directory is removed by name after checking that the name is still its directory;
     a racer who swaps an empty directory of the user's in between those two calls gets that empty
     directory removed instead. An empty directory of the user's swapped in for the staging

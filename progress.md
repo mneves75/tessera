@@ -5,9 +5,9 @@
 The command table and the macOS integration chapter govern this follow-up. Internet Explorer
 and WinGUp are Windows dispositions under the existing compatibility contract. The native work
 includes the Document Map peek, toolbar overflow, Finder file Service, Find pasteboard and
-Use Selection for Find, Preferences search, and document direction. Remaining explicit
-integration requirements include the Open and Save As encoding controls, Shortcuts
-transformations, save confirmations, and discarded untitled recovery.
+Use Selection for Find, Preferences search, and document direction. The source also has
+native Open and Save As encoding controls, Shortcuts transformations, save confirmations,
+and discarded untitled recovery. Acceptance on the new signed bundle is pending.
 
 - The source-blind resumption on the unchanged signed build 1419 reproduced the setup with an
   unsaved query and confirmed its unchanged disk hash. CUA Driver refused input after macOS
@@ -40,8 +40,27 @@ transformations, save confirmations, and discarded untitled recovery.
 - The rescue regression passed after its expected failure. Cancel kept both untitled tabs and
   wrote nothing, while No to all kept one exact UTF-8 rescue per tab. The related close and
   Preferences checks also passed with the foreground Shortcuts bridge compiled and linked.
+- The bound writer's new regression reproduced a later in-place edit being credited as
+  Tessera's own write. Capturing the staged file's revision before publication fixed it.
+  All 111 writer tests passed with pinned Rust.
 - Text direction lands in three steps. Session direction and locale defaults precede native
   glyph and caret geometry, followed by editor integration and the two View commands.
+- The combined run passed all 13 focused cases after two save-path corrections. Worktree
+  discovery no longer follows a document into a private staging directory during a swap.
+  The Save As panel authorizes one publication, and Tessera owns the disk question for its
+  documents. The run also covered dirty-tab reuse with explicit decoding, RTL geometry and
+  session restoration, external changes, recovery, menu coverage and localized settings search.
+- The focused test-pruning review removed `every_reason_names_a_missing_command` with its
+  retired RTL/LTR reason list. `every_missing_row_has_a_reason` and `coverage_doc_is_current`
+  cover the live reasons and generated menu table. The save, open and RTL cases retain
+  distinct acceptance checks. `cccc` scored the exercised pane save path 60, the bound save
+  path 27, rename handling 13 and the panel transaction 6.
+- Independent review found the reload watcher could treat an edit immediately after save
+  publication as already seen. The app check reproduced the missing reload prompt. The writer
+  now supplies the revision to the watcher. A controlled same-inode edit during the swap also
+  proved restoration of the external text. All 112 writer tests passed. Removing only the
+  post-swap revision comparison reproduced that regression. The final focused run passed
+  16 checks, including the restored reload prompt and the remaining macro restrictions.
 
 ## Toolbar and appearance follow-up
 

@@ -227,6 +227,10 @@ commands that already exist:
 - Save As panel: shows the buffer's encoding and EOL; changing them equals *Convert to …* and
   *EOL Conversion* before the write.
 - Fixture MAC-07: bytes written and buffer state equal those of the menu path.
+- The Open selection is scoped to the new tab's bound read. An existing open tab keeps its
+  current text and encoding. Save As carries the original tab through the native panel and
+  preserves mixed endings when the line-ending choice stays on the current value
+  ([file format panels](../specs/native-file-formats/spec.md)).
 
 ### MAC-SVC-1 — Services (M9)
 
@@ -564,10 +568,11 @@ BBEdit warns when text cannot be represented in the target encoding and offers U
 - Snapshot payloads (VIEW-SNAP-1) and session writes never ask.
 - Fixture MAC-11: U+0100 in a 932 buffer asks; "Save Anyway" writes `?`; with the setting off no
   question appears and the bytes are the same.
-- Save, Save All, the close question's Yes and the Window dialog share the same warning.
-  Cancel is native Return's default. An answer for an edited revision no longer applies.
-  Switching tabs while the warning is open keeps the write with the original document.
-  Test: `lossy_save_warns`.
+- Save, Save All, Save As, Save a Copy As, the close question's Yes, the Window dialog and
+  macro saves use the same warning. Return selects Cancel. The answer applies to the
+  original document and its specific revision. Save a Copy As performs any chosen conversion
+  on the copy's bytes. A successful Save As publishes the approved document once. Tests:
+  `lossy_save_warns`, `save_as_lossy_choice_stays_with_its_revision`.
 
 ### MAC-SAVE-2 — Ask before saving over a file that changed on disk
 
@@ -577,9 +582,10 @@ Notepad++ overwrites when its detection is off or the reload question was answer
 
 - Setting `confirmOverwriteChangedFile`, default on. At Save, if the file's last-write time differs
   from the one the buffer stored at load, reload or its last save, ask "Overwrite" / "Cancel"
-  (default), naming the file.
+  (default), naming the file. Tessera's preference governs this question for its documents.
 - "Overwrite" proceeds with ENC-EX-3's save. "Cancel" leaves the file and the buffer as they are.
-- Save As to another path never asks. A missing file is not a change (VIEW-EXT-1 handles deletion).
+- Save As to another path uses the destination accepted in the panel. Keep at the deletion
+  question records the missing entry in its original folder, so a later Save can recreate it.
 - Fixture MAC-12: answer No to the reload question, then Save → the question; Cancel leaves the
   on-disk bytes intact.
 - Identity clause (hardening K1, K7 and K7.1, implemented ahead of the rest of this rule): when the
@@ -592,9 +598,11 @@ Notepad++ overwrites when its detection is off or the reload question was answer
   another program, and a racer acting during the save are all refused. Save As and Save a Copy As
   enforce the destination and its folder as the panel approved them, refuse a destination that
   cannot be looked up, and report a failure instead of asking. The
-  rule, its limits (among them the ENOTSUP fallback's window and an in-place write that keeps the
-  inode) and its tests are in [03-editing.md](03-editing.md) under VIEW-EXT-1. The
-  last-write-time question and its setting above are not implemented yet.
+  rule and the ENOTSUP fallback's limit are in [03-editing.md](03-editing.md) under VIEW-EXT-1.
+- The writer keeps the last-write time from the bound read, reload or successful write. Keep
+  at the reload question leaves it in place. Overwrite approves the last-write time that
+  triggered the question. The file's descriptor is checked again when publishing
+  (`saving_after_keep_needs_approval_for_the_current_disk_revision`).
 
 ### MAC-RESCUE-1 — Keep discarded untitled text for a while (M7)
 

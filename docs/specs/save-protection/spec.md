@@ -16,6 +16,8 @@ saving the same item. Stale answers must leave the document dirty. A save withou
 interactive answer can write lossy bytes when the preference is off, or when an applicable
 approval already matches its exact payload. Save All may continue with the other documents
 after a canceled save. A close that needed this save keeps the dirty tab open.
+If an external-change question also applies, the encoding choice remains provisional until
+Overwrite is accepted.
 
 ## External edits
 
@@ -26,8 +28,15 @@ Prompt when the same bound file was modified in place. Cancel is the default. Ov
 applies only to the observed modification time and intended save. Check that time again
 inside the bound writer. A different file or parent folder still refuses the write,
 regardless of the preference. Save As to an independently approved destination keeps the
-destination checks. Use the existing deletion acknowledgement before preparing a missing
-path for recreation.
+destination checks, including the panel-time modification time when the preference is on.
+Use the existing deletion acknowledgement before preparing a missing path for recreation.
+A same-file rename follows the new name while retaining the revision of the document's
+content. A successful write records the staged file's modification time before publication.
+The external change watcher records that same revision, so an edit published immediately
+after the save still triggers a reload check.
+Worktree discovery excludes the writer's private staging directories so a swap does not make
+the original document appear renamed. Tessera's overwrite preference owns the disk question
+for its documents. Save As publishes the approved document once.
 
 ## Acceptance
 

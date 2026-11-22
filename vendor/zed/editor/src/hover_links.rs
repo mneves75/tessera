@@ -772,7 +772,7 @@ impl gpui::Global for NoUrlFinder {}
 /// and Zed does nothing more.
 #[allow(clippy::type_complexity)]
 pub struct DoubleClickHook(
-    pub std::sync::Arc<
+    pub  std::sync::Arc<
         dyn Fn(
             &mut Editor,
             multi_buffer::MultiBufferOffset,
@@ -1392,6 +1392,7 @@ mod tests {
             nearest_valid: point,
             exact_unclipped: point,
             column_overshoot_after_line_end: 0,
+            caret_edge: None,
         };
 
         let buffer = cx.editor(|editor, _, cx| {

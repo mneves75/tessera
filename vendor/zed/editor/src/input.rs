@@ -3105,6 +3105,49 @@ impl EntityInputHandler for Editor {
 
         let start =
             MultiBufferOffsetUtf16(OffsetUtf16(range_utf16.start)).to_display_point(&snapshot);
+        if snapshot.text_direction.is_some() {
+            let edge = self
+                .directional_caret
+                .as_ref()
+                .filter(|(_, head, _)| head.to_display_point(&snapshot) == start)
+                .map(|(_, _, edge)| *edge);
+            let selection = self.selections.newest_anchor();
+            let goal_x = (selection.head().to_display_point(&snapshot) == start)
+                .then(|| movement::selection_goal_x(selection.goal))
+                .flatten();
+            if let Some(map) = self.last_position_map.as_ref()
+                && map.snapshot.buffer_snapshot().edit_count()
+                    == snapshot.buffer_snapshot().edit_count()
+                && let Some(bounds) = map.directional_caret_bounds(start, edge, goal_x, em_width)
+            {
+                return Some(bounds);
+            }
+            let column_x = snapshot.x_for_display_point_with_edge(
+                start,
+                &text_layout_details,
+                edge.unwrap_or(gpui::CaretEdge::Leading),
+            );
+            let (origin, scroll) = if snapshot.is_right_to_left() {
+                let right_edge = self.last_position_map.as_ref().map_or(
+                    element_bounds.right() - self.gutter_dimensions.width,
+                    |map| map.content_origin.x + map.content_width,
+                );
+                (right_edge, -scroll_left)
+            } else {
+                (
+                    element_bounds.left() + self.gutter_dimensions.full_width(),
+                    scroll_left,
+                )
+            };
+            let y = line_height * (start.row().as_f64() - scroll_position.y) as f32;
+            return Some(Bounds::new(
+                point(
+                    origin + column_x - Pixels::from(scroll),
+                    element_bounds.top() + y,
+                ),
+                size(em_width, line_height),
+            ));
+        }
         let x = Pixels::from(
             ScrollOffset::from(
                 snapshot.x_for_display_point(start, &text_layout_details)

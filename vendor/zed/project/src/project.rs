@@ -57,7 +57,7 @@ pub use project_search::{Search, SearchResults};
 pub use worktree_store::WorktreePaths;
 
 use anyhow::{Context as _, Result, anyhow};
-use buffer_store::{BufferStore, BufferStoreEvent};
+use buffer_store::{BufferLoader, BufferStore, BufferStoreEvent};
 use client::{
     Client, Collaborator, PendingEntitySubscription, ProjectId, TypedEnvelope, UserStore, proto,
 };
@@ -3361,12 +3361,22 @@ impl Project {
         path: impl Into<ProjectPath>,
         cx: &mut App,
     ) -> Task<Result<Entity<Buffer>>> {
+        self.open_buffer_using(path, None, cx)
+    }
+
+    /// Open a text buffer with a request-specific reader, preserving ordinary buffer reuse.
+    pub fn open_buffer_using(
+        &mut self,
+        path: impl Into<ProjectPath>,
+        loader: Option<BufferLoader>,
+        cx: &mut App,
+    ) -> Task<Result<Entity<Buffer>>> {
         if self.is_disconnected(cx) {
             return Task::ready(Err(anyhow!(ErrorCode::Disconnected)));
         }
 
         self.buffer_store.update(cx, |buffer_store, cx| {
-            buffer_store.open_buffer(path.into(), cx)
+            buffer_store.open_buffer_using(path.into(), loader, cx)
         })
     }
 

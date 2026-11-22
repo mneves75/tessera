@@ -1,4 +1,7 @@
-use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
+use crate::{
+    DirectionalLineLayout, FixedAdvance, FontId, GlyphId, Pixels, PlatformTextSystem, Point,
+    SharedString, Size, TextDirection, point, px,
+};
 use collections::{FxHashMap, FxHashSet};
 use itertools::Itertools;
 use smallvec::SmallVec;
@@ -544,10 +547,16 @@ struct LineLayoutCacheState {
 
 #[derive(Default)]
 struct FrameCache {
-    lines: FxHashMap<Arc<CacheKey>, Arc<LineLayout>>,
+    lines: FxHashMap<Arc<CacheKey>, CachedLine>,
     wrapped_lines: FxHashMap<Arc<CacheKey>, Arc<WrappedLineLayout>>,
     used_lines: Vec<Arc<CacheKey>>,
     used_wrapped_lines: Vec<Arc<CacheKey>>,
+}
+
+#[derive(Clone)]
+enum CachedLine {
+    Natural(Arc<LineLayout>),
+    Directional(Arc<DirectionalLineLayout>),
 }
 
 #[derive(Clone, Default)]
@@ -659,6 +668,7 @@ impl LineLayoutCache {
             sizes: &[],
             wrap_width,
             force_width: None,
+            direction: None,
         } as &dyn AsCacheKeyRef;
 
         let state = self.state.borrow();
@@ -702,6 +712,7 @@ impl LineLayoutCache {
                 sizes: SmallVec::new(),
                 wrap_width,
                 force_width: None,
+                direction: None,
             });
 
             let mut state = self.state.borrow_mut();
@@ -741,6 +752,47 @@ impl LineLayoutCache {
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
+        match self.cached_line(text, font_size, runs, sizes, force_width, None) {
+            Some(CachedLine::Natural(layout)) => layout,
+            _ => unreachable!("natural lines always have a layout"),
+        }
+    }
+
+    pub(crate) fn layout_directional_line(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[FontRun],
+        sizes: &[Pixels],
+        fixed_advances: &[FixedAdvance],
+        direction: TextDirection,
+    ) -> Option<Arc<DirectionalLineLayout>> {
+        match self.cached_line(
+            text,
+            font_size,
+            runs,
+            sizes,
+            None,
+            Some((direction, fixed_advances)),
+        ) {
+            Some(CachedLine::Directional(layout)) => Some(layout),
+            _ => None,
+        }
+    }
+
+    fn cached_line<Text>(
+        &self,
+        text: Text,
+        font_size: Pixels,
+        runs: &[FontRun],
+        sizes: &[Pixels],
+        force_width: Option<Pixels>,
+        direction: Option<(TextDirection, &[FixedAdvance])>,
+    ) -> Option<CachedLine>
+    where
+        Text: AsRef<str>,
+        SharedString: From<Text>,
+    {
         let _font_generation = self.clear_if_font_generation_changed();
         let key = &CacheKeyRef {
             text: text.as_ref(),
@@ -749,11 +801,12 @@ impl LineLayoutCache {
             sizes,
             wrap_width: None,
             force_width,
+            direction,
         } as &dyn AsCacheKeyRef;
 
         let state = self.state.borrow();
         if let Some(layout) = state.current_frame.lines.get(key) {
-            return layout.clone();
+            return Some(layout.clone());
         }
         drop(state);
 
@@ -765,20 +818,34 @@ impl LineLayoutCache {
         if let Some((key, layout)) = previous_frame.lines.remove_entry(key) {
             current_frame.lines.insert(key.clone(), layout.clone());
             current_frame.used_lines.push(key);
-            layout
+            Some(layout)
         } else {
             let text = SharedString::from(text);
-            let mut layout = if sizes.is_empty() {
-                self.platform_text_system
-                    .layout_line(&text, font_size, runs)
+            let layout = if let Some((direction, fixed_advances)) = direction {
+                CachedLine::Directional(Arc::new(
+                    self.platform_text_system.layout_directional_line(
+                        &text,
+                        font_size,
+                        runs,
+                        sizes,
+                        fixed_advances,
+                        direction,
+                    )?,
+                ))
             } else {
-                self.platform_text_system
-                    .layout_line_with_sizes(&text, font_size, runs, sizes)
-            };
+                let mut layout = if sizes.is_empty() {
+                    self.platform_text_system
+                        .layout_line(&text, font_size, runs)
+                } else {
+                    self.platform_text_system
+                        .layout_line_with_sizes(&text, font_size, runs, sizes)
+                };
 
-            if let Some(force_width) = force_width {
-                apply_force_width_to_layout(&mut layout, force_width);
-            }
+                if let Some(force_width) = force_width {
+                    apply_force_width_to_layout(&mut layout, force_width);
+                }
+                CachedLine::Natural(Arc::new(layout))
+            };
 
             let key = Arc::new(CacheKey {
                 text,
@@ -787,11 +854,11 @@ impl LineLayoutCache {
                 sizes: SmallVec::from(sizes),
                 wrap_width: None,
                 force_width,
+                direction: direction.map(|(direction, advances)| (direction, advances.into())),
             });
-            let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
             current_frame.used_lines.push(key);
-            layout
+            Some(layout)
         }
     }
 
@@ -863,6 +930,7 @@ struct CacheKey {
     sizes: SmallVec<[Pixels; 1]>,
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    direction: Option<(TextDirection, Box<[FixedAdvance]>)>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -873,6 +941,7 @@ struct CacheKeyRef<'a> {
     sizes: &'a [Pixels],
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    direction: Option<(TextDirection, &'a [FixedAdvance])>,
 }
 
 impl PartialEq for dyn AsCacheKeyRef + '_ {
@@ -898,6 +967,10 @@ impl AsCacheKeyRef for CacheKey {
             sizes: self.sizes.as_slice(),
             wrap_width: self.wrap_width,
             force_width: self.force_width,
+            direction: self
+                .direction
+                .as_ref()
+                .map(|(direction, advances)| (*direction, advances.as_ref())),
         }
     }
 }

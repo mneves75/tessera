@@ -19,7 +19,10 @@ use std::{
 };
 
 use editor::Editor;
-use gpui::{App, Context, Entity, EntityId, Global, PromptLevel, Subscription, WeakEntity, Window};
+use gpui::{
+    App, Context, Entity, EntityId, Global, PromptLevel, Subscription, TextDirection, WeakEntity,
+    Window,
+};
 use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
     codepage::CodePage,
@@ -27,17 +30,18 @@ use npp_core::{
     file_state,
     formats::langs::{DETECT_BLOCK_BYTES, LangType, lang_from_text_beginning},
 };
-use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
+use project::buffer_store::{AttachLoadedBuffer, BufferLoads, BufferStore, BufferStoreEvent};
 use safe_save::{FileBinding, FileId, NodeIdentity, SaveError, within::FolderMaker};
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
-use workspace::{SaveIntent, StatusItemView, Workspace, item::ItemHandle};
+use workspace::{ItemSavePath, SaveIntent, StatusItemView, Workspace, item::ItemHandle};
 
 pub(crate) mod external_change;
 pub(crate) mod large_file;
 pub(crate) mod missing;
 pub(crate) mod open_as;
+mod save_revision;
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -163,12 +167,11 @@ struct Queued {
     save: u64,
     path: PathBuf,
     base: FileBinding,
-    /// A Save As stays at what its panel approved: chaining never moves it.
-    save_as: bool,
+    /// A named approval applies to its original destination or revision.
+    pinned_base: bool,
 }
 
-/// What a Save As panel approved at the path it returned, taken in the panel's turn
-/// ([`Documents::approve`]).
+/// What a Save As panel approved at the path it returned, taken in the panel's turn.
 #[derive(Clone)]
 enum Approved {
     /// The file there, or no file in the folder there.
@@ -177,6 +180,22 @@ enum Approved {
     Unmade(Unmade),
     /// The destination could not be looked up: the save is refused.
     Refused(SaveError),
+}
+
+impl Approved {
+    fn at(path: &Path) -> Self {
+        match FileBinding::destination(path) {
+            Ok(destination) => Self::Entry(destination),
+            Err(error) => Unmade::of(path).map_or(Self::Refused(error), Self::Unmade),
+        }
+    }
+}
+
+struct ApprovedSaveAs {
+    path: PathBuf,
+    destination: Approved,
+    revision: Option<SaveRevision>,
+    allow_loss: bool,
 }
 
 /// The nearest folder above a Save As destination that existed when its panel returned, by
@@ -298,6 +317,7 @@ pub struct Ticket {
     /// user chose to replace), or why that destination could not be looked up (a Save As into a
     /// folder not made yet then writes only in the folders it makes, [`Ticket::unmade`]).
     base: Result<FileBinding, SaveError>,
+    revision_check: Option<save_revision::Check>,
     /// A Save As whose folder did not exist when its panel returned: the folder above it that
     /// did, which the write makes the rest under.
     unmade: Option<Unmade>,
@@ -316,9 +336,14 @@ impl Ticket {
         self.buffer
     }
 
-    /// Whether this is a Save As, which never recreates a deleted file (`fs::binding_for`).
-    pub(crate) fn save_as(&self) -> bool {
-        self.save_as
+    pub(crate) fn expected_revision(
+        &self,
+        binding: &FileBinding,
+    ) -> Option<safe_save::FileRevision> {
+        match self.revision_check? {
+            save_revision::Check::Bound => binding.revision(),
+            save_revision::Check::Approved(revision) => Some(revision),
+        }
     }
 
     /// The folder a Save As into folders not made yet makes them under ([`Unmade::make`]).
@@ -448,7 +473,7 @@ struct Document {
     /// Its buffer, to ask whether a reload of it is in flight.
     buffer: WeakEntity<Buffer>,
     /// Text direction belongs to the buffer, including when it is cloned into both views.
-    rtl: bool,
+    direction: Option<TextDirection>,
     /// None while the document is untitled.
     path: Option<PathBuf>,
     /// The file `path` named when Tessera last read or wrote it.
@@ -640,6 +665,8 @@ pub enum Refusal {
     Unapproved(PathBuf),
     /// View edits made against a text the buffer no longer has ([`Documents::apply_view_edits`]).
     Stale(PathBuf),
+    /// A document was edited after its Save As choices were approved.
+    SaveRevisionChanged(PathBuf),
     /// File › Move to Recycle Bin refused, with the reason (`NppIO.cpp:2346-2380`).
     NotTrashed(PathBuf, &'static str),
     /// File › Rename refused, with the reason (`NppIO.cpp:2097-2133`).
@@ -660,11 +687,22 @@ struct SaveRevision {
     path: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy)]
+enum LossyChoice {
+    SaveAnyway,
+    Utf8,
+}
+
 impl SaveRevision {
     fn matches(&self, snapshot: &BufferSnapshot, format: &Format, path: Option<&Path>) -> bool {
         self.snapshot.version() == snapshot.version()
             && &self.format == format
             && self.path.as_deref() == path
+    }
+
+    fn lossy_message(&self, format: &Format) -> Option<String> {
+        let lost = Lost::of(&self.snapshot.text(), format.code_page?)?;
+        Some(lost.describe(&encoding_name(format)))
     }
 }
 
@@ -758,6 +796,11 @@ impl std::fmt::Display for Refusal {
                 "“{}” changed while it was searched. Nothing was replaced",
                 path.display()
             ),
+            Refusal::SaveRevisionChanged(path) => write!(
+                f,
+                "“{}” changed while Save As was being prepared. It was not saved",
+                path.display()
+            ),
             Refusal::Unencodable(path, reason) => write!(
                 f,
                 "“{}” cannot be written in its encoding ({reason}). It was not saved",
@@ -787,8 +830,9 @@ struct State {
     /// Reloads read and not yet adopted, kept apart from `reads` so no search read evicts one.
     reloads: Vec<Reload>,
     /// The destination each buffer's Save As panel returned, as it was the moment the panel
-    /// returned: the file the user chose to replace, or none ([`Documents::approve`]).
-    approved: HashMap<EntityId, Approved>,
+    /// returned: the file the user chose to replace, or none.
+    approved: HashMap<EntityId, ApprovedSaveAs>,
+    overwrite: Option<save_revision::Approval>,
     /// config.xml's `largeFileRestriction`, kept for the load door's threads.
     restriction: npp_core::large_file::Restriction,
     huge: large_file::Huge,
@@ -965,7 +1009,8 @@ impl Documents {
     /// refused past [`PENDING_READS`] of them, so none is dropped while a buffer may adopt it.
     pub fn open(&self, path: &Path, bytes: &[u8], binding: FileBinding) -> anyhow::Result<Vec<u8>> {
         let options = self.load_options(Encoding::Undecided);
-        let (decoded, mut read) = self.decode(path, bytes, binding, options, None);
+        let (text, mut read) = self.decode(path, bytes, binding, options, None);
+        let decoded = [BOM, text.as_bytes()].concat();
         let mut state = self.lock();
         read.load = state.loading.iter().any(|(_, claim)| claim.path == path);
         // No buffer is built from a read no load waits for (a project search's).
@@ -1003,6 +1048,37 @@ impl Documents {
         state.loading.extend(also);
         state.reads.push_back(read);
         Ok(decoded)
+    }
+
+    /// Decode one new buffer as Encoding › Character sets does (NppCommands.cpp:3150–3198).
+    /// The returned binding belongs to this load even when another read produced identical text.
+    pub(crate) fn open_with_code_page(
+        self: &Arc<Self>,
+        path: &Path,
+        bytes: &[u8],
+        binding: FileBinding,
+        code_page: CodePage,
+        loading: Loading,
+    ) -> (String, AttachLoadedBuffer) {
+        let options = LoadOptions {
+            autodetect: false,
+            ..load_options(Encoding::CodePage(code_page))
+        };
+        let (text, read) = self.decode(path, bytes, binding, options, None);
+        if let Some((_, claim)) = self
+            .lock()
+            .loading
+            .iter_mut()
+            .find(|(id, _)| *id == loading.id)
+        {
+            claim.remembered = read.place.clone();
+        }
+        let documents = self.clone();
+        let attach = Box::new(move |buffer: &Entity<Buffer>, cx: &mut App| {
+            documents.adopt_read(buffer, Some(read), cx);
+            drop(loading);
+        });
+        (text, attach)
     }
 
     /// `load_bytes`: a path an open document claims is decoded from that document's code page
@@ -1065,7 +1141,8 @@ impl Documents {
         let Some((buffer, options, kept, refused)) = claimed else {
             return Ok((bytes, Some(binding)));
         };
-        let (decoded, read) = self.decode(path, &bytes, binding, options, kept);
+        let (text, read) = self.decode(path, &bytes, binding, options, kept);
+        let decoded = [BOM, text.as_bytes()].concat();
         let mut state = self.lock();
         // A watched reload that changes no text (a new mode or time alone) still runs: the
         // buffer takes the file's read-only attribute from it.
@@ -1105,7 +1182,7 @@ impl Documents {
         binding: FileBinding,
         options: LoadOptions,
         kept: Option<Format>,
-    ) -> (Vec<u8>, Read) {
+    ) -> (String, Read) {
         let sniffed = lang_from_text_beginning(&bytes[..bytes.len().min(DETECT_BLOCK_BYTES)]);
         let loaded = doc::load(bytes, &options);
         let (text, format, read_only, own) = match loaded {
@@ -1144,7 +1221,7 @@ impl Documents {
             sniffed,
             size: bytes.len() as u64,
         };
-        ([BOM, text.as_bytes()].concat(), read)
+        (text, read)
     }
 
     /// The binding K1 checks a document's save against (ADR 0018, the one rule): the file its
@@ -1172,14 +1249,14 @@ impl Documents {
         ticket.base.clone()
     }
 
-    /// The Save As panel returned `path` for `buffer`: what is there now is what the user
-    /// approved replacing, or approved writing where nothing is. Taken in the panel's own turn,
-    /// before Zed looks the path up in a worktree, so nothing put there meanwhile is approved;
-    /// [`Documents::begin_save`] refuses a Save As whose destination is no longer this.
+    /// Model the panel's approval in tests that start a write directly.
+    #[cfg(test)]
     pub(crate) fn approve(&self, buffer: EntityId, path: &Path) {
-        let approved = match FileBinding::destination(path) {
-            Ok(destination) => Approved::Entry(destination),
-            Err(error) => Unmade::of(path).map_or(Approved::Refused(error), Approved::Unmade),
+        let approved = ApprovedSaveAs {
+            path: path.to_path_buf(),
+            destination: Approved::at(path),
+            revision: None,
+            allow_loss: false,
         };
         self.lock().approved.insert(buffer, approved);
     }
@@ -1198,6 +1275,14 @@ impl Documents {
         let snapshot = buffer.read(cx).text_snapshot();
         let id = buffer.entity_id();
         let mut state = self.lock();
+        let approval = match state.approved.entry(id) {
+            std::collections::hash_map::Entry::Occupied(entry)
+                if save_as && entry.get().path == path =>
+            {
+                Some(entry.remove())
+            }
+            _ => None,
+        };
         let refused = |refusal: fn(PathBuf) -> Refusal| refusal(path.to_path_buf());
         let document = state
             .documents
@@ -1214,24 +1299,33 @@ impl Documents {
         if state.claimant(path, Some(id)).is_some() {
             return Err(refused(Refusal::Open));
         }
-        let (format, bytes) = encoded(
-            document,
-            &snapshot,
-            path,
-            crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx),
-        )?;
+        let revision_check = if let Some(ApprovedSaveAs {
+            destination: Approved::Entry(binding),
+            ..
+        }) = approval.as_ref()
+        {
+            panel_revision(binding, cx).map(save_revision::Check::Approved)
+        } else {
+            save_revision::ticket_check(state.overwrite.as_ref(), document, id, path, save_as, cx)?
+        };
         // The file these bytes are based on. A Save writes over the file the document last read
         // and took, or last wrote; one whose base is unknown (a conflicted read, a rename onto
         // another file) is refused. A Save As writes where the panel's destination was.
+        let mut allow_loss = false;
         let (base, unmade) = if save_as {
             // The destination as the panel returned it, which it must still be: the user approved
             // replacing that file, or writing where there was none (Codex review of e49ba0b, P1).
-            let approved = state
-                .approved
-                .get(&id)
-                .ok_or_else(|| refused(Refusal::Unapproved))?;
+            let approved = approval.ok_or_else(|| refused(Refusal::Unapproved))?;
+            if let Some(revision) = &approved.revision
+                && !document.format_at(&snapshot).is_some_and(|format| {
+                    revision.matches(&snapshot, &format, document.path.as_deref())
+                })
+            {
+                return Err(refused(Refusal::SaveRevisionChanged));
+            }
+            allow_loss = approved.allow_loss;
             let now = FileBinding::destination(path);
-            match approved {
+            match &approved.destination {
                 Approved::Entry(approved) => {
                     if !now.is_ok_and(|now| same_entry(approved, &now)) {
                         return Err(refused(Refusal::Unapproved));
@@ -1262,11 +1356,14 @@ impl Documents {
             let (_, _, bound) = written.next().ok_or_else(|| refused(Refusal::Unbound))?;
             (Ok(bound.binding.clone()), None)
         };
+        let (format, bytes) = encoded(
+            document,
+            &snapshot,
+            path,
+            crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx) && !allow_loss,
+        )?;
         let from = document.path.clone();
         let save = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
-        if save_as {
-            state.approved.remove(&id);
-        }
         if let Ok(base) = &base
             && let Some(document) = state.documents.get_mut(&id)
         {
@@ -1274,7 +1371,8 @@ impl Documents {
                 save,
                 path: path.to_path_buf(),
                 base: base.clone(),
-                save_as,
+                pinned_base: save_as
+                    || matches!(revision_check, Some(save_revision::Check::Approved(_))),
             });
         }
         Ok(Ticket {
@@ -1288,6 +1386,7 @@ impl Documents {
             snapshot,
             save,
             base,
+            revision_check,
             unmade,
             abandoned: Arc::default(),
             #[cfg(test)]
@@ -1303,15 +1402,15 @@ impl Documents {
     pub fn landed(&self, ticket: &Ticket, written: FileBinding) {
         // VIEW-EXT-1: Tessera's own write is no other program's change, for any document on
         // the path, a twin in another window included.
-        let on_disk = external_change::on_disk(&ticket.path);
-        for document in self.lock().documents.values_mut() {
+        let on_disk = external_change::published(&written);
+        let mut state = self.lock();
+        for document in state.documents.values_mut() {
             if document.path.as_deref() == Some(ticket.path.as_path()) {
                 document.known = Some(file_state::Known::read(on_disk));
             }
         }
         let place = FileId::bound(&ticket.path, &written).or_else(|| ticket.place.clone());
         let written = Bound::now(written);
-        let mut state = self.lock();
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
@@ -1382,6 +1481,7 @@ impl Documents {
     /// panel returns: the destination is frozen here, as Save As's is ([`Documents::approve`]), so
     /// the background write never decides what it may replace (Codex review of 79041cd, P1). The
     /// destination's claims are checked under the door's lock ([`Copy`]).
+    #[cfg(test)]
     pub fn copy_of(
         &self,
         buffer: &Entity<Buffer>,
@@ -1404,10 +1504,16 @@ impl Documents {
             destination,
             crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx),
         )?;
+        let approved = FileBinding::destination(destination);
+        let revision = approved
+            .as_ref()
+            .ok()
+            .and_then(|binding| panel_revision(binding, cx));
         Ok(Copy {
             buffer: id,
             bytes,
-            approved: FileBinding::destination(destination),
+            approved,
+            revision,
         })
     }
 
@@ -1430,8 +1536,13 @@ impl Documents {
 
     /// The binding of the document a copy is of, which decides whether the destination is its
     /// own file.
-    pub(crate) fn copy_binding(&self, copy: &Copy) -> Option<FileBinding> {
-        self.binding_of(copy.buffer)
+    pub(crate) fn copy_binding(&self, copy: &Copy) -> Option<(PathBuf, FileBinding)> {
+        let state = self.lock();
+        let document = state.documents.get(&copy.buffer)?;
+        Some((
+            document.path.clone()?,
+            document.binding.as_ref()?.binding.clone(),
+        ))
     }
 
     /// What `buffer`'s document is bound to (K1): its own latest adopted read or landed write,
@@ -1604,6 +1715,10 @@ impl Documents {
     /// The buffer takes the format its path's last read decoded, if its text is that read's text
     /// (plan, "Adoption"); otherwise it keeps what it had.
     fn adopt(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+        self.adopt_read(buffer, None, cx);
+    }
+
+    fn adopt_read(&self, buffer: &Entity<Buffer>, exact: Option<Read>, cx: &mut App) {
         let Some(path) = abs_path(buffer, cx) else {
             return;
         };
@@ -1611,7 +1726,12 @@ impl Documents {
         let text = TextId::of_chunks(snapshot.as_rope().chunks());
         let id = buffer.entity_id();
         let mut state = self.lock();
-        let read = if state.reloads.iter().any(|reload| reload.buffer == id) {
+        let read = if let Some(read) = exact {
+            if read.path != path || read.text != text {
+                return;
+            }
+            read
+        } else if state.reloads.iter().any(|reload| reload.buffer == id) {
             // A reload Zed took: one of this buffer's reads with its text is the one applied, and
             // every reload of the buffer ends here. Only then does its binding take effect; with
             // no read of that text, K1 keeps the old one and a save is refused. `load_bytes` names
@@ -1648,6 +1768,9 @@ impl Documents {
             }
             taken
         } else {
+            if state.documents.contains_key(&id) {
+                return;
+            }
             // An open: built from a load's read of the path with the buffer's text, the newest
             // one taken, even while another load of the path waits with a different file's.
             let candidate = |read: &Read| read.load && read.path == path && read.text == text;
@@ -1745,9 +1868,9 @@ impl Documents {
         let large = restriction.is_large(read.size);
         let picked = previous.is_some_and(|document| document.picked);
         let user_name = previous.map_or_else(String::new, |document| document.user_name.clone());
-        let rtl = previous.map_or_else(
-            || crate::localization::default_document_rtl(cx),
-            |document| document.rtl,
+        let direction = previous.map_or_else(
+            || crate::localization::default_document_rtl(cx).then_some(TextDirection::RightToLeft),
+            |document| document.direction,
         );
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
@@ -1765,7 +1888,7 @@ impl Documents {
             buffer.entity_id(),
             Document {
                 buffer: buffer.downgrade(),
-                rtl,
+                direction,
                 path: Some(path),
                 place,
                 untitled: None,
@@ -1875,6 +1998,7 @@ impl Documents {
     fn released(&self, buffer: EntityId, cx: &App) {
         let mut state = self.lock();
         state.documents.remove(&buffer);
+        state.approved.remove(&buffer);
         state.reloads.retain(|reload| reload.buffer != buffer);
         drop(state);
         self.drop_idle_reloads(cx);
@@ -1895,13 +2019,14 @@ impl Documents {
             mode
         };
         let snapshot = buffer.read(cx).text_snapshot();
-        let rtl = crate::localization::default_document_rtl(cx);
+        let direction =
+            crate::localization::default_document_rtl(cx).then_some(TextDirection::RightToLeft);
         let mut state = self.lock();
         state.documents.insert(
             buffer.entity_id(),
             Document {
                 buffer: buffer.downgrade(),
-                rtl,
+                direction,
                 path: None,
                 place: None,
                 untitled: None,
@@ -2108,9 +2233,6 @@ impl Documents {
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
             if document.path.as_ref() != Some(&path) {
-                // `Buffer::setFileName` stamps the new file (`updateTimeStamp`); a change Zed's
-                // watcher reports on the same path is news for VIEW-EXT-1's check.
-                document.known = Some(file_state::Known::read(external_change::on_disk(&path)));
                 // A Save As's file is the place and binding its write left. Any other path is a
                 // rename (Codex review of 23369d5, finding 2).
                 let saved = document
@@ -2120,22 +2242,48 @@ impl Documents {
                     .find(|(_, claim, _)| claim.path == path);
                 match saved {
                     Some((_, claim, bound)) => {
+                        document.known = Some(file_state::Known::read(external_change::published(
+                            &bound.binding,
+                        )));
                         (document.place, document.binding) =
                             (claim.remembered.clone(), Some(bound.clone()));
                     }
                     None => {
+                        // A rename stamps the new path (`Buffer::setFileName`, `updateTimeStamp`).
+                        document.known =
+                            Some(file_state::Known::read(external_change::on_disk(&path)));
                         // One look at the new name. The document follows only onto the very file
                         // its binding is, by identity: a name, folded or not, never stands in
                         // for it (Codex review of 2521491, P1 2). Any other file there is one it
                         // never read, so it is unbound: Save is refused, Save As still works.
                         let now = FileBinding::destination(&path).ok();
                         let bound = document.binding.as_ref().map(|bound| &bound.binding);
-                        let follows = bound
-                            .zip(now.as_ref())
-                            .is_some_and(|(bound, now)| same_node(bound, now));
-                        if follows {
-                            document.place = now.as_ref().and_then(|now| FileId::bound(&path, now));
-                            document.binding = now.map(Bound::now);
+                        if let (
+                            Some(FileBinding::File {
+                                file: previous,
+                                revision,
+                                ..
+                            }),
+                            Some(FileBinding::File {
+                                folder,
+                                file,
+                                name,
+                                permissions,
+                                ..
+                            }),
+                        ) = (bound, now)
+                            && *previous == file
+                        {
+                            // The name changed. Its current mtime has not been accepted.
+                            let followed = FileBinding::File {
+                                folder,
+                                file,
+                                name,
+                                permissions,
+                                revision: *revision,
+                            };
+                            document.place = FileId::bound(&path, &followed);
+                            document.binding = Some(Bound::now(followed));
                         } else {
                             document.binding = None;
                         }
@@ -2358,6 +2506,28 @@ impl Documents {
         }
     }
 
+    fn save_revision(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<SaveRevision> {
+        let snapshot = buffer.read(cx).text_snapshot();
+        let state = self.lock();
+        let document = state.documents.get(&buffer.entity_id())?;
+        Some(SaveRevision {
+            format: document.format_at(&snapshot)?,
+            path: document.path.clone(),
+            snapshot,
+        })
+    }
+
+    fn revision_is_current(
+        &self,
+        buffer: &Entity<Buffer>,
+        revision: &SaveRevision,
+        cx: &App,
+    ) -> bool {
+        self.save_revision(buffer, cx).is_some_and(|current| {
+            revision.matches(&current.snapshot, &current.format, current.path.as_deref())
+        })
+    }
+
     /// What MAC-SAVE-1 asks about before Save, if the document's code page cannot hold its text.
     fn lossy(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(String, SaveRevision)> {
         if !crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx) {
@@ -2374,28 +2544,23 @@ impl Documents {
         {
             return None;
         }
-        let lost = Lost::of(&snapshot.text(), format.code_page?)?;
-        let message = lost.describe(&encoding_name(&format));
-        Some((
-            message,
-            SaveRevision {
-                snapshot,
-                format,
-                path: document.path.clone(),
-            },
-        ))
+        let revision = SaveRevision {
+            snapshot,
+            format,
+            path: document.path.clone(),
+        };
+        revision
+            .lossy_message(&revision.format)
+            .map(|message| (message, revision))
     }
 
     fn answer_lossy(
         &self,
         buffer: &Entity<Buffer>,
         revision: SaveRevision,
-        answer: usize,
+        answer: LossyChoice,
         cx: &mut App,
     ) -> bool {
-        if !matches!(answer, 1 | 2) {
-            return false;
-        }
         let current = buffer.read(cx).text_snapshot();
         let mut state = self.lock();
         let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
@@ -2407,12 +2572,13 @@ impl Documents {
         if !revision.matches(&current, &format, document.path.as_deref()) {
             return false;
         }
-        if answer == 1 {
-            document.lossy_confirmed = Some(revision);
-        } else {
-            drop(state);
-            // Convert to UTF-8 from a code page (NppCommands.cpp:3236-3241).
-            self.set_format(buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx);
+        match answer {
+            LossyChoice::SaveAnyway => document.lossy_confirmed = Some(revision),
+            LossyChoice::Utf8 => {
+                drop(state);
+                // Convert to UTF-8 from a code page (NppCommands.cpp:3236-3241).
+                self.set_format(buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx);
+            }
         }
         true
     }
@@ -2563,13 +2729,36 @@ impl Documents {
     }
 
     pub(crate) fn rtl(&self, buffer: EntityId) -> Option<bool> {
-        Some(self.lock().documents.get(&buffer)?.rtl)
+        Some(self.lock().documents.get(&buffer)?.direction == Some(TextDirection::RightToLeft))
     }
 
-    pub(crate) fn set_rtl(&self, buffer: EntityId, rtl: bool) {
-        if let Some(document) = self.lock().documents.get_mut(&buffer) {
-            document.rtl = rtl;
-        }
+    fn direction(&self, buffer: EntityId) -> Option<TextDirection> {
+        self.lock().documents.get(&buffer)?.direction
+    }
+
+    pub(crate) fn set_rtl(
+        &self,
+        buffer: EntityId,
+        rtl: bool,
+        cx: &mut App,
+    ) -> Option<TextDirection> {
+        let mut state = self.lock();
+        let document = state.documents.get_mut(&buffer)?;
+        let direction = if rtl {
+            TextDirection::RightToLeft
+        } else {
+            TextDirection::LeftToRight
+        };
+        document.direction = Some(direction);
+        drop(state);
+        cx.defer(move |cx| {
+            let Some(documents) = global(cx) else { return };
+            let direction = documents.direction(buffer);
+            for editor in editors_of(buffer, cx) {
+                editor.update(cx, |editor, cx| editor.set_text_direction(direction, cx));
+            }
+        });
+        Some(direction)
     }
 
     /// The document's user-defined language name, empty unless its language is
@@ -2631,6 +2820,15 @@ impl Documents {
     }
 }
 
+/// Panel destinations use their own captured revision rather than the source buffer's.
+fn panel_revision(binding: &FileBinding, cx: &App) -> Option<safe_save::FileRevision> {
+    if crate::tessera_defaults::CONFIRM_OVERWRITE_CHANGED_FILE.get(cx) {
+        binding.revision()
+    } else {
+        None
+    }
+}
+
 /// What Save writes for `snapshot` at `path`: its text in the document's format now, with its
 /// exceptions where they are (ENC-SAVE-1), unless its code page cannot hold the text and nobody
 /// chose to save anyway (MAC-SAVE-1). Save and Save a Copy As both encode through here.
@@ -2658,18 +2856,23 @@ fn encoded(
             lost.describe(&encoding_name(&format)),
         ));
     }
-    let bytes = doc::encode(&text, &format)
-        .map_err(|error| Refusal::Unencodable(path.to_path_buf(), error.to_string()))?;
+    let bytes = encode_for_save(&text, &format, path)?;
     Ok((format, bytes))
 }
 
+fn encode_for_save(text: &str, format: &Format, path: &Path) -> Result<Vec<u8>, Refusal> {
+    doc::encode(text, format)
+        .map_err(|error| Refusal::Unencodable(path.to_path_buf(), error.to_string()))
+}
+
 /// A Save a Copy As in flight: the document copied, the bytes Save would write for it, and the
-/// destination as its panel returned it, frozen in that turn ([`Documents::copy_of`]): no file in
-/// that folder, or the file the user agreed to replace. The write goes only there (K1).
+/// destination as its panel returned it: no file in that folder, or the file the user agreed to
+/// replace. The write goes only there (K1).
 pub struct Copy {
     buffer: EntityId,
     pub(crate) bytes: Vec<u8>,
     pub(crate) approved: Result<FileBinding, SaveError>,
+    pub(crate) revision: Option<safe_save::FileRevision>,
 }
 
 /// How a format command changes the document besides its format.
@@ -2758,15 +2961,6 @@ fn lossy_text(bytes: &[u8], error: &DecodeError) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Whether two bindings are one file by identity (device and inode), never by name: only a rename
-/// Zed reports follows a file by it; adoption and chaining match entries ([`same_entry`]).
-fn same_node(a: &FileBinding, b: &FileBinding) -> bool {
-    matches!(
-        (a, b),
-        (FileBinding::File { file: a, .. }, FileBinding::File { file: b, .. }) if a == b
-    )
-}
-
 /// Whether two bindings are one directory entry: the same folder, and the same final name and file
 /// in it, or no file in it. Permissions are not identity.
 fn same_entry(a: &FileBinding, b: &FileBinding) -> bool {
@@ -2791,10 +2985,10 @@ fn same_entry(a: &FileBinding, b: &FileBinding) -> bool {
 }
 
 /// Moves each queued plain Save at `path` based on the entry `replaced` onto `written`, the file
-/// the document's own write put there (ADR 0018, Chaining). Save As tickets are never moved.
+/// the document's own write put there (ADR 0018, Chaining). Explicit approvals stay frozen.
 fn chain(queued: &mut [Queued], path: &Path, replaced: &FileBinding, written: &FileBinding) {
     for queued in queued {
-        if !queued.save_as && queued.path == path && same_entry(&queued.base, replaced) {
+        if !queued.pinned_base && queued.path == path && same_entry(&queued.base, replaced) {
             queued.base = written.clone();
         }
     }
@@ -2976,6 +3170,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
         let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
             return;
         };
+        editor.set_text_direction(titles.direction(buffer.entity_id()), cx);
         if titles.lock().reinterpreting.contains(&buffer.entity_id()) {
             editor.set_read_only(true);
         }
@@ -3063,10 +3258,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                     move |_, buffer, event: &BufferEvent, cx| match event {
                         BufferEvent::Edited { .. } => on_event.edited(&buffer, cx),
                         BufferEvent::Reloaded => on_event.reloaded(&buffer, cx),
-                        BufferEvent::Saved => {
-                            on_event.saved(&buffer, cx);
-                            on_event.record_disk(&buffer, cx);
-                        }
+                        BufferEvent::Saved => on_event.saved(&buffer, cx),
                         BufferEvent::FileHandleChanged => on_event.file_changed(&buffer, cx),
                         BufferEvent::ReloadNeeded => on_event.watched(&buffer),
                         _ => {}
@@ -3111,6 +3303,31 @@ pub enum EncodingCommand {
 pub fn character_set(value: u32) -> Option<CodePage> {
     let index = usize::try_from(value.checked_sub(IDM_FORMAT_ENCODE)?).ok()?;
     CodePage::new(*ENCODE_ORDER.get(index)?).ok()
+}
+
+type OpenedFiles = Vec<Option<anyhow::Result<Box<dyn ItemHandle>>>>;
+
+pub(crate) fn open_file_paths(
+    workspace: &mut Workspace,
+    paths: Vec<PathBuf>,
+    code_page: Option<CodePage>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> gpui::Task<OpenedFiles> {
+    let options = workspace::OpenOptions {
+        visible: Some(workspace::OpenVisible::None),
+        ..Default::default()
+    };
+    match code_page {
+        Some(code_page) => workspace.open_paths_using::<Editor>(
+            paths,
+            options,
+            crate::fs::open_loader(code_page),
+            window,
+            cx,
+        ),
+        None => workspace.open_paths(paths, options, None, window, cx),
+    }
 }
 
 /// The question Notepad++ asks before a reinterpretation drops unsaved work or undo
@@ -3204,6 +3421,17 @@ pub fn run_encoding(
         ),
     };
     let project = workspace.project().clone();
+    let untitled_item = if buffer.read(cx).file().is_none() {
+        workspace.panes().iter().find_map(|pane| {
+            let item = pane.read(cx).items().find(|item| {
+                item.act_as::<Editor>(cx)
+                    .is_some_and(|editor| shows(editor.read(cx), buffer.entity_id(), cx))
+            })?;
+            Some((pane.clone(), item.boxed_clone()))
+        })
+    } else {
+        None
+    };
     documents.lock().reinterpreting.insert(buffer.entity_id());
     // Notepad++ reads the file again on its UI thread (`NppCommands.cpp:3083-3085`, `3196-3198`),
     // so nothing typed can be lost to the reload; here every editor of the document refuses typing
@@ -3215,7 +3443,6 @@ pub fn run_encoding(
         .filter(|editor| shows(editor.read(cx), buffer.entity_id(), cx))
         .collect();
     lock(&in_workspace, true, cx);
-    let workspace = cx.weak_entity();
     window
         .spawn(cx, async move |cx| {
             // Unlocks every editor of the document, a split made meanwhile included, however
@@ -3248,17 +3475,33 @@ pub fn run_encoding(
                         return Err(anyhow::anyhow!("{refusal}"));
                     }
                     if cx.update(|_, cx| buffer.read(cx).file().is_some())? {
-                        project
-                            .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
-                            .await?;
-                    } else {
+                        let Some(encoding) = confirm_lossy_save(&buffer, cx).await? else {
+                            return Ok(());
+                        };
+                        if let Some(encoding) =
+                            save_revision::handle_buffer(&project, &buffer, encoding, cx).await?
+                        {
+                            let save = cx.update(|_, cx| {
+                                encoding.apply(cx).then(|| {
+                                    project.update(cx, |project, cx| {
+                                        project.save_buffer(buffer.clone(), cx)
+                                    })
+                                })
+                            })?;
+                            let Some(save) = save else { return Ok(()) };
+                            save.await?;
+                        }
+                    } else if let Some((pane, item)) = untitled_item {
                         // `fileSave` (`NppCommands.cpp:3169-3172`) is Save As for an untitled document;
                         // Zed refuses only Save, not Save As, on a read-only item (`pane.rs:2283-2286`).
-                        workspace
-                            .update_in(cx, |workspace, window, cx| {
-                                workspace.save_active_item(SaveIntent::SaveAs, window, cx)
-                            })?
-                            .await?;
+                        workspace::Pane::save_item(
+                            project.clone(),
+                            pane,
+                            item.as_ref(),
+                            SaveIntent::SaveAs,
+                            cx,
+                        )
+                        .await?;
                     }
                     // Typed while it saved: the command ends here, and the typing keeps its undo.
                     if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
@@ -3311,66 +3554,32 @@ pub fn run_encoding(
 pub fn register(workspace: &mut Workspace) {
     // Ahead of Zed's own Save, with a fallback for items outside the document editor.
     workspace.register_action(ask_before_save);
-    workspace.set_prompt_for_new_path(Box::new(|_, _, suggested_name, window, cx| {
+    workspace.set_prompt_for_new_path(Box::new(|_, _, suggested, window, cx| {
         let (answer, answered) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workspace, cx| {
-            // This runs inside the pane's update that activated the item it saves, so the pane
-            // and the item are read once that update has returned (plan, ticket 1 results).
-            let Ok((buffer, chosen)) = workspace.read_with(cx, |workspace, cx| {
-                let buffer = workspace
-                    .active_item_as::<Editor>(cx)
-                    .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
-                // `openSaveDir` (FILE-DIR-1).
-                let directory = crate::commands::file::starting_folder(workspace, cx);
-                (
-                    buffer,
-                    cx.prompt_for_new_path(&directory, suggested_name.as_deref()),
-                )
-            }) else {
+            let Ok(folder) = workspace.read_with(cx, crate::commands::file::starting_folder) else {
                 return;
             };
-            let path = chosen.await.ok().and_then(Result::ok).flatten();
-            if let Some(chosen) = &path {
-                cx.update(|_, cx| crate::commands::file::remember_folder(chosen, cx))
+            let chosen = plain_save_path(&folder, suggested.as_deref(), cx).await;
+            if let Some(path) = &chosen {
+                cx.update(|_, cx| crate::commands::file::remember_folder(path, cx))
                     .ok();
             }
-            let documents = cx.update(|_, cx| global(cx)).ok().flatten();
-            // What the user approved, in this turn: Zed's worktree lookup awaits before the save
-            // starts, and a file put there meanwhile is not approved (`Documents::approve`).
-            if let (Some(buffer), Some(chosen), Some(documents)) = (&buffer, &path, &documents) {
-                documents.approve(buffer.entity_id(), chosen);
-            }
-            // Nothing is claimed: the save itself repeats this check when it starts
-            // (`Documents::begin_save`), so a Save As Zed never writes leaves no state.
-            if let (Some(buffer), Some(chosen)) = (&buffer, &path)
-                && let Some(documents) = documents
-                && let Some(other) = documents.open_elsewhere(buffer.entity_id(), chosen)
-            {
-                // `NppIO.cpp:2079-2087`: say so, show the document that has it, save nothing.
-                let said = cx.update(|window, cx| {
-                    let (_, text) = crate::localization::message(
-                        cx,
-                        "FileAlreadyOpenedInNpp",
-                        "",
-                        "The file is already opened in Notepad++.",
-                        0,
-                        None,
-                    );
-                    window.prompt(PromptLevel::Critical, &text, None, &["OK"], cx)
-                });
-                answer.send(None).ok();
-                if let Ok(said) = said {
-                    said.await.ok();
-                }
-                // The window borrowed by this task is released here, so any window can be shown.
-                let app: &mut gpui::AsyncApp = cx;
-                app.update(|cx| show_document(other, cx));
-                return;
-            }
-            answer.send(path.map(|path| vec![path])).ok();
+            answer.send(chosen.map(|path| vec![path])).ok();
         })
         .detach();
         answered
+    }));
+    workspace.set_prompt_for_item_path(Box::new(|item, suggested, window, cx| {
+        let buffer = item
+            .act_as::<Editor>(cx)
+            .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+        cx.spawn_in(window, async move |workspace, cx| {
+            let folder = workspace
+                .read_with(cx, crate::commands::file::starting_folder)
+                .ok()?;
+            item_save_path(buffer, &folder, suggested.as_deref(), cx).await
+        })
     }));
     workspace.set_prompt_for_open_path(Box::new(|_, _, _, cx| {
         let options = gpui::PathPromptOptions {
@@ -3389,6 +3598,151 @@ pub fn register(workspace: &mut Workspace) {
         .detach();
         answered
     }));
+}
+
+pub(crate) async fn plain_save_path(
+    folder: &Path,
+    suggested_name: Option<&str>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<PathBuf> {
+    let chosen = cx
+        .update(|_, cx| cx.prompt_for_new_path(folder, suggested_name))
+        .ok()?;
+    chosen.await.ok()?.ok()?
+}
+
+async fn item_save_path(
+    buffer: Option<Entity<Buffer>>,
+    folder: &Path,
+    suggested: Option<&str>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<ItemSavePath> {
+    let binding = cx
+        .update(|_, cx| {
+            let buffer = buffer?;
+            let documents = global(cx)?;
+            let revision = documents.save_revision(&buffer, cx)?;
+            Some((documents, buffer, revision))
+        })
+        .ok()?;
+    let Some((documents, buffer, revision)) = binding else {
+        let path = plain_save_path(folder, suggested, cx).await?;
+        let remembered = path.clone();
+        return Some(ItemSavePath {
+            path,
+            format_after_save: true,
+            prepare: Box::new(move |cx| {
+                crate::commands::file::remember_folder(&remembered, cx);
+                true
+            }),
+        });
+    };
+    #[cfg(not(test))]
+    let selected = {
+        let can_convert_eol = cx
+            .update(|_, cx| buffer.read(cx).capability() == Capability::ReadWrite)
+            .ok()?;
+        crate::commands::file::save_document_panel(
+            folder,
+            suggested,
+            &revision.format,
+            can_convert_eol,
+        )?
+    };
+    #[cfg(test)]
+    let selected = crate::commands::file::SavePanelSelection {
+        path: plain_save_path(folder, suggested, cx).await?,
+        encoding: None,
+        eol: None,
+    };
+    // Bind in the panel's turn, before any subsequent warning or worktree lookup.
+    let destination = Approved::at(&selected.path);
+    if let Some(other) = documents.open_elsewhere(buffer.entity_id(), &selected.path) {
+        warn_open_destination(other, cx).await;
+        return None;
+    }
+    let mut format = revision.format.clone();
+    if let Some((mode, code_page)) = selected.encoding {
+        format.mode = mode;
+        format.code_page = code_page;
+    }
+    let warn = cx
+        .update(|_, cx| crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx))
+        .ok()?;
+    let mut allow_loss = false;
+    if warn && let Some(message) = revision.lossy_message(&format) {
+        match prompt_lossy_save(&message, cx).await.ok()?? {
+            LossyChoice::SaveAnyway => allow_loss = true,
+            LossyChoice::Utf8 => {
+                format.mode = UniMode::Utf8NoBom;
+                format.code_page = None;
+            }
+        }
+    }
+    let path = selected.path.clone();
+    let encoding = (format.mode, format.code_page);
+    Some(ItemSavePath {
+        path,
+        format_after_save: false,
+        prepare: Box::new(move |cx| {
+            if !documents.revision_is_current(&buffer, &revision, cx)
+                || documents
+                    .open_elsewhere(buffer.entity_id(), &selected.path)
+                    .is_some()
+            {
+                return false;
+            }
+            if selected.eol.is_some() && buffer.read(cx).capability() != Capability::ReadWrite {
+                return false;
+            }
+            if encoding != (revision.format.mode, revision.format.code_page) {
+                // Convert to from a code page keeps undo (NppCommands.cpp:3236-3241).
+                let change = if revision.format.code_page.is_some() {
+                    Change::Unsaved
+                } else {
+                    Change::UnsavedEmptyingUndo
+                };
+                documents.set_format(&buffer, encoding.0, encoding.1, change, cx);
+            }
+            if let Some(eol) = selected.eol {
+                documents.convert_eol(&buffer, eol, cx);
+            }
+            let Some(revision) = documents.save_revision(&buffer, cx) else {
+                return false;
+            };
+            crate::commands::file::remember_folder(&selected.path, cx);
+            documents.lock().approved.insert(
+                buffer.entity_id(),
+                ApprovedSaveAs {
+                    path: selected.path,
+                    destination,
+                    revision: Some(revision),
+                    allow_loss,
+                },
+            );
+            true
+        }),
+    })
+}
+
+async fn warn_open_destination(other: EntityId, cx: &mut gpui::AsyncWindowContext) {
+    // NppIO.cpp:2079-2087 names the open document and refuses the write.
+    let prompt = cx.update(|window, cx| {
+        let (_, text) = crate::localization::message(
+            cx,
+            "FileAlreadyOpenedInNpp",
+            "",
+            "The file is already opened in Notepad++.",
+            0,
+            None,
+        );
+        window.prompt(PromptLevel::Critical, &text, None, &["OK"], cx)
+    });
+    if let Ok(prompt) = prompt {
+        prompt.await.ok();
+    }
+    let app: &mut gpui::AsyncApp = cx;
+    app.update(|cx| show_document(other, cx));
 }
 
 /// Whether `editor` is a full editor of the document `buffer`.
@@ -3583,19 +3937,19 @@ pub(crate) async fn save_document_with_intent(
     intent: SaveIntent,
     cx: &mut gpui::AsyncWindowContext,
 ) -> anyhow::Result<()> {
-    let (refusal, lossy) = cx.update(|_, cx| {
+    let (refusal, named_buffer) = cx.update(|_, cx| {
         let editor = item.act_as::<Editor>(cx);
         let refusal = editor
             .as_ref()
             .and_then(|editor| read_only_path(editor, cx))
             .map(|path| read_only_message(&path, cx));
         let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
-        let lossy = buffer.and_then(|buffer| {
-            let documents = global(cx)?;
-            let (message, revision) = documents.lossy(&buffer, cx)?;
-            Some((documents, buffer, message, revision))
+        let named_buffer = buffer.filter(|buffer| {
+            buffer.read(cx).file().is_some()
+                && global(cx)
+                    .is_some_and(|documents| documents.format(buffer.entity_id()).is_some())
         });
-        (refusal, lossy)
+        (refusal, named_buffer)
     })?;
     if let Some((title, text)) = refusal {
         let answer = cx.update(|window, cx| {
@@ -3604,24 +3958,170 @@ pub(crate) async fn save_document_with_intent(
         answer.await?;
         return Ok(());
     }
-    if let Some((documents, buffer, message, revision)) = lossy {
-        let answer = cx.update(|window, cx| {
-            window.prompt(
-                PromptLevel::Warning,
-                &message,
-                None,
-                &["Cancel", "Save Anyway", "Save as UTF-8"],
-                cx,
-            )
-        })?;
-        let answer = answer.await?;
-        let approved = cx.update(|_, cx| documents.answer_lossy(&buffer, revision, answer, cx))?;
-        if !approved {
+    let encoding = if !matches!(intent, SaveIntent::SaveAs | SaveIntent::Skip)
+        && let Some(buffer) = &named_buffer
+    {
+        let Some(encoding) = confirm_lossy_save(buffer, cx).await? else {
+            return Ok(());
+        };
+        encoding
+    } else {
+        NamedSaveEncoding::Current
+    };
+    let Some(encoding) =
+        save_revision::handle(&project, &pane, item.as_ref(), intent, encoding, cx).await?
+    else {
+        return Ok(());
+    };
+    if !cx.update(|_, cx| {
+        pane.read(cx).index_for_item(item.as_ref()).is_some() && encoding.apply(cx)
+    })? {
+        return Ok(());
+    }
+    workspace::Pane::save_item_with_conflict_check(
+        project,
+        pane,
+        item.as_ref(),
+        intent,
+        named_buffer.is_none(),
+        cx,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn prompt_lossy_save(
+    message: &str,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<Option<LossyChoice>> {
+    let answer = cx.update(|window, cx| {
+        window.prompt(
+            PromptLevel::Warning,
+            message,
+            None,
+            &["Cancel", "Save Anyway", "Save as UTF-8"],
+            cx,
+        )
+    })?;
+    Ok(match answer.await? {
+        1 => Some(LossyChoice::SaveAnyway),
+        2 => Some(LossyChoice::Utf8),
+        _ => None,
+    })
+}
+
+enum NamedSaveEncoding {
+    Current,
+    Confirmed {
+        documents: Arc<Documents>,
+        buffer: Entity<Buffer>,
+        revision: SaveRevision,
+        choice: LossyChoice,
+    },
+}
+
+impl NamedSaveEncoding {
+    fn apply(self, cx: &mut App) -> bool {
+        match self {
+            Self::Current => true,
+            Self::Confirmed {
+                documents,
+                buffer,
+                revision,
+                choice,
+            } => documents.answer_lossy(&buffer, revision, choice, cx),
+        }
+    }
+}
+
+async fn confirm_lossy_save(
+    buffer: &Entity<Buffer>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<Option<NamedSaveEncoding>> {
+    let lossy = cx.update(|_, cx| {
+        let documents = global(cx)?;
+        let (message, revision) = documents.lossy(buffer, cx)?;
+        Some((documents, message, revision))
+    })?;
+    let Some((documents, message, revision)) = lossy else {
+        return Ok(Some(NamedSaveEncoding::Current));
+    };
+    Ok(prompt_lossy_save(&message, cx)
+        .await?
+        .map(|choice| NamedSaveEncoding::Confirmed {
+            documents,
+            buffer: buffer.clone(),
+            revision,
+            choice,
+        }))
+}
+
+/// Run in the chooser's turn so an entry observed after the warning is never approved instead.
+pub(crate) async fn save_copy_with_confirmation(
+    buffer: &Entity<Buffer>,
+    path: PathBuf,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let approved = FileBinding::destination(&path);
+    let (documents, target_revision) = cx.update(|_, cx| {
+        let revision = approved
+            .as_ref()
+            .ok()
+            .and_then(|binding| panel_revision(binding, cx));
+        (global(cx), revision)
+    })?;
+    let documents =
+        documents.ok_or_else(|| anyhow::anyhow!("{}", Refusal::Unclaimed(path.clone())))?;
+    if let Some(other) = documents.open_elsewhere(buffer.entity_id(), &path) {
+        warn_open_destination(other, cx).await;
+        return Ok(());
+    }
+    let (revision, warn) = cx
+        .update(|_, cx| {
+            if let Some(reason) = documents
+                .lock()
+                .documents
+                .get(&buffer.entity_id())
+                .and_then(|document| document.read_only.clone())
+            {
+                return Err(Refusal::ReadOnly(path.clone(), reason));
+            }
+            let revision = documents
+                .save_revision(buffer, cx)
+                .ok_or_else(|| Refusal::Unclaimed(path.clone()))?;
+            Ok((
+                revision,
+                crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx),
+            ))
+        })?
+        .map_err(|refusal| anyhow::anyhow!("{refusal}"))?;
+    let mut format = revision.format.clone();
+    if warn && let Some(message) = revision.lossy_message(&format) {
+        match prompt_lossy_save(&message, cx).await? {
+            None => return Ok(()),
+            Some(LossyChoice::Utf8) => {
+                format.mode = UniMode::Utf8NoBom;
+                format.code_page = None;
+            }
+            Some(LossyChoice::SaveAnyway) => {}
+        }
+        if !cx.update(|_, cx| documents.revision_is_current(buffer, &revision, cx))? {
             return Ok(());
         }
     }
-    workspace::Pane::save_item(project, pane, item.as_ref(), intent, cx).await?;
-    Ok(())
+    let bytes = encode_for_save(&revision.snapshot.text(), &format, &path)
+        .map_err(|refusal| anyhow::anyhow!("{refusal}"))?;
+    let copy = Copy {
+        buffer: buffer.entity_id(),
+        bytes,
+        approved,
+        revision: target_revision,
+    };
+    cx.update(|_, cx| {
+        crate::commands::file::remember_folder(&path, cx);
+        crate::fs::save_prepared_copy(path, copy, cx)
+    })?
+    .await
 }
 
 /// The status bar's document items: the read-only reason, the encoding and the EOL, in
@@ -3985,6 +4485,7 @@ mod tests {
         (folder, path)
     }
 
+    #[track_caller]
     pub(super) fn run_until(
         cx: &mut TestAppContext,
         mut done: impl FnMut(&mut TestAppContext) -> bool,
@@ -4993,6 +5494,122 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), expected);
     }
 
+    #[gpui::test]
+    async fn explicit_open_keeps_its_own_encoding_and_reuses_a_dirty_tab(cx: &mut TestAppContext) {
+        let (_folder, ascii) = copy("ascii.txt", b"ascii\n");
+        let cyrillic = ascii.with_file_name("cyrillic.txt");
+        std::fs::write(&cyrillic, b"\xC0\xC1\xC2\n").expect("write fixture");
+        let app_state = crate::tests::real_app_state(cx);
+        let mut windows = Vec::new();
+        for _ in 0..2 {
+            cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state.clone(), cx))
+                .await
+                .expect("window");
+            let window = cx
+                .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
+                .expect("workspace window");
+            let workspace = window
+                .read_with(cx, |multi, _| multi.workspace().clone())
+                .expect("workspace");
+            windows.push((window, workspace));
+        }
+        let [(selected_window, selected), (automatic_window, automatic)] = windows.as_slice()
+        else {
+            panic!("two separate workspaces");
+        };
+        let code_page = CodePage::new(1251).expect("Windows-1251 table");
+        let explicit = selected_window
+            .update(cx, |_, window, cx| {
+                selected.update(cx, |workspace, cx| {
+                    open_file_paths(
+                        workspace,
+                        vec![cyrillic.clone(), ascii.clone()],
+                        Some(code_page),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        let undecided = automatic_window
+            .update(cx, |_, window, cx| {
+                automatic.update(cx, |workspace, cx| {
+                    open_file_paths(workspace, vec![ascii.clone()], None, window, cx)
+                })
+            })
+            .expect("window");
+        let (explicit, undecided) = futures::join!(explicit, undecided);
+        let buffer = |item: &Option<anyhow::Result<Box<dyn ItemHandle>>>,
+                      cx: &mut TestAppContext| {
+            let editor = item
+                .as_ref()
+                .expect("file")
+                .as_ref()
+                .expect("opened")
+                .downcast::<Editor>()
+                .expect("text editor");
+            buffer_of(&editor, cx)
+        };
+        let selected_cyrillic = buffer(&explicit[0], cx);
+        let selected_ascii = buffer(&explicit[1], cx);
+        let undecided_ascii = buffer(&undecided[0], cx);
+        assert_eq!(
+            selected_cyrillic.read_with(cx, |buffer, _| buffer.text()),
+            "АБВ\n",
+            "the first selected path decodes without detection"
+        );
+        assert_eq!(
+            selected_ascii.read_with(cx, |buffer, _| buffer.text()),
+            "ascii\n",
+            "the second selection keeps its place"
+        );
+        assert_eq!(
+            encoding_label(&selected_ascii, cx).as_deref(),
+            Some("Windows-1251"),
+            "the explicit load owns its format even when text is identical"
+        );
+        assert_eq!(
+            encoding_label(&undecided_ascii, cx).as_deref(),
+            Some("UTF-8"),
+            "the other workspace's automatic load remains automatic"
+        );
+        edit(&selected_ascii, 0, "dirty ", cx);
+        let repeated = selected_window
+            .update(cx, |_, window, cx| {
+                selected.update(cx, |workspace, cx| {
+                    open_file_paths(
+                        workspace,
+                        vec![ascii.clone()],
+                        Some(CodePage::new(1252).expect("Windows-1252 table")),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window")
+            .await;
+        assert_eq!(
+            buffer(&repeated[0], cx),
+            selected_ascii,
+            "the open buffer is reused"
+        );
+        assert_eq!(
+            selected_ascii.read_with(cx, |buffer, _| buffer.text()),
+            "dirty ascii\n",
+            "an existing edit survives opening"
+        );
+        assert_eq!(
+            encoding_label(&selected_ascii, cx).as_deref(),
+            Some("Windows-1251"),
+            "an existing encoding survives opening"
+        );
+        assert_eq!(
+            std::fs::read(&ascii).expect("read fixture"),
+            b"ascii\n",
+            "opening and editing never write the file"
+        );
+    }
+
     /// Encoding > Character sets reads the same bytes again in that code page, uchardet off, and
     /// empties undo (`NppCommands.cpp:3186-3198`); a conversion afterwards still dirties.
     #[gpui::test]
@@ -5107,6 +5724,158 @@ mod tests {
             .await;
         assert!(refused.is_err(), "an unconfirmed lossy save is refused");
         assert_eq!(std::fs::read(&path).expect("read"), expected);
+
+        // Both warnings can apply to one save. Cancel at the second must also leave
+        // the pending UTF-8 conversion unperformed.
+        cx.dispatch_action(window.into(), workspace::ActivateItem(ansi_tab));
+        cx.run_until_parked();
+        let original_encoding = encoding_label(&buffer, cx);
+        let unsaved = buffer.read_with(cx, |buffer, _| buffer.text());
+        let external = b"externally edited\n";
+        std::fs::write(&path, external).expect("write from another editor");
+        cx.dispatch_action(window.into(), save_action());
+        run_until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Save as UTF-8");
+        run_until(cx, |cx| cx.has_pending_prompt());
+        let (message, _) = cx.pending_prompt().expect("the overwrite warning");
+        assert!(message.contains("changed on disk"), "{message}");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(
+            encoding_label(&buffer, cx),
+            original_encoding,
+            "canceling the overwrite also cancels the conversion"
+        );
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), unsaved);
+            assert!(buffer.is_dirty(), "the unsaved edit is retained");
+        });
+        assert_eq!(std::fs::read(&path).expect("read"), external);
+    }
+
+    #[gpui::test]
+    async fn panel_approval_does_not_cover_later_destination_edits(cx: &mut TestAppContext) {
+        let original = b"caf\xE9\r\nsecond\n";
+        let (_folder, path) = copy("ansi.txt", original);
+        let (window, workspace) = window_on(vec![path.clone()], cx).await;
+        let buffer = buffer_of(&active_editor(&workspace, cx), cx);
+        edit(&buffer, 0, "\u{100}", cx);
+        for (command, name) in [
+            ("IDM_FILE_SAVEAS", "save-as.txt"),
+            ("IDM_FILE_SAVECOPYAS", "save-copy.txt"),
+        ] {
+            let destination = path.with_file_name(name);
+            std::fs::write(&destination, b"the approved destination\n").expect("fixture");
+            let before = std::fs::metadata(&destination)
+                .expect("destination metadata")
+                .modified()
+                .expect("destination modification time");
+            menu(command, window, &workspace, cx);
+            let selected = destination.clone();
+            cx.simulate_new_path_selection(move |_| Some(selected));
+            run_until(cx, |cx| cx.has_pending_prompt());
+            let (warning, _) = cx.pending_prompt().expect("a lossy warning");
+            assert!(warning.contains("Windows-1252"), "{warning}");
+
+            let later = b"the other editor's newer text\n";
+            std::fs::write(&destination, later).expect("an ordinary in-place edit");
+            std::fs::File::open(&destination)
+                .expect("open destination")
+                .set_modified(before + Duration::from_secs(2))
+                .expect("distinct modification time");
+            cx.simulate_prompt_answer("Save Anyway");
+            run_until(cx, |cx| {
+                cx.has_pending_prompt()
+                    || std::fs::read(&destination).expect("read destination") != later
+            });
+            assert_eq!(
+                std::fs::read(&destination).expect("read destination"),
+                later,
+                "{command}"
+            );
+            assert_eq!(cx.update(|cx| abs_path(&buffer, cx)), Some(path.clone()));
+            assert_eq!(std::fs::read(&path).expect("read original"), original);
+            cx.simulate_prompt_answer("OK");
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    async fn save_as_lossy_choice_stays_with_its_revision(cx: &mut TestAppContext) {
+        let original = b"caf\xE9\r\nsecond\n";
+        let (_folder, path) = copy("ansi.txt", original);
+        let (window, workspace) = window_on(vec![path.clone()], cx).await;
+        let buffer = buffer_of(&active_editor(&workspace, cx), cx);
+        edit(&buffer, 0, "\u{100}", cx);
+        let target = path.with_file_name("renamed.txt");
+        let choose_target = |target: &Path, cx: &mut TestAppContext| {
+            cx.dispatch_action(window.into(), workspace::SaveAs);
+            cx.run_until_parked();
+            let chosen = target.to_path_buf();
+            cx.simulate_new_path_selection(move |_| Some(chosen));
+            cx.run_until_parked();
+            let (message, _) = cx.pending_prompt().expect("a lossy Save As question");
+            assert!(message.contains("Windows-1252"), "{message}");
+        };
+
+        choose_target(&target, cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!target.exists(), "Cancel leaves the destination untouched");
+        assert_eq!(cx.update(|cx| abs_path(&buffer, cx)), Some(path.clone()));
+
+        choose_target(&target, cx);
+        edit(&buffer, 0, "\u{101}", cx);
+        cx.simulate_prompt_answer("Save as UTF-8");
+        cx.run_until_parked();
+        assert!(!target.exists(), "a stale answer cannot authorize writing");
+        assert!(
+            registry(cx)
+                .format(buffer.entity_id())
+                .expect("the original document format")
+                .code_page
+                .is_some()
+        );
+
+        let legacy = target.with_file_name("legacy.txt");
+        choose_target(&legacy, cx);
+        cx.simulate_prompt_answer("Save Anyway");
+        let documents = registry(cx);
+        run_until(cx, |cx| {
+            cx.update(|cx| {
+                abs_path(&buffer, cx) == Some(legacy.clone()) && !buffer.read(cx).is_dirty()
+            })
+        });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "one confirmation per Save As");
+        assert_eq!(
+            documents
+                .1
+                .landed
+                .lock()
+                .expect("write log")
+                .iter()
+                .filter(|write| write.path == legacy)
+                .count(),
+            1,
+            "the panel authorizes one publication"
+        );
+        assert_eq!(
+            std::fs::read(&legacy).expect("legacy Save As"),
+            b"aAcaf\xE9\r\nsecond\n"
+        );
+
+        choose_target(&target, cx);
+        cx.simulate_prompt_answer("Save as UTF-8");
+        run_until(cx, |cx| {
+            cx.update(|cx| abs_path(&buffer, cx)) == Some(target.clone())
+        });
+        assert_eq!(std::fs::read(&path).expect("original"), original);
+        assert_eq!(
+            std::fs::read(&target).expect("UTF-8 Save As"),
+            "\u{101}\u{100}café\r\nsecond\n".as_bytes(),
+            "changing the encoding leaves mixed line endings alone"
+        );
     }
 
     /// A window opened on `paths` (none: one untitled document), its workspace once every path
@@ -6530,8 +7299,11 @@ mod tests {
     /// path, file, unsaved edits, format and title (`Buffer.cpp:1706-1710`).
     #[gpui::test]
     async fn save_a_copy_writes_what_save_writes_and_leaves_the_document(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let bytes = fixture("10-utf16le-bom.txt");
         let (_folder, path) = user_file("a.txt", &bytes);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
         let (_window, workspace, buffer) = window_with(path.clone(), cx).await;
         let documents = registry(cx);
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
@@ -6571,6 +7343,46 @@ mod tests {
             "the copy holds what Save writes"
         );
         assert!(!buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
+
+        std::fs::remove_file(&path).expect("fixture deleted in another app");
+        cx.update(external_change::check_all);
+        run_until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Yes");
+        run_until(cx, |_| {
+            matches!(
+                documents.binding_of(buffer.entity_id()),
+                Some(FileBinding::Absent { .. })
+            )
+        });
+        let sibling = path.with_file_name("sibling.txt");
+        cx.update(|cx| crate::fs::save_copy(&buffer, &sibling, cx))
+            .await
+            .expect("a copy to a fresh sibling");
+        assert_eq!(
+            std::fs::metadata(&sibling)
+                .expect("new copy metadata")
+                .permissions()
+                .mode()
+                & 0o100,
+            0
+        );
+        assert!(
+            !path.exists(),
+            "the sibling is not the acknowledged destination"
+        );
+        cx.update(|cx| crate::fs::save_copy(&buffer, &path, cx))
+            .await
+            .expect("a copy back to the acknowledged destination");
+        assert_eq!(
+            std::fs::metadata(&path)
+                .expect("recreated file metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        edit(&buffer, 0, "Y", cx);
+        save(&project, &buffer, cx).await;
     }
 
     /// A copy onto a file another document has open is refused, as Save As is
@@ -6716,6 +7528,81 @@ mod tests {
             .expect("renamed");
         assert_eq!(std::fs::read(&to).expect("moved"), b"a\n");
         assert!(!a.exists());
+    }
+
+    /// Following another editor's rename changes the entry, while its in-place edit still
+    /// requires approval because the buffer never read those bytes (MAC-SAVE-2).
+    #[gpui::test]
+    async fn following_a_rename_keeps_the_last_read_revision(cx: &mut TestAppContext) {
+        let (_folder, path) = user_file("a.txt", b"opened\n");
+        let moved = path.with_file_name("renamed.txt");
+        let (_window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let documents = registry(cx);
+        let opened = documents
+            .binding_of(buffer.entity_id())
+            .expect("load binding");
+        let later = std::fs::metadata(&path)
+            .expect("loaded file")
+            .modified()
+            .expect("original time")
+            + std::time::Duration::from_secs(60);
+        edit(&buffer, 0, "mine ", cx);
+        std::fs::write(&path, b"theirs\n").expect("another editor's write");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("fixture handle")
+            .set_modified(later)
+            .expect("new revision");
+        std::fs::rename(&path, &moved).expect("renamed externally");
+        let observed = FileBinding::destination(&moved).expect("file at its new name");
+        assert_ne!(
+            opened.revision(),
+            observed.revision(),
+            "different revisions"
+        );
+
+        // Deliver the path change Zed would report for the same file.
+        let (worktree, path) = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(&moved, false, cx)
+            })
+            .await
+            .expect("renamed file's worktree");
+        buffer.update(cx, |buffer, cx| {
+            let old = project::File::from_dyn(buffer.file()).expect("file handle");
+            let file = Arc::new(project::File {
+                worktree,
+                path,
+                entry_id: None,
+                ..old.clone()
+            });
+            buffer.file_updated(file, cx);
+        });
+        cx.update(|cx| documents.file_changed(&buffer, cx));
+        let followed = documents
+            .binding_of(buffer.entity_id())
+            .expect("followed binding");
+        assert!(
+            same_entry(&followed, &observed),
+            "the binding follows its name"
+        );
+        assert_eq!(
+            followed.revision(),
+            opened.revision(),
+            "the rename cannot approve bytes never read"
+        );
+
+        let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        let error = save.await.expect_err("unapproved revision").to_string();
+        assert!(error.contains("modified on disk"), "{error}");
+        assert_eq!(std::fs::read(&moved).expect("external file"), b"theirs\n");
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.text()),
+            "mine opened\n"
+        );
+        assert!(buffer.read_with(cx, |buffer, _| buffer.has_unsaved_edits()));
     }
 
     /// A copy onto the document's own file through another name (a link to it) replaces the file

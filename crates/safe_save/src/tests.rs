@@ -615,6 +615,40 @@ fn k7_f4_a_save_binds_to_the_file_it_wrote_not_to_what_the_path_names_afterwards
     assert_eq!(read(&unrelated), "private\n");
 }
 
+#[test]
+fn a_save_keeps_its_revision_when_another_editor_writes_after_publication() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "opened\n");
+    let mut saved_revision = None;
+
+    let written = save_hooked(&document, "first\n", &load(&document), &mut |step| {
+        if step == Step::Written {
+            assert_eq!(read(&document), "first\n");
+            saved_revision = load(&document).revision();
+            fs::write(&document, "external edit\n").expect("another editor saves in place");
+            fs::File::options()
+                .write(true)
+                .open(&document)
+                .expect("open external edit")
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(86_400))
+                .expect("give the external edit a distinct revision");
+        }
+        Ok(())
+    })
+    .expect("save");
+
+    let current = load(&document);
+    assert_ne!(saved_revision, current.revision(), "the edit changed mtime");
+    assert_eq!(written.revision(), saved_revision);
+    assert_eq!(
+        write_atomically_checking_revision(&document, b"second\n", &written, written.revision()),
+        Err(SaveError::FileModifiedOnDisk {
+            path: document.clone(),
+        })
+    );
+    assert_eq!(read(&document), "external edit\n");
+}
+
 /// K7 step 5: the swap itself finds another file, renamed over the path after every check. The
 /// swap is undone and their file is back at the path untouched.
 #[test]
@@ -633,6 +667,54 @@ fn k7_5_a_swap_that_takes_out_another_file_is_undone() {
 
     assert_eq!(result, Err(changed(&document)));
     assert_eq!(read(&document), "theirs\n");
+    assert_eq!(entries(directory.path()), ["doc.txt"]);
+}
+
+#[test]
+fn a_swap_that_takes_out_a_newer_revision_of_the_same_file_is_undone() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "opened\n");
+    let binding = load(&document);
+    let mut undoing = false;
+    let mut hook = |step| {
+        match step {
+            Step::Swap => {
+                fs::write(&document, "external edit\n").expect("another editor saves in place");
+                fs::File::options()
+                    .write(true)
+                    .open(&document)
+                    .expect("open external edit")
+                    .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(86_400))
+                    .expect("give the external edit a distinct revision");
+            }
+            Step::Undoing => {
+                assert_eq!(read(&document), "mine\n", "the staged file was published");
+                undoing = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    let result = resolve_and_write(
+        &document,
+        b"mine\n",
+        &binding,
+        None,
+        binding.revision(),
+        &mut Seams {
+            step: Some(&mut hook),
+            ..Seams::default()
+        },
+    );
+
+    assert_eq!(
+        result,
+        Err(SaveError::FileModifiedOnDisk {
+            path: document.clone(),
+        })
+    );
+    assert!(undoing, "the writer undid the completed swap");
+    assert_eq!(read(&document), "external edit\n");
     assert_eq!(entries(directory.path()), ["doc.txt"]);
 }
 
@@ -2167,6 +2249,10 @@ fn k1_read_bound_binds_the_file_it_read() {
                 uid: info.uid(),
                 gid: info.gid() as gid_t,
             },
+            revision: FileRevision {
+                seconds: info.mtime(),
+                nanoseconds: info.mtime_nsec(),
+            },
         }
     );
     assert_eq!(
@@ -2193,6 +2279,10 @@ fn after_deletion_keeps_the_folder_and_the_last_permissions() {
         file: NodeIdentity { dev: 1, ino: 3 },
         name: OsString::from("doc.txt"),
         permissions: permissions.clone(),
+        revision: FileRevision {
+            seconds: 1,
+            nanoseconds: 2,
+        },
     };
     let deleted = binding.after_deletion();
     assert_eq!(

@@ -305,6 +305,16 @@ pub const BUFFER_HEADER_PADDING: Rems = rems(0.25);
 pub const MULTI_BUFFER_EXCERPT_HEADER_HEIGHT: u32 = 1;
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_LINE_LEN: usize = 1024;
+
+fn clip_painted_bytes(text: &str, remaining: usize, whole_chunk: bool) -> &str {
+    if text.len() <= remaining {
+        text
+    } else if whole_chunk {
+        ""
+    } else {
+        &text[..text.floor_char_boundary(remaining)]
+    }
+}
 const MIN_NAVIGATION_HISTORY_ROW_DELTA: i64 = 10;
 const MAX_SELECTION_HISTORY_LEN: usize = 1024;
 const MIN_LANGUAGE_DETECTION_LEN: usize = 20;
@@ -1162,6 +1172,7 @@ pub struct Editor {
     >,
     last_bounds: Option<Bounds<Pixels>>,
     last_position_map: Option<Rc<PositionMap>>,
+    directional_caret: Option<(usize, Anchor, gpui::CaretEdge)>,
     /// The right margin (vertical scrollbar + minimap width) the editor was
     /// last laid out with, updated on every prepaint.
     /// Used later in the frame by `SplitBufferHeadersElement` to shrink the
@@ -2518,6 +2529,7 @@ impl Editor {
             pixel_position_of_newest_cursor: None,
             last_bounds: None,
             last_position_map: None,
+            directional_caret: None,
             last_right_margin: Pixels::ZERO,
             last_horizontal_scrollbar_visible: false,
             expect_bounds_change: None,
@@ -9910,6 +9922,25 @@ impl Editor {
         cx.notify();
     }
 
+    /// Activate native directional shaping for this editor and its shared minimap.
+    pub fn set_text_direction(
+        &mut self,
+        direction: Option<gpui::TextDirection>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.display_map.read(cx).text_direction != direction {
+            self.last_position_map = None;
+            self.directional_caret = None;
+            self.display_map
+                .update(cx, |map, cx| map.set_text_direction(direction, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn text_direction(&self, cx: &App) -> Option<gpui::TextDirection> {
+        self.display_map.read(cx).text_direction
+    }
+
     pub fn set_lexer_wrap_styles(
         &mut self,
         styles: Option<display_map::LexerStyles>,
@@ -11689,6 +11720,12 @@ impl Editor {
         };
         if let Some(text_style_refinement) = &self.text_style_refinement {
             text_style.refine(text_style_refinement)
+        }
+        if let Some(direction) = self.text_direction(cx) {
+            text_style.text_align = match direction {
+                gpui::TextDirection::LeftToRight => gpui::TextAlign::Left,
+                gpui::TextDirection::RightToLeft => gpui::TextAlign::Right,
+            };
         }
         let lexer_fonts = self.display_map.read(cx).configured_lexer_fonts(cx);
         let font_baseline = if self.mode.is_full() && !lexer_fonts.is_empty() {

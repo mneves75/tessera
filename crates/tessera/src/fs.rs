@@ -22,17 +22,34 @@ use fs::{
     CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, Metadata, PathEvent, ReadSeek,
     RealFs, RemoveOptions, RenameOptions, TrashId, TrashRestoreError, Watcher,
 };
-use futures::{AsyncRead, AsyncReadExt as _, Stream};
+use futures::{AsyncRead, AsyncReadExt as _, Stream, StreamExt as _};
 use git::repository::GitRepository;
 use gpui::{App, AppContext as _, Entity, EntityId, Task};
 use language::{Buffer, DiskState};
-use project::{File, Worktree, buffer_store::BufferWriter};
+use npp_core::codepage::CodePage;
+use project::{
+    File, Worktree,
+    buffer_store::{AttachLoadedBuffer, BufferLoader, BufferWriter, LoadedFile},
+};
 use rope::Rope;
 use safe_save::{FileBinding, FileId, SaveError};
 use text::LineEnding;
 use util::rel_path::RelPath;
 
 use crate::documents::{Copy, Documents, Refusal, Ticket};
+
+/// A swap briefly puts the original inode here. If the worktree indexes it, its rename
+/// tracker can move the document to the staging file instead of keeping the published path.
+fn in_save_stage(path: &Path) -> bool {
+    path.iter().any(|component| {
+        component
+            .to_str()
+            .and_then(|name| name.strip_prefix(".tessera-"))
+            .filter(|name| name.len() == 36)
+            .and_then(|name| uuid::Uuid::parse_str(name).ok())
+            .is_some_and(|uuid| uuid.get_version_num() == 4)
+    })
+}
 
 /// Reads `path` and binds it to the very file read, which the bytes come back with: the binding
 /// is the reading document's own (hardening K1), never shared by path. A path Tessera cannot
@@ -89,34 +106,6 @@ fn write_bound(
     within.write(bytes, &binding)
 }
 
-/// What a document's write to `path` is bound to: `known`, the binding it is checked against
-/// (its base, [`Documents::save_binding`]), or, with none, what is there now. `recreate` lets a
-/// file deleted since then be written again in the same folder: only a Save of the document's own
-/// file; a Save As whose destination was deleted after its panel is refused (Codex review of
-/// e49ba0b, P2).
-fn binding_for(
-    path: &Path,
-    known: Option<FileBinding>,
-    recreate: bool,
-) -> Result<FileBinding, SaveError> {
-    let Some(known) = known else {
-        // A path Tessera never read (a new file, a raw write): bound to what is there now.
-        return FileBinding::destination(path);
-    };
-    // Zed keeps a file deleted while open in its tab. Saving it recreates it owner-only, as
-    // Notepad++ does once "Keep this file in editor?" is answered Yes (VIEW-EXT-1, K9). A file
-    // put in its place is still a change, which the writer refuses.
-    match (&known, FileBinding::destination(path)) {
-        (
-            FileBinding::File { folder, .. },
-            Ok(FileBinding::Absent {
-                folder: Some(now), ..
-            }),
-        ) if recreate && *folder == now => Ok(known.after_deletion()),
-        _ => Ok(known),
-    }
-}
-
 /// The entry a binding names: its folder, file and final name.
 fn entry(
     binding: &FileBinding,
@@ -135,7 +124,7 @@ fn entry(
 
 /// Whether `destination`, bound just now at `path`, is the entry `mine` names: the same file under
 /// the same name in the same folder, or that name, found deleted, in that folder.
-fn is_entry(mine: &FileBinding, destination: &FileBinding, path: &Path) -> bool {
+fn is_entry(mine: &FileBinding, source: &Path, destination: &FileBinding, path: &Path) -> bool {
     match (mine, destination) {
         (
             FileBinding::File { folder, name, .. },
@@ -143,6 +132,15 @@ fn is_entry(mine: &FileBinding, destination: &FileBinding, path: &Path) -> bool 
                 folder: Some(now), ..
             },
         ) => folder == now && path.file_name() == Some(name.as_os_str()),
+        (
+            FileBinding::Absent {
+                folder: Some(folder),
+                previous: Some(_),
+            },
+            FileBinding::Absent {
+                folder: Some(now), ..
+            },
+        ) => folder == now && source.file_name() == path.file_name(),
         _ => entry(mine).is_some() && entry(mine) == entry(destination),
     }
 }
@@ -258,19 +256,18 @@ impl Door {
         let written = match ticket {
             Some(ticket) => {
                 // `made` binds a Save As into folders the door just made ([`Unmade::make`]).
-                let known = match made {
+                let binding = match made {
                     Some(made) => made,
                     None => self
                         .documents
                         .save_binding(ticket)
                         .map_err(Refused::Writer)?,
                 };
-                let binding =
-                    binding_for(path, Some(known), !ticket.save_as()).map_err(Refused::Writer)?;
+                let revision = ticket.expected_revision(&binding);
                 // The write is decided; the one-rule checker plays another program here.
                 #[cfg(test)]
                 gate::between();
-                safe_save::write_atomically(path, bytes, &binding)
+                safe_save::write_atomically_checking_revision(path, bytes, &binding, revision)
             }
             None => {
                 let known = self.raw_bindings().get(path).cloned();
@@ -315,11 +312,13 @@ impl Door {
         let binding = copy.approved.clone().map_err(Refused::Writer)?;
         #[cfg(test)]
         gate::pass(path, gate::Call::Bound);
-        let own =
-            (self.documents.copy_binding(copy)).is_some_and(|mine| is_entry(&mine, &binding, path));
+        let own = self
+            .documents
+            .copy_binding(copy)
+            .filter(|(source, mine)| is_entry(mine, source, &binding, path));
         if self
             .documents
-            .copy_claimant(copy, path, FileId::bound(path, &binding), own)
+            .copy_claimant(copy, path, FileId::bound(path, &binding), own.is_some())
             .is_some()
         {
             #[cfg(test)]
@@ -333,9 +332,18 @@ impl Door {
         gate::between();
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
-        let written =
-            safe_save::write_atomically(path, &copy.bytes, &binding).map_err(Refused::Writer)?;
-        if own {
+        let approved = match &own {
+            Some((_, mine @ FileBinding::Absent { .. })) => mine,
+            _ => &binding,
+        };
+        let written = safe_save::write_atomically_checking_revision(
+            path,
+            &copy.bytes,
+            approved,
+            copy.revision,
+        )
+        .map_err(Refused::Writer)?;
+        if own.is_some() {
             self.documents.copied(copy, &written);
         }
         #[cfg(test)]
@@ -512,7 +520,7 @@ impl Door {
     }
 }
 
-/// The door app commands reach without going through `Fs` ([`save_copy`], [`trash`]), set by
+/// The door app commands reach without going through `Fs` ([`save_prepared_copy`], [`trash`]), set by
 /// [`TesseraFs::install`] beside the document writer.
 #[derive(Clone)]
 struct FileDoor(Door);
@@ -530,7 +538,20 @@ fn file_door(cx: &App) -> Result<Door> {
 /// through `safe_save`. The document keeps its path, file, unsaved state and title. Refused when
 /// another document claims the destination. Call it in the turn the panel returns `destination`:
 /// what is there then is what the copy may replace ([`Documents::copy_of`]).
+#[cfg(test)]
 pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> Task<Result<()>> {
+    let door = match file_door(cx) {
+        Ok(door) => door,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let copy = match door.documents.copy_of(buffer, destination, cx) {
+        Ok(copy) => copy,
+        Err(refusal) => return Task::ready(Err(for_prompt(refusal))),
+    };
+    save_prepared_copy(destination.to_path_buf(), copy, cx)
+}
+
+pub(crate) fn save_prepared_copy(target: PathBuf, copy: Copy, cx: &mut App) -> Task<Result<()>> {
     let door = match file_door(cx) {
         Ok(door) => door,
         Err(error) => return Task::ready(Err(error)),
@@ -538,11 +559,6 @@ pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> T
     if let Some(refusal) = door.forbidden(cx) {
         return Task::ready(Err(refusal));
     }
-    let copy = match door.documents.copy_of(buffer, destination, cx) {
-        Ok(copy) => copy,
-        Err(refusal) => return Task::ready(Err(for_prompt(refusal))),
-    };
-    let target = destination.to_path_buf();
     let writing = smol::unblock(move || door.write_copy(&target, &copy));
     cx.spawn(async move |_| writing.await.map_err(for_prompt))
 }
@@ -867,7 +883,7 @@ impl std::fmt::Display for Refused {
 #[derive(Clone, Copy)]
 enum ReadDoor {
     /// `open_sync`: text reads only, always decoded.
-    Open,
+    Open(Option<CodePage>),
     /// `load_bytes`: reloads and images, decoded only for a path a document claims.
     Load,
 }
@@ -935,7 +951,7 @@ impl TesseraFs {
     }
 
     /// Makes this file system's door the writer of every document save Zed starts (ADR 0018), and
-    /// the door of Save a Copy As and Move to Recycle Bin ([`save_copy`], [`trash`]).
+    /// the door of Save a Copy As and Move to Recycle Bin ([`save_prepared_copy`], [`trash`]).
     pub fn install(&self, cx: &mut App) {
         // A file the door does not open as a document (a session or workspace file, one waiting
         // for the 2 GB question) leaves no "could not open" tab: Notepad++ shows nothing there.
@@ -974,57 +990,19 @@ impl TesseraFs {
     /// reloads one after a change on disk with `load_bytes`, so both rebind the path.
     async fn read_bytes(&self, path: &Path, door: ReadDoor) -> Result<Vec<u8>> {
         let door_lock = self.door.clone();
-        let documents = self.door.documents.clone();
         let target = path.to_path_buf();
         smol::unblock(move || {
-            #[cfg(test)]
-            gate::pass(&target, gate::Call::Read);
-            // A read is recorded before any later write is decided (`Door::write`): an open's as
-            // its load's remembered file, a reload's as a claim of its document until the buffer
-            // adopts it or the reload ends (ADR 0018, Claims).
-            let _ownership = door_lock.lock();
-            // Large-file mode's 2 GB question comes before any byte is read, a session or
-            // workspace file's too; then such a file opens as one (`NppIO.cpp:332-345`).
-            if let ReadDoor::Open = door
-                && (documents.refuses_huge(&target) || documents.opens_as_other(&target))
-            {
-                documents.turn_away(&target);
-                anyhow::bail!("{}: {NOT_A_DOCUMENT}", target.display());
-            }
-            let (bytes, binding) = match read_bound(&target) {
-                Ok(read) => read,
-                Err(error) => {
-                    if let ReadDoor::Load = door {
-                        documents.read_failed(&target);
-                    }
-                    return Err(error);
-                }
-            };
-            #[cfg(test)]
-            gate::pass(&target, gate::Call::Decode);
-            // The read's binding waits with it for the buffer that adopts the text: an open's
-            // becomes its new document's, and a reload Zed abandons (ADR 0016) leaves the buffer
-            // on the file it read before. A path no document claims (an image) is bound now.
-            let decoded = match door {
-                // An open's read also binds the path for raw writes (`Door::raw`), which no
-                // document consults; a reload's only when no document claims the path.
-                ReadDoor::Open => {
-                    door_lock
-                        .raw_bindings()
-                        .insert(target.clone(), binding.clone());
-                    documents.open(&target, &bytes, binding)?
-                }
+            door_lock.read(&target, door, |bytes, binding| match door {
+                ReadDoor::Open(_) => door_lock.documents.open(&target, &bytes, binding),
                 ReadDoor::Load => {
-                    let (decoded, unclaimed) = documents.reload(&target, bytes, binding)?;
+                    let (decoded, unclaimed) =
+                        door_lock.documents.reload(&target, bytes, binding)?;
                     if let Some(binding) = unclaimed {
                         door_lock.raw_bindings().insert(target.clone(), binding);
                     }
-                    decoded
+                    Ok(decoded)
                 }
-            };
-            #[cfg(test)]
-            documents.1.read();
-            Ok(decoded)
+            })
         })
         .await
     }
@@ -1086,6 +1064,112 @@ impl TesseraFs {
             .await
             .map_err(|refused| self.door.refuse(refused))
     }
+}
+
+impl Door {
+    /// Bind bytes to the file read and record their ownership before a writer can proceed.
+    /// A reload waits for buffer adoption. An open also records the raw-write binding.
+    fn read<T>(
+        &self,
+        path: &Path,
+        source: ReadDoor,
+        decode: impl FnOnce(Vec<u8>, FileBinding) -> Result<T>,
+    ) -> Result<T> {
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Read);
+        let _ownership = self.lock();
+        if let ReadDoor::Open(code_page) = source
+            && (self.documents.refuses_huge(path, code_page) || self.documents.opens_as_other(path))
+        {
+            self.documents.turn_away(path);
+            anyhow::bail!("{}: {NOT_A_DOCUMENT}", path.display());
+        }
+        let (bytes, binding) = match read_bound(path) {
+            Ok(read) => read,
+            Err(error) => {
+                if let ReadDoor::Load = source {
+                    self.documents.read_failed(path);
+                }
+                return Err(error);
+            }
+        };
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Decode);
+        if let ReadDoor::Open(_) = source {
+            self.raw_bindings()
+                .insert(path.to_path_buf(), binding.clone());
+        }
+        let decoded = decode(bytes, binding)?;
+        #[cfg(test)]
+        self.documents.1.read();
+        Ok(decoded)
+    }
+}
+
+pub(crate) fn open_loader(code_page: CodePage) -> BufferLoader {
+    BufferLoader(Arc::new(move |worktree, path, cx| {
+        let door = match file_door(cx) {
+            Ok(door) => door,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        load_buffer(&door, code_page, worktree, path, cx)
+    }))
+}
+
+fn load_buffer(
+    door: &Door,
+    code_page: CodePage,
+    worktree: &Entity<Worktree>,
+    path: Arc<RelPath>,
+    cx: &mut App,
+) -> Task<Result<(LoadedFile, AttachLoadedBuffer)>> {
+    let Some(local) = worktree.read(cx).as_local() else {
+        return Task::ready(Err(anyhow::anyhow!(
+            "a scoped file loader requires a local worktree"
+        )));
+    };
+    let absolute_path = local.absolutize(&path);
+    let is_private = local.is_path_private(&path);
+    let fs = local.fs().clone();
+    let loading = door.documents.loading(&absolute_path);
+    let door = door.clone();
+    let worktree = worktree.downgrade();
+    cx.spawn(async move |cx| {
+        // The same memory limit as LocalWorktree::load_file (worktree.rs:1715–1728).
+        const FILE_SIZE_MAX: u64 = 6 * 1024 * 1024 * 1024;
+        let metadata = fs.metadata(&absolute_path).await?;
+        anyhow::ensure!(
+            metadata
+                .as_ref()
+                .is_none_or(|metadata| metadata.len < FILE_SIZE_MAX),
+            "File is too large to load"
+        );
+        let is_writable = metadata.is_some_and(|metadata| metadata.is_writable);
+        let target = absolute_path.clone();
+        let (text, attach) = smol::unblock(move || {
+            let (text, attach) = door.read(
+                &target,
+                ReadDoor::Open(Some(code_page)),
+                |bytes, binding| {
+                    Ok(door
+                        .documents
+                        .open_with_code_page(&target, &bytes, binding, code_page, loading))
+                },
+            )?;
+            Ok::<_, anyhow::Error>((Rope::from(text), attach))
+        })
+        .await?;
+        let file = refreshed_file(worktree, path, absolute_path, is_private, fs, cx).await?;
+        let loaded = LoadedFile {
+            file,
+            text,
+            line_ending: LineEnding::Unix,
+            encoding: encoding_rs::UTF_8,
+            has_bom: true, // Like the ordinary Tessera read, which gives Zed its decoded UTF-8.
+            is_writable,
+        };
+        Ok((loaded, attach))
+    })
 }
 
 /// Only Tessera's state and system temporary files may be mutated without a document save. By
@@ -1235,6 +1319,17 @@ async fn finish_write(
     if gate::fails(&abs_path) {
         anyhow::bail!("the save of {abs_path:?} failed after its write");
     }
+    refreshed_file(worktree, path, abs_path, is_private, fs, cx).await
+}
+
+async fn refreshed_file(
+    worktree: gpui::WeakEntity<Worktree>,
+    path: Arc<RelPath>,
+    abs_path: PathBuf,
+    is_private: bool,
+    fs: Arc<dyn Fs>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Arc<File>> {
     let refresh = worktree
         .update(cx, |worktree, cx| {
             worktree
@@ -1250,10 +1345,8 @@ async fn finish_write(
     let metadata = fs
         .metadata(&abs_path)
         .await
-        .with_context(|| {
-            format!("Fetching metadata after saving the excluded buffer {abs_path:?}")
-        })?
-        .with_context(|| format!("Excluded buffer {path:?} got removed during saving"))?;
+        .with_context(|| format!("Fetching metadata for the excluded file {abs_path:?}"))?
+        .with_context(|| format!("Excluded file {abs_path:?} was removed"))?;
     Ok(Arc::new(File {
         worktree,
         path,
@@ -1343,7 +1436,7 @@ impl Fs for TesseraFs {
 
     async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
         Ok(Box::new(Cursor::new(
-            self.read_bytes(path, ReadDoor::Open).await?,
+            self.read_bytes(path, ReadDoor::Open(None)).await?,
         )))
     }
 
@@ -1493,7 +1586,10 @@ impl Fs for TesseraFs {
         &self,
         path: &Path,
     ) -> Result<Pin<Box<dyn Send + Stream<Item = Result<PathBuf>>>>> {
-        self.inner.read_dir(path).await
+        let entries = self.inner.read_dir(path).await?;
+        Ok(Box::pin(entries.filter(|entry| {
+            std::future::ready(!entry.as_ref().is_ok_and(|path| in_save_stage(path)))
+        })))
     }
     fn start_native_watcher(&self) -> Result<()> {
         self.inner.start_native_watcher()
@@ -1518,7 +1614,12 @@ impl Fs for TesseraFs {
         Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>,
         Arc<dyn Watcher>,
     ) {
-        self.inner.watch(path, latency).await
+        let (events, watcher) = self.inner.watch(path, latency).await;
+        let events = events.filter_map(|mut batch| {
+            batch.retain(|event| !in_save_stage(&event.path));
+            std::future::ready((!batch.is_empty()).then_some(batch))
+        });
+        (Box::pin(events), watcher)
     }
     fn open_repo(
         &self,
@@ -1788,7 +1889,9 @@ mod tests {
         std::fs::write(&path, b"old").expect("seed");
         let one = TesseraFs::new(RealFs::new(None, cx.executor()));
         let other = TesseraFs::new(RealFs::new(None, cx.executor()));
-        one.read_bytes(&path, ReadDoor::Open).await.expect("read");
+        one.read_bytes(&path, ReadDoor::Open(None))
+            .await
+            .expect("read");
         replace(&path, b"theirs");
         assert!(one.save_bytes(&path, b"mine".to_vec()).await.is_err());
         assert_eq!(other.refused_save().take(), None, "another app's refusal");

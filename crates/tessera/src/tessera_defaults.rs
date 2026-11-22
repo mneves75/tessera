@@ -15,6 +15,12 @@ pub(crate) const WARN_ON_LOSSY_SAVE: BoolSetting = BoolSetting {
     default: true,
 };
 
+pub(crate) const CONFIRM_OVERWRITE_CHANGED_FILE: BoolSetting = BoolSetting {
+    key: "confirmOverwriteChangedFile",
+    label: "Confirm before overwriting a file changed on disk",
+    default: true,
+};
+
 pub(crate) const RESCUE_DISCARDED_UNTITLED: BoolSetting = BoolSetting {
     key: "rescueDiscardedUntitled",
     label: "Keep discarded untitled documents",
@@ -23,6 +29,7 @@ pub(crate) const RESCUE_DISCARDED_UNTITLED: BoolSetting = BoolSetting {
 
 pub(crate) const BOOLEAN_SETTINGS: &[BoolSetting] = &[
     WARN_ON_LOSSY_SAVE,
+    CONFIRM_OVERWRITE_CHANGED_FILE,
     RESCUE_DISCARDED_UNTITLED,
 ];
 

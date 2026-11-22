@@ -2572,6 +2572,81 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rtl_document_direction_uses_native_row_geometry() {
+        let dispatcher = gpui::TestDispatcher::new(0);
+        let text_system = Arc::new(gpui_apple::AppleTextSystem::new());
+        let mut cx = TestAppContext::build_with_text_system(
+            dispatcher,
+            Some("rtl_document_direction_uses_native_row_geometry"),
+            text_system,
+        );
+        cx.foreground_executor()
+            .clone()
+            .block_test(check_rtl_document_direction(&mut cx));
+    }
+
+    async fn check_rtl_document_direction(cx: &mut TestAppContext) {
+        use editor::display_map::ToDisplayPoint as _;
+        use gpui::TextDirection;
+
+        let text = "abc אבג\t42";
+        let source = format!("\u{FEFF}{text}\n");
+        let (_folder, path) = file("direction.txt", &source);
+        let (window, workspace, editor) = window_with(path.clone(), cx).await;
+        let action = |name| crate::menus::NppCommand {
+            id: npp_core::menu::commands()
+                .into_iter()
+                .find(|(_, _, id)| id.name == name)
+                .expect("a Notepad++ command")
+                .2,
+        };
+        cx.dispatch_action(window.into(), action("IDM_VIEW_CLONE_TO_ANOTHER_VIEW"));
+        cx.run_until_parked();
+        cx.dispatch_action(window.into(), action("IDM_EDIT_RTL"));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let editors = workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>();
+            assert_eq!(editors.len(), 2, "both panes show the document");
+            assert!(
+                editors.iter().all(|editor| {
+                    editor.read(cx).text_direction(cx) == Some(TextDirection::RightToLeft)
+                }),
+                "both clones use the same base direction"
+            );
+        });
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let details = editor.text_layout_details(window, cx);
+                    let map = editor.display_snapshot(cx);
+                    let caret = |offset| {
+                        let point = MultiBufferOffset(offset).to_display_point(&map);
+                        (point, map.x_for_display_point(point, &details))
+                    };
+                    assert!(caret(1).1 < caret(2).1, "the Latin run stays left-to-right");
+                    let (between, x) = caret("abc א".len());
+                    assert!(x > caret("abc אב".len()).1, "the Hebrew run is reordered");
+                    assert_eq!(
+                        map.display_column_for_x(between.row(), x, &details),
+                        between.column(),
+                        "the caret hit resolves to its original display column"
+                    );
+                })
+            })
+            .expect("document window");
+        cx.dispatch_action(window.into(), action("IDM_EDIT_LTR"));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text_direction(cx), Some(TextDirection::LeftToRight));
+            assert_eq!(editor.text(cx), format!("{text}\n"));
+        });
+        assert_eq!(
+            std::fs::read(&path).expect("read fixture"),
+            source.as_bytes()
+        );
+    }
+
+    #[test]
     fn a_lexer_point_size_changes_its_caret_span() {
         let dispatcher = gpui::TestDispatcher::new(0);
         let text_system = Arc::new(gpui_apple::AppleTextSystem::new());

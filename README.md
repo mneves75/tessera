@@ -9,9 +9,9 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
 
 ## What it does today (0.4.1)
 
-- **Commands:** 475 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 417
-  by Tessera code that follows Notepad++'s source). The other 5 are shown disabled with their
-  reasons: View in IE, Text Direction RTL and LTR, and the updater's two items
+- **Commands:** 477 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 419
+  by Tessera code that follows Notepad++'s source). View in IE and the updater's two items remain
+  visible and disabled
   ([command-coverage.md](docs/spec/command-coverage.md)).
 - **`config.xml`:** all 309 fields are read and written at v8.9.9's layout. 255 change what
   Tessera does, 44 have no meaning on macOS, and 10 change nothing
@@ -19,11 +19,13 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
 - **Files:** saves go through an atomic writer that never writes in place and is bound to the
   file that was read. Notepad++'s 46 code pages, its encoding detection, and CR-only or mixed
   line endings are kept byte for byte. Sessions, snapshots (off by default), backups,
-  external-change questions and large-file mode follow Notepad++.
+  external-change questions and large-file mode follow Notepad++. Open and Save As have native
+  encoding controls. Save As also chooses line endings. Save can ask before a lossy conversion
+  or an overwrite after the file changed on disk.
 - **Editing and search:** Notepad++'s Find window, Find in Files and Projects with its Boost regex
   code, marks, the results panel and the incremental bar; brace, tag and smart highlighting;
   auto-completion; macros, Run commands and the Shortcut Mapper.
-- **Window:** An icon-only toolbar, menu items enabled and checked by document state, multi-line
+- **Window:** An icon-only toolbar with overflow, menu items enabled and checked by document state, multi-line
   and vertical tabs, the Ctrl+Tab switcher, `AppPosition` and multi-instance windows.
 - **Appearance:** Follow macOS with Zed's One Light and One Dark, or select a fixed appearance
   and an XML theme. Style Configurator uses the macOS Fonts and Colors panels for live previews.
@@ -32,11 +34,14 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
   Lexilla, themes, the Style Configurator and user-defined languages; Function List, Document
   List, Document Map, Folder as Workspace, Project Panels, Clipboard History and the Character
   Panel; Preferences with its 24 pages, in any of Notepad++'s 95 nativeLang languages.
+  Preferences searches localized control labels, and the Document Map previews inactive tabs.
 - **Plugins** run out of process in a sandbox over a JSON-RPC protocol
   ([ADR 0020](docs/adr/0020-out-of-process-plugins.md)); Windows plugin DLLs do not load.
 - **macOS:** the app and `tessera-cli` take Notepad++'s command-line flags, and `tessera-cli`
   drives the running app over a user-only socket, standard input included; Quick Look previews
-  sessions, and App Intents and a Services entry open text in Tessera; the AI panel asks pi, and
+  sessions, and Services open selected text or files. Shortcuts can transform text and access
+  the foreground document after local authentication. File › Rescued Documents recovers discarded
+  untitled text. The AI panel asks pi, and
   an opt-in agent mode lets pi read and propose edits to open documents
   ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)).
 - Tessera keeps editing and search local. Asking pi, opening a link or launching a command can

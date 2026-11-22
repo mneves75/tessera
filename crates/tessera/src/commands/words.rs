@@ -60,6 +60,7 @@ fn word_key(workspace: &mut Workspace, action: &dyn Action, window: &mut Window,
     let Some(name) = super::macros::scintilla_message(action) else {
         return;
     };
+    let name = super::macros::directional_message(name, &editor, cx);
     let done = if name.starts_with("SCI_DELWORD") {
         super::edit::play_message(name, &editor, window, cx);
         true

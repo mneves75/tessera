@@ -15,7 +15,7 @@ use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
 use npp_core::menu_state;
 use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
-use workspace::{NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace, pane};
+use workspace::{NewFile, Save, SaveAs, SaveIntent, Workspace, pane};
 
 actions!(
     tessera,
@@ -1668,28 +1668,17 @@ pub(crate) fn perform_own(
 /// File > Open: the chosen files open as tabs in this window, as in Notepad++. The native
 /// panel, files only, starts where `openSaveDir` says and remembers its folder (FILE-DIR-1).
 fn open_files(window: &mut Window, cx: &mut gpui::Context<Workspace>) {
-    let paths = crate::commands::file::open_panel(
-        gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        },
-        cx,
-    );
+    let selected = crate::commands::file::open_document_panel(cx);
     cx.spawn_in(window, async move |workspace, cx| {
-        let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
+        let Some(selected) = selected.await.ok().and_then(Result::ok).flatten() else {
             return anyhow::Ok(());
         };
         workspace
             .update_in(cx, |workspace, window, cx| {
-                workspace.open_paths(
-                    paths,
-                    OpenOptions {
-                        visible: Some(OpenVisible::None),
-                        ..Default::default()
-                    },
-                    None,
+                crate::documents::open_file_paths(
+                    workspace,
+                    selected.paths,
+                    selected.code_page,
                     window,
                     cx,
                 )
@@ -1831,22 +1820,7 @@ mod tests {
     /// docs/spec/command-coverage.md is this table; `TESSERA_UPDATE_COVERAGE=1` rewrites it.
     /// Why a command is still missing: its class in the command-wave map, the M5 ticket that
     /// takes it, or the reason the M5 plan records for leaving it (plan, Findings 1).
-    /// The M5 rows still missing, by prefix, with the reason the M5 plan records for leaving them
-    /// (docs/specs/m5-commands/plan.md, Findings 1: the rows left without vendoring a Zed crate).
-    const M5: &[(&str, &str)] = &[
-        ("IDM_EDIT_RTL", "Right-to-left needs GPUI text layout"),
-        ("IDM_EDIT_LTR", "Right-to-left needs GPUI text layout"),
-    ];
-
     fn missing_reason(name: &str) -> Option<String> {
-        // The longest prefix wins, so IDM_EXECUTE_VALIDATE_… is not IDM_EXECUTE's.
-        if let Some((_, reason)) = M5
-            .iter()
-            .filter(|(prefix, _)| name.starts_with(prefix))
-            .max_by_key(|(prefix, _)| prefix.len())
-        {
-            return Some((*reason).to_string());
-        }
         let map = include_str!("../../../docs/specs/command-wave/map.md");
         let row = map
             .lines()
@@ -1874,26 +1848,6 @@ mod tests {
             .filter(|name| missing_reason(name).is_none())
             .collect();
         assert!(unexplained.is_empty(), "no reason for {unexplained:?}");
-    }
-
-    /// A reason row names only commands still missing, so the coverage doc never calls a
-    /// performed command left.
-    #[test]
-    fn every_reason_names_a_missing_command() {
-        let commands = npp_core::menu::commands();
-        for (prefix, reason) in M5 {
-            let named: Vec<_> = commands
-                .iter()
-                .filter(|(_, _, id)| id.name.starts_with(prefix))
-                .collect();
-            assert!(!named.is_empty(), "{prefix} names no command");
-            assert!(
-                named
-                    .iter()
-                    .all(|(_, _, id)| coverage(*id) == Coverage::Missing),
-                "{prefix} is performed, yet its reason says {reason:?}"
-            );
-        }
     }
 
     #[test]

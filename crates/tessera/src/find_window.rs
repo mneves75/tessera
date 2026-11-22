@@ -618,7 +618,7 @@ fn set_status(state: &Entity<FindDialog>, line: Option<Line>, cx: &mut App) {
 }
 /// `NSBeep`: `FSNotFound`'s `MessageBeep`, unless `<GUIConfig name="MISC" muteSounds="yes">`
 /// (`FindReplaceDlg.cpp:4445-4446`). Tests count the beeps instead.
-fn beep(cx: &App) {
+pub(crate) fn beep(cx: &App) {
     let muted = cx
         .try_global::<Preferences>()
         .and_then(|preferences| preferences.config.value("MISC", Some("muteSounds")))

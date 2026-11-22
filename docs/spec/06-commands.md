@@ -650,6 +650,22 @@ tooltip (`TCN_MOUSEHOVERING`, `NppNotification.cpp:684-716`; `DocumentPeeker::do
 `documentSnapshot.cpp:46-95`): its lines from the one its view last showed at the top, in the
 buffer's font, with no caret or margin; hovering the active tab shows the tooltip. The vendored
 pane asks the `TabPeek` hook (portability ledger), set by `commands::tab_colours::peek`.
+
+## Text direction
+
+View › Text Direction RTL and Text Direction LTR set the active document's base direction.
+The two views of a cloned document share it. A new or normally opened document takes its
+default from the active language and its `editZoneRTL` override. The session restores the
+saved direction in view order
+(`NppCommands.cpp:4096–4116`, `ScintillaComponent/ScintillaEditView.cpp:4544–4596`,
+`localization.cpp:149–162`, `NppIO.cpp:2619,2761`).
+
+Core Text shapes the rows, using their font runs and tab widths. Selection, hit testing,
+wrapping and the Document Map share the direction, with the gutter on the right in RTL.
+Left, Right and their word and selection variants use the direction's logical Scintilla
+messages. On macOS, Option–Shift–Left and Right extend word selection. The keyboard keeps
+that mapping in both directions. Tests exercise Core Text row geometry and session restore.
+See [document direction](../specs/text-direction/spec.md).
 Departures: the peek shows 20 lines of up to 100 characters in plain text, where Notepad++'s is a
 read-only Scintilla view with the document's styles, folds and wrapping, sized to the view.
 The independent `docPeekOnMap` preference previews the inactive tab in the visible Document Map

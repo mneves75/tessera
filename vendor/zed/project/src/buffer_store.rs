@@ -6,7 +6,11 @@ use crate::{
 use anyhow::{Context as _, Result, anyhow};
 use client::Client;
 use collections::{HashMap, HashSet, hash_map};
-use futures::{Future, FutureExt as _, StreamExt as _, channel::oneshot, future::Shared};
+use futures::{
+    Future, FutureExt as _, StreamExt as _,
+    channel::oneshot,
+    future::{Either, Shared},
+};
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Subscription, Task, TaskExt,
     WeakEntity,
@@ -28,6 +32,7 @@ use settings::Settings;
 use std::{io, sync::Arc, time::Instant};
 use text::{BufferId, ReplicaId};
 use util::{ResultExt as _, TryFutureExt, debug_panic, maybe, rel_path::RelPath};
+pub use worktree::LoadedFile;
 use worktree::{File, PathChange, ProjectEntryId, Worktree, WorktreeId, WorktreeSettings};
 
 /// A set of open buffers.
@@ -391,7 +396,7 @@ impl RemoteBufferStore {
 /// save is a Save As, and resolves to the saved file as `write_file` does.
 #[allow(clippy::type_complexity)]
 pub struct BufferWriter(
-    pub Arc<
+    pub  Arc<
         dyn Fn(
             &Entity<Buffer>,
             &Entity<Worktree>,
@@ -411,6 +416,17 @@ impl gpui::Global for BufferWriter {}
 pub struct BufferLoads(pub Arc<dyn Fn(&std::path::Path) -> Box<dyn std::any::Any>>);
 
 impl gpui::Global for BufferLoads {}
+
+/// Tessera (MAC-OPEN-1): an explicit decode applies only to the buffer this open builds. Its
+/// bound read attaches in the BufferAdded turn, before the regular observers receive the event.
+pub type AttachLoadedBuffer = Box<dyn FnOnce(&Entity<Buffer>, &mut App) + Send>;
+
+type LoadBufferFn = dyn Fn(&Entity<Worktree>, Arc<RelPath>, &mut App) -> Task<Result<(LoadedFile, AttachLoadedBuffer)>>
+    + Send
+    + Sync;
+
+#[derive(Clone)]
+pub struct BufferLoader(pub Arc<LoadBufferFn>);
 
 impl LocalBufferStore {
     /// `old_file` is given when saving the buffer to a new path, holding the file the buffer had
@@ -438,7 +454,10 @@ impl LocalBufferStore {
                 .is_some_and(|file| file.disk_state() == DiskState::New);
 
         // Tessera (ADR 0018): the installed writer takes the buffer itself, in this same turn.
-        let save = match cx.try_global::<BufferWriter>().map(|writer| writer.0.clone()) {
+        let save = match cx
+            .try_global::<BufferWriter>()
+            .map(|writer| writer.0.clone())
+        {
             Some(writer) => writer(&buffer_handle, &worktree, path, old_file.is_some(), cx),
             None => {
                 let write = worktree.update(cx, |worktree, cx| {
@@ -727,18 +746,30 @@ impl LocalBufferStore {
         &self,
         path: Arc<RelPath>,
         worktree: Entity<Worktree>,
+        loader: Option<BufferLoader>,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<Entity<Buffer>>> {
         // Tessera (ADR 0018): the file is claimed from before its read until the load ends.
-        let loading = cx
-            .try_global::<BufferLoads>()
-            .map(|loads| (loads.0)(&worktree.read(cx).absolutize(&path)));
-        let load_file = worktree.update(cx, |worktree, cx| worktree.load_file(path.as_ref(), cx));
+        let loading = if loader.is_none() {
+            cx.try_global::<BufferLoads>()
+                .map(|loads| (loads.0)(&worktree.read(cx).absolutize(&path)))
+        } else {
+            None
+        };
+        let load_file = if let Some(loader) = loader {
+            let task = (loader.0)(&worktree, path.clone(), cx);
+            Either::Left(async move { task.await.map(|(loaded, attach)| (loaded, Some(attach))) })
+        } else {
+            let task = worktree.update(cx, |worktree, cx| worktree.load_file(&path, cx));
+            Either::Right(async move { task.await.map(|loaded| (loaded, None)) })
+        };
         cx.spawn(async move |this, cx| {
             let _loading = loading;
             let path = path.clone();
+            let mut attach_read = None;
             let buffer = match load_file.await {
-                Ok(loaded) => {
+                Ok((loaded, attach)) => {
+                    attach_read = attach;
                     let is_writable = loaded.is_writable;
                     let capability = if is_writable {
                         Capability::ReadWrite
@@ -788,6 +819,9 @@ impl LocalBufferStore {
             };
             this.update(cx, |this, cx| {
                 this.add_buffer(buffer.clone(), cx)?;
+                if let Some(attach) = attach_read {
+                    attach(&buffer, cx);
+                }
                 let buffer_id = buffer.read(cx).remote_id();
                 if let Some(file) = File::from_dyn(buffer.read(cx).file()) {
                     let project_path = ProjectPath {
@@ -964,6 +998,15 @@ impl BufferStore {
         project_path: ProjectPath,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Buffer>>> {
+        self.open_buffer_using(project_path, None, cx)
+    }
+
+    pub(crate) fn open_buffer_using(
+        &mut self,
+        project_path: ProjectPath,
+        loader: Option<BufferLoader>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Buffer>>> {
         if let Some(buffer) = self.get_by_path(&project_path) {
             return Task::ready(Ok(buffer));
         }
@@ -980,7 +1023,12 @@ impl BufferStore {
                     return Task::ready(Err(anyhow!("no such worktree")));
                 };
                 let load_buffer = match &self.state {
-                    BufferStoreState::Local(this) => this.open_buffer(path, worktree, cx),
+                    BufferStoreState::Local(this) => this.open_buffer(path, worktree, loader, cx),
+                    BufferStoreState::Remote(_) if loader.is_some() => {
+                        return Task::ready(Err(anyhow!(
+                            "a scoped file loader requires a local worktree"
+                        )));
+                    }
                     BufferStoreState::Remote(this) => this.open_buffer(path, worktree, cx),
                 };
 

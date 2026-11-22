@@ -1,8 +1,16 @@
 diff --git a/src/text_system.rs b/src/text_system.rs
-index 74cd7cc7..2b6a0866 100644
+index 74cd7cc7..fbf08945 100644
 --- a/src/text_system.rs
 +++ b/src/text_system.rs
-@@ -7,6 +7,7 @@ use core_foundation::{
+@@ -1,12 +1,14 @@
+ use anyhow::anyhow;
++use block2::{DynBlock, StackBlock};
+ use collections::{HashMap, HashSet};
+ use core_foundation::{
+     array::{CFArray, CFArrayRef},
+     attributed_string::CFMutableAttributedString,
+-    base::{CFRange, TCFType},
++    base::{CFRange, CFType, CFTypeRef, TCFType},
      number::CFNumber,
      string::CFString,
  };
@@ -10,7 +18,49 @@ index 74cd7cc7..2b6a0866 100644
  use core_graphics::{
      base::{CGFloat, CGGlyph, kCGImageAlphaPremultipliedLast},
      color_space::CGColorSpace,
-@@ -210,7 +211,24 @@ impl PlatformTextSystem for AppleTextSystem {
+@@ -20,8 +22,10 @@ use core_text::{
+         CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
+         kCTFontWidthTrait,
+     },
+-    line::CTLine,
+-    string_attributes::kCTFontAttributeName,
++    line::{CTLine, CTLineRef},
++    string_attributes::{
++        kCTFontAttributeName, kCTParagraphStyleAttributeName, kCTRunDelegateAttributeName,
++    },
+ };
+ use font_kit::{
+     font::Font as FontKitFont,
+@@ -33,10 +37,11 @@ use font_kit::{
+     sources::mem::MemSource,
+ };
+ use gpui::{
+-    Bounds, DevicePixels, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun,
+-    FontStyle, FontWeight, GlyphId, LineLayout, Pixels, PlatformTextSystem, RenderGlyphParams,
+-    Result, SUBPIXEL_VARIANTS_X, ShapedGlyph, ShapedRun, SharedString, Size, TextRenderingMode,
+-    point, px, size, swap_rgba_pa_to_bgra,
++    Bounds, CaretEdge, DevicePixels, DirectionalLineLayout, FixedAdvance, Font, FontFallbacks,
++    FontFeatures, FontId, FontMetrics, FontRun, FontStyle, FontWeight, GlyphId, LineLayout, Pixels,
++    PlatformTextSystem, RenderGlyphParams, Result, SUBPIXEL_VARIANTS_X, ShapedGlyph, ShapedRun,
++    SharedString, Size, TextDirection, TextRenderingMode, VisualCaret, point, px, size,
++    swap_rgba_pa_to_bgra,
+ };
+ use parking_lot::{RwLock, RwLockUpgradableReadGuard};
+ use pathfinder_geometry::{
+@@ -45,11 +50,10 @@ use pathfinder_geometry::{
+     vector::Vector2F,
+ };
+ use smallvec::SmallVec;
+-use std::{borrow::Cow, char, convert::TryFrom, sync::Arc};
++use std::{borrow::Cow, cell::RefCell, char, convert::TryFrom, ffi::c_void, sync::Arc};
+ 
+ #[cfg(target_os = "macos")]
+ use {
+-    core_foundation::base::CFType,
+     gpui::{Hsla, Rgba},
+     std::sync::OnceLock,
+ };
+@@ -210,7 +214,50 @@ impl PlatformTextSystem for AppleTextSystem {
      }
  
      fn layout_line(&self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
@@ -33,10 +83,36 @@ index 74cd7cc7..2b6a0866 100644
 +        self.0
 +            .write()
 +            .layout_line(text, font_size, font_runs, sizes)
++    }
++
++    fn layout_directional_line(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        font_runs: &[FontRun],
++        sizes: &[Pixels],
++        fixed_advances: &[FixedAdvance],
++        direction: TextDirection,
++    ) -> Option<DirectionalLineLayout> {
++        debug_assert!(sizes.is_empty() || font_runs.len() == sizes.len());
++        let fixed = if fixed_advances.is_empty() {
++            None
++        } else {
++            Some(FixedLine::new(text, font_runs, fixed_advances)?)
++        };
++        let (line, carets) = self.0.write().shape_line(
++            text,
++            font_size,
++            font_runs,
++            sizes,
++            Some(direction),
++            fixed.as_ref(),
++        );
++        Some(DirectionalLineLayout::new(line, carets))
      }
  
      fn recommended_rendering_mode(
-@@ -537,7 +555,13 @@ impl AppleTextSystemState {
+@@ -537,39 +584,76 @@ impl AppleTextSystemState {
          }
      }
  
@@ -48,12 +124,29 @@ index 74cd7cc7..2b6a0866 100644
 +        font_runs: &[FontRun],
 +        sizes: &[Pixels],
 +    ) -> LineLayout {
++        self.shape_line(text, font_size, font_runs, sizes, None, None)
++            .0
++    }
++
++    fn shape_line(
++        &mut self,
++        text: &str,
++        font_size: Pixels,
++        font_runs: &[FontRun],
++        sizes: &[Pixels],
++        direction: Option<TextDirection>,
++        fixed: Option<&FixedLine>,
++    ) -> (LineLayout, Vec<VisualCaret>) {
          // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
          let mut string = CFMutableAttributedString::new();
          let mut max_ascent = 0.0f32;
-@@ -546,30 +570,44 @@ impl AppleTextSystemState {
+         let mut max_descent = 0.0f32;
+ 
          {
-             let mut text = text;
+-            let mut text = text;
++            let (mut text, font_runs) = fixed.map_or((text, font_runs), |fixed| {
++                (fixed.text.as_str(), fixed.font_runs.as_slice())
++            });
              // CoreText merges adjacent runs that end up in equal fonts, including runs of
 -            // different fonts that fall back to the same one, so every other run that inserts
 -            // text is set a hair larger to keep ligatures from forming across them. The first
@@ -72,7 +165,9 @@ index 74cd7cc7..2b6a0866 100644
                  let utf16_start = string.char_len(); // insert at end of string
 -                // note: replace_str may silently ignore codepoints it dislikes (e.g., BOM at start of string)
 -                string.replace_str(&CFString::new(text_run), CFRange::init(utf16_start, 0));
-+                let run_string = if !sizes.is_empty() && text_run.starts_with('\u{feff}') {
++                let run_string = if (!sizes.is_empty() || direction.is_some())
++                    && text_run.starts_with('\u{feff}')
++                {
 +                    // CFString's UTF-8 constructor strips a leading BOM and shifts later indices.
 +                    let characters: Vec<u16> = text_run.encode_utf16().collect();
 +                    unsafe {
@@ -109,7 +204,7 @@ index 74cd7cc7..2b6a0866 100644
                      px(f32::from(font_size).next_up())
                  } else {
                      font_size
-@@ -582,7 +620,7 @@ impl AppleTextSystemState {
+@@ -582,17 +666,42 @@ impl AppleTextSystemState {
                      );
                  }
                  if length > 0 {
@@ -118,7 +213,42 @@ index 74cd7cc7..2b6a0866 100644
                  }
              }
          }
-@@ -602,7 +640,8 @@ impl AppleTextSystemState {
++        if let Some(direction) = direction
++            && string.char_len() > 0
++        {
++            set_paragraph_direction(&mut string, direction);
++        }
++        if let Some(fixed) = fixed {
++            for (index, delegate) in &fixed.delegates {
++                // SAFETY: each range contains one UTF-16 object replacement character.
++                unsafe {
++                    string.set_attribute(
++                        CFRange::init(*index, 1),
++                        kCTRunDelegateAttributeName,
++                        delegate,
++                    );
++                }
++            }
++        }
++
+         // Retrieve the glyphs from the shaped line, converting UTF16 offsets to UTF8 offsets.
+         let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());
+         let glyph_runs = line.glyph_runs();
+         let mut runs = <Vec<ShapedRun>>::with_capacity(glyph_runs.len() as usize);
+         let mut ix_converter = StringIndexConverter::new(text);
++        let mut offsets = fixed
++            .map(|fixed| Cow::Borrowed(fixed.offsets.as_slice()))
++            .or_else(|| direction.map(|_| Cow::Owned(utf16_offsets(text))));
+         for run in glyph_runs.into_iter() {
+             let attributes = run.attributes().unwrap();
++            if fixed.is_some() && unsafe { attributes.find(kCTRunDelegateAttributeName).is_some() }
++            {
++                continue;
++            }
+             let font = unsafe {
+                 attributes
+                     .get(kCTFontAttributeName)
+@@ -602,7 +711,8 @@ impl AppleTextSystemState {
              let font_id = self.id_for_native_font(font);
  
              let glyphs = match runs.last_mut() {
@@ -128,14 +258,377 @@ index 74cd7cc7..2b6a0866 100644
                  _ => {
                      runs.push(ShapedRun {
                          font_id,
-@@ -632,6 +671,10 @@ impl AppleTextSystemState {
+@@ -618,31 +728,256 @@ impl AppleTextSystemState {
+                 .zip(run.string_indices().iter())
+             {
+                 let glyph_utf16_ix = usize::try_from(glyph_utf16_ix).unwrap();
+-                if ix_converter.utf16_ix > glyph_utf16_ix {
+-                    // We cannot reuse current index converter, as it can only seek forward. Restart the search.
+-                    ix_converter = StringIndexConverter::new(text);
+-                }
+-                ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
++                let index = if offsets.is_some() || ix_converter.utf16_ix > glyph_utf16_ix {
++                    offsets
++                        .get_or_insert_with(|| Cow::Owned(utf16_offsets(text)))
++                        .get(glyph_utf16_ix)
++                        .copied()
++                        .unwrap_or(text.len())
++                } else {
++                    ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
++                    ix_converter.utf8_ix
++                };
+                 glyphs.push(ShapedGlyph {
+                     id: GlyphId(glyph_id as u32),
+                     position: point(position.x as f32, position.y as f32).map(px),
+-                    index: ix_converter.utf8_ix,
++                    index,
+                     is_emoji: self.is_emoji(font_id),
+                 });
              }
          }
          let typographic_bounds = line.get_typographic_bounds();
-+        if !sizes.is_empty() {
+-        LineLayout {
++        if !sizes.is_empty() || direction.is_some() {
 +            max_ascent = max_ascent.max(typographic_bounds.ascent as f32);
 +            max_descent = max_descent.max(typographic_bounds.descent as f32);
 +        }
-         LineLayout {
++        let layout = LineLayout {
              runs,
              font_size,
+             width: typographic_bounds.width.into(),
+             ascent: max_ascent.into(),
+             descent: max_descent.into(),
+             len: text.len(),
++        };
++        let carets = if let Some(offsets) = offsets.as_deref().filter(|_| direction.is_some()) {
++            visual_carets(&line, offsets)
++        } else {
++            Vec::new()
++        };
++        (layout, carets)
++    }
++}
++
++// CTParagraphStyle.h specifies CF_ENUM(uint32_t, CTParagraphStyleSpecifier) and
++// CF_ENUM(int8_t, CTWritingDirection). The core-text crate does not wrap these interfaces.
++#[repr(C)]
++struct ParagraphStyleSetting {
++    specifier: u32,
++    value_size: usize,
++    value: *const c_void,
++}
++
++// CTRunDelegate.h uses CFIndex for the version and CGFloat for the metric callbacks.
++#[repr(C)]
++struct RunDelegateCallbacks {
++    version: isize,
++    dealloc: unsafe extern "C" fn(*mut c_void),
++    get_ascent: Option<unsafe extern "C" fn(*mut c_void) -> CGFloat>,
++    get_descent: Option<unsafe extern "C" fn(*mut c_void) -> CGFloat>,
++    get_width: unsafe extern "C" fn(*mut c_void) -> CGFloat,
++}
++
++// Core Text uses C bool, which differs from ObjC BOOL on Intel Macs.
++#[repr(transparent)]
++struct CoreTextBool(bool);
++
++// SAFETY: The wrapper has the same representation as C bool.
++unsafe impl objc2::encode::Encode for CoreTextBool {
++    const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Bool;
++}
++
++// SAFETY: A pointer to the wrapper represents a C bool pointer.
++unsafe impl objc2::encode::RefEncode for CoreTextBool {
++    const ENCODING_REF: objc2::encode::Encoding =
++        objc2::encode::Encoding::Pointer(&<Self as objc2::encode::Encode>::ENCODING);
++}
++
++unsafe extern "C" {
++    fn CTParagraphStyleCreate(settings: *const ParagraphStyleSetting, count: usize) -> CFTypeRef;
++    fn CTRunDelegateCreate(
++        callbacks: *const RunDelegateCallbacks,
++        ref_con: *mut c_void,
++    ) -> CFTypeRef;
++    fn CTLineEnumerateCaretOffsets(
++        line: CTLineRef,
++        block: &DynBlock<dyn Fn(f64, isize, CoreTextBool, *mut CoreTextBool) + '_>,
++    );
++}
++
++fn fixed_advance_delegate(width: Pixels) -> Option<CFType> {
++    unsafe extern "C" fn dealloc(ref_con: *mut c_void) {
++        // SAFETY: Core Text passes the Box allocated for this delegate and calls dealloc once.
++        drop(unsafe { Box::from_raw(ref_con.cast::<CGFloat>()) });
++    }
++
++    unsafe extern "C" fn get_width(ref_con: *mut c_void) -> CGFloat {
++        // SAFETY: the width remains live until Core Text invokes the deallocation callback.
++        unsafe { *ref_con.cast::<CGFloat>() }
++    }
++
++    let callbacks = RunDelegateCallbacks {
++        version: 1,
++        dealloc,
++        get_ascent: None,
++        get_descent: None,
++        get_width,
++    };
++    let ref_con = Box::into_raw(Box::new(CGFloat::from(f32::from(width)))).cast();
++    // SAFETY: the SDK copies the callbacks and the refCon stays live for the delegate.
++    let delegate = unsafe { CTRunDelegateCreate(&callbacks, ref_con) };
++    if delegate.is_null() {
++        // SAFETY: creation failed before the delegate could take ownership.
++        unsafe { dealloc(ref_con) };
++        return None;
++    }
++    // SAFETY: CTRunDelegateCreate returned an owned Core Foundation object.
++    Some(unsafe { CFType::wrap_under_create_rule(delegate) })
++}
++
++struct FixedLine {
++    text: String,
++    font_runs: Vec<FontRun>,
++    offsets: Vec<usize>,
++    delegates: Vec<(isize, CFType)>,
++}
++
++impl FixedLine {
++    fn new(text: &str, font_runs: &[FontRun], fixed_advances: &[FixedAdvance]) -> Option<Self> {
++        let mut previous_end = 0;
++        for advance in fixed_advances {
++            let bytes = &advance.bytes;
++            let width = f32::from(advance.width);
++            if bytes.start < previous_end
++                || bytes.is_empty()
++                || text.get(bytes.clone()).is_none()
++                || !width.is_finite()
++                || width < 0.
++            {
++                return None;
++            }
++            previous_end = bytes.end;
++        }
++
++        let mut line = Self {
++            text: String::with_capacity(text.len()),
++            font_runs: Vec::with_capacity(font_runs.len()),
++            offsets: Vec::new(),
++            delegates: Vec::with_capacity(fixed_advances.len()),
++        };
++        let mut advances = fixed_advances.iter().peekable();
++        let mut byte = 0;
++        let mut font_end = 0usize;
++        for run in font_runs {
++            font_end = font_end.checked_add(run.len)?;
++            if !text.is_char_boundary(font_end) {
++                return None;
++            }
++            let start = line.text.len();
++            while byte < font_end {
++                let end = advances
++                    .peek()
++                    .map_or(font_end, |advance| font_end.min(advance.bytes.start));
++                line.text.push_str(&text[byte..end]);
++                line.offsets.extend(text[byte..end].char_indices().flat_map(
++                    |(offset, character)| std::iter::repeat_n(byte + offset, character.len_utf16()),
++                ));
++                byte = end;
++                if let Some(advance) =
++                    advances.next_if(|advance| byte == advance.bytes.start && byte < font_end)
++                {
++                    let index = isize::try_from(line.offsets.len()).ok()?;
++                    line.delegates
++                        .push((index, fixed_advance_delegate(advance.width)?));
++                    line.text.push('\u{fffc}');
++                    line.offsets.push(byte);
++                    byte = advance.bytes.end;
++                }
++            }
++            line.font_runs.push(FontRun {
++                len: line.text.len() - start,
++                font_id: run.font_id,
++            });
+         }
++        if font_end != text.len() {
++            return None;
++        }
++        line.offsets.push(text.len());
++        Some(line)
+     }
+ }
+ 
++fn set_paragraph_direction(string: &mut CFMutableAttributedString, direction: TextDirection) {
++    const BASE_WRITING_DIRECTION: u32 = 13;
++    let value: i8 = match direction {
++        TextDirection::LeftToRight => 0,
++        TextDirection::RightToLeft => 1,
++    };
++    let setting = ParagraphStyleSetting {
++        specifier: BASE_WRITING_DIRECTION,
++        value_size: std::mem::size_of_val(&value),
++        value: std::ptr::from_ref(&value).cast(),
++    };
++    // SAFETY: the setting points to a valid direction for this call. Core Text copies it.
++    let paragraph = unsafe { CTParagraphStyleCreate(&setting, 1) };
++    if !paragraph.is_null() {
++        // SAFETY: the style is an owned Core Foundation object and the range covers this string.
++        unsafe {
++            let paragraph = CFType::wrap_under_create_rule(paragraph);
++            string.set_attribute(
++                CFRange::init(0, string.char_len()),
++                kCTParagraphStyleAttributeName,
++                &paragraph,
++            );
++        }
++    }
++}
++
++fn utf16_offsets(text: &str) -> Vec<usize> {
++    let mut offsets = Vec::new();
++    for (offset, character) in text.char_indices() {
++        offsets.extend(std::iter::repeat_n(offset, character.len_utf16()));
++    }
++    offsets.push(text.len());
++    offsets
++}
++
++fn visual_carets(line: &CTLine, offsets: &[usize]) -> Vec<VisualCaret> {
++    let carets = RefCell::new(Vec::new());
++    let block = StackBlock::new(
++        |offset: f64, index: isize, leading: CoreTextBool, _: *mut CoreTextBool| {
++            let leading = leading.0;
++            if let Ok(index) = usize::try_from(index)
++            // The native trailing edge refers to the final UTF-16 unit of the character.
++            && let Some(&index) = offsets.get(index + usize::from(!leading))
++            && offset.is_finite()
++            {
++                carets.borrow_mut().push(VisualCaret {
++                    index,
++                    x: px(offset as f32),
++                    edge: if leading {
++                        CaretEdge::Leading
++                    } else {
++                        CaretEdge::Trailing
++                    },
++                });
++            }
++        },
++    );
++    // SAFETY: Core Text invokes the block synchronously while both the line and offsets are live.
++    unsafe { CTLineEnumerateCaretOffsets(line.as_concrete_TypeRef(), &block) };
++    carets.into_inner()
++}
++
+ #[derive(Debug, Clone)]
+ struct StringIndexConverter<'a> {
+     text: &'a str,
+@@ -783,7 +1118,8 @@ mod lenient_font_attributes {
+ mod tests {
+     use crate::AppleTextSystem;
+     use gpui::{
+-        FontFallbacks, FontFeatures, FontId, FontRun, GlyphId, PlatformTextSystem, font, px,
++        CaretEdge, FixedAdvance, FontFallbacks, FontFeatures, FontId, FontRun, GlyphId,
++        PlatformTextSystem, TextDirection, font, px,
+     };
+     use std::sync::Arc;
+ 
+@@ -863,6 +1199,99 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn test_directional_layout_tracks_logical_offsets_across_visual_runs() {
++        let fonts = AppleTextSystem::new();
++        let font_id = fonts.font_id(&font(".SystemUIFont")).unwrap();
++        let shape = |text: &str, direction| {
++            fonts
++                .layout_directional_line(
++                    text,
++                    px(16.),
++                    &[FontRun {
++                        font_id,
++                        len: text.len(),
++                    }],
++                    &[],
++                    &[],
++                    direction,
++                )
++                .unwrap()
++        };
++        let text = "abc אבג 42";
++        let ltr = shape(text, TextDirection::LeftToRight);
++        let rtl = shape(text, TextDirection::RightToLeft);
++        assert_eq!(ltr.caret_for_x(px(0.)).index, 0);
++        assert_eq!(rtl.caret_for_x(px(0.)).index, text.len() - 2);
++        assert_ne!(
++            rtl.x_for_index(3, CaretEdge::Leading),
++            rtl.x_for_index(3, CaretEdge::Trailing),
++        );
++        assert!(rtl.visual_ranges(2..text.len() - 1).len() >= 2);
++
++        let text = "😀א";
++        let rtl = shape(text, TextDirection::RightToLeft);
++        let mut boundaries = rtl
++            .carets()
++            .iter()
++            .map(|caret| caret.index)
++            .collect::<Vec<_>>();
++        boundaries.sort_unstable();
++        boundaries.dedup();
++        assert_eq!(boundaries, [0, 4, 6]);
++        assert!(rtl.x_for_index(0, CaretEdge::Leading) > rtl.x_for_index(6, CaretEdge::Trailing));
++    }
++
++    #[test]
++    fn test_directional_fixed_advance_keeps_the_original_byte_span() {
++        let fonts = AppleTextSystem::new();
++        let font_id = fonts.font_id(&font(".SystemUIFont")).unwrap();
++        let text = "abc    אבג 42";
++        let bytes = 3..7;
++        let font_runs = [
++            FontRun { font_id, len: 5 },
++            FontRun {
++                font_id,
++                len: text.len() - 5,
++            },
++        ];
++        let shape = |width| {
++            fonts
++                .layout_directional_line(
++                    text,
++                    px(16.),
++                    &font_runs,
++                    &[px(16.), px(19.)],
++                    &[FixedAdvance {
++                        width: px(width),
++                        bytes: bytes.clone(),
++                    }],
++                    TextDirection::RightToLeft,
++                )
++                .unwrap()
++        };
++        let layout = shape(71.);
++        let narrow = shape(42.);
++        assert!((layout.width - narrow.width - px(29.)).abs() < px(0.01));
++        let spans = layout.visual_ranges(bytes.clone());
++        assert_eq!(spans.len(), 1);
++        assert!((spans[0].end - spans[0].start - px(71.)).abs() < px(0.01));
++        assert_eq!(layout.len, text.len());
++        assert!(
++            !layout
++                .carets()
++                .iter()
++                .any(|caret| bytes.start < caret.index && caret.index < bytes.end)
++        );
++        assert!(
++            !layout
++                .runs
++                .iter()
++                .flat_map(|run| &run.glyphs)
++                .any(|glyph| bytes.contains(&glyph.index))
++        );
++    }
++
+     #[test]
+     fn test_layout_line_breaks_ligatures_between_runs() {
+         let fonts = AppleTextSystem::new();

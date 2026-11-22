@@ -9,8 +9,8 @@ use super::{
 use collections::HashMap;
 use futures_lite::future::yield_now;
 use gpui::{
-    App, AppContext as _, Context, Entity, Font, FontId, FontRun, IndentAdjustment, LineFragment,
-    LineWrapper, Pixels, Task, TextSystem, px,
+    App, AppContext as _, Context, Entity, FixedAdvance, Font, FontId, FontRun, IndentAdjustment,
+    LineFragment, LineWrapper, Pixels, Task, TextDirection, TextSystem, px,
 };
 use language::{LanguageAwareStyling, Point, language_settings::SoftWrapIndent};
 use multi_buffer::RowInfo;
@@ -54,6 +54,7 @@ pub struct WrapMap {
     background_task: Option<Task<()>>,
     font_with_size: (Font, Pixels),
     lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
+    text_direction: Option<TextDirection>,
 }
 
 #[derive(Clone)]
@@ -164,6 +165,7 @@ struct LineFragmentBuilder {
     cached_replacement_widths: HashMap<(&'static str, FontId, Pixels), Pixels>,
     lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
     fragment_fonts: Vec<(FontId, Pixels)>,
+    text_direction: Option<TextDirection>,
 }
 
 impl LineFragmentBuilder {
@@ -172,6 +174,7 @@ impl LineFragmentBuilder {
         font: &Font,
         font_size: Pixels,
         lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
+        text_direction: Option<TextDirection>,
     ) -> Self {
         let font_id = text_system.resolve_font(font);
         Self {
@@ -184,7 +187,12 @@ impl LineFragmentBuilder {
             cached_replacement_widths: HashMap::default(),
             lexer_metrics,
             fragment_fonts: Vec::new(),
+            text_direction,
         }
+    }
+
+    fn retains_advances(&self) -> bool {
+        self.lexer_metrics.is_some() || self.text_direction.is_some()
     }
 
     fn push_chunk<'a>(
@@ -218,11 +226,7 @@ impl LineFragmentBuilder {
             base
         };
         let start = fragments.len();
-        if chunk.is_tab
-            && !chunk.is_inlay
-            && chunk.renderer.is_none()
-            && self.lexer_metrics.is_some()
-        {
+        if chunk.is_tab && !chunk.is_inlay && chunk.renderer.is_none() && self.retains_advances() {
             fragments.push(LineFragment::Tab {
                 width: Pixels::ZERO,
                 len_utf8: text.len(),
@@ -232,7 +236,7 @@ impl LineFragmentBuilder {
         } else {
             self.push_fragments(fragments, text, metrics);
         }
-        if self.lexer_metrics.is_some() {
+        if self.retains_advances() {
             self.fragment_fonts
                 .extend(std::iter::repeat_n(metrics, fragments.len() - start));
         }
@@ -301,17 +305,17 @@ impl LineFragmentBuilder {
         advances: &mut Vec<Pixels>,
     ) -> MeasuredTabRow {
         advances.clear();
-        if !self
-            .fragment_fonts
-            .iter()
-            .zip(&*fragments)
-            .any(|(&font, fragment)| match fragment {
-                LineFragment::Text { text } => {
-                    !text.is_empty() && font != (self.font_id, self.font_size)
-                }
-                LineFragment::Tab { .. } => true,
-                LineFragment::Element { .. } => false,
-            })
+        let needs_directional_metrics = self.text_direction.is_some() && !line.is_ascii();
+        if !needs_directional_metrics
+            && !self.fragment_fonts.iter().zip(&*fragments).any(
+                |(&font, fragment)| match fragment {
+                    LineFragment::Text { text } => {
+                        !text.is_empty() && font != (self.font_id, self.font_size)
+                    }
+                    LineFragment::Tab { .. } => true,
+                    LineFragment::Element { .. } => false,
+                },
+            )
         {
             return MeasuredTabRow::default();
         }
@@ -331,6 +335,7 @@ impl LineFragmentBuilder {
         let mut runs = Vec::<FontRun>::new();
         let mut sizes = Vec::new();
         let mut tabs = Vec::new();
+        let mut fixed_advances = Vec::new();
         for (fragment, &(font_id, size)) in fragments.iter_mut().zip(&self.fragment_fonts) {
             let (width, len, is_tab) = match fragment {
                 LineFragment::Text { text } => {
@@ -338,15 +343,7 @@ impl LineFragmentBuilder {
                     if len == 0 {
                         continue;
                     }
-                    if let Some(run) = runs.last_mut()
-                        && run.font_id == font_id
-                        && sizes.last() == Some(&size)
-                    {
-                        run.len += len;
-                    } else {
-                        runs.push(FontRun { len, font_id });
-                        sizes.push(size);
-                    }
+                    push_measured_run(&mut runs, &mut sizes, font_id, size, len);
                     end += len;
                     continue;
                 }
@@ -360,12 +357,34 @@ impl LineFragmentBuilder {
                 tabs.push((end as u32, *width));
             }
             x += *width;
+            if needs_directional_metrics && len > 0 {
+                fixed_advances.push(FixedAdvance {
+                    bytes: end..end + len,
+                    width: *width,
+                });
+            }
             runs.clear();
             sizes.clear();
             end += len;
             start = end;
         }
         self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
+        if !fixed_advances.is_empty() {
+            runs.clear();
+            sizes.clear();
+            for (fragment, &(font, size)) in fragments.iter().zip(&self.fragment_fonts) {
+                let len = match fragment {
+                    LineFragment::Text { text } => text.trim_end_matches('\n').len(),
+                    LineFragment::Element { len_utf8, .. } | LineFragment::Tab { len_utf8, .. } => {
+                        *len_utf8
+                    }
+                };
+                if len > 0 {
+                    push_measured_run(&mut runs, &mut sizes, font, size, len);
+                }
+            }
+            self.measure_directional_advances(line, &runs, &sizes, &fixed_advances, advances);
+        }
         MeasuredTabRow((!tabs.is_empty()).then(|| tabs.into()))
     }
 
@@ -448,6 +467,9 @@ impl LineFragmentBuilder {
         if text.is_empty() {
             return Pixels::ZERO;
         }
+        if let Some(width) = self.measure_directional_advances(text, runs, sizes, &[], advances) {
+            return width;
+        }
         let layout = self
             .text_system
             .measure_line_with_sizes(text, self.font_size, runs, sizes);
@@ -493,6 +515,58 @@ impl LineFragmentBuilder {
         // Tab stops need the native segment total even when its glyph order
         // cannot provide logical per-character wrapping advances.
         if valid_width { layout.width } else { width }
+    }
+
+    fn measure_directional_advances(
+        &self,
+        text: &str,
+        runs: &[FontRun],
+        sizes: &[Pixels],
+        fixed_advances: &[FixedAdvance],
+        advances: &mut [Pixels],
+    ) -> Option<Pixels> {
+        let direction = self.text_direction?;
+        if text.is_ascii() {
+            return None;
+        }
+        let layout = self.text_system.measure_directional_line(
+            text,
+            self.font_size,
+            runs,
+            sizes,
+            fixed_advances,
+            direction,
+        )?;
+        let width = layout
+            .logical_advances()
+            .map(|(_, width)| width)
+            .sum::<Pixels>();
+        if !f32::from(width).is_finite() || (layout.width - width).abs() > px(0.25) {
+            return None;
+        }
+        advances.fill(Pixels::ZERO);
+        for (index, width) in layout.logical_advances() {
+            advances[index] += width;
+        }
+        Some(layout.width)
+    }
+}
+
+fn push_measured_run(
+    runs: &mut Vec<FontRun>,
+    sizes: &mut Vec<Pixels>,
+    font_id: FontId,
+    size: Pixels,
+    len: usize,
+) {
+    if let Some(run) = runs.last_mut()
+        && run.font_id == font_id
+        && sizes.last() == Some(&size)
+    {
+        run.len += len;
+    } else {
+        runs.push(FontRun { len, font_id });
+        sizes.push(size);
     }
 }
 
@@ -586,6 +660,7 @@ impl WrapMap {
                 snapshot: WrapSnapshot::new(tab_snapshot),
                 background_task: None,
                 lexer_metrics: None,
+                text_direction: None,
             };
             this.set_wrap_width(wrap_width, cx);
             mem::take(&mut this.edits_since_sync);
@@ -600,7 +675,7 @@ impl WrapMap {
     }
 
     fn measures_rows(&self) -> bool {
-        self.wrap_width.is_some() || self.lexer_metrics.is_some()
+        self.wrap_width.is_some() || self.lexer_metrics.is_some() || self.text_direction.is_some()
     }
 
     #[ztracing::instrument(skip_all)]
@@ -672,6 +747,17 @@ impl WrapMap {
         indent_adjustment_for(self.soft_wrap_indent, tab_size)
     }
 
+    pub(super) fn set_text_direction(
+        &mut self,
+        direction: Option<TextDirection>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.text_direction != direction {
+            self.text_direction = direction;
+            self.rewrap(cx);
+        }
+    }
+
     pub(super) fn set_lexer_metrics(
         &mut self,
         metrics: Option<Arc<LexerStyleSnapshot>>,
@@ -707,6 +793,7 @@ impl WrapMap {
                 &font,
                 font_size,
                 self.lexer_metrics.clone(),
+                self.text_direction,
             );
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
             let tab_snapshot = new_snapshot.tab_snapshot.clone();
@@ -819,6 +906,7 @@ impl WrapMap {
                 &font,
                 font_size,
                 self.lexer_metrics.clone(),
+                self.text_direction,
             );
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
 
@@ -1050,7 +1138,7 @@ impl WrapSnapshot {
         let row_edits = edited_rows(tab_edits);
         let mut new_transforms;
         let lexer_metrics = fragment_builder.lexer_metrics.clone();
-        let mut tab_advances = lexer_metrics.as_ref().map(|_| SumTree::default());
+        let mut tab_advances = fragment_builder.retains_advances().then(SumTree::default);
         let mut old_tab_rows = self
             .tab_advances
             .as_ref()
@@ -1093,7 +1181,7 @@ impl WrapSnapshot {
                         text_highlight_fonts: Some(&lexer.fonts),
                         ..Highlights::default()
                     });
-                let end = if lexer_metrics.is_some() {
+                let end = if fragment_builder.retains_advances() {
                     TabPoint::new(edit.new_rows.end, 0).min(new_tab_snapshot.max_point())
                 } else {
                     new_tab_snapshot.max_point()
@@ -2192,7 +2280,8 @@ mod tests {
         let text_system = cx.read(|cx| cx.text_system().clone());
         let font = test_font();
         let font_size = px(14.0);
-        let mut fragment_builder = LineFragmentBuilder::new(text_system, &font, font_size, None);
+        let mut fragment_builder =
+            LineFragmentBuilder::new(text_system, &font, font_size, None, None);
 
         let mut fragments = Vec::new();
         fragment_builder.push_fragments(

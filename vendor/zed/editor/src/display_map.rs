@@ -98,8 +98,8 @@ pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
 use collections::{HashMap, HashSet, IndexSet};
 use gpui::{
-    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, TextRun,
-    TextStyle, UnderlineStyle, WeakEntity,
+    App, CaretEdge, Context, DirectionalLineLayout, Entity, EntityId, FixedAdvance, Font,
+    HighlightStyle, Hsla, LineLayout, Pixels, TextRun, TextStyle, UnderlineStyle, WeakEntity,
 };
 use language::{
     LanguageAwareStyling, Point, Subscription as BufferSubscription,
@@ -274,6 +274,7 @@ pub struct DisplayMap {
     pub(crate) fold_placeholder: FoldPlaceholder,
     pub clip_at_line_ends: bool,
     pub(crate) masked: bool,
+    pub(crate) text_direction: Option<gpui::TextDirection>,
     pub(crate) diagnostics_max_severity: DiagnosticSeverity,
     pub(crate) companion: Option<(WeakEntity<DisplayMap>, Entity<Companion>)>,
     lsp_folding_crease_ids: HashMap<BufferId, Vec<CreaseId>>,
@@ -447,6 +448,7 @@ impl DisplayMap {
             semantic_token_highlights: Default::default(),
             clip_at_line_ends: false,
             masked: false,
+            text_direction: None,
             companion: None,
             lsp_folding_crease_ids: HashMap::default(),
         }
@@ -703,6 +705,7 @@ impl DisplayMap {
             semantic_token_highlights: self.semantic_token_highlights.clone(),
             clip_at_line_ends: self.clip_at_line_ends,
             masked: self.masked,
+            text_direction: self.text_direction,
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
             fold_placeholder: self.fold_placeholder.clone(),
         }
@@ -729,6 +732,7 @@ impl DisplayMap {
             semantic_token_highlights: self.semantic_token_highlights.clone(),
             clip_at_line_ends: self.clip_at_line_ends,
             masked: self.masked,
+            text_direction: self.text_direction,
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
             fold_placeholder: self.fold_placeholder.clone(),
         }
@@ -1240,6 +1244,17 @@ impl DisplayMap {
         Arc::make_mut(&mut self.text_highlight_fonts).insert(key, font);
     }
 
+    pub(crate) fn set_text_direction(
+        &mut self,
+        direction: Option<gpui::TextDirection>,
+        cx: &mut Context<Self>,
+    ) {
+        self.text_direction = direction;
+        self.wrap_map
+            .update(cx, |map, cx| map.set_text_direction(direction, cx));
+        cx.notify();
+    }
+
     pub(crate) fn set_lexer_wrap_styles(
         &mut self,
         styles: Option<LexerStyles>,
@@ -1601,6 +1616,23 @@ impl<'a> HighlightedChunk<'a> {
             .map(|width| width * self.scale_at_size(base))
     }
 
+    pub(crate) fn directional_tab_width(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        font_size: Pixels,
+        text_system: &gpui::WindowTextSystem,
+    ) -> Option<Pixels> {
+        self.tab_width(font_size).or_else(|| {
+            self.is_tab.then(|| {
+                let run = self.text_run(style, text.len());
+                text_system
+                    .layout_line_with_sizes(text, self.font_size(font_size), &[run], &[], None)
+                    .width
+            })
+        })
+    }
+
     pub(crate) fn font_size(&self, base: Pixels) -> Pixels {
         let source = self.measured_font_size.unwrap_or(base);
         self.font.as_ref().map_or(base, |font| {
@@ -1722,6 +1754,7 @@ pub struct DisplaySnapshot {
     semantic_token_highlights: SemanticTokensHighlights,
     clip_at_line_ends: bool,
     masked: bool,
+    pub(crate) text_direction: Option<gpui::TextDirection>,
     diagnostics_max_severity: DiagnosticSeverity,
     pub(crate) fold_placeholder: FoldPlaceholder,
     /// When true, LSP folding ranges are used via the crease map and the
@@ -1730,6 +1763,10 @@ pub struct DisplaySnapshot {
 }
 
 impl DisplaySnapshot {
+    pub(crate) fn is_right_to_left(&self) -> bool {
+        self.text_direction == Some(gpui::TextDirection::RightToLeft)
+    }
+
     pub fn companion_snapshot(&self) -> Option<&DisplaySnapshot> {
         self.companion_display_snapshot.as_deref()
     }
@@ -2280,8 +2317,106 @@ impl DisplaySnapshot {
         display_row: DisplayRow,
         text_layout_details: &TextLayoutDetails,
     ) -> Arc<LineLayout> {
+        if let Some(line) = self.layout_directional_row(display_row, text_layout_details) {
+            return line.line().clone();
+        }
         self.layout_row_with_tabs(display_row, text_layout_details)
             .0
+    }
+
+    fn layout_directional_row(
+        &self,
+        row: DisplayRow,
+        details: &TextLayoutDetails,
+    ) -> Option<Arc<DirectionalLineLayout>> {
+        let direction = self.text_direction?;
+        let font_size = details
+            .editor_style
+            .text
+            .font_size
+            .to_pixels(details.rem_size);
+        let mut runs = Vec::new();
+        let mut sizes = Vec::new();
+        let mut text = String::new();
+        let mut fixed_advances = Vec::new();
+        let text_system = &details.text_system;
+        for chunk in self.highlighted_chunks(
+            row..row.next_row(),
+            LanguageAwareStyling {
+                tree_sitter: false,
+                diagnostics: false,
+            },
+            &details.editor_style,
+        ) {
+            let source = chunk.text.strip_suffix('\n').unwrap_or(chunk.text);
+            let remaining = crate::MAX_LINE_LEN - text.len();
+            let clipped = source.len() > remaining;
+            let source = crate::clip_painted_bytes(
+                source,
+                remaining,
+                chunk.is_tab || chunk.pixel_tab_width.is_some() || chunk.replacement.is_some(),
+            );
+            if source.is_empty() {
+                if clipped {
+                    break;
+                }
+                continue;
+            }
+            let editor_text = &details.editor_style.text;
+            let style = chunk.style.map_or_else(
+                || Cow::Borrowed(editor_text),
+                |style| Cow::Owned(editor_text.clone().highlight(style)),
+            );
+            let width = chunk
+                .directional_tab_width(source, &style, font_size, text_system)
+                .or_else(|| match &chunk.replacement {
+                    Some(ChunkReplacement::Str(label)) => {
+                        let run = chunk.text_run(&style, label.len());
+                        Some(
+                            text_system
+                                .layout_line_with_sizes(
+                                    label,
+                                    chunk.font_size(font_size),
+                                    &[run],
+                                    &[],
+                                    None,
+                                )
+                                .width,
+                        )
+                    }
+                    Some(ChunkReplacement::Renderer(renderer)) => {
+                        renderer.measured_width.or_else(|| {
+                            let run = editor_text.to_run(source.len());
+                            Some(
+                                text_system
+                                    .layout_line_with_sizes(source, font_size, &[run], &[], None)
+                                    .width,
+                            )
+                        })
+                    }
+                    None => None,
+                });
+            if let Some(width) = width {
+                fixed_advances.push(FixedAdvance {
+                    bytes: text.len()..text.len() + source.len(),
+                    width,
+                });
+            }
+            text.push_str(source);
+            chunk.push_run_size(font_size, runs.len(), &mut sizes);
+            runs.push(chunk.text_run(&style, source.len()));
+            if clipped {
+                break;
+            }
+        }
+        text_system.layout_directional_line(
+            &text,
+            font_size,
+            &runs,
+            &sizes,
+            &fixed_advances,
+            direction,
+        )
     }
 
     fn layout_row_with_tabs(
@@ -2291,6 +2426,7 @@ impl DisplaySnapshot {
             text_system,
             editor_style,
             rem_size,
+            directional_caret: _,
             scroll_anchor: _,
             visible_rows: _,
             vertical_scroll_margin: _,
@@ -2387,7 +2523,27 @@ impl DisplaySnapshot {
         display_point: DisplayPoint,
         text_layout_details: &TextLayoutDetails,
     ) -> Pixels {
-        let line = self.layout_row(display_point.row(), text_layout_details);
+        self.x_for_display_point_with_edge(display_point, text_layout_details, CaretEdge::Leading)
+    }
+
+    pub(crate) fn x_for_display_point_with_edge(
+        &self,
+        display_point: DisplayPoint,
+        text_layout_details: &TextLayoutDetails,
+        edge: CaretEdge,
+    ) -> Pixels {
+        if let Some(line) = self.layout_directional_row(display_point.row(), text_layout_details) {
+            let x = line.x_for_index(display_point.column() as usize, edge);
+            // RTL rows share their right edge, even when their advances differ.
+            return if self.is_right_to_left() {
+                x - line.width
+            } else {
+                x
+            };
+        }
+        let line = self
+            .layout_row_with_tabs(display_point.row(), text_layout_details)
+            .0;
         line.x_for_index(display_point.column() as usize)
     }
 
@@ -2397,6 +2553,23 @@ impl DisplaySnapshot {
         x: Pixels,
         details: &TextLayoutDetails,
     ) -> u32 {
+        if let Some(line) = self.layout_directional_row(display_row, details) {
+            let x = if self.is_right_to_left() {
+                x + line.width
+            } else {
+                x
+            };
+            let after_line = if self.is_right_to_left() {
+                x < Pixels::ZERO
+            } else {
+                x > line.width
+            };
+            return if after_line {
+                line.len as u32
+            } else {
+                line.caret_for_x(x).index as u32
+            };
+        }
         let (layout, tabs) = self.layout_row_with_tabs(display_row, details);
         let tab_edge = if tabs.is_empty() {
             None

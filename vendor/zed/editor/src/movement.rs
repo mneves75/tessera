@@ -6,9 +6,9 @@ use crate::{
     DisplayRow, EditorStyle, ToOffset, ToPoint,
     scroll::{ScrollOffset, SharedScrollAnchor},
 };
-use gpui::{Pixels, WindowTextSystem};
+use gpui::{CaretEdge, Pixels, WindowTextSystem};
 use language::{CharClassifier, Point};
-use multi_buffer::{MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot};
 use serde::Deserialize;
 use workspace::searchable::Direction;
 
@@ -29,6 +29,7 @@ pub struct TextLayoutDetails {
     pub(crate) text_system: Rc<WindowTextSystem>,
     pub(crate) editor_style: EditorStyle,
     pub(crate) rem_size: Pixels,
+    pub(crate) directional_caret: Option<(Anchor, CaretEdge)>,
     pub scroll_anchor: SharedScrollAnchor,
     pub visible_rows: Option<f64>,
     pub vertical_scroll_margin: ScrollOffset,
@@ -116,6 +117,30 @@ pub fn down(
     )
 }
 
+pub(crate) fn selection_goal_x(goal: SelectionGoal) -> Option<Pixels> {
+    match goal {
+        SelectionGoal::HorizontalPosition(x) => Some(x.into()),
+        SelectionGoal::WrappedHorizontalPosition((_, x)) => Some(x.into()),
+        SelectionGoal::HorizontalRange { end, .. } => Some(end.into()),
+        SelectionGoal::None => None,
+    }
+}
+
+fn vertical_goal_x(
+    map: &DisplaySnapshot,
+    start: DisplayPoint,
+    goal: SelectionGoal,
+    details: &TextLayoutDetails,
+) -> Pixels {
+    selection_goal_x(goal).unwrap_or_else(|| {
+        let edge = details
+            .directional_caret
+            .filter(|(head, _)| head.to_display_point(map) == start)
+            .map_or(CaretEdge::Leading, |(_, edge)| edge);
+        map.x_for_display_point_with_edge(start, details, edge)
+    })
+}
+
 pub(crate) fn up_by_rows(
     map: &DisplaySnapshot,
     start: DisplayPoint,
@@ -124,12 +149,7 @@ pub(crate) fn up_by_rows(
     preserve_column_at_start: bool,
     text_layout_details: &TextLayoutDetails,
 ) -> (DisplayPoint, SelectionGoal) {
-    let goal_x = match goal {
-        SelectionGoal::HorizontalPosition(x) => x.into(),
-        SelectionGoal::WrappedHorizontalPosition((_, x)) => x.into(),
-        SelectionGoal::HorizontalRange { end, .. } => end.into(),
-        _ => map.x_for_display_point(start, text_layout_details),
-    };
+    let goal_x = vertical_goal_x(map, start, goal, text_layout_details);
 
     let prev_row = DisplayRow(start.row().0.saturating_sub(row_count));
     let mut point = map.clip_point(
@@ -162,12 +182,7 @@ pub(crate) fn down_by_rows(
     preserve_column_at_end: bool,
     text_layout_details: &TextLayoutDetails,
 ) -> (DisplayPoint, SelectionGoal) {
-    let goal_x = match goal {
-        SelectionGoal::HorizontalPosition(x) => x.into(),
-        SelectionGoal::WrappedHorizontalPosition((_, x)) => x.into(),
-        SelectionGoal::HorizontalRange { end, .. } => end.into(),
-        _ => map.x_for_display_point(start, text_layout_details),
-    };
+    let goal_x = vertical_goal_x(map, start, goal, text_layout_details);
 
     let new_row = DisplayRow(start.row().0 + row_count);
     let mut point = map.clip_point(DisplayPoint::new(new_row, 0), Bias::Right);

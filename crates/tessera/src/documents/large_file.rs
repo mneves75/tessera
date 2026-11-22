@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use editor::Editor;
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{App, Context, EntityId, PromptLevel};
-use npp_core::large_file::Restriction;
+use npp_core::{codepage::CodePage, large_file::Restriction};
 
 use super::{Documents, global};
 
@@ -29,9 +29,9 @@ pub(crate) fn allows(buffer: EntityId, gate: fn(&Documents, EntityId) -> bool, c
 /// The 2 GB question's files, asked about one at a time.
 #[derive(Default)]
 pub(super) struct Huge {
-    /// Files the user said Yes to; the next open of each is not asked again.
-    approved: std::collections::HashSet<PathBuf>,
-    ask: Option<mpsc::UnboundedSender<PathBuf>>,
+    /// Files the user said Yes to, with the encoding of that open.
+    approved: std::collections::HashSet<(PathBuf, Option<u32>)>,
+    ask: Option<mpsc::UnboundedSender<(PathBuf, Option<CodePage>)>>,
 }
 
 pub(super) fn init(documents: std::sync::Arc<Documents>, cx: &mut App) {
@@ -60,7 +60,7 @@ pub(super) fn init(documents: std::sync::Arc<Documents>, cx: &mut App) {
     let (ask, mut asked) = mpsc::unbounded();
     documents.lock().huge.ask = Some(ask);
     cx.spawn(async move |cx| {
-        while let Some(path) = asked.next().await {
+        while let Some((path, code_page)) = asked.next().await {
             let Some(window) = cx.update(|cx| {
                 cx.active_window()
                     .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
@@ -90,12 +90,10 @@ pub(super) fn init(documents: std::sync::Arc<Documents>, cx: &mut App) {
             if answer.await.ok() != Some(0) {
                 continue;
             }
-            documents.lock().huge.approved.insert(path.clone());
+            documents.lock().huge.approved.insert((path.clone(), code_page.map(CodePage::number)));
             let _ = window.update(cx, |multi, window, cx| {
                 multi.workspace().update(cx, |workspace, cx| {
-                    workspace
-                        .open_abs_path(path, Default::default(), window, cx)
-                        .detach();
+                    super::open_file_paths(workspace, vec![path], code_page, window, cx).detach();
                 })
             });
         }
@@ -114,16 +112,21 @@ impl Documents {
 
     /// The load door's check before it reads a file to open (`Buffer.cpp:2042-2084`): a file
     /// that needs the 2 GB question is refused, and the question is asked; Yes opens it again.
-    pub(crate) fn refuses_huge(&self, path: &Path) -> bool {
+    pub(crate) fn refuses_huge(&self, path: &Path, code_page: Option<CodePage>) -> bool {
         let Ok(size) = std::fs::metadata(path).map(|metadata| metadata.len()) else {
             return false;
         };
         let mut state = self.lock();
-        if !state.restriction.asks_before_opening(size) || state.huge.approved.remove(path) {
+        if !state.restriction.asks_before_opening(size)
+            || state
+                .huge
+                .approved
+                .remove(&(path.to_path_buf(), code_page.map(CodePage::number)))
+        {
             return false;
         }
         if let Some(ask) = &state.huge.ask {
-            ask.unbounded_send(path.to_path_buf()).ok();
+            ask.unbounded_send((path.to_path_buf(), code_page)).ok();
         }
         true
     }
@@ -358,6 +361,6 @@ mod tests {
             "yes",
             cx,
         );
-        assert!(!documents.refuses_huge(&huge), "suppressed");
+        assert!(!documents.refuses_huge(&huge, None), "suppressed");
     }
 }

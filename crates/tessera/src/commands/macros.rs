@@ -933,7 +933,10 @@ fn record_keystroke(action: &dyn Action, window: &Window, cx: &mut App) {
             })
             .collect()
     } else {
-        let Some(message) = scintilla_message(action).and_then(npp_core::macros::value) else {
+        let Some(message) = scintilla_message(action)
+            .map(|message| directional_message(message, &editor, cx))
+            .and_then(npp_core::macros::value)
+        else {
             return;
         };
         vec![Step::Message {
@@ -947,6 +950,29 @@ fn record_keystroke(action: &dyn Action, window: &Window, cx: &mut App) {
             record_message(recorded, step, windows);
         }
     });
+}
+
+/// The messages assigned to physical keys in an RTL view (ScintillaEditView.cpp:4571–4592).
+/// Playback uses the already-resolved logical message.
+pub(crate) fn directional_message(
+    message: &'static str,
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> &'static str {
+    if editor.read(cx).text_direction(cx) != Some(gpui::TextDirection::RightToLeft) {
+        return message;
+    }
+    match message {
+        "SCI_CHARLEFT" => "SCI_CHARRIGHT",
+        "SCI_CHARRIGHT" => "SCI_CHARLEFT",
+        "SCI_CHARLEFTEXTEND" => "SCI_CHARRIGHTEXTEND",
+        "SCI_CHARRIGHTEXTEND" => "SCI_CHARLEFTEXTEND",
+        "SCI_WORDLEFT" => "SCI_WORDRIGHT",
+        "SCI_WORDRIGHTEND" => "SCI_WORDLEFT",
+        "SCI_WORDLEFTEXTEND" => "SCI_WORDRIGHTEXTEND",
+        "SCI_WORDRIGHTENDEXTEND" => "SCI_WORDLEFTEXTEND",
+        _ => message,
+    }
 }
 
 /// What the recorder keeps for one pane editor: its text and its carets before the edit an input
@@ -3132,7 +3158,7 @@ mod tests {
                 "IDM_FILE_CLOSEALL_UNCHANGED",
             ]
         );
-        assert_eq!(unperformed, 4, "commands Tessera does not perform yet");
+        assert_eq!(unperformed, 2, "commands Tessera does not perform yet");
         for name in super::IMMEDIATE {
             assert!(crate::menus::zed_performs(name), "{name}");
             assert!(

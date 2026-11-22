@@ -20,6 +20,8 @@ mod language;
 pub(crate) mod launch_flags;
 mod macros;
 pub(crate) mod monitoring;
+#[cfg(not(test))]
+mod native_file_panel;
 mod path_completion;
 mod print;
 pub(crate) mod quote;

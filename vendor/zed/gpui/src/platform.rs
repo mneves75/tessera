@@ -38,12 +38,13 @@ pub(crate) type PlatformScreenCaptureFrame =
 
 use crate::{
     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, Corners,
-    DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
-    FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
-    LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
-    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
-    ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea,
-    hash, point, px, size,
+    DEFAULT_WINDOW_SIZE, DevicePixels, DirectionalLineLayout, DispatchEventResult, Edges,
+    ExternalDragPayload, FixedAdvance, Font, FontId, FontMetrics, FontRun, ForegroundExecutor,
+    GlyphId, GpuSpecs, Hsla, ImageSource, Keymap, LineLayout, MissingGlyphSink, Pixels,
+    PlatformGestures, PlatformInput, Point, Priority, RenderGlyphParams, RenderImage,
+    RenderImageParams, RenderSvgParams, Scene, ShapedGlyph, ShapedRun, SharedString, Size,
+    SvgRenderer, SystemWindowTab, Task, TextDirection, Window, WindowControlArea, hash, point, px,
+    size,
 };
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use anyhow::bail;
@@ -1586,6 +1587,18 @@ pub trait PlatformTextSystem: Send + Sync {
         _sizes: &[Pixels],
     ) -> LineLayout {
         self.layout_line(text, font_size, runs)
+    }
+    /// Shape a row with an explicit base direction and the native visual caret edges.
+    fn layout_directional_line(
+        &self,
+        _text: &str,
+        _font_size: Pixels,
+        _runs: &[FontRun],
+        _sizes: &[Pixels],
+        _fixed_advances: &[FixedAdvance],
+        _direction: TextDirection,
+    ) -> Option<DirectionalLineLayout> {
+        None
     }
     /// Returns the recommended text rendering mode for the given font and size.
     fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)

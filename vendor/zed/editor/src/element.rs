@@ -43,14 +43,15 @@ use feature_flags::{DiffReviewFeatureFlag, FeatureFlagAppExt as _};
 use git::{Oid, blame::BlameEntry, commit::ParsedCommitMessage};
 use gpui::{
     Action, Along, AnyElement, App, AppContext, AvailableSpace, Axis as ScrollbarAxis, BorderStyle,
-    Bounds, ClipboardItem, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Edges,
-    Element, ElementInputHandler, Entity, Focusable as _, Font, FontId, FontWeight,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, IsZero,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    ParentElement, Pixels, ScaledPixels, ScrollHandle, ShapedLine, SharedString, Size,
-    StatefulInteractiveElement, Style, Styled, StyledText, TaskExt, TextAlign, TextRun,
-    TextStyleRefinement, UnderlineStyle, WeakEntity, Window, div, fill, outline, pattern_slash,
-    point, px, quad, relative, size, solid_background, transparent_black, underline_y_offset,
+    Bounds, CaretEdge, ClipboardItem, ContentMask, Context, Corners, CursorStyle,
+    DirectionalLineLayout, DispatchPhase, Edges, Element, ElementInputHandler, Entity,
+    FixedAdvance, Focusable as _, Font, FontId, FontWeight, GlobalElementId, Hitbox,
+    HitboxBehavior, Hsla, InteractiveElement, IntoElement, IsZero, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
+    ScaledPixels, ScrollHandle, ShapedLine, SharedString, Size, StatefulInteractiveElement, Style,
+    Styled, StyledText, TaskExt, TextAlign, TextDirection, TextRun, TextStyleRefinement,
+    UnderlineStyle, WeakEntity, Window, div, fill, outline, pattern_slash, point, px, quad,
+    relative, size, solid_background, transparent_black, underline_y_offset,
 };
 use itertools::Itertools;
 use language::{
@@ -143,6 +144,7 @@ impl LineNumberStyle {
 struct SelectionLayout {
     id: usize,
     head: DisplayPoint,
+    goal_x: Option<Pixels>,
     cursor_shape: CursorShape,
     is_newest: bool,
     is_local: bool,
@@ -331,6 +333,7 @@ impl SelectionLayout {
         Self {
             id,
             head,
+            goal_x: crate::movement::selection_goal_x(selection.goal),
             cursor_shape,
             is_newest,
             is_local,
@@ -1169,6 +1172,7 @@ impl EditorElement {
         line_layouts: &[LineWithInvisibles],
         text_hitbox: &Hitbox,
         content_origin: gpui::Point<Pixels>,
+        content_width: Pixels,
         scroll_position: gpui::Point<ScrollOffset>,
         scroll_pixel_position: gpui::Point<ScrollPixelOffset>,
         line_height: Pixels,
@@ -1234,13 +1238,35 @@ impl EditorElement {
                         [cursor_position.row().minus(visible_display_row_range.start) as usize];
                     let cursor_column = cursor_position.column() as usize;
 
-                    let cursor_character_x = cursor_row_layout.x_for_index(cursor_column)
-                        + cursor_row_layout
-                            .alignment_offset(self.style.text.text_align, text_hitbox.size.width);
-                    let cursor_next_x = cursor_row_layout.x_for_index(cursor_column + 1)
-                        + cursor_row_layout
-                            .alignment_offset(self.style.text.text_align, text_hitbox.size.width);
-                    let mut cell_width = cursor_next_x - cursor_character_x;
+                    let alignment = cursor_row_layout
+                        .alignment_offset(self.style.text.text_align, content_width);
+                    let edge = editor
+                        .directional_caret
+                        .as_ref()
+                        .filter(|(id, head, _)| {
+                            selection.is_local
+                                && *id == selection.id
+                                && head.to_display_point(snapshot) == cursor_position
+                        })
+                        .map(|(_, _, edge)| *edge);
+                    let caret_x = cursor_row_layout.caret_x_for_goal(
+                        cursor_column,
+                        edge,
+                        selection.goal_x,
+                        snapshot.is_right_to_left(),
+                    );
+                    let mut cursor_character_x = caret_x + alignment;
+                    let mut cell_width = cursor_row_layout.x_for_index(cursor_column + 1) - caret_x;
+                    if let Some(geometry) = cursor_row_layout.directional_layout()
+                        && let Some(span) = geometry
+                            .visual_ranges(cursor_column..cursor_column + 1)
+                            .first()
+                    {
+                        if selection.cursor_shape != CursorShape::Bar {
+                            cursor_character_x = span.start + alignment;
+                        }
+                        cell_width = span.end - span.start;
+                    }
                     if cell_width == Pixels::ZERO {
                         cell_width = em_advance;
                     }
@@ -2451,6 +2477,7 @@ impl EditorElement {
         &self,
         content_origin: gpui::Point<Pixels>,
         text_origin: gpui::Point<Pixels>,
+        content_width: Pixels,
         visible_buffer_range: Range<MultiBufferRow>,
         scroll_pixel_position: gpui::Point<ScrollPixelOffset>,
         line_height: Pixels,
@@ -2476,9 +2503,13 @@ impl EditorElement {
                     let single_indent_width =
                         column_pixels(&self.style, indent_guide.tab_size as usize, window);
                     let total_width = single_indent_width * indent_guide.depth as f32;
+                    let guide_x = if snapshot.is_right_to_left() {
+                        content_width - total_width
+                    } else {
+                        total_width
+                    };
                     let start_x = Pixels::from(
-                        ScrollOffset::from(content_origin.x + total_width)
-                            - scroll_pixel_position.x,
+                        ScrollOffset::from(content_origin.x + guide_x) - scroll_pixel_position.x,
                     );
                     if start_x >= text_origin.x {
                         let (offset_y, length, display_row_range) =
@@ -3273,17 +3304,28 @@ impl EditorElement {
                         color: placeholder_color,
                         ..Default::default()
                     };
-                    let line = window.text_system().shape_line(
-                        SharedString::new(line),
-                        font_size,
-                        &[run],
-                        None,
-                    );
+                    let line = SharedString::new(line);
+                    let runs = [run];
+                    let text_system = window.text_system();
+                    let line = snapshot
+                        .text_direction
+                        .and_then(|direction| {
+                            text_system.shape_directional_line(
+                                line.clone(),
+                                font_size,
+                                &runs,
+                                &[],
+                                &[],
+                                direction,
+                            )
+                        })
+                        .unwrap_or_else(|| text_system.shape_line(line, font_size, &runs, None));
 
                     LineWithInvisibles {
                         width: line.width,
                         len: line.len,
                         fragments: smallvec![LineFragment::Text(line)],
+                        directional_fragment_xs: SmallVec::new(),
                         invisibles: Vec::new(),
                         pixel_tabs: Vec::new(),
                         diagnostic_underline_severity_ranges: Vec::new(),
@@ -3310,6 +3352,7 @@ impl EditorElement {
                 editor_width,
                 is_row_soft_wrapped,
                 bg_segments_per_row,
+                snapshot.text_direction,
                 window,
                 cx,
             )
@@ -5181,7 +5224,7 @@ impl EditorElement {
                         let highlight_h_range =
                             match layout.position_map.snapshot.current_line_highlight {
                                 CurrentLineHighlight::Gutter => Some(Range {
-                                    start: layout.hitbox.left(),
+                                    start: layout.gutter_hitbox.left(),
                                     end: layout.gutter_hitbox.right(),
                                 }),
                                 CurrentLineHighlight::Line => Some(Range {
@@ -5235,7 +5278,7 @@ impl EditorElement {
                     let mut origin_x = layout.hitbox.left();
                     let mut width = layout.hitbox.size.width;
                     if !highlight.include_gutter {
-                        origin_x += layout.gutter_hitbox.size.width;
+                        origin_x = layout.position_map.text_hitbox.left();
                         width -= layout.gutter_hitbox.size.width;
                     }
 
@@ -6312,6 +6355,8 @@ impl EditorElement {
             }
         }
 
+        let rtl = layout.position_map.snapshot.is_right_to_left();
+        let max_scroll_x = layout.position_map.scroll_max.x;
         window.on_mouse_event({
             let editor = self.editor.clone();
             let scrollbars_layout = scrollbars_layout.clone();
@@ -6344,10 +6389,16 @@ impl EditorElement {
                         if (hitbox.origin.along(axis)..hitbox.bottom_right().along(axis))
                             .contains(&old_position)
                         {
+                            let direction = if rtl && axis == ScrollbarAxis::Horizontal {
+                                -1.
+                            } else {
+                                1.
+                            };
                             let position = editor.scroll_position(cx).apply_along(axis, |p| {
-                                (p + ScrollOffset::from(
-                                    (new_position - old_position) / *text_unit_size,
-                                ))
+                                (p + direction
+                                    * ScrollOffset::from(
+                                        (new_position - old_position) / *text_unit_size,
+                                    ))
                                 .max(0.)
                             });
                             editor.set_scroll_position(position, window, cx);
@@ -6439,9 +6490,14 @@ impl EditorElement {
                                 (visible_range.end - visible_range.start) as u32 / 2,
                             );
 
-                            let position = editor
-                                .scroll_position(cx)
-                                .apply_along(axis, |_| start_position as ScrollOffset);
+                            let position = editor.scroll_position(cx).apply_along(axis, |_| {
+                                let target = start_position as ScrollOffset;
+                                if rtl && axis == ScrollbarAxis::Horizontal {
+                                    (max_scroll_x - target).max(0.)
+                                } else {
+                                    target
+                                }
+                            });
 
                             editor.set_scroll_position(position, window, cx);
                         } else {
@@ -6690,6 +6746,20 @@ impl EditorElement {
                     ..cmp::min(range.end.row().next_row(), end_row)
             };
 
+            if layout.position_map.snapshot.text_direction.is_some() {
+                self.paint_directional_highlight(
+                    range,
+                    row_range,
+                    fill,
+                    color,
+                    corner_radius,
+                    line_end_overshoot,
+                    layout,
+                    window,
+                );
+                return;
+            }
+
             let highlighted_range = HighlightedRange {
                 color,
                 line_height: layout.position_map.line_height,
@@ -6743,6 +6813,61 @@ impl EditorElement {
             };
 
             highlighted_range.paint(fill, layout.position_map.text_hitbox.bounds, window);
+        }
+    }
+
+    fn paint_directional_highlight(
+        &self,
+        range: Range<DisplayPoint>,
+        rows: Range<DisplayRow>,
+        fill: bool,
+        color: Hsla,
+        corner_radius: Pixels,
+        line_end_overshoot: Pixels,
+        layout: &EditorLayout,
+        window: &mut Window,
+    ) {
+        let map = &layout.position_map;
+        let bounds = map.text_hitbox.bounds;
+        for row in rows.iter_rows() {
+            let line = &map.line_layouts[row.minus(map.visible_row_range.start) as usize];
+            let start = if row == range.start.row() {
+                range.start.column() as usize
+            } else {
+                0
+            };
+            let end = if row == range.end.row() {
+                range.end.column() as usize
+            } else {
+                line.len
+            };
+            let mut spans = line.visual_ranges(start..end);
+            if row < range.end.row() && !line_end_overshoot.is_zero() {
+                if map.snapshot.is_right_to_left() {
+                    spans.push(-line_end_overshoot..Pixels::ZERO);
+                } else {
+                    spans.push(line.width..line.width + line_end_overshoot);
+                }
+            }
+
+            let x = layout.content_origin.x
+                + line.alignment_offset(layout.text_align, layout.content_width)
+                - Pixels::from(map.scroll_pixel_position.x);
+            let y = layout.content_origin.y
+                + map.line_height * (row.as_f64() - map.scroll_position.y) as f32;
+            for span in spans {
+                HighlightedRange {
+                    color,
+                    corner_radius,
+                    line_height: map.line_height,
+                    start_y: y,
+                    lines: vec![HighlightedRangeLine {
+                        start_x: x + span.start,
+                        end_x: x + span.end,
+                    }],
+                }
+                .paint(fill, bounds, window);
+            }
         }
     }
 
@@ -6990,7 +7115,7 @@ impl EditorElement {
     ) {
         for mut block in layout.spacer_blocks.drain(..) {
             let mut bounds = layout.hitbox.bounds;
-            bounds.origin.x += layout.gutter_hitbox.bounds.size.width;
+            bounds.origin.x = layout.position_map.text_hitbox.left();
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 block.element.paint(window, cx);
             })
@@ -7008,7 +7133,7 @@ impl EditorElement {
                 block.element.paint(window, cx);
             } else {
                 let mut bounds = layout.hitbox.bounds;
-                bounds.origin.x += layout.gutter_hitbox.bounds.size.width;
+                bounds.origin.x = layout.position_map.text_hitbox.left();
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     block.element.paint(window, cx);
                 })
@@ -7108,6 +7233,7 @@ impl EditorElement {
                         let start = range.start.to_display_point(display_snapshot);
                         let end = range.end.to_display_point(display_snapshot);
                         let selection_layout = SelectionLayout {
+                            goal_x: None,
                             id: 0,
                             head: start,
                             range: start..end,
@@ -7504,6 +7630,8 @@ fn render_blame_entry(
 #[derive(Debug)]
 pub(crate) struct LineWithInvisibles {
     fragments: SmallVec<[LineFragment; 1]>,
+    // The whole row is fragment zero. Inline replacements are painted at its native edges.
+    directional_fragment_xs: SmallVec<[Pixels; 1]>,
     invisibles: Vec<Invisible>,
     pixel_tabs: Vec<Range<usize>>,
     diagnostic_underline_severity_ranges: Vec<(Range<usize>, lsp::DiagnosticSeverity)>,
@@ -7547,6 +7675,7 @@ impl LineWithInvisibles {
         text_width: Pixels,
         is_row_soft_wrapped: impl Copy + Fn(usize) -> bool,
         bg_segments_per_row: &[Vec<(Range<DisplayPoint>, Hsla)>],
+        direction: Option<TextDirection>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Self> {
@@ -7560,6 +7689,8 @@ impl LineWithInvisibles {
         let mut line_byte_offset: usize = 0;
         let mut invisibles = Vec::new();
         let mut pixel_tabs = Vec::new();
+        let mut fixed_advances = Vec::new();
+        let mut inline_ranges = Vec::new();
         let mut diagnostic_underline_severity_ranges = Vec::new();
         let mut width = Pixels::ZERO;
         let mut len = 0;
@@ -7613,7 +7744,7 @@ impl LineWithInvisibles {
                     continue;
                 }
 
-                if !line.is_empty() {
+                if direction.is_none() && !line.is_empty() {
                     let shaped_line =
                         shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
                     width += shaped_line.width;
@@ -7625,7 +7756,7 @@ impl LineWithInvisibles {
                     font_sizes.clear();
                 }
 
-                match replacement {
+                let fragment = match &replacement {
                     ChunkReplacement::Renderer(renderer) => {
                         let available_width = if renderer.constrain_width {
                             let chunk = if highlighted_chunk.text == ellipsis.as_ref() {
@@ -7656,15 +7787,12 @@ impl LineWithInvisibles {
                             cx,
                         );
 
-                        width += size.width;
-                        len += highlighted_chunk.text.len();
-                        line_byte_offset += highlighted_chunk.text.len();
-                        fragments.push(LineFragment::Element {
+                        LineFragment::Element {
                             id: renderer.id,
                             element: Some(element),
                             size,
                             len: highlighted_chunk.text.len(),
-                        });
+                        }
                     }
                     ChunkReplacement::Str(x) => {
                         let text_style = if let Some(style) = highlighted_chunk.style {
@@ -7677,7 +7805,12 @@ impl LineWithInvisibles {
 
                         let line_layout = window
                             .text_system()
-                            .shape_line(x, highlighted_chunk.font_size(font_size), &[run], None)
+                            .shape_line(
+                                x.clone(),
+                                highlighted_chunk.font_size(font_size),
+                                &[run],
+                                None,
+                            )
                             .with_len(highlighted_chunk.text.len());
 
                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
@@ -7686,25 +7819,91 @@ impl LineWithInvisibles {
                                 severity,
                             ));
                         }
-                        width += line_layout.width;
-                        len += highlighted_chunk.text.len();
-                        line_byte_offset += highlighted_chunk.text.len();
-                        fragments.push(LineFragment::Text(line_layout))
+                        LineFragment::Text(line_layout)
                     }
+                };
+                let chunk_len = highlighted_chunk.text.len();
+                let fragment_width = match &fragment {
+                    LineFragment::Text(line) => line.width,
+                    LineFragment::Element { size, .. } => size.width,
+                };
+                if direction.is_some() {
+                    let range = line.len()..line.len() + chunk_len;
+                    if !range.is_empty() {
+                        // Native layout reserves the already measured width, then positions the
+                        // existing label or inline element at the same visual edge.
+                        line.push_str(highlighted_chunk.text);
+                        highlighted_chunk.push_run_size(font_size, styles.len(), &mut font_sizes);
+                        styles.push(highlighted_chunk.text_run(text_style, chunk_len));
+                        fixed_advances.push(FixedAdvance {
+                            bytes: range.clone(),
+                            width: fragment_width,
+                        });
+                        inline_ranges.push(range);
+                        fragments.push(fragment);
+                    }
+                } else {
+                    width += fragment_width;
+                    len += chunk_len;
+                    fragments.push(fragment);
                 }
+                line_byte_offset += chunk_len;
             } else {
                 for (ix, mut line_chunk) in highlighted_chunk.text.split('\n').enumerate() {
                     if ix > 0 {
-                        let shaped_line =
-                            shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
-                        width += shaped_line.width;
-                        len += shaped_line.len;
-
-                        fragments.push(LineFragment::Text(shaped_line));
+                        let mut directional_fragment_xs = SmallVec::new();
+                        if let Some(direction) = direction {
+                            let segments = bg_segments_per_row
+                                .get(row)
+                                .map(Vec::as_slice)
+                                .unwrap_or_default();
+                            let (runs, sizes) = Self::split_runs_with_sizes(
+                                &styles,
+                                &font_sizes,
+                                segments,
+                                min_contrast,
+                                0,
+                            );
+                            let native_line = window.text_system().shape_directional_line(
+                                line.as_str().into(),
+                                font_size,
+                                &runs,
+                                &sizes,
+                                &fixed_advances,
+                                direction,
+                            );
+                            let shaped_line = if let Some(shaped_line) = native_line {
+                                let geometry = shaped_line.directional_layout().unwrap();
+                                directional_fragment_xs.push(Pixels::ZERO);
+                                directional_fragment_xs.extend(inline_ranges.iter().map(|range| {
+                                    geometry.visual_ranges(range.clone()).first().map_or_else(
+                                        || geometry.x_for_index(range.start, CaretEdge::Leading),
+                                        |span| span.start,
+                                    )
+                                }));
+                                shaped_line
+                            } else {
+                                // Other platforms may not supply a native directional shaper.
+                                fragments.clear();
+                                shape(line.as_str().into(), &styles, &font_sizes, row, 0, window)
+                            };
+                            width = shaped_line.width;
+                            len = shaped_line.len;
+                            fragments.insert(0, LineFragment::Text(shaped_line));
+                            fixed_advances.clear();
+                            inline_ranges.clear();
+                        } else {
+                            let shaped_line =
+                                shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
+                            width += shaped_line.width;
+                            len += shaped_line.len;
+                            fragments.push(LineFragment::Text(shaped_line));
+                        }
                         layouts.push(Self {
                             width: mem::take(&mut width),
                             len: mem::take(&mut len),
                             fragments: mem::take(&mut fragments),
+                            directional_fragment_xs,
                             invisibles: std::mem::take(&mut invisibles),
                             pixel_tabs: mem::take(&mut pixel_tabs),
                             diagnostic_underline_severity_ranges: mem::take(
@@ -7737,22 +7936,30 @@ impl LineWithInvisibles {
                         let current_line_len = len + line.len();
                         if current_line_len + line_chunk.len() > max_line_len {
                             line_exceeded_max_len = true;
-                            if highlighted_chunk.pixel_tab_width.is_some() {
-                                continue;
-                            }
-                            let mut chunk_len = max_line_len - current_line_len;
-                            while !line_chunk.is_char_boundary(chunk_len) {
-                                chunk_len -= 1;
-                            }
-                            line_chunk = &line_chunk[..chunk_len];
+                            let whole_chunk = highlighted_chunk.pixel_tab_width.is_some()
+                                || (direction.is_some() && highlighted_chunk.is_tab);
+                            line_chunk = crate::clip_painted_bytes(
+                                line_chunk,
+                                max_line_len - current_line_len,
+                                whole_chunk,
+                            );
                         }
 
                         if line_chunk.is_empty() {
                             continue;
                         }
 
-                        let tab_width = highlighted_chunk.tab_width(font_size);
-                        if tab_width.is_some() && !line.is_empty() {
+                        let tab_width = if direction.is_some() {
+                            highlighted_chunk.directional_tab_width(
+                                line_chunk,
+                                &text_style,
+                                font_size,
+                                &window.text_system(),
+                            )
+                        } else {
+                            highlighted_chunk.tab_width(font_size)
+                        };
+                        if direction.is_none() && tab_width.is_some() && !line.is_empty() {
                             let shaped_line =
                                 shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
                             width += shaped_line.width;
@@ -7806,7 +8013,17 @@ impl LineWithInvisibles {
                             }
                         }
 
-                        if let Some(tab_width) = tab_width {
+                        if let Some(tab_width) = tab_width
+                            && direction.is_some()
+                        {
+                            let range = line.len()..line.len() + line_chunk.len();
+                            fixed_advances.push(FixedAdvance {
+                                bytes: range.clone(),
+                                width: tab_width,
+                            });
+                            pixel_tabs.push(range);
+                            line.push_str(line_chunk);
+                        } else if let Some(tab_width) = tab_width {
                             let shaped_tab =
                                 shape(line_chunk.into(), &styles, &font_sizes, row, len, window)
                                     .with_tab_width(tab_width);
@@ -7968,7 +8185,11 @@ impl LineWithInvisibles {
                     - Pixels::from(scroll_pixel_position.x),
                 line_y,
             );
-        for fragment in &mut self.fragments {
+        let line_x = fragment_origin.x;
+        for (ix, fragment) in self.fragments.iter_mut().enumerate() {
+            if let Some(x) = self.directional_fragment_xs.get(ix) {
+                fragment_origin.x = line_x + *x;
+            }
             match fragment {
                 LineFragment::Text(line) => {
                     fragment_origin.x += line.width;
@@ -8037,14 +8258,18 @@ impl LineWithInvisibles {
             .filter(|diagnostic| diagnostic.column as usize <= self.len)
             .collect::<SmallVec<[_; 4]>>();
         points.sort_unstable_by_key(|diagnostic| diagnostic.column);
-        let has_points = !points.is_empty();
+        let has_points = !points.is_empty() && self.directional_layout().is_none();
         let mut points = points.into_iter().peekable();
         let mut underlines = SmallVec::<[DiagnosticUnderline; 4]>::new();
         let mut diagnostic_ranges = self.diagnostic_underline_severity_ranges.iter().peekable();
         let mut fragment_start = 0;
         let mut end_underline_offset = layout.point_diagnostic_underline_offset;
 
-        for fragment in &self.fragments {
+        let line_x = fragment_origin.x;
+        for (ix, fragment) in self.fragments.iter().enumerate() {
+            if let Some(x) = self.directional_fragment_xs.get(ix) {
+                fragment_origin.x = line_x + *x;
+            }
             let (fragment_len, fragment_width, line) = match fragment {
                 LineFragment::Text(line) => {
                     let fragment_origin = fragment_origin
@@ -8207,9 +8432,14 @@ impl LineWithInvisibles {
             fragment_start = fragment_end;
         }
         for diagnostic in points {
+            let x = self
+                .directional_layout()
+                .map_or(fragment_origin.x, |geometry| {
+                    line_x + geometry.x_for_index(diagnostic.column as usize, CaretEdge::Leading)
+                });
             underlines.push(DiagnosticUnderline::point(
                 diagnostic,
-                fragment_origin + point(Pixels::ZERO, end_underline_offset),
+                point(x, fragment_origin.y + end_underline_offset),
                 layout.position_map.em_advance,
                 window,
             ));
@@ -8247,7 +8477,11 @@ impl LineWithInvisibles {
                 line_y,
             );
 
-        for fragment in &self.fragments {
+        let line_x = fragment_origin.x;
+        for (ix, fragment) in self.fragments.iter().enumerate() {
+            if let Some(x) = self.directional_fragment_xs.get(ix) {
+                fragment_origin.x = line_x + *x;
+            }
             match fragment {
                 LineFragment::Text(line) => {
                     line.paint_background(
@@ -8302,10 +8536,20 @@ impl LineWithInvisibles {
                 ),
             };
 
-            let token_x = self.x_for_index(token_offset);
-            // Center the marker inside the actual glyph's width so it lines up with
-            // proportional fonts instead of assuming a monospace `em_width` cell.
-            let glyph_width = (self.x_for_index(token_end_offset) - token_x).max(Pixels::ZERO);
+            // Center the marker inside its visual span, which can run right to left.
+            let (token_x, glyph_width) = if let Some(geometry) = self.directional_layout()
+                && let Some(span) = geometry
+                    .visual_ranges(token_offset..token_end_offset)
+                    .first()
+            {
+                (span.start, span.end - span.start)
+            } else {
+                let x = self.x_for_index(token_offset);
+                (
+                    x,
+                    (self.x_for_index(token_end_offset) - x).max(Pixels::ZERO),
+                )
+            };
             let invisible_offset = (glyph_width - invisible_symbol.width).max(Pixels::ZERO) / 2.0;
             let origin = line_origin + point(token_x + invisible_offset, Pixels::ZERO);
 
@@ -8391,7 +8635,43 @@ impl LineWithInvisibles {
         }
     }
 
+    fn directional_layout(&self) -> Option<&DirectionalLineLayout> {
+        match self.fragments.first() {
+            Some(LineFragment::Text(line)) => line.directional_layout(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn caret_x_for_goal(
+        &self,
+        index: usize,
+        edge: Option<CaretEdge>,
+        goal_x: Option<Pixels>,
+        rtl: bool,
+    ) -> Pixels {
+        let Some(geometry) = self.directional_layout() else {
+            return self.x_for_index(index);
+        };
+        let edge = edge.or_else(|| {
+            goal_x.map(|x| geometry.edge_nearest_x(index, if rtl { x + self.width } else { x }))
+        });
+        geometry.x_for_index(index, edge.unwrap_or(CaretEdge::Leading))
+    }
+
+    pub(crate) fn visual_ranges(&self, range: Range<usize>) -> Vec<Range<Pixels>> {
+        if let Some(layout) = self.directional_layout() {
+            layout.visual_ranges(range)
+        } else if range.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.x_for_index(range.start)..self.x_for_index(range.end)]
+        }
+    }
+
     pub fn x_for_index(&self, index: usize) -> Pixels {
+        if let Some(layout) = self.directional_layout() {
+            return layout.x_for_index(index, CaretEdge::Leading);
+        }
         let mut fragment_start_x = Pixels::ZERO;
         let mut fragment_start_index = 0;
 
@@ -8421,6 +8701,9 @@ impl LineWithInvisibles {
     }
 
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
+        if let Some(layout) = self.directional_layout() {
+            return Some(layout.caret_for_x(x).index);
+        }
         let mut fragment_start_x = Pixels::ZERO;
         let mut fragment_start_index = 0;
 
@@ -8459,6 +8742,20 @@ impl LineWithInvisibles {
     }
 
     pub fn font_at(&self, index: usize) -> Option<(FontId, Pixels)> {
+        if let Some(geometry) = self.directional_layout()
+            && let Some(LineFragment::Text(line)) = self.fragments.first()
+        {
+            if index >= self.len {
+                return None;
+            }
+            let (_, font) = geometry
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.index, run.font_id)))
+                .filter(|(glyph_index, _)| *glyph_index <= index)
+                .max_by_key(|(glyph_index, _)| *glyph_index)?;
+            return Some((font, line.font_size_at(index)));
+        }
         let mut fragment_start_index = 0;
 
         for fragment in &self.fragments {
@@ -8742,6 +9039,8 @@ impl Element for EditorElement {
                     let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
                     let glyph_grid_cell = size(em_advance, line_height);
 
+                    let rtl = snapshot.is_right_to_left();
+                    let horizontal_sign = if rtl { -1. } else { 1. };
                     let mut gutter_dimensions =
                         snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
                     let padding = if self.editor.read(cx).mode.is_full() {
@@ -8813,17 +9112,25 @@ impl Element for EditorElement {
                     });
 
                     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                    let gutter_hitbox = window.insert_hitbox(
-                        gutter_bounds(bounds, gutter_dimensions),
-                        HitboxBehavior::Normal,
-                    );
+                    let mut gutter = gutter_bounds(bounds, gutter_dimensions);
+                    if rtl {
+                        gutter.origin.x = bounds.right() - gutter.size.width;
+                    }
+                    let gutter_hitbox = window.insert_hitbox(gutter, HitboxBehavior::Normal);
+                    let text_origin = if rtl {
+                        bounds.origin
+                    } else {
+                        gutter_hitbox.top_right()
+                    };
                     let text_hitbox = window.insert_hitbox(
-                        Bounds {
-                            origin: gutter_hitbox.top_right(),
-                            size: size(text_width, bounds.size.height),
-                        },
+                        Bounds::new(text_origin, size(text_width, bounds.size.height)),
                         HitboxBehavior::Normal,
                     );
+                    let content_width = if rtl {
+                        editor_width.max(Pixels::ZERO)
+                    } else {
+                        text_width
+                    };
 
                     // Offset the content_bounds from the text_bounds by the gutter margin (which
                     // is roughly half a character wide) to make hit testing work more like how we want.
@@ -9409,12 +9716,13 @@ impl Element for EditorElement {
                     let end_buffer_row = MultiBufferRow(end_anchor.to_point(&buffer).row);
 
                     let preliminary_scroll_pixel_position = point(
-                        scroll_position.x * f64::from(em_layout_width),
+                        horizontal_sign * scroll_position.x * f64::from(em_layout_width),
                         scroll_position.y * f64::from(line_height),
                     );
                     let indent_guides = self.layout_indent_guides(
                         content_origin,
                         text_hitbox.origin,
+                        content_width,
                         start_buffer_row..end_buffer_row,
                         preliminary_scroll_pixel_position,
                         line_height,
@@ -9539,7 +9847,7 @@ impl Element for EditorElement {
                     }
 
                     let scroll_pixel_position = point(
-                        scroll_position.x * f64::from(em_layout_width),
+                        horizontal_sign * scroll_position.x * f64::from(em_layout_width),
                         scroll_position.y * f64::from(line_height),
                     );
                     let sticky_headers = if !is_minimap
@@ -9570,6 +9878,7 @@ impl Element for EditorElement {
                             self.layout_indent_guides(
                                 content_origin,
                                 text_hitbox.origin,
+                                content_width,
                                 start_buffer_row..end_buffer_row,
                                 scroll_pixel_position,
                                 line_height,
@@ -9713,7 +10022,7 @@ impl Element for EditorElement {
                         scroll_position,
                         scroll_pixel_position,
                         content_origin,
-                        text_hitbox.size.width,
+                        content_width,
                         window,
                         cx,
                     );
@@ -9757,6 +10066,7 @@ impl Element for EditorElement {
                         &line_layouts,
                         &text_hitbox,
                         content_origin,
+                        content_width,
                         scroll_position,
                         scroll_pixel_position,
                         line_height,
@@ -9805,11 +10115,15 @@ impl Element for EditorElement {
                     let effective_editor_width =
                         frozen_scroll_state.map_or(editor_width, |settled| settled.editor_width);
 
+                    let mut thumb_position = scroll_position;
+                    if rtl {
+                        thumb_position.x = (scroll_max.x - scroll_position.x).max(0.);
+                    }
                     let scrollbars_layout = self.layout_scrollbars(
                         &snapshot,
                         &effective_scrollbar_layout_information,
                         content_offset,
-                        scroll_position,
+                        thumb_position,
                         non_visible_cursors,
                         right_margin,
                         effective_editor_width,
@@ -10154,7 +10468,7 @@ impl Element for EditorElement {
                         em_layout_width,
                         snapshot,
                         text_align: self.style.text.text_align,
-                        content_width: text_hitbox.size.width,
+                        content_width,
                         content_origin,
                         gutter_hitbox: gutter_hitbox.clone(),
                         text_hitbox: text_hitbox.clone(),
@@ -10222,7 +10536,7 @@ impl Element for EditorElement {
                         sticky_headers,
                         expand_toggles,
                         text_align: self.style.text.text_align,
-                        content_width: text_hitbox.size.width,
+                        content_width,
                     }
                 })
             })
@@ -10934,6 +11248,7 @@ pub struct PointForPosition {
     pub nearest_valid: DisplayPoint,
     pub exact_unclipped: DisplayPoint,
     pub column_overshoot_after_line_end: u32,
+    pub(crate) caret_edge: Option<CaretEdge>,
 }
 
 impl PointForPosition {
@@ -10985,12 +11300,16 @@ impl PositionMap {
         let row = ((position.y / self.line_height) as f64 + self.scroll_position.y) as u32;
         let line_index = row.checked_sub(self.visible_row_range.start.0)?;
         let line = self.line_layouts.get(line_index as usize)?;
-        let x = position.x + (self.scroll_position.x as f32 * self.em_layout_width)
+        let x = position.x + Pixels::from(self.scroll_pixel_position.x)
             - line.alignment_offset(self.text_align, self.content_width);
         if x < Pixels::ZERO {
             return None;
         }
-        let glyph = DisplayPoint::new(DisplayRow(row), line.index_for_x(x)? as u32);
+        let cluster = match line.directional_layout() {
+            Some(geometry) => geometry.index_for_x(x),
+            None => line.index_for_x(x),
+        }?;
+        let glyph = DisplayPoint::new(DisplayRow(row), cluster as u32);
         self.snapshot.inlay_hint_at(glyph).map(|_| glyph)
     }
 
@@ -10999,22 +11318,38 @@ impl PositionMap {
         let scroll_position = self.scroll_position;
         let position = position - text_bounds.origin;
         let y = position.y.max(px(0.)).min(self.size.height);
-        let x = position.x + (scroll_position.x as f32 * self.em_layout_width);
+        let x = position.x + Pixels::from(self.scroll_pixel_position.x);
         let row = ((y / self.line_height) as f64 + scroll_position.y) as u32;
 
-        let (column, x_overshoot_after_line_end) = if let Some(line_index) =
+        let (column, x_overshoot_after_line_end, caret_edge) = if let Some(line_index) =
             row.checked_sub(self.visible_row_range.start.0)
             && let Some(line) = self.line_layouts.get(line_index as usize)
         {
             let alignment_offset = line.alignment_offset(self.text_align, self.content_width);
-            let x_relative_to_text = x - alignment_offset;
-            if let Some(ix) = line.index_for_x(x_relative_to_text) {
-                (ix as u32, px(0.))
+            let x_relative_to_text = x - alignment_offset - self.directional_hit_padding();
+            if let Some(geometry) = line.directional_layout() {
+                let overshoot = if self.snapshot.is_right_to_left() {
+                    -x_relative_to_text
+                } else {
+                    x_relative_to_text - line.width
+                };
+                if overshoot > Pixels::ZERO {
+                    (line.len as u32, overshoot, Some(CaretEdge::Trailing))
+                } else {
+                    let caret = geometry.caret_for_x(x_relative_to_text);
+                    (caret.index as u32, Pixels::ZERO, Some(caret.edge))
+                }
+            } else if let Some(ix) = line.index_for_x(x_relative_to_text) {
+                (ix as u32, Pixels::ZERO, None)
             } else {
-                (line.len as u32, px(0.).max(x_relative_to_text - line.width))
+                (
+                    line.len as u32,
+                    Pixels::ZERO.max(x_relative_to_text - line.width),
+                    None,
+                )
             }
         } else {
-            (0, x)
+            (0, x, None)
         };
 
         let mut exact_unclipped = DisplayPoint::new(DisplayRow(row), column);
@@ -11040,6 +11375,39 @@ impl PositionMap {
             nearest_valid,
             exact_unclipped,
             column_overshoot_after_line_end,
+            caret_edge,
+        }
+    }
+
+    pub(crate) fn directional_caret_bounds(
+        &self,
+        display_point: DisplayPoint,
+        edge: Option<CaretEdge>,
+        goal_x: Option<Pixels>,
+        em_width: Pixels,
+    ) -> Option<Bounds<Pixels>> {
+        let row = display_point.row();
+        let row_index = row.0.checked_sub(self.visible_row_range.start.0)? as usize;
+        let line = self.line_layouts.get(row_index)?;
+        line.directional_layout()?;
+        let x = self.content_origin.x + line.alignment_offset(self.text_align, self.content_width)
+            - Pixels::from(self.scroll_pixel_position.x)
+            + line.caret_x_for_goal(
+                display_point.column() as usize,
+                edge,
+                goal_x,
+                self.snapshot.is_right_to_left(),
+            );
+        let y = self.content_origin.y
+            + self.line_height * (row.as_f64() - self.scroll_position.y) as f32;
+        Some(Bounds::new(point(x, y), size(em_width, self.line_height)))
+    }
+
+    fn directional_hit_padding(&self) -> Pixels {
+        if self.snapshot.text_direction.is_some() {
+            self.content_origin.x - self.text_hitbox.left()
+        } else {
+            Pixels::ZERO
         }
     }
 
@@ -11050,12 +11418,11 @@ impl PositionMap {
         line: &LineWithInvisibles,
     ) -> PointForPosition {
         let text_bounds = self.text_hitbox.bounds;
-        let scroll_position = self.scroll_position;
         let position = position - text_bounds.origin;
-        let x = position.x + (scroll_position.x as f32 * self.em_layout_width);
+        let x = position.x + Pixels::from(self.scroll_pixel_position.x);
 
         let alignment_offset = line.alignment_offset(self.text_align, self.content_width);
-        let x_relative_to_text = x - alignment_offset;
+        let x_relative_to_text = x - alignment_offset - self.directional_hit_padding();
         let (column, x_overshoot_after_line_end) =
             if let Some(ix) = line.index_for_x(x_relative_to_text) {
                 (ix as u32, px(0.))
@@ -11086,6 +11453,9 @@ impl PositionMap {
             nearest_valid,
             exact_unclipped,
             column_overshoot_after_line_end,
+            caret_edge: line
+                .directional_layout()
+                .map(|line| line.caret_for_x(x_relative_to_text).edge),
         }
     }
 }
@@ -11126,6 +11496,7 @@ pub fn layout_line(
         text_width,
         is_row_soft_wrapped,
         &[],
+        snapshot.text_direction,
         window,
         cx,
     )
@@ -13493,6 +13864,7 @@ mod tests {
                     px(500.),
                     |_| false,
                     &[],
+                    None,
                     window,
                     cx,
                 );
@@ -13762,6 +14134,7 @@ mod tests {
             };
 
             let spanning_selection = SelectionLayout {
+                goal_x: None,
                 id: 0,
                 head: DisplayPoint::new(DisplayRow(3), 7),
                 cursor_shape: CursorShape::Bar,
@@ -13812,6 +14185,7 @@ mod tests {
             };
 
             let selection = SelectionLayout {
+                goal_x: None,
                 id: 0,
                 head: DisplayPoint::new(DisplayRow(2), 0),
                 cursor_shape: CursorShape::Bar,
@@ -14127,6 +14501,7 @@ mod tests {
     fn test_point_diagnostic_admission_preserves_covered_column() {
         let mut line = LineWithInvisibles {
             fragments: SmallVec::new(),
+            directional_fragment_xs: SmallVec::new(),
             invisibles: Vec::new(),
             pixel_tabs: Vec::new(),
             diagnostic_underline_severity_ranges: vec![(0..1, ERROR)],

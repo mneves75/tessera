@@ -38,6 +38,8 @@ pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_VIEW_DOC_MAP",
     "IDM_VIEW_GOTO_ANOTHER_VIEW",
     "IDM_VIEW_CLONE_TO_ANOTHER_VIEW",
+    "IDM_EDIT_RTL",
+    "IDM_EDIT_LTR",
 ];
 
 /// The commands here whose handler reaches past the editor: a browser, and the file's dates on disk (Summary), a folder's listing (Folder as Workspace) and the `.workspace` files (Project Panels) (ADR 0021; `tessera-cli
@@ -66,6 +68,9 @@ pub(crate) fn run(
         "IDM_VIEW_SUMMARY" => return summary(workspace, window, cx),
         "IDM_VIEW_GOTO_ANOTHER_VIEW" => return to_other_view(false, workspace, window, cx),
         "IDM_VIEW_CLONE_TO_ANOTHER_VIEW" => return to_other_view(true, workspace, window, cx),
+        "IDM_EDIT_RTL" | "IDM_EDIT_LTR" => {
+            set_text_direction(name == "IDM_EDIT_RTL", workspace, cx);
+        }
         // NppCommands.cpp:1288-1303
         "IDM_VIEW_FUNC_LIST" => crate::panels::toggle::<FunctionListPanel>(workspace, window, cx),
         // NppCommands.cpp:1146-1166
@@ -81,6 +86,27 @@ pub(crate) fn run(
         _ => perform(name, workspace, window, cx),
     }
     super::done()
+}
+
+/// NppCommands.cpp:4096–4116 changes direction for the active document's views.
+fn set_text_direction(rtl: bool, workspace: &Workspace, cx: &mut App) {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return;
+    };
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return;
+    };
+    let Some(documents) = crate::documents::global(cx) else {
+        return;
+    };
+    let id = buffer.entity_id();
+    match documents.rtl(id) {
+        Some(current) if current == rtl => crate::find_window::beep(cx),
+        Some(_) => {
+            let _ = documents.set_rtl(id, rtl, cx);
+        }
+        None => {}
+    }
 }
 
 /// The clones still making a workspace's sub view (`split_and_clone` adds the pane only once the

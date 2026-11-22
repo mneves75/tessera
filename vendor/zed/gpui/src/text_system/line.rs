@@ -1,7 +1,8 @@
 use crate::{
-    App, Bounds, DevicePixels, Half, Hsla, LineLayout, Pixels, Point, RenderGlyphParams, Result,
-    ShapedRun, SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window,
-    WrapBoundary, WrappedLineLayout, black, fill, point, px, size, underline_y_offset,
+    App, Bounds, CaretEdge, DevicePixels, DirectionalLineLayout, Half, Hsla, LineLayout, Pixels,
+    Point, RenderGlyphParams, Result, ShapedRun, SharedString, StrikethroughStyle, TextAlign,
+    TextRun, UnderlineStyle, Window, WrapBoundary, WrappedLineLayout, black, fill, point, px, size,
+    underline_y_offset,
 };
 use derive_more::{Deref, DerefMut};
 use smallvec::SmallVec;
@@ -48,6 +49,7 @@ pub struct ShapedLine {
     pub text: SharedString,
     pub(crate) decoration_runs: SmallVec<[DecorationRun; 32]>,
     pub(crate) font_sizes: Option<FontSizeSpans>,
+    pub(crate) directional_layout: Option<Arc<DirectionalLineLayout>>,
 }
 
 #[derive(Clone, Debug)]
@@ -95,6 +97,35 @@ fn run_font_size(font_sizes: Option<&FontSizeSpans>, run: &ShapedRun, base: Pixe
 }
 
 impl ShapedLine {
+    /// The native visual geometry of a line shaped with an explicit base direction.
+    pub fn directional_layout(&self) -> Option<&DirectionalLineLayout> {
+        self.directional_layout.as_deref()
+    }
+
+    /// The logical index of the character under x.
+    pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
+        match self.directional_layout() {
+            Some(layout) => layout.index_for_x(x),
+            None => self.layout.index_for_x(x),
+        }
+    }
+
+    /// The nearest caret's logical byte index. For affinity use the directional layout directly.
+    pub fn closest_index_for_x(&self, x: Pixels) -> usize {
+        match self.directional_layout() {
+            Some(layout) => layout.caret_for_x(x).index,
+            None => self.layout.closest_index_for_x(x),
+        }
+    }
+
+    /// The caret position at a byte index, using the following character's edge when ambiguous.
+    pub fn x_for_index(&self, index: usize) -> Pixels {
+        match self.directional_layout() {
+            Some(layout) => layout.x_for_index(index, CaretEdge::Leading),
+            None => self.layout.x_for_index(index),
+        }
+    }
+
     /// The size used to draw the text at a logical byte offset.
     pub fn font_size_at(&self, index: usize) -> Pixels {
         font_size_at(self.font_sizes.as_ref(), index, self.font_size)
@@ -102,6 +133,10 @@ impl ShapedLine {
 
     /// Returns a forward-only cursor for this shaped line.
     pub fn cursor(&self) -> ShapedLineCursor<'_> {
+        debug_assert!(
+            self.directional_layout.is_none(),
+            "wrap before shaping directional text"
+        );
         assert_eq!(
             self.len(),
             self.text.len(),
@@ -141,14 +176,24 @@ impl ShapedLine {
 
     /// Give a line containing only the spaces of one tab its measured advance.
     pub fn with_tab_width(mut self, width: Pixels) -> Self {
+        debug_assert!(
+            self.directional_layout.is_none(),
+            "map tabs before shaping directional text"
+        );
         self.layout = Arc::new(self.layout.with_tab_width(width));
+        self.directional_layout = None;
         self
     }
 
     /// Override the len, useful if you're rendering text a
     /// as text b (e.g. rendering invisibles).
     pub fn with_len(mut self, len: usize) -> Self {
+        debug_assert!(
+            self.directional_layout.is_none(),
+            "map replacement text before shaping"
+        );
         self.layout = Arc::new(self.layout.with_len(len));
+        self.directional_layout = None;
         self
     }
 
@@ -190,6 +235,18 @@ impl ShapedLine {
             &mut Window,
         ),
     ) -> Result<()> {
+        if let Some(layout) = self.directional_layout() {
+            return self.paint_directional(
+                layout,
+                origin,
+                line_height,
+                align,
+                align_width,
+                window,
+                cx,
+                &mut paint_underline,
+            );
+        }
         paint_line(
             origin,
             &self.layout,
@@ -215,6 +272,26 @@ impl ShapedLine {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<()> {
+        if let Some(layout) = self.directional_layout() {
+            let origin = directional_origin(layout, origin, align, align_width);
+            let bounds = Bounds::new(origin, size(layout.width, line_height));
+            window.paint_layer(bounds, |window| {
+                for (bytes, style) in self.directional_decorations() {
+                    if let Some(color) = style.background_color {
+                        for span in layout.visual_ranges(bytes) {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    origin + point(span.start, px(0.)),
+                                    size(span.end - span.start, line_height),
+                                ),
+                                color,
+                            ));
+                        }
+                    }
+                }
+            });
+            return Ok(());
+        }
         paint_line_background(
             origin,
             &self.layout,
@@ -231,6 +308,98 @@ impl ShapedLine {
         Ok(())
     }
 
+    fn directional_decorations(&self) -> impl Iterator<Item = (Range<usize>, &DecorationRun)> {
+        self.decoration_runs.iter().scan(0, |start, style| {
+            let end = *start + style.len as usize;
+            let bytes = *start..end;
+            *start = end;
+            Some((bytes, style))
+        })
+    }
+
+    fn paint_directional(
+        &self,
+        layout: &DirectionalLineLayout,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        align: TextAlign,
+        align_width: Option<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        paint_underline: &mut dyn FnMut(
+            Range<usize>,
+            Point<Pixels>,
+            Pixels,
+            &UnderlineStyle,
+            &mut Window,
+        ),
+    ) -> Result<()> {
+        let origin = directional_origin(layout, origin, align, align_width);
+        let bounds = Bounds::new(origin, size(layout.width, line_height));
+        let baseline = (line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
+        let styles = self
+            .directional_decorations()
+            .collect::<SmallVec<[_; 32]>>();
+        let text_system = cx.text_system().clone();
+        window.paint_layer(bounds, |window| {
+            for run in &layout.runs {
+                let font_size = run_font_size(self.font_sizes.as_ref(), run, layout.font_size);
+                let glyph_size = text_system.bounding_box(run.font_id, font_size).size;
+                for glyph in &run.glyphs {
+                    let position = origin + point(glyph.position.x, px(0.));
+                    if !Bounds::new(position, glyph_size).intersects(&window.content_mask().bounds)
+                    {
+                        continue;
+                    }
+                    let position = position + point(px(0.), baseline + glyph.position.y);
+                    if glyph.is_emoji {
+                        window.paint_emoji(position, run.font_id, glyph.id, font_size)?;
+                    } else {
+                        let index = styles.partition_point(|(bytes, _)| bytes.end <= glyph.index);
+                        let color = styles
+                            .get(index)
+                            .map_or_else(black, |(_, style)| style.color);
+                        window.paint_glyph(position, run.font_id, glyph.id, font_size, color)?;
+                    }
+                }
+            }
+            let underline_y = underline_y_offset(line_height, layout.ascent, layout.descent);
+            for (bytes, style) in styles {
+                if style.underline.is_none() && style.strikethrough.is_none() {
+                    continue;
+                }
+                for span in layout.visual_ranges(bytes.clone()) {
+                    let width = span.end - span.start;
+                    if let Some(underline) = &style.underline {
+                        let underline = UnderlineStyle {
+                            color: Some(underline.color.unwrap_or(style.color)),
+                            ..*underline
+                        };
+                        paint_underline(
+                            bytes.clone(),
+                            origin + point(span.start, underline_y),
+                            width,
+                            &underline,
+                            window,
+                        );
+                    }
+                    if let Some(strike) = &style.strikethrough {
+                        let strike = StrikethroughStyle {
+                            color: Some(strike.color.unwrap_or(style.color)),
+                            ..*strike
+                        };
+                        window.paint_strikethrough(
+                            origin + point(span.start, baseline - layout.ascent / 2.),
+                            width,
+                            &strike,
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Split this shaped line at a byte index, returning `(prefix, suffix)`.
     ///
     /// - `prefix` contains glyphs for bytes `[0, byte_index)` with original positions.
@@ -241,6 +410,10 @@ impl ShapedLine {
     ///   split into two with adjusted lengths.
     /// - `font_size`, `ascent`, and `descent` are copied to both halves.
     pub fn split_at(&self, byte_index: usize) -> (ShapedLine, ShapedLine) {
+        debug_assert!(
+            self.directional_layout.is_none(),
+            "wrap before shaping directional text"
+        );
         let (left_layout, right_layout) = self.layout.split_at(byte_index);
 
         // Partition decoration runs. A run straddling the boundary is split into two.
@@ -295,6 +468,7 @@ impl ShapedLine {
             text: left_text,
             decoration_runs: left_decorations,
             font_sizes: self.font_sizes.clone(),
+            directional_layout: None,
         };
 
         let right = ShapedLine {
@@ -305,6 +479,7 @@ impl ShapedLine {
                 .font_sizes
                 .as_ref()
                 .map(|sizes| sizes.shifted(byte_index)),
+            directional_layout: None,
         };
 
         (left, right)
@@ -430,6 +605,7 @@ impl<'a> ShapedLineCursor<'a> {
                 .font_sizes
                 .as_ref()
                 .map(|sizes| sizes.shifted(previous_index)),
+            directional_layout: None,
         }
     }
 
@@ -1051,6 +1227,25 @@ fn line_paint_bounds(
     bounds
 }
 
+fn directional_origin(
+    layout: &LineLayout,
+    origin: Point<Pixels>,
+    align: TextAlign,
+    align_width: Option<Pixels>,
+) -> Point<Pixels> {
+    point(
+        aligned_origin_x(
+            origin,
+            align_width.unwrap_or(layout.width),
+            px(0.),
+            &align,
+            layout,
+            None,
+        ),
+        origin.y,
+    )
+}
+
 fn aligned_origin_x(
     origin: Point<Pixels>,
     align_width: Pixels,
@@ -1116,6 +1311,7 @@ mod tests {
             text: SharedString::new(text),
             decoration_runs: SmallVec::from(decorations.to_vec()),
             font_sizes: None,
+            directional_layout: None,
         }
     }
 
@@ -1608,6 +1804,7 @@ mod tests {
             text: "abcdef".into(),
             decoration_runs: SmallVec::new(),
             font_sizes: None,
+            directional_layout: None,
         };
 
         // First split at byte 2 — mid-run in run A
@@ -1849,6 +2046,7 @@ mod tests {
             text: "a😀bcdef".into(),
             decoration_runs: SmallVec::new(),
             font_sizes: None,
+            directional_layout: None,
         };
         let mut cursor = line.cursor();
         let first = cursor.take_until(5);

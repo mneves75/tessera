@@ -11,7 +11,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::sys::{self, Fd, check};
-use crate::{FileBinding, FilePermissions, NodeIdentity, OpenedFolder, SaveError, Seams};
+use crate::{
+    FileBinding, FilePermissions, FileRevision, NodeIdentity, OpenedFolder, SaveError, Seams,
+};
 
 /// The folder an entry is in, reached from an allowed root through descriptors only, and the
 /// entry's final name there.
@@ -157,6 +159,7 @@ impl Within {
                 file: NodeIdentity::of(&info),
                 name: self.0.name.clone(),
                 permissions: FilePermissions::of(&info),
+                revision: FileRevision::of(&info),
             }),
         }
     }
@@ -173,6 +176,7 @@ impl Within {
             &self.0,
             bytes,
             binding,
+            None,
             None,
             &mut Seams::default(),
         )

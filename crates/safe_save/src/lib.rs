@@ -72,6 +72,41 @@ impl FilePermissions {
     }
 }
 
+/// The last-write time of one observed file with the file system's full precision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRevision {
+    seconds: libc::time_t,
+    nanoseconds: libc::c_long,
+}
+
+impl FileRevision {
+    fn of(info: &libc::stat) -> Self {
+        Self {
+            seconds: info.st_mtime,
+            nanoseconds: info.st_mtime_nsec,
+        }
+    }
+
+    /// The accepted modification time, if the fields form a representable system timestamp.
+    pub fn system_time(self) -> Option<std::time::SystemTime> {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let nanos = u32::try_from(self.nanoseconds).ok()?;
+        if nanos >= 1_000_000_000 {
+            return None;
+        }
+        let seconds = self.seconds.unsigned_abs();
+        if self.seconds < 0 {
+            // A timespec adds its fractional part to the signed whole second.
+            let distance =
+                Duration::from_secs(seconds).checked_sub(Duration::from_nanos(u64::from(nanos)))?;
+            UNIX_EPOCH.checked_sub(distance)
+        } else {
+            UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
+        }
+    }
+}
+
 /// The file a save is bound to (VIEW-EXT-1's safety addition; hardening K7, K7.1, K7.2, K8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileBinding {
@@ -93,10 +128,19 @@ pub enum FileBinding {
         file: NodeIdentity,
         name: OsString,
         permissions: FilePermissions,
+        revision: FileRevision,
     },
 }
 
 impl FileBinding {
+    /// The modification time accepted for this binding.
+    pub fn revision(&self) -> Option<FileRevision> {
+        match self {
+            Self::File { revision, .. } => Some(*revision),
+            _ => None,
+        }
+    }
+
     fn folder(&self) -> Option<NodeIdentity> {
         match self {
             FileBinding::Unknown => None,
@@ -126,6 +170,7 @@ impl FileBinding {
                 file: NodeIdentity::of(&info),
                 name: folder.name,
                 permissions: FilePermissions::of(&info),
+                revision: FileRevision::of(&info),
             }),
         }
     }
@@ -180,6 +225,9 @@ pub enum SaveError {
     /// (VIEW-EXT-1's safety addition, hardening K7): nothing was written.
     #[error("“{}” was replaced on disk after it was opened. It was not saved.", path.display())]
     FileChangedOnDisk { path: PathBuf },
+    /// An existing file changed in place after the revision approved for this save.
+    #[error("“{}” was modified on disk. It was not saved. Save again to review the current revision.", path.display())]
+    FileModifiedOnDisk { path: PathBuf },
     /// The path changed twice during the save, and undoing the swap took out a file that is not the
     /// save's own. Nothing was written to the path; that file is kept at `kept_at`, inside the
     /// staging directory, for the user to recover (hardening K7.1).
@@ -547,7 +595,15 @@ impl Folder {
         let folder = self
             .opened(name)
             .map_err(|code| write_failed(&path, code))?;
-        write_into(&path, &folder, bytes, binding, None, &mut Seams::default())
+        write_into(
+            &path,
+            &folder,
+            bytes,
+            binding,
+            None,
+            None,
+            &mut Seams::default(),
+        )
     }
 
     fn in_place(&self) -> bool {
@@ -664,6 +720,7 @@ fn read_in(
             file: NodeIdentity::of(&info),
             name: folder.name,
             permissions: FilePermissions::of(&info),
+            revision: FileRevision::of(&info),
         },
         file,
     ))
@@ -696,6 +753,17 @@ pub fn write_atomically(
     binding: &FileBinding,
 ) -> Result<FileBinding, SaveError> {
     write_atomically_with(path, bytes, binding, &mut Seams::default())
+}
+
+/// The bound document writer, optionally refusing an in-place change to the file it replaces.
+/// A revision check adds to the identity checks rather than authorizing another file.
+pub fn write_atomically_checking_revision(
+    path: &Path,
+    bytes: &[u8],
+    binding: &FileBinding,
+    revision: Option<FileRevision>,
+) -> Result<FileBinding, SaveError> {
+    resolve_and_write(path, bytes, binding, None, revision, &mut Seams::default())
 }
 
 /// FILE-BACKUP-1's copy: the file at `source`, read bound as [`read_bound`] reads it, written to
@@ -731,7 +799,7 @@ pub(crate) fn copy_bound_with(
         failure,
         &mut Seams::default(),
     )?;
-    resolve_and_write(target, &bytes, binding, Some(&file), seams)
+    resolve_and_write(target, &bytes, binding, Some(&file), None, seams)
 }
 
 pub(crate) fn write_atomically_with(
@@ -740,7 +808,7 @@ pub(crate) fn write_atomically_with(
     binding: &FileBinding,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
-    resolve_and_write(path, bytes, binding, None, seams)
+    resolve_and_write(path, bytes, binding, None, None, seams)
 }
 
 fn resolve_and_write(
@@ -748,6 +816,7 @@ fn resolve_and_write(
     bytes: &[u8],
     binding: &FileBinding,
     like: Option<&Fd>,
+    revision: Option<FileRevision>,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
     seams
@@ -764,7 +833,7 @@ fn resolve_and_write(
             write_failed(path, code)
         }
     })?;
-    write_into(path, &folder, bytes, binding, like, seams)
+    write_into(path, &folder, bytes, binding, like, revision, seams)
 }
 
 /// The writer from the opened folder on: `folder` is where `path`'s final name is, opened by
@@ -777,9 +846,13 @@ fn write_into(
     bytes: &[u8],
     binding: &FileBinding,
     like: Option<&Fd>,
+    revision: Option<FileRevision>,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
     let changed = || SaveError::FileChangedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let modified = || SaveError::FileModifiedOnDisk {
         path: path.to_path_buf(),
     };
     let failure = |code| write_failed(path, code);
@@ -823,6 +896,13 @@ fn write_into(
         }
         _ => return Err(changed()),
     };
+    if let Some(revision) = revision
+        && original
+            .as_ref()
+            .is_none_or(|(_, info)| FileRevision::of(info) != revision)
+    {
+        return Err(modified());
+    }
 
     if let Some((_, info)) = &original {
         // A directory would be swapped for the file and lost; nothing else is a document either.
@@ -914,6 +994,15 @@ fn write_into(
 
     let doc = c"doc";
     let stage_fd = stage.fd.raw();
+    // Detect an in-place change while staging. The swap checks the entry again after moving it.
+    if let Some(revision) = revision
+        && let Some((descriptor, _)) = &original
+        && FileRevision::of(&sys::fstat(descriptor.raw()).map_err(failure)?) != revision
+    {
+        return Err(modified());
+    }
+    // A later edit to the published entry must not advance the saved revision.
+    let written_revision = FileRevision::of(&sys::fstat(staged.raw()).map_err(failure)?);
     // The swap step's errno: the hook's stand-in when it returns one, the system call's otherwise;
     // ENOTSUP, without the call, on a volume that ignores ownership.
     let rename = |flags: libc::c_uint, seams: &mut Seams<'_>| -> c_int {
@@ -928,13 +1017,14 @@ fn write_into(
     // A volume without the swap: the name is checked once more through the folder's descriptor,
     // then renamed over. The window between the two calls is the one VIEW-EXT-1's limits name.
     let checked_rename = || -> Result<(), SaveError> {
-        let unchanged = match (sys::lstat_at(folder.fd.raw(), &name), expected) {
-            (Ok(info), Some(expected)) => NodeIdentity::of(&info) == expected,
-            (Err(libc::ENOENT), None) => true,
-            _ => false,
-        };
-        if !unchanged {
-            return Err(changed());
+        match (sys::lstat_at(folder.fd.raw(), &name), expected) {
+            (Ok(info), Some(expected)) if NodeIdentity::of(&info) == expected => {
+                if revision.is_some_and(|expected| FileRevision::of(&info) != expected) {
+                    return Err(modified());
+                }
+            }
+            (Err(libc::ENOENT), None) => {}
+            _ => return Err(changed()),
         }
         // SAFETY: the stage's and the folder's descriptors stay open while this closure runs,
         // both borrowed from values that outlive it; `doc` is static and `name` outlives the
@@ -946,15 +1036,22 @@ fn write_into(
     if let Some(expected) = expected {
         match rename(libc::RENAME_SWAP, seams) {
             0 => {
-                if identity_at(stage_fd, doc) != Some(expected) {
-                    // Not the bound file: put it back. The undo exchanges whatever is at the name by
-                    // then, so only the save's own file coming back proves it worked (K7.1, F3).
+                let replaced = sys::lstat_at(stage_fd, doc).ok();
+                let problem = match replaced {
+                    Some(info) if NodeIdentity::of(&info) == expected => revision
+                        .filter(|revision| FileRevision::of(&info) != *revision)
+                        .map(|_| modified()),
+                    _ => Some(changed()),
+                };
+                if let Some(problem) = problem {
+                    // Put back the unapproved entry. Only the save's own file coming back
+                    // proves that the undo exchanged the expected entries (K7.1, F3).
                     seams.at(Step::Undoing).map_err(failure)?;
                     let undone =
                         sys::renameatx(stage_fd, doc, folder.fd.raw(), &name, libc::RENAME_SWAP)
                             == 0;
                     if undone && identity_at(stage_fd, doc) == Some(written) {
-                        return Err(changed());
+                        return Err(problem);
                     }
                     stage.keep = true;
                     return Err(SaveError::FileChangedOnDiskKeptAside {
@@ -975,13 +1072,14 @@ fn write_into(
             code => return Err(failure(code)),
         }
     }
-    let published = sys::fstat(staged.raw()).map_err(failure)?;
     seams.at(Step::Written).map_err(failure)?;
+    let published = sys::fstat(staged.raw()).map_err(failure)?;
     Ok(FileBinding::File {
         folder: folder.identity,
         file: NodeIdentity::of(&published),
         name: folder.name.clone(),
         permissions: FilePermissions::of(&published),
+        revision: written_revision,
     })
 }
 
@@ -1179,6 +1277,7 @@ pub fn rename_bound(
         folder: bound_folder,
         file: bound_file,
         permissions,
+        revision,
         ..
     } = binding
     else {
@@ -1229,6 +1328,7 @@ pub fn rename_bound(
             file: moved,
             name: target.name.clone(),
             permissions: permissions.clone(),
+            revision: *revision,
         }),
         None => Err(changed()),
         Some(_) => Err(

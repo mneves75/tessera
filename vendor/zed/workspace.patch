@@ -37,7 +37,6 @@ diff --git a/src/dock.rs b/src/dock.rs
  
      fn replay_pending_serialized_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 diff --git a/src/pane.rs b/src/pane.rs
-index 509a8e8f..ef792362 100644
 --- a/src/pane.rs
 +++ b/src/pane.rs
 @@ -408,6 +408,7 @@ pub struct Pane {
@@ -185,7 +184,98 @@ index 509a8e8f..ef792362 100644
      fn active_item_id(&self) -> EntityId {
          self.items[self.active_item_index].item_id()
      }
-@@ -2884,18 +2980,33 @@ impl Pane {
+@@ -2259,6 +2355,18 @@ impl Pane {
+         item: &dyn ItemHandle,
+         save_intent: SaveIntent,
+         cx: &mut AsyncWindowContext,
++    ) -> Result<bool> {
++        Self::save_item_with_conflict_check(project, pane, item, save_intent, true, cx).await
++    }
++
++    /// A document host with its own revision check can suppress the built-in disk question.
++    pub async fn save_item_with_conflict_check(
++        project: Entity<Project>,
++        pane: Entity<Pane>,
++        item: &dyn ItemHandle,
++        save_intent: SaveIntent,
++        check_disk_conflict: bool,
++        cx: &mut AsyncWindowContext,
+     ) -> Result<bool> {
+         const CONFLICT_MESSAGE: &str = "This file has changed on disk since you started editing it. Do you want to overwrite it?";
+ 
+@@ -2297,7 +2405,7 @@ impl Pane {
+             has_deleted_file,
+         ) = cx.update(|_window, cx| {
+             (
+-                item.has_conflict(cx),
++                check_disk_conflict && item.has_conflict(cx),
+                 item.is_dirty(cx),
+                 item.can_save(cx),
+                 item.can_save_as(cx),
+@@ -2485,10 +2593,20 @@ impl Pane {
+                         } else {
+                             DirectoryLister::Project(workspace.project().clone())
+                         };
+-                        workspace.prompt_for_new_path(lister, Some(suggested_name), window, cx)
++                        workspace.prompt_for_item_path(
++                            item,
++                            lister,
++                            Some(suggested_name),
++                            window,
++                            cx,
++                        )
+                     })
+                 })??;
+-                let Some(new_path) = new_path.await.ok().flatten().into_iter().flatten().next()
++                let Some(crate::ItemSavePath {
++                    path,
++                    prepare,
++                    format_after_save,
++                }) = new_path.await
+                 else {
+                     return Ok(false);
+                 };
+@@ -2496,7 +2614,7 @@ impl Pane {
+                 let project_path = pane.update(cx, |pane, cx| {
+                     pane.project
+                         .update(cx, |project, cx| {
+-                            project.find_or_create_worktree(new_path, true, cx)
++                            project.find_or_create_worktree(path, true, cx)
+                         })
+                         .ok()
+                 });
+@@ -2506,18 +2624,26 @@ impl Pane {
+                     let new_path = ProjectPath { worktree_id, path };
+ 
+                     pane.update_in(cx, |pane, window, cx| {
+-                        if let Some(item) = pane.item_for_path(new_path.clone(), cx) {
+-                            pane.remove_item(item.item_id(), false, false, window, cx);
++                        if pane.index_for_item(item).is_none() || !prepare(cx) {
++                            return None;
++                        }
++                        if let Some(other) = pane.item_for_path(new_path.clone(), cx)
++                            && other.item_id() != item.item_id()
++                        {
++                            pane.remove_item(other.item_id(), false, false, window, cx);
+                         }
+ 
+-                        item.save_as(project.clone(), new_path, window, cx)
++                        Some(item.save_as(project.clone(), new_path, window, cx))
+                     })?
+                 } else {
+                     return Ok(false);
+                 };
+ 
++                let Some(save_task) = save_task else {
++                    return Ok(false);
++                };
+                 save_task.await?;
+-                if should_format {
++                if should_format && (format_after_save || force_format) {
+                     pane.update_in(cx, |pane, window, cx| {
+                         pane.unpreview_item_if_preview(item.item_id());
+                         item.save(
+@@ -2884,18 +3010,33 @@ impl Pane {
              .map(|id| id == item.item_id())
              .unwrap_or(false);
  
@@ -231,7 +321,7 @@ index 509a8e8f..ef792362 100644
  
          let icon = self.tab_icon_element(item, is_active, window, cx);
  
-@@ -2939,7 +3050,32 @@ impl Pane {
+@@ -2939,7 +3080,32 @@ impl Pane {
          let has_file_icon = icon.is_some();
  
          let capability = item.capability(cx);
@@ -265,7 +355,7 @@ index 509a8e8f..ef792362 100644
              .position(if is_first_item {
                  TabPosition::First
              } else if is_last_item {
-@@ -2954,7 +3090,13 @@ impl Pane {
+@@ -2954,7 +3120,13 @@ impl Pane {
              .toggle_state(is_active)
              .on_click(cx.listener({
                  let item_handle = item.boxed_clone();
@@ -279,7 +369,7 @@ index 509a8e8f..ef792362 100644
                      if event.click_count() > 1 {
                          pane.unpreview_item_if_preview(item_id);
                          let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -2973,27 +3115,31 @@ impl Pane {
+@@ -2973,27 +3145,31 @@ impl Pane {
                      pane.activate_item(ix, true, true, window, cx)
                  }
              }))
@@ -328,7 +418,7 @@ index 509a8e8f..ef792362 100644
              .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
                  let mut styled_tab = tab
                      .bg(cx.theme().colors().drop_target_background)
-@@ -3032,6 +3178,72 @@ impl Pane {
+@@ -3032,6 +3208,72 @@ impl Pane {
              }))
              .start_slot::<Indicator>(indicator)
              .map(|this| {
@@ -401,7 +491,7 @@ index 509a8e8f..ef792362 100644
                  let end_slot_action: &'static dyn Action;
                  let end_slot_tooltip_text: &'static str;
                  let end_slot = if is_pinned {
-@@ -3053,6 +3265,11 @@ impl Pane {
+@@ -3053,6 +3295,11 @@ impl Pane {
                      end_slot_tooltip_text = "Close Tab";
                      match show_close_button {
                          ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
@@ -413,7 +503,7 @@ index 509a8e8f..ef792362 100644
                          ShowCloseButton::Hover => {
                              IconButton::new("close tab", IconName::Close).visible_on_hover("")
                          }
-@@ -3096,7 +3313,26 @@ impl Pane {
+@@ -3096,7 +3343,26 @@ impl Pane {
                          None
                      })
                      .child(label)
@@ -441,7 +531,7 @@ index 509a8e8f..ef792362 100644
                          Some(TabTooltipContent::Text(text)) => {
                              if capability.editable() {
                                  this.tooltip(Tooltip::text(text))
-@@ -3111,6 +3347,7 @@ impl Pane {
+@@ -3111,6 +3377,7 @@ impl Pane {
                              this.tooltip(move |window, cx| element_fn(window, cx))
                          }
                          None => this,
@@ -449,7 +539,7 @@ index 509a8e8f..ef792362 100644
                      })
                      .when(capability == Capability::Read && has_file_icon, |this| {
                          this.child(read_only_toggle(true))
-@@ -3138,6 +3375,11 @@ impl Pane {
+@@ -3138,6 +3405,11 @@ impl Pane {
          right_click_menu(ix)
              .trigger(|_, _, _| tab)
              .menu(move |window, cx| {
@@ -461,7 +551,7 @@ index 509a8e8f..ef792362 100644
                  let pane = pane.clone();
                  let menu_context = menu_context.clone();
                  let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -3577,8 +3819,37 @@ impl Pane {
+@@ -3577,8 +3849,37 @@ impl Pane {
  
          let tab_bar_settings = TabBarSettings::get_global(cx);
          let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row;
@@ -501,7 +591,7 @@ index 509a8e8f..ef792362 100644
              self.render_two_row_tab_bar(
                  pinned_tabs,
                  unpinned_tabs,
-@@ -3631,6 +3902,98 @@ impl Pane {
+@@ -3631,6 +3932,98 @@ impl Pane {
              })
      }
  
@@ -600,7 +690,7 @@ index 509a8e8f..ef792362 100644
      fn render_single_row_tab_bar(
          &mut self,
          pinned_tabs: Vec<AnyElement>,
-@@ -4454,6 +4817,9 @@ impl Render for Pane {
+@@ -4454,6 +4847,9 @@ impl Render for Pane {
  
          let should_display_tab_bar = self.should_display_tab_bar.clone();
          let display_tab_bar = should_display_tab_bar(window, cx);
@@ -610,7 +700,7 @@ index 509a8e8f..ef792362 100644
          let Some(project) = self.project.upgrade() else {
              return div().track_focus(&self.focus_handle(cx));
          };
-@@ -4463,7 +4829,14 @@ impl Render for Pane {
+@@ -4463,7 +4859,14 @@ impl Render for Pane {
              project.is_local() || project.is_via_wsl(cx)
          };
  
@@ -625,7 +715,7 @@ index 509a8e8f..ef792362 100644
              .key_context(key_context)
              .track_focus(&self.focus_handle(cx))
              .size_full()
-@@ -4631,6 +5004,11 @@ impl Render for Pane {
+@@ -4631,6 +5034,11 @@ impl Render for Pane {
              .child({
                  let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                  // main content
@@ -637,7 +727,7 @@ index 509a8e8f..ef792362 100644
                  div()
                      .flex_1()
                      .relative()
-@@ -4647,8 +5025,27 @@ impl Render for Pane {
+@@ -4647,8 +5055,27 @@ impl Render for Pane {
                                  .v_flex()
                                  .size_full()
                                  .overflow_hidden()
@@ -667,7 +757,7 @@ index 509a8e8f..ef792362 100644
                          } else {
                              let placeholder = div
                                  .id("pane_placeholder")
-@@ -5087,6 +5484,27 @@ pub fn tab_details(items: &[Box<dyn ItemHandle>], _window: &Window, cx: &App) ->
+@@ -5087,6 +5514,27 @@ pub fn tab_details(items: &[Box<dyn ItemHandle>], _window: &Window, cx: &App) ->
      })
  }
  
@@ -698,7 +788,224 @@ index 509a8e8f..ef792362 100644
 diff --git a/src/workspace.rs b/src/workspace.rs
 --- a/src/workspace.rs
 +++ b/src/workspace.rs
-@@ -4116,7 +4116,7 @@ impl Workspace {
+@@ -95,6 +95,7 @@ pub use persistence::{
+ };
+ use persistence::{SerializedWindowBounds, model::SerializedWorkspace};
+ use postage::stream::Stream;
++use project::buffer_store::BufferLoader;
+ use project::{
+     DirectoryLister, PathChange, Project, ProjectEntryId, ProjectHost, ProjectPath, ResolvedPath,
+     UpdatedEntriesSet, Worktree, WorktreeId, WorktreeSettings,
+@@ -1061,72 +1062,65 @@ impl ProjectItemRegistry {
+         );
+         self.build_project_item_for_path_fns
+             .push(|project, project_path, window, cx| {
+-                let project_path = project_path.clone();
+-                let is_file = project
+-                    .read(cx)
+-                    .entry_for_path(&project_path, cx)
+-                    .is_some_and(|entry| entry.is_file());
+-                let entry_abs_path = project.read(cx).absolute_path(&project_path, cx);
+-                let is_local = project.read(cx).is_local();
+                 let project_item =
+-                    <T::Item as project::ProjectItem>::try_open(project, &project_path, cx)?;
+-                let project = project.clone();
+-                Some(window.spawn(cx, async move |cx| {
+-                    match project_item.await.with_context(|| {
+-                        format!(
+-                            "opening project path {:?}",
+-                            entry_abs_path.as_deref().unwrap_or(&project_path.path.as_std_path())
+-                        )
+-                    }) {
+-                        Ok(project_item) => {
+-                            let project_item = project_item;
+-                            let project_entry_id: Option<ProjectEntryId> =
+-                                project_item.read_with(cx, project::ProjectItem::entry_id);
+-                            let build_workspace_item = Box::new(
+-                                |pane: &mut Pane, window: &mut Window, cx: &mut Context<Pane>| {
+-                                    Box::new(cx.new(|cx| {
+-                                        T::for_project_item(
+-                                            project,
+-                                            Some(pane),
+-                                            project_item,
+-                                            window,
+-                                            cx,
+-                                        )
+-                                    })) as Box<dyn ItemHandle>
+-                                },
+-                            ) as Box<_>;
+-                            Ok((project_entry_id, build_workspace_item))
+-                        }
+-                        Err(e) => {
+-                            log::warn!("Failed to open a project item: {e:#}");
+-                            if e.error_code() == ErrorCode::Internal {
+-                                if let Some(abs_path) =
+-                                    entry_abs_path.as_deref().filter(|_| is_file)
+-                                {
+-                                    if let Some(broken_project_item_view) =
+-                                        cx.update(|window, cx| {
+-                                            T::for_broken_project_item(
+-                                                abs_path, is_local, &e, window, cx,
+-                                            )
+-                                        })?
+-                                    {
+-                                        let build_workspace_item = Box::new(
+-                                            move |_: &mut Pane, _: &mut Window, cx: &mut Context<Pane>| {
+-                                                cx.new(|_| broken_project_item_view).boxed_clone()
+-                                            },
+-                                        )
+-                                        as Box<_>;
+-                                        return Ok((None, build_workspace_item));
+-                                    }
+-                                }
+-                            }
+-                            Err(e)
+-                        }
+-                    }
+-                }))
++                    <T::Item as project::ProjectItem>::try_open(project, project_path, cx)?;
++                Some(Self::build_path::<T>(
++                    project,
++                    project_path.clone(),
++                    project_item,
++                    window,
++                    cx,
++                ))
+             });
+     }
+ 
++    fn build_path<T: ProjectItem>(
++        project: &Entity<Project>,
++        path: ProjectPath,
++        project_item: Task<Result<Entity<T::Item>>>,
++        window: &mut Window,
++        cx: &mut App,
++    ) -> Task<Result<(Option<ProjectEntryId>, WorkspaceItemBuilder)>> {
++        let is_file = project
++            .read(cx)
++            .entry_for_path(&path, cx)
++            .is_some_and(|entry| entry.is_file());
++        let absolute_path = project.read(cx).absolute_path(&path, cx);
++        let is_local = project.read(cx).is_local();
++        let project = project.clone();
++        window.spawn(cx, async move |cx| {
++            match project_item.await.with_context(|| {
++                format!(
++                    "opening project path {:?}",
++                    absolute_path.as_deref().unwrap_or(&path.path.as_std_path())
++                )
++            }) {
++                Ok(item) => {
++                    let entry_id = item.read_with(cx, project::ProjectItem::entry_id);
++                    let build: WorkspaceItemBuilder = Box::new(move |pane, window, cx| {
++                        cx.new(|cx| T::for_project_item(project, Some(pane), item, window, cx))
++                            .boxed_clone()
++                    });
++                    Ok((entry_id, build))
++                }
++                Err(error) => {
++                    log::warn!("Failed to open a project item: {error:#}");
++                    if error.error_code() == ErrorCode::Internal
++                        && let Some(path) = absolute_path.as_deref().filter(|_| is_file)
++                        && let Some(view) = cx.update(|window, cx| {
++                            T::for_broken_project_item(path, is_local, &error, window, cx)
++                        })?
++                    {
++                        let build: WorkspaceItemBuilder =
++                            Box::new(move |_, _, cx| cx.new(|_| view).boxed_clone());
++                        return Ok((None, build));
++                    }
++                    Err(error)
++                }
++            }
++        })
++    }
++
+     fn open_path(
+         &self,
+         project: &Entity<Project>,
+@@ -1552,6 +1546,23 @@ type PromptForNewPath = Box<
+     ) -> oneshot::Receiver<Option<Vec<PathBuf>>>,
+ >;
+ 
++type PromptForItemPath = Box<
++    dyn Fn(
++        &dyn ItemHandle,
++        Option<String>,
++        &mut Window,
++        &mut Context<Workspace>,
++    ) -> Task<Option<ItemSavePath>>,
++>;
++
++pub struct ItemSavePath {
++    pub path: PathBuf,
++    /// Commit the picker choices only when the item is still present and its save can start.
++    pub prepare: Box<dyn FnOnce(&mut App) -> bool>,
++    /// Whether to run the ordinary format-and-save pass after writing the new path.
++    pub format_after_save: bool,
++}
++
+ type PromptForOpenPath = Box<
+     dyn Fn(
+         &mut Workspace,
+@@ -1625,6 +1636,7 @@ pub struct Workspace {
+     pub centered_layout: bool,
+     bounds_save_task_queued: Option<Task<()>>,
+     on_prompt_for_new_path: Option<PromptForNewPath>,
++    on_prompt_for_item_path: Option<PromptForItemPath>,
+     on_prompt_for_open_path: Option<PromptForOpenPath>,
+     terminal_provider: Option<Box<dyn TerminalProvider>>,
+     debugger_provider: Option<Arc<dyn DebuggerProvider>>,
+@@ -2134,6 +2146,7 @@ impl Workspace {
+             centered_layout: false,
+             bounds_save_task_queued: None,
+             on_prompt_for_new_path: None,
++            on_prompt_for_item_path: None,
+             on_prompt_for_open_path: None,
+             terminal_provider: None,
+             debugger_provider: None,
+@@ -3440,6 +3453,11 @@ impl Workspace {
+         self.on_prompt_for_new_path = Some(prompt)
+     }
+ 
++    /// Keep the intended document available to an application-owned Save As panel.
++    pub fn set_prompt_for_item_path(&mut self, prompt: PromptForItemPath) {
++        self.on_prompt_for_item_path = Some(prompt)
++    }
++
+     pub fn set_prompt_for_open_path(&mut self, prompt: PromptForOpenPath) {
+         self.on_prompt_for_open_path = Some(prompt)
+     }
+@@ -3578,6 +3596,28 @@ impl Workspace {
+         rx
+     }
+ 
++    pub(crate) fn prompt_for_item_path(
++        &mut self,
++        item: &dyn ItemHandle,
++        lister: DirectoryLister,
++        suggested_name: Option<String>,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) -> Task<Option<ItemSavePath>> {
++        if let Some(prompt) = &self.on_prompt_for_item_path {
++            return prompt(item, suggested_name, window, cx);
++        }
++        let chosen = self.prompt_for_new_path(lister, suggested_name, window, cx);
++        cx.spawn(async move |_, _| {
++            let path = chosen.await.ok().flatten()?.into_iter().next()?;
++            Some(ItemSavePath {
++                path,
++                prepare: Box::new(|_| true),
++                format_after_save: true,
++            })
++        })
++    }
++
+     pub fn titlebar_item(&self) -> Option<AnyView> {
+         self.titlebar_item.clone()
+     }
+@@ -4116,22 +4156,68 @@ impl Workspace {
      #[allow(clippy::type_complexity)]
      pub fn open_paths(
          &mut self,
@@ -707,12 +1014,56 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          options: OpenOptions,
          pane: Option<WeakEntity<Pane>>,
          window: &mut Window,
-@@ -4124,14 +4124,16 @@ impl Workspace {
+         cx: &mut Context<Self>,
      ) -> Task<Vec<Option<anyhow::Result<Box<dyn ItemHandle>>>>> {
-         let fs = self.app_state.fs.clone();
+-        let fs = self.app_state.fs.clone();
++        self.open_paths_with(abs_paths, options, pane, Self::load_path, window, cx)
++    }
  
 -        let caller_ordered_abs_paths = abs_paths.clone();
--
++    /// Tessera (MAC-OPEN-1): text files opened by one panel may supply their own loader.
++    pub fn open_paths_using<T: ProjectItem<Item = Buffer>>(
++        &mut self,
++        abs_paths: Vec<PathBuf>,
++        options: OpenOptions,
++        loader: BufferLoader,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) -> Task<Vec<Option<anyhow::Result<Box<dyn ItemHandle>>>>> {
++        self.open_paths_with(
++            abs_paths,
++            options,
++            None,
++            move |workspace, path, window, cx| {
++                let project = workspace.project();
++                let item = project.update(cx, |project, cx| {
++                    project.open_buffer_using(path.clone(), Some(loader.clone()), cx)
++                });
++                ProjectItemRegistry::build_path::<T>(project, path, item, window, cx)
++            },
++            window,
++            cx,
++        )
++    }
++
++    fn open_paths_with(
++        &mut self,
++        abs_paths: Vec<PathBuf>,
++        options: OpenOptions,
++        pane: Option<WeakEntity<Pane>>,
++        load: impl Fn(
++            &mut Self,
++            ProjectPath,
++            &mut Window,
++            &mut App,
++        ) -> Task<Result<(Option<ProjectEntryId>, WorkspaceItemBuilder)>>
++        + Clone
++        + 'static,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) -> Task<Vec<Option<anyhow::Result<Box<dyn ItemHandle>>>>> {
++        let fs = self.app_state.fs.clone();
+ 
          // Sort the paths to ensure we add worktrees for parents before their children.
 -        abs_paths.sort_unstable();
 +        // Tessera: the files load at once, but their tabs are added, and the results given, in
@@ -729,7 +1080,15 @@ diff --git a/src/workspace.rs b/src/workspace.rs
                  let visible = match options.visible.as_ref().unwrap_or(&OpenVisible::None) {
                      OpenVisible::All => Some(true),
                      OpenVisible::None => Some(false),
-@@ -4190,30 +4192,43 @@ impl Workspace {
+@@ -4168,6 +4254,7 @@ impl Workspace {
+                 let abs_path: Arc<Path> = SanitizedPath::new(&abs_path).as_path().into();
+                 let fs = fs.clone();
+                 let pane = pane.clone();
++                let load = load.clone();
+                 let task = cx.spawn(async move |cx| {
+                     let (worktree, project_path) = project_path?;
+                     let (entry_is_directory, worktree_is_local) =
+@@ -4190,30 +4277,43 @@ impl Workspace {
                          // We'll select/reveal a deterministic final entry after all paths finish opening.
                          None
                      } else {
@@ -752,7 +1111,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
 +                                let destination = workspace.open_destination(pane, cx);
 +                                (
 +                                    destination,
-+                                    workspace.load_path(project_path.clone(), window, cx),
++                                    load(workspace, project_path.clone(), window, cx),
 +                                )
 +                            })
 +                            .ok()?;
@@ -790,7 +1149,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
                  if let Some(Some(metadata)) = fs.metadata(&abs_path).await.log_err() {
                      if !metadata.is_dir {
                          winner = Some((abs_path, false));
-@@ -5175,6 +5190,32 @@ impl Workspace {
+@@ -5175,6 +5275,32 @@ impl Workspace {
          window: &mut Window,
          cx: &mut App,
      ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
@@ -823,7 +1182,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
          let requested_pane = pane.unwrap_or_else(|| {
              self.last_active_center_pane.clone().unwrap_or_else(|| {
-@@ -5184,43 +5225,52 @@ impl Workspace {
+@@ -5184,43 +5310,52 @@ impl Workspace {
                      .downgrade()
              })
          });
@@ -911,7 +1270,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          })
      }
  
-@@ -6930,6 +6980,14 @@ impl Workspace {
+@@ -6930,6 +7065,14 @@ impl Workspace {
              title = render_window_title_format(default_template, separator, &context);
          }
  
@@ -926,7 +1285,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          if project.is_via_collab() {
              title.push_str(" ↙");
          } else if project.is_shared() {
-@@ -7044,6 +7102,10 @@ impl Workspace {
+@@ -7044,6 +7187,10 @@ impl Workspace {
          if !self.owns_window_chrome() {
              return;
          }
@@ -937,7 +1296,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          let is_edited = self.is_window_edited(cx);
          if is_edited != self.window_edited {
              self.window_edited = is_edited;
-@@ -21014,3 +21076,9 @@ mod tests {
+@@ -21014,3 +21161,9 @@ mod tests {
          }
      }
  }

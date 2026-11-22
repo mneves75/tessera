@@ -469,6 +469,40 @@
         "settingsDoorTestsPassed": 7,
         "frontDocumentIntentsObjectLinked": true,
         "shortcutsRegistration": "pending"
+      },
+      "publishedWriteRevision": {
+        "beforeFix": "fail",
+        "afterFix": "pass",
+        "safeSaveTestsPassed": 111,
+        "failed": 0,
+        "toolchain": "1.98.1"
+      },
+      "integratedMacOSParity": {
+        "focusedCasesPassed": 13,
+        "focusedCasesFailed": 0,
+        "frontDocumentIntentsObjectLinked": true,
+        "rustToolchain": "1.98.1",
+        "vendoredCratesReconstructed": 9,
+        "appleCasesPassed": 8,
+        "scriptCasesPassed": 6,
+        "testPruning": {
+          "removed": ["menus::tests::every_reason_names_a_missing_command"],
+          "retainedCoverage": ["every_missing_row_has_a_reason", "coverage_doc_is_current"]
+        },
+        "sameInodeSwapRevision": {
+          "withoutPostSwapCheck": "fail",
+          "safeSaveCasesPassed": 112,
+          "safeSaveCasesFailed": 0
+        },
+        "reloadAfterPublication": {
+          "beforeFix": "fail",
+          "afterFix": "pass"
+        },
+        "latestFocusedRun": {
+          "passed": 16,
+          "failed": 0
+        },
+        "signedCandidateBehavior": "pending"
       }
     }
   }

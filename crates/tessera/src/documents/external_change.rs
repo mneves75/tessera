@@ -11,7 +11,7 @@ use language::{Buffer, Capability};
 use npp_core::file_state::{self, AutoDetection, Changed, Known, OnDisk, Reaction, Scope};
 use workspace::{Pane, Workspace};
 
-use super::{Documents, abs_path, close_everywhere, global};
+use super::{Documents, abs_path, close_everywhere, global, save_revision::Deletion};
 
 /// What `path` holds now: a regular file's last-write time and its read-only attribute, which on
 /// macOS is the owner's write bit (Edit › Set Read-Only's `fs::toggle_owner_write`). None when
@@ -19,14 +19,33 @@ use super::{Documents, abs_path, close_everywhere, global};
 pub(super) fn on_disk(path: &Path) -> Option<OnDisk> {
     use std::os::unix::fs::PermissionsExt as _;
     let metadata = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    // `FILETIME` precision, 100 ns, so a time a session recorded compares equal.
-    let modified = metadata.modified().ok()?;
-    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    let modified =
-        modified - std::time::Duration::from_nanos(u64::from(since.subsec_nanos() % 100));
+    let modified = filetime_precision(metadata.modified().ok()?)?;
     Some(OnDisk {
         modified,
         read_only: metadata.permissions().mode() & 0o200 == 0,
+    })
+}
+
+fn filetime_precision(modified: std::time::SystemTime) -> Option<std::time::SystemTime> {
+    // `FILETIME` precision, 100 ns, so a time a session recorded compares equal.
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    modified.checked_sub(std::time::Duration::from_nanos(u64::from(
+        since.subsec_nanos() % 100,
+    )))
+}
+
+pub(super) fn published(binding: &safe_save::FileBinding) -> Option<OnDisk> {
+    let safe_save::FileBinding::File {
+        permissions,
+        revision,
+        ..
+    } = binding
+    else {
+        return None;
+    };
+    Some(OnDisk {
+        modified: filetime_precision(revision.system_time()?)?,
+        read_only: permissions.mode & 0o200 == 0,
     })
 }
 
@@ -135,6 +154,7 @@ struct Pending {
     path: String,
     status: file_state::Status,
     known: Known,
+    deletion: Option<Deletion>,
 }
 
 /// `Buffer::checkFileState` on each buffer, then `notifyBufferChanged`'s reaction. The new state
@@ -168,11 +188,17 @@ fn check(
             continue;
         };
         if file_state::reaction(status, dirty, false, setting) != Reaction::Nothing {
+            let deletion = if status == file_state::Status::Deleted {
+                Deletion::capture(&documents, id, &path)
+            } else {
+                None
+            };
             pending.push(Pending {
                 buffer,
                 path: path.display().to_string(),
                 status,
                 known,
+                deletion,
             });
         }
     }
@@ -185,6 +211,7 @@ fn check(
             path,
             status,
             known,
+            deletion,
         } in pending
         {
             if status == file_state::Status::Deleted {
@@ -193,6 +220,11 @@ fn check(
                 let fallback =
                     "The file \"$STR_REPLACE$\" doesn't exist anymore.\nKeep this file in editor?";
                 let answer = ask_keep(&workspace, fallback, &path, cx).await;
+                if answer == Some(true)
+                    && let Some(deletion) = deletion
+                {
+                    deletion.acknowledge(&documents).await;
+                }
                 if answer == Some(false) {
                     let id = buffer.entity_id();
                     // From the app, not this window's update: the close updates every
@@ -478,17 +510,6 @@ impl Documents {
             .known
             .and_then(|known| known.modified)
     }
-
-    /// The file as Tessera's own write left it (`Buffer::updateTimeStamp` after a save).
-    pub(super) fn record_disk(&self, buffer: &Entity<Buffer>, cx: &App) {
-        let Some(path) = abs_path(buffer, cx) else {
-            return;
-        };
-        let on_disk = on_disk(&path);
-        if let Some(document) = self.lock().documents.get_mut(&buffer.entity_id()) {
-            document.known = Some(Known::read(on_disk));
-        }
-    }
 }
 
 #[cfg(test)]
@@ -700,6 +721,105 @@ mod tests {
         assert!(unsaved(&open, 0, cx));
         reactivate(&open, cx);
         assert!(!cx.has_pending_prompt(), "the new time was recorded");
+    }
+
+    /// MAC-SAVE-2: keeping an edited buffer does not approve overwriting the disk revision.
+    #[gpui::test]
+    async fn saving_after_keep_needs_approval_for_the_current_disk_revision(
+        cx: &mut TestAppContext,
+    ) {
+        let open = open(&[("a.txt", "original\n")], "yes", cx).await;
+        let path = &open.paths[0];
+        let save = |cx: &mut TestAppContext| {
+            cx.dispatch_action(open.window.into(), workspace::Save { save_intent: None });
+            settle(cx);
+            let (message, detail) = cx
+                .pending_prompt()
+                .expect("Save must ask about the external edit after Keep");
+            assert!(
+                message.contains("a.txt") || detail.contains("a.txt"),
+                "the warning should name the file: {message} {detail}"
+            );
+        };
+        type_into(&open, 0, "mine ", cx);
+        change(path, "another editor\n");
+        reactivate(&open, cx);
+        answer(cx, "No");
+
+        save(cx);
+        answer(cx, "Cancel");
+        assert_eq!(
+            std::fs::read_to_string(path).expect("disk"),
+            "another editor\n"
+        );
+        assert_eq!(text(&open, 0, cx), "mine original\n");
+        assert!(unsaved(&open, 0, cx));
+
+        save(cx);
+        answer(cx, "Overwrite");
+        until(cx, |cx| !unsaved(&open, 0, cx));
+        assert_eq!(
+            std::fs::read_to_string(path).expect("disk"),
+            "mine original\n"
+        );
+
+        type_into(&open, 0, "one more edit: ", cx);
+        change(path, "next external edit\n");
+        reactivate(&open, cx);
+        answer(cx, "No");
+        save(cx);
+        change(path, "newer external edit\n");
+        answer(cx, "Overwrite");
+        assert_eq!(
+            std::fs::read_to_string(path).expect("disk"),
+            "newer external edit\n"
+        );
+        assert_eq!(text(&open, 0, cx), "one more edit: mine original\n");
+        assert!(unsaved(&open, 0, cx));
+
+        if cx.has_pending_prompt() {
+            answer(cx, "OK");
+        }
+        let buffer = buffer_of(&open, path, cx).expect("open document");
+        buffer.update(cx, |buffer, _| buffer.set_conflict());
+        assert!(buffer.read_with(cx, |buffer, _| buffer.has_conflict()));
+        cx.update(|cx| crate::tessera_defaults::CONFIRM_OVERWRITE_CHANGED_FILE.set(false, cx));
+        cx.dispatch_action(open.window.into(), workspace::Save { save_intent: None });
+        until(cx, |cx| cx.has_pending_prompt() || !unsaved(&open, 0, cx));
+        assert!(
+            !cx.has_pending_prompt(),
+            "only Tessera asks about disk revisions"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).expect("disk"),
+            "one more edit: mine original\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn reload_checks_an_edit_after_our_save_publishes(cx: &mut TestAppContext) {
+        let open = open(&[("a.txt", "original\n")], "yes", cx).await;
+        let path = &open.paths[0];
+        type_into(&open, 0, "mine ", cx);
+        let landing = crate::fs::gate::hold_landings(path);
+        cx.dispatch_action(open.window.into(), workspace::Save { save_intent: None });
+        until(cx, |_| landing.reached() == 1);
+        assert_eq!(
+            std::fs::read_to_string(path).expect("disk"),
+            "mine original\n"
+        );
+        change(path, "edited after publication\n");
+        landing.open();
+        until(cx, |cx| !unsaved(&open, 0, cx));
+
+        reactivate(&open, cx);
+        let message = answer(cx, "No");
+        assert!(message.contains("Do you want to reload it?"), "{message}");
+        assert_eq!(text(&open, 0, cx), "mine original\n");
+        assert_eq!(
+            std::fs::read_to_string(path).expect("disk"),
+            "edited after publication\n"
+        );
     }
 
     /// `auto`: a clean buffer reloads without a question; a dirty one is still asked, warned of

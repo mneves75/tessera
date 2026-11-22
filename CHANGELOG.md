@@ -36,6 +36,12 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   folder. Recovery retention defaults to seven days and is configurable in Preferences.
 - Shortcuts can sort lines or replace text through the editor's Rust operations. The
   foreground document's text is available to explicit, locally authenticated Shortcuts actions.
+- The native Open panel chooses a character set. Save As chooses encoding and line endings.
+  The confirmations for lossy writes also cover Save As, Save a Copy As and macro saves.
+- Saving an open file checks for in-place changes made by another app. Overwrite approval
+  applies to the revision shown in the warning.
+- Text Direction RTL and LTR use Core Text geometry and apply to both views of a cloned tab.
+  The app now performs 477 of the 480 Notepad++ menu commands.
 
 ## 0.4.0 — 2026-11-21
 

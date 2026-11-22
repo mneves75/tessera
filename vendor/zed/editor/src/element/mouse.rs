@@ -16,7 +16,9 @@ use sum_tree::Bias;
 use text::SelectionGoal;
 use util::{RangeExt, debug_panic};
 
-use super::{EditorElement, EditorLayout, LineNumberLayout, PositionMap, SplitSide};
+use super::{
+    EditorElement, EditorLayout, LineNumberLayout, PointForPosition, PositionMap, SplitSide,
+};
 use crate::{
     CURSORS_VISIBLE_FOR, ColumnarMode, DisplayDiffHunk, DisplayPoint, DisplayRow, Editor,
     EditorSettings, EditorSnapshot, GutterHoverButton, HoveredCursor, JumpData,
@@ -540,9 +542,15 @@ impl EditorElement {
                             };
 
                             let current_scroll_position = position_map.snapshot.scroll_position();
+                            let direction = if position_map.snapshot.is_right_to_left() {
+                                -1.
+                            } else {
+                                1.
+                            };
                             let x = (current_scroll_position.x
                                 * ScrollPixelOffset::from(glyph_width)
-                                - ScrollPixelOffset::from(delta.x * scroll_sensitivity))
+                                - direction
+                                    * ScrollPixelOffset::from(delta.x * scroll_sensitivity))
                                 / ScrollPixelOffset::from(glyph_width);
                             let y = (current_scroll_position.y
                                 * ScrollPixelOffset::from(line_height)
@@ -807,7 +815,28 @@ impl EditorElement {
                 cx,
             );
         }
+        if click_count == 1 {
+            Self::record_directional_caret(editor, point_for_position, position_map, cx);
+        }
         cx.stop_propagation();
+    }
+
+    fn record_directional_caret(
+        editor: &mut Editor,
+        hit: PointForPosition,
+        position_map: &PositionMap,
+        cx: &mut Context<Editor>,
+    ) {
+        if let Some(edge) = hit.caret_edge
+            && let Some(point) = hit.as_valid()
+        {
+            let selection = editor.selections.newest_anchor();
+            let head = selection.head();
+            if head.to_display_point(&position_map.snapshot) == point {
+                editor.directional_caret = Some((selection.id, head, edge));
+                cx.notify();
+            }
+        }
     }
 
     fn mouse_right_down(
@@ -914,6 +943,7 @@ impl EditorElement {
                         cx,
                     );
                     editor.selection_drag_state = SelectionDragState::None;
+                    Self::record_directional_caret(editor, point_for_position, position_map, cx);
                     cx.stop_propagation();
                     return;
                 } else {
@@ -946,6 +976,7 @@ impl EditorElement {
 
         if end_selection {
             editor.select(SelectPhase::End, window, cx);
+            Self::record_directional_caret(editor, point_for_position, position_map, cx);
         }
 
         if end_selection && pending_nonempty_selections {
@@ -1107,6 +1138,9 @@ impl EditorElement {
             }
             if event.position.x > right {
                 scroll_delta.x = scale_horizontal_mouse_autoscroll_delta(event.position.x - right);
+            }
+            if position_map.snapshot.is_right_to_left() {
+                scroll_delta.x = -scroll_delta.x;
             }
             scroll_delta
         };

@@ -1893,13 +1893,26 @@ impl Editor {
 
                 let layout = display_map.layout_row(row, &text_layout_details);
                 if matches!(columnar_state, ColumnarSelectionState::FromSelection { .. })
-                    && start_x > layout.width
+                    && if display_map.is_right_to_left() {
+                        end_x < -layout.width
+                    } else {
+                        start_x > layout.width
+                    }
                 {
                     return None;
                 }
 
-                let start_column = layout.closest_index_for_x(start_x) as u32;
-                let end_column = layout.closest_index_for_x(end_x) as u32;
+                let column_at = |x| {
+                    if display_map.text_direction.is_some() {
+                        display_map.display_column_for_x(row, x, &text_layout_details)
+                    } else {
+                        layout.closest_index_for_x(x) as u32
+                    }
+                };
+                let anchor = column_at(start_x);
+                let head = column_at(end_x);
+                let (start_column, end_column) = (anchor.min(head), anchor.max(head));
+                let reversed = reversed != (anchor > head);
 
                 let start = display_map
                     .clip_point(DisplayPoint::new(row, start_column), Bias::Left)
@@ -2070,6 +2083,9 @@ impl Editor {
             .as_ref()
             .map(|_| self.selections.disjoint_anchors_arc());
         let (changed, result) = self.selections.change_with(snapshot, change);
+        if changed {
+            self.directional_caret = None;
+        }
         if changed
             && let Some(previous) = previous
             && let Some(state) = &mut self.add_selections_state

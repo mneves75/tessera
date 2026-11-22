@@ -27,7 +27,7 @@ use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, EntityId, Focusable as _, Task, WeakEntity,
     Window,
 };
-use workspace::{SaveIntent, Workspace};
+use workspace::Workspace;
 
 /// An edit Tessera performs on a pane editor with its own model.
 pub(crate) type ModelEdit = dyn Fn(&Entity<Editor>, &mut Window, &mut App) -> Result<()>;
@@ -55,7 +55,14 @@ impl Step {
     /// File › Save of the active document.
     pub(crate) fn save() -> Self {
         Step::Command(Box::new(|workspace, window, cx| {
-            workspace.save_active_item(SaveIntent::Save, window, cx)
+            let pane = workspace.active_pane().clone();
+            let Some(item) = pane.read(cx).active_item() else {
+                return Task::ready(Ok(()));
+            };
+            let project = workspace.project().clone();
+            window.spawn(cx, async move |cx| {
+                crate::documents::save_document(project, pane, item, cx).await
+            })
         }))
     }
 

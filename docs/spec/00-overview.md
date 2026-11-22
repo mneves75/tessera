@@ -49,13 +49,12 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 - Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
   from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
 
-## Status (0.4.0)
+## Status (0.4.1)
 
 Milestones M0–M9 are merged ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
 
-- [command-coverage.md](command-coverage.md): 475 of v8.9.9's 480 main-menu commands performed
-  (58 by a Zed action, 417 by Tessera). Left with reasons: View in IE, Text Direction RTL and LTR,
-  and the updater's two items.
+- [command-coverage.md](command-coverage.md): 477 of v8.9.9's 480 main-menu commands performed
+  (58 by a Zed action, 419 by Tessera). View in IE and the updater's two items remain disabled.
 - [02-formats/config.md](02-formats/config.md) (CFG-FIELD-1): all 309 `config.xml` fields read
   and written at v8.9.9's layout. 255 are applied, 44 have no effect on macOS, and 10 are
   kept for other reasons.

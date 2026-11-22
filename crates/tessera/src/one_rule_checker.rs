@@ -526,8 +526,7 @@ fn r2_scenarios() -> Vec<Scenario> {
             live: false,
             case_only: false,
         },
-        // A Save of its own file still recreates it when it was deleted (VIEW-EXT-1, K9), and
-        // only then.
+        // A deletion without a VIEW-EXT-1 acknowledgement cannot change a Save's binding.
         Scenario {
             name: "save of a deleted file",
             setup: a_dirty(),
@@ -1288,11 +1287,9 @@ impl World {
                 .into_iter()
                 .collect()
         } else {
-            // A Save replaces its base, or recreates it where it was deleted (VIEW-EXT-1, K9).
+            // No deletion in this checker goes through the user's Keep acknowledgement.
             let base = self.actors[&doc].model.base.as_ref();
-            base.into_iter()
-                .flat_map(|(place, _)| [place.clone(), place.emptied()])
-                .collect()
+            base.into_iter().map(|(place, _)| place.clone()).collect()
         };
         Some(Frozen {
             doc,

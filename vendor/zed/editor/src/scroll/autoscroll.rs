@@ -434,11 +434,41 @@ impl Editor {
 
                     let layout = &layouts[head.row().minus(start_row) as usize];
 
-                    let mut candidate_left = ScrollOffset::from(
-                        layout.x_for_index(start_column as usize) + self.gutter_dimensions.margin,
-                    );
-                    let mut candidate_right =
-                        ScrollOffset::from(layout.x_for_index(end_column as usize)) + em_advance;
+                    let rtl = display_map.is_right_to_left();
+                    let head_x = || {
+                        let edge = self
+                            .directional_caret
+                            .as_ref()
+                            .filter(|(id, point, _)| {
+                                *id == selection.id && point.to_display_point(&display_map) == head
+                            })
+                            .map(|(_, _, edge)| *edge);
+                        layout.caret_x_for_goal(
+                            head.column() as usize,
+                            edge,
+                            crate::movement::selection_goal_x(selection.goal),
+                            rtl,
+                        )
+                    };
+                    let scroll_x = |x| ScrollOffset::from(if rtl { layout.width - x } else { x });
+                    let (left, right) = if display_map.text_direction.is_some() {
+                        let spans =
+                            layout.visual_ranges(start_column as usize..end_column as usize);
+                        let x = head_x();
+                        let first = spans.first().map_or(x, |span| span.start);
+                        let last = spans.last().map_or(x, |span| span.end);
+                        (first, last)
+                    } else {
+                        (
+                            layout.x_for_index(start_column as usize),
+                            layout.x_for_index(end_column as usize),
+                        )
+                    };
+                    let mut candidate_left = scroll_x(left).min(scroll_x(right));
+                    let mut candidate_right = scroll_x(left).max(scroll_x(right)) + em_advance;
+                    if !rtl {
+                        candidate_left += ScrollOffset::from(self.gutter_dimensions.margin);
+                    }
 
                     // If the full selection span (with the same padding used below) doesn't
                     // fit in the viewport, fall back to just tracking the cursor (head)
@@ -446,13 +476,12 @@ impl Editor {
                     if candidate_right - candidate_left > viewport_width {
                         let head_column = head.column();
                         let head_column_clamped = cmp::min(row_line_len, head_column);
-                        candidate_left = ScrollOffset::from(
-                            layout.x_for_index(head_column as usize)
-                                + self.gutter_dimensions.margin,
-                        );
+                        candidate_left = scroll_x(layout.x_for_index(head_column as usize));
+                        if !rtl {
+                            candidate_left += ScrollOffset::from(self.gutter_dimensions.margin);
+                        }
                         candidate_right =
-                            ScrollOffset::from(layout.x_for_index(head_column_clamped as usize))
-                                + em_advance;
+                            scroll_x(layout.x_for_index(head_column_clamped as usize)) + em_advance;
                     }
 
                     target_left = target_left.min(candidate_left);

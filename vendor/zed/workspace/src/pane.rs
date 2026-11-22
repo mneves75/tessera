@@ -2356,6 +2356,18 @@ impl Pane {
         save_intent: SaveIntent,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
+        Self::save_item_with_conflict_check(project, pane, item, save_intent, true, cx).await
+    }
+
+    /// A document host with its own revision check can suppress the built-in disk question.
+    pub async fn save_item_with_conflict_check(
+        project: Entity<Project>,
+        pane: Entity<Pane>,
+        item: &dyn ItemHandle,
+        save_intent: SaveIntent,
+        check_disk_conflict: bool,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
         const CONFLICT_MESSAGE: &str = "This file has changed on disk since you started editing it. Do you want to overwrite it?";
 
         const DELETED_MESSAGE: &str = "This file has been deleted on disk since you started editing it. Do you want to recreate it?";
@@ -2393,7 +2405,7 @@ impl Pane {
             has_deleted_file,
         ) = cx.update(|_window, cx| {
             (
-                item.has_conflict(cx),
+                check_disk_conflict && item.has_conflict(cx),
                 item.is_dirty(cx),
                 item.can_save(cx),
                 item.can_save_as(cx),
@@ -2581,10 +2593,20 @@ impl Pane {
                         } else {
                             DirectoryLister::Project(workspace.project().clone())
                         };
-                        workspace.prompt_for_new_path(lister, Some(suggested_name), window, cx)
+                        workspace.prompt_for_item_path(
+                            item,
+                            lister,
+                            Some(suggested_name),
+                            window,
+                            cx,
+                        )
                     })
                 })??;
-                let Some(new_path) = new_path.await.ok().flatten().into_iter().flatten().next()
+                let Some(crate::ItemSavePath {
+                    path,
+                    prepare,
+                    format_after_save,
+                }) = new_path.await
                 else {
                     return Ok(false);
                 };
@@ -2592,7 +2614,7 @@ impl Pane {
                 let project_path = pane.update(cx, |pane, cx| {
                     pane.project
                         .update(cx, |project, cx| {
-                            project.find_or_create_worktree(new_path, true, cx)
+                            project.find_or_create_worktree(path, true, cx)
                         })
                         .ok()
                 });
@@ -2602,18 +2624,26 @@ impl Pane {
                     let new_path = ProjectPath { worktree_id, path };
 
                     pane.update_in(cx, |pane, window, cx| {
-                        if let Some(item) = pane.item_for_path(new_path.clone(), cx) {
-                            pane.remove_item(item.item_id(), false, false, window, cx);
+                        if pane.index_for_item(item).is_none() || !prepare(cx) {
+                            return None;
+                        }
+                        if let Some(other) = pane.item_for_path(new_path.clone(), cx)
+                            && other.item_id() != item.item_id()
+                        {
+                            pane.remove_item(other.item_id(), false, false, window, cx);
                         }
 
-                        item.save_as(project.clone(), new_path, window, cx)
+                        Some(item.save_as(project.clone(), new_path, window, cx))
                     })?
                 } else {
                     return Ok(false);
                 };
 
+                let Some(save_task) = save_task else {
+                    return Ok(false);
+                };
                 save_task.await?;
-                if should_format {
+                if should_format && (format_after_save || force_format) {
                     pane.update_in(cx, |pane, window, cx| {
                         pane.unpreview_item_if_preview(item.item_id());
                         item.save(

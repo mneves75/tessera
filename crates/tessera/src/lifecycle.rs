@@ -1439,8 +1439,12 @@ async fn open_session(
         cx.update(|_, cx| {
             crate::commands::tab_colours::set_colour(editor.entity_id(), colour, cx);
             // NppIO.cpp:2619,2761 sets direction in both passes, including the sub-view clone.
-            if let Some(documents) = crate::documents::global(cx) {
-                documents.set_rtl(buffer.entity_id(), entry.rtl);
+            if let Some(direction) = crate::documents::global(cx)
+                .and_then(|documents| documents.set_rtl(buffer.entity_id(), entry.rtl, cx))
+            {
+                editor.update(cx, |editor, cx| {
+                    editor.set_text_direction(Some(direction), cx)
+                });
             }
         })?;
         // A clone shows a document that has its text and language; one whose draft comes with
