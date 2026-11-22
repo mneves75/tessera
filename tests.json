@@ -143,7 +143,7 @@
     }
   },
   "nativeVerification": {
-    "verdict": "blocked",
+    "verdict": "pass",
     "build": 1419,
     "method": "Independent source-blind interaction with the signed bundle in a disposable profile",
     "verifier": "GPT-6.2 Astra",
@@ -180,8 +180,8 @@
       },
       {
         "name": "Scoped dirty-buffer Find in Files",
-        "status": "blocked",
-        "observed": "Normal AlphaBeta found only the dirty buffer within the selected folder despite the same term in an open sibling. Double-click selected all nine characters in the dirty target. The disk hash stayed unchanged. macOS locked before Extended mode could be checked."
+        "status": "pass",
+        "observed": "Separate source-blind runs of Normal AlphaBeta and Extended Alpha\\x42eta on the same signed bundle each found one match in one file, the dirty buffer in scope. Double-click selected all nine characters. The target and out-of-scope control retained their on-disk hashes."
       },
       {
         "name": "Mixed-size text geometry",
@@ -395,6 +395,20 @@
       "status": "blocked",
       "reason": "CGSSessionScreenIsLocked; neither search executed",
       "fixtureRemoved": true
+    },
+    "nativeBuild1419Extended": {
+      "status": "pass",
+      "query": "Alpha\\x42eta",
+      "hits": 1,
+      "filesSearched": 1,
+      "target": "scope/Dirty.cpp:2",
+      "selection": "2:17 (9 characters)",
+      "fixtureRemoved": true,
+      "inputNote": "A stray unsaved po prefix appeared in the sibling; the matching AlphaBeta control was still present and the hash below is its original disk hash.",
+      "unchangedDiskSha256": {
+        "Dirty.cpp": "f9257a6525f3a80cd5f55f75c0ad6ae8b79024418247ef467c0cba1b50e4442f",
+        "Other.cpp": "fb8612070c889a6798625ba8226ba8bee958b90e9d13472334568b75ac04465b"
+      }
     },
     "focusedWorkingTreeChecks": {
       "firstRun": {

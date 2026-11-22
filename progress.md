@@ -12,7 +12,9 @@ transformations, save confirmations, and discarded untitled recovery.
 - The source-blind resumption on the unchanged signed build 1419 reproduced the setup with an
   unsaved query and confirmed its unchanged disk hash. CUA Driver refused input after macOS
   locked, before the scoped search ran. The verifier closed the fixture process and removed
-  its temporary profile. Extended Find in Files remains blocked in the native receipt.
+  its temporary profile. A fresh attempt on the same bundle passed Extended Find in Files.
+  It found one match in the dirty buffer in scope, opened that buffer on double-click, and
+  selected all nine characters. Both files retained their original hashes.
 - The first focused integration run passed both AppKit Service tests, the dirty-buffer
   Document Map preview, the single-window Find pasteboard path, and session direction
   round-tripping. The toolbar regression showed that choosing Word Wrap in the chevron could
@@ -159,12 +161,12 @@ transformations, save confirmations, and discarded untitled recovery.
 - The independent verifier drove signed build 1419 through native Fonts and Colors, the compact
   Style Configurator, themes and Preferences, the icon toolbar, mixed-size font and tab
   geometry, and the bundled CLI. Normal Find in Files opened the correct dirty buffer on
-  double-click. macOS locked before the verifier ran the Extended search. Eight criteria passed
-  and one was blocked. The disposable profile and process were cleaned up.
+  double-click. The subsequent source-blind run completed the Extended case on the same
+  signed build. All nine native criteria passed across the runs.
 - The independent security review found no confirmed Critical or High issue. The candidate's
   production gate blocks on seven exact-release controls. Earlier waivers apply to 0.4.0.
-  Build 1419 is the verified package for this work. The source-blind Extended search remains
-  open, and the installed app is 0.4.0 build 1398.
+  Build 1419 is the verified package for the appearance and search follow-up. The installed
+  app is 0.4.0 build 1398. The remaining macOS work requires a new package.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).
