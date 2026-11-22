@@ -35,6 +35,9 @@
 - Native smoke testing opened AppKit Fonts and Colors, applied Courier New and Bold with a
   foreground change, and read the result in the saved DarkModeDefault XML. The Line number
   margin link opened Margins/Border/Edge and Done returned to the selected style.
+- The Zed source review found separate paint and keyboard-motion line layouts. Both now take
+  the font family from the highlighted run. Mixed point sizes still require size-aware wrapping,
+  Scintilla's max-ascent baseline, and pixel tab stops.
 
 ### Zed defaults and performance review
 

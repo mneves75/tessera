@@ -1139,13 +1139,13 @@ mod tests {
                         .lexer_names()
                         .iter()
                         .position(|name| name == "C++")
-                        .unwrap();
+                        .expect("C++ is listed");
                     dialog.select_lexer(cpp, window, cx);
                     let word = dialog
                         .style_names()
                         .iter()
                         .position(|name| name == "INSTRUCTION WORD")
-                        .unwrap();
+                        .expect("C++ instruction word style");
                     dialog.select_style(word, window, cx);
                     dialog.session.edit(|style| {
                         style.font_name = Some(String::new());
@@ -1162,7 +1162,7 @@ mod tests {
                     assert!(panel.bold && panel.italic && panel.underline);
                 });
             })
-            .unwrap();
+            .expect("editor window");
     }
 
     #[gpui::test]

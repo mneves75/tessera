@@ -1127,8 +1127,12 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         cx.global_mut::<Highlighter>().idle.insert(editor_id, next);
     }
     let multi = editor.buffer().read(cx).snapshot(cx);
-    let mut keys: HashMap<u8, (HighlightStyle, Vec<Range<Anchor>>, Option<SharedString>)> =
-        HashMap::new();
+    struct StyleRanges {
+        highlight: HighlightStyle,
+        ranges: Vec<Range<Anchor>>,
+        face: Option<SharedString>,
+    }
+    let mut keys = HashMap::new();
     let mut installed = None;
     for (range, style, highlight, face) in runs {
         // Lexers style bytes; a run boundary inside a character moves out to its edges.
@@ -1145,9 +1149,13 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                     });
                     crate::themes::installed_family(Some(face), installed)
                 });
-                (highlight, Vec::new(), face)
+                StyleRanges {
+                    highlight,
+                    ranges: Vec::new(),
+                    face,
+                }
             })
-            .1
+            .ranges
             .push(multi.anchor_after(start)..multi.anchor_before(end));
     }
     editor.clear_highlights_with(
@@ -1157,7 +1165,15 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         },
         cx,
     );
-    for (style, (highlight, ranges, face)) in keys {
+    for (
+        style,
+        StyleRanges {
+            highlight,
+            ranges,
+            face,
+        },
+    ) in keys
+    {
         let key = HighlightKey::ConsoleAnsiHighlight(usize::from(style));
         if let Some(face) = face {
             editor.highlight_text_with_font_family(key, ranges, highlight, face, cx);

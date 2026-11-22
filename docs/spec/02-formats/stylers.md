@@ -174,8 +174,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   Style names every field, so the two agree.
 - STYLE-VIEW-7. The overlay carries a style's foreground, bold, italic and underline, and its
   background only where it differs from style 32's. A distinct lexer font face is resolved as
-  STYLE-FONT-1 and used to shape its text, even when the colours and traits equal Default Style's
-  (`ScintillaEditView.cpp:863–894`). Zed still estimates soft-wrap breaks using the buffer font.
+  STYLE-FONT-1 and used for painting and caret coordinates, even when colors and traits equal
+  Default Style's (`ScintillaEditView.cpp:863–894`). Zed estimates soft-wrap breaks using the buffer font.
   Individual lexer sizes stay in the XML. The buffer uses Default Style's size (STYLE-FONT-2).
 - STYLE-VIEW-8. A lexed range's style bytes become runs: maximal byte ranges of one style.
 

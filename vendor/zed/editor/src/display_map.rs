@@ -98,8 +98,8 @@ pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
 use collections::{HashMap, HashSet, IndexSet};
 use gpui::{
-    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, UnderlineStyle,
-    WeakEntity,
+    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, TextRun,
+    TextStyle, UnderlineStyle, WeakEntity,
 };
 use language::{
     LanguageAwareStyling, Point, Subscription as BufferSubscription,
@@ -1447,6 +1447,14 @@ pub struct HighlightedChunk<'a> {
 }
 
 impl<'a> HighlightedChunk<'a> {
+    pub(crate) fn text_run(&self, style: &TextStyle, len: usize) -> TextRun {
+        let mut run = style.to_run(len);
+        if let Some(family) = &self.font_family {
+            run.font.family = family.clone();
+        }
+        run
+    }
+
     #[instrument(skip_all)]
     fn highlight_invisibles(
         self,
@@ -2127,7 +2135,7 @@ impl DisplaySnapshot {
                 Cow::Borrowed(&editor_style.text)
             };
 
-            runs.push(text_style.to_run(chunk.text.len()))
+            runs.push(chunk.text_run(&text_style, chunk.text.len()))
         }
 
         if line.ends_with('\n') {

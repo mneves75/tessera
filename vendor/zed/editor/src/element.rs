@@ -7617,10 +7617,7 @@ impl LineWithInvisibles {
                             Cow::Borrowed(text_style)
                         };
 
-                        let mut run = text_style.to_run(x.len());
-                        if let Some(family) = &highlighted_chunk.font_family {
-                            run.font.family = family.clone();
-                        }
+                        let run = highlighted_chunk.text_run(&text_style, x.len());
 
                         let line_layout = window
                             .text_system()
@@ -7702,11 +7699,7 @@ impl LineWithInvisibles {
                             continue;
                         }
 
-                        let mut run = text_style.to_run(line_chunk.len());
-                        if let Some(family) = &highlighted_chunk.font_family {
-                            run.font.family = family.clone();
-                        }
-                        styles.push(run);
+                        styles.push(highlighted_chunk.text_run(&text_style, line_chunk.len()));
 
                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
                             diagnostic_underline_severity_ranges.push((
