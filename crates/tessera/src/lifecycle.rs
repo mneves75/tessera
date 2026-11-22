@@ -1004,6 +1004,7 @@ fn current_session(
                 // `getIndividualTabColourId` (Notepad_plus.cpp:6642), -1 for none.
                 entry.tab_colour = crate::commands::tab_colours::colour(editor.entity_id(), cx)
                     .map_or(-1, |colour| colour as i32);
+                entry.rtl = documents.rtl(buffer.entity_id()).unwrap_or_default();
                 entry.marks = marks.into_iter().map(|row| row as u64).collect();
                 entry.folds = folds;
                 entry.position.first_visible_line = first_visible_line;
@@ -1377,7 +1378,11 @@ async fn open_session(
         // `setIndividualTabColour` (NppIO.cpp:2623, :2763); out of range is none.
         let colour = usize::try_from(entry.tab_colour).ok();
         cx.update(|_, cx| {
-            crate::commands::tab_colours::set_colour(editor.entity_id(), colour, cx)
+            crate::commands::tab_colours::set_colour(editor.entity_id(), colour, cx);
+            // NppIO.cpp:2619,2761 sets direction in both passes, including the sub-view clone.
+            if let Some(documents) = crate::documents::global(cx) {
+                documents.set_rtl(buffer.entity_id(), entry.rtl);
+            }
         })?;
         // A clone shows a document that has its text and language; one whose draft comes with
         // this entry takes it below.
@@ -3633,12 +3638,38 @@ mod tests {
     /// `loadSession` (NppIO.cpp:2494-2850): the sub view's files open in the second view, a file
     /// listed in both views is cloned there, bookmarks (`SCI_MARKERADD`, :2632-2635), folds
     /// (`setHeaderLineState`, :2594-2602), the first visible line (`restoreCurrentPosPreStep`,
-    /// ScintillaEditView.cpp:2244-2250) and a UDL's name are restored, and the saved active view
-    /// is in front (:2814-2817).
+    /// ScintillaEditView.cpp:2244-2250), a UDL's name and the document's direction (:2619, :2761)
+    /// are restored, and the saved active view is in front (:2814-2817).
     #[gpui::test]
     async fn load_session_restores_view_state(cx: &mut TestAppContext) {
         use npp_core::formats::session::{FileEntry, Session, SessionFile};
         let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("window");
+        cx.update(|cx| {
+            cx.set_global(crate::localization::Localization::starting_with(
+                "hebrew.xml",
+            ))
+        });
+        let ordinary = rig.seed("ordinary.txt", b"ordinary\n");
+        let opening = window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    workspace.open_paths(
+                        vec![ordinary],
+                        workspace::OpenOptions {
+                            visible: Some(workspace::OpenVisible::OnlyDirectories),
+                            ..Default::default()
+                        },
+                        None,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        unasked(opening, cx);
         let a = rig.seed("a.txt", &indented());
         let b = rig.seed("b.txt", b"b\n");
         let udl = first_udl(cx);
@@ -3654,13 +3685,11 @@ mod tests {
         second.tab_colour = 0;
         let mut clone = FileEntry::new(a.to_string_lossy());
         clone.tab_colour = 7;
+        clone.rtl = true;
         session.sub_view.files = vec![second, clone];
         session.active_view = 1;
         let file = rig.settings.path().join("work.session");
         std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
-        let window = cx
-            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
-            .expect("window");
         let loading = window
             .update(cx, |multi, window, cx| {
                 let workspace = multi.workspace().downgrade();
@@ -3687,9 +3716,9 @@ mod tests {
                     .collect()
             })
         };
-        assert_eq!(names(&panes[0].0, cx), ["x.txt", "a.txt"]);
+        assert_eq!(names(&panes[0].0, cx), ["x.txt", "ordinary.txt", "a.txt"]);
         assert_eq!(names(&panes[1].0, cx), ["b.txt", "a.txt"]);
-        let editor = panes[0].0[1].clone();
+        let editor = panes[0].0[2].clone();
         let buffer = cx
             .update(|cx| editor.read(cx).buffer().read(cx).as_singleton())
             .expect("a buffer");
@@ -3726,8 +3755,19 @@ mod tests {
         let ids = |view: &npp_core::formats::session::View| -> Vec<i32> {
             view.files.iter().map(|entry| entry.tab_colour).collect()
         };
-        assert_eq!(ids(&written.main_view), [-1, 3]);
+        assert_eq!(ids(&written.main_view), [-1, -1, 3]);
         assert_eq!(ids(&written.sub_view), [0, -1]);
+        let bytes = SessionFile::from(written)
+            .to_bytes()
+            .expect("session bytes");
+        let read_back = SessionFile::parse(&bytes).expect("written session").session;
+        let direction = |view: &npp_core::formats::session::View| -> Vec<bool> {
+            view.files.iter().map(|entry| entry.rtl).collect()
+        };
+        // x.txt keeps its English direction. ordinary.txt inherits Hebrew. The imported
+        // clone's RTL wins in both views, and b.txt's saved LTR overrides Hebrew.
+        assert_eq!(direction(&read_back.main_view), [false, true, true]);
+        assert_eq!(direction(&read_back.sub_view), [false, true]);
     }
 
     /// A last session in snapshot mode: `a.txt` with a payload of its edit.

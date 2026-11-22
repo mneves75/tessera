@@ -18,6 +18,9 @@ pub struct NativeLang {
     pub filename: String,
     /// `<Native-Langue RTL="yes">` (`localization.cpp:149-152`).
     pub rtl: bool,
+    /// The edit zone starts RTL when the language is RTL and `editZoneRTL` is not `no`
+    /// (`localization.cpp:149-162`).
+    pub edit_zone_rtl: bool,
     entries: HashMap<String, String>,
     sub_entries: HashMap<String, String>,
     commands: HashMap<u32, String>,
@@ -58,6 +61,7 @@ impl NativeLang {
         };
         lang.filename = tree.attribute(root, "filename").unwrap_or("").to_owned();
         lang.rtl = tree.attribute(root, "RTL") == Some("yes");
+        lang.edit_zone_rtl = lang.rtl && tree.attribute(root, "editZoneRTL") != Some("no");
         let child = |parent: Option<usize>, name: &str| {
             parent.and_then(|p| tree.first_child_named(p, name))
         };

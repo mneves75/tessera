@@ -1,20 +1,22 @@
-//! MAC-SVC-1: the "New Tessera Document with Selection" service. `Info.plist.in` declares it
-//! (`NSServices`, message `newDocumentWithSelection`); AppKit calls the provider registered here
-//! with the pasteboard the service was given, and its text opens as a new untitled document, the
-//! way `tessera -` opens standard input (`cli_server::untitled`). MAC-INT-2's "New Tessera
-//! document with text" intent performs this service.
+//! MAC-SVC-1: AppKit services for selected text and files. Text opens as an untitled document
+//! like `tessera -`; file URLs enter the same queue as Finder's Open With requests.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui::App;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ClassBuilder, Sel};
-use objc2::{class, msg_send, sel};
+use objc2::{ClassType as _, class, msg_send, sel};
+use objc2_app_kit::NSPasteboard;
+use objc2_foundation::{NSArray, NSURL};
 use workspace::AppState;
 
 static TEXTS: OnceLock<UnboundedSender<String>> = OnceLock::new();
+static FILES: OnceLock<UnboundedSender<Vec<PathBuf>>> = OnceLock::new();
 
 /// `NSPasteboardTypeString`.
 const STRING_TYPE: &CStr = c"public.utf8-plain-text";
@@ -60,23 +62,73 @@ extern "C-unwind" fn new_document_with_selection(
         },
         (Some(_), None) => c"Tessera is not ready for the service.",
     };
+    service_error(error, failure);
+}
+
+fn pasteboard_files(pasteboard: &NSPasteboard) -> Vec<PathBuf> {
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    // SAFETY: NSURL conforms to NSPasteboardReading and the optional settings are absent.
+    let Some(objects) = (unsafe { pasteboard.readObjectsForClasses_options(&classes, None) })
+    else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for object in objects.to_vec() {
+        let Ok(url) = object.downcast::<NSURL>() else {
+            continue;
+        };
+        if !url.isFileURL()
+            || url.host().is_some_and(|host| {
+                !host.is_empty() && !host.to_string().eq_ignore_ascii_case("localhost")
+            })
+        {
+            continue;
+        }
+        // SAFETY: a file URL owns its NUL-terminated representation until the URL is dropped.
+        let path = unsafe { CStr::from_ptr(url.fileSystemRepresentation().as_ptr()) };
+        let path = PathBuf::from(OsStr::from_bytes(path.to_bytes()));
+        if path.is_absolute() {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+extern "C-unwind" fn open_files(
+    _: &AnyObject,
+    _: Sel,
+    pasteboard: *mut NSPasteboard,
+    _: *mut AnyObject,
+    error: *mut *mut AnyObject,
+) {
+    // SAFETY: AppKit passes an NSPasteboard retained for this method call, or nil.
+    let paths = unsafe { pasteboard.as_ref() }.map_or_else(Vec::new, pasteboard_files);
+    if paths.is_empty() {
+        service_error(error, c"The service was given no local file URLs.");
+    } else if FILES
+        .get()
+        .is_none_or(|files| files.unbounded_send(paths).is_err())
+    {
+        service_error(error, c"Tessera is not ready for the service.");
+    }
+}
+
+fn service_error(error: *mut *mut AnyObject, message: &CStr) {
     if !error.is_null() {
-        // SAFETY: AppKit's out-parameter for an autoreleased NSString describing the failure.
+        // SAFETY: AppKit's out-parameter receives an autoreleased NSString.
         unsafe {
-            let message: *mut AnyObject =
-                msg_send![class!(NSString), stringWithUTF8String: failure.as_ptr()];
-            *error = message;
+            *error = msg_send![class!(NSString), stringWithUTF8String: message.as_ptr()];
         }
     }
 }
 
-/// Registers the provider and opens each text it is given in the front window. Call once, after
-/// the app has finished launching.
-pub fn start(app_state: Arc<AppState>, cx: &mut App) {
+/// Registers the provider once after app startup.
+pub fn start(app_state: Arc<AppState>, files: UnboundedSender<Vec<PathBuf>>, cx: &mut App) {
     let (texts_tx, mut texts_rx) = futures::channel::mpsc::unbounded::<String>();
     if TEXTS.set(texts_tx).is_err() {
         return;
     }
+    let _ = FILES.set(files);
     register_provider();
     cx.spawn(async move |cx| {
         use futures::StreamExt as _;
@@ -103,6 +155,10 @@ fn provider_class() -> Option<&'static objc2::runtime::AnyClass> {
             sel!(newDocumentWithSelection:userData:error:),
             new_document_with_selection as extern "C-unwind" fn(_, _, _, _, _),
         );
+        class.add_method(
+            sel!(openFiles:userData:error:),
+            open_files as extern "C-unwind" fn(_, _, _, _, _),
+        );
     }
     Some(class.register())
 }
@@ -125,7 +181,42 @@ fn register_provider() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::NSPasteboardWriting;
+    use objc2_foundation::ns_string;
     use std::ffi::CString;
+
+    #[test]
+    fn the_file_service_preserves_local_paths_and_ignores_other_urls() {
+        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let first = NSURL::fileURLWithPath(ns_string!("/tmp/first file #1.txt"));
+        let second = NSURL::fileURLWithPath(ns_string!("/tmp/第二.txt"));
+        let remote = NSURL::URLWithString(ns_string!("file://example.invalid/remote.txt"))
+            .expect("a remote file URL");
+        let web =
+            NSURL::URLWithString(ns_string!("https://example.invalid/web.txt")).expect("a web URL");
+        let records: [&ProtocolObject<dyn NSPasteboardWriting>; 4] = [
+            ProtocolObject::from_ref(&*first),
+            ProtocolObject::from_ref(&*remote),
+            ProtocolObject::from_ref(&*web),
+            ProtocolObject::from_ref(&*second),
+        ];
+        pasteboard.clearContents();
+        assert!(pasteboard.writeObjects(&NSArray::from_slice(&records)));
+        let paths = pasteboard_files(&pasteboard);
+        pasteboard.clearContents();
+        let after_clear = pasteboard_files(&pasteboard);
+        // SAFETY: this test created the private pasteboard and is finished using it.
+        let _: () = unsafe { msg_send![&*pasteboard, releaseGlobally] };
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/tmp/first file #1.txt"),
+                PathBuf::from("/tmp/第二.txt")
+            ]
+        );
+        assert!(after_clear.is_empty());
+    }
 
     /// The provider answers the message `Info.plist.in` declares, and hands the pasteboard's
     /// text on unchanged.

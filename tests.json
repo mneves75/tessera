@@ -388,5 +388,29 @@
       "SEC-21",
       "SEC-23"
     ]
+  },
+  "remainingMacosParity": {
+    "baseline": "59ce3cec027ec040ba44977ea81956cb5edd836e",
+    "nativeBuild1419Resumption": {
+      "status": "blocked",
+      "reason": "CGSSessionScreenIsLocked; neither search executed",
+      "fixtureRemoved": true
+    },
+    "focusedWorkingTreeChecks": {
+      "firstRun": {
+        "passed": 7,
+        "failed": 1,
+        "failure": "toolbar::tests::the_toolbar_follows_config_xml could not dispatch Word Wrap from the overflow"
+      },
+      "afterFocusAndFindOwnershipCorrections": {
+        "passed": 8,
+        "failed": 0,
+        "ignored": 0
+      },
+      "appleTests": {
+        "passed": 8,
+        "failed": 0
+      }
+    }
   }
 }

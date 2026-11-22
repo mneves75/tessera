@@ -23,7 +23,7 @@ use ui::{
     Button, Checkbox, Color, Label, LabelSize, ToggleState, Tooltip, h_flex, prelude::*, v_flex,
 };
 use util::ResultExt as _;
-use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
+use workspace::{MoveItemToPaneInDirection, MultiWorkspace, Workspace, pane::ActivateItem};
 
 use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
 use crate::find_in_files::{Files, ReplacedIn, Scope};
@@ -34,6 +34,8 @@ use crate::results::{FindAll, InWhat, ResultsPanel};
 actions!(
     find_window,
     [
+        /// Seeds Find what without showing the dialog (MAC-FIND-1).
+        UseSelectionForFind,
         /// The default button: the dialog's direction, reversed with Shift (`IDOK`, `:2127-2137`).
         FindNext,
         /// Shift+Return: the default button with the direction reversed.
@@ -274,16 +276,7 @@ pub(crate) fn open(editor: Option<Entity<Editor>>, tab: Tab, owner: &mut Window,
     let fill = editor
         .as_ref()
         .filter(|_| searching.fill_with_selected)
-        .and_then(|editor| {
-            find::selected_text(
-                editor,
-                searching.fill_threshold,
-                searching.fill_select_caret,
-                owner,
-                cx,
-            )
-            .filter(|text| !text.is_empty())
-        });
+        .and_then(|editor| selection_query(editor, &searching, owner, cx));
     let state = dialog_or_create(cx);
     let handle = owner.window_handle();
     let filter = editor
@@ -315,6 +308,22 @@ pub(crate) fn open(editor: Option<Entity<Editor>>, tab: Tab, owner: &mut Window,
         }
     });
     cx.defer(move |cx| show(&state, cx));
+}
+
+fn selection_query(
+    editor: &Entity<Editor>,
+    searching: &settings::Searching,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<String> {
+    find::selected_text(
+        editor,
+        searching.fill_threshold,
+        searching.fill_select_caret,
+        window,
+        cx,
+    )
+    .filter(|text| !text.is_empty())
 }
 
 /// A Project panel's Find in Projects... (`IDM_PROJECT_FINDINPROJECTSWS`,
@@ -481,6 +490,7 @@ pub(crate) fn find_next_from_menu(
         regex_backward_refused(&state, window, cx);
         return;
     }
+    share_find_what(&text, cx);
     options.direction = direction;
     let scope = state.read(cx).dialog.options.clone();
     let outcome = find::find_next(editor, Query::Text(text), &options, window, cx);
@@ -511,18 +521,45 @@ pub(crate) fn set_and_find(
     let scope = state.read(cx).dialog.options.clone();
     let outcome = find::find_next(editor, query, &options, window, cx);
     if let Some((text, _)) = &outcome {
-        state.update(cx, |state, _| state.text = text.clone());
-        if let Some(window) = state.read(cx).window {
-            let text = text.clone();
-            window
-                .update(cx, |find, window, cx| {
-                    find.find_what
-                        .update(cx, |field, cx| field.set_text(text, window, cx))
-                })
-                .log_err();
-        }
+        seed_find_what(&state, text.clone(), handle, cx);
     }
     report(&state, outcome, &scope, cx);
+}
+
+pub(crate) fn use_selection_for_find(
+    workspace: &mut Workspace,
+    _: &UseSelectionForFind,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return;
+    };
+    let Some(text) = selection_query(&editor, &searching(cx), window, cx) else {
+        return;
+    };
+    let state = dialog_or_create(cx);
+    seed_find_what(&state, text, window.window_handle(), cx);
+}
+
+fn seed_find_what(state: &Entity<FindDialog>, text: String, owner: AnyWindowHandle, cx: &mut App) {
+    share_find_what(&text, cx);
+    state.update(cx, |state, _| {
+        state.owner = Some(owner);
+        state.text = text.clone();
+    });
+    if let Some(window) = state.read(cx).window {
+        window
+            .update(cx, |find, window, cx| {
+                find.find_what
+                    .update(cx, |field, cx| field.set_text(text, window, cx));
+            })
+            .log_err();
+    }
+}
+
+fn share_find_what(text: &str, cx: &App) {
+    cx.write_to_find_pasteboard(gpui::ClipboardItem::new_string(text.to_owned()));
 }
 
 /// Find (Volatile) Next and Previous: the status goes to the dialog's line, with the dialog's
@@ -829,10 +866,16 @@ impl FindWindow {
         });
     }
 
+    fn read_query(&self, cx: &App) -> String {
+        let text = field_text(&self.find_what, cx);
+        share_find_what(&text, cx);
+        text
+    }
+
     /// Find what as typed, at most `FINDREPLACE_MAXLENGTH` units, added to the history
     /// (`getTextFromCombo` and `updateCombo`, `:2111-2113`), with the status line cleared.
     fn take_query(&mut self, cx: &mut Context<Self>) -> String {
-        let text = field_text(&self.find_what, cx);
+        let text = self.read_query(cx);
         self.state.update(cx, |state, cx| {
             state.text = text.clone();
             status::add_to_history(&mut state.history, &text);
@@ -851,7 +894,7 @@ impl FindWindow {
             return;
         }
         state.update(cx, |state, _| state.status = None);
-        let text = field_text(&self.find_what, cx);
+        let text = self.read_query(cx);
         let replacement = field_text(&self.replace_with, cx);
         state.update(cx, |state, _| {
             status::add_to_history(&mut state.replace_history, &replacement);
@@ -896,6 +939,7 @@ impl FindWindow {
             return;
         };
         if !matches!(replaced, Replaced::ReadOnly) {
+            share_find_what(&text, cx);
             state.update(cx, |state, _| {
                 status::add_to_history(&mut state.replace_history, &replacement);
                 state.text = text.clone();
@@ -1263,7 +1307,7 @@ impl FindWindow {
             }
             let task = this
                 .update(cx, |this, cx| {
-                    let text = field_text(&this.find_what, cx);
+                    let text = this.read_query(cx);
                     let replacement = field_text(&this.replace_with, cx);
                     this.state.update(cx, |state, _| {
                         state.text = text.clone();
@@ -1328,7 +1372,7 @@ impl FindWindow {
             }
             this.update(cx, |this, cx| {
                 this.state.update(cx, |state, _| state.status = None);
-                let text = field_text(&this.find_what, cx);
+                let text = this.read_query(cx);
                 let replacement = field_text(&this.replace_with, cx);
                 this.state.update(cx, |state, _| {
                     status::add_to_history(&mut state.replace_history, &replacement);
@@ -2496,6 +2540,120 @@ pub(crate) mod tests {
         send(window, command("IDM_SEARCH_FINDNEXT"), cx);
         assert_eq!(selection(&editor, cx), 4..5);
         assert_eq!(status(cx), None, "not shown while the dialog is closed");
+    }
+
+    /// MAC-04: the shortcut and searches publish the user's raw query. Pasting into the
+    /// system's Find pasteboard from elsewhere never changes what Tessera searches for.
+    #[gpui::test]
+    async fn mac_find_selection_and_replace_all_share_the_raw_query(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"abc xx abc yy abc\n", cx).await;
+        let read_find = |cx: &TestAppContext| {
+            cx.read(|cx| cx.read_from_find_pasteboard().and_then(|item| item.text()))
+        };
+        let write_external = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                cx.write_to_find_pasteboard(gpui::ClipboardItem::new_string("external".to_owned()));
+            });
+        };
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="Searching"
+                fillFindFieldWithSelected="no" fillFindFieldSelectCaret="no" />
+            </GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        write_external(cx);
+        select(window, &editor, 1..1, cx);
+        cx.simulate_keystrokes(window.into(), "cmd-e");
+        cx.run_until_parked();
+        assert_eq!(read_find(cx).as_deref(), Some("external"));
+        assert!(cx.read(|cx| super::dialog(cx)).is_none());
+
+        select(window, &editor, 0..3, cx);
+        cx.simulate_keystrokes(window.into(), "cmd-e");
+        cx.run_until_parked();
+        let state = state(cx);
+        assert!(!cx.read(|cx| state.read(cx).is_open(cx)));
+        assert_eq!(selection(&editor, cx), 0..3, "⌘E seeds without searching");
+        assert_eq!(read_find(cx).as_deref(), Some("abc"));
+
+        write_external(cx);
+        cx.simulate_keystrokes(window.into(), "f3");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 7..10, "F3 uses the seeded query");
+        assert_eq!(read_find(cx).as_deref(), Some("abc"));
+
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Extended));
+        type_query(r"a\x62c", cx);
+        assert_eq!(
+            read_find(cx).as_deref(),
+            Some("abc"),
+            "typing only edits the field"
+        );
+        in_find_window(super::FindDown, cx);
+        assert_eq!(read_find(cx).as_deref(), Some(r"a\x62c"));
+        write_external(cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(read_find(cx).as_deref(), Some(r"a\x62c"));
+
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        write_external(cx);
+        in_find_window(super::MarkAll, cx);
+        assert_eq!(read_find(cx).as_deref(), Some(r"a\x62c"));
+
+        send(window, command("IDM_SEARCH_REPLACE"), cx);
+        type_replacement("done", cx);
+        write_external(cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(read_find(cx).as_deref(), Some(r"a\x62c"));
+        write_external(cx);
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(read_find(cx).as_deref(), Some(r"a\x62c"));
+        assert_eq!(
+            cx.read(|cx| editor.read(cx).text(cx)),
+            "done xx done yy done\n"
+        );
+
+        let folder = tempfile::tempdir().expect("second fixture");
+        let path = folder.path().join("second.txt");
+        std::fs::write(&path, "done z done\n").expect("second document");
+        let app_state = window
+            .read_with(cx, |multi, cx| {
+                multi.workspace().read(cx).app_state().clone()
+            })
+            .expect("first workspace");
+        cx.update(|cx| crate::open_in_new_window(vec![path], app_state, cx))
+            .await
+            .expect("open a second workspace");
+        cx.run_until_parked();
+        let second = cx
+            .read(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|handle| handle.downcast::<MultiWorkspace>())
+                    .find(|handle| *handle != window)
+            })
+            .expect("second workspace");
+        let second_editor = second
+            .read_with(cx, |multi, cx| {
+                multi.workspace().read(cx).active_item_as::<Editor>(cx)
+            })
+            .expect("second workspace")
+            .expect("second editor");
+        select(second, &second_editor, 0..4, cx);
+        cx.simulate_keystrokes(second.into(), "cmd-e");
+        cx.run_until_parked();
+        type_replacement("second", cx);
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(
+            cx.read(|cx| editor.read(cx).text(cx)),
+            "done xx done yy done\n"
+        );
+        assert_eq!(
+            cx.read(|cx| second_editor.read(cx).text(cx)),
+            "second z second\n",
+            "Replace All uses the window that supplied the selection"
+        );
     }
 
     /// Select and Find Next (`NppCommands.cpp:1636-1670`) creates the dialog without showing it,

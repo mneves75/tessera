@@ -2339,7 +2339,7 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "MISC",
         Some("docPeekOnMap"),
-        "kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:718-760`); the map is the active editor's own minimap of its own buffer (DM-1), which only the vendored editor could point at another document",
+        "applied: the visible Document Map temporarily shows an inactive document while its tab is hovered (DM-PEEK-1, `NppNotification.cpp:718-763`; `document_map_peeks_without_activating_the_tab`)",
     ),
     (
         "MISC",

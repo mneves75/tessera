@@ -29,6 +29,25 @@ fn shipped_files_name_their_language() {
     assert_eq!(LOCALIZATIONS.len(), 95);
 }
 
+/// L10N-LOAD-2: an RTL language defaults its edit zone to RTL unless explicitly overridden.
+#[test]
+fn the_edit_zone_direction_defaults_from_the_language() {
+    for (attributes, rtl, edit_zone_rtl) in [
+        ("", false, false),
+        (r#"RTL="yes""#, true, true),
+        (r#"RTL="yes" editZoneRTL="no""#, true, false),
+        (r#"RTL="no" editZoneRTL="yes""#, false, false),
+    ] {
+        let xml = format!("<NotepadPlus><Native-Langue {attributes}/></NotepadPlus>");
+        let language = parse(xml.as_bytes());
+        assert_eq!(
+            (language.rtl, language.edit_zone_rtl),
+            (rtl, edit_zone_rtl),
+            "{attributes}"
+        );
+    }
+}
+
 /// L10N-MENU-1: entries by `menuId`, sub-menus by `subMenuId`, commands by id.
 #[test]
 fn menus_are_read_by_id() {

@@ -157,6 +157,7 @@ fn main() -> anyhow::Result<()> {
     let (paths, named) = (crate::command_line::tabs(&command_line, &paths), paths);
 
     let (opened_tx, opened_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
+    let finder_tx = opened_tx.clone();
     let app = gpui_platform::application().with_assets(Assets);
     app.on_open_urls(move |urls| {
         let paths: Vec<PathBuf> = urls
@@ -165,7 +166,7 @@ fn main() -> anyhow::Result<()> {
             .filter_map(|path| urlencoding::decode(path).ok())
             .map(|path| PathBuf::from(path.into_owned()))
             .collect();
-        if !paths.is_empty() && opened_tx.unbounded_send(paths).is_err() {
+        if !paths.is_empty() && finder_tx.unbounded_send(paths).is_err() {
             log::error!("open request arrived after the app stopped listening");
         }
     });
@@ -324,7 +325,7 @@ fn main() -> anyhow::Result<()> {
         if let Err(error) = cli_socket.and_then(|listener| cli_server::start(listener, app_state.clone(), cx)) {
             log::warn!("the tessera command line is not served: {error}");
         }
-        services::start(app_state.clone(), cx);
+        services::start(app_state.clone(), opened_tx, cx);
         // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
         let shift = shift_held();
         // VIEW-POS-1: AppPosition, before the first window.

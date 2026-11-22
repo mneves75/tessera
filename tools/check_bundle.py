@@ -45,8 +45,15 @@ def check(app: Path) -> list[str]:
     need(SESSION_TYPE in imported, f"the app imports {SESSION_TYPE}")
     exported = [t.get("UTTypeIdentifier") for t in info.get("UTExportedTypeDeclarations", [])]
     need(SESSION_TYPE not in exported, f"the app does not export {SESSION_TYPE}")
-    services = [s.get("NSMessage") for s in info.get("NSServices", [])]
-    need("newDocumentWithSelection" in services, "the newDocumentWithSelection service")
+    services = {s.get("NSMessage"): s for s in info.get("NSServices", [])}
+    need(
+        services.get("newDocumentWithSelection", {}).get("NSSendTypes") == ["public.utf8-plain-text"],
+        "the selected-text service accepts text",
+    )
+    need(
+        services.get("openFiles", {}).get("NSSendFileTypes") == ["public.data"],
+        "the file service accepts Finder files",
+    )
 
     preview = contents / "PlugIns/TesseraPreview.appex"
     intents = contents / "Extensions/TesseraIntents.appex"

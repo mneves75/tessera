@@ -1971,7 +1971,7 @@ index b7501acd..82840484 100644
              preserved_fragments.len(),
              1,
 diff --git a/src/editor.rs b/src/editor.rs
-index 1be08b38..d5cf7cdd 100644
+index 1be08b38..1b4077fa 100644
 --- a/src/editor.rs
 +++ b/src/editor.rs
 @@ -108,8 +108,8 @@ pub use editor_settings::{
@@ -2009,7 +2009,19 @@ index 1be08b38..d5cf7cdd 100644
              scrollbar_width: Pixels::default(),
              syntax: NONE_SYNTAX.clone(),
              // HACK: Status colors don't have a real default.
-@@ -9692,9 +9695,9 @@ impl Editor {
+@@ -660,6 +663,11 @@ impl ScrollbarMarkerState {
+     }
+ }
+ 
++/// Optional source for the document temporarily drawn in a visible minimap.
++pub struct MinimapPreview(pub fn(&Window, &App) -> Option<Entity<Editor>>);
++
++impl gpui::Global for MinimapPreview {}
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ pub enum MinimapVisibility {
+     Disabled,
+@@ -9692,9 +9700,9 @@ impl Editor {
          cx: &mut Context<Self>,
      ) -> Vec<(HighlightStyle, Vec<Range<DisplayPoint>>)> {
          let snapshot = self.snapshot(window, cx);
@@ -2021,7 +2033,7 @@ index 1be08b38..d5cf7cdd 100644
                  .map(|(_, highlight)| {
                      let (style, ranges) = highlight.as_ref();
                      (
-@@ -9887,6 +9890,31 @@ impl Editor {
+@@ -9887,6 +9895,31 @@ impl Editor {
          cx.notify();
      }
  
@@ -2053,7 +2065,7 @@ index 1be08b38..d5cf7cdd 100644
      pub fn highlight_text(
          &mut self,
          key: HighlightKey,
-@@ -9905,7 +9933,7 @@ impl Editor {
+@@ -9905,7 +9938,7 @@ impl Editor {
          key: HighlightKey,
          cx: &'a App,
      ) -> Option<(HighlightStyle, &'a [Range<Anchor>])> {
@@ -2062,7 +2074,7 @@ index 1be08b38..d5cf7cdd 100644
      }
  
      pub fn set_navigation_overlays(
-@@ -11630,10 +11658,11 @@ impl Editor {
+@@ -11630,10 +11663,11 @@ impl Editor {
  
      fn create_style(&self, cx: &App) -> EditorStyle {
          let settings = ThemeSettings::get_global(cx);
@@ -2075,7 +2087,7 @@ index 1be08b38..d5cf7cdd 100644
                  font_family: settings.ui_font.family.clone(),
                  font_features: settings.ui_font.features.clone(),
                  font_fallbacks: settings.ui_font.fallbacks.clone(),
-@@ -11656,6 +11685,33 @@ impl Editor {
+@@ -11656,6 +11690,33 @@ impl Editor {
          if let Some(text_style_refinement) = &self.text_style_refinement {
              text_style.refine(text_style_refinement)
          }
@@ -2109,7 +2121,7 @@ index 1be08b38..d5cf7cdd 100644
  
          let background = match self.mode {
              EditorMode::SingleLine => cx.theme().system().transparent,
-@@ -11663,12 +11719,21 @@ impl Editor {
+@@ -11663,12 +11724,21 @@ impl Editor {
              EditorMode::Full { .. } => cx.theme().colors().editor_background,
              EditorMode::Minimap { .. } => cx.theme().colors().editor_background.opacity(0.7),
          };
@@ -2133,7 +2145,7 @@ index 1be08b38..d5cf7cdd 100644
              syntax: cx.theme().syntax().clone(),
              status: cx.theme().status().clone(),
 diff --git a/src/element.rs b/src/element.rs
-index 262ec456..2fb554ae 100644
+index 262ec456..7c550fda 100644
 --- a/src/element.rs
 +++ b/src/element.rs
 @@ -351,6 +351,29 @@ struct RenderBlocksOutput {
@@ -2206,7 +2218,95 @@ index 262ec456..2fb554ae 100644
                          cursor_name: None,
                          animated_corners: None,
                      };
-@@ -3228,9 +3257,11 @@ impl EditorElement {
+@@ -1588,7 +1617,7 @@ impl EditorElement {
+         window: &mut Window,
+         cx: &mut App,
+     ) -> Option<MinimapLayout> {
+-        let minimap_editor = self.editor.read(cx).minimap().cloned()?;
++        let active_minimap = self.editor.read(cx).minimap().cloned()?;
+ 
+         let minimap_settings = EditorSettings::get_global(cx).minimap;
+ 
+@@ -1624,20 +1653,46 @@ impl EditorElement {
+         } = scrollbar_layout_information;
+ 
+         let line_height = glyph_grid_cell.height;
+-        let scroll_position = scroll_position.along(MINIMAP_AXIS);
++        let preview = cx
++            .try_global::<crate::MinimapPreview>()
++            .and_then(|hook| (hook.0)(window, cx))
++            .filter(|source| *source != self.editor)
++            .and_then(|source| {
++                let minimap = source.read(cx).minimap().cloned()?;
++                Some((source, minimap))
++            });
++        let is_preview = preview.is_some();
++        let visible_lines = f64::from(editor_bounds.size.height / line_height);
++        let (minimap_editor, scroll_position, total_editor_lines, visible_editor_lines) =
++            match preview {
++                Some((source, minimap)) => source.update(cx, |editor, cx| {
++                    (
++                        minimap,
++                        editor.scroll_position(cx).y,
++                        editor.max_point(cx).row().as_f64() + 1.,
++                        editor.visible_line_count().unwrap_or(visible_lines),
++                    )
++                }),
++                None => (
++                    active_minimap,
++                    scroll_position.along(MINIMAP_AXIS),
++                    f64::from(scroll_range.height / line_height),
++                    visible_lines,
++                ),
++            };
+ 
+         let top_right_anchor = scrollbar_layout
+             .and_then(|layout| layout.vertical.as_ref())
+             .map(|vertical_scrollbar| vertical_scrollbar.hitbox.origin)
+             .unwrap_or_else(|| editor_bounds.top_right());
+ 
+-        let thumb_state = self
+-            .editor
+-            .read_with(cx, |editor, _| editor.scroll_manager.minimap_thumb_state());
++        let thumb_state = (!is_preview)
++            .then(|| self.editor.read(cx).scroll_manager.minimap_thumb_state())
++            .flatten();
+ 
+         let show_thumb = match minimap_settings.thumb {
+             MinimapThumb::Always => true,
+-            MinimapThumb::Hover => thumb_state.is_some(),
++            MinimapThumb::Hover => is_preview || thumb_state.is_some(),
+         };
+ 
+         let minimap_bounds = Bounds::from_anchor_and_size(
+@@ -1657,8 +1712,6 @@ impl EditorElement {
+         );
+         let minimap_height = minimap_bounds.size.height;
+ 
+-        let visible_editor_lines = (editor_bounds.size.height / line_height) as f64;
+-        let total_editor_lines = (scroll_range.height / line_height) as f64;
+         let minimap_lines = (minimap_height / minimap_line_height) as f64;
+ 
+         let minimap_scroll_top = MinimapLayout::calculate_minimap_top_offset(
+@@ -1696,6 +1749,9 @@ impl EditorElement {
+             .size_full()
+             .shadow_xs()
+             .px(PADDING_OFFSET)
++            .when(is_preview, |div| {
++                div.debug_selector(|| "DOCUMENT-MAP-PEEK".into())
++            })
+             .child(minimap_editor)
+             .into_any_element();
+ 
+@@ -1717,6 +1773,7 @@ impl EditorElement {
+             minimap_scroll_top,
+             max_scroll_top: total_editor_lines,
+             thumb_pixels_per_editor_line,
++            interactive: !is_preview,
+         })
+     }
+ 
+@@ -3228,9 +3285,11 @@ impl EditorElement {
                          len: line.len,
                          fragments: smallvec![LineFragment::Text(line)],
                          invisibles: Vec::new(),
@@ -2218,7 +2318,7 @@ index 262ec456..2fb554ae 100644
                      }
                  })
                  .collect()
-@@ -5154,7 +5185,17 @@ impl EditorElement {
+@@ -5154,7 +5213,17 @@ impl EditorElement {
                                          * (end_row - start_row.0 + 1) as f32,
                                  ),
                              };
@@ -2237,7 +2337,7 @@ index 262ec456..2fb554ae 100644
                          }
                      }
                  }
-@@ -6048,6 +6089,20 @@ impl EditorElement {
+@@ -6048,6 +6117,20 @@ impl EditorElement {
          for line_element in &mut layout.line_elements {
              line_element.paint(window, cx);
          }
@@ -2258,7 +2358,18 @@ index 262ec456..2fb554ae 100644
      }
  
      fn paint_lines_background(
-@@ -7418,11 +7473,13 @@ fn render_blame_entry(
+@@ -6761,6 +6844,10 @@ impl EditorElement {
+                 });
+             });
+ 
++            if !layout.interactive {
++                return;
++            }
++
+             if dragging_minimap {
+                 window.set_window_cursor_style(CursorStyle::Arrow);
+             } else {
+@@ -7418,11 +7505,13 @@ fn render_blame_entry(
  pub(crate) struct LineWithInvisibles {
      fragments: SmallVec<[LineFragment; 1]>,
      invisibles: Vec<Invisible>,
@@ -2272,7 +2383,7 @@ index 262ec456..2fb554ae 100644
  }
  
  enum LineFragment {
-@@ -7470,27 +7527,51 @@ impl LineWithInvisibles {
+@@ -7470,27 +7559,51 @@ impl LineWithInvisibles {
          // mid-line inlays/replacements, so marker offsets stay correct in that case.
          let mut line_byte_offset: usize = 0;
          let mut invisibles = Vec::new();
@@ -2326,7 +2437,7 @@ index 262ec456..2fb554ae 100644
                  if line_exceeded_max_len {
                      continue;
                  }
-@@ -7501,24 +7582,15 @@ impl LineWithInvisibles {
+@@ -7501,24 +7614,15 @@ impl LineWithInvisibles {
                  }
  
                  if !line.is_empty() {
@@ -2354,7 +2465,7 @@ index 262ec456..2fb554ae 100644
                  }
  
                  match replacement {
-@@ -7569,18 +7641,11 @@ impl LineWithInvisibles {
+@@ -7569,18 +7673,11 @@ impl LineWithInvisibles {
                              Cow::Borrowed(text_style)
                          };
  
@@ -2375,7 +2486,7 @@ index 262ec456..2fb554ae 100644
                              .with_len(highlighted_chunk.text.len());
  
                          if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
-@@ -7598,18 +7663,8 @@ impl LineWithInvisibles {
+@@ -7598,18 +7695,8 @@ impl LineWithInvisibles {
              } else {
                  for (ix, mut line_chunk) in highlighted_chunk.text.split('\n').enumerate() {
                      if ix > 0 {
@@ -2396,7 +2507,7 @@ index 262ec456..2fb554ae 100644
                          width += shaped_line.width;
                          len += shaped_line.len;
  
-@@ -7619,16 +7674,19 @@ impl LineWithInvisibles {
+@@ -7619,16 +7706,19 @@ impl LineWithInvisibles {
                              len: mem::take(&mut len),
                              fragments: mem::take(&mut fragments),
                              invisibles: std::mem::take(&mut invisibles),
@@ -2416,7 +2527,7 @@ index 262ec456..2fb554ae 100644
                          row += 1;
                          line_exceeded_max_len = false;
                          non_whitespace_added = false;
-@@ -7646,26 +7704,35 @@ impl LineWithInvisibles {
+@@ -7646,26 +7736,35 @@ impl LineWithInvisibles {
  
                          let current_line_len = len + line.len();
                          if current_line_len + line_chunk.len() > max_line_len {
@@ -2461,7 +2572,7 @@ index 262ec456..2fb554ae 100644
  
                          if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
                              diagnostic_underline_severity_ranges.push((
-@@ -7707,7 +7774,19 @@ impl LineWithInvisibles {
+@@ -7707,7 +7806,19 @@ impl LineWithInvisibles {
                              }
                          }
  
@@ -2482,7 +2593,7 @@ index 262ec456..2fb554ae 100644
                          line_byte_offset += line_chunk.len();
                      }
                  }
-@@ -7733,17 +7812,19 @@ impl LineWithInvisibles {
+@@ -7733,17 +7844,19 @@ impl LineWithInvisibles {
  
      /// Takes text runs and non-overlapping left-to-right background ranges with color.
      /// Returns new text runs with adjusted contrast as per background ranges.
@@ -2505,7 +2616,7 @@ index 262ec456..2fb554ae 100644
              let run_start_col = line_col;
              let run_end_col = run_start_col + text_run.len;
              while segment_ix < bg_segments.len()
-@@ -7803,8 +7884,11 @@ impl LineWithInvisibles {
+@@ -7803,8 +7916,11 @@ impl LineWithInvisibles {
              }
              line_col = run_end_col;
              segment_ix = local_segment_ix;
@@ -2518,7 +2629,7 @@ index 262ec456..2fb554ae 100644
      }
  
      fn prepaint(
-@@ -7931,6 +8015,11 @@ impl LineWithInvisibles {
+@@ -7931,6 +8047,11 @@ impl LineWithInvisibles {
          for fragment in &self.fragments {
              let (fragment_len, fragment_width, line) = match fragment {
                  LineFragment::Text(line) => {
@@ -2530,7 +2641,7 @@ index 262ec456..2fb554ae 100644
                      if has_points {
                          let mut glyphs = line.runs.iter().flat_map(|run| &run.glyphs).peekable();
                          line.paint_with_underline_handler(
-@@ -8308,8 +8397,16 @@ impl LineWithInvisibles {
+@@ -8308,8 +8429,16 @@ impl LineWithInvisibles {
                  LineFragment::Text(shaped_line) => {
                      let fragment_end_x = fragment_start_x + shaped_line.width;
                      if x < fragment_end_x {
@@ -2548,7 +2659,7 @@ index 262ec456..2fb554ae 100644
                          );
                      }
                      fragment_start_x = fragment_end_x;
-@@ -8329,7 +8426,7 @@ impl LineWithInvisibles {
+@@ -8329,7 +8458,7 @@ impl LineWithInvisibles {
          None
      }
  
@@ -2557,7 +2668,7 @@ index 262ec456..2fb554ae 100644
          let mut fragment_start_index = 0;
  
          for fragment in &self.fragments {
-@@ -8337,7 +8434,10 @@ impl LineWithInvisibles {
+@@ -8337,7 +8466,10 @@ impl LineWithInvisibles {
                  LineFragment::Text(shaped_line) => {
                      let fragment_end_index = fragment_start_index + shaped_line.len;
                      if index < fragment_end_index {
@@ -2569,7 +2680,7 @@ index 262ec456..2fb554ae 100644
                      }
                      fragment_start_index = fragment_end_index;
                  }
-@@ -8610,8 +8710,14 @@ impl Element for EditorElement {
+@@ -8610,8 +8742,14 @@ impl Element for EditorElement {
                      let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
                      let glyph_grid_cell = size(em_advance, line_height);
  
@@ -2585,7 +2696,7 @@ index 262ec456..2fb554ae 100644
                      let text_width = bounds.size.width - gutter_dimensions.width;
  
                      let settings = EditorSettings::get_global(cx);
-@@ -8636,7 +8742,8 @@ impl Element for EditorElement {
+@@ -8636,7 +8774,8 @@ impl Element for EditorElement {
                      let right_margin = minimap_width + vertical_scrollbar_width;
  
                      let extended_right = 2 * em_width + right_margin;
@@ -2595,7 +2706,15 @@ index 262ec456..2fb554ae 100644
                      let editor_margins = EditorMargins {
                          gutter: gutter_dimensions,
                          right: right_margin,
-@@ -11030,6 +11137,12 @@ struct NavigationOverlayLayoutContext<'a> {
+@@ -10707,6 +10846,7 @@ struct MinimapLayout {
+     pub thumb_border_style: MinimapThumbBorder,
+     pub max_scroll_top: ScrollOffset,
+     pub thumb_pixels_per_editor_line: Option<Pixels>,
++    pub interactive: bool,
+ }
+ 
+ impl MinimapLayout {
+@@ -11030,6 +11170,12 @@ struct NavigationOverlayLayoutContext<'a> {
  
  const LABEL_LINE_HEIGHT_PADDING_PX: f32 = 2.0;
  
@@ -2608,7 +2727,7 @@ index 262ec456..2fb554ae 100644
  pub struct CursorLayout {
      origin: gpui::Point<Pixels>,
      block_width: Pixels,
-@@ -11037,6 +11150,7 @@ pub struct CursorLayout {
+@@ -11037,6 +11183,7 @@ pub struct CursorLayout {
      color: Hsla,
      shape: CursorShape,
      block_text: Option<ShapedLine>,
@@ -2616,7 +2735,7 @@ index 262ec456..2fb554ae 100644
      cursor_name: Option<AnyElement>,
      animated_corners: Option<[gpui::Point<Pixels>; 4]>,
  }
-@@ -11064,6 +11178,7 @@ impl CursorLayout {
+@@ -11064,6 +11211,7 @@ impl CursorLayout {
              color,
              shape,
              block_text,
@@ -2624,7 +2743,7 @@ index 262ec456..2fb554ae 100644
              cursor_name: None,
              animated_corners: None,
          }
-@@ -11167,9 +11282,10 @@ impl CursorLayout {
+@@ -11167,9 +11315,10 @@ impl CursorLayout {
          }
  
          if let Some(block_text) = &self.block_text {
@@ -2636,7 +2755,7 @@ index 262ec456..2fb554ae 100644
                      self.line_height,
                      TextAlign::Left,
                      None,
-@@ -13301,16 +13417,22 @@ mod tests {
+@@ -13301,16 +13450,22 @@ mod tests {
                  let chunks = std::iter::once(HighlightedChunk {
                      text: "\u{00a0}",
                      style: None,
@@ -2659,7 +2778,7 @@ index 262ec456..2fb554ae 100644
                      is_inlay: false,
                      replacement: None,
                  }))
-@@ -13318,8 +13440,11 @@ mod tests {
+@@ -13318,8 +13473,11 @@ mod tests {
                      std::iter::repeat_with(|| HighlightedChunk {
                          text: "\u{00a0}",
                          style: None,
@@ -2671,7 +2790,7 @@ index 262ec456..2fb554ae 100644
                          is_inlay: false,
                          replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
                      })
-@@ -13730,7 +13855,8 @@ mod tests {
+@@ -13730,7 +13888,8 @@ mod tests {
          {
              let runs = vec![generate_test_run(20, text_color)];
              let segs = vec![(dx(5, 10), bg_1), (dx(12, 16), bg_2)];
@@ -2681,7 +2800,7 @@ index 262ec456..2fb554ae 100644
              // Expected slices: [0,5) [5,10) [10,12) [12,16) [16,20)
              assert_eq!(
                  out.iter().map(|r| r.len).collect::<Vec<_>>(),
-@@ -13750,7 +13876,8 @@ mod tests {
+@@ -13750,7 +13909,8 @@ mod tests {
                  generate_test_run(7, text_color),
              ];
              let segs = vec![(dx(6, u32::MAX), bg_1)];
@@ -2691,7 +2810,7 @@ index 262ec456..2fb554ae 100644
              // Expected slices across runs: [0,6) [6,8) | [0,7)
              assert_eq!(out.iter().map(|r| r.len).collect::<Vec<_>>(), vec![6, 2, 7]);
              assert_eq!(out[0].color, text_color);
-@@ -13769,7 +13896,8 @@ mod tests {
+@@ -13769,7 +13929,8 @@ mod tests {
              ];
              // selecting "🌍 世"
              let segs = vec![(dx(6, 14), bg_1)];
@@ -2701,7 +2820,7 @@ index 262ec456..2fb554ae 100644
              // "Hello" | " " | "🌍 " | "世" | "界" | "!"
              assert_eq!(
                  out.iter().map(|r| r.len).collect::<Vec<_>>(),
-@@ -13797,7 +13925,8 @@ mod tests {
+@@ -13797,7 +13958,8 @@ mod tests {
                  generate_test_run(2, text_color), // ab
                  generate_test_run(4, text_color), // cdef
              ];
@@ -2711,7 +2830,7 @@ index 262ec456..2fb554ae 100644
              // new splits "ab", "cd", "ef"
              assert_eq!(out.iter().map(|r| r.len).collect::<Vec<_>>(), vec![2, 2, 2]);
              assert_eq!(out[0].color, text_color);
-@@ -13810,7 +13939,8 @@ mod tests {
+@@ -13810,7 +13972,8 @@ mod tests {
                  generate_test_run(2, text_color), // jk
                  generate_test_run(3, text_color), // lmn
              ];
@@ -2721,7 +2840,7 @@ index 262ec456..2fb554ae 100644
              // new splits "gh", "i", "jk", "l", "mn"
              assert_eq!(
                  out.iter().map(|r| r.len).collect::<Vec<_>>(),
-@@ -13827,7 +13957,8 @@ mod tests {
+@@ -13827,7 +13990,8 @@ mod tests {
                  generate_test_run(1, text_color), // o
                  generate_test_run(4, text_color), // pqrs
              ];
@@ -2731,7 +2850,7 @@ index 262ec456..2fb554ae 100644
              // new splits "o", "p", "qr", "s"
              assert_eq!(
                  out.iter().map(|r| r.len).collect::<Vec<_>>(),
-@@ -13964,11 +14095,13 @@ mod tests {
+@@ -13964,11 +14128,13 @@ mod tests {
          let mut line = LineWithInvisibles {
              fragments: SmallVec::new(),
              invisibles: Vec::new(),

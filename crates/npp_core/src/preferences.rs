@@ -717,6 +717,14 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            check(
+                6346,
+                "Peek on document map",
+                "MISC",
+                Some("docPeekOnMap"),
+                "yes",
+                "no",
+            ),
             // `preference.rc:661` (VIEW-TITLE-1).
             check(
                 6331,
@@ -901,7 +909,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("MISC", AUTO_UPDATER | 6313 | 6325) => config::effect("noUpdate", None),
         ("MISC", 6334) => config::effect("DetectEncoding", None),
         ("MISC", 6114 | 6117) => config::effect("TaskList", None),
-        ("MISC", 6346) => config::effect("MISC", Some("docPeekOnMap")),
         ("MISC", 6366) => {
             "Not performed: Folder as Workspace follows Zed's project panel for links."
         }

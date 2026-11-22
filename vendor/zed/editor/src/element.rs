@@ -1617,7 +1617,7 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<MinimapLayout> {
-        let minimap_editor = self.editor.read(cx).minimap().cloned()?;
+        let active_minimap = self.editor.read(cx).minimap().cloned()?;
 
         let minimap_settings = EditorSettings::get_global(cx).minimap;
 
@@ -1653,20 +1653,46 @@ impl EditorElement {
         } = scrollbar_layout_information;
 
         let line_height = glyph_grid_cell.height;
-        let scroll_position = scroll_position.along(MINIMAP_AXIS);
+        let preview = cx
+            .try_global::<crate::MinimapPreview>()
+            .and_then(|hook| (hook.0)(window, cx))
+            .filter(|source| *source != self.editor)
+            .and_then(|source| {
+                let minimap = source.read(cx).minimap().cloned()?;
+                Some((source, minimap))
+            });
+        let is_preview = preview.is_some();
+        let visible_lines = f64::from(editor_bounds.size.height / line_height);
+        let (minimap_editor, scroll_position, total_editor_lines, visible_editor_lines) =
+            match preview {
+                Some((source, minimap)) => source.update(cx, |editor, cx| {
+                    (
+                        minimap,
+                        editor.scroll_position(cx).y,
+                        editor.max_point(cx).row().as_f64() + 1.,
+                        editor.visible_line_count().unwrap_or(visible_lines),
+                    )
+                }),
+                None => (
+                    active_minimap,
+                    scroll_position.along(MINIMAP_AXIS),
+                    f64::from(scroll_range.height / line_height),
+                    visible_lines,
+                ),
+            };
 
         let top_right_anchor = scrollbar_layout
             .and_then(|layout| layout.vertical.as_ref())
             .map(|vertical_scrollbar| vertical_scrollbar.hitbox.origin)
             .unwrap_or_else(|| editor_bounds.top_right());
 
-        let thumb_state = self
-            .editor
-            .read_with(cx, |editor, _| editor.scroll_manager.minimap_thumb_state());
+        let thumb_state = (!is_preview)
+            .then(|| self.editor.read(cx).scroll_manager.minimap_thumb_state())
+            .flatten();
 
         let show_thumb = match minimap_settings.thumb {
             MinimapThumb::Always => true,
-            MinimapThumb::Hover => thumb_state.is_some(),
+            MinimapThumb::Hover => is_preview || thumb_state.is_some(),
         };
 
         let minimap_bounds = Bounds::from_anchor_and_size(
@@ -1686,8 +1712,6 @@ impl EditorElement {
         );
         let minimap_height = minimap_bounds.size.height;
 
-        let visible_editor_lines = (editor_bounds.size.height / line_height) as f64;
-        let total_editor_lines = (scroll_range.height / line_height) as f64;
         let minimap_lines = (minimap_height / minimap_line_height) as f64;
 
         let minimap_scroll_top = MinimapLayout::calculate_minimap_top_offset(
@@ -1725,6 +1749,9 @@ impl EditorElement {
             .size_full()
             .shadow_xs()
             .px(PADDING_OFFSET)
+            .when(is_preview, |div| {
+                div.debug_selector(|| "DOCUMENT-MAP-PEEK".into())
+            })
             .child(minimap_editor)
             .into_any_element();
 
@@ -1746,6 +1773,7 @@ impl EditorElement {
             minimap_scroll_top,
             max_scroll_top: total_editor_lines,
             thumb_pixels_per_editor_line,
+            interactive: !is_preview,
         })
     }
 
@@ -6816,6 +6844,10 @@ impl EditorElement {
                 });
             });
 
+            if !layout.interactive {
+                return;
+            }
+
             if dragging_minimap {
                 window.set_window_cursor_style(CursorStyle::Arrow);
             } else {
@@ -10814,6 +10846,7 @@ struct MinimapLayout {
     pub thumb_border_style: MinimapThumbBorder,
     pub max_scroll_top: ScrollOffset,
     pub thumb_pixels_per_editor_line: Option<Pixels>,
+    pub interactive: bool,
 }
 
 impl MinimapLayout {

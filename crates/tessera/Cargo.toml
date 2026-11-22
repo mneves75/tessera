@@ -27,7 +27,7 @@ log.workspace = true
 npp_core.workspace = true
 lexilla.workspace = true
 objc2 = "0.6.3"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorPanel", "NSColorSpace", "NSFont", "NSFontManager", "NSFontPanel", "NSPanel", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorPanel", "NSColorSpace", "NSFont", "NSFontManager", "NSFontPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 pi_rpc.workspace = true
 plugin_rpc.workspace = true

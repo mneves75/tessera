@@ -77,6 +77,13 @@ impl Localization {
     }
 }
 
+/// The active nativeLang file's default for newly opened documents.
+pub(crate) fn default_document_rtl(cx: &App) -> bool {
+    cx.try_global::<Localization>()
+        .and_then(|localization| localization.current.as_ref())
+        .is_some_and(|lang| lang.edit_zone_rtl)
+}
+
 /// A message box's title and text as `NativeLangSpeaker::messageBox` shows it
 /// (`localization.cpp:1493-1523`, L10N-MSG-1): the translation's `<MessageBox><key>` when it has
 /// both a title and a message (`getMsgBoxLang`, `:1313-1338`), else the English defaults;

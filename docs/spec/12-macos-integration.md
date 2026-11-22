@@ -77,9 +77,16 @@ for Find.
 - Search > Use Selection for Find (⌘E) puts the selection in Find what with SRCH-FILL-1's rules,
   without showing the panel. It counts as "the dialog has been opened" for Find Next
   (`NppCommands.cpp:1604`), as Notepad++'s nearest command, Select and Find Next, also creates the
-  dialog (`NppCommands.cpp:1636–1641`).
+  dialog (`NppCommands.cpp:1636–1641`). The explicit command works with automatic dialog fill
+  turned off. It respects the word-at-caret setting and the fill length threshold. A valid
+  selection also becomes the Find pasteboard text. If a floating Find window is already open,
+  subsequent actions in it target the workspace that supplied the selection. Without accepted
+  text, the current query and workspace stay as they were.
 - Fixture MAC-04: after Find Next for `abc`, the Find pasteboard holds `abc`; copying another
   string to it from outside does not change the next Find Next.
+- The Find dialog and Search commands share the raw query through GPUI's separate Find
+  pasteboard. Extended search keeps the user's escapes there and decodes them only while
+  searching. [Apple's Find pasteboard](https://developer.apple.com/documentation/appkit/nspasteboard/name-swift.struct/find).
 
 ### MAC-CLI-1 — Command-line tool (M9, landed; ADR 0021)
 
@@ -227,14 +234,18 @@ BBEdit registers Services for selected text and file paths (`NSServices`, six en
 registers "New Tessera Document with Selection" (text opens as an untitled buffer) and "Open File
 in Tessera" (paths go through VIEW-OPEN-1). Fixture MAC-08.
 
-- Built (macOS wave, 2026-11-21): "New Tessera Document with Selection". `Info.plist.in`
+- "New Tessera Document with Selection". `Info.plist.in`
   declares it (`NSMessage` `newDocumentWithSelection`, send type `public.utf8-plain-text`, no
   required context); `crates/tessera/src/services.rs` is the provider, and the text opens as
   `tessera -` opens standard input (`cli_server::untitled`), with the app brought forward. A
   pasteboard with no text is refused with a message to the caller. Test
   `services::tests::the_service_hands_the_pasteboards_text_on` (the declared message, the text
-  handed on unchanged, no text refused). Not yet: "Open File in Tessera". Not proved here: the
-  Services menu entry, which appears once Launch Services registers the installed app.
+  handed on unchanged, no text refused).
+- "Open File in Tessera". The bundle declares `openFiles` with `NSSendFileTypes` set to
+  `public.data`. AppKit supplies the selected files as URLs. The provider accepts local file
+  URLs in selection order and queues them through the normal Finder open path. If there are
+  no local file URLs, the caller gets an error. Both Services menu entries appear when
+  Launch Services registers the installed app. [Apple Services properties](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/SysServices/Articles/properties.html).
 
 ### MAC-PREF-1 — Settings Notepad++ does not have (M7)
 

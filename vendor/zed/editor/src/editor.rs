@@ -663,6 +663,11 @@ impl ScrollbarMarkerState {
     }
 }
 
+/// Optional source for the document temporarily drawn in a visible minimap.
+pub struct MinimapPreview(pub fn(&Window, &App) -> Option<Entity<Editor>>);
+
+impl gpui::Global for MinimapPreview {}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MinimapVisibility {
     Disabled,

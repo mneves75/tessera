@@ -55,9 +55,10 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   picks in its save panel, and only there; an entry already at that place is replaced only after
   the user answers Replace, and a folder never (MAC-CLI-1). Nothing is linked at launch or
   without the panel.
-- **App extensions and the text service (macOS wave, 2026-11-21).** The bundle carries a Quick
+- **App extensions and Services.** The bundle carries a Quick
   Look preview (MAC-QL-1) and an App Intents extension (MAC-INT-2), both sandboxed, and declares
-  the "New Tessera Document with Selection" service (MAC-SVC-1). The system registers them when
+  the selected-text and Open File in Tessera services (MAC-SVC-1). Finder-selected local files
+  use the existing Open With queue. The system registers them when
   Launch Services registers the installed app; Tessera, `build.sh` and the tests run neither
   `lsregister` nor `pluginkit`. The preview reads only the session file Quick Look hands it. An
   intent starts nothing but Tessera: Launch Services opening the given files in it, or the

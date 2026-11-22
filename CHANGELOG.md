@@ -7,6 +7,7 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 ## Unreleased
 
 - Every toolbar button uses an icon. Command names appear in tooltips and accessibility labels.
+- Narrow windows offer the remaining toolbar commands under a chevron.
 - Preferences can switch between Light mode, Dark mode, and Follow macOS.
 - Style Configurator and Preferences fit smaller windows in Light and Dark Mode. Their content
   scrolls while the actions stay visible. Both keyword boxes keep their multiline height in a
@@ -24,6 +25,9 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   account for the styled advances. Mixed-size lines place tabs on the default font's pixel grid.
 - Normal and Extended Find in Files and Find in Projects search matching open buffers in the
   background, using the unsaved text from when Find All started.
+- Open File in Tessera appears in macOS Services for selected files and opens them through
+  Tessera's normal Finder route.
+- Peek on document map previews an inactive tab's live document in the visible map.
 
 ## 0.4.0 — 2026-11-21
 

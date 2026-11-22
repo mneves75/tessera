@@ -61,7 +61,8 @@ order so files diff cleanly against Notepad++'s.
 | `backupFilePath` | snapshot payload path, empty when clean | |
 | `originalFileLastModifTimestamp` / `…High` | FILETIME low/high 32 bits (100 ns since 1601-01-01 UTC) | converted to and from `Date`; fixture covers rounding |
 | `tabColourId` | -1 none, 0–4 tab colours 1–5 | |
-| `RTL`, `tabPinned` | yes/no | |
+| `RTL` | document text direction | `yes` = right to left, otherwise left to right. Restoring a session replaces the locale default. Both panes share the document's direction. If imported entries for a clone disagree, the sub-view entry wins (`NppIO.cpp:2619,2761`, `Parameters.cpp:3635,4909`). Capturing reads the document flag (`Notepad_plus.cpp:6643`). |
+| `tabPinned` | yes/no | |
 | `untitleTabRenamed` | written only when an untitled tab was renamed (`yes`) | |
 | `map*` | Document Map position | written even when unused; preserved |
 | `Mark@line` | bookmarked lines (marker 20) | |

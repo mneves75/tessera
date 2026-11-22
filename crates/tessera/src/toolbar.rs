@@ -9,8 +9,8 @@ use gpui::{App, Context, IntoElement, Render, Svg, WeakEntity, Window, svg};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use npp_core::toolbar::{BUTTONS, Look};
 use ui::{
-    ButtonCommon as _, ButtonLike, Clickable as _, Color, Disableable as _, IconName,
-    Toggleable as _, Tooltip, prelude::*, rems_from_px,
+    ButtonCommon as _, ButtonLike, Clickable as _, Color, ContextMenu, Disableable as _, IconName,
+    PopoverMenu, Toggleable as _, Tooltip, prelude::*, rems_from_px,
 };
 use workspace::Workspace;
 
@@ -160,82 +160,225 @@ fn pressed(id: CommandId, state: Option<&MenuState>) -> bool {
 }
 
 impl Render for NppToolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = look(cx);
-        let bar = h_flex()
-            .id("npp-toolbar")
-            .debug_selector(|| "TOOLBAR".into());
         if !look.visible {
-            return bar;
+            return h_flex().into_any_element();
         }
-        let state = crate::menus::shown(cx);
         let side = look.icon_set.icon_size();
         let size = rems_from_px(side as f32);
         let button_side = size + rems_from_px(8_f32);
-        let colors = cx.theme().colors();
-        let mut bar = bar
-            .w_full()
-            .px_1()
-            .py_0p5()
-            .gap_0p5()
-            .flex_none()
-            .overflow_hidden()
-            .bg(colors.title_bar_background)
-            .border_b_1()
-            .border_color(colors.border);
-        let hidden = cx
-            .try_global::<HiddenButtons>()
-            .and_then(|hidden| hidden.0.clone())
-            .unwrap_or_default();
-        for (index, button) in BUTTONS.iter().enumerate() {
-            if hidden.get(index).copied().unwrap_or(false) {
-                continue;
-            }
-            let Some(name) = button else {
-                bar = bar.child(div().h(px(side as f32)).w_px().mx_1().bg(colors.border));
-                continue;
-            };
-            let (id, label) = menu_item(name);
-            let workspace = self.workspace.clone();
-            let click = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                workspace
-                    .update(cx, |workspace, cx| {
-                        crate::menus::run(workspace, id, window, cx)
-                    })
-                    .ok();
-            };
-            let label = label.trim_end_matches("...");
-            let disabled = greyed(id, state);
-            let selected = pressed(id, state);
-            let color = if disabled {
-                Color::Disabled
-            } else if selected {
-                Color::Selected
-            } else {
-                Color::Default
-            };
-            let glyph = icon(name)
-                .expect("a toolbar icon for every command")
-                .size(size)
-                .flex_none()
-                .text_color(color.color(cx));
-            let element = ButtonLike::new(("npp-tool", index))
-                .aria_label(label)
-                .width(button_side)
-                .height(button_side.into())
-                .disabled(disabled)
-                .toggle_state(selected)
-                .tooltip(Tooltip::text(label))
-                .on_click(click)
-                .child(glyph);
+        let gap = rems_from_px(2_f32);
+        let padding = rems_from_px(4_f32);
+        let workspace = self.workspace.clone();
+        let height = (button_side + gap * 2.).to_pixels(window.rem_size()) + px(1.);
+        gpui::container_query(move |bounds, window, cx| {
+            let rem = window.rem_size();
+            let hidden = cx
+                .try_global::<HiddenButtons>()
+                .and_then(|hidden| hidden.0.as_deref())
+                .unwrap_or_default();
+            let buttons = BUTTONS
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !hidden.get(*index).copied().unwrap_or(false))
+                .map(|(index, button)| (index, *button))
+                .collect::<Vec<_>>();
+            let separator_width = px(1.) + (padding * 2.).to_pixels(rem);
+            let gap_px = gap.to_pixels(rem);
+            let button_width = button_side.to_pixels(rem);
+            let available = bounds.width - (padding * 2.).to_pixels(rem);
+            let inline_count =
+                inline_count(&buttons, available, button_width, separator_width, gap_px);
+            let (inline, overflow) = buttons.split_at(inline_count);
+            render_bar(
+                inline,
+                overflow,
+                workspace,
+                ToolbarMetrics {
+                    size,
+                    button_side,
+                    gap,
+                    padding,
+                },
+                cx,
+            )
+        })
+        .h(height)
+        .flex_none()
+        .into_any_element()
+    }
+}
+
+/// Reserve one full button for the chevron only when the row overflows.
+fn inline_count(
+    buttons: &[(usize, Option<&str>)],
+    available: gpui::Pixels,
+    button: gpui::Pixels,
+    separator: gpui::Pixels,
+    gap: gpui::Pixels,
+) -> usize {
+    let width = |name: Option<&str>| if name.is_some() { button } else { separator };
+    let total: gpui::Pixels = buttons.iter().map(|(_, name)| width(*name) + gap).sum();
+    if total - gap <= available {
+        return buttons.len();
+    }
+    let mut reserved = button;
+    let mut count = 0;
+    for (_, name) in buttons {
+        reserved += width(*name) + gap;
+        if reserved > available {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
+struct ToolbarMetrics {
+    size: gpui::Rems,
+    button_side: gpui::Rems,
+    gap: gpui::Rems,
+    padding: gpui::Rems,
+}
+
+fn render_bar(
+    inline: &[(usize, Option<&'static str>)],
+    overflow: &[(usize, Option<&'static str>)],
+    workspace: WeakEntity<Workspace>,
+    metrics: ToolbarMetrics,
+    cx: &App,
+) -> gpui::AnyElement {
+    let ToolbarMetrics {
+        size,
+        button_side,
+        gap,
+        padding,
+    } = metrics;
+    let state = crate::menus::shown(cx);
+    let colors = cx.theme().colors();
+    let mut bar = h_flex()
+        .id("npp-toolbar")
+        .debug_selector(|| "TOOLBAR".into())
+        .w_full()
+        .px(padding)
+        .py(gap)
+        .gap(gap)
+        .overflow_hidden()
+        .bg(colors.title_bar_background)
+        .border_b_1()
+        .border_color(colors.border);
+    for &(index, entry) in inline {
+        let Some(name) = entry else {
             bar = bar.child(
                 div()
-                    .debug_selector(move || format!("TOOLBAR-{}", id.name))
-                    .child(element),
+                    .h(size)
+                    .w_px()
+                    .mx(padding)
+                    .flex_none()
+                    .bg(colors.border),
             );
-        }
-        bar
+            continue;
+        };
+        let (id, label) = menu_item(name);
+        let workspace = workspace.clone();
+        let click = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx)
+                })
+                .ok();
+        };
+        let label = label.trim_end_matches("...");
+        let disabled = greyed(id, state);
+        let selected = pressed(id, state);
+        let color = if disabled {
+            Color::Disabled
+        } else if selected {
+            Color::Selected
+        } else {
+            Color::Default
+        };
+        let glyph = icon(name)
+            .expect("a toolbar icon for every command")
+            .size(size)
+            .flex_none()
+            .text_color(color.color(cx));
+        let element = ButtonLike::new(("npp-tool", index))
+            .aria_label(label)
+            .width(button_side)
+            .height(button_side.into())
+            .disabled(disabled)
+            .toggle_state(selected)
+            .tooltip(Tooltip::text(label))
+            .on_click(click)
+            .child(glyph);
+        bar = bar.child(
+            div()
+                .flex_none()
+                .debug_selector(move || format!("TOOLBAR-{}", id.name))
+                .child(element),
+        );
     }
+    if overflow.iter().any(|(_, name)| name.is_some()) {
+        let commands = overflow
+            .iter()
+            .map(|(_, name)| name.map(menu_item))
+            .collect::<Vec<_>>();
+        let label = "More toolbar commands";
+        bar = bar.child(
+            div()
+                .flex_none()
+                .debug_selector(|| "TOOLBAR-MORE".into())
+                .child(
+                    PopoverMenu::new("npp-toolbar-more")
+                        .anchor(gpui::Anchor::TopRight)
+                        .attach(gpui::Anchor::BottomRight)
+                        .trigger(
+                            ButtonLike::new("npp-toolbar-more-button")
+                                .aria_label(label)
+                                .width(button_side)
+                                .height(button_side.into())
+                                .tooltip(Tooltip::text(label))
+                                .child(
+                                    svg()
+                                        .path(IconName::ChevronDown.path())
+                                        .size(size)
+                                        .text_color(Color::Default.color(cx)),
+                                ),
+                        )
+                        .menu(move |window, cx| {
+                            let origin = workspace
+                                .upgrade()
+                                .and_then(|workspace| {
+                                    workspace.read(cx).active_pane().read(cx).active_item()
+                                })
+                                .map(|item| item.item_focus_handle(cx))
+                                .or_else(|| window.focused(cx));
+                            Some(ContextMenu::build(window, cx, |mut menu, _, cx| {
+                                if let Some(focus) = origin {
+                                    menu = menu.context(focus);
+                                }
+                                let state = crate::menus::shown(cx);
+                                for command in commands.iter().skip_while(|item| item.is_none()) {
+                                    if let Some((id, label)) = *command {
+                                        menu = menu.action_checked_with_disabled(
+                                            label,
+                                            Box::new(crate::menus::NppCommand { id }),
+                                            pressed(id, state),
+                                            greyed(id, state),
+                                        );
+                                    } else {
+                                        menu = menu.separator();
+                                    }
+                                }
+                                menu
+                            }))
+                        }),
+                ),
+        );
+    }
+    bar.into_any_element()
 }
 
 #[cfg(test)]
@@ -256,6 +399,8 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.debug_bounds(selector)
         };
+        let wide = gpui::size(px(1400.), px(650.));
+        cx.simulate_resize(wide);
         let bar = bounds("TOOLBAR", cx).expect("the toolbar");
         let tab = bounds("TAB-0", cx).expect("the tab");
         assert!(bar.bottom() <= tab.top(), "{bar:?} above {tab:?}");
@@ -275,6 +420,22 @@ mod tests {
         cx.simulate_click(new.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(tabs(cx), before + 1, "New opened a document");
+
+        cx.simulate_resize(gpui::size(px(420.), px(610.)));
+        assert!(bounds("TOOLBAR-IDM_VIEW_WRAP", cx).is_none());
+        let more = bounds("TOOLBAR-MORE", cx).expect("the toolbar overflow");
+        let wrap = menu_item("IDM_VIEW_WRAP").0;
+        let active_wrap =
+            |cx: &gpui::VisualTestContext| cx.read(|cx| pressed(wrap, crate::menus::shown(cx)));
+        let before = active_wrap(cx);
+        cx.simulate_click(more.center(), gpui::Modifiers::none());
+        let wrap_menu = bounds("MENU_ITEM-Word wrap", cx).expect("the overflow command");
+        cx.simulate_click(wrap_menu.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_ne!(active_wrap(cx), before, "overflow runs the toolbar command");
+        cx.simulate_resize(wide);
+        assert!(bounds("TOOLBAR-MORE", cx).is_none());
+        assert!(bounds("TOOLBAR-IDM_VIEW_WRAP", cx).is_some());
 
         let idle = MenuState::default();
         let stop = menu_item("IDM_MACRO_STOPRECORDINGMACRO").0;

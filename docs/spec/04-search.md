@@ -142,6 +142,9 @@ it, put the selected text (`setSearchText()`, `:5701-5713`: the word at a caret,
 dialog's other options, in the command's direction; nothing happens without such text. Test:
 `set_and_find_takes_the_selection`.
 
+On macOS, Use Selection for Find (⌘E) follows MAC-FIND-1. It seeds the hidden dialog and the
+Find pasteboard from the selection while leaving the search mode and direction in place.
+
 ## SRCH-FIND-1 — Find Next / Find Previous
 
 The dialog's Find Next button (default button), the ▲/▼ buttons of 2-button mode, and the menu
@@ -821,7 +824,8 @@ this section). `npp_core::search::chars_in_range` is the pure half.
 ## SRCH-MAC-1 — macOS adaptation
 
 - The dialog is one floating GPUI window per app (`WindowKind::Floating`, `find_window.rs`),
-  acting on the active document of the workspace window that last opened it. Its state (options,
+  acting on the active document of the workspace window that last opened it or explicitly
+  seeded Find what from its selection. Its state (options,
   Find what, history) is the session's, held apart from the window, so closing the window keeps
   it and Find Next works with the window closed; the status line is set only while the window is
   open. It shows the Find tab (Find Next, Find Previous, Count, the options) and the Replace tab

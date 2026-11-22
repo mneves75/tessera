@@ -44,8 +44,7 @@
 			</array>
 		</dict>
 	</array>
-	<!-- MAC-SVC-1: selected text opens as a new untitled document (services.rs). MAC-INT-2's
-	     "New Tessera document with text" intent performs this service. -->
+	<!-- MAC-SVC-1: selected text opens an untitled document and Finder selections open files. -->
 	<key>NSServices</key>
 	<array>
 		<dict>
@@ -63,6 +62,23 @@
 			<key>NSSendTypes</key>
 			<array>
 				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Open File in Tessera</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>openFiles</string>
+			<key>NSPortName</key>
+			<string>Tessera</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.data</string>
 			</array>
 		</dict>
 	</array>

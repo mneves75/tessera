@@ -450,6 +450,8 @@ impl TextId {
 struct Document {
     /// Its buffer, to ask whether a reload of it is in flight.
     buffer: WeakEntity<Buffer>,
+    /// Text direction belongs to the buffer, including when it is cloned into both views.
+    rtl: bool,
     /// None while the document is untitled.
     path: Option<PathBuf>,
     /// The file `path` named when Tessera last read or wrote it.
@@ -1722,6 +1724,10 @@ impl Documents {
         let large = restriction.is_large(read.size);
         let picked = previous.is_some_and(|document| document.picked);
         let user_name = previous.map_or_else(String::new, |document| document.user_name.clone());
+        let rtl = previous.map_or_else(
+            || crate::localization::default_document_rtl(cx),
+            |document| document.rtl,
+        );
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -1738,6 +1744,7 @@ impl Documents {
             buffer.entity_id(),
             Document {
                 buffer: buffer.downgrade(),
+                rtl,
                 path: Some(path),
                 place,
                 untitled: None,
@@ -1867,11 +1874,13 @@ impl Documents {
             mode
         };
         let snapshot = buffer.read(cx).text_snapshot();
+        let rtl = crate::localization::default_document_rtl(cx);
         let mut state = self.lock();
         state.documents.insert(
             buffer.entity_id(),
             Document {
                 buffer: buffer.downgrade(),
+                rtl,
                 path: None,
                 place: None,
                 untitled: None,
@@ -2492,6 +2501,16 @@ impl Documents {
     /// refuses it, `Refusal::Unclaimed`).
     pub fn language(&self, buffer: EntityId) -> Option<LangType> {
         Some(self.lock().documents.get(&buffer)?.language)
+    }
+
+    pub(crate) fn rtl(&self, buffer: EntityId) -> Option<bool> {
+        Some(self.lock().documents.get(&buffer)?.rtl)
+    }
+
+    pub(crate) fn set_rtl(&self, buffer: EntityId, rtl: bool) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer) {
+            document.rtl = rtl;
+        }
     }
 
     /// The document's user-defined language name, empty unless its language is

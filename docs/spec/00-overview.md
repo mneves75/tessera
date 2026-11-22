@@ -57,8 +57,8 @@ Milestones M0–M9 are merged ([15-roadmap.md](15-roadmap.md)). Counts from the 
   (58 by a Zed action, 417 by Tessera). Left with reasons: View in IE, Text Direction RTL and LTR,
   and the updater's two items.
 - [02-formats/config.md](02-formats/config.md) (CFG-FIELD-1): all 309 `config.xml` fields read
-  and written at v8.9.9's layout; 254 applied, 44 kept with no effect on macOS, 1 kept with no
-  effect yet, 10 kept for other reasons.
+  and written at v8.9.9's layout. 255 are applied, 44 have no effect on macOS, and 10 are
+  kept for other reasons.
 - Notepad++'s own oracles run as tests (`TESSERA_NPP_ORACLE`): the FunctionList cases,
   UrlDetection, the xmlValidator schemas against the files Tessera writes, and the shipped model
   files' round trips ([14-conformance.md](14-conformance.md)).

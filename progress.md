@@ -1,5 +1,28 @@
 # Progress — Tessera on Rust and Zed
 
+## Remaining macOS behavior
+
+The command table and the macOS integration chapter govern this follow-up. Internet Explorer
+and WinGUp are Windows dispositions under the existing compatibility contract. The native work
+includes the Document Map peek, toolbar overflow, Finder file Service, Find pasteboard and
+Use Selection for Find, Preferences search, and document direction. Remaining explicit
+integration requirements include the Open and Save As encoding controls, Shortcuts
+transformations, save confirmations, and discarded untitled recovery.
+
+- The source-blind resumption on the unchanged signed build 1419 reproduced the setup with an
+  unsaved query and confirmed its unchanged disk hash. CUA Driver refused input after macOS
+  locked, before the scoped search ran. The verifier closed the fixture process and removed
+  its temporary profile. Extended Find in Files remains blocked in the native receipt.
+- The first focused integration run passed both AppKit Service tests, the dirty-buffer
+  Document Map preview, the single-window Find pasteboard path, and session direction
+  round-tripping. The toolbar regression showed that choosing Word Wrap in the chevron could
+  leave the editor unchanged. The correction uses the context menu's focus-aware command path.
+- The Find review found that changing the query from another workspace could leave the
+  floating Replace panel targeting the old window. The correction updates the workspace and
+  query together. A cross-window case was added to the existing interaction regression.
+- Text direction lands in three steps. Session direction and locale defaults precede native
+  glyph and caret geometry, followed by editor integration and the two View commands.
+
 ## Toolbar and appearance follow-up
 
 - The icon-only toolbar passed seven focused tests and an independent native check of all

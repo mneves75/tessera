@@ -88,6 +88,7 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 | Id | Behavior | Source | Test |
 |---|---|---|---|
 | DM-1 | View > Document Map (`IDM_VIEW_DOC_MAP`) shows the map or hides it; the map is one scaled copy of the active document, with the visible zone marked; a click or drag in it scrolls the editor | `src/NppCommands.cpp:1249-1269`, dm:32-59, :207-244, :510-620 | `the_document_map_is_the_active_editors_minimap` |
+| DM-PEEK-1 | With Peek on document map enabled, the visible map temporarily shows the hovered inactive tab's live text, syntax, folds, wrap and scroll position. Hovering a document shown in either pane, leaving the tab, or disabling the preference restores the active map. Preview does not activate the document. | `src/NppNotification.cpp:718-763`, dm:61-91, :246-283 | `document_map_peeks_without_activating_the_tab` |
 
 ### Deviations
 
@@ -95,8 +96,8 @@ exception is the parse itself, checked against Notepad++'s own expected results 
   with `display_in: active_editor`.
 - The shown state is an in-memory override of Zed's editor settings: it lasts until the session
   ends or Zed's settings file changes. Notepad++ keeps it in `config.xml`'s docking state (M7).
-- Zed's minimap follows its own scaling and wrapping, not Notepad++'s zoom -10 (dm:340) and the
-  editor's wrap mode (dm:169-205). The map's folding sync (dm:305-313) is absent.
+- Zed's minimap uses its own scale and shares the rendered document's display map,
+  including folded and soft-wrapped rows. The temporary preview is read-only.
 
 ## Folder as Workspace
 

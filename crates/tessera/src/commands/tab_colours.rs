@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{App, Context, EntityId, Global, Hsla, Window};
+use gpui::{App, Context, Entity, EntityId, Global, Hsla, Window};
 use npp_core::tab_bar::Look;
 use npp_core::theme::{TAB_COLOURS, tab_colour, tab_hues};
 use theme::ActiveTheme as _;
@@ -41,6 +41,8 @@ pub(crate) fn init(cx: &mut App) {
     })));
     crate::title::init(cx);
     cx.set_global(workspace::TabPeek(std::rc::Rc::new(peek)));
+    cx.set_global(workspace::TabHoverTracking);
+    cx.set_global(editor::MinimapPreview(minimap_preview));
     apply_look(cx);
     cx.observe_global::<crate::preferences::Preferences>(apply_look)
         .detach();
@@ -118,32 +120,63 @@ fn peek(
         return None;
     }
     let editor = item.act_as::<editor::Editor>(cx)?;
-    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-    // `pBuf != currentBufMain && pBuf != currentBufSub`: a document a view shows is not peeked.
-    let shown = window
-        .root::<workspace::MultiWorkspace>()
-        .flatten()
-        .is_some_and(|multi| {
-            multi
-                .read(cx)
-                .workspace()
-                .read(cx)
-                .panes()
-                .iter()
-                .any(|pane| {
-                    pane.read(cx)
-                        .active_item()
-                        .and_then(|item| item.act_as::<editor::Editor>(cx))
-                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-                        .is_some_and(|other| other == buffer)
-                })
-        });
-    if shown {
-        return None;
-    }
+    let workspace = window_workspace(window, cx);
+    let buffer = peekable_buffer(&editor, workspace.as_ref().map(|ws| ws.read(cx)), cx)?;
     let top = editor.update(cx, |editor, cx| editor.scroll_position(cx).y.max(0.)) as u32;
     let lines = peek_lines(&buffer.read(cx).snapshot(), top);
     Some(gpui::AppContext::new(cx, |_| Peek(lines)).into())
+}
+
+/// Notepad++ uses the hovered tab's document only while it is absent from both views
+/// (`NppNotification.cpp:718–743`).
+fn minimap_preview(window: &Window, cx: &App) -> Option<Entity<editor::Editor>> {
+    let preferences = cx.try_global::<crate::preferences::Preferences>()?;
+    if preferences.config.value("MISC", Some("docPeekOnMap")) != Some("yes") {
+        return None;
+    }
+
+    let workspace = window_workspace(window, cx)?;
+    let workspace = workspace.read(cx);
+    let mut hovered = workspace
+        .panes()
+        .iter()
+        .filter_map(|pane| pane.read(cx).hovered_tab());
+    let editor = hovered.next()?.act_as::<editor::Editor>(cx)?;
+    if hovered.next().is_some() {
+        return None;
+    }
+    peekable_buffer(&editor, Some(workspace), cx)?;
+    Some(editor)
+}
+
+fn window_workspace(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+    Some(
+        window
+            .root::<workspace::MultiWorkspace>()
+            .flatten()?
+            .read(cx)
+            .workspace()
+            .clone(),
+    )
+}
+
+fn peekable_buffer(
+    editor: &Entity<editor::Editor>,
+    workspace: Option<&Workspace>,
+    cx: &App,
+) -> Option<Entity<language::Buffer>> {
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    // `pBuf != currentBufMain && pBuf != currentBufSub`: a document a view shows is not peeked.
+    let shown = workspace.is_some_and(|workspace| {
+        workspace.panes().iter().any(|pane| {
+            pane.read(cx)
+                .active_item()
+                .and_then(|item| item.act_as::<editor::Editor>(cx))
+                .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                .is_some_and(|other| other == buffer)
+        })
+    });
+    (!shown).then_some(buffer)
 }
 
 /// The peek's text: [`PEEK_LINES`] lines from row `top`, each cut to [`PEEK_COLUMNS`] characters.
@@ -463,6 +496,94 @@ mod tests {
         prefer("MISC", "docPeekOnTab", "yes", cx);
         assert!(peeked(0, cx), "the inactive tab peeks");
         assert!(!peeked(1, cx), "the active one does not");
+    }
+
+    /// A live tab hover previews its dirty document in the map without activating it.
+    #[gpui::test]
+    async fn document_map_peeks_without_activating_the_tab(cx: &mut TestAppContext) {
+        use editor::Editor;
+        use gpui::{Modifiers, point, px};
+
+        let (window, workspace) = window_with_files(
+            cx,
+            &[("a.rs", "fn first() {}\n"), ("b.rs", "fn second() {}\n")],
+        )
+        .await;
+        let (peeked, active) = workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.active_pane().read(cx);
+            let peeked = pane
+                .items()
+                .next()
+                .and_then(|item| item.act_as::<Editor>(cx))
+                .expect("inactive editor");
+            let active = workspace
+                .active_item_as::<Editor>(cx)
+                .expect("active editor");
+            (peeked, active)
+        });
+        let dirty_text = "fn edited() {\n    println!(\"preview\");\n}\n";
+        window
+            .update(cx, |_, window, cx| {
+                peeked.update(cx, |editor, cx| editor.set_text(dirty_text, window, cx));
+            })
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let hover_tab = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            let center = cx.debug_bounds(selector).expect("tab bounds").center();
+            cx.simulate_mouse_move(center, None, Modifiers::none());
+            draw(cx);
+        };
+        let preview_is_drawn =
+            |cx: &mut gpui::VisualTestContext| cx.debug_bounds("DOCUMENT-MAP-PEEK").is_some();
+        let move_off_tabs = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_move(point(px(350.), px(200.)), None, Modifiers::none());
+            draw(cx);
+        };
+
+        prefer("MISC", "docPeekOnMap", "yes", cx);
+        hover_tab("TAB-0", cx);
+        assert!(!preview_is_drawn(cx), "hidden map stays hidden");
+
+        cx.update(|_, cx| crate::panels::document_map::toggle(cx));
+        hover_tab("TAB-1", cx);
+        assert!(!preview_is_drawn(cx), "the active tab preserves the map");
+        hover_tab("TAB-0", cx);
+        assert!(
+            preview_is_drawn(cx),
+            "the visible map previews the hovered tab"
+        );
+        peeked.read_with(cx, |editor, cx| {
+            let minimap = editor.minimap().expect("hovered minimap").read(cx);
+            assert!(
+                minimap.visible_line_count().is_some(),
+                "minimap was laid out"
+            );
+            assert_eq!(minimap.text(cx), dirty_text);
+        });
+        assert_eq!(
+            workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx)),
+            Some(active)
+        );
+
+        move_off_tabs(cx);
+        assert!(
+            !preview_is_drawn(cx),
+            "leaving the tabs restores the active map"
+        );
+        hover_tab("TAB-0", cx);
+        assert!(preview_is_drawn(cx), "hover starts the preview again");
+        prefer("MISC", "docPeekOnMap", "no", cx);
+        draw(cx);
+        assert!(
+            !preview_is_drawn(cx),
+            "turning the preference off restores the map"
+        );
+        move_off_tabs(cx);
     }
 
     /// `docPeekOnTab` on a huge one-line document: the peek reads at most [`PEEK_COLUMNS`]

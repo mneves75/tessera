@@ -408,6 +408,7 @@ pub struct Pane {
     zoomed: bool,
     was_focused: bool,
     active_item_index: usize,
+    hovered_tab_id: Option<EntityId>,
     preview_item_id: Option<EntityId>,
     last_focus_handle_by_item: HashMap<EntityId, WeakFocusHandle>,
     nav_history: NavHistory,
@@ -579,6 +580,11 @@ pub struct TabPeek(
 
 impl gpui::Global for TabPeek {}
 
+/// Track the live tab under the pointer for the host's document preview.
+pub struct TabHoverTracking;
+
+impl gpui::Global for TabHoverTracking {}
+
 /// Tessera: set, each pane draws its toolbar below its active item instead of above it.
 pub struct ToolbarAtBottom;
 
@@ -651,6 +657,7 @@ impl Pane {
             was_focused: false,
             zoomed: false,
             active_item_index: 0,
+            hovered_tab_id: None,
             preview_item_id: None,
             max_tabs,
             use_max_tabs,
@@ -1475,6 +1482,14 @@ impl Pane {
 
     pub fn active_item(&self) -> Option<Box<dyn ItemHandle>> {
         self.items.get(self.active_item_index).cloned()
+    }
+
+    pub fn hovered_tab(&self) -> Option<&dyn ItemHandle> {
+        let id = self.hovered_tab_id?;
+        self.items
+            .iter()
+            .find(|item| item.item_id() == id)
+            .map(Box::as_ref)
     }
 
     fn active_item_id(&self) -> EntityId {
@@ -3039,7 +3054,27 @@ impl Pane {
         let (tint, top_bar) = cx
             .try_global::<TabTint>()
             .map_or((None, None), |tint| (tint.0)(item, is_active, focused, cx));
-        let tab = Tab::new(ix)
+        let track_hover = cx.has_global::<TabHoverTracking>();
+        let tab_id = if track_hover {
+            gpui::ElementId::from(("pane-tab", item_id))
+        } else {
+            ix.into()
+        };
+        let tab = Tab::new(tab_id)
+            .debug_selector(move || format!("TAB-{ix}"))
+            .when(track_hover, |tab| {
+                tab.hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(move |pane, hovered, window, _| {
+                        if *hovered {
+                            pane.hovered_tab_id = Some(item_id);
+                        } else if pane.hovered_tab_id == Some(item_id) {
+                            pane.hovered_tab_id = None;
+                        } else {
+                            return;
+                        }
+                        window.refresh();
+                    }))
+            })
             .tint(tint, top_bar)
             .position(if is_first_item {
                 TabPosition::First
@@ -4782,6 +4817,9 @@ impl Render for Pane {
 
         let should_display_tab_bar = self.should_display_tab_bar.clone();
         let display_tab_bar = should_display_tab_bar(window, cx);
+        if !display_tab_bar {
+            self.hovered_tab_id = None;
+        }
         let Some(project) = self.project.upgrade() else {
             return div().track_focus(&self.focus_handle(cx));
         };

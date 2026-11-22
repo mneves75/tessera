@@ -1206,6 +1206,16 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
                     None,
                 )])));
             }
+            if *name == "Search" {
+                items.push(MenuItem::separator());
+                items.push(MenuItem::Action {
+                    name: "Use Selection for Find".into(),
+                    action: Box::new(crate::find_window::UseSelectionForFind),
+                    os_action: None,
+                    checked: false,
+                    disabled: state.document.is_none(),
+                });
+            }
             let translated = native_lang::sub_menu_id(x, -1, -1).and_then(|id| lang?.entry(id));
             menus.push(Menu::new(text(name, translated)).items(items));
         }
@@ -1361,6 +1371,7 @@ pub fn register(workspace: &mut Workspace) {
         run(workspace, action.id, window, cx);
     });
     workspace.register_action(save_all);
+    workspace.register_action(crate::find_window::use_selection_for_find);
     workspace.register_action(|_, action: &crate::plugins::PluginCommand, window, cx| {
         crate::plugins::run_item(action, window, cx).detach();
     });

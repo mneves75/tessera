@@ -558,11 +558,14 @@ the tabs and panels, as the workspace's title bar item (`toolbar.rs`, `npp_core:
 - **Icons.** Every command is drawn as an icon, as in Notepad++'s toolbar bitmap buttons
   (`WinControls/ToolBar/ToolBar.cpp:315-320`). Tessera uses Zed's icons and supplies its own
   glyphs where needed. The command name is available as a tooltip and accessibility label.
+- When the window is too narrow, the toolbar keeps the fitting commands in order and puts the
+  remaining suffix behind a chevron. The menu uses the labels, enabled and checked state, and
+  dispatch of the toolbar commands (`NppNotification.cpp:1339–1345`,
+  `WinControls/ToolBar/ToolBar.cpp:655–689`).
 - Departures: the small, Fluent and standard sets differ only in size, since Tessera ships none of
   Notepad++'s icon images, and the Fluent colours (`fluentColor`, `fluentCustomColor`,
   `fluentMono` and `DarkMode`'s `*TbFluent*`) have no effect; the toolbar does not dock or wrap into a
-  rebar band of its own, and in a narrow window the buttons past its right edge are cut off,
-  where Notepad++'s rebar lists them behind a chevron. Tests
+  rebar band of its own. Tests
   `the_toolbar_follows_config_xml`, `npp_core::toolbar` tests
   (`the_buttons_are_notepad_plus_plus_s_in_its_order` reads the table from the clone),
   `the_toolbar_icon_sets_write_the_mode_s_field`.
@@ -649,9 +652,9 @@ buffer's font, with no caret or margin; hovering the active tab shows the toolti
 pane asks the `TabPeek` hook (portability ledger), set by `commands::tab_colours::peek`.
 Departures: the peek shows 20 lines of up to 100 characters in plain text, where Notepad++'s is a
 read-only Scintilla view with the document's styles, folds and wrapping, sized to the view.
-`docPeekOnMap` is not performed: the Document Map is the active editor's own minimap (DM-1), so
-it cannot show another document without a change to the vendored editor. Test
-`a_hovered_tab_peeks_at_its_document`.
+The independent `docPeekOnMap` preference previews the inactive tab in the visible Document Map
+(DM-PEEK-1, `NppNotification.cpp:718–763`). Both previews can appear together.
+Test `a_hovered_tab_peeks_at_its_document`.
 
 ## Tab colours (VIEW-TABCOL-1)
 
