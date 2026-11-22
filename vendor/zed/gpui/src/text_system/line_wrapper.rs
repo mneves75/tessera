@@ -80,7 +80,7 @@ impl LineWrapper {
         wrap_width: Pixels,
         indent_adjustment: IndentAdjustment,
     ) -> impl Iterator<Item = Boundary> + 'a {
-        self.wrap_line_with_advances(fragments, wrap_width, indent_adjustment, &[])
+        self.wrap_line_with_advances(fragments, wrap_width, indent_adjustment, |_, _| None)
     }
 
     /// Wraps using measured advances indexed by each character's starting UTF-8 byte.
@@ -90,7 +90,7 @@ impl LineWrapper {
         fragments: &'a [LineFragment],
         wrap_width: Pixels,
         indent_adjustment: IndentAdjustment,
-        advances: &'a [Pixels],
+        mut advance: impl FnMut(usize, char) -> Option<Pixels> + 'a,
     ) -> impl Iterator<Item = Boundary> + 'a {
         let mut width = px(0.);
         let mut first_non_whitespace_ix = None;
@@ -115,6 +115,9 @@ impl LineWrapper {
                 // This placeholder keeps inline elements attached to adjacent words
                 LineFragment::Element { len_utf8, .. } => {
                     text.extend(iter::repeat_n('a', *len_utf8));
+                }
+                LineFragment::Tab { len_utf8, .. } => {
+                    text.extend(iter::repeat_n(' ', *len_utf8));
                 }
             }
         }
@@ -145,6 +148,7 @@ impl LineWrapper {
                     grapheme_index = ix;
                     width_before_grapheme = width;
                 }
+                while break_indices.next_if(|position| *position < ix).is_some() {}
                 if break_indices.next_if_eq(&ix).is_some()
                     && is_grapheme_boundary
                     && first_non_whitespace_ix.is_some()
@@ -162,11 +166,9 @@ impl LineWrapper {
                             first_non_whitespace_ix = Some(ix);
                         }
 
-                        advances
-                            .get(ix)
-                            .copied()
-                            .unwrap_or_else(|| width_for_char(c))
+                        advance(ix, c).unwrap_or_else(|| width_for_char(c))
                     }
+                    WrapBoundaryCandidate::Tab { width, .. } => width,
                     WrapBoundaryCandidate::Element {
                         width: element_width,
                         ..
@@ -710,6 +712,13 @@ pub enum LineFragment<'a> {
         /// The UTF-8 encoded length of the element.
         len_utf8: usize,
     },
+    /// The expanded bytes of one tab, with a width measured on its physical line.
+    Tab {
+        /// The fixed advance in pixels.
+        width: Pixels,
+        /// The number of spaces representing the source tab.
+        len_utf8: usize,
+    },
 }
 
 impl<'a> LineFragment<'a> {
@@ -726,17 +735,18 @@ impl<'a> LineFragment<'a> {
     fn wrap_boundary_candidates(&self) -> impl Iterator<Item = WrapBoundaryCandidate> {
         let text = match self {
             LineFragment::Text { text } => text,
-            LineFragment::Element { .. } => "\0",
+            LineFragment::Element { .. } | LineFragment::Tab { .. } => "\0",
         };
-        text.chars().map(move |character| {
-            if let LineFragment::Element { width, len_utf8 } = self {
-                WrapBoundaryCandidate::Element {
-                    width: *width,
-                    len_utf8: *len_utf8,
-                }
-            } else {
-                WrapBoundaryCandidate::Char { character }
-            }
+        text.chars().map(move |character| match self {
+            LineFragment::Text { .. } => WrapBoundaryCandidate::Char { character },
+            LineFragment::Element { width, len_utf8 } => WrapBoundaryCandidate::Element {
+                width: *width,
+                len_utf8: *len_utf8,
+            },
+            LineFragment::Tab { width, len_utf8 } => WrapBoundaryCandidate::Tab {
+                width: *width,
+                len_utf8: *len_utf8,
+            },
         })
     }
 }
@@ -744,13 +754,15 @@ impl<'a> LineFragment<'a> {
 enum WrapBoundaryCandidate {
     Char { character: char },
     Element { width: Pixels, len_utf8: usize },
+    Tab { width: Pixels, len_utf8: usize },
 }
 
 impl WrapBoundaryCandidate {
     pub fn len_utf8(&self) -> usize {
         match self {
             WrapBoundaryCandidate::Char { character } => character.len_utf8(),
-            WrapBoundaryCandidate::Element { len_utf8: len, .. } => *len,
+            WrapBoundaryCandidate::Element { len_utf8, .. }
+            | WrapBoundaryCandidate::Tab { len_utf8, .. } => *len_utf8,
         }
     }
 }

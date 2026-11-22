@@ -34,6 +34,8 @@ pub type WrapPatch = text::Patch<WrapRow>;
 pub struct WrapRow(pub u32);
 
 const WRAP_YIELD_ROW_INTERVAL: usize = 100;
+const MAX_SHAPED_ROW_BYTES: usize = 16 * 1024;
+const MAX_SCALAR_WIDTHS: usize = 4096;
 
 impl_for_row_types! {
     WrapRow => RowDelta
@@ -59,6 +61,7 @@ pub struct WrapSnapshot {
     pub(super) tab_snapshot: TabSnapshot,
     pub(super) lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
     transforms: SumTree<Transform>,
+    tab_advances: Option<SumTree<MeasuredTabRow>>,
     interpolated: bool,
 }
 
@@ -91,11 +94,59 @@ impl TransformSummary {
 #[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialOrd, PartialEq)]
 pub struct WrapPoint(pub Point);
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct TabRowCount(u32);
+
+impl sum_tree::ContextLessSummary for TabRowCount {
+    fn zero() -> Self {
+        Self(0)
+    }
+
+    fn add_summary(&mut self, summary: &Self) {
+        self.0 += summary.0;
+    }
+}
+
+#[derive(Clone, Default)]
+struct MeasuredTabRow(Option<Arc<[(u32, Pixels)]>>);
+
+impl sum_tree::Item for MeasuredTabRow {
+    type Summary = TabRowCount;
+
+    fn summary(&self, (): ()) -> Self::Summary {
+        TabRowCount(1)
+    }
+}
+
+struct RowEdit {
+    old_rows: Range<u32>,
+    new_rows: Range<u32>,
+}
+
+fn edited_rows(tab_edits: &[TabEdit]) -> Vec<RowEdit> {
+    let mut edits = tab_edits.iter().peekable();
+    let mut rows = Vec::with_capacity(tab_edits.len());
+    while let Some(edit) = edits.next() {
+        let mut row = RowEdit {
+            old_rows: edit.old.start.row()..edit.old.end.row() + 1,
+            new_rows: edit.new.start.row()..edit.new.end.row() + 1,
+        };
+        while let Some(next) = edits.next_if(|next| next.old.start.row() <= row.old_rows.end) {
+            row.old_rows.end = row.old_rows.end.max(next.old.end.row() + 1);
+            row.new_rows.end = row.new_rows.end.max(next.new.end.row() + 1);
+        }
+        rows.push(row);
+    }
+    rows
+}
+
 struct LineFragmentBuilder {
     text_system: Arc<TextSystem>,
     font: Font,
     font_id: FontId,
     font_size: Pixels,
+    space_width: Option<Pixels>,
+    cached_scalar_widths: HashMap<(FontId, Pixels, char), Pixels>,
     cached_replacement_widths: HashMap<(&'static str, FontId, Pixels), Pixels>,
     lexer_metrics: Option<Arc<LexerStyleSnapshot>>,
     fragment_fonts: Vec<(FontId, Pixels)>,
@@ -114,6 +165,8 @@ impl LineFragmentBuilder {
             font: font.clone(),
             font_id,
             font_size,
+            space_width: None,
+            cached_scalar_widths: HashMap::default(),
             cached_replacement_widths: HashMap::default(),
             lexer_metrics,
             fragment_fonts: Vec::new(),
@@ -151,7 +204,16 @@ impl LineFragmentBuilder {
             base
         };
         let start = fragments.len();
-        if let Some(width) = element_width {
+        if chunk.is_tab
+            && !chunk.is_inlay
+            && chunk.renderer.is_none()
+            && self.lexer_metrics.is_some()
+        {
+            fragments.push(LineFragment::Tab {
+                width: Pixels::ZERO,
+                len_utf8: text.len(),
+            });
+        } else if let Some(width) = element_width {
             fragments.push(LineFragment::element(width, text.len()));
         } else {
             self.push_fragments(fragments, text, metrics);
@@ -217,27 +279,46 @@ impl LineFragmentBuilder {
         Some(width)
     }
 
-    fn measure_line(&self, line: &str, fragments: &[LineFragment], advances: &mut Vec<Pixels>) {
+    fn measure_line(
+        &mut self,
+        line: &str,
+        fragments: &mut [LineFragment],
+        tab_size: NonZeroU32,
+        advances: &mut Vec<Pixels>,
+    ) -> MeasuredTabRow {
         advances.clear();
         if !self
             .fragment_fonts
             .iter()
-            .zip(fragments)
-            .any(|(&font, fragment)| {
-                matches!(fragment, LineFragment::Text { text } if !text.is_empty())
-                    && font != (self.font_id, self.font_size)
+            .zip(&*fragments)
+            .any(|(&font, fragment)| match fragment {
+                LineFragment::Text { text } => {
+                    !text.is_empty() && font != (self.font_id, self.font_size)
+                }
+                LineFragment::Tab { .. } => true,
+                LineFragment::Element { .. } => false,
             })
         {
-            return;
+            return MeasuredTabRow::default();
         }
 
+        let space = *self.space_width.get_or_insert_with(|| {
+            self.text_system
+                .layout_width(self.font_id, self.font_size, ' ')
+        });
+        let grid = space * tab_size.get() as f32;
+        if line.len() > MAX_SHAPED_ROW_BYTES {
+            return self.measure_long_row_tabs(fragments, grid);
+        }
         advances.resize(line.len(), Pixels::ZERO);
+        let mut x = Pixels::ZERO;
         let mut start = 0;
         let mut end = 0;
         let mut runs = Vec::<FontRun>::new();
         let mut sizes = Vec::new();
-        for (fragment, &(font_id, size)) in fragments.iter().zip(&self.fragment_fonts) {
-            match fragment {
+        let mut tabs = Vec::new();
+        for (fragment, &(font_id, size)) in fragments.iter_mut().zip(&self.fragment_fonts) {
+            let (width, len, is_tab) = match fragment {
                 LineFragment::Text { text } => {
                     let len = text.trim_end_matches('\n').len();
                     if len == 0 {
@@ -253,17 +334,94 @@ impl LineFragmentBuilder {
                         sizes.push(size);
                     }
                     end += len;
+                    continue;
                 }
-                LineFragment::Element { len_utf8, .. } => {
-                    self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
-                    runs.clear();
-                    sizes.clear();
-                    end += len_utf8;
-                    start = end;
+                LineFragment::Element { width, len_utf8 } => (width, *len_utf8, false),
+                LineFragment::Tab { width, len_utf8 } => (width, *len_utf8, true),
+            };
+
+            x += self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
+            if is_tab {
+                *width = tab_advance(x, grid);
+                tabs.push((end as u32, *width));
+            }
+            x += *width;
+            runs.clear();
+            sizes.clear();
+            end += len;
+            start = end;
+        }
+        self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
+        MeasuredTabRow((!tabs.is_empty()).then(|| tabs.into()))
+    }
+
+    fn measure_long_row_tabs(
+        &mut self,
+        fragments: &mut [LineFragment],
+        grid: Pixels,
+    ) -> MeasuredTabRow {
+        let Some(last_tab) = fragments
+            .iter()
+            .rposition(|fragment| matches!(fragment, LineFragment::Tab { .. }))
+        else {
+            return MeasuredTabRow::default();
+        };
+        let mut tabs = Vec::new();
+        let mut x = Pixels::ZERO;
+        let mut column = 0;
+        for (fragment, &font) in fragments[..=last_tab].iter_mut().zip(&self.fragment_fonts) {
+            match fragment {
+                LineFragment::Text { text } => {
+                    x += text
+                        .chars()
+                        .map(|ch| {
+                            scalar_width(
+                                &self.text_system,
+                                &mut self.cached_scalar_widths,
+                                font,
+                                ch,
+                            )
+                        })
+                        .sum::<Pixels>();
+                    column += text.len();
+                }
+                LineFragment::Element { width, len_utf8 } => {
+                    x += *width;
+                    column += *len_utf8;
+                }
+                LineFragment::Tab { width, len_utf8 } => {
+                    *width = tab_advance(x, grid);
+                    tabs.push((column as u32, *width));
+                    x += *width;
+                    column += *len_utf8;
                 }
             }
         }
-        self.measure_text(&line[start..end], &runs, &sizes, &mut advances[start..end]);
+        MeasuredTabRow(Some(tabs.into()))
+    }
+
+    fn scalar_advances<'a>(
+        &'a mut self,
+        fragments: &'a [LineFragment],
+    ) -> impl FnMut(usize, char) -> Option<Pixels> + 'a {
+        let mut font = (self.font_id, self.font_size);
+        let mut end = 0;
+        let mut fragments = fragments.iter().zip(&self.fragment_fonts);
+        let text_system = &self.text_system;
+        let cache = &mut self.cached_scalar_widths;
+        move |offset, ch| {
+            while offset >= end {
+                let (fragment, &next_font) = fragments.next()?;
+                end += match fragment {
+                    LineFragment::Text { text } => text.len(),
+                    LineFragment::Element { len_utf8, .. } | LineFragment::Tab { len_utf8, .. } => {
+                        *len_utf8
+                    }
+                };
+                font = next_font;
+            }
+            Some(scalar_width(text_system, cache, font, ch))
+        }
     }
 
     fn measure_text(
@@ -272,9 +430,9 @@ impl LineFragmentBuilder {
         runs: &[FontRun],
         sizes: &[Pixels],
         advances: &mut [Pixels],
-    ) {
+    ) -> Pixels {
         if text.is_empty() {
-            return;
+            return Pixels::ZERO;
         }
         let layout = self
             .text_system
@@ -303,17 +461,49 @@ impl LineFragmentBuilder {
             });
         if usable && layout.width >= previous.1 && f32::from(layout.width).is_finite() {
             advances[previous.0] = layout.width - previous.1;
-            return;
+            return layout.width;
         }
 
         let mut offset = 0;
+        let mut width = Pixels::ZERO;
         for (run, &size) in runs.iter().zip(sizes) {
             let end = offset + run.len;
             for (index, c) in text[offset..end].char_indices() {
-                advances[offset + index] = self.text_system.layout_width(run.font_id, size, c);
+                let advance = self.text_system.layout_width(run.font_id, size, c);
+                advances[offset + index] = advance;
+                width += advance;
             }
             offset = end;
         }
+        width
+    }
+}
+
+fn scalar_width(
+    text_system: &TextSystem,
+    cache: &mut HashMap<(FontId, Pixels, char), Pixels>,
+    (font, size): (FontId, Pixels),
+    ch: char,
+) -> Pixels {
+    let key = (font, size, ch);
+    if let Some(&width) = cache.get(&key) {
+        return width;
+    }
+    let width = text_system.layout_width(font, size, ch);
+    if cache.len() < MAX_SCALAR_WIDTHS {
+        cache.insert(key, width);
+    }
+    width
+}
+
+fn tab_advance(x: Pixels, grid: Pixels) -> Pixels {
+    // Scintilla adds two pixels before choosing the next stop.
+    if grid > Pixels::ZERO && f32::from(grid).is_finite() && f32::from(x).is_finite() {
+        let current = f64::from(f32::from(x));
+        let grid = f64::from(f32::from(grid));
+        px((grid * (((current + 2.) / grid).floor() + 1.) - current) as f32)
+    } else {
+        Pixels::ZERO
     }
 }
 
@@ -382,7 +572,11 @@ impl WrapMap {
     }
 
     pub fn is_rewrapping(&self) -> bool {
-        self.background_task.is_some() || (self.wrap_width.is_some() && self.snapshot.interpolated)
+        self.background_task.is_some() || (self.measures_rows() && self.snapshot.interpolated)
+    }
+
+    fn measures_rows(&self) -> bool {
+        self.wrap_width.is_some() || self.lexer_metrics.is_some()
     }
 
     #[ztracing::instrument(skip_all)]
@@ -392,7 +586,7 @@ impl WrapMap {
         edits: Vec<TabEdit>,
         cx: &mut Context<Self>,
     ) -> (WrapSnapshot, WrapPatch) {
-        if self.wrap_width.is_some() {
+        if self.measures_rows() {
             self.pending_edits.push_back((tab_snapshot, edits));
             self.flush_edits(cx);
         } else {
@@ -403,9 +597,7 @@ impl WrapMap {
         }
 
         debug_assert!(
-            self.background_task.is_some()
-                || self.wrap_width.is_none()
-                || !self.snapshot.interpolated,
+            self.background_task.is_some() || !self.measures_rows() || !self.snapshot.interpolated,
             "an interpolated snapshot must always have a background task rewrapping it, \
              otherwise is_rewrapping never settles and frozen scrollbar ranges leak"
         );
@@ -467,11 +659,7 @@ impl WrapMap {
             _ => {}
         }
         self.lexer_metrics = metrics;
-        if self.wrap_width.is_some() {
-            self.rewrap(cx);
-        } else {
-            self.snapshot.lexer_metrics = self.lexer_metrics.clone();
-        }
+        self.rewrap(cx);
     }
 
     pub(super) fn configured_fonts(&self) -> &[(HighlightFont, HighlightStyle)] {
@@ -487,7 +675,8 @@ impl WrapMap {
         self.interpolated_edits.clear();
         self.pending_edits.clear();
 
-        if let Some(wrap_width) = self.wrap_width {
+        if self.measures_rows() {
+            let wrap_width = self.wrap_width;
             let mut new_snapshot = self.snapshot.clone();
 
             let text_system = cx.text_system();
@@ -562,6 +751,7 @@ impl WrapMap {
             }
         } else {
             self.snapshot.lexer_metrics = self.lexer_metrics.clone();
+            self.snapshot.tab_advances = None;
             let old_rows = self.snapshot.transforms.summary().output.lines.row + 1;
             self.snapshot.transforms = SumTree::default();
             let summary = self.snapshot.tab_snapshot.text_summary();
@@ -597,9 +787,8 @@ impl WrapMap {
             return;
         }
 
-        if let Some(wrap_width) = self.wrap_width
-            && self.background_task.is_none()
-        {
+        if self.measures_rows() && self.background_task.is_none() {
+            let wrap_width = self.wrap_width;
             let pending_edits = self.pending_edits.clone();
             let mut snapshot = self.snapshot.clone();
             let text_system = cx.text_system().clone();
@@ -714,12 +903,40 @@ impl WrapSnapshot {
             transforms,
             tab_snapshot,
             lexer_metrics: None,
+            tab_advances: None,
             interpolated: true,
         }
     }
 
     #[ztracing::instrument(skip_all)]
     fn interpolate(&mut self, new_tab_snapshot: TabSnapshot, tab_edits: &[TabEdit]) -> WrapPatch {
+        let mut whole_row_edits = Vec::new();
+        let tab_advances = self.tab_advances.as_ref().map(|old_tabs| {
+            let mut cursor = old_tabs.cursor::<TabRowCount>(());
+            let mut tabs = SumTree::default();
+            for edit in edited_rows(tab_edits) {
+                // A change before a tab can move every later tab on that physical row.
+                whole_row_edits.push(TabEdit {
+                    old: TabPoint::new(edit.old_rows.start, 0)
+                        ..TabPoint::new(edit.old_rows.end, 0).min(self.tab_snapshot.max_point()),
+                    new: TabPoint::new(edit.new_rows.start, 0)
+                        ..TabPoint::new(edit.new_rows.end, 0).min(new_tab_snapshot.max_point()),
+                });
+                tabs.append(
+                    cursor.slice(&TabRowCount(edit.old_rows.start), Bias::Right),
+                    (),
+                );
+                cursor.seek_forward(&TabRowCount(edit.old_rows.end), Bias::Right);
+                tabs.extend(edit.new_rows.map(|_| MeasuredTabRow::default()), ());
+            }
+            tabs.append(cursor.suffix(), ());
+            tabs
+        });
+        let tab_edits = if tab_advances.is_some() {
+            whole_row_edits.as_slice()
+        } else {
+            tab_edits
+        };
         let mut new_transforms;
         if tab_edits.is_empty() {
             new_transforms = self.transforms.clone();
@@ -784,6 +1001,7 @@ impl WrapSnapshot {
                 tab_snapshot: new_tab_snapshot,
                 transforms: new_transforms,
                 lexer_metrics,
+                tab_advances,
                 interpolated: true,
             },
         );
@@ -796,42 +1014,19 @@ impl WrapSnapshot {
         &mut self,
         new_tab_snapshot: TabSnapshot,
         tab_edits: &[TabEdit],
-        wrap_width: Pixels,
+        wrap_width: Option<Pixels>,
         indent_adjustment: IndentAdjustment,
         line_wrapper: &mut LineWrapper,
         fragment_builder: &mut LineFragmentBuilder,
     ) -> WrapPatch {
-        #[derive(Debug)]
-        struct RowEdit {
-            old_rows: Range<u32>,
-            new_rows: Range<u32>,
-        }
-
-        let mut tab_edits_iter = tab_edits.iter().peekable();
-        let mut row_edits = Vec::with_capacity(tab_edits.len());
-        while let Some(edit) = tab_edits_iter.next() {
-            let mut row_edit = RowEdit {
-                old_rows: edit.old.start.row()..edit.old.end.row() + 1,
-                new_rows: edit.new.start.row()..edit.new.end.row() + 1,
-            };
-
-            while let Some(next_edit) = tab_edits_iter.peek() {
-                if next_edit.old.start.row() <= row_edit.old_rows.end {
-                    row_edit.old_rows.end =
-                        cmp::max(row_edit.old_rows.end, next_edit.old.end.row() + 1);
-                    row_edit.new_rows.end =
-                        cmp::max(row_edit.new_rows.end, next_edit.new.end.row() + 1);
-                    tab_edits_iter.next();
-                } else {
-                    break;
-                }
-            }
-
-            row_edits.push(row_edit);
-        }
-
+        let row_edits = edited_rows(tab_edits);
         let mut new_transforms;
         let lexer_metrics = fragment_builder.lexer_metrics.clone();
+        let mut tab_advances = lexer_metrics.as_ref().map(|_| SumTree::default());
+        let mut old_tab_rows = self
+            .tab_advances
+            .as_ref()
+            .map(|tabs| tabs.cursor::<TabRowCount>(()));
         if row_edits.is_empty() {
             new_transforms = self.transforms.clone();
         } else {
@@ -844,6 +1039,13 @@ impl WrapSnapshot {
             );
 
             while let Some(edit) = row_edits.next() {
+                if let Some((new, old)) = tab_advances.as_mut().zip(old_tab_rows.as_mut()) {
+                    new.append(
+                        old.slice(&TabRowCount(edit.old_rows.start), Bias::Right),
+                        (),
+                    );
+                    old.seek_forward(&TabRowCount(edit.old_rows.end), Bias::Right);
+                }
                 if edit.new_rows.start > new_transforms.summary().input.lines.row {
                     let summary = new_tab_snapshot.text_summary_for_range(
                         TabPoint(new_transforms.summary().input.lines)
@@ -900,22 +1102,36 @@ impl WrapSnapshot {
                         }
                     }
 
-                    if line.is_empty() {
-                        break;
+                    let tabs = fragment_builder.measure_line(
+                        &line,
+                        &mut line_fragments,
+                        new_tab_snapshot.tab_size,
+                        &mut advances,
+                    );
+                    if let Some(rows) = &mut tab_advances {
+                        rows.push(tabs, ());
                     }
-
-                    fragment_builder.measure_line(&line, &line_fragments, &mut advances);
                     let mut prev_boundary_ix = 0;
-                    for boundary in line_wrapper.wrap_line_with_advances(
-                        &line_fragments,
-                        wrap_width,
-                        indent_adjustment,
-                        &advances,
-                    ) {
-                        let wrapped = &line[prev_boundary_ix..boundary.ix];
-                        push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
-                        edit_transforms.push(Transform::wrap(boundary.next_indent));
-                        prev_boundary_ix = boundary.ix;
+                    if let Some(wrap_width) = wrap_width {
+                        let mut scalar_width = fragment_builder.scalar_advances(&line_fragments);
+                        let advance = |offset, ch| {
+                            if line.len() > MAX_SHAPED_ROW_BYTES {
+                                scalar_width(offset, ch)
+                            } else {
+                                advances.get(offset).copied()
+                            }
+                        };
+                        for boundary in line_wrapper.wrap_line_with_advances(
+                            &line_fragments,
+                            wrap_width,
+                            indent_adjustment,
+                            advance,
+                        ) {
+                            let wrapped = &line[prev_boundary_ix..boundary.ix];
+                            push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
+                            edit_transforms.push(Transform::wrap(boundary.next_indent));
+                            prev_boundary_ix = boundary.ix;
+                        }
                     }
 
                     if prev_boundary_ix < line.len() {
@@ -969,12 +1185,16 @@ impl WrapSnapshot {
             }
         }
 
+        if let Some((new, mut old)) = tab_advances.as_mut().zip(old_tab_rows) {
+            new.append(old.suffix(), ());
+        }
         let old_snapshot = mem::replace(
             self,
             WrapSnapshot {
                 tab_snapshot: new_tab_snapshot,
                 transforms: new_transforms,
                 lexer_metrics,
+                tab_advances,
                 interpolated: false,
             },
         );
@@ -1345,6 +1565,10 @@ impl WrapSnapshot {
                 self.tab_snapshot.max_point()
             );
 
+            if let Some(tabs) = &self.tab_advances {
+                assert_eq!(tabs.summary().0, self.tab_snapshot.max_point().row() + 1);
+            }
+
             {
                 let mut transforms = self.transforms.cursor::<()>(()).peekable();
                 while let Some(transform) = transforms.next() {
@@ -1465,6 +1689,21 @@ impl<'a> Iterator for WrapChunks<'a> {
             self.input_chunk = self.input_chunks.next()?;
         }
 
+        let pixel_tab_width = if self.input_chunk.is_tab {
+            let offset = self.output_position.0 - self.transforms.start().0.0;
+            let point = TabPoint(self.transforms.start().1.0 + offset);
+            self.snapshot.tab_advances.as_ref().and_then(|rows| {
+                let (_, _, row) =
+                    rows.find::<TabRowCount, _>((), &TabRowCount(point.row()), Bias::Right);
+                let tabs = row?.0.as_ref()?;
+                let index = tabs
+                    .binary_search_by_key(&point.column(), |entry| entry.0)
+                    .ok()?;
+                Some(tabs[index].1)
+            })
+        } else {
+            None
+        };
         let mut input_len = 0;
         let transform_end = self.transforms.end().0;
         for c in self.input_chunk.text.chars() {
@@ -1499,6 +1738,7 @@ impl<'a> Iterator for WrapChunks<'a> {
             chars,
             tabs,
             newlines,
+            pixel_tab_width,
             ..self.input_chunk.clone()
         })
     }

@@ -1523,8 +1523,28 @@ pub struct HighlightedChunk<'a> {
     pub font: Option<HighlightFont>,
     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
     pub is_tab: bool,
+    pub(crate) pixel_tab_width: Option<Pixels>,
     pub is_inlay: bool,
     pub replacement: Option<ChunkReplacement>,
+}
+
+pub(crate) fn nearest_tab_edge(
+    tabs: &[Range<usize>],
+    index: usize,
+    x: Pixels,
+    x_for_index: impl Fn(usize) -> Pixels,
+) -> Option<usize> {
+    let tab = tabs.get(tabs.partition_point(|tab| tab.end <= index))?;
+    if !tab.contains(&index) {
+        return None;
+    }
+    let left = x_for_index(tab.start);
+    let right = x_for_index(tab.end);
+    Some(if x - left > right - x {
+        tab.end
+    } else {
+        tab.start
+    })
 }
 
 impl<'a> HighlightedChunk<'a> {
@@ -1560,6 +1580,7 @@ impl<'a> HighlightedChunk<'a> {
         let font = self.font;
         let diagnostic_underline_severity = self.diagnostic_underline_severity;
         let is_tab = self.is_tab;
+        let pixel_tab_width = self.pixel_tab_width;
         let renderer = self.replacement;
         let is_inlay = self.is_inlay;
         iter::from_fn(move || {
@@ -1585,6 +1606,7 @@ impl<'a> HighlightedChunk<'a> {
                         font: font.clone(),
                         diagnostic_underline_severity,
                         is_tab,
+                        pixel_tab_width,
                         is_inlay,
                         replacement: renderer.clone(),
                     });
@@ -1612,6 +1634,7 @@ impl<'a> HighlightedChunk<'a> {
                     font: font.clone(),
                     diagnostic_underline_severity: None,
                     is_tab: false,
+                    pixel_tab_width: None,
                     is_inlay,
                     replacement: match replacement(ch) {
                         Some(replacement) => {
@@ -1629,6 +1652,7 @@ impl<'a> HighlightedChunk<'a> {
                 font: font.clone(),
                 diagnostic_underline_severity,
                 is_tab,
+                pixel_tab_width,
                 is_inlay,
                 replacement: renderer.clone(),
             })
@@ -2139,6 +2163,7 @@ impl DisplaySnapshot {
                     font: chunk.font,
                     diagnostic_underline_severity: diagnostic_severity,
                     is_tab: chunk.is_tab,
+                    pixel_tab_width: chunk.pixel_tab_width,
                     is_inlay: chunk.is_inlay,
                     replacement: chunk.renderer.map(ChunkReplacement::Renderer),
                 }
@@ -2201,6 +2226,15 @@ impl DisplaySnapshot {
     pub fn layout_row(
         &self,
         display_row: DisplayRow,
+        text_layout_details: &TextLayoutDetails,
+    ) -> Arc<LineLayout> {
+        self.layout_row_with_tabs(display_row, text_layout_details)
+            .0
+    }
+
+    fn layout_row_with_tabs(
+        &self,
+        display_row: DisplayRow,
         TextLayoutDetails {
             text_system,
             editor_style,
@@ -2209,11 +2243,13 @@ impl DisplaySnapshot {
             visible_rows: _,
             vertical_scroll_margin: _,
         }: &TextLayoutDetails,
-    ) -> Arc<LineLayout> {
+    ) -> (Arc<LineLayout>, Vec<Range<usize>>) {
         let font_size = editor_style.text.font_size.to_pixels(*rem_size);
         let mut runs = Vec::new();
         let mut sizes = Vec::new();
         let mut line = String::new();
+        let mut combined = None::<LineLayout>;
+        let mut tabs = Vec::new();
 
         let range = display_row..display_row.next_row();
         for chunk in self.highlighted_chunks(
@@ -2224,16 +2260,37 @@ impl DisplaySnapshot {
             },
             editor_style,
         ) {
-            line.push_str(chunk.text);
-
             let text_style = if let Some(style) = chunk.style {
                 Cow::Owned(editor_style.text.clone().highlight(style))
             } else {
                 Cow::Borrowed(&editor_style.text)
             };
 
-            chunk.push_run_size(font_size, runs.len(), &mut sizes);
-            runs.push(chunk.text_run(&text_style, chunk.text.len()))
+            if let Some(tab_width) = chunk.pixel_tab_width {
+                let layout = combined.get_or_insert_with(|| LineLayout {
+                    font_size,
+                    ..Default::default()
+                });
+                if !line.is_empty() {
+                    layout.append(
+                        &text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None),
+                    );
+                    line.clear();
+                    runs.clear();
+                    sizes.clear();
+                }
+                let run = chunk.text_run(&text_style, chunk.text.len());
+                let tab_size = chunk.font_size(font_size);
+                let tab = text_system
+                    .layout_line_with_sizes(chunk.text, tab_size, &[run], &[], None)
+                    .with_tab_width(tab_width);
+                tabs.push(layout.len..layout.len + tab.len);
+                layout.append(&tab);
+            } else {
+                line.push_str(chunk.text);
+                chunk.push_run_size(font_size, runs.len(), &mut sizes);
+                runs.push(chunk.text_run(&text_style, chunk.text.len()));
+            }
         }
 
         if line.ends_with('\n') {
@@ -2247,7 +2304,13 @@ impl DisplaySnapshot {
             }
         }
 
-        text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None)
+        let remainder = text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None);
+        if let Some(mut layout) = combined {
+            layout.append(&remainder);
+            (Arc::new(layout), tabs)
+        } else {
+            (remainder, tabs)
+        }
     }
 
     pub fn x_for_display_point(
@@ -2265,8 +2328,15 @@ impl DisplaySnapshot {
         x: Pixels,
         details: &TextLayoutDetails,
     ) -> u32 {
-        let layout_line = self.layout_row(display_row, details);
-        layout_line.closest_index_for_x(x) as u32
+        let (layout, tabs) = self.layout_row_with_tabs(display_row, details);
+        let tab_edge = if tabs.is_empty() {
+            None
+        } else {
+            layout
+                .index_for_x(x)
+                .and_then(|index| nearest_tab_edge(&tabs, index, x, |i| layout.x_for_index(i)))
+        };
+        tab_edge.unwrap_or_else(|| layout.closest_index_for_x(x)) as u32
     }
 
     #[instrument(skip_all)]
@@ -5016,6 +5086,7 @@ pub mod tests {
             font: None,
             diagnostic_underline_severity: None,
             is_tab: false,
+            pixel_tab_width: None,
             is_inlay: false,
             replacement: None,
         };

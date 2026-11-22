@@ -3257,6 +3257,7 @@ impl EditorElement {
                         len: line.len,
                         fragments: smallvec![LineFragment::Text(line)],
                         invisibles: Vec::new(),
+                        pixel_tabs: Vec::new(),
                         diagnostic_underline_severity_ranges: Vec::new(),
                         point_diagnostics: Vec::new(),
                         font_size,
@@ -7472,6 +7473,7 @@ fn render_blame_entry(
 pub(crate) struct LineWithInvisibles {
     fragments: SmallVec<[LineFragment; 1]>,
     invisibles: Vec<Invisible>,
+    pixel_tabs: Vec<Range<usize>>,
     diagnostic_underline_severity_ranges: Vec<(Range<usize>, lsp::DiagnosticSeverity)>,
     point_diagnostics: Vec<PointDiagnostic>,
     len: usize,
@@ -7525,6 +7527,7 @@ impl LineWithInvisibles {
         // mid-line inlays/replacements, so marker offsets stay correct in that case.
         let mut line_byte_offset: usize = 0;
         let mut invisibles = Vec::new();
+        let mut pixel_tabs = Vec::new();
         let mut diagnostic_underline_severity_ranges = Vec::new();
         let mut width = Pixels::ZERO;
         let mut len = 0;
@@ -7563,6 +7566,7 @@ impl LineWithInvisibles {
             font: None,
             diagnostic_underline_severity: None,
             is_tab: false,
+            pixel_tab_width: None,
             is_inlay: false,
             replacement: None,
         }]) {
@@ -7669,6 +7673,7 @@ impl LineWithInvisibles {
                             len: mem::take(&mut len),
                             fragments: mem::take(&mut fragments),
                             invisibles: std::mem::take(&mut invisibles),
+                            pixel_tabs: mem::take(&mut pixel_tabs),
                             diagnostic_underline_severity_ranges: mem::take(
                                 &mut diagnostic_underline_severity_ranges,
                             ),
@@ -7698,16 +7703,31 @@ impl LineWithInvisibles {
 
                         let current_line_len = len + line.len();
                         if current_line_len + line_chunk.len() > max_line_len {
+                            line_exceeded_max_len = true;
+                            if highlighted_chunk.pixel_tab_width.is_some() {
+                                continue;
+                            }
                             let mut chunk_len = max_line_len - current_line_len;
                             while !line_chunk.is_char_boundary(chunk_len) {
                                 chunk_len -= 1;
                             }
                             line_chunk = &line_chunk[..chunk_len];
-                            line_exceeded_max_len = true;
                         }
 
                         if line_chunk.is_empty() {
                             continue;
+                        }
+
+                        let tab_width = highlighted_chunk.pixel_tab_width;
+                        if tab_width.is_some() && !line.is_empty() {
+                            let shaped_line =
+                                shape(line.as_str().into(), &styles, &font_sizes, row, len, window);
+                            width += shaped_line.width;
+                            len += shaped_line.len;
+                            fragments.push(LineFragment::Text(shaped_line));
+                            line.clear();
+                            styles.clear();
+                            font_sizes.clear();
                         }
 
                         highlighted_chunk.push_run_size(font_size, styles.len(), &mut font_sizes);
@@ -7753,7 +7773,19 @@ impl LineWithInvisibles {
                             }
                         }
 
-                        line.push_str(line_chunk);
+                        if let Some(tab_width) = tab_width {
+                            let shaped_tab =
+                                shape(line_chunk.into(), &styles, &font_sizes, row, len, window)
+                                    .with_tab_width(tab_width);
+                            pixel_tabs.push(len..len + shaped_tab.len);
+                            width += shaped_tab.width;
+                            len += shaped_tab.len;
+                            fragments.push(LineFragment::Text(shaped_tab));
+                            styles.clear();
+                            font_sizes.clear();
+                        } else {
+                            line.push_str(line_chunk);
+                        }
                         line_byte_offset += line_chunk.len();
                     }
                 }
@@ -8364,8 +8396,16 @@ impl LineWithInvisibles {
                 LineFragment::Text(shaped_line) => {
                     let fragment_end_x = fragment_start_x + shaped_line.width;
                     if x < fragment_end_x {
+                        let index =
+                            fragment_start_index + shaped_line.index_for_x(x - fragment_start_x)?;
                         return Some(
-                            fragment_start_index + shaped_line.index_for_x(x - fragment_start_x)?,
+                            crate::display_map::nearest_tab_edge(
+                                &self.pixel_tabs,
+                                index,
+                                x,
+                                |index| self.x_for_index(index),
+                            )
+                            .unwrap_or(index),
                         );
                     }
                     fragment_start_x = fragment_end_x;
@@ -13379,6 +13419,7 @@ mod tests {
                     font: None,
                     diagnostic_underline_severity: None,
                     is_tab: false,
+                    pixel_tab_width: None,
                     is_inlay: false,
                     replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
                 })
@@ -13388,6 +13429,7 @@ mod tests {
                     font: None,
                     diagnostic_underline_severity: None,
                     is_tab: false,
+                    pixel_tab_width: None,
                     is_inlay: false,
                     replacement: None,
                 }))
@@ -13398,6 +13440,7 @@ mod tests {
                         font: None,
                         diagnostic_underline_severity: None,
                         is_tab: false,
+                        pixel_tab_width: None,
                         is_inlay: false,
                         replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
                     })
@@ -14048,6 +14091,7 @@ mod tests {
         let mut line = LineWithInvisibles {
             fragments: SmallVec::new(),
             invisibles: Vec::new(),
+            pixel_tabs: Vec::new(),
             diagnostic_underline_severity_ranges: vec![(0..1, ERROR)],
             point_diagnostics: Vec::new(),
             len: 1,

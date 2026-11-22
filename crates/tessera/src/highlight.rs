@@ -2586,8 +2586,18 @@ pub(crate) mod tests {
     }
 
     async fn check_lexer_point_size_caret_span(cx: &mut TestAppContext) {
-        let (_folder, path) = file("metrics.cpp", "return café;\n");
+        use editor::display_map::ToDisplayPoint as _;
+
+        let (_folder, path) = file("metrics.cpp", "return café;\nreturn\tcafé;\n    x\n");
         let (window, _workspace, editor) = window_with(path, cx).await;
+        cx.update(|cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.project.all_languages.defaults.tab_size = Some(4.try_into().unwrap());
+                });
+            });
+        });
+        cx.run_until_parked();
         let widths = |cx: &mut TestAppContext| {
             window
                 .update(cx, |_, window, cx| {
@@ -2627,6 +2637,36 @@ pub(crate) mod tests {
             (same_suffix - suffix).abs() < px(0.1),
             "the suffix keeps its size"
         );
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let details = editor.text_layout_details(window, cx);
+                    let map = editor.display_snapshot(cx);
+                    let tab_start =
+                        MultiBufferOffset("return café;\nreturn".len()).to_display_point(&map);
+                    let tab_end =
+                        MultiBufferOffset("return café;\nreturn\t".len()).to_display_point(&map);
+                    let tab_row = tab_start.row();
+                    let left = map.x_for_display_point(tab_start, &details);
+                    let right = map.x_for_display_point(tab_end, &details);
+                    let grid = map.layout_row(DisplayRow(2), &details).x_for_index(4);
+                    let next_stop = grid * (((left + px(2.)) / grid).floor() + 1.);
+                    assert!(
+                        (right - next_stop).abs() < px(0.1),
+                        "the tab ends at {next_stop:?}, got {right:?}"
+                    );
+                    assert_eq!(
+                        map.display_column_for_x(tab_row, left + (right - left) * 0.25, &details),
+                        tab_start.column()
+                    );
+                    assert_eq!(
+                        map.display_column_for_x(tab_row, left + (right - left) * 0.75, &details),
+                        tab_end.column()
+                    );
+                });
+            })
+            .expect("editor window");
 
         cx.update(|cx| {
             set_styles(Defaults::shipped(), cx);

@@ -1503,6 +1503,7 @@ pub struct Chunk<'a> {
     pub underline: bool,
     /// Whether this chunk of text was originally a tab character.
     pub is_tab: bool,
+    pub pixel_tab_width: Option<Pixels>,
     /// Whether this chunk of text was originally a tab character.
     pub is_inlay: bool,
     /// An optional recipe for how the chunk should be presented.
@@ -1698,6 +1699,7 @@ impl<'a> Iterator for FoldChunks<'a> {
                 diagnostic_severity: chunk.diagnostic_severity,
                 is_unnecessary: chunk.is_unnecessary,
                 is_tab: chunk.is_tab,
+                pixel_tab_width: None,
                 is_inlay: chunk.is_inlay,
                 underline: chunk.underline,
                 renderer: inlay_chunk.renderer,
