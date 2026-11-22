@@ -127,6 +127,21 @@
 - Build 1418's combined tree passed the two focused Core Text and UDL regressions and all ten
   vendoring tests. Clippy rejected three unlabelled test-fixture assertions. The next candidate
   gives each fixture assertion an explicit failure message.
+- Build 1419 at `3f813c01` passed all 18 checks in `./init.sh --app --archive`. The separate
+  save-ordering check passed. The workspace counted 1,841 tests passed and six ignored. The
+  archived Swift suite passed 390 tests. The final bundle and CLI passed strict signature
+  verification, and all 19 Find in Files tests passed again on the exact candidate's test binary.
+- In the test-pruning review, the compact dialogs, theme transitions, font geometry, UDL, and
+  search checks each covered distinct behavior. The review kept them.
+- The independent verifier drove signed build 1419 through native Fonts and Colors, the compact
+  Style Configurator, themes and Preferences, the icon toolbar, mixed-size font and tab
+  geometry, and the bundled CLI. Normal Find in Files opened the correct dirty buffer on
+  double-click. macOS locked before the verifier ran the Extended search. Eight criteria passed
+  and one was blocked. The disposable profile and process were cleaned up.
+- The independent security review found no confirmed Critical or High issue. The candidate's
+  production gate blocks on seven exact-release controls. Earlier waivers apply to 0.4.0.
+  Build 1419 is the verified package for this work. The source-blind Extended search remains
+  open, and the installed app is 0.4.0 build 1398.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).
