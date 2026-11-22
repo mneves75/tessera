@@ -54,7 +54,7 @@ unicode-segmentation = "1.13"
 unicode-width = "0.2"
 unicase = "2.8.1"
 unicode-normalization = "0.1.25"
-url = "2.5.7"
+url = "2.5.9"
 urlencoding = "2"
 raw-window-handle = "0.6"
 uuid = { version = "1", features = ["v4"] }

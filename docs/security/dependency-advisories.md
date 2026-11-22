@@ -29,6 +29,11 @@ at the locked version.
 
 ## Vulnerabilities
 
+Tessera 0.4.1 updates `url` from 2.5.7 to 2.5.9 to resolve
+[RUSTSEC-2026-0592](https://github.com/RustSec/advisory-db/blob/d1fe6ac3eba823a3515e849045f36dc34543885d/crates/url/RUSTSEC-2026-0592.md).
+The resolution also updates `form_urlencoded` to 1.2.3. The RustSec scan at database revision
+`d1fe6ac3e` reported zero unignored vulnerabilities after the update.
+
 | Advisory | Crate | Why it is here | Verdict | Evidence |
 |---|---|---|---|---|
 | RUSTSEC-2026-0459 (SQLite returns uninitialized page-cache memory for a crafted database and `-wal` pair) | libsqlite3-sys 0.30.1 | `sqlez` → `db`, `workspace` → `tessera`: Zed's state database | out of scope (O1) | The only database Tessera opens is Zed's own, in `paths::database_dir()` = `<data>/db` (`.scratch/upstream/zed/crates/paths/src/paths.rs:258-261`). `<data>` is `~/Library/Application Support/Tessera/zed` (`crates/tessera/src/main.rs`, `folders`), inside the user's 0700 `~/Library`. Planting a crafted database and `-wal` there takes a process of the same user (O1); another local user (T3) cannot write there, and no file the user opens (T1) is opened as a database. |
