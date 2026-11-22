@@ -256,7 +256,12 @@ BBEdit keeps factory defaults in data files with a declared type and range per k
 - A setting with no field in a Notepad++ file (for example the tool install path) lives in
   `UserDefaults`, declared once with key, type, default and range. It is never written to a
   Notepad++ file. Every setting Notepad++ has lives only in its Notepad++ file.
-- The Settings window has a search field that filters pages by control label.
+- The Preferences window filters pages as the user types in Search preferences. It searches
+  the labels shown in the active language, including the Tessera page. The current page stays
+  visible if it matches. Otherwise the first match is shown temporarily, and clearing the
+  search restores the selected page. An unmatched query shows an empty result without changing
+  settings. Notepad++ supplies the localized control labels (for example,
+  `PowerEditor/installer/nativeLang/french.xml:1395` at v8.9.9).
 - Fixture MAC-09: `config.xml` written with every Tessera-only setting changed is identical to one
   written with defaults.
 

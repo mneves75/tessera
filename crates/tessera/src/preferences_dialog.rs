@@ -22,11 +22,13 @@ pub const TESSERA_PAGE: usize = PAGES.len();
 
 /// Its title in the page list.
 const TESSERA_TITLE: &str = "Tessera";
+const SEARCH_LABEL: &str = "Search preferences";
 
 pub struct PreferencesDialog {
     focus: FocusHandle,
     page: usize,
     target: Option<(u32, FocusHandle)>,
+    search: Entity<Editor>,
     /// Each text box control and its field, which writes the control's field as it changes.
     fields: Vec<(&'static Control, Entity<Editor>)>,
     _subscriptions: Vec<Subscription>,
@@ -75,8 +77,17 @@ impl PreferencesDialog {
                 choice,
             );
         }
+        let search = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text(SEARCH_LABEL, window, cx);
+            editor
+        });
         let mut fields = Vec::new();
-        let mut subscriptions = Vec::new();
+        let mut subscriptions = vec![cx.subscribe(&search, |_, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                cx.notify();
+            }
+        })];
         for control in PAGES.iter().flat_map(|page| page.controls) {
             if !matches!(control.kind, Kind::Text { .. } | Kind::Char) {
                 continue;
@@ -101,6 +112,7 @@ impl PreferencesDialog {
             focus: cx.focus_handle(),
             page,
             target,
+            search,
             fields,
             _subscriptions: subscriptions,
         }
@@ -181,6 +193,27 @@ fn field(control: &Control, cx: &App) -> String {
         .to_owned()
 }
 
+fn localized_label(items: &[(u32, String)], id: u32, fallback: &str) -> String {
+    items
+        .iter()
+        .find(|(item, _)| *item == id)
+        .map(|(_, label)| npp_core::formats::native_lang::plain(label))
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+fn appearance_label(
+    items: &[(u32, String)],
+    id: u32,
+    fallback: &str,
+    appearance: Appearance,
+) -> String {
+    if appearance == Appearance::System {
+        fallback.to_owned()
+    } else {
+        localized_label(items, id, fallback)
+    }
+}
+
 impl EventEmitter<DismissEvent> for PreferencesDialog {}
 
 impl Focusable for PreferencesDialog {
@@ -196,37 +229,46 @@ impl ModalView for PreferencesDialog {}
 
 impl Render for PreferencesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.page == TESSERA_PAGE {
-            let controls = v_flex().gap_1().child(
-                Checkbox::new(
-                    "spotlight",
-                    ToggleState::from(crate::spotlight::enabled(cx)),
-                )
-                .label(crate::spotlight::LABEL)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_spotlight(cx))),
-            );
-            return self.frame(TESSERA_TITLE.to_owned(), controls, Vec::new(), window, cx);
+        let pages = self.visible_pages(cx);
+        let shown = pages
+            .iter()
+            .find(|(index, _)| *index == self.page)
+            .or_else(|| pages.first());
+        let Some((index, title)) = shown else {
+            let body = v_flex()
+                .debug_selector(|| "PREFERENCES-NO-MATCH".into())
+                .child(Label::new("No matching settings"));
+            return self.frame(body, &pages, None, window, cx);
+        };
+        let index = *index;
+        let body = v_flex()
+            .gap_2()
+            .debug_selector(move || format!("PREFERENCES-CONTROLS-{}", page_key(index)))
+            .child(Label::new(title.clone()));
+        if index == TESSERA_PAGE {
+            let controls = v_flex()
+                .gap_1()
+                .child(
+                    Checkbox::new(
+                        "spotlight",
+                        ToggleState::from(crate::spotlight::enabled(cx)),
+                    )
+                    .label(crate::spotlight::LABEL)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_spotlight(cx))),
+                );
+            return self.frame(body.child(controls), &pages, Some(index), window, cx);
         }
-        let page = &PAGES[self.page];
+        let page = &PAGES[index];
         let localization = cx.global::<Localization>();
         let strings = localization.strings();
         let items = strings
             .page(page.key)
             .map(|p| p.items.clone())
             .unwrap_or_default();
-        let page_title = strings
-            .page(page.key)
-            .and_then(|p| p.title.as_deref())
-            .map(npp_core::formats::native_lang::plain)
-            .unwrap_or_else(|| page.title.to_owned());
         let mut controls = v_flex().gap_1();
         if page.key == "Global" {
             let current = localization.language();
-            let heading = items
-                .iter()
-                .find(|(id, _)| *id == preferences::LOCALIZATION)
-                .map(|(_, name)| npp_core::formats::native_lang::plain(name))
-                .unwrap_or_else(|| "Localization".to_owned());
+            let heading = localized_label(&items, preferences::LOCALIZATION, "Localization");
             controls = controls.child(Label::new(heading).size(LabelSize::Small));
             for (index, language) in localization::languages().enumerate() {
                 controls = controls.child(
@@ -242,11 +284,7 @@ impl Render for PreferencesDialog {
             let current = Choice::from_config(&cx.global::<Preferences>().config).appearance;
             controls = controls.child(h_flex().gap_1().flex_wrap().children(
                 preferences::APPEARANCE_CHOICES.map(|(id, fallback, appearance)| {
-                    let title = items
-                        .iter()
-                        .find(|(item, _)| *item == id && appearance != Appearance::System)
-                        .map(|(_, text)| npp_core::formats::native_lang::plain(text))
-                        .unwrap_or_else(|| fallback.to_owned());
+                    let title = appearance_label(&items, id, fallback, appearance);
                     div()
                         .debug_selector(move || format!("PREFERENCE-APPEARANCE-{id}"))
                         .child(
@@ -259,28 +297,35 @@ impl Render for PreferencesDialog {
                 }),
             ));
         }
-        for (index, control) in page.controls.iter().enumerate() {
+        let target = (index == self.page)
+            .then_some(self.target.as_ref())
+            .flatten();
+        for (control_index, control) in page.controls.iter().enumerate() {
             let value = field(control, cx);
             let set = preferences::is_set(control, &value);
             let label = preferences::label(control, &items);
             let element = match control.kind {
-                Kind::Check { .. } => Checkbox::new(("control", index), ToggleState::from(set))
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
-                    .into_any_element(),
-                Kind::Radio { .. } | Kind::Custom { .. } => Button::new(("control", index), label)
-                    .toggle_state(set)
-                    .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
-                    .into_any_element(),
+                Kind::Check { .. } => {
+                    Checkbox::new(("control", control_index), ToggleState::from(set))
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
+                        .into_any_element()
+                }
+                Kind::Radio { .. } | Kind::Custom { .. } => {
+                    Button::new(("control", control_index), label)
+                        .toggle_state(set)
+                        .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
+                        .into_any_element()
+                }
                 Kind::Number { .. } => {
                     h_flex()
                         .gap_1()
                         .child(Label::new(label).size(LabelSize::Small))
-                        .child(Button::new(("less", index), "-").on_click(
+                        .child(Button::new(("less", control_index), "-").on_click(
                             cx.listener(move |this, _, _, cx| this.click(control, -1, cx)),
                         ))
                         .child(Label::new(value))
-                        .child(Button::new(("more", index), "+").on_click(
+                        .child(Button::new(("more", control_index), "+").on_click(
                             cx.listener(move |this, _, _, cx| this.click(control, 1, cx)),
                         ))
                         .into_any_element()
@@ -301,7 +346,7 @@ impl Render for PreferencesDialog {
                     }
                 }
             };
-            let element = match &self.target {
+            let element = match target {
                 Some((id, focus)) if *id == control.id => div()
                     .id(("linked-setting", *id as usize))
                     .track_focus(focus)
@@ -336,44 +381,102 @@ impl Render for PreferencesDialog {
                                 .color(Color::Disabled),
                         ),
                 });
-        let disabled = disabled.map(IntoElement::into_any_element).collect();
-        self.frame(page_title, controls, disabled, window, cx)
+        self.frame(
+            body.child(controls).children(disabled),
+            &pages,
+            Some(index),
+            window,
+            cx,
+        )
     }
 }
 
+fn page_key(index: usize) -> &'static str {
+    PAGES.get(index).map_or(TESSERA_TITLE, |page| page.key)
+}
+
 impl PreferencesDialog {
+    fn visible_pages(&self, cx: &App) -> Vec<(usize, String)> {
+        let query = crate::dialog::text(&self.search, cx).trim().to_lowercase();
+        let matches = |label: &str| label.to_lowercase().contains(&query);
+        let strings = cx.global::<Localization>().strings();
+        PAGES
+            .iter()
+            .enumerate()
+            .filter_map(|(index, page)| {
+                let localized = strings.page(page.key);
+                let items = localized.map_or(&[][..], |p| p.items.as_slice());
+                if !query.is_empty() {
+                    let special_controls = || match page.key {
+                        "Global" => {
+                            matches(&localized_label(
+                                items,
+                                preferences::LOCALIZATION,
+                                "Localization",
+                            )) || localization::languages().any(matches)
+                        }
+                        "DarkMode" => preferences::APPEARANCE_CHOICES.into_iter().any(
+                            |(id, fallback, appearance)| {
+                                matches(&appearance_label(items, id, fallback, appearance))
+                            },
+                        ),
+                        _ => false,
+                    };
+                    if !page
+                        .controls
+                        .iter()
+                        .any(|control| matches(&preferences::label(control, items)))
+                        && !special_controls()
+                        && !preferences::rows(page, items)
+                            .into_iter()
+                            .any(|row| match row {
+                                Row::Heading(label) | Row::Disabled { label, .. } => {
+                                    matches(&label)
+                                }
+                            })
+                    {
+                        return None;
+                    }
+                }
+                let title = localized
+                    .and_then(|p| p.title.as_deref())
+                    .map(npp_core::formats::native_lang::plain)
+                    .unwrap_or_else(|| page.title.to_owned());
+                Some((index, title))
+            })
+            .chain(
+                matches(crate::spotlight::LABEL).then(|| (TESSERA_PAGE, TESSERA_TITLE.to_owned())),
+            )
+            .collect()
+    }
+
     /// The page list beside the page: its title, its controls, then its disabled rows.
     fn frame(
         &self,
-        page_title: String,
-        controls: gpui::Div,
-        disabled: Vec<gpui::AnyElement>,
+        body: gpui::Div,
+        pages: &[(usize, String)],
+        active: Option<usize>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let localization = cx.global::<Localization>();
-        let strings = localization.strings();
-        let list: Vec<_> = PAGES
+        let list: Vec<_> = pages
             .iter()
-            .map(|page| {
-                strings
-                    .page(page.key)
-                    .and_then(|p| p.title.as_deref())
-                    .map(npp_core::formats::native_lang::plain)
-                    .unwrap_or_else(|| page.title.to_owned())
-            })
-            .chain([TESSERA_TITLE.to_owned()])
-            .enumerate()
             .map(|(index, title)| {
-                ListItem::new(("page", index))
-                    .aria_role(gpui::accesskit::Role::Button)
-                    .aria_label(title.clone())
-                    .toggle_state(index == self.page)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_page(index, cx);
-                        window.focus(&this.focus, cx);
-                    }))
-                    .child(Label::new(title).size(LabelSize::Small))
+                let index = *index;
+                div()
+                    .flex_none()
+                    .debug_selector(move || format!("PREFERENCES-PAGE-{}", page_key(index)))
+                    .child(
+                        ListItem::new(("page", index))
+                            .aria_role(gpui::accesskit::Role::Button)
+                            .aria_label(title.clone())
+                            .toggle_state(active == Some(index))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_page(index, cx);
+                                window.focus(&this.focus, cx);
+                            }))
+                            .child(Label::new(title.clone()).size(LabelSize::Small)),
+                    )
             })
             .collect();
         let border = cx.theme().colors().border;
@@ -388,6 +491,12 @@ impl PreferencesDialog {
         .id("preferences")
         .track_focus(&self.focus)
         .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+        .child(
+            crate::dialog::boxed(&self.search, cx)
+                .id("preferences-search")
+                .aria_label(SEARCH_LABEL)
+                .debug_selector(|| "PREFERENCES-SEARCH".into()),
+        )
         .child(
             h_flex()
                 .gap_2()
@@ -413,11 +522,8 @@ impl PreferencesDialog {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .gap_2()
                         .overflow_y_scroll()
-                        .child(Label::new(page_title))
-                        .child(controls)
-                        .children(disabled),
+                        .child(body.flex_none()),
                 ),
         )
         .child(
@@ -445,6 +551,54 @@ mod tests {
 
     use super::*;
     use crate::highlight::tests::{command, file, menu, window_with};
+
+    #[gpui::test]
+    async fn preferences_search_filters_localized_controls_without_changing_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let (_folder, path) = file("example.txt", "sample\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        cx.update(crate::keymap::load);
+        cx.update(|cx| localization::switch("Français", cx))
+            .expect("the test settings folder accepts French");
+        menu(command("IDM_SETTING_PREFERENCE"), window, &workspace, cx);
+
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let config_before = visual.read(|cx| cx.global::<Preferences>().config.to_bytes());
+        let bounds = |cx: &mut gpui::VisualTestContext, selector| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds(selector)
+        };
+        let search = bounds(&mut visual, "PREFERENCES-SEARCH").expect("search field");
+        assert!(bounds(&mut visual, "PREFERENCES-CONTROLS-Global").is_some());
+        visual.simulate_click(search.center(), gpui::Modifiers::none());
+        visual.simulate_input("  NOM DU FICHIER DANS LA BARRE DE TITRE  ");
+        assert!(bounds(&mut visual, "PREFERENCES-PAGE-MISC").is_some());
+        assert!(bounds(&mut visual, "PREFERENCES-PAGE-Global").is_none());
+        assert!(bounds(&mut visual, "PREFERENCES-CONTROLS-MISC").is_some());
+
+        visual.simulate_keystrokes("cmd-a backspace");
+        assert!(
+            bounds(&mut visual, "PREFERENCES-CONTROLS-Global").is_some(),
+            "clearing the search restores the original page"
+        );
+        visual.simulate_input("spotlight");
+        assert!(bounds(&mut visual, "PREFERENCES-PAGE-Tessera").is_some());
+        assert!(bounds(&mut visual, "PREFERENCES-CONTROLS-Tessera").is_some());
+
+        visual.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                "not a preference label ".repeat(512),
+            ));
+        });
+        visual.simulate_keystrokes("cmd-a cmd-v");
+        assert!(bounds(&mut visual, "PREFERENCES-NO-MATCH").is_some());
+        assert!(bounds(&mut visual, "PREFERENCES-CONTROLS-Tessera").is_none());
+        assert_eq!(
+            visual.read(|cx| cx.global::<Preferences>().config.to_bytes()),
+            config_before
+        );
+    }
 
     /// PREF-CTRL-1: Settings > Preferences... opens the dialog; a control changes `config.xml`
     /// through the door and Zed's setting at once.

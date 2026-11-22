@@ -424,6 +424,15 @@
       "appleTests": {
         "passed": 8,
         "failed": 0
+      },
+      "preferencesSearch": {
+        "status": "pass",
+        "case": "preferences_search_filters_localized_controls_without_changing_settings"
+      },
+      "lossySaveBaseline": {
+        "status": "fail",
+        "case": "lossy_save_warns",
+        "failure": "The edited text needs a fresh answer"
       }
     }
   }

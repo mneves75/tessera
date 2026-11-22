@@ -22,6 +22,9 @@ transformations, save confirmations, and discarded untitled recovery.
 - The Find review found that changing the query from another workspace could leave the
   floating Replace panel targeting the old window. The correction updates the workspace and
   query together. A cross-window case was added to the existing interaction regression.
+- Preferences search passed with French control names, a Tessera label, clearing and restoring
+  the selected page, and a long query with no results. The lossy-save regression reproduced an
+  earlier approval taking effect after an edit, so the next Save did not ask again.
 - Text direction lands in three steps. Session direction and locale defaults precede native
   glyph and caret geometry, followed by editor integration and the two View commands.
 
