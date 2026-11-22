@@ -204,6 +204,11 @@ const PROMPTS: &[(&str, &str, Source)] = {
             M(&["NoBackupDoSaveFile"]),
         ),
         (
+            "commands/close.rs",
+            "Close: discarded-untitled recovery could not be saved",
+            Own("Tessera's local recovery feature (MAC-RESCUE-1)"),
+        ),
+        (
             "commands/column.rs",
             "Column Editor: the insert refused",
             Own("Tessera's refusal (a read-only document); Notepad++ inserts without asking"),
@@ -228,11 +233,6 @@ const PROMPTS: &[(&str, &str, Source)] = {
             "commands/file.rs",
             "Reload from Disk with changes",
             M(&["DocReloadWarning"]),
-        ),
-        (
-            "commands/file.rs",
-            "Save a Copy As onto an open document",
-            M(&["FileAlreadyOpenedInNpp"]),
         ),
         (
             "commands/file.rs",
@@ -349,6 +349,11 @@ const PROMPTS: &[(&str, &str, Source)] = {
             M(&["DoCloseOrNot"]),
         ),
         (
+            "documents/save_revision.rs",
+            "MAC-SAVE-2: a disk revision changed before Save",
+            Own("Tessera's save-time confirmation follows the bound revision"),
+        ),
+        (
             "command_line.rs",
             "CLI-APP-1: a folder or wildcard argument matches more than 200 files",
             M(&["NbFileToOpenImportantWarning"]),
@@ -388,7 +393,7 @@ const PROMPTS: &[(&str, &str, Source)] = {
         ),
         (
             "documents.rs",
-            "Save As onto an open document",
+            "Save As or Save a Copy As onto an open document",
             M(&["FileAlreadyOpenedInNpp"]),
         ),
         (
@@ -404,16 +409,9 @@ const PROMPTS: &[(&str, &str, Source)] = {
             ),
         ),
         (
-            "documents.rs",
-            "Save of one document of many: read-only",
-            M(&["ReadOnlyFileCannotBeSaved"]),
-        ),
-        (
-            "documents.rs",
-            "Save of one document of many: loses characters",
-            Own(
-                "Tessera's question for text the code page cannot hold (ADR 0006); Notepad++ saves without asking",
-            ),
+            "rescue.rs",
+            "Rescued Documents: the rescue folder is unavailable",
+            Own("Tessera's local recovery feature (MAC-RESCUE-1)"),
         ),
         (
             "find_window.rs",

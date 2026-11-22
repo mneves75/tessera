@@ -474,24 +474,8 @@ fn mark(buffer: &mut Buffer, cx: &mut gpui::Context<Buffer>) -> Option<text::Tra
     id
 }
 
-/// What Tessera's new-path callback saw when Zed called it.
-#[derive(Debug, Default)]
-struct Asked {
-    suggested_name: Option<String>,
-    /// Reading the pane Zed is saving from inside the callback panics (a double lease).
-    pane_read_panicked: bool,
-    /// The active item, read once Zed's pane update has returned.
-    deferred_active_item: Option<gpui::EntityId>,
-}
-
-/// Plan, "Save identity": with `use_system_path_prompts` off, Save As on an untitled buffer calls
-/// a new-path callback Tessera installs (`workspace.rs:3439`), and `pane.rs:2478` has activated
-/// the item being saved, so the callback can claim the chosen path for that item.
-///
-/// The callback runs inside Zed's `pane.update_in`, so it cannot read that pane (the active pane)
-/// synchronously: it learns the item by reading the active item after the update returns, as a
-/// deferred step. A path through a symlinked folder reaches `Fs::save` and the buffer's file as the
-/// symlinked path, not its target: a claim must be keyed by the path the callback returned.
+/// Save As passes the item being saved to the chooser. The chosen path stays spelled as it was
+/// selected, including a linked parent, so the writer and the new tab refer to the same path.
 #[gpui::test]
 async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
     let (app_state, _) = recorded_app_state(cx);
@@ -531,42 +515,18 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
         })
         .expect("window");
 
-    let asked = Arc::new(Mutex::new(None::<Asked>));
+    let asked = Arc::new(Mutex::new(None));
     workspace.update(cx, |workspace, _| {
         let asked = asked.clone();
         let chosen = chosen.clone();
-        workspace.set_prompt_for_new_path(Box::new(
-            move |workspace, _lister, suggested_name, window, cx| {
-                let pane = workspace.active_pane().clone();
-                let pane_read_panicked =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        pane.read(cx).active_item().map(|item| item.item_id())
-                    }))
-                    .is_err();
-                *asked.lock().expect("asked") = Some(Asked {
-                    suggested_name,
-                    pane_read_panicked,
-                    deferred_active_item: None,
-                });
-                let (tx, rx) = futures::channel::oneshot::channel();
-                let asked = asked.clone();
-                let chosen = chosen.clone();
-                cx.spawn_in(window, async move |workspace, cx| {
-                    let active = workspace
-                        .read_with(cx, |workspace, cx| {
-                            workspace.active_item(cx).map(|item| item.item_id())
-                        })
-                        .ok()
-                        .flatten();
-                    if let Some(asked) = asked.lock().expect("asked").as_mut() {
-                        asked.deferred_active_item = active;
-                    }
-                    tx.send(Some(vec![chosen])).ok();
-                })
-                .detach();
-                rx
-            },
-        ));
+        workspace.set_prompt_for_item_path(Box::new(move |item, suggested_name, _, _| {
+            *asked.lock().expect("asked") = Some((item.item_id(), suggested_name));
+            gpui::Task::ready(Some(workspace::ItemSavePath {
+                path: chosen.clone(),
+                prepare: Box::new(|_| true),
+                format_after_save: false,
+            }))
+        }));
     });
 
     let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
@@ -583,19 +543,13 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
     let saved = save.await.expect("Save As");
     assert!(saved);
 
-    let asked = asked
+    let (item, suggested_name) = asked
         .lock()
         .expect("asked")
         .take()
         .expect("the callback ran");
-    assert!(
-        asked.pane_read_panicked,
-        "the pane is leased during the call"
-    );
-    // Tessera names the untitled tab "new 1" (`documents::init`), which Zed suggests first, as
-    // Notepad++'s Save As does with its tab name.
-    assert_eq!(asked.suggested_name.as_deref(), Some("new 1"));
-    assert_eq!(asked.deferred_active_item, Some(first.item_id()));
+    assert_eq!(item, first.item_id());
+    assert_eq!(suggested_name.as_deref(), Some("new 1"));
 
     let buffer = singleton(&first_editor, cx);
     let file_path = buffer.read_with(cx, |buffer, cx| {
@@ -605,9 +559,6 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
             .expect("a local file")
             .abs_path(cx)
     });
-    // Save As saves twice: `save_as`, then a formatting `save` (`pane.rs:2520`), both with the path
-    // the callback returned. Saves no longer pass `Fs` (ADR 0018); this raw app state has no
-    // Tessera writer, so upstream's `write_file` writes them.
     assert_eq!(
         file_path, chosen,
         "the buffer's file keeps the symlinked path"
@@ -664,14 +615,6 @@ async fn set_title_names_the_tab(cx: &mut TestAppContext) {
         "the title names an untitled tab"
     );
 
-    workspace.update(cx, |workspace, _| {
-        let chosen = chosen.clone();
-        workspace.set_prompt_for_new_path(Box::new(move |_, _, _, _, _| {
-            let (tx, rx) = futures::channel::oneshot::channel();
-            tx.send(Some(vec![chosen.clone()])).ok();
-            rx
-        }));
-    });
     let save = window
         .update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
@@ -679,6 +622,9 @@ async fn set_title_names_the_tab(cx: &mut TestAppContext) {
             })
         })
         .expect("window");
+    cx.run_until_parked();
+    let selected = chosen.clone();
+    cx.simulate_new_path_selection(move |_| Some(selected));
     run_until(cx, |_| chosen.exists());
     save.await.expect("Save As");
     // Tessera's re-set on `FileHandleChanged` (`documents::init`) names the title too.

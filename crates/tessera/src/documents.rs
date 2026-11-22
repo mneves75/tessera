@@ -5966,34 +5966,42 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn choose_save_as(
+        index: usize,
+        path: Option<PathBuf>,
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) -> gpui::Task<anyhow::Result<()>> {
+        let save = window
+            .update(cx, |_, window, cx| {
+                let pane = workspace.read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(index, true, true, window, cx)
+                });
+                workspace.update(cx, |workspace, cx| {
+                    workspace.save_active_item(SaveIntent::SaveAs, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path(), "Save As shows the panel");
+        cx.simulate_new_path_selection(move |_| path);
+        save
+    }
+
     /// Activates item `index` and answers Save As's panel with `path`.
-    fn save_as(
+    async fn save_as(
         index: usize,
         path: &Path,
         window: WindowHandle<MultiWorkspace>,
         workspace: &Entity<Workspace>,
         cx: &mut TestAppContext,
     ) {
-        window
-            .update(cx, |_, window, cx| {
-                let pane = workspace.read(cx).active_pane().clone();
-                pane.update(cx, |pane, cx| {
-                    pane.activate_item(index, true, true, window, cx)
-                });
-            })
-            .expect("window");
-        cx.dispatch_action(window.into(), workspace::SaveAs);
-        cx.run_until_parked();
-        assert!(cx.did_prompt_for_new_path(), "Save As shows the panel");
-        let chosen = path.to_path_buf();
-        cx.simulate_new_path_selection(move |_| Some(chosen));
-        run_until(cx, |_| path.exists());
-        // Zed saves once more after Save As (`pane.rs:2516-2527`); a save begun before that one
-        // ends is refused as racing it (K1).
-        for _ in 0..3 {
-            cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        choose_save_as(index, Some(path.to_path_buf()), window, workspace, cx)
+            .await
+            .expect("Save As");
+        assert!(path.exists(), "Save As published its file");
     }
 
     /// Save As writes each document in its own format, even two with the same text: the path is
@@ -6009,8 +6017,8 @@ mod tests {
         let (window, workspace) = window_on(vec![dir.join("a.txt"), dir.join("b.txt")], cx).await;
         let a = tab_named("a.txt", &workspace, cx);
         let b = tab_named("b.txt", &workspace, cx);
-        save_as(b, &dir.join("b2.txt"), window, &workspace, cx);
-        save_as(a, &dir.join("a2.txt"), window, &workspace, cx);
+        save_as(b, &dir.join("b2.txt"), window, &workspace, cx).await;
+        save_as(a, &dir.join("a2.txt"), window, &workspace, cx).await;
         assert_eq!(std::fs::read(dir.join("a2.txt")).expect("read"), utf16);
         assert_eq!(std::fs::read(dir.join("b2.txt")).expect("read"), b"twin\n");
 
@@ -6138,7 +6146,7 @@ mod tests {
         cx.run_until_parked();
         edit(&buffer, 0, "x", cx);
         let saved = path.with_file_name("saved.txt");
-        save_as(0, &saved, window, &workspace, cx);
+        save_as(0, &saved, window, &workspace, cx).await;
         assert_eq!(std::fs::read(&saved).expect("read"), b"xa\nb\n");
         let document = documents.lock().documents[&buffer.entity_id()].path.clone();
         assert_eq!(document, Some(saved));
@@ -6159,30 +6167,15 @@ mod tests {
         let a = tab_named("a.txt", &workspace, cx);
         let b = tab_named("b.txt", &workspace, cx);
         let target = locked.join("x.txt");
-        let attempt = |chosen: Option<PathBuf>, cx: &mut TestAppContext| {
-            window
-                .update(cx, |_, window, cx| {
-                    let pane = workspace.read(cx).active_pane().clone();
-                    pane.update(cx, |pane, cx| pane.activate_item(a, true, true, window, cx));
-                })
-                .expect("window");
-            cx.dispatch_action(window.into(), workspace::SaveAs);
-            cx.run_until_parked();
-            cx.simulate_new_path_selection(move |_| chosen);
-            for _ in 0..5 {
-                cx.run_until_parked();
-                if cx.has_pending_prompt() {
-                    cx.simulate_prompt_answer("OK");
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        };
-        attempt(None, cx);
+        choose_save_as(a, None, window, &workspace, cx)
+            .await
+            .expect("Cancel completes without a write");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
-        attempt(Some(target.clone()), cx);
+        let failed = choose_save_as(a, Some(target.clone()), window, &workspace, cx).await;
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        failed.expect_err("Save As to the locked folder must fail");
         assert!(!target.exists(), "the refused Save As wrote nothing");
-        save_as(b, &target, window, &workspace, cx);
+        save_as(b, &target, window, &workspace, cx).await;
         assert_eq!(std::fs::read(&target).expect("read"), b"b\n");
     }
 
@@ -6307,7 +6300,7 @@ mod tests {
         assert_eq!(tab_text(&active_editor(&workspace, cx), cx), "new 2");
 
         edit(&buffer, 0, "text\n", cx);
-        save_as(0, &saved, window, &workspace, cx);
+        save_as(0, &saved, window, &workspace, cx).await;
         assert_eq!(std::fs::read(&saved).expect("read"), b"text\n");
         assert_eq!(tab_text(&first, cx), "saved.txt");
         let title = first.read_with(cx, |editor, cx| {
@@ -6339,8 +6332,8 @@ mod tests {
         let second = buffer_of(&editor_at(1, &workspace, cx), cx);
         edit(&first, 0, "a\nb", cx);
         edit(&second, 0, "a\nb", cx);
-        save_as(0, &real.join("first.txt"), window, &workspace, cx);
-        save_as(1, &real.join("second.txt"), window, &workspace, cx);
+        save_as(0, &real.join("first.txt"), window, &workspace, cx).await;
+        save_as(1, &real.join("second.txt"), window, &workspace, cx).await;
         assert_eq!(
             std::fs::read(real.join("first.txt")).expect("read"),
             b"a\nb"
@@ -6427,7 +6420,7 @@ mod tests {
         assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("Windows-1251"));
         buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
         edit(&buffer, 0, "АБВ\n", cx);
-        save_as(0, &saved, window, &workspace, cx);
+        save_as(0, &saved, window, &workspace, cx).await;
         assert_eq!(std::fs::read(&saved).expect("read"), b"\xC0\xC1\xC2\n");
     }
 

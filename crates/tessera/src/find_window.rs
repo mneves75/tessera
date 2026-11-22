@@ -2622,9 +2622,15 @@ pub(crate) mod tests {
                 multi.workspace().read(cx).app_state().clone()
             })
             .expect("first workspace");
-        cx.update(|cx| crate::open_in_new_window(vec![path], app_state, cx))
+        let (opening, documents) =
+            cx.update(|cx| crate::open_in_new_window_with(vec![path], false, app_state, cx));
+        opening.await.expect("open a second workspace");
+        let second_editor = documents
             .await
-            .expect("open a second workspace");
+            .expect("second workspace loaded")
+            .into_iter()
+            .next()
+            .expect("second editor");
         cx.run_until_parked();
         let second = cx
             .read(|cx| {
@@ -2634,12 +2640,6 @@ pub(crate) mod tests {
                     .find(|handle| *handle != window)
             })
             .expect("second workspace");
-        let second_editor = second
-            .read_with(cx, |multi, cx| {
-                multi.workspace().read(cx).active_item_as::<Editor>(cx)
-            })
-            .expect("second workspace")
-            .expect("second editor");
         select(second, &second_editor, 0..4, cx);
         cx.simulate_keystrokes(second.into(), "cmd-e");
         cx.run_until_parked();

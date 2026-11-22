@@ -61,6 +61,10 @@
   Tessera process, user ID, percent-encoded plugin folder name, run ID, action and count.
   The record omits document paths and content. macOS manages the storage quota and purges
   older records.
+- **Shortcuts activity** also goes to the local macOS unified log. Successful Get and Set Front
+  Document Text actions each record the action, the Shortcuts source, the authenticated local
+  device boundary and the success outcome. The system log supplies the time and process.
+  These records omit document paths and text.
 - **macOS's preferences file** for the app (managed by the system), which holds the Spotlight,
   save-warning and rescue settings. These setting values contain no document text (MAC-PREF-1).
 - **Spotlight**: nothing by default. When that setting is on, the system index gets the path and
@@ -83,6 +87,9 @@ provider the user set up in pi.
 - A link the user opens goes to the system's handler for its scheme (CFG-DEV-8,
   `crates/tessera/src/links.rs:1-6`).
 - The clipboard, drag and drop, and the open and save panels, when the user uses them.
+- **Find** publishes the active query to the shared macOS Find pasteboard when a search command
+  uses it or when a command seeds Find with selected text or the word at the caret. Other apps
+  can read that query from the Find pasteboard (`crates/tessera/src/find_window.rs`).
 - **Shortcuts** receives the current foreground document's text when an explicit, locally
   authenticated Get Front Document Text action succeeds. Set Front Document Text edits the
   foreground buffer without saving it. The text-only actions transform the input passed by

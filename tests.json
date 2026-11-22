@@ -502,6 +502,20 @@
           "passed": 16,
           "failed": 0
         },
+        "nonGuiWorkspace": {
+          "passed": 855,
+          "failed": 0,
+          "ignored": 2
+        },
+        "postReviewFocusedRun": {
+          "passed": 7,
+          "failed": 0
+        },
+        "advisoryScan": {
+          "databaseRevision": "8b75c83c3c9142dd18e93d75b8d895a13d285861",
+          "unignoredVulnerabilities": 0,
+          "allowedWarnings": 14
+        },
         "signedCandidateBehavior": "pending"
       }
     }

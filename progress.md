@@ -61,6 +61,15 @@ and discarded untitled recovery. Acceptance on the new signed bundle is pending.
   proved restoration of the external text. All 112 writer tests passed. Removing only the
   post-swap revision comparison reproduced that regression. The final focused run passed
   16 checks, including the restored reload prompt and the remaining macro restrictions.
+- The full app run exposed two stale Save As test seams, missing entries in the dialogue
+  inventory and two tests that assumed asynchronous disk operations had finished. The
+  tests now await the applicable operation and exercise the active picker. All seven
+  focused reruns passed. The non-GUI workspace passed 855 checks with two ignored.
+- The private-install review found an unlogged Shortcuts export. Both foreground actions
+  now record action, source, authentication boundary and success in the macOS unified log.
+  Swift typechecking passed. The updated privacy inventory describes that receipt and
+  publication to the shared Find pasteboard. A live receipt and owner disposition remain
+  part of release acceptance. This Mac reports FileVault on and an immediate lock delay.
 
 ## Toolbar and appearance follow-up
 

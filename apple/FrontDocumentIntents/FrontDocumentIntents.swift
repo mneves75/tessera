@@ -1,4 +1,5 @@
 import AppIntents
+import OSLog
 
 @available(macOS 13.0, *)
 private enum FrontDocumentError: Error, CustomLocalizedStringResourceConvertible {
@@ -36,6 +37,7 @@ private enum FrontDocumentRequests {
 
     private static var lastTicket: UInt64 = 0
     private static var pending: [UInt64: CheckedContinuation<String, any Error>] = [:]
+    private static let audit = Logger(subsystem: "com.mneves.tessera", category: "shortcuts")
 
     static func send(_ action: Action, text: String = "") async throws -> String {
         try Task.checkCancellation()
@@ -43,7 +45,7 @@ private enum FrontDocumentRequests {
         guard !overflow else { throw FrontDocumentError.unavailable }
         lastTicket = ticket
         var text = text
-        return try await withCheckedThrowingContinuation { continuation in
+        let result: String = try await withCheckedThrowingContinuation { continuation in
             pending[ticket] = continuation
             let status = text.withUTF8 {
                 tessera_submit_front_document_intent(ticket, action.rawValue, $0.baseAddress, $0.count)
@@ -52,6 +54,9 @@ private enum FrontDocumentRequests {
                 finish(ticket, status: status, text: "")
             }
         }
+        let name = action == .get ? "get_front_document_text" : "set_front_document_text"
+        audit.notice("action=\(name, privacy: .public) source=shortcuts actor=local_device_authenticated outcome=success")
+        return result
     }
 
     static func finish(_ ticket: UInt64, status: UInt32, text: String) {
