@@ -116,5 +116,41 @@
     "version": "0.4.1",
     "build": 1403,
     "executableSha256": "3f8380a344be816b1c8d35493c093e2a7ee96d0a97c014c1d144bbf3c0064781"
+  },
+  "nativeVerification": {
+    "verdict": "blocked",
+    "method": "Fresh source-blind GUI verification",
+    "blocker": "macOS screen locked during the recheck",
+    "criteria": [
+      {
+        "name": "Appearance and compact scrolling",
+        "status": "blocked",
+        "observed": "One Light and One Dark, Lilex 11, 9.37:1 contrast with Meadow, and compact footer and Preferences scrolling verified. Style properties scrolling pending."
+      },
+      {
+        "name": "Fonts, preview, save and cancel",
+        "status": "blocked",
+        "observed": "Native Fonts opened with Lilex 11. A change to 18 pt visibly enlarged the preview. Full Fonts selection, relaunch and cancellation pending."
+      },
+      {
+        "name": "Native color selection",
+        "status": "blocked",
+        "observed": "Foreground swatch and accessible name verified. AppKit Colors selection pending."
+      },
+      {
+        "name": "Named theme preview and persistence",
+        "status": "pass"
+      },
+      {
+        "name": "Linked Preferences and C++ style fields",
+        "status": "pass"
+      },
+      {
+        "name": "Icon-only toolbar",
+        "status": "pass"
+      }
+    ],
+    "earlierBuild": 1401,
+    "earlierBuildNativeFontsAndColors": "pass"
   }
 }
