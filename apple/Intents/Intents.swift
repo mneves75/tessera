@@ -1,4 +1,4 @@
-// MAC-INT-2: Tessera's two App Intents, in an App Intents extension. They hand their input to
+// MAC-INT-2: Tessera's document-creation App Intents. They hand their input to
 // Tessera.app through doors it already has: files through Launch Services, as Finder's Open With
 // does (VIEW-OPEN-1), and text through Tessera's "New Tessera Document with Selection" service
 // (MAC-SVC-1), which opens it as an untitled document.

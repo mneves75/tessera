@@ -272,6 +272,11 @@ Text, get and set front document text), not its whole command set. Tessera's int
 and call the same NppCore extract as the menu command (ADR 0008, sorters). Fixture MAC-10: output
 equals the menu command's for the same input and options.
 
+Sort Lines and Replace All in Text run in the sandboxed extension via a small Rust static
+library. The signed extension's metadata lists both actions, and native Swift invocation was
+checked with mixed line endings, UTF-16 sorting, Extended search and Boost replacement.
+See [Shortcuts text actions](../specs/shortcuts-text-actions/spec.md).
+
 ### MAC-INT-2 — App Intents "Open in Tessera" and "New Tessera document with text" (M9)
 
 Built on 2026-11-21 (macOS wave), after the 2026-11-19 deferral; the owner's release step
@@ -287,11 +292,11 @@ proves it in Shortcuts.
 - Build (`tools/build_apple.sh`, from `build.sh`), with no Xcode project: `swiftc -wmo
   -emit-const-values-path` with `-Xfrontend -const-gather-protocols-file`, then Xcode's
   `appintentsmetadataprocessor` with the options its `--help` lists (not an Apple document)
-  writes `Contents/Resources/Metadata.appintents`, whose `extract.actionsdata` names both
-  intents.
+  writes `Contents/Resources/Metadata.appintents`, whose `extract.actionsdata` names these
+  two intents alongside MAC-INT-1's text actions.
 - Proved without registering anything: `tools/check_bundle.py`, run by `build.sh` on each
   bundle (the extension point, the sandbox entitlement, `codesign --verify --deep --strict`,
-  the metadata naming exactly the two intents with their titles), and `tools/apple_tests.sh`
+  the metadata naming the extension's four intents with their titles), and `tools/apple_tests.sh`
   (`containingApp`, the service name against `Info.plist.in`). Not proved here: Shortcuts
   listing and running them, which needs Launch Services to register the installed app; the
   owner checks it after the release step's `./build.sh --install`. Tessera and its tests run

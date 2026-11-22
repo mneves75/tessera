@@ -54,9 +54,9 @@ source "$repo/tools/pinned_toolchain.zsh"
 cd "$repo"
 
 if [[ "$profile" == "release" ]]; then
-	rustup run "$toolchain" cargo build --locked --release -p tessera -p tessera_cli
+	rustup run "$toolchain" cargo build --locked --release -p tessera -p tessera_cli -p shortcuts_text
 else
-	rustup run "$toolchain" cargo build --locked -p tessera -p tessera_cli
+	rustup run "$toolchain" cargo build --locked -p tessera -p tessera_cli -p shortcuts_text
 fi
 binary="$CARGO_TARGET_DIR/$profile/tessera"
 host="$(rustc -vV | sed -n 's/^host: //p')"
@@ -96,10 +96,10 @@ sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
 printf 'APPL????' > "$staging/Contents/PkgInfo"
 # Resource forks and Finder info break codesign.
 xattr -cr "$staging"
-# The Quick Look preview and the App Intents extension (MAC-QL-1, MAC-INT-2), built with swiftc
+# The Quick Look preview and the App Intents extension (MAC-QL-1, MAC-INT-1/2), built with swiftc
 # and signed with their sandbox entitlements; nothing registers them here.
 TESSERA_SIGN_ARGS="${(F)sign_args}" "$repo/tools/build_apple.sh" "$staging/Contents" \
-	"$version" "$build_number" "$root/apple"
+	"$version" "$build_number" "$root/apple" "$CARGO_TARGET_DIR/$profile/libshortcuts_text.a"
 # A nested executable is signed before the bundle that seals it.
 codesign "${sign_args[@]}" "$staging/Contents/MacOS/tessera-cli"
 codesign "${sign_args[@]}" "$staging"

@@ -16,6 +16,8 @@ SESSION_TYPE = "com.mneves.tessera.npp-session"
 INTENTS = {
     "OpenInTessera": "Open in Tessera",
     "NewTesseraDocumentWithText": "New Tessera document with text",
+    "SortLines": "Sort Lines",
+    "ReplaceAllInText": "Replace All in Text",
 }
 
 

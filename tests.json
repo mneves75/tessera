@@ -438,6 +438,15 @@
         "passed": 3,
         "failed": 1,
         "expectedFailure": "close_all_rescues_only_after_discard_commits could not find the rescued folder"
+      },
+      "shortcutsTextActions": {
+        "swiftPerform": "pass",
+        "signedExtension": "pass",
+        "declaredActions": 4,
+        "appleTestsPassed": 8,
+        "scriptTestsPassed": 6,
+        "rustClippy": "pass",
+        "shortcutsRegistration": "pending"
       }
     }
   }

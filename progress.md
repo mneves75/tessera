@@ -28,6 +28,9 @@ transformations, save confirmations, and discarded untitled recovery.
 - The follow-up save run passed the stale-approval and tab-switch regression, Save All, and
   Preferences search. A separate Close All check reached the expected failure: no rescued text
   after No to all. That failure establishes the baseline for discarded-untitled recovery.
+- The signed Shortcuts extension exports Sort Lines and Replace All in Text. Both Swift action
+  methods ran against the shared Rust operations. Shortcuts registration awaits the next
+  installed candidate.
 - Text direction lands in three steps. Session direction and locale defaults precede native
   glyph and caret geometry, followed by editor integration and the two View commands.
 

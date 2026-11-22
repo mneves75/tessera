@@ -1,10 +1,10 @@
 #!/bin/zsh
 # Builds Tessera's two app extensions into a bundle's Contents folder, with swiftc only:
 #
-#   tools/build_apple.sh <Tessera.app/Contents> <short version> <build number> <work folder>
+#   tools/build_apple.sh <Tessera.app/Contents> <short version> <build number> <work folder> <text archive>
 #
 # - Contents/PlugIns/TesseraPreview.appex: the Quick Look preview of a saved session (MAC-QL-1).
-# - Contents/Extensions/TesseraIntents.appex: the App Intents extension (MAC-INT-2), with the
+# - Contents/Extensions/TesseraIntents.appex: the App Intents extension (MAC-INT-1/2), with the
 #   Metadata.appintents that Xcode's appintentsmetadataprocessor extracts from swiftc's const
 #   values, as an Xcode build would.
 #
@@ -12,11 +12,11 @@
 # in TESSERA_SIGN_ARGS (one per line). Nothing is registered with Launch Services or PlugInKit.
 set -euo pipefail
 
-if (( $# != 4 )); then
-	print -u2 "usage: $0 <Contents folder> <short version> <build number> <work folder>"
+if (( $# != 5 )); then
+	print -u2 "usage: $0 <Contents folder> <short version> <build number> <work folder> <text archive>"
 	exit 2
 fi
-contents="$1" version="$2" build_number="$3" work="$4"
+contents="$1" version="$2" build_number="$3" work="$4" text_archive="$5"
 repo="${0:A:h:h}"
 apple="$repo/apple"
 sign_args=("${(@f)${TESSERA_SIGN_ARGS:---force
@@ -45,19 +45,20 @@ xcrun swiftc -O -parse-as-library -application-extension -module-name TesseraPre
 	-o "$preview/Contents/MacOS/TesseraPreview"
 codesign "${sign_args[@]}" --entitlements "$apple/QuickLook/entitlements.plist" "$preview"
 
-# MAC-INT-2: compile with const values, extract the metadata, then link.
+# MAC-INT-1/2: compile and link with const values, then extract the metadata.
 intents="$contents/Extensions/TesseraIntents.appex"
 mkdir -p "$intents/Contents/MacOS" "$intents/Contents/Resources"
 plist "$apple/Intents/Info.plist.in" "$intents/Contents/Info.plist"
-sources=("$apple/Intents/Intents.swift" "$apple/Intents/Containing.swift")
+sources=("$apple/Intents/Intents.swift" "$apple/Intents/Containing.swift" "$apple/Intents/TextActions.swift")
 print -rl -- "${sources[@]}" > "$work/intents-sources.txt"
 print -r -- '["AppIntent","EntityQuery","AppEntity","TransientEntity","AppEnum","AppShortcutsProvider","AppIntentsPackage","DynamicOptionsProvider","AppExtension"]' \
 	> "$work/intents-protocols.json"
 xcrun swiftc -O -parse-as-library -application-extension -module-name TesseraIntents \
 	-target "$target" -sdk "$sdk" -wmo \
+	-import-objc-header "$apple/Intents/TextActions.h" \
 	-emit-const-values-path "$work/TesseraIntents.swiftconstvalues" \
 	-Xfrontend -const-gather-protocols-file -Xfrontend "$work/intents-protocols.json" \
-	"${sources[@]}" -o "$intents/Contents/MacOS/TesseraIntents"
+	"${sources[@]}" "$text_archive" -lc++ -o "$intents/Contents/MacOS/TesseraIntents"
 print -r -- "$work/TesseraIntents.swiftconstvalues" > "$work/intents-constvalues.txt"
 "$toolchain/usr/bin/appintentsmetadataprocessor" --quiet-warnings \
 	--output "$intents/Contents/Resources" --toolchain-dir "$toolchain" \
