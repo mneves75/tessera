@@ -22,6 +22,11 @@
 - **Session snapshots and the periodic backup of unsaved text**, in `<settings>/backup/`: the
   folder exactly 0700 and every file in it exactly 0600, whatever the umask. Snapshot mode is off
   by default (CFG-DEV-6) (`docs/spec/02-formats/session.md:12`, `:154`, `:263-268`; MAC-REST-1).
+- **Discarded untitled documents**, in `<settings>/rescued/`. The settings door creates the
+  directory with mode 0700 and stores UTF-8 payloads in 0600 files. The default retention is
+  seven days, with expiry checked at launch. The Tessera Preferences page controls capture
+  and retention. Rescue payloads are outside Notepad++'s session and backup files
+  ([MAC-RESCUE-1](../spec/12-macos-integration.md#mac-rescue-1--keep-discarded-untitled-text-for-a-while-m7)).
 - **Backup on save** (Preferences > Backup, Simple or Verbose), as `<name>.bak` beside the file,
   in `nppBackup` under the file's folder, or in the folder the preference names. The copy takes
   the source's ACL, mode and group, never the umask's; a missing folder is made owner-only
@@ -56,8 +61,8 @@
   Tessera process, user ID, percent-encoded plugin folder name, run ID, action and count.
   The record omits document paths and content. macOS manages the storage quota and purges
   older records.
-- **macOS's preferences file** for the app (managed by the system), which holds the
-  Tessera-only "Index recent files in Spotlight" setting (MAC-PREF-1).
+- **macOS's preferences file** for the app (managed by the system), which holds the Spotlight,
+  save-warning and rescue settings. These setting values contain no document text (MAC-PREF-1).
 - **Spotlight**: nothing by default. When that setting is on, the system index gets the path and
   name of each file the user opens, never its contents
   (`docs/adr/0021-agent-cli-and-agent-mode.md`, "Spotlight").
@@ -78,6 +83,12 @@ provider the user set up in pi.
 - A link the user opens goes to the system's handler for its scheme (CFG-DEV-8,
   `crates/tessera/src/links.rs:1-6`).
 - The clipboard, drag and drop, and the open and save panels, when the user uses them.
+- **Shortcuts** receives the current foreground document's text when an explicit, locally
+  authenticated Get Front Document Text action succeeds. Set Front Document Text edits the
+  foreground buffer without saving it. The text-only actions transform the input passed by
+  the shortcut. Tessera creates no text exchange file or network connection for these actions.
+  The shortcut can pass its outputs to subsequent actions the user configured
+  ([MAC-INT-1](../spec/12-macos-integration.md#mac-int-1--shortcuts-actions-m9)).
 
 ## Encryption at rest
 

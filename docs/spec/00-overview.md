@@ -12,7 +12,7 @@ calls through pi (ADR 0012).
 | Component | Version | Source |
 |---|---|---|
 | Notepad++ | v8.9.9, commit `41cd10385b579e1bfbf0c0e8d8036ccdd3110ca7` (2026-11-06) | github.com/notepad-plus-plus/notepad-plus-plus |
-| Zed | v1.28.1, commit `e8bc16a` | github.com/zed-industries/zed (crates as git dependencies, `Cargo.lock`); seven vendored with patches ([01-architecture.md](01-architecture.md), Boundaries) |
+| Zed | v1.28.1, commit `e8bc16a` | github.com/zed-industries/zed (crates as git dependencies, `Cargo.lock`); nine vendored with patches ([01-architecture.md](01-architecture.md), Boundaries) |
 | Rust | 1.98.1 (Zed's pin) | `rust-toolchain.toml` |
 | pi | 1.5.2 or later, the user's install | pi.dev (`@earendil-works/pi-coding-agent`) |
 

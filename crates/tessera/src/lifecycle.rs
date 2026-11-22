@@ -75,7 +75,7 @@ impl Payload {
 struct Lifecycle {
     /// Notepad++'s settings folder, through the settings door (03-editing.md): `session.xml` and
     /// `backup/` are read, written, narrowed and removed only through it, never by path.
-    root: Root,
+    root: Arc<Root>,
     /// `backup/`, opened through `root` the first time a payload is read or written and held
     /// for the run: every payload write, removal and listing is relative to its descriptor, so a
     /// folder put at `backup` later receives nothing.
@@ -166,12 +166,14 @@ impl Drop for Busy {
 /// the door refuses is logged, and no session is then restored or written, nor snapshot taken.
 pub fn init(settings: PathBuf, no_session: bool, cx: &mut App) {
     let root = match Root::open(&settings) {
-        Ok(root) => root,
+        Ok(root) => Arc::new(root),
         Err(error) => {
+            crate::rescue::init(None, cx);
             log::error!("sessions and snapshots are off: {error}");
             return;
         }
     };
+    crate::rescue::init(Some(root.clone()), cx);
     cx.set_global(GlobalLifecycle(Arc::new(Lifecycle {
         root,
         backup: Mutex::default(),
@@ -347,30 +349,43 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 }
             }
         }
-        let session = mode
-            .remember
-            .then(|| cx.update(|cx| current_session(None, cx)));
+        let session = mode.remember.then(|| {
+            cx.update(|cx| {
+                let mut buffers = [Vec::new(), Vec::new()];
+                let session = capture_session(None, Some(&mut buffers), cx);
+                (session, buffers)
+            })
+        });
         // `fileCloseAll(false, isSnapshotMode)` (`NppBigSwitch.cpp:2964`) over every window, after
         // the session is collected (`:2955`) and before it is written (`:3031`): Notepad++'s
         // questions, with Yes to all and No to all. In snapshot mode, here only when a payload did
         // not hold, the session names none, so each unsaved document is one whose backup is gone
         // and is asked `NoBackupDoSaveFile` (`NppIO.cpp:1229-1254`). Zed's close sequence follows
         // and asks only about a document still unsaved.
-        let asked = crate::commands::close::close_all_windows(&windows, mode.snapshot, cx).await;
+        let rescued =
+            crate::commands::close::close_windows_with_rescues(&windows, mode.snapshot, cx).await;
         // `saveProjectPanelsParams` runs whatever `fileCloseAll` answered (`:2971`).
         let workspaces =
             workspaces_asked || crate::panels::project::ask_at_exit(&windows, cx).await;
-        if !asked || !workspaces || !workspace::prepare_windows_to_quit(&windows, cx).await {
-            // Cancelled: snapshots go on.
-            if let Some(lifecycle) = &lifecycle {
-                lifecycle.quitting.store(false, Ordering::SeqCst);
+        let rescued = match rescued {
+            Some(rescued)
+                if workspaces && workspace::prepare_windows_to_quit(&windows, cx).await =>
+            {
+                rescued
             }
-            if timer_was_running {
-                cx.update(start_timer);
+            _ => {
+                // Cancelled: snapshots go on.
+                if let Some(lifecycle) = &lifecycle {
+                    lifecycle.quitting.store(false, Ordering::SeqCst);
+                }
+                if timer_was_running {
+                    cx.update(start_timer);
+                }
+                return false;
             }
-            return false;
-        }
-        if let (Some(session), Some(lifecycle)) = (session, &lifecycle) {
+        };
+        if let (Some((mut session, buffers)), Some(lifecycle)) = (session, &lifecycle) {
+            omit_rescued(&mut session, buffers, &rescued);
             let disk = lifecycle.clone();
             if let Err(error) = cx
                 .background_spawn(async move { write_session(&disk.root, session) })
@@ -967,6 +982,14 @@ fn current_session(
     payloads: Option<(&Lifecycle, &HashMap<EntityId, Payload>)>,
     cx: &mut App,
 ) -> Session {
+    capture_session(payloads, None, cx)
+}
+
+fn capture_session(
+    payloads: Option<(&Lifecycle, &HashMap<EntityId, Payload>)>,
+    mut buffers: Option<&mut [Vec<EntityId>; 2]>,
+    cx: &mut App,
+) -> Session {
     let mut session = Session::default();
     let Some(documents) = crate::documents::global(cx) else {
         return session;
@@ -1053,6 +1076,9 @@ fn current_session(
                     view.active_index = view.files.len();
                 }
                 view.files.push(entry);
+                if let Some(buffers) = &mut buffers {
+                    buffers[usize::from(index != 0)].push(buffer.entity_id());
+                }
             }
             if index == active_view && index <= 1 {
                 session.active_view = index;
@@ -1060,6 +1086,39 @@ fn current_session(
         }
     }
     session
+}
+
+fn omit_rescued(session: &mut Session, buffers: [Vec<EntityId>; 2], rescued: &HashSet<EntityId>) {
+    if rescued.is_empty() {
+        return;
+    }
+    for (view, buffers) in [&mut session.main_view, &mut session.sub_view]
+        .into_iter()
+        .zip(buffers)
+    {
+        let mut entries = buffers.into_iter().enumerate();
+        let previous_active = view.active_index;
+        let mut active = previous_active;
+        view.files.retain(|_| {
+            let Some((index, id)) = entries.next() else {
+                return true;
+            };
+            let remove = rescued.contains(&id);
+            if remove && index < previous_active {
+                active -= 1;
+            }
+            !remove
+        });
+        view.active_index = active.min(view.files.len().saturating_sub(1));
+    }
+    if session.active_view == 1 && session.sub_view.files.is_empty() {
+        session.active_view = 0;
+    } else if session.active_view == 0
+        && session.main_view.files.is_empty()
+        && !session.sub_view.files.is_empty()
+    {
+        session.active_view = 1;
+    }
 }
 
 /// The newest selection's anchor and caret, as offsets into the document as Scintilla holds it
@@ -1919,6 +1978,10 @@ fn write_payload(
 pub(crate) fn local_time() -> Result<LocalTime> {
     // SAFETY: `time` with a null pointer only returns the time.
     let now = unsafe { libc::time(std::ptr::null_mut()) };
+    local_time_at(now)
+}
+
+pub(crate) fn local_time_at(now: i64) -> Result<LocalTime> {
     // SAFETY: `tm` is plain data; zeroed is a valid value that `localtime_r` overwrites.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers are valid for the call; `localtime_r` is the reentrant form.

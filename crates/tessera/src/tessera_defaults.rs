@@ -15,11 +15,37 @@ pub(crate) const WARN_ON_LOSSY_SAVE: BoolSetting = BoolSetting {
     default: true,
 };
 
-pub(crate) const BOOLEAN_SETTINGS: &[BoolSetting] = &[WARN_ON_LOSSY_SAVE];
+pub(crate) const RESCUE_DISCARDED_UNTITLED: BoolSetting = BoolSetting {
+    key: "rescueDiscardedUntitled",
+    label: "Keep discarded untitled documents",
+    default: true,
+};
+
+pub(crate) const BOOLEAN_SETTINGS: &[BoolSetting] = &[
+    WARN_ON_LOSSY_SAVE,
+    RESCUE_DISCARDED_UNTITLED,
+];
+
+pub(crate) struct RetentionSetting {
+    key: &'static str,
+    pub(crate) label: &'static str,
+    default: u32,
+    range: std::ops::RangeInclusive<u32>,
+}
+
+pub(crate) const RESCUED_DOCUMENTS_DAYS: RetentionSetting = RetentionSetting {
+    key: "rescuedDocumentsDays",
+    label: "Keep rescued documents for (days, 1–365)",
+    default: 7,
+    range: 1..=365,
+};
 
 #[cfg(test)]
 #[derive(Default)]
-struct TestDefaults(std::collections::HashMap<&'static str, bool>);
+struct TestDefaults {
+    flags: std::collections::HashMap<&'static str, bool>,
+    durations: std::collections::HashMap<&'static str, u32>,
+}
 
 #[cfg(test)]
 impl gpui::Global for TestDefaults {}
@@ -48,7 +74,7 @@ impl BoolSetting {
     #[cfg(test)]
     pub(crate) fn get(self, cx: &App) -> bool {
         cx.try_global::<TestDefaults>()
-            .and_then(|defaults| defaults.0.get(self.key).copied())
+            .and_then(|defaults| defaults.flags.get(self.key).copied())
             .unwrap_or(self.default)
     }
 
@@ -57,6 +83,56 @@ impl BoolSetting {
         if !cx.has_global::<TestDefaults>() {
             cx.set_global(TestDefaults::default());
         }
-        cx.global_mut::<TestDefaults>().0.insert(self.key, value);
+        cx.global_mut::<TestDefaults>()
+            .flags
+            .insert(self.key, value);
+    }
+}
+
+impl RetentionSetting {
+    #[cfg(not(test))]
+    pub(crate) fn get(&self, _: &App) -> u32 {
+        use objc2_foundation::{NSString, NSUserDefaults};
+
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str(self.key);
+        if defaults.objectForKey(&key).is_none() {
+            return self.default;
+        }
+        let min = isize::try_from(*self.range.start()).expect("a bounded retention interval");
+        let max = isize::try_from(*self.range.end()).expect("a bounded retention interval");
+        let days = defaults.integerForKey(&key).clamp(min, max);
+        u32::try_from(days).unwrap_or(self.default)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get(&self, cx: &App) -> u32 {
+        cx.try_global::<TestDefaults>()
+            .and_then(|defaults| defaults.durations.get(self.key).copied())
+            .unwrap_or(self.default)
+    }
+
+    pub(crate) fn set(&self, days: u32, cx: &mut App) {
+        if !self.range.contains(&days) {
+            return;
+        }
+        #[cfg(not(test))]
+        {
+            use objc2_foundation::{NSString, NSUserDefaults};
+
+            let _ = cx;
+            let days = isize::try_from(days).expect("a bounded retention interval");
+            NSUserDefaults::standardUserDefaults()
+                .setInteger_forKey(days, &NSString::from_str(self.key));
+        }
+        #[cfg(test)]
+        {
+            if !cx.has_global::<TestDefaults>() {
+                cx.set_global(TestDefaults::default());
+            }
+            cx.global_mut::<TestDefaults>()
+                .durations
+                .insert(self.key, days);
+        }
     }
 }

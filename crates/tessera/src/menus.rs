@@ -1196,6 +1196,15 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
             if *name == "File" {
                 let at = items.len().saturating_sub(1);
                 items.splice(at..at, recent_items(state, lang));
+                let at = items.len().saturating_sub(1);
+                items.insert(
+                    at,
+                    item(
+                        "Rescued Documents…",
+                        Box::new(crate::rescue::RescuedDocuments),
+                        None,
+                    ),
+                );
             }
             if *name == "Plugins" {
                 items = plugins_menu(items, state);
@@ -1371,6 +1380,7 @@ pub fn register(workspace: &mut Workspace) {
         run(workspace, action.id, window, cx);
     });
     workspace.register_action(save_all);
+    crate::rescue::register(workspace);
     workspace.register_action(crate::find_window::use_selection_for_find);
     workspace.register_action(|_, action: &crate::plugins::PluginCommand, window, cx| {
         crate::plugins::run_item(action, window, cx).detach();

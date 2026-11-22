@@ -39,6 +39,7 @@ mod preferences;
 mod preferences_dialog;
 mod quit_event;
 mod recent;
+mod rescue;
 mod results;
 #[cfg(test)]
 mod scale;
@@ -48,6 +49,8 @@ mod seams;
 mod search_seams;
 mod services;
 mod shortcut_mapper;
+#[cfg(tessera_front_document_intents)]
+mod shortcuts_host;
 mod smart_highlight;
 mod spotlight;
 mod tessera_defaults;
@@ -243,6 +246,8 @@ fn main() -> anyhow::Result<()> {
             session,
         });
         AppState::set_global(app_state.clone(), cx);
+        #[cfg(tessera_front_document_intents)]
+        shortcuts_host::init(cx);
 
         editor::init(cx);
         marks::init(cx);

@@ -29,6 +29,7 @@ pub struct PreferencesDialog {
     page: usize,
     target: Option<(u32, FocusHandle)>,
     search: Entity<Editor>,
+    rescue_days: Entity<Editor>,
     /// Each text box control and its field, which writes the control's field as it changes.
     fields: Vec<(&'static Control, Entity<Editor>)>,
     _subscriptions: Vec<Subscription>,
@@ -88,6 +89,18 @@ impl PreferencesDialog {
                 cx.notify();
             }
         })];
+        let retention = crate::tessera_defaults::RESCUED_DOCUMENTS_DAYS;
+        let rescue_days = crate::dialog::field(&retention.get(cx).to_string(), window, cx);
+        subscriptions.push(
+            cx.subscribe(&rescue_days, |_, editor, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited)
+                    && let Ok(days) = crate::dialog::text(&editor, cx).trim().parse()
+                {
+                    crate::tessera_defaults::RESCUED_DOCUMENTS_DAYS.set(days, cx);
+                    cx.notify();
+                }
+            }),
+        );
         for control in PAGES.iter().flat_map(|page| page.controls) {
             if !matches!(control.kind, Kind::Text { .. } | Kind::Char) {
                 continue;
@@ -113,6 +126,7 @@ impl PreferencesDialog {
             page,
             target,
             search,
+            rescue_days,
             fields,
             _subscriptions: subscriptions,
         }
@@ -268,7 +282,19 @@ impl Render for PreferencesDialog {
                                 }))
                         }),
                 );
-            return self.frame(body.child(controls), &pages, Some(index), window, cx);
+            let retention = h_flex()
+                .gap_1()
+                .child(Label::new(
+                    crate::tessera_defaults::RESCUED_DOCUMENTS_DAYS.label,
+                ))
+                .child(crate::dialog::boxed(&self.rescue_days, cx));
+            return self.frame(
+                body.child(controls.child(retention)),
+                &pages,
+                Some(index),
+                window,
+                cx,
+            );
         }
         let page = &PAGES[index];
         let localization = cx.global::<Localization>();
@@ -458,6 +484,7 @@ impl PreferencesDialog {
             })
             .chain(
                 (matches(crate::spotlight::LABEL)
+                    || matches(crate::tessera_defaults::RESCUED_DOCUMENTS_DAYS.label)
                     || crate::tessera_defaults::BOOLEAN_SETTINGS
                         .iter()
                         .any(|setting| matches(setting.label)))

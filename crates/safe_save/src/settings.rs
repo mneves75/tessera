@@ -100,8 +100,33 @@ pub enum Seeded {
 #[derive(Debug)]
 pub struct Source {
     pub bytes: Vec<u8>,
-    node: NodeIdentity,
+    stamp: FileStamp,
     names: libc::nlink_t,
+}
+
+/// The identity and revision of a single-link settings file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    node: NodeIdentity,
+    modified: (i64, i64),
+    changed: (i64, i64),
+    size: i64,
+}
+
+impl FileStamp {
+    fn of(info: &libc::stat) -> Self {
+        Self {
+            node: NodeIdentity::of(info),
+            modified: (info.st_mtime, info.st_mtime_nsec),
+            changed: (info.st_ctime, info.st_ctime_nsec),
+            size: info.st_size,
+        }
+    }
+
+    /// The modification time in seconds since the Unix epoch.
+    pub fn modified(self) -> i64 {
+        self.modified.0
+    }
 }
 
 /// The settings folder, open for the app's lifetime.
@@ -166,6 +191,23 @@ impl Root {
     /// regular file with one name is refused before a byte is read.
     pub fn read(&self, rel: &Path, limit: usize) -> Result<Vec<u8>> {
         Ok(self.read_entry(rel, limit)?.bytes)
+    }
+
+    /// The file's bytes and the revision observed on the same descriptor.
+    pub fn read_with_stamp(&self, rel: &Path, limit: usize) -> Result<(Vec<u8>, FileStamp)> {
+        let source = self.read_entry(rel, limit)?;
+        Ok((source.bytes, source.stamp))
+    }
+
+    /// The identity and revision of a regular file, observed without following its name.
+    pub fn file_stamp(&self, rel: &Path) -> Result<FileStamp> {
+        let path = self.path.join(rel);
+        let (folder, name) = self.folder_of(rel)?;
+        let info = sys::lstat_at(folder.raw(), &name).map_err(|code| Error::code(&path, code))?;
+        if info.st_mode & libc::S_IFMT != libc::S_IFREG || info.st_nlink != 1 {
+            return Err(Error::NotAFile(path));
+        }
+        Ok(FileStamp::of(&info))
     }
 
     /// [`Root::read`], with the file's identity.
@@ -386,12 +428,31 @@ impl Root {
     /// Removes the entry `rel` when it is a file or a link, never following it: a link goes and
     /// its target stays. Whether there was one; a folder there is refused.
     pub fn remove(&self, rel: &Path) -> Result<bool> {
+        self.remove_entry(rel, None)
+    }
+
+    /// Removes a regular file only if the entry still has the observed revision at the
+    /// descriptor-relative check. Intended for retiring records in a private settings folder.
+    pub fn remove_observed(&self, rel: &Path, stamp: FileStamp) -> Result<bool> {
+        self.remove_entry(rel, Some(stamp))
+    }
+
+    fn remove_entry(&self, rel: &Path, observed: Option<FileStamp>) -> Result<bool> {
         let path = self.path.join(rel);
         let (folder, name) = self.folder_of(rel)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
             Err(libc::ENOENT) => return Ok(false),
             Err(code) => return Err(Error::code(&path, code)),
+            Ok(info)
+                if observed.is_some_and(|stamp| {
+                    info.st_mode & libc::S_IFMT != libc::S_IFREG
+                        || info.st_nlink != 1
+                        || FileStamp::of(&info) != stamp
+                }) =>
+            {
+                return Ok(false);
+            }
             Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFDIR => {
                 return Err(Error::NotAFile(path));
             }
@@ -443,7 +504,7 @@ impl Root {
         sys::lstat_at(folder.raw(), &name).is_ok_and(|info| {
             info.st_mode & libc::S_IFMT == libc::S_IFREG
                 && info.st_nlink == 1
-                && NodeIdentity::of(&info) == source.node
+                && NodeIdentity::of(&info) == source.stamp.node
         })
     }
 
@@ -718,7 +779,7 @@ fn read_regular(
     }
     Ok(Source {
         bytes: bounded(fd.into_file(), limit, path)?,
-        node: NodeIdentity::of(&info),
+        stamp: FileStamp::of(&info),
         names: info.st_nlink,
     })
 }

@@ -277,6 +277,13 @@ library. The signed extension's metadata lists both actions, and native Swift in
 checked with mixed line endings, UTF-16 sorting, Extended search and Boost replacement.
 See [Shortcuts text actions](../specs/shortcuts-text-actions/spec.md).
 
+Get Front Document Text and Set Front Document Text are available to Shortcuts on macOS 13
+or later. They require local authentication and use Tessera's active document in the app
+process. Set is an undoable edit and leaves saving to the user. The Swift object links into
+the main program while preserving the app's macOS 12 deployment target. Verify Shortcuts
+registration and invocation on the installed bundle
+([front-document intents](../specs/front-document-intents/spec.md)).
+
 ### MAC-INT-2 — App Intents "Open in Tessera" and "New Tessera document with text" (M9)
 
 Built on 2026-11-21 (macOS wave), after the 2026-11-19 deferral; the owner's release step
@@ -603,6 +610,10 @@ BBEdit keeps the contents of an untitled document closed with "Don't Save" for 7
   discarded.
 - Fixture MAC-13: after the close, `session.xml` has no entry for the buffer and the rescued file
   holds its text; a file dated 8 days back is gone after launch.
+- Rescue files use the bound private settings door. The Close All test covers keeping the
+  tabs through Cancel and capturing both documents after No to all. Rescued tabs are
+  associated with their original payload until successful Save or deliberate discard
+  ([discarded untitled spec](../specs/discarded-untitled/spec.md)).
 
 ## Decided against (owner decision, 2026-11-09)
 

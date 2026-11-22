@@ -56,17 +56,21 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   the user answers Replace, and a folder never (MAC-CLI-1). Nothing is linked at launch or
   without the panel.
 - **App extensions and Services.** The bundle carries a Quick
-  Look preview (MAC-QL-1) and an App Intents extension (MAC-INT-2), both sandboxed, and declares
+  Look preview (MAC-QL-1) and an App Intents extension (MAC-INT-1/2), both sandboxed, and declares
   the selected-text and Open File in Tessera services (MAC-SVC-1). Finder-selected local files
   use the existing Open With queue. The system registers them when
   Launch Services registers the installed app; Tessera, `build.sh` and the tests run neither
-  `lsregister` nor `pluginkit`. The preview reads only the session file Quick Look hands it. An
-  intent starts nothing but Tessera: Launch Services opening the given files in it, or the
-  service, whose text opens as an untitled document. None reaches the network or writes a file.
+  `lsregister` nor `pluginkit`. The preview reads only the session file Quick Look hands it.
+  Open and New intents use the existing Launch Services and selected-text entry points.
+  Sort and Replace All call the same Rust operations as the editor. The front-document
+  intents run in the foreground Tessera process after local authentication and share
+  its editor and undo transaction. These actions save no file and reach no network.
 - **Where state lives.** `~/Library/Application Support/Tessera/` keeps the Notepad++ file tree
   (01-architecture). Zed's own state (its settings file, keymap file, SQLite database, logs) goes in
   `~/Library/Application Support/Tessera/zed/` through `paths::set_custom_data_dir`, called before
   anything reads a Zed path, so the user's own Zed setup is never read or written.
+  Tessera stores discarded untitled text in the private `rescued/` settings directory
+  (MAC-RESCUE-1) and its app-only preferences in UserDefaults (MAC-PREF-1).
 - **Tessera owns the save path.** Zed's `RealFs::save` and `RealFs::write` truncate the target and
   write in place. Tessera gives Zed an `Fs` that delegates to `RealFs` except for those two writes,
   which go to Tessera's writer implementing ENC-SAVE-1 and ENC-EX-3 (atomic, bound to the file

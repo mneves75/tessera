@@ -31,6 +31,15 @@ transformations, save confirmations, and discarded untitled recovery.
 - The signed Shortcuts extension exports Sort Lines and Replace All in Text. Both Swift action
   methods ran against the shared Rust operations. Shortcuts registration awaits the next
   installed candidate.
+- The integration build linked the front-document Shortcuts object. Explicit Open passed its
+  concurrent encoding and dirty-tab checks. The right-to-left row test passed with Core Text,
+  and the coverage generator found 477 commands. Restoring direction reset the session's
+  scroll position, and independent review found gaps in wrap widths and vertical caret affinity.
+- The external-edit Save regression confirmed the baseline overwrites after Keep without asking
+  for approval of the current disk revision.
+- The rescue regression passed after its expected failure. Cancel kept both untitled tabs and
+  wrote nothing, while No to all kept one exact UTF-8 rescue per tab. The related close and
+  Preferences checks also passed with the foreground Shortcuts bridge compiled and linked.
 - Text direction lands in three steps. Session direction and locale defaults precede native
   glyph and caret geometry, followed by editor integration and the two View commands.
 

@@ -51,7 +51,9 @@ TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_i
 ## Rules
 
 - **Crates.** `crates/npp_core` (Notepad++ behavior as data and pure functions), `crates/safe_save`
-  (the save writer), `crates/pi_rpc` (pi's RPC mode), `crates/plugin_rpc` (the plugin protocol, ADR 0020) never depend on Zed or GPUI.
+  (the save writer), `crates/pi_rpc` (pi's RPC mode), `crates/plugin_rpc` (the plugin protocol,
+  ADR 0020), and `crates/shortcuts_text` (the App Intents bridge to pure text operations) never
+  depend on Zed or GPUI.
   `crates/tessera` is the app: Zed bootstrap, menus, the `Fs` wrapper, panels.
 - **Zed is pinned, never edited.** Every Zed crate is a git dependency at one tag (`v1.28.1`);
   bump them together with Zed's `[patch.crates-io]` table and toolchain. A patch goes through a

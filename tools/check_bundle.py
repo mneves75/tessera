@@ -1,7 +1,5 @@
-"""Checks a built Tessera.app for what needs no registration to prove (MAC-CLI-1, MAC-QL-1,
-MAC-INT-2, MAC-SVC-1): the man page, both app extensions with their Info.plist, sandbox
-entitlements and signature, the App Intents metadata naming the two intents, the imported
-session type and the text service. `build.sh` runs it on every bundle it builds.
+"""Checks a built Tessera.app for its man page, signed and sandboxed extensions, App Intents
+metadata, imported session type, and declared Services. `build.sh` runs it on every bundle.
 
     python3 -I tools/check_bundle.py <Tessera.app>
 """
@@ -19,6 +17,15 @@ INTENTS = {
     "SortLines": "Sort Lines",
     "ReplaceAllInText": "Replace All in Text",
 }
+MAIN_INTENTS = {
+    "GetFrontDocumentText": "Get Front Document Text",
+    "SetFrontDocumentText": "Set Front Document Text",
+}
+
+
+def intent_actions(bundle: Path) -> dict:
+    path = bundle / "Contents/Resources/Metadata.appintents/extract.actionsdata"
+    return json.loads(path.read_text()).get("actions", {}) if path.is_file() else {}
 
 
 def entitlements(bundle: Path) -> dict:
@@ -85,15 +92,21 @@ def check(app: Path) -> list[str]:
             == "com.apple.appintents-extension",
             "the intents' extension point",
         )
-        actions = intents / "Contents/Resources/Metadata.appintents/extract.actionsdata"
-        found = {}
-        if actions.is_file():
-            data = json.loads(actions.read_text())
-            found = {
-                name: action.get("title", {}).get("key")
-                for name, action in data.get("actions", {}).items()
-            }
+        found = {
+            name: action.get("title", {}).get("key")
+            for name, action in intent_actions(intents).items()
+        }
         need(found == INTENTS, f"Metadata.appintents names {INTENTS}, not {found}")
+
+    main_actions = intent_actions(app)
+    found_main = {name: action.get("title", {}).get("key") for name, action in main_actions.items()}
+    need(found_main == MAIN_INTENTS, f"main app Metadata.appintents expected {MAIN_INTENTS}, found {found_main}")
+    for name, action in main_actions.items():
+        need(action.get("openAppWhenRun") is True, f"{name} opens the front app")
+        need(action.get("supportedModes") == 2, f"{name} runs in the foreground immediately")
+        need(action.get("authenticationPolicy") == 2, f"{name} requires local-device authentication")
+        availability = action.get("availabilityAnnotations", {}).get("LNPlatformNameMACOS", {})
+        need(availability.get("introducedVersion") == "13.0", f"{name} is available from macOS 13")
     verify = subprocess.run(
         ["codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True, text=True
     )

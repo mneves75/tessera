@@ -28,6 +28,14 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 - Open File in Tessera appears in macOS Services for selected files and opens them through
   Tessera's normal Finder route.
 - Peek on document map previews an inactive tab's live document in the visible map.
+- Preferences searches localized page and control labels. Use Selection for Find sets the
+  search from the editor, and Find shares its query with the macOS Find pasteboard.
+- Save and Save All warn before losing characters in legacy encodings. The warning applies
+  to the document and revision it describes, and defaults to Cancel.
+- File › Rescued Documents opens discarded untitled text from Tessera's private recovery
+  folder. Recovery retention defaults to seven days and is configurable in Preferences.
+- Shortcuts can sort lines or replace text through the editor's Rust operations. The
+  foreground document's text is available to explicit, locally authenticated Shortcuts actions.
 
 ## 0.4.0 — 2026-11-21
 

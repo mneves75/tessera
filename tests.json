@@ -447,6 +447,28 @@
         "scriptTestsPassed": 6,
         "rustClippy": "pass",
         "shortcutsRegistration": "pending"
+      },
+      "integratedGeometryOpenAndSave": {
+        "passed": 4,
+        "failed": 2,
+        "frontDocumentIntentsObjectLinked": true,
+        "passedCases": [
+          "explicit_open_keeps_its_own_encoding_and_reuses_a_dirty_tab",
+          "lossy_save_warns",
+          "rtl_document_direction_uses_native_row_geometry",
+          "coverage_doc_is_current"
+        ],
+        "failures": {
+          "saving_after_keep_needs_approval_for_the_current_disk_revision": "The baseline did not prompt after Keep.",
+          "load_session_restores_view_state": "The direction change reset the expected first visible line from 23 to 0."
+        }
+      },
+      "discardRecovery": {
+        "passed": 4,
+        "failed": 0,
+        "settingsDoorTestsPassed": 7,
+        "frontDocumentIntentsObjectLinked": true,
+        "shortcutsRegistration": "pending"
       }
     }
   }

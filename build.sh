@@ -53,11 +53,25 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 source "$repo/tools/pinned_toolchain.zsh"
 cd "$repo"
 
-if [[ "$profile" == "release" ]]; then
-	rustup run "$toolchain" cargo build --locked --release -p tessera -p tessera_cli -p shortcuts_text
-else
-	rustup run "$toolchain" cargo build --locked -p tessera -p tessera_cli -p shortcuts_text
-fi
+# Write the main app's metadata beside the bundle it will accompany. Link the matching Swift
+# object only for this bundle build, leaving ordinary Cargo builds and tests independent of it.
+built="$root/app/Tessera.app"
+staging="$root/app/.Tessera.app.building.$$"
+mkdir -p "$root/apple"
+main_intents_work="$(mktemp -d "$root/apple/main-intents.XXXXXX")"
+cleanup() { rm -rf -- "$staging" "$main_intents_work"; }
+trap cleanup EXIT INT TERM
+mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
+zsh "$repo/tools/build_front_document_intents.sh" "$main_intents_work" "$staging/Contents/Resources"
+(
+	export TESSERA_FRONT_INTENTS_OBJECT="$main_intents_work/TesseraFrontDocumentIntents.o"
+	export TESSERA_FRONT_INTENTS_SWIFT_LIB="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx"
+	cargo_profile=()
+	if [[ "$profile" == "release" ]]; then
+		cargo_profile=(--release)
+	fi
+	rustup run "$toolchain" cargo build --locked "${cargo_profile[@]}" -p tessera -p tessera_cli -p shortcuts_text
+)
 binary="$CARGO_TARGET_DIR/$profile/tessera"
 host="$(rustc -vV | sed -n 's/^host: //p')"
 zed_assets_manifest="$(cargo metadata --locked --offline --format-version 1 --filter-platform "$host" |
@@ -78,12 +92,6 @@ lilex="${zed_assets_manifest:h:h:h}/assets/fonts/lilex"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 build_number="$(git rev-list --count HEAD 2>/dev/null || print 1)"
 
-# Assemble and sign beside the destination; move into place only when every step succeeded.
-built="$root/app/Tessera.app"
-staging="$root/app/.Tessera.app.building.$$"
-cleanup() { rm -rf -- "$staging"; }
-trap cleanup EXIT INT TERM
-mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
 cp "$binary" "$staging/Contents/MacOS/Tessera"
 # GPUI embeds Lilex for drawing. AppKit discovers the same faces through ATSApplicationFontsPath.
 cp "$lilex"/Lilex-{Regular,Bold,Italic,BoldItalic}.ttf "$lilex/OFL.txt" "$staging/Contents/Resources/Fonts/"

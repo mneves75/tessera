@@ -4,8 +4,13 @@
 //! then `Pane::save_item`), and a document still dirty after it stops the close; No removes the
 //! tab with no reload (`Pane::remove_item`).
 
+use std::collections::HashSet;
+
 use editor::Editor;
-use gpui::{AsyncWindowContext, Context, Entity, PromptLevel, TaskExt as _, Window};
+use gpui::{
+    App, AsyncApp, AsyncWindowContext, Context, Entity, EntityId, PromptLevel, TaskExt as _, Window,
+};
+use language::Buffer;
 use workspace::{Pane, Workspace, item::ItemHandle};
 
 /// Closing is counted with the editor: its only disk write is the user's own answer to the
@@ -93,8 +98,19 @@ fn close_all(workspace: &Workspace, cx: &gpui::App) -> Plan {
 pub(crate) async fn close_all_windows(
     windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
     no_backup: bool,
-    cx: &mut gpui::AsyncApp,
+    cx: &mut AsyncApp,
 ) -> bool {
+    close_windows_with_rescues(windows, no_backup, cx)
+        .await
+        .is_some()
+}
+
+/// As Close All, returning the rescued untitled documents for the session captured before close.
+pub(crate) async fn close_windows_with_rescues(
+    windows: &[gpui::WindowHandle<workspace::MultiWorkspace>],
+    no_backup: bool,
+    cx: &mut AsyncApp,
+) -> Option<HashSet<EntityId>> {
     let mut plans = Vec::new();
     for window in windows {
         let found = window.read_with(cx, |multi, cx| {
@@ -130,6 +146,7 @@ pub(crate) async fn close_all_windows(
         },
         save_to_all: false,
         no_save_to_all: false,
+        discarded: Vec::new(),
     };
     let mut closes = Vec::new();
     for (window, plan, project) in plans {
@@ -145,10 +162,10 @@ pub(crate) async fn close_all_windows(
         match task {
             Ok(task) => match task.await {
                 Ok((next, true)) => asking = next,
-                Ok((_, false)) => return false,
+                Ok((_, false)) => return None,
                 Err(error) => {
                     log::error!("the close questions: {error:#}");
-                    return false;
+                    return None;
                 }
             },
             // The window closed meanwhile: its documents went with it.
@@ -156,17 +173,35 @@ pub(crate) async fn close_all_windows(
         }
         closes.push((window, plan.closes));
     }
-    cx.update(|cx| {
+    let closing = tab_ids(closes.iter().flat_map(|(_, tabs)| tabs));
+    let result = rescue_and_close(asking.discarded, &closing, cx, |cx| {
         let lock_recent = crate::recent::locked_at_exit(cx);
-        cx.set_global(ClosingOnQuit { lock_recent })
-    });
-    for (window, tabs) in closes {
-        window
-            .update(cx, |_, window, cx| remove(tabs, window, cx))
-            .ok();
+        cx.set_global(ClosingOnQuit { lock_recent });
+        for (window, tabs) in closes {
+            window
+                .update(cx, |_, window, cx| remove(tabs, window, cx))
+                .ok();
+        }
+        cx.defer(|cx| {
+            cx.remove_global::<ClosingOnQuit>();
+        });
+        true
+    })
+    .await;
+    match result {
+        Ok(rescued) => Some(rescued),
+        Err(error) => {
+            log::error!("could not rescue discarded documents: {error:#}");
+            if let Some(answer) = windows.iter().find_map(|window| {
+                window
+                    .update(cx, |_, window, cx| rescue_error(&error, window, cx))
+                    .ok()
+            }) {
+                let _ = answer.await;
+            }
+            None
+        }
     }
-    cx.update(|cx| cx.remove_global::<ClosingOnQuit>());
-    true
 }
 
 /// `_isAttemptingCloseOnQuit` (`Notepad_plus.h:380`), set while quit's or a window close's
@@ -321,13 +356,27 @@ async fn close(
         question: Question::DoSaveOrNot,
         save_to_all: false,
         no_save_to_all: false,
+        discarded: Vec::new(),
     };
     let (answered, finished) = ask_each(plan.asked, &project, &mut asking, cx).await?;
     if !finished && !plan.given {
         return Ok(());
     }
     let closes = if plan.given { answered } else { plan.closes };
-    cx.update(|window, cx| remove(closes, window, cx))?;
+    let closing = tab_ids(&closes);
+    let handle = cx.window_handle();
+    let result = rescue_and_close(asking.discarded, &closing, cx, |cx| {
+        handle
+            .update(cx, |_, window, cx| remove(closes, window, cx))
+            .is_ok()
+    })
+    .await;
+    if let Err(error) = result {
+        log::error!("could not rescue discarded documents: {error:#}");
+        let _ = cx
+            .update(|window, cx| rescue_error(&error, window, cx))?
+            .await;
+    }
     Ok(())
 }
 
@@ -343,6 +392,7 @@ struct Asking {
     question: Question,
     save_to_all: bool,
     no_save_to_all: bool,
+    discarded: Vec<Entity<Buffer>>,
 }
 
 /// What `fileCloseAll` asks about an unsaved document.
@@ -375,11 +425,13 @@ async fn ask_each(
 ) -> anyhow::Result<(Vec<Tab>, bool)> {
     let mut answered = Vec::new();
     for (pane, item) in asked {
-        if asking.no_save_to_all || !cx.update(|_, cx| dirty(item.as_ref(), cx))? {
+        if !cx.update(|_, cx| dirty(item.as_ref(), cx))? {
             answered.push((pane, item));
             continue;
         }
-        let answer = if asking.save_to_all {
+        let answer = if asking.no_save_to_all {
+            Answer::No
+        } else if asking.save_to_all {
             Answer::Yes
         } else {
             let multi = asking.question == Question::DoSaveOrNot
@@ -413,12 +465,97 @@ async fn ask_each(
             }
             Answer::No | Answer::NoToAll => {
                 asking.no_save_to_all |= answer == Answer::NoToAll;
+                if let Some(buffer) = cx.update(|_, cx| item_buffer(item.as_ref(), cx))? {
+                    asking.discarded.push(buffer);
+                }
                 answered.push((pane, item));
             }
             Answer::Cancel => return Ok((answered, false)),
         }
     }
     Ok((answered, true))
+}
+
+type TabIds = HashSet<(EntityId, EntityId)>;
+
+fn tab_ids<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> TabIds {
+    tabs.into_iter()
+        .map(|(pane, item)| (pane.entity_id(), item.item_id()))
+        .collect()
+}
+
+fn survivors(closing: &TabIds, cx: &App) -> HashSet<EntityId> {
+    let mut survivors = HashSet::new();
+    for window in cx.windows() {
+        if let Some(window) = window.downcast::<workspace::MultiWorkspace>() {
+            let _ = window.read_with(cx, |multi, cx| {
+                for workspace in multi.workspaces() {
+                    for pane in workspace.read(cx).panes() {
+                        survivors.extend(
+                            pane.read(cx)
+                                .items()
+                                .filter(|item| {
+                                    !closing.contains(&(pane.entity_id(), item.item_id()))
+                                })
+                                .map(|item| document(item.as_ref(), cx)),
+                        );
+                    }
+                }
+            });
+        }
+    }
+    survivors
+}
+
+async fn rescue_and_close(
+    mut buffers: Vec<Entity<Buffer>>,
+    closing: &TabIds,
+    cx: &AsyncApp,
+    close_tabs: impl FnOnce(&mut App) -> bool,
+) -> anyhow::Result<HashSet<EntityId>> {
+    let mut batch = cx.update(|cx| {
+        if !buffers.is_empty() {
+            let survivors = survivors(closing, cx);
+            buffers.retain(|buffer| !survivors.contains(&buffer.entity_id()));
+        }
+        crate::rescue::Batch::prepare(buffers, cx)
+    })?;
+    batch.preserve(cx).await?;
+    let closed = cx.update(|cx| {
+        if let Err(error) = batch.check_current(|| survivors(closing, cx), cx) {
+            return Err((batch, error));
+        }
+        if !close_tabs(cx) {
+            // The window disappeared while its drafts were being written. Keep the drafts.
+            return Ok(None);
+        }
+        Ok(Some(batch.committed(cx)))
+    });
+    match closed {
+        Ok(Some((rescued, retirement))) => {
+            retirement.await;
+            Ok(rescued)
+        }
+        Ok(None) => Ok(HashSet::new()),
+        Err((batch, error)) => {
+            batch.roll_back(cx).await;
+            Err(error)
+        }
+    }
+}
+
+fn rescue_error(
+    error: &anyhow::Error,
+    window: &mut Window,
+    cx: &mut App,
+) -> futures::channel::oneshot::Receiver<usize> {
+    window.prompt(
+        PromptLevel::Warning,
+        "Could not rescue discarded documents",
+        Some(&format!("{error:#}")),
+        &["OK"],
+        cx,
+    )
 }
 
 /// Closes `tabs` with no question and no reload (`Pane::remove_item`).
@@ -489,18 +626,21 @@ async fn ask(
 
 /// The document a tab shows: its buffer, so a clone in the other view is the same document.
 fn document(item: &dyn ItemHandle, cx: &gpui::App) -> gpui::EntityId {
-    item.act_as::<Editor>(cx)
-        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-        .map_or(item.item_id(), |buffer| buffer.entity_id())
+    item_buffer(item, cx).map_or(item.item_id(), |buffer| buffer.entity_id())
+}
+
+fn item_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Buffer>> {
+    item.act_as::<Editor>(cx)?
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .as_singleton()
 }
 
 /// Notepad++'s `isDirty`: the buffer has edits since its save (ADR 0015 decision 1); Zed's own
 /// `is_dirty` is false for a read-only buffer.
 fn dirty(item: &dyn ItemHandle, cx: &gpui::App) -> bool {
-    match item
-        .act_as::<Editor>(cx)
-        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-    {
+    match item_buffer(item, cx) {
         Some(buffer) => buffer.read(cx).has_unsaved_edits(),
         None => item.is_dirty(cx),
     }
@@ -530,6 +670,56 @@ mod tests {
         assert!(cx.has_pending_prompt(), "a question before {button}");
         cx.simulate_prompt_answer(button);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn close_all_rescues_only_after_discard_commits(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let named = root.join("named.txt");
+        std::fs::write(&named, "named document").expect("named fixture");
+        let (window, workspace) = window_on_disk(cx, &[named]).await;
+        cx.update(|cx| crate::lifecycle::init(root.clone(), false, cx));
+        for text in ["first untitled é", "second untitled π"] {
+            funnel(cx, window, &workspace, "IDM_FILE_NEW");
+            let editor = active_editor(cx, &workspace);
+            type_text(cx, window, &editor, text);
+        }
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
+        answer(cx, "No");
+        answer(cx, "Cancel");
+        assert_eq!(
+            views(cx, &workspace).0[0].len(),
+            3,
+            "Cancel keeps both untitled documents and the named one"
+        );
+        let rescued = root.join("rescued");
+        assert!(
+            !rescued.exists()
+                || std::fs::read_dir(&rescued)
+                    .expect("rescue directory")
+                    .count()
+                    == 0,
+            "Cancel creates no rescues"
+        );
+
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
+        answer(cx, "No to all");
+        assert!(
+            reached(cx, |cx| workspace.read_with(cx, |workspace, cx| {
+                !workspace.items(cx).any(|item| item.is_dirty(cx))
+            })),
+            "the discard closes every dirty document, irrespective of the blank tab"
+        );
+        let mut texts = std::fs::read_dir(&rescued)
+            .expect("discarded untitled texts are rescued")
+            .map(|file| std::fs::read_to_string(file.expect("file").path()).expect("rescue text"))
+            .collect::<Vec<_>>();
+        texts.sort();
+        assert_eq!(
+            texts,
+            ["first untitled é", "second untitled π"],
+            "one UTF-8 rescue for each discarded untitled document"
+        );
     }
 
     /// Close All closes pinned tabs too (`fileCloseAll`, `NppIO.cpp:1355-1378`, closes every
