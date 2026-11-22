@@ -690,6 +690,14 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   as opening it would; a file that does not load is skipped (an exception) but counted:
   `searched` counts every file the filters matched, as `filesCount` does
   (`Notepad_plus.cpp:2300`, `:2380`).
+  Notepad++ uses an eligible open buffer when it reaches that file (`Notepad_plus.cpp:2323–2335`).
+  For Normal and Extended modes, Tessera captures the open buffers' text and line endings when
+  Find All starts. The walk matches them by device and inode and searches the first usable
+  snapshot on the worker. If the same file appears under several paths, each path gets its
+  own result block from the same search. With no usable snapshot, the worker reads the file
+  from disk. Regex searches use the open buffer's existing
+  search engine to retain Scintilla's empty-match continuation
+  (`scintilla/src/Document.cxx:2358–2367`, `boostregex/BoostRegExSearch.cxx:319–326`).
 - Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2170`), after "Are you sure?"
   (`replaceInFilesConfirmCheck`, `FindReplaceDlg.cpp:5645-5663`): an open document is replaced
   in its buffer as one Undo and saved when something changed (`saveBuffer`,

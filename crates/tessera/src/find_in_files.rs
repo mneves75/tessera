@@ -14,15 +14,17 @@ use std::sync::Arc;
 
 use editor::Editor;
 use gpui::{App, AppContext as _, Entity, Task, Window};
+use npp_core::doc::{self, Format};
 use npp_core::search::files::{self, Rewrite};
 use npp_core::search::filters::{self, Entry, Filters, Walk};
 use npp_core::search::finder::Summary;
-use npp_core::search::{Error, Options};
+use npp_core::search::{Error, Mode, Options, Searcher};
+use rope::Rope;
 use safe_save::{Folder, NodeIdentity};
 use workspace::Workspace;
 
-use crate::find::Replaced;
-use crate::results::{FindAll, Searched};
+use crate::find::{FoundAll, Replaced};
+use crate::results::{Document, FindAll, Searched};
 
 /// The Find in Files tab's fields.
 #[derive(Clone, Debug)]
@@ -257,13 +259,46 @@ fn load_options(cx: &App) -> npp_core::doc::LoadOptions {
 enum Source {
     /// Its bytes on disk.
     Disk(Result<files::Found, Error>),
-    /// The open document at this index, in its buffer.
-    Open(usize),
+    /// The open document of this identity, in its buffer.
+    Open(NodeIdentity),
+}
+
+struct OpenSnapshot {
+    text: Rope,
+    format: Format,
+    document: Document,
+}
+
+impl OpenSnapshot {
+    fn capture(editor: &Entity<Editor>, cx: &App) -> Option<Self> {
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+        let (format, _) = crate::documents::global(cx)?.format_of(&buffer, cx)?;
+        let format = format?;
+        let text = buffer.read(cx).as_text_snapshot().as_rope().clone();
+        Some(Self {
+            text,
+            format,
+            document: crate::results::document_of(editor, cx),
+        })
+    }
+
+    fn search(self, query: &str, options: &Options) -> Option<(FoundAll, Document)> {
+        let view = doc::view(&self.text.to_string(), &self.format).ok()?;
+        let hits = Searcher::new(view.text()).find_all(query, options, 0..0);
+        Some((
+            FoundAll {
+                view: view.text().to_owned(),
+                selection: false,
+                hits,
+            },
+            self.document,
+        ))
+    }
 }
 
 /// Find in Files and Find in Projects (`findInFiles`, `findInProjects` and `findInFilelist`,
-/// `Notepad_plus.cpp:2266-2400`): every file of `files` searched whole, off the UI thread, its
-/// block in the results panel.
+/// `Notepad_plus.cpp:2266-2400`): every file of `files` searched whole, its block in the results
+/// panel. Disk and ordinary open-buffer searches run in the background.
 pub(crate) fn find_in_files(
     workspace: &Entity<Workspace>,
     files: Files,
@@ -273,15 +308,22 @@ pub(crate) fn find_in_files(
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Option<FindAll>> {
-    let open = documents_to_search(workspace, cx);
     let whole = Options {
         in_selection: false,
         ..options.clone()
     };
-    let mut in_buffers = Vec::new();
-    for (file, editor) in &open {
-        if let Some(found) = crate::find::find_all(editor, &query, &whole, window, cx) {
-            in_buffers.push((*file, found, crate::results::document_of(editor, cx)));
+    let mut snapshots = HashMap::<_, Vec<_>>::new();
+    let mut in_buffers = HashMap::new();
+    for (file, editor) in documents_to_search(workspace, cx) {
+        if options.mode == Mode::Regex {
+            // Boost's empty-match continuation belongs to the editor's cached search document.
+            if let Some(found) = crate::find::find_all(&editor, &query, &whole, window, cx) {
+                in_buffers
+                    .entry(file)
+                    .or_insert_with(|| (found, crate::results::document_of(&editor, cx)));
+            }
+        } else if let Some(snapshot) = OpenSnapshot::capture(&editor, cx) {
+            snapshots.entry(file).or_default().push(snapshot);
         }
     }
     let workspace = workspace.downgrade();
@@ -296,13 +338,18 @@ pub(crate) fn find_in_files(
             let mut found: Vec<(PathBuf, Source)> = Vec::new();
             files.each(&mut |_, _| {}, &mut |listed, _| {
                 searched += 1;
-                let file = listed.file();
-                if let Some(at) = in_buffers
-                    .iter()
-                    .position(|(open, _, _)| Some(*open) == file)
-                {
-                    found.push((listed.path, Source::Open(at)));
-                    return;
+                if let Some(file) = listed.file() {
+                    if let Some(candidates) = snapshots.remove(&file)
+                        && let Some(result) = candidates
+                            .into_iter()
+                            .find_map(|snapshot| snapshot.search(&query, &whole))
+                    {
+                        in_buffers.insert(file, result);
+                    }
+                    if in_buffers.contains_key(&file) {
+                        found.push((listed.path, Source::Open(file)));
+                        return;
+                    }
                 }
                 let path = listed.path;
                 // A link to a file is searched at its target, as Notepad++ opens it; nothing
@@ -316,35 +363,21 @@ pub(crate) fn find_in_files(
                     found.push((path, Source::Disk(result)));
                 }
             });
-            (found, in_buffers, searched)
-        }
-    });
-    window.spawn(cx, async move |cx| {
-        let (found, in_buffers, files) = task.await;
-        cx.update(|window, cx| {
-            let mut searched = Vec::new();
+            let mut results = Vec::new();
             let mut error = None;
             for (path, result) in found {
                 let name = path.to_string_lossy().into_owned();
                 let (view, hits, document) = match result {
-                    Source::Disk(Ok(found)) => (
-                        found.view,
-                        Ok(found.hits),
-                        crate::results::Document::at(path),
-                    ),
-                    Source::Disk(Err(failure)) => (
-                        String::new(),
-                        Err(failure),
-                        crate::results::Document::at(path),
-                    ),
+                    Source::Disk(Ok(found)) => (found.view, Ok(found.hits), Document::at(path)),
+                    Source::Disk(Err(failure)) => (String::new(), Err(failure), Document::at(path)),
                     // An open document, searched in its buffer, under the name the walk gave.
-                    Source::Open(at) => {
-                        let (_, found, document) = &in_buffers[at];
+                    Source::Open(file) => {
+                        let (found, document) = &in_buffers[&file];
                         (found.view.clone(), found.hits.clone(), document.clone())
                     }
                 };
                 match hits {
-                    Ok(hits) => searched.push(Searched {
+                    Ok(hits) => results.push(Searched {
                         name,
                         view,
                         hits,
@@ -356,6 +389,12 @@ pub(crate) fn find_in_files(
                     }
                 }
             }
+            (results, error, searched)
+        }
+    });
+    window.spawn(cx, async move |cx| {
+        let (searched, error, files) = task.await;
+        cx.update(|window, cx| {
             let workspace = workspace.upgrade()?;
             let summary = Summary {
                 query: &query,

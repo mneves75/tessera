@@ -19,6 +19,8 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   return. Its Transparency control adjusts the popup independently of the editor.
 - The default palette follows macOS with Zed's One Light and One Dark. Imported Notepad++ theme
   colors and explicit appearance choices still apply.
+- Normal and Extended Find in Files and Find in Projects search matching open buffers in the
+  background, using the unsaved text from when Find All started.
 
 ## 0.4.0 — 2026-11-21
 

@@ -70,11 +70,15 @@
   [shared shaped-line text](https://github.com/zed-industries/zed/pull/66682), and
   [focus traversal](https://github.com/zed-industries/zed/pull/66721). Those changes remain
   upstream of Tessera's pinned crates. No runtime speedup has been measured.
-- Benchmark plan: reproduce open-buffer Find All stalls with a fixed UTF-8 fixture and a
-  representative regex using Time Profiler, then compare any worker-based change on the same
-  release profile. Append a rapid edit during the search to check stale results. Record the
-  main-thread sample distribution, wall time and match ranges. A Zed pin upgrade can be measured
-  separately by replaying the same edit and scroll sequence and comparing CPU time and frames.
+- Normal and Extended Find in Files and Find in Projects now search open documents on the
+  folder worker. The invocation captures Zed's immutable ropes and current line-ending
+  formats. Only matching file identities materialize their text. The result keeps the open
+  document's navigation target even when a link supplies the displayed path. Regex still uses
+  the editor's cached engine so the first empty match respects prior search state.
+- The same 19 Find in Files and Find in Projects checks passed before and after. They cover
+  unsaved text, disk fallback based on settings, lookup by path aliases, decoding, and Replace's
+  write boundaries. The two snapshot methods each scored 0 in `cccc` 1.8.0. Review kept the
+  existing behavior checks. No timing comparison has been run.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).
