@@ -38,6 +38,12 @@
 - The Zed source review found separate paint and keyboard-motion line layouts. Both now take
   the font family from the highlighted run. Mixed point sizes still require size-aware wrapping,
   Scintilla's max-ascent baseline, and pixel tab stops.
+- Zed 1.29.3 still carries a single size per line through shaping and caching.
+  [Zed's line layout and FontRun](https://github.com/zed-industries/zed/blob/v1.29.3/crates/gpui/src/text_system/line_layout.rs#L721-L738).
+  A Core Text probe on this Mac shaped four Menlo glyphs. Changing the last two from
+  12 pt to 24 pt moved the rightmost caret from 28.90 to 43.35 pt and increased the line's
+  ascent from 11.14 to 22.28 pt. Mixed sizes need shared metrics for paint, caret movement,
+  and wrapping.
 - The 0.4.1 build 1401 candidate at `9d1bdaf2` passed all 18 automated checks across the
   initial run and retries. The workspace rerun passed 1,840 tests with six ignored, plus the
   separate save-ordering check. The initial run stopped in `pi_rpc`'s client tests. Those passed
@@ -85,6 +91,10 @@
   isolated app window, and macOS refused the first targeted input with `screen_locked`.
   All seven native criteria remain blocked. The archived Swift source is identical to the
   version checked with build 1403. [Verification records](tests.json)
+- Independent CLI verification of signed build 1406 passed opening and reading a UTF-8 path
+  with spaces, waiting for a document to close, and refusing closed-file reads and Save.
+  The fixtures kept their content hashes and modification times. The CLI accepted a goto
+  command and exposes no caret position for checking the resulting location.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).

@@ -127,6 +127,30 @@
       "rewritten": 0
     }
   },
+  "cliVerification": {
+    "verdict": "pass",
+    "method": "Independent source-blind check of the bundled command-line tool against the signed app with a disposable profile",
+    "verifier": "GPT-6.2 Astra",
+    "build": 1406,
+    "criteria": [
+      {
+        "name": "Open, list, and read a UTF-8 file with spaces in its name",
+        "status": "pass",
+        "observed": "The two fixture documents were listed. The read returned all 29 bytes, including the final LF. Goto exited 0; the CLI exposes no caret coordinates."
+      },
+      {
+        "name": "Wait for the selected document to close",
+        "status": "pass",
+        "observed": "Wait stayed pending with both files listed and exited 0 after the editor close command. The closed file disappeared from the list."
+      },
+      {
+        "name": "Reject a closed-file read and Save through the CLI",
+        "status": "pass",
+        "observed": "Both commands exited 1. Both fixtures retained their SHA-256 hashes and modification times."
+      }
+    ],
+    "isolatedFixtureRemoved": true
+  },
   "nativeVerification": {
     "verdict": "blocked",
     "blocker": "macOS refused the first targeted native input with screen_locked",
