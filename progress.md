@@ -75,8 +75,16 @@ and discarded untitled recovery. Acceptance on the new signed bundle is pending.
   checks passed, including 390 tests. An optimized build exposed a test-only method needed
   by named saves. The method is now available to the app build. The stock native lexer tests
   exposed invalid lookups in BASIC, Caml and Hollywood and numeric overflow in Erlang under
-  UndefinedBehaviorSanitizer. With those corrections every Lexilla test passes under
-  AddressSanitizer and UndefinedBehaviorSanitizer. The portability ledger records the corrections and their
+  UndefinedBehaviorSanitizer. uchardet's detect tests exposed state values outside the
+  `nsSMState` enum. Independent review found the first Erlang correction changed styles for
+  radix prefixes that wrap, such as `4294967298#1`. The final correction keeps that wraparound
+  in unsigned arithmetic, and a regression test fails against the earlier cap. Every Lexilla,
+  Boost regex and uchardet test passes under AddressSanitizer and UndefinedBehaviorSanitizer:
+  45 passed, one ignored, no sanitizer reports. The sanitizer run is not part of `init.sh`.
+- Commit `bf6b6c25` passed all 19 `init.sh --app --archive --advisories` checks. The workspace
+  passed 1,859 tests, including three serial ordering checks, with six ignored; the archived
+  Swift build passed 390 tests. Candidate 0.4.1 build 1432 has executable SHA-256
+  `2de46cc6…015613e`. Its native acceptance is with an independent verifier. The portability ledger records the corrections and their
   upstream provenance.
 
 ## Toolbar and appearance follow-up

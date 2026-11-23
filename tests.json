@@ -1,37 +1,37 @@
 {
-  "commit": "3f813c01728e227e9e20e385fe19ae2d947b536a",
-  "dirtyTree": false,
-  "ranAt": "2026-11-22T17:49:38Z",
+  "commit": "bf6b6c255fe57bdd82bc1be52e8058dd58ab1591",
+  "dirtyTree": true,
+  "ranAt": "2026-11-23T05:56:39Z",
   "checks": [
     {
       "name": "fmt",
       "status": "pass",
-      "seconds": 1,
+      "seconds": 3,
       "last": ""
     },
     {
       "name": "clippy",
       "status": "pass",
-      "seconds": 20,
-      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.84s"
+      "seconds": 260,
+      "last": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4m 19s"
     },
     {
       "name": "save-orderings",
       "status": "pass",
-      "seconds": 102,
+      "seconds": 348,
       "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"
     },
     {
       "name": "test",
       "status": "pass",
-      "seconds": 396,
+      "seconds": 340,
       "last": "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
     },
     {
       "name": "release-build",
       "status": "pass",
-      "seconds": 687,
-      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 11m 26s"
+      "seconds": 1203,
+      "last": "    Finished `release` profile [optimized + debuginfo] target(s) in 20m 03s"
     },
     {
       "name": "menu-table",
@@ -42,7 +42,7 @@
     {
       "name": "shortcut-table",
       "status": "pass",
-      "seconds": 0,
+      "seconds": 1,
       "last": "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
     },
     {
@@ -66,13 +66,13 @@
     {
       "name": "vendor-zed",
       "status": "pass",
-      "seconds": 5,
+      "seconds": 7,
       "last": "vendor/zed/workspace matches Zed v1.28.1 (e8bc16a) plus workspace.patch"
     },
     {
       "name": "vendor-zed-test",
       "status": "pass",
-      "seconds": 29,
+      "seconds": 44,
       "last": "OK"
     },
     {
@@ -84,13 +84,13 @@
     {
       "name": "scripts",
       "status": "pass",
-      "seconds": 3,
+      "seconds": 4,
       "last": "OK"
     },
     {
       "name": "apple-tests",
       "status": "pass",
-      "seconds": 1,
+      "seconds": 0,
       "last": "ok  the service name is the one Info.plist.in declares"
     },
     {
@@ -102,14 +102,20 @@
     {
       "name": "app",
       "status": "pass",
-      "seconds": 13,
-      "last": "built /Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/appearance-0401/combined-1419/app/Tessera.app"
+      "seconds": 347,
+      "last": "built /Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/init-0401/app/Tessera.app"
     },
     {
       "name": "archive",
       "status": "pass",
-      "seconds": 159,
+      "seconds": 137,
       "last": "diff-check             pass  "
+    },
+    {
+      "name": "advisories",
+      "status": "pass",
+      "seconds": 0,
+      "last": "warning: 14 allowed warnings found"
     }
   ],
   "workspaceTestCounts": {
@@ -486,8 +492,13 @@
         "appleCasesPassed": 8,
         "scriptCasesPassed": 6,
         "testPruning": {
-          "removed": ["menus::tests::every_reason_names_a_missing_command"],
-          "retainedCoverage": ["every_missing_row_has_a_reason", "coverage_doc_is_current"]
+          "removed": [
+            "menus::tests::every_reason_names_a_missing_command"
+          ],
+          "retainedCoverage": [
+            "every_missing_row_has_a_reason",
+            "coverage_doc_is_current"
+          ]
         },
         "sameInodeSwapRevision": {
           "withoutPostSwapCheck": "fail",
@@ -511,12 +522,44 @@
           "passed": 7,
           "failed": 0
         },
+        "workspaceVerification": {
+          "sourceCheckpoint": "bf6b6c255fe57bdd82bc1be52e8058dd58ab1591",
+          "passed": 1859,
+          "failed": 0,
+          "ignored": 6,
+          "serialOrderingChecksPassed": 3
+        },
+        "archivedSwift": {
+          "checksPassed": 8,
+          "testsPassed": 390
+        },
         "advisoryScan": {
           "databaseRevision": "8b75c83c3c9142dd18e93d75b8d895a13d285861",
           "unignoredVulnerabilities": 0,
           "allowedWarnings": 14
         },
-        "signedCandidateBehavior": "pending"
+        "signedCandidateBehavior": "pending",
+        "nativeSanitizers": {
+          "sourceCheckpoint": "bf6b6c255fe57bdd82bc1be52e8058dd58ab1591",
+          "crates": [
+            "lexilla",
+            "npp_regex",
+            "uchardet"
+          ],
+          "sanitizers": [
+            "address",
+            "undefined"
+          ],
+          "passed": 45,
+          "ignored": 1,
+          "sanitizerReports": 0
+        },
+        "candidate": {
+          "bundle": "init-0401/app/Tessera.app",
+          "version": "0.4.1",
+          "build": 1432,
+          "executableSha256": "2de46cc691ccb3ec14396f1036013d5d811dc349240ea44129e5152fe015613e"
+        }
       }
     }
   }
