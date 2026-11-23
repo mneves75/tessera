@@ -2566,7 +2566,7 @@ pub(crate) mod tests {
         cx.simulate_keystrokes(window.into(), "cmd-e");
         cx.run_until_parked();
         assert_eq!(read_find(cx).as_deref(), Some("external"));
-        assert!(cx.read(|cx| super::dialog(cx)).is_none());
+        assert!(cx.read(super::dialog).is_none());
 
         select(window, &editor, 0..3, cx);
         cx.simulate_keystrokes(window.into(), "cmd-e");

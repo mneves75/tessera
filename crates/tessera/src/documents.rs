@@ -2812,7 +2812,6 @@ impl Documents {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn format(&self, buffer: EntityId) -> Option<Format> {
         let state = self.lock();
         let document = state.documents.get(&buffer)?;
