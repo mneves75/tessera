@@ -84,7 +84,10 @@ and discarded untitled recovery. Acceptance on the new signed bundle is pending.
 - Commit `bf6b6c25` passed all 19 `init.sh --app --archive --advisories` checks. The workspace
   passed 1,859 tests, including three serial ordering checks, with six ignored; the archived
   Swift build passed 390 tests. Candidate 0.4.1 build 1432 has executable SHA-256
-  `2de46cc6…015613e`. Its native acceptance is with an independent verifier. The portability ledger records the corrections and their
+  `2de46cc6…015613e`. The first independent acceptance run found the console locked. The
+  bundled CLI row passed: open, list, buffer reads, wait, refusals and no network descriptors.
+  The other twelve rows are BLOCKED until an unlocked rerun. Finder and Shortcuts also need the
+  owner to decide whether the candidate's extensions may replace the installed 0.4.0 ones. The portability ledger records the corrections and their
   upstream provenance.
 
 ## Toolbar and appearance follow-up
