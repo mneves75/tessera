@@ -1,6 +1,6 @@
-//! `upstream/` is Notepad++'s `PowerEditor/src/uchardet` at v8.9.9, byte for byte: every file is
-//! listed in `SHA256SUMS` (made by `shasum -a 256` over the archived build's copy) and nothing else
-//! is there.
+//! `upstream/` is Notepad++'s `PowerEditor/src/uchardet` at v8.9.9 with the `nsSMState` correction
+//! recorded in docs/spec/portability-ledger.csv: every file is listed in `SHA256SUMS` and nothing
+//! else is there.
 
 use std::collections::BTreeMap;
 use std::path::Path;

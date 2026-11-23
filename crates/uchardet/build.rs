@@ -1,5 +1,6 @@
-//! Compiles Notepad++'s vendored uchardet (`upstream/`, byte-identical to
-//! `PowerEditor/src/uchardet` at v8.9.9) as-is. The `*.tab` files and `README.TXT` are not build
+//! Compiles Notepad++'s vendored uchardet (`upstream/`, identical to
+//! `PowerEditor/src/uchardet` at v8.9.9 except the `nsSMState` correction in the portability
+//! ledger). The `*.tab` files and `README.TXT` are not build
 //! inputs: the distribution tables are compiled in through `CharDistribution.h`.
 
 use std::path::PathBuf;

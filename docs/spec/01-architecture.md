@@ -44,7 +44,7 @@ crates/plugin_rpc tessera-plugin/1: plugin folder, enable record, sandboxed chil
 crates/lexilla   Notepad++'s Lexilla 5.5.5 behind a safe API (ADR 0017 and portability ledger)
 crates/npp_regex Notepad++'s Boost regex search, compiled unchanged against a stand-in
                  Document (ADR 0013)
-crates/uchardet  the uchardet copy Notepad++ vendors, compiled unchanged (ADR 0014)
+crates/uchardet  the uchardet copy Notepad++ vendors (ADR 0014 and portability ledger)
 crates/tessera_cli the agent CLI's protocol and the `tessera-cli` client (ADR 0021, MAC-CLI-1);
                  no Zed, no GPUI
 ```

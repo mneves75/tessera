@@ -13,15 +13,18 @@ C++ in its `.cpp` and `.h` files. ADR 0011 admits C++ from Notepad++ only where 
 
 ## Decision
 
-`crates/uchardet` compiles that directory unchanged and exposes one safe function,
+`crates/uchardet` compiles that directory and exposes one safe function,
 `uchardet::detect(&[u8]) -> Option<String>`: the name uchardet reports, `None` for its empty answer
 (pure ASCII, or no confident prober). It makes one `uchardet_handle_data` call and one
 `uchardet_data_end`, as `detectCodepage` does. The TIS-620 rule and the name-to-code-page mapping
 stay in `npp_core`, which owns ENC-LOAD-1.
 
-- **Sources.** `crates/uchardet/upstream/` is byte-identical to `PowerEditor/src/uchardet` at
-  v8.9.9 and to the archived build's copy (`archive/swift/Sources/NppCore/upstream/uchardet`).
-  `SHA256SUMS` lists every file, generated with `shasum -a 256` over the archived copy. The test
+- **Sources.** `crates/uchardet/upstream/` is `PowerEditor/src/uchardet` at v8.9.9, the archived
+  build's copy (`archive/swift/Sources/NppCore/upstream/uchardet`), with one correction: Tessera
+  0.4.1 gives `nsSMState` the fixed underlying type `PRUint32`, because the state tables store
+  intermediate states 3-15 that an enum without one cannot hold. UndefinedBehaviorSanitizer
+  exposed the invalid loads; the [portability ledger](../spec/portability-ledger.csv) records
+  the exception. `SHA256SUMS` lists every file. The test
   `vendored_sources_match_sha256sums` fails when a file changes, appears or disappears.
   `.gitattributes` keeps the CR LF files as they are.
 - **Build.** `build.rs` compiles every `upstream/*.cpp` with `cc` 1.4.3 as C++20, the archived
