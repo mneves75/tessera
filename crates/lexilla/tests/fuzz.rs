@@ -80,6 +80,15 @@ fn objc_folds_a_comment_with_no_keyword_lists() {
     assert_eq!(doc.styles(0..1).expect("styles"), [1], "SCE_C_COMMENT");
 }
 
+/// An Erlang radix prefix past `u32` wraps as Notepad++'s build does: 4294967298 wraps to base 2,
+/// so `4294967298#1` stays one number (SCE_ERLANG_NUMBER, LexErlang.cxx NUMERAL_START).
+#[test]
+fn erlang_radix_prefixes_wrap_as_notepad_plus_plus_does() {
+    let mut doc = Document::new("erlang", b"4294967298#1 ").expect("lexer");
+    doc.colourise(0..doc.len()).expect("lex");
+    assert_eq!(doc.styles(0..12).expect("styles"), [3; 12]);
+}
+
 /// Folders read and write the line after the last one; the document answers those calls as
 /// Scintilla does (PerLine.cxx:255-274, 319-334).
 #[test]

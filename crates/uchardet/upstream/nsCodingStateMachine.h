@@ -39,7 +39,7 @@
 
 #include "nsPkgInt.h"
 
-// Tessera: the state tables also hold intermediate states 3-15, so the enum needs a fixed
+// Tessera: the state tables also hold intermediate states up to 15, so the enum needs a fixed
 // underlying type for those values to be valid (portability ledger).
 typedef enum : PRUint32 {
    eStart = 0,

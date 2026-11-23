@@ -327,9 +327,8 @@ void ColouriseErlangDoc(Sci_PositionU startPos, Sci_Position length, int initSty
 			/* Simple integer */
 				case NUMERAL_START : {
 					if (IsADigit(sc.ch)) {
-						// Bases above 36 are rejected. Read the remaining digits without accumulating them.
-						if (radix_digits <= 36)
-							radix_digits = radix_digits * 10 + (sc.ch - '0');
+						// Unsigned arithmetic keeps the wraparound Notepad++'s build produces without signed overflow.
+						radix_digits = static_cast<int>(static_cast<unsigned int>(radix_digits) * 10u + static_cast<unsigned int>(sc.ch - '0'));
 					} else if ('#' == sc.ch) {
 						if (2 > radix_digits || 36 < radix_digits) {
 							sc.SetState(SCE_ERLANG_DEFAULT);
