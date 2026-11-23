@@ -70,6 +70,14 @@ and discarded untitled recovery. Acceptance on the new signed bundle is pending.
   Swift typechecking passed. The updated privacy inventory describes that receipt and
   publication to the shared Find pasteboard. A live receipt and owner disposition remain
   part of release acceptance. This Mac reports FileVault on and an immediate lock delay.
+- Commit `8b50b78b` passed 998 app checks with four ignored, plus three serial filesystem
+  ordering checks and 855 non-GUI workspace checks with two ignored. All eight archived Swift
+  checks passed, including 390 tests. An optimized build exposed a test-only method needed
+  by named saves. The method is now available to the app build. The stock native lexer tests
+  exposed invalid lookups in BASIC, Caml and Hollywood and numeric overflow in Erlang under
+  UndefinedBehaviorSanitizer. With those corrections every Lexilla test passes under
+  AddressSanitizer and UndefinedBehaviorSanitizer. The portability ledger records the corrections and their
+  upstream provenance.
 
 ## Toolbar and appearance follow-up
 

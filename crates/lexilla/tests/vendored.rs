@@ -1,7 +1,6 @@
 //! `upstream/` holds the part of Notepad++ v8.9.9's Lexilla 5.5.5 that builds the lexers Notepad++
-//! creates (files byte-identical to the archived Swift build's
-//! `archive/swift/Sources/NppEngine/lexilla`; the files left out are listed in
-//! docs/spec/portability-ledger.csv), the three Scintilla headers Lexilla includes (`ILexer.h`,
+//! creates. The omission list and lexer bounds corrections are recorded in
+//! `docs/spec/portability-ledger.csv`. It also holds the Scintilla headers Lexilla includes (`ILexer.h`,
 //! `Sci_Position.h`, `Scintilla.h`) and its licence, and upstream's `lexilla/test/examples` for
 //! those lexers. `compat/windows.h` is the
 //! archived shim (`archive/swift/Sources/NppEngine/compat`). Every file is listed in `SHA256SUMS`

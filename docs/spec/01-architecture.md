@@ -41,7 +41,7 @@ crates/safe_save the save writer of ENC-SAVE-1 (atomic, bound to the file that w
                  the settings door (every settings read and write, bound)
 crates/pi_rpc    pi's RPC mode: one child process, JSONL, tools off
 crates/plugin_rpc tessera-plugin/1: plugin folder, enable record, sandboxed child over JSON-RPC
-crates/lexilla   Notepad++'s Lexilla 5.5.5, compiled unchanged, behind a safe API (ADR 0017)
+crates/lexilla   Notepad++'s Lexilla 5.5.5 behind a safe API (ADR 0017 and portability ledger)
 crates/npp_regex Notepad++'s Boost regex search, compiled unchanged against a stand-in
                  Document (ADR 0013)
 crates/uchardet  the uchardet copy Notepad++ vendors, compiled unchanged (ADR 0014)

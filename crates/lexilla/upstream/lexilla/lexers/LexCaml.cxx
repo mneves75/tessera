@@ -108,7 +108,7 @@ static void ColouriseCamlDoc(
 						baseC = "x";
 					}
 					// ... change to specified base AS REQUIRED
-					if (strchr(baseC, sc.chNext))
+					if (IsASCII(sc.chNext) && sc.chNext != '\0' && strchr(baseC, sc.chNext))
 						chBase = baseT[tolower(sc.chNext) - 'a'], sc.Forward();
 				}
 			} else if (!isSML && sc.Match('\''))	// (Caml char literal?)

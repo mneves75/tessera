@@ -1,5 +1,6 @@
 //! Notepad++'s Lexilla 5.5.5 (`upstream/lexilla`, the copy Notepad++ v8.9.9 ships, with its own
-//! `LexUser` and `LexSearchResult`), compiled unchanged, behind a safe API.
+//! `LexUser` and `LexSearchResult`), behind a safe API. The portability ledger records the
+//! lexer bounds corrections.
 //!
 //! A [`Document`] is one Lexilla lexer bound to one text, held in Tessera's port of what a lexer
 //! sees of a Scintilla document (`src/document.cxx`): a style byte per text byte, Scintilla's

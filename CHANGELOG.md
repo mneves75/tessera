@@ -23,6 +23,8 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   colors and explicit appearance choices still apply.
 - Lexer styles show their own font sizes on a shared baseline. Caret placement and wrapping
   account for the styled advances. Mixed-size lines place tabs on the default font's pixel grid.
+- The BASIC, Caml and Hollywood lexers check character bounds before using their ASCII lookup tables.
+- The Erlang lexer handles long numbers without overflowing its radix or exponent state.
 - Normal and Extended Find in Files and Find in Projects search matching open buffers in the
   background, using the unsaved text from when Find All started.
 - Open File in Tessera appears in macOS Services for selected files and opens them through

@@ -24,7 +24,8 @@ Only the latest release gets security fixes.
   under `vendor/zed/` ([docs/spec/portability-ledger.csv](docs/spec/portability-ledger.csv));
   Notepad++'s Lexilla 5.5.5 (`crates/lexilla/upstream`), its Boost regex code
   (`crates/npp_regex/upstream`) and its uchardet (`crates/uchardet/upstream`), with the Scintilla
-  headers and source file they need, each compiled unchanged and pinned by a `SHA256SUMS` file.
+  headers and source file they need. Each is pinned by a `SHA256SUMS` file. The portability
+  ledger records the lexer bounds corrections.
   pi is a separate program the user installs. Advisories against the locked crates have a
   verdict each in [docs/security/dependency-advisories.md](docs/security/dependency-advisories.md).
 - The threat model is in [docs/spec/01-architecture.md](docs/spec/01-architecture.md), "Threat

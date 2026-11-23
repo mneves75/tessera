@@ -90,7 +90,7 @@ void ColouriseErlangDoc(Sci_PositionU startPos, Sci_Position length, int initSty
 	WordList &erlangDoc = *keywordlists[4];
 	WordList &erlangDocMacro = *keywordlists[5];
 	int radix_digits = 0;
-	int exponent_digits = 0;
+	bool has_exponent_digits = false;
 	atom_parse_state_t parse_state = STATE_NULL;
 	atom_parse_state_t old_parse_state = STATE_NULL;
 	bool to_late_to_comment = false;
@@ -326,9 +326,10 @@ void ColouriseErlangDoc(Sci_PositionU startPos, Sci_Position length, int initSty
 			/* Numerics ------------------------------------------------------*/
 			/* Simple integer */
 				case NUMERAL_START : {
-					if (isdigit(sc.ch)) {
-						radix_digits *= 10;
-						radix_digits += sc.ch - '0'; // Assuming ASCII here!
+					if (IsADigit(sc.ch)) {
+						// Bases above 36 are rejected. Read the remaining digits without accumulating them.
+						if (radix_digits <= 36)
+							radix_digits = radix_digits * 10 + (sc.ch - '0');
 					} else if ('#' == sc.ch) {
 						if (2 > radix_digits || 36 < radix_digits) {
 							sc.SetState(SCE_ERLANG_DEFAULT);
@@ -340,7 +341,7 @@ void ColouriseErlangDoc(Sci_PositionU startPos, Sci_Position length, int initSty
 						radix_digits = 0;
 						parse_state = NUMERAL_FLOAT;
 					} else if ('e' == sc.ch || 'E' == sc.ch) {
-						exponent_digits = 0;
+						has_exponent_digits = false;
 						parse_state = NUMERAL_EXPONENT;
 					} else {
 						radix_digits = 0;
@@ -366,7 +367,7 @@ void ColouriseErlangDoc(Sci_PositionU startPos, Sci_Position length, int initSty
 			/* Float (x.yyy) */
 				case NUMERAL_FLOAT : {
 					if ('e' == sc.ch || 'E' == sc.ch) {
-						exponent_digits = 0;
+						has_exponent_digits = false;
 						parse_state = NUMERAL_EXPONENT;
 					} else if (!isdigit(sc.ch)) {
 						sc.ChangeState(SCE_ERLANG_NUMBER);
@@ -381,12 +382,12 @@ void ColouriseErlangDoc(Sci_PositionU startPos, Sci_Position length, int initSty
 							&& (isdigit(sc.chNext))) {
 						sc.Forward();
 					} else if (!isdigit(sc.ch)) {
-						if (0 < exponent_digits)
+						if (has_exponent_digits)
 							sc.ChangeState(SCE_ERLANG_NUMBER);
 						sc.SetState(SCE_ERLANG_DEFAULT);
 						parse_state = STATE_NULL;
 					} else {
-						++exponent_digits;
+						has_exponent_digits = true;
 					}
 				} break;
 
@@ -487,7 +488,7 @@ void ColouriseErlangDoc(Sci_PositionU startPos, Sci_Position length, int initSty
 			}
 
 			if (no_new_state) {
-				if (isdigit(sc.ch)) {
+				if (IsADigit(sc.ch)) {
 					parse_state = NUMERAL_START;
 					radix_digits = sc.ch - '0';
 					sc.SetState(SCE_ERLANG_UNKNOWN);

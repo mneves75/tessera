@@ -1,7 +1,7 @@
-//! Compiles Notepad++'s Lexilla 5.5.5 (`upstream/lexilla`, byte-identical to
-//! `archive/swift/Sources/NppEngine/lexilla`, itself identical to Notepad++ v8.9.9's `lexilla/`)
-//! as-is: `lexlib` and the lexer files that hold a lexer Notepad++ creates (the others, and
-//! Lexilla's catalogue `src/Lexilla.cxx`, are not vendored). Tessera's own `src/document.cxx` is
+//! Compiles Notepad++ v8.9.9's Lexilla 5.5.5 from `upstream/lexilla`, with the lexer
+//! bounds corrections recorded in `docs/spec/portability-ledger.csv`. The vendored sources
+//! include `lexlib` and the lexer files that hold a lexer Notepad++ creates.
+//! Tessera's own `src/document.cxx` is
 //! the `IDocument`, a port of Scintilla's, and `src/bridge.cxx`, which holds the catalogue, the
 //! only C ABI Rust sees. `test/examples` is test data, never compiled.
 
@@ -47,7 +47,7 @@ fn main() {
         // carries no debug info (the dev profile's would only grow the shared target folder).
         .opt_level(2)
         .debug(false)
-        // Vendored code is compiled as Notepad++ ships it; its warnings are not ours to fix.
+        // Keep the upstream compiler warnings separate from Tessera's Rust diagnostics.
         .warnings(false)
         .files(&sources)
         .compile("lexilla");

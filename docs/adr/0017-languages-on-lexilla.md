@@ -26,6 +26,10 @@ reads Notepad++'s user keyword lists. Zed is pinned and is not patched without a
   name is refused. Its `IDocument` is Tessera's own port of Scintilla's document (CR, LF and CR LF
   lines, per-line state and levels moved as PerLine moves them), not upstream's `TestDocument`. A
   lexer's styles are byte runs.
+  Tessera 0.4.1 checks BASIC and Hollywood classifications, Caml numeric prefixes and Erlang
+  numeric accumulators before using them. The existing lexer suite exposed invalid accesses and overflow
+  under UndefinedBehaviorSanitizer. The [portability ledger](../spec/portability-ledger.csv)
+  records the source exceptions.
 - **Seam, no Zed patch.** Each style id is one `HighlightKey::ConsoleAnsiHighlight(style_id)`
   (`editor/src/display_map.rs:164`), set with `Editor::highlight_text_key`
   (`editor/src/editor.rs:9876`). Its only other writer, `debugger_ui`, is not linked. The overlay
