@@ -1039,6 +1039,13 @@ pub(crate) mod tests {
         files: &[(&str, &str)],
     ) -> Arc<fs::FakeFs> {
         crate::tests::real_app_state(cx);
+        // `FakeFs` serves in-memory `/root/*` paths that do not exist on real disk, so drop the
+        // real-disk `ReloadByteLoader` installed by `real_app_state` so reloads read `FakeFs`.
+        cx.update(|cx| {
+            if cx.has_global::<language::ReloadByteLoader>() {
+                cx.remove_global::<language::ReloadByteLoader>();
+            }
+        });
         let fs = fs::FakeFs::new(cx.executor());
         let tree: serde_json::Map<String, serde_json::Value> = files
             .iter()
