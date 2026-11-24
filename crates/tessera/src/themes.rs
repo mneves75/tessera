@@ -699,24 +699,30 @@ fn collect_core_text_faces() -> Vec<FontFace> {
     }
 
     unsafe fn copy_string(descriptor: *const c_void, attr: CFStringRef) -> Option<String> {
+        // SAFETY: `descriptor` is a valid `CTFontDescriptorRef` and `attr` is a CoreText key.
         let value = unsafe { CTFontDescriptorCopyAttribute(descriptor, attr) };
         if value.is_null() {
             return None;
         }
-        // SAFETY: `value` is owned under Core Foundation's Create Rule; release on non-string.
+        // SAFETY: `value` is owned under Core Foundation's Create Rule and non-null.
         if unsafe { CFGetTypeID(value) != CFStringGetTypeID() } {
+            // SAFETY: release non-string Core Foundation object owned by Create Rule.
             unsafe { CFRelease(value) };
             return None;
         }
+        // SAFETY: `value` was verified to be a `CFStringRef` owned under Create Rule.
         Some(unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string())
     }
 
     unsafe fn dict_f64(dict: CFDictionaryRef, key: CFStringRef) -> Option<f64> {
+        // SAFETY: `dict` is a valid `CFDictionaryRef` and `key` is a CoreText trait key.
         let value = unsafe { CFDictionaryGetValue(dict, key.cast()) };
+        // SAFETY: `value` is borrowed from `dict` and checked non-null before `CFGetTypeID`.
         if value.is_null() || unsafe { CFGetTypeID(value) != CFNumberGetTypeID() } {
             return None;
         }
         let mut out = 0.0f64;
+        // SAFETY: `value` is a `CFNumberRef` and `out` is a valid writable `f64`.
         let ok = unsafe {
             CFNumberGetValue(
                 value as CFNumberRef,
@@ -728,11 +734,14 @@ fn collect_core_text_faces() -> Vec<FontFace> {
     }
 
     unsafe fn dict_u32(dict: CFDictionaryRef, key: CFStringRef) -> Option<u32> {
+        // SAFETY: `dict` is a valid `CFDictionaryRef` and `key` is a CoreText trait key.
         let value = unsafe { CFDictionaryGetValue(dict, key.cast()) };
+        // SAFETY: `value` is borrowed from `dict` and checked non-null before `CFGetTypeID`.
         if value.is_null() || unsafe { CFGetTypeID(value) != CFNumberGetTypeID() } {
             return None;
         }
         let mut out = 0i32;
+        // SAFETY: `value` is a `CFNumberRef` and `out` is a valid writable `i32`.
         let ok = unsafe {
             CFNumberGetValue(
                 value as CFNumberRef,
@@ -744,13 +753,15 @@ fn collect_core_text_faces() -> Vec<FontFace> {
     }
 
     unsafe fn read_face_traits(descriptor: *const c_void) -> (Option<f64>, f64, u32) {
+        // SAFETY: `descriptor` is a valid `CTFontDescriptorRef`.
         let traits = unsafe { CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) };
         if traits.is_null() {
             return (None, 0.0, 0);
         }
-        // SAFETY: `traits` follows CF Create Rule and is released before returning.
+        // SAFETY: `traits` is non-null and owned under Core Foundation's Create Rule.
         let result = if unsafe { CFGetTypeID(traits) == CFDictionaryGetTypeID() } {
             let dict = traits as CFDictionaryRef;
+            // SAFETY: `dict` was verified to be a `CFDictionaryRef` above.
             unsafe {
                 (
                     dict_f64(dict, kCTFontWeightTrait),
@@ -761,6 +772,7 @@ fn collect_core_text_faces() -> Vec<FontFace> {
         } else {
             (None, 0.0, 0)
         };
+        // SAFETY: release `traits` owned under Create Rule before returning.
         unsafe { CFRelease(traits) };
         result
     }
@@ -836,11 +848,6 @@ pub(crate) fn postscript_for_family_weight(
 pub(crate) fn resolve_font(face: Option<&str>, installed: &[SharedString]) -> ResolvedFont {
     let families: Vec<&str> = installed.iter().map(SharedString::as_ref).collect();
     resolve_catalog_font(face, &families, core_text_faces())
-}
-
-/// STYLE-FONT-1: use an installed family or face, with Menlo only when nothing matches.
-pub(crate) fn installed_family(face: Option<&str>, installed: &[SharedString]) -> SharedString {
-    resolve_font(face, installed).family.into()
 }
 
 /// STYLE-FONT-2: convert Windows points to macOS points at the same 1x pixel size.
@@ -1562,11 +1569,6 @@ pub(crate) mod tests {
             assert_eq!(resolved.family, "Geist Mono", "raw={raw}");
             assert_eq!(resolved.weight, Some(600), "raw={raw}");
             assert_eq!(resolved.italic, Some(false), "raw={raw}");
-            assert_eq!(
-                installed_family(Some(raw), &installed),
-                SharedString::from("Geist Mono"),
-                "raw={raw}"
-            );
         }
     }
 }

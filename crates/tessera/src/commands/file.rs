@@ -109,7 +109,7 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
         return super::done();
     };
     let project = workspace.project().clone();
-    if !buffer.read(cx).is_dirty() {
+    if !buffer.read(cx).has_unsaved_edits() {
         return editor.update(cx, |editor, cx| editor.reload(project, window, cx));
     }
     // `DocReloadWarning` (`NppIO.cpp:592`): its message is the question.

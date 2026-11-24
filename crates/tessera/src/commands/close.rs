@@ -207,7 +207,7 @@ pub(crate) async fn close_windows_with_rescues(
                         .update(cx, |_, window, cx| remove(tabs, window, cx))
                         .ok();
                 }
-                leave_closing_on_quit(cx);
+                cx.defer(leave_closing_on_quit);
                 true
             },
         )

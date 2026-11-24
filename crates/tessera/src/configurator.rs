@@ -265,7 +265,10 @@ pub(crate) fn preview_zoom(
     actual_size: gpui::Pixels,
     cx: &mut App,
 ) -> Option<gpui::Pixels> {
-    let open = cx.try_global_mut::<Open>()?;
+    if !cx.has_global::<Open>() {
+        return None;
+    }
+    let open = cx.global_mut::<Open>();
     if !open.pending_zoom && theme_settings::clamp_font_size(old_size + open.zoom) != actual_size {
         open.zoom = actual_size - old_size;
     }
@@ -273,8 +276,8 @@ pub(crate) fn preview_zoom(
 }
 
 pub(crate) fn set_preview_zoom_pending(pending: bool, cx: &mut App) {
-    if let Some(open) = cx.try_global_mut::<Open>() {
-        open.pending_zoom = pending;
+    if cx.has_global::<Open>() {
+        cx.global_mut::<Open>().pending_zoom = pending;
     }
 }
 

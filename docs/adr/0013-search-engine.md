@@ -17,13 +17,15 @@ depends on the last match and on the edits since (`_lastMatch.isContinuationSear
 
 Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the pattern of ADR 0014.
 
-- **Sources.** `crates/npp_regex/upstream/` is byte-identical to the v8.9.9 tree: `boostregex/`
+- **Sources.** `crates/npp_regex/upstream/` tracks the v8.9.9 tree: `boostregex/`
   (`BoostRegExSearch.cxx`, `UTF8DocumentIterator.{cxx,h}`, `AnsiDocumentIterator.h` and the
   Boost.Regex 1.92 headers they include), `scintilla/src/` (`UniConversion.{cxx,h}`, `Position.h`,
   `Debugging.h`, `SplitVector.h`), `scintilla/include/` (`ScintillaTypes.h`, `BoostRegexSearch.h`) and
-  `scintilla/License.txt`: 73 files. They were copied from the archived build
-  (`archive/swift/Sources/NppEngine/`), compared with `cmp` against the upstream clone, and pinned
-  by `SHA256SUMS`. The test `upstream_matches_sha256sums` fails when a file changes, appears or
+  `scintilla/License.txt`: 73 files, pinned by `SHA256SUMS`. Two targeted patches are carried and
+  recorded in `docs/spec/portability-ledger.csv`: `BoostRegExSearch.cxx` restores `_match = bestMatch`
+  before returning from `FindTextBackward` so `format_all` formats the winning backward match, and
+  `UniConversion.cxx` bounds-checks `i < wsv.length()` in `UTF8FromUTF16` before reading a trailing
+  lone surrogate's pair. The test `upstream_matches_sha256sums` fails when a file changes, appears or
   disappears. `.gitattributes` keeps the CR LF files and BOMs as they are.
 - **Pruning.** Notepad++ ships 180 Boost files. Only the 61 that `clang++ -M` lists for this
   build are vendored. The closure was computed on macOS with Apple clang, so another compiler or

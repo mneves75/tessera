@@ -1675,11 +1675,12 @@ impl Documents {
         if let Some(reason) = &document.read_only {
             return Err(Refusal::ReadOnly(destination.to_path_buf(), reason.clone()));
         }
-        let (_, bytes) = encoded(
+        let (_, bytes) = encoded_with(
             document,
             &snapshot,
             destination,
             crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx),
+            None,
         )?;
         let approved = FileBinding::destination(destination);
         let revision = approved
@@ -3045,15 +3046,6 @@ fn panel_revision(binding: &FileBinding, cx: &App) -> Option<safe_save::FileRevi
 /// What Save writes for `snapshot` at `path`: its text in the document's format now, with its
 /// exceptions where they are (ENC-SAVE-1), unless its code page cannot hold the text and nobody
 /// chose to save anyway (MAC-SAVE-1). Save and Save a Copy As both encode through here.
-fn encoded(
-    document: &Document,
-    snapshot: &BufferSnapshot,
-    path: &Path,
-    warn: bool,
-) -> Result<(Format, Vec<u8>), Refusal> {
-    encoded_with(document, snapshot, path, warn, None)
-}
-
 fn encoded_with(
     document: &Document,
     snapshot: &BufferSnapshot,
@@ -4217,11 +4209,16 @@ pub(crate) async fn save_document_with_intent(
     else {
         return Ok(());
     };
+    let pane_intent = if intent == SaveIntent::SaveAll {
+        SaveIntent::Save
+    } else {
+        intent
+    };
     workspace::Pane::save_item_with_conflict_check(
         project,
         pane,
         item.as_ref(),
-        intent,
+        pane_intent,
         named_buffer.is_none(),
         cx,
     )
@@ -8133,8 +8130,9 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_folder, path) = user_file("twin.txt", b"initial\n");
-        let (_w1, _ws1, b1) = window_with(path.clone(), cx).await;
-        let (_w2, _ws2, b2) = window_with(path.clone(), cx).await;
+        let app_state = crate::tests::real_app_state(cx);
+        let (_w1, _ws1, b1) = window_in(app_state.clone(), path.clone(), cx).await;
+        let (_w2, _ws2, b2) = window_in(app_state, path.clone(), cx).await;
         let documents = registry(cx);
         let id1 = b1.entity_id();
         let id2 = b2.entity_id();
@@ -8149,7 +8147,7 @@ mod tests {
         };
         for (forced_id, watched_buf) in [(id1, &b2), (id2, &b1)] {
             documents.watched(watched_buf);
-            assert!(documents.force_next_reload(forced_id, Some(forced.clone())));
+            assert!(documents.force_next_reload(forced_id, Some(forced)));
             let (decoded, _) = documents
                 .reload(&path, b"caf\xe9\n".to_vec(), binding.clone())
                 .expect("forced reload must succeed even when twin is watched");
@@ -8218,16 +8216,17 @@ mod tests {
         cx.run_until_parked();
 
         // SaveIntent::SaveAs on the same dirty read-only document MUST proceed to the save path panel.
-        cx.simulate_new_path_selection({
-            let dest = dest.clone();
-            move |_| Some(dest.clone())
-        });
         cx.dispatch_action(
             window.into(),
             workspace::Save {
                 save_intent: Some(SaveIntent::SaveAs),
             },
         );
+        wait_until(cx, |cx| cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection({
+            let dest = dest.clone();
+            move |_| Some(dest.clone())
+        });
         wait_until(cx, |_| {
             std::fs::read(&dest).as_deref().ok() == Some(&b"edited original\n"[..])
         });

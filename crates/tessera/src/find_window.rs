@@ -2,7 +2,7 @@
 //! document of the workspace window that last opened it. Its state, the dialog's options, the
 //! Find what text and history and the status line, lives in [`FindDialog`] for the session, so
 //! closing the window keeps it and Find Next keeps working (`NppCommands.cpp:1601-1634`).
-//! It shows the Find, Replace and Mark tabs (M3 tickets 4-6).
+//! It shows the Find, Replace and Mark tabs.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -3819,12 +3819,13 @@ pub(crate) mod tests {
         type_query("ab", cx);
         type_files_fields("zz", "*.txt", &root.to_string_lossy(), cx);
         in_find_window(super::ReplaceInFiles, cx);
-        assert!(cx.read(|cx| state(cx).read(cx).replacing_in_files));
+        let dialog = state(cx);
+        assert!(cx.read(|cx| dialog.read(cx).replacing_in_files));
         // Second click while prompt is pending must be ignored (no second prompt queued).
         in_find_window(super::ReplaceInFiles, cx);
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
-        assert!(!cx.read(|cx| state(cx).read(cx).replacing_in_files));
+        assert!(!cx.read(|cx| dialog.read(cx).replacing_in_files));
         assert!(
             !cx.has_pending_prompt(),
             "second ReplaceInFiles click must not queue a second prompt"

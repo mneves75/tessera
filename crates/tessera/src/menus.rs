@@ -193,7 +193,13 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         .items()
         .take(WINDOW_MRU_MAX)
         .enumerate()
-        .map(|(pos, item)| window_menu_label(pos, &item.tab_content_text(0, cx), item.is_dirty(cx)))
+        .map(|(pos, item)| {
+            window_menu_label(
+                pos,
+                &item.tab_content_text(0, cx),
+                item_has_unsaved_edits(item.as_ref(), cx),
+            )
+        })
         .collect();
     let active = (!documents.is_empty()).then(|| pane.active_item_index());
     let begin_select = workspace
@@ -252,11 +258,12 @@ fn document(workspace: &Workspace, cx: &App) -> Option<menu_state::Document> {
     Some(menu_state::Document {
         dirty: workspace
             .active_item(cx)
-            .is_some_and(|item| item.is_dirty(cx)),
-        any_dirty: workspace
-            .panes()
-            .iter()
-            .any(|pane| pane.read(cx).items().any(|item| item.is_dirty(cx))),
+            .is_some_and(|item| item_has_unsaved_edits(item.as_ref(), cx)),
+        any_dirty: workspace.panes().iter().any(|pane| {
+            pane.read(cx)
+                .items()
+                .any(|item| item_has_unsaved_edits(item.as_ref(), cx))
+        }),
         untitled: file.is_none(),
         exists: file
             .as_ref()
@@ -2132,17 +2139,30 @@ mod tests {
         cx.update(|cx| crate::open_in_new_window(vec![big], app_state, cx))
             .await
             .expect("window");
-        cx.run_until_parked();
         let window = cx
             .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
             .expect("workspace window");
         let workspace = window
             .read_with(cx, |multi, _| multi.workspace().clone())
             .expect("workspace");
+        let mut editor = None;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            editor =
+                workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
+            if let Some(ed) = &editor
+                && let Some(buf) = ed.read_with(cx, |ed, cx| ed.buffer().read(cx).as_singleton())
+                && cx.update(|cx| {
+                    crate::documents::global(cx)
+                        .is_some_and(|documents| documents.format_of(&buf, cx).is_some())
+                })
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let editor = workspace
-            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
-            .expect("editor");
+        let editor = editor.expect("editor");
         editor.update_in(cx, |editor, window, cx| {
             window.focus(&editor.focus_handle(cx), cx);
             editor.change_selections(Default::default(), window, cx, |s| {
@@ -2160,46 +2180,120 @@ mod tests {
     ) {
         let app_state = crate::tests::real_app_state(cx);
         let folder = tempfile::tempdir().expect("tempdir");
-        let path = folder
-            .path()
-            .canonicalize()
-            .expect("canonical")
-            .join("gone.txt");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let path = dir.join("gone.txt");
         std::fs::write(&path, "hello").expect("write");
-        cx.update(|cx| crate::open_in_new_window(vec![path.clone()], app_state, cx))
+        cx.update(|cx| crate::open_in_new_window(vec![], app_state, cx))
             .await
             .expect("window");
-        cx.run_until_parked();
         let window = cx
             .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
             .expect("workspace window");
         let workspace = window
             .read_with(cx, |multi, _| multi.workspace().clone())
             .expect("workspace");
-        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let editor = workspace
-            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
-            .expect("editor");
-        // Delete the file on disk and clear the buffer: has_unsaved_edits() is true.
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let (worktree, _) = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(&dir, true, cx)
+            })
+            .await
+            .expect("directory worktree");
+        let opened = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(path.clone(), Default::default(), window, cx)
+                })
+            })
+            .expect("window");
+        let item = opened.await.expect("open gone.txt");
+        let editor = item.downcast::<Editor>().expect("editor");
+        let buffer = editor
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+            .expect("singleton");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if cx.update(|cx| {
+                crate::documents::global(cx)
+                    .is_some_and(|documents| documents.format_of(&buffer, cx).is_some())
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Delete the file on disk and acknowledge Keep, then clear the buffer:
+        // Zed's `is_dirty()` is false for a cleared+deleted buffer, while `has_unsaved_edits()` is true.
         std::fs::remove_file(&path).expect("remove");
+        cx.update(crate::documents::external_change::check_all);
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(cx.has_pending_prompt(), "Keep prompt for deleted file");
+        cx.simulate_prompt_answer("Yes");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            let absent = cx.update(|cx| {
+                crate::documents::global(cx).is_some_and(|documents| {
+                    matches!(
+                        documents.binding_of(buffer.entity_id()),
+                        Some(safe_save::FileBinding::Absent { .. })
+                    )
+                })
+            });
+            if absent {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         editor.update_in(cx, |editor, window, cx| {
             editor.clear(window, cx);
         });
-        cx.run_until_parked();
-        let has_edits = editor.read_with(cx, |editor, cx| {
-            editor
-                .buffer()
+        // Refresh the directory worktree so Zed observes `DiskState::Deleted` deterministically.
+        let _refresh = worktree.update(cx, |worktree, cx| {
+            let file_path = buffer
                 .read(cx)
-                .as_singleton()
-                .expect("singleton")
-                .read(cx)
-                .has_unsaved_edits()
+                .file()
+                .map(|file| file.path().clone())
+                .expect("buffer file");
+            worktree
+                .as_local_mut()
+                .map(|local| local.refresh_entries_for_paths(vec![file_path]))
         });
-        assert!(has_edits);
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if buffer.read_with(cx, |buffer, _| {
+                !buffer.is_dirty() && buffer.has_unsaved_edits()
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (is_dirty, has_edits, is_empty, disk_state) = buffer.read_with(cx, |buffer, _| {
+            (
+                buffer.is_dirty(),
+                buffer.has_unsaved_edits(),
+                buffer.is_empty(),
+                buffer.file().map(|f| f.disk_state()),
+            )
+        });
+        assert!(
+            !is_dirty,
+            "Zed reports cleared+deleted buffer as not dirty (is_empty={is_empty}, disk_state={disk_state:?})"
+        );
+        assert!(has_edits, "has_unsaved_edits() remains true");
         let done = workspace.update_in(cx, |workspace, window, cx| {
             super::saving_all(workspace, window, cx)
         });
         done.await.expect("saving_all");
+        assert!(
+            !cx.has_pending_prompt(),
+            "Save All succeeded without error prompt"
+        );
         assert!(path.exists(), "cleared+deleted buffer was re-saved");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
     }

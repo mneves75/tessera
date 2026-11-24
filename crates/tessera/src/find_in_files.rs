@@ -599,7 +599,7 @@ pub(crate) fn replace_in_files(
         let mut not_replaced = done.not_replaced;
         let skipped = done.skipped;
         let invoking_alive = cx
-            .update(|_, cx| workspace.upgrade().is_some())
+            .update(|_, _cx| workspace.upgrade().is_some())
             .unwrap_or(false);
         if !invoking_alive {
             return ReplacedIn::Done {

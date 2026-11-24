@@ -1041,7 +1041,7 @@ fn record_input(
             carets,
             watch,
         });
-    window.defer(cx, |window, cx| flush_pending_inputs(window, cx));
+    window.defer(cx, flush_pending_inputs);
 }
 
 /// Drains and records any queued `InputHandled` commits in FIFO order.
@@ -3398,8 +3398,11 @@ mod tests {
             editor.update(cx, |editor, cx| {
                 editor.replace_text_in_range(None, "q", window, cx);
             });
-            super::record_keystroke(&editor::actions::MoveLeft, window, cx);
+            window.defer(cx, |window, cx| {
+                super::record_keystroke(&editor::actions::MoveLeft, window, cx);
+            });
         });
+        cx.run_until_parked();
         perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
         assert_eq!(
             cx.update(|_, cx| recorded(cx)),

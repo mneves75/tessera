@@ -212,7 +212,7 @@ fn tab_of(item: &dyn ItemHandle, workspace: &Workspace, cx: &App) -> Tab {
             .and_then(|buffer| buffer.file())
             .and_then(|file| file.disk_state().mtime())
             .map(|mtime| mtime.timestamp_for_user()),
-        dirty: buffer.is_some_and(|buffer| buffer.is_dirty()),
+        dirty: buffer.is_some_and(|buffer| buffer.has_unsaved_edits()),
         read_only,
     }
 }

@@ -80,7 +80,7 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                 .into_iter()
                 .map(|(name, buffer)| Document {
                     name,
-                    dirty: buffer.read(cx).is_dirty(),
+                    dirty: buffer.read(cx).has_unsaved_edits(),
                 })
                 .collect(),
             ..Reply::default()

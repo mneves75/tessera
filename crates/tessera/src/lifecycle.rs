@@ -382,7 +382,7 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
             disarmed: false,
         };
         let mut then = Some(then);
-        let windows = cx.update(multi_windows);
+        let windows = cx.update(|cx| multi_windows(cx));
         // `saveProjectPanelsParams` asks about each unsaved workspace after `fileCloseAll`
         // (`NppBigSwitch.cpp:2964-2971`), which asks nothing in snapshot mode: there the
         // workspaces are asked first, and Cancel stops the quit before any snapshot.
