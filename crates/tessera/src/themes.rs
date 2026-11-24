@@ -646,6 +646,7 @@ fn hsla([r, g, b]: [u8; 3]) -> Hsla {
 pub(crate) struct AppliedDefaultFont {
     pub style: FontStyle,
     pub face_weight: FontWeight,
+    pub face_italic: bool,
 }
 
 impl Default for AppliedDefaultFont {
@@ -653,6 +654,7 @@ impl Default for AppliedDefaultFont {
         Self {
             style: FontStyle::Normal,
             face_weight: FontWeight::NORMAL,
+            face_italic: false,
         }
     }
 }
@@ -944,7 +946,8 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> AppliedDefaultFon
             crate::configurator::set_preview_zoom_pending(false, cx);
         });
     }
-    let italic = default.italic || resolved.italic.unwrap_or(false);
+    let face_italic = resolved.italic.unwrap_or(false);
+    let italic = default.italic || face_italic;
     AppliedDefaultFont {
         style: if italic {
             FontStyle::Italic
@@ -952,6 +955,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> AppliedDefaultFon
             FontStyle::Normal
         },
         face_weight: FontWeight(f32::from(face_weight)),
+        face_italic,
     }
 }
 

@@ -291,11 +291,19 @@ fn check(
                 break;
             };
             if status == file_state::Status::Deleted {
-                let Ok(version) = cx.update(|_, cx| buffer.read(cx).version()) else {
+                let Ok((version, local_path)) = cx.update(|_, cx| {
+                    let buf = buffer.read(cx);
+                    let local_path = buf
+                        .file()
+                        .and_then(|file| file.as_local())
+                        .map(|file| file.abs_path(cx));
+                    (buf.version(), local_path)
+                }) else {
                     continue;
                 };
                 // `doCloseOrNot` (`Notepad_plus.cpp:2669-2678`): only its No closes, in
-                // every view and unasked, and only while no edit landed while the question waited.
+                // every view and unasked, and only while neither edits nor Save As landed while
+                // the question waited.
                 let fallback =
                     "The file \"$STR_REPLACE$\" doesn't exist anymore.\nKeep this file in editor?";
                 let answer = ask_keep(&workspace, fallback, &path, cx).await;
@@ -306,18 +314,21 @@ fn check(
                 }
                 if answer == Some(false) {
                     let id = buffer.entity_id();
-                    // From the app, not this window's update: the close updates every
-                    // window, this one included.
+                    // From the app, not this window's update: the synchronous remove updates
+                    // every window in the same turn as the final version/path check, never
+                    // triggering Zed's SaveIntent::Skip reload.
                     let app: &gpui::AsyncApp = cx;
-                    let closing = app.update(|cx| {
-                        if buffer.read(cx).version() != version {
-                            return Vec::new();
+                    app.update(|cx| {
+                        let buf = buffer.read(cx);
+                        let current_path = buf
+                            .file()
+                            .and_then(|file| file.as_local())
+                            .map(|file| file.abs_path(cx));
+                        if buf.version() != version || current_path != local_path {
+                            return;
                         }
-                        close_everywhere(id, cx)
+                        close_everywhere(id, cx);
                     });
-                    for close in closing {
-                        close.await.ok();
-                    }
                 }
             } else {
                 let turn = Turn {

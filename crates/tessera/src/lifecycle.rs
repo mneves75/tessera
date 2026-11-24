@@ -291,6 +291,10 @@ impl QuitGuard {
             }
         });
     }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
 }
 
 impl Drop for QuitGuard {
@@ -374,13 +378,15 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
     let lifecycle = cx
         .try_global::<GlobalLifecycle>()
         .map(|global| global.0.clone());
+    // Construct QuitGuard synchronously so dropping the returned Task before its first poll still
+    // clears the global Quitting flag.
+    let mut guard = QuitGuard {
+        cx: cx.to_async(),
+        lifecycle: lifecycle.clone(),
+        timer_was_running: false,
+        disarmed: false,
+    };
     cx.spawn(async move |cx| {
-        let mut guard = QuitGuard {
-            cx: cx.clone(),
-            lifecycle: lifecycle.clone(),
-            timer_was_running: false,
-            disarmed: false,
-        };
         let mut then = Some(then);
         let windows = cx.update(|cx| multi_windows(cx));
         // `saveProjectPanelsParams` asks about each unsaved workspace after `fileCloseAll`
@@ -451,7 +457,7 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                     held
                 });
                 if held {
-                    guard.disarmed = true;
+                    guard.disarm();
                     return true;
                 }
             }
@@ -526,7 +532,7 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 more
             });
             if more.is_empty() {
-                guard.disarmed = true;
+                guard.disarm();
                 return true;
             }
             batch = more;

@@ -99,6 +99,18 @@ cp "$lilex"/Lilex-{Regular,Bold,Italic,BoldItalic}.ttf "$lilex/OFL.txt" "$stagin
 # `tessera` where the user picks (MAC-CLI-1).
 cp "$CARGO_TARGET_DIR/$profile/tessera-cli" "$staging/Contents/MacOS/tessera-cli"
 cp crates/tessera_cli/tessera.1 "$staging/Contents/Resources/tessera.1"
+# Liquid Glass app icon (macOS 26/27 Assets.car + AppIcon.icns fallback for macOS 12–15).
+xcrun actool "$repo/apple/AppIcon.icon" \
+	--compile "$staging/Contents/Resources" \
+	--output-format human-readable-text \
+	--app-icon AppIcon \
+	--include-all-app-icons \
+	--enable-on-demand-resources NO \
+	--development-region en \
+	--target-device mac \
+	--minimum-deployment-target 12.0 \
+	--platform macosx \
+	--output-partial-info-plist "$main_intents_work/icon-info.plist" >/dev/null
 sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
 	Info.plist.in > "$staging/Contents/Info.plist"
 printf 'APPL????' > "$staging/Contents/PkgInfo"

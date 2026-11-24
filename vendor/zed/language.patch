@@ -1,8 +1,23 @@
 diff --git a/src/buffer.rs b/src/buffer.rs
-index 084f621..2ec8e5f 100644
+index 084f621..c90ae48 100644
 --- a/src/buffer.rs
 +++ b/src/buffer.rs
-@@ -1665,6 +1665,12 @@ impl Buffer {
+@@ -463,6 +463,14 @@ impl DiskState {
+ }
+ 
+ /// The file associated with a buffer, in the case where the file is on the local disk.
++/// Tessera (ADR 0018): request-scoped reload byte loader keyed by the reloading buffer's
++/// `EntityId`, keeping twin buffers on one path isolated even when reload tasks run out of order.
++pub struct ReloadByteLoader(
++    pub Arc<dyn Fn(gpui::EntityId, &std::path::Path, &App) -> Task<Result<Vec<u8>>> + Send + Sync>,
++);
++
++impl gpui::Global for ReloadByteLoader {}
++
+ pub trait LocalFile: File {
+     /// Returns the absolute path of this file
+     fn abs_path(&self, cx: &App) -> PathBuf;
+@@ -1665,6 +1673,12 @@ impl Buffer {
          cx.notify();
      }
  
@@ -15,7 +30,27 @@ index 084f621..2ec8e5f 100644
      /// Reloads the contents of the buffer from disk.
      pub fn reload(&mut self, cx: &Context<Self>) -> oneshot::Receiver<Option<Transaction>> {
          self.reload_impl(None, cx)
-@@ -1737,7 +1743,9 @@ impl Buffer {
+@@ -1694,11 +1708,14 @@ impl Buffer {
+             let Some((new_mtime, load_bytes_task, current_encoding)) =
+                 this.update(cx, |this, cx| {
+                     let file = this.file.as_ref()?.as_local()?;
+-                    Some((
+-                        file.disk_state().mtime(),
+-                        file.load_bytes(cx),
+-                        this.encoding,
+-                    ))
++                    // Tessera (ADR 0018): bind reload reads to this buffer's EntityId so twin
++                    // tabs on one path never cross reload authorizations out of schedule order.
++                    let load = if let Some(loader) = cx.try_global::<ReloadByteLoader>() {
++                        (loader.0)(cx.entity_id(), &file.abs_path(cx), cx)
++                    } else {
++                        file.load_bytes(cx)
++                    };
++                    Some((file.disk_state().mtime(), load, this.encoding))
+                 })?
+             else {
+                 return Ok(());
+@@ -1737,7 +1754,9 @@ impl Buffer {
  
              let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
              this.update(cx, |this, cx| {

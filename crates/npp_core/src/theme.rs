@@ -593,7 +593,12 @@ fn parse_style_suffix(suffix: &str) -> Option<(Option<u16>, Option<bool>)> {
             matched_any = true;
             continue;
         }
-        let pair = words.peek().map(|next| format!("{word}{next}"));
+        let next_is_slant = words.peek().is_some_and(|next| {
+            next.eq_ignore_ascii_case("italic") || next.eq_ignore_ascii_case("oblique")
+        });
+        let pair = (!next_is_slant)
+            .then(|| words.peek().map(|next| format!("{word}{next}")))
+            .flatten();
         if let Some(w) = pair.as_deref().and_then(style_name_weight) {
             words.next();
             weight = Some(w);

@@ -2026,6 +2026,9 @@ mod tests {
         fn find_app(&self, _: &str) -> Option<PathBuf> {
             None
         }
+        fn default_browser(&self) -> Option<PathBuf> {
+            None
+        }
         fn view_in(&self, app: &Path, file: &Path, _: &App) {
             self.viewed.borrow_mut().push((app.into(), file.into()));
         }

@@ -4,7 +4,30 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
-## Unreleased
+## 0.4.2 — 2026-11-24
+
+- `View › View Current File in › IE` (`IDM_VIEW_IN_IE`) is adapted on macOS as **Browser** and
+  opens the saved file in the user's default web browser (Launch Services' `https:` handler via
+  `open -a <browser> <file>`). Tessera now performs 478 of Notepad++'s 480 main-menu commands.
+- `safe_save` preserves and restores the prior backup on document-swap failure even on filesystems
+  without `RENAME_SWAP` support (`SEC-11`).
+- Quick Look (`SessionPreview.swift`) streams `.session` files directly from disk via `InputStream`
+  and aborts XML parsing once the `10,000`-entry cap is reached, keeping peak memory and latency
+  far below macOS extension limits even at `64 MiB`.
+- Native macOS 26/27 Liquid Glass app icon (`apple/AppIcon.icon`, compiled via `actool` into
+  `Assets.car` with Light/Dark/Tinted appearances and `AppIcon.icns` fallback for macOS 12–15).
+- Completed line-by-line `gate:audit` over the remaining first-party delta (`3f813c01..224f796f`)
+  and resolved all 11 findings: `ReloadByteLoader` binds reloads to buffer `EntityId` so twin tabs
+  never cross authorizations out of order; deleted-file No closes synchronously via
+  `Pane::remove_item` after rechecking both version and path; `QuitGuard` is constructed
+  synchronously in `quit_then`; Find in Files keeps Scintilla's open-buffer engine for Regex mode;
+  Replace in Files rolls back single-transaction buffer edits on refused saves; Cloud & Link `URL`
+  preferences support all five modes (`0`–`4`) with independent checkboxes; lexer highlights
+  preserve named italic default faces; fallback font suffix parsing preserves trailing slant after
+  weights; and `verify_lifecycle_model.py` enforces exhaustive BFS completion and strict Z3 `sat`
+  checks on negative controls.
+
+## 0.4.1 — 2026-11-24
 
 - Every toolbar button uses an icon. Command names appear in tooltips and accessibility labels.
 - Narrow windows offer the remaining toolbar commands under a chevron.

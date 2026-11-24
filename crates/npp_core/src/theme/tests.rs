@@ -351,6 +351,12 @@ fn resolve_font_matches_families_postscript_display_and_style_names() {
     assert_eq!(bundled.weight, Some(600));
     assert!(bundled.matched);
 
+    let bundled_italic = resolve_font(Some("Lilex SemiBold Italic"), &installed, &faces);
+    assert_eq!(bundled_italic.family, "Lilex");
+    assert_eq!(bundled_italic.weight, Some(600));
+    assert_eq!(bundled_italic.italic, Some(true));
+    assert!(bundled_italic.matched);
+
     let missing = resolve_font(Some("NoSuchFont"), &installed, &faces);
     assert_eq!(missing.family, "Menlo");
     assert!(!missing.matched);

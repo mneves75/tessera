@@ -16,6 +16,7 @@ writes back. Rows gain fixture ids when their milestone lands.
 | Read-only file attribute | Edit > Read-Only Attribute in Windows, `FILE_ATTRIBUTE_READONLY` (`NppCommands.cpp:2301-2326`, `Common.cpp:1708-1748`) | — | The owner write bit (`chmod u±w`), flipped by descriptor on the bound file through `safe_save::toggle_owner_write_bound`; the buffer's read-only state follows (EDIT-RO-2) | — | wave B |
 | Recycle Bin | File > Move to Recycle Bin | — | Move to Trash (`NSFileManager trashItem`) | — | M5 |
 | Explorer / cmd / PowerShell | Open Containing Folder variants | — | Finder / Terminal / the user's shell | — | M5 |
+| View Current File in › IE | `IDM_VIEW_IN_IE` (`NppCommands.cpp:2513-2515`) | — | Shown as **Browser**; opens the saved file in the user's default macOS web browser (`NSWorkspace URLForApplicationToOpenURL:` for `https:`, then `open -a <browser> <file>`) | — | 0.4.2 |
 | System tray | `-systemtray`, minimize to tray | Setting kept | Non-goal (macOS has no tray); menu-bar extra is out of scope | Setting unchanged | — |
 | Locale sort | `LCMapStringEx` with `LOCALE_NAME_USER_DEFAULT` (`SortLocale.cpp:200–205`) | — | `CFStringCompareWithOptionsAndLocale` (`kCFCompareLocalized`, case-insensitive, numeric) with `CFLocaleCopyCurrent`, the macOS counterpart; differences listed as exceptions (03-editing.md, EDIT-SORT-1) | — | M5 |
 | UTF-16 without BOM | `IsTextUnicode` heuristic | — | Ported heuristic with fixtures | — | M1 |

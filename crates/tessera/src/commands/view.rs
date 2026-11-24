@@ -48,6 +48,7 @@ pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_VIEW_IN_FIREFOX",
     "IDM_VIEW_IN_CHROME",
     "IDM_VIEW_IN_EDGE",
+    "IDM_VIEW_IN_IE",
     "IDM_VIEW_SUMMARY",
     "IDM_VIEW_FILEBROWSER",
     "IDM_VIEW_PROJECT_PANEL_1",
@@ -341,7 +342,7 @@ fn perform(
             }
         }
         "IDM_VIEW_DISTRACTIONFREE" => toggle_distraction_free(workspace, window, cx),
-        "IDM_VIEW_IN_FIREFOX" | "IDM_VIEW_IN_CHROME" | "IDM_VIEW_IN_EDGE" => {
+        "IDM_VIEW_IN_FIREFOX" | "IDM_VIEW_IN_CHROME" | "IDM_VIEW_IN_EDGE" | "IDM_VIEW_IN_IE" => {
             super::run::view_in_browser(name, workspace, window, cx, &super::run::System)
         }
         // NppCommands.cpp:2477-2482: Notepad++'s borderless maximised window; on macOS the

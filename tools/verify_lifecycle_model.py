@@ -876,7 +876,14 @@ def _run_bfs_scenario(
             new_idx = len(nodes)
             nodes.append((parent_idx, label))
             queue.append((next_state, new_idx))
-        return None
+            return None
+        return BfsViolation(
+            scenario=scenario_name,
+            invariant="BFS_COMPLETE",
+            summary=f"BFS state cap ({max_states}) reached before exhaustive exploration",
+            trace=reconstruct(parent_idx) + [label],
+            states_explored=len(visited),
+        )
 
     while queue:
         state, node_idx = queue.popleft()
@@ -2155,8 +2162,8 @@ def main(argv: list[str] | None = None) -> int:
     all_neg_caught = True
     for neg_name in NEGATIVE_CONTROL_VARIANTS:
         neg_ok, neg_res = run_single_variant(z3_bin, neg_name, args.verbose)
-        caught_z3 = not neg_res["z3"]["passed"]
-        caught_bfs = not neg_res["bfs"]["passed"]
+        caught_z3 = any(f["status"] == "sat" for f in neg_res["z3"]["failed"])
+        caught_bfs = any(v["invariant"] != "BFS_COMPLETE" for v in neg_res["bfs"]["violations"])
         caught = caught_z3 and caught_bfs
         if not caught:
             all_neg_caught = False
@@ -2167,7 +2174,9 @@ def main(argv: list[str] | None = None) -> int:
             "result": neg_res,
         })
 
-    baseline_caught = (not baseline_res["z3"]["passed"]) and (not baseline_res["bfs"]["passed"])
+    baseline_caught = any(f["status"] == "sat" for f in baseline_res["z3"]["failed"]) and any(
+        v["invariant"] != "BFS_COMPLETE" for v in baseline_res["bfs"]["violations"]
+    )
     suite_ok = fixed_ok and baseline_caught and all_neg_caught
     total_s = round(time.perf_counter() - t_start, 3)
 

@@ -45,7 +45,11 @@ def check(app: Path) -> list[str]:
 
     contents = app / "Contents"
     need((contents / "Resources/tessera.1").is_file(), "Contents/Resources/tessera.1")
+    need((contents / "Resources/Assets.car").is_file(), "Contents/Resources/Assets.car")
+    need((contents / "Resources/AppIcon.icns").is_file(), "Contents/Resources/AppIcon.icns")
     info = plistlib.loads((contents / "Info.plist").read_bytes())
+    need(info.get("CFBundleIconName") == "AppIcon", "CFBundleIconName == AppIcon")
+    need(info.get("CFBundleIconFile") == "AppIcon", "CFBundleIconFile == AppIcon")
     need(info.get("ATSApplicationFontsPath") == "Fonts", "app-scoped font resource path")
     fonts = contents / "Resources/Fonts"
     for name in ("Lilex-Regular.ttf", "Lilex-Bold.ttf", "Lilex-Italic.ttf", "Lilex-BoldItalic.ttf", "OFL.txt"):

@@ -463,6 +463,14 @@ impl DiskState {
 }
 
 /// The file associated with a buffer, in the case where the file is on the local disk.
+/// Tessera (ADR 0018): request-scoped reload byte loader keyed by the reloading buffer's
+/// `EntityId`, keeping twin buffers on one path isolated even when reload tasks run out of order.
+pub struct ReloadByteLoader(
+    pub Arc<dyn Fn(gpui::EntityId, &std::path::Path, &App) -> Task<Result<Vec<u8>>> + Send + Sync>,
+);
+
+impl gpui::Global for ReloadByteLoader {}
+
 pub trait LocalFile: File {
     /// Returns the absolute path of this file
     fn abs_path(&self, cx: &App) -> PathBuf;
@@ -1700,11 +1708,14 @@ impl Buffer {
             let Some((new_mtime, load_bytes_task, current_encoding)) =
                 this.update(cx, |this, cx| {
                     let file = this.file.as_ref()?.as_local()?;
-                    Some((
-                        file.disk_state().mtime(),
-                        file.load_bytes(cx),
-                        this.encoding,
-                    ))
+                    // Tessera (ADR 0018): bind reload reads to this buffer's EntityId so twin
+                    // tabs on one path never cross reload authorizations out of schedule order.
+                    let load = if let Some(loader) = cx.try_global::<ReloadByteLoader>() {
+                        (loader.0)(cx.entity_id(), &file.abs_path(cx), cx)
+                    } else {
+                        file.load_bytes(cx)
+                    };
+                    Some((file.disk_state().mtime(), load, this.encoding))
                 })?
             else {
                 return Ok(());

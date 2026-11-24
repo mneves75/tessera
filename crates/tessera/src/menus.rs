@@ -724,6 +724,7 @@ pub(crate) fn label(entry_label: &'static str) -> &'static str {
         "About Notepad++" => "About Tessera",
         "Update Notepad++" => "Update Tessera",
         "Read-Only in Notepad++" => "Read-Only in Tessera",
+        "IE" => "Browser",
         other => other,
     }
 }

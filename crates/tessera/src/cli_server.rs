@@ -1315,6 +1315,7 @@ mod tests {
         "IDM_VIEW_IN_CHROME",
         "IDM_VIEW_IN_EDGE",
         "IDM_VIEW_IN_FIREFOX",
+        "IDM_VIEW_IN_IE",
     ];
 
     /// Every command above is performed and classified as reaching past the editor.

@@ -98,6 +98,25 @@ check("session preview caps File entries and shows a truncation notice") {
         && !text.contains("new 1")
 }
 
+check("streaming session preview enforces size and File caps from disk") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("stream.session")
+    try session.write(to: file)
+    let text = try sessionPreviewText(at: file, maxBytes: 4096, maxFiles: 2)
+    let truncated =
+        text.contains("Notepad++ session: 2 documents")
+        && text.contains("… truncated at 2 files")
+        && !text.contains("new 1")
+    do {
+        _ = try sessionPreviewText(at: file, maxBytes: 16)
+        return false
+    } catch SessionPreviewError.fileTooLarge {
+        return truncated
+    }
+}
+
 check("the extension finds Tessera.app from Contents/Extensions") {
     containingApp(
         of: URL(fileURLWithPath: "/Applications/Tessera.app/Contents/Extensions/TesseraIntents.appex")

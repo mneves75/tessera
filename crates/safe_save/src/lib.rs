@@ -975,13 +975,15 @@ fn open_backup_folder(
 }
 
 /// A published backup that keeps its staging directory alive until the document swap finishes,
-/// so an existing backup replaced by `RENAME_SWAP` can be restored if the document swap fails.
+/// so an existing backup replaced by `RENAME_SWAP` or the non-swap rename fallback can be
+/// restored if the document swap fails.
 struct BackupCommit<'b> {
     folder: &'b OpenedFolder,
     name: CString,
     published_identity: NodeIdentity,
     stage: Option<Stage<'b>>,
     replaced_identity: Option<NodeIdentity>,
+    used_fallback_rename: bool,
 }
 
 impl BackupCommit<'_> {
@@ -989,19 +991,43 @@ impl BackupCommit<'_> {
         let Some(mut stage) = self.stage.take() else {
             return;
         };
-        if let Some(replaced) = self.replaced_identity {
-            // Only restore if the backup path still holds the exact file we just published.
-            if identity_at(self.folder.fd.raw(), &self.name) == Some(self.published_identity)
-                && sys::renameatx(
+        if let Some(replaced) = self.replaced_identity
+            && identity_at(self.folder.fd.raw(), &self.name) == Some(self.published_identity)
+        {
+            let swap_code = if self.used_fallback_rename {
+                libc::ENOTSUP
+            } else {
+                sys::renameatx(
                     stage.fd.raw(),
                     c"doc",
                     self.folder.fd.raw(),
                     &self.name,
                     libc::RENAME_SWAP,
-                ) == 0
-                && identity_at(self.folder.fd.raw(), &self.name) == Some(replaced)
-            {
-                stage.removable = Some(self.published_identity);
+                )
+            };
+            match swap_code {
+                0 if identity_at(self.folder.fd.raw(), &self.name) == Some(replaced) => {
+                    stage.removable = Some(self.published_identity);
+                }
+                libc::ENOTSUP
+                    if identity_at(self.folder.fd.raw(), &self.name)
+                        == Some(self.published_identity) =>
+                {
+                    // SAFETY: `stage.fd` and `self.folder.fd` remain open for the duration of
+                    // the call, and both `c"doc"` and `self.name` are NUL-terminated.
+                    let rc = unsafe {
+                        libc::renameat(
+                            stage.fd.raw(),
+                            c"doc".as_ptr(),
+                            self.folder.fd.raw(),
+                            self.name.as_ptr(),
+                        )
+                    };
+                    if rc == 0 && identity_at(self.folder.fd.raw(), &self.name) == Some(replaced) {
+                        stage.removable = None;
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1009,6 +1035,7 @@ impl BackupCommit<'_> {
 
 /// Backs up an already-validated open source file into an already-opened `backup_folder` without
 /// following symlinks.
+#[allow(clippy::too_many_arguments)]
 fn write_backup_from_open<'b>(
     source_path: &Path,
     source_fd: &Fd,
@@ -1017,6 +1044,7 @@ fn write_backup_from_open<'b>(
     target_path: &Path,
     read_limit: u64,
     check_target: impl FnOnce(&Path) -> Result<(), String>,
+    seams: &mut Seams<'_>,
 ) -> Result<BackupCommit<'b>, SaveError> {
     if let Err(reason) = check_target(target_path) {
         return Err(write_failed_because(target_path, &reason));
@@ -1048,14 +1076,13 @@ fn write_backup_from_open<'b>(
         },
     };
     let backup_bytes = read_open_regular(source_fd, source_info, source_path, read_limit)?;
-    let mut seams = Seams::default();
     let validated = validate_write_target(
         target_path,
         backup_folder,
         &backup_bytes,
         &binding,
         None,
-        &mut seams,
+        seams,
     )?;
     let staged = stage_write(
         target_path,
@@ -1065,10 +1092,10 @@ fn write_backup_from_open<'b>(
         Some(source_fd),
         None,
         validated,
-        &mut seams,
+        seams,
     )?;
-    let (published, stage, replaced_identity) =
-        swap_staged(target_path, backup_folder, None, staged, &mut seams)?;
+    let (published, stage, replaced_identity, used_fallback_rename) =
+        swap_staged(target_path, backup_folder, None, staged, true, seams)?;
     let published_identity = match published {
         FileBinding::File { file, .. } => file,
         FileBinding::Absent { .. } | FileBinding::Unknown => {
@@ -1081,6 +1108,7 @@ fn write_backup_from_open<'b>(
         published_identity,
         stage,
         replaced_identity,
+        used_fallback_rename,
     })
 }
 
@@ -1098,9 +1126,35 @@ pub fn write_atomically_with_backup(
     backup_read_limit: u64,
     check_backup_target: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<FileBinding, WriteWithBackupError> {
-    let mut seams = Seams::default();
+    let mut doc_seams = Seams::default();
+    let mut backup_seams = Seams::default();
+    write_atomically_with_backup_with(
+        path,
+        bytes,
+        binding,
+        revision,
+        backup,
+        backup_read_limit,
+        check_backup_target,
+        &mut doc_seams,
+        &mut backup_seams,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_atomically_with_backup_with(
+    path: &Path,
+    bytes: &[u8],
+    binding: &FileBinding,
+    revision: Option<FileRevision>,
+    backup: Option<&BackupDestination>,
+    backup_read_limit: u64,
+    check_backup_target: impl FnOnce(&Path) -> Result<(), String>,
+    doc_seams: &mut Seams<'_>,
+    backup_seams: &mut Seams<'_>,
+) -> Result<FileBinding, WriteWithBackupError> {
     let following = !matches!(binding, FileBinding::Absent { .. });
-    let folder = open_folder(path, following, &mut seams).map_err(|code| {
+    let folder = open_folder(path, following, doc_seams).map_err(|code| {
         WriteWithBackupError::Save(if code == libc::ELOOP {
             SaveError::FileChangedOnDisk {
                 path: path.to_path_buf(),
@@ -1109,11 +1163,11 @@ pub fn write_atomically_with_backup(
             write_failed(path, code)
         })
     })?;
-    let validated = validate_write_target(path, &folder, bytes, binding, revision, &mut seams)
+    let validated = validate_write_target(path, &folder, bytes, binding, revision, doc_seams)
         .map_err(WriteWithBackupError::Save)?;
     // Stage the document completely before touching any existing backup.
     let staged = stage_write(
-        path, &folder, bytes, binding, None, revision, validated, &mut seams,
+        path, &folder, bytes, binding, None, revision, validated, doc_seams,
     )
     .map_err(WriteWithBackupError::Save)?;
     let backup_target = if let (Some(destination), Some(_)) = (backup, &staged.original) {
@@ -1134,14 +1188,15 @@ pub fn write_atomically_with_backup(
                     target_path,
                     backup_read_limit,
                     check_backup_target,
+                    backup_seams,
                 )
                 .map_err(WriteWithBackupError::Backup)?,
             )
         } else {
             None
         };
-    match swap_staged(path, &folder, revision, staged, &mut seams) {
-        Ok((written, _stage, _replaced)) => Ok(written),
+    match swap_staged(path, &folder, revision, staged, false, doc_seams) {
+        Ok((written, _stage, _replaced, _fallback)) => Ok(written),
         Err(error) => {
             if let Some(commit) = backup_commit {
                 commit.restore();
@@ -1398,7 +1453,8 @@ fn stage_and_swap(
     let staged = stage_write(
         path, folder, bytes, binding, like, revision, validated, seams,
     )?;
-    let (written, _stage, _replaced) = swap_staged(path, folder, revision, staged, seams)?;
+    let (written, _stage, _replaced, _fallback) =
+        swap_staged(path, folder, revision, staged, false, seams)?;
     Ok(written)
 }
 
@@ -1513,8 +1569,9 @@ fn swap_staged<'f>(
     folder: &'f OpenedFolder,
     revision: Option<FileRevision>,
     staged_write: StagedWrite<'f>,
+    preserve_prior: bool,
     seams: &mut Seams<'_>,
-) -> Result<(FileBinding, Option<Stage<'f>>, Option<NodeIdentity>), SaveError> {
+) -> Result<(FileBinding, Option<Stage<'f>>, Option<NodeIdentity>, bool), SaveError> {
     let StagedWrite {
         name,
         original: _,
@@ -1535,6 +1592,7 @@ fn swap_staged<'f>(
     let failure = |code| write_failed(path, code);
 
     let doc = c"doc";
+    let prior = c"prior";
     let stage_fd = stage.fd.raw();
     // The swap step's errno: the hook's stand-in when it returns one, the system call's otherwise;
     // ENOTSUP, without the call, on a volume that ignores ownership.
@@ -1547,9 +1605,7 @@ fn swap_staged<'f>(
         }
         sys::renameatx(stage_fd, doc, folder.fd.raw(), &name, flags)
     };
-    // A volume without the swap: the name is checked once more through the folder's descriptor,
-    // then renamed over. The window between the two calls is the one VIEW-EXT-1's limits name.
-    let checked_rename = || -> Result<(), SaveError> {
+    let verify_target = || -> Result<(), SaveError> {
         match (sys::lstat_at(folder.fd.raw(), &name), expected) {
             (Ok(info), Some(expected)) if NodeIdentity::of(&info) == expected => {
                 if revision.is_some_and(|expected| FileRevision::of(&info) != expected) {
@@ -1559,6 +1615,12 @@ fn swap_staged<'f>(
             (Err(libc::ENOENT), None) => {}
             _ => return Err(changed()),
         }
+        Ok(())
+    };
+    // A volume without the swap: the name is checked once more through the folder's descriptor,
+    // then renamed over. The window between the two calls is the one VIEW-EXT-1's limits name.
+    let checked_rename = || -> Result<(), SaveError> {
+        verify_target()?;
         // SAFETY: the stage's and the folder's descriptors stay open while this closure runs,
         // both borrowed from values that outlive it; `doc` is static and `name` outlives the
         // call, both NUL-terminated, and `renameat` only reads them.
@@ -1567,6 +1629,7 @@ fn swap_staged<'f>(
     };
 
     let mut swapped_old = None;
+    let mut used_fallback_rename = false;
     if let Some(expected) = expected {
         match rename(libc::RENAME_SWAP, seams) {
             0 => {
@@ -1596,14 +1659,56 @@ fn swap_staged<'f>(
                 stage.removable = Some(expected);
                 swapped_old = Some(expected);
             }
-            libc::ENOTSUP => checked_rename()?,
+            libc::ENOTSUP if preserve_prior => {
+                verify_target()?;
+                // Preserve the existing backup inside the private staging directory before
+                // publishing the new backup so BackupCommit::restore can put it back if the
+                // subsequent document swap fails on a non-RENAME_SWAP volume.
+                // SAFETY: `folder.fd` and `stage_fd` stay open; `name`, `prior`, and `doc` are
+                // NUL-terminated and outlive each `renameat` call.
+                check(unsafe {
+                    libc::renameat(folder.fd.raw(), name.as_ptr(), stage_fd, prior.as_ptr())
+                })
+                .map_err(failure)?;
+                // SAFETY: `stage_fd` and `folder.fd` remain open; `doc` and `name` are NUL-terminated.
+                if let Err(code) = check(unsafe {
+                    libc::renameat(stage_fd, doc.as_ptr(), folder.fd.raw(), name.as_ptr())
+                }) {
+                    // SAFETY: `stage_fd` and `folder.fd` remain open; `prior` and `name` are NUL-terminated.
+                    let restored = unsafe {
+                        libc::renameat(stage_fd, prior.as_ptr(), folder.fd.raw(), name.as_ptr())
+                    } == 0;
+                    if !restored {
+                        stage.keep = true;
+                    }
+                    return Err(failure(code));
+                }
+                // SAFETY: `stage_fd` remains open; `prior` and `doc` are static NUL-terminated strings.
+                let parked =
+                    unsafe { libc::renameat(stage_fd, prior.as_ptr(), stage_fd, doc.as_ptr()) }
+                        == 0;
+                if parked && identity_at(stage_fd, doc) == Some(expected) {
+                    stage.removable = Some(expected);
+                    swapped_old = Some(expected);
+                } else {
+                    stage.keep = true;
+                }
+                used_fallback_rename = true;
+            }
+            libc::ENOTSUP => {
+                checked_rename()?;
+                used_fallback_rename = true;
+            }
             code => return Err(failure(code)),
         }
     } else {
         match rename(libc::RENAME_EXCL, seams) {
             0 => {}
             libc::EEXIST => return Err(changed()),
-            libc::ENOTSUP => checked_rename()?,
+            libc::ENOTSUP => {
+                checked_rename()?;
+                used_fallback_rename = true;
+            }
             code => return Err(failure(code)),
         }
     }
@@ -1616,7 +1721,7 @@ fn swap_staged<'f>(
         permissions: FilePermissions::of(&published),
         revision: written_revision,
     };
-    Ok((binding, Some(stage), swapped_old))
+    Ok((binding, Some(stage), swapped_old, used_fallback_rename))
 }
 
 /// A folder resolved once and opened: its descriptor (search only, so a folder that can be searched
@@ -2790,5 +2895,84 @@ mod regression_tests {
             "failed document staging must never destroy the previous backup"
         );
         assert_eq!(std::fs::read(&file).expect("doc preserved"), b"current");
+    }
+
+    #[test]
+    fn write_atomically_with_backup_restores_previous_backup_without_rename_swap() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("real");
+        let file = root.join("doc.txt");
+        let bak = root.join("doc.txt.bak");
+        std::fs::write(&file, b"current-doc").expect("seed doc");
+        std::fs::write(&bak, b"precious-prior-backup").expect("seed bak");
+        let prior_ino = std::fs::metadata(&bak).expect("bak meta").ino();
+        let (_, binding) = read_bound(&file).expect("read");
+
+        let mut backup_hook = |step: Step| -> Result<(), c_int> {
+            if step == Step::Swap {
+                Err(libc::ENOTSUP)
+            } else {
+                Ok(())
+            }
+        };
+        let mut doc_hook = |step: Step| -> Result<(), c_int> {
+            if step == Step::Swap {
+                Err(libc::EIO)
+            } else {
+                Ok(())
+            }
+        };
+        let mut backup_seams = Seams {
+            step: Some(&mut backup_hook),
+            ..Seams::default()
+        };
+        let mut doc_seams = Seams {
+            step: Some(&mut doc_hook),
+            ..Seams::default()
+        };
+
+        let result = write_atomically_with_backup_with(
+            &file,
+            b"new-doc-bytes",
+            &binding,
+            None,
+            Some(&BackupDestination::Sibling {
+                name: OsString::from("doc.txt.bak"),
+            }),
+            1 << 20,
+            |_| Ok(()),
+            &mut doc_seams,
+            &mut backup_seams,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(WriteWithBackupError::Save(SaveError::WriteFailed { .. }))
+            ),
+            "document swap EIO must fail Save: {result:?}"
+        );
+        assert_eq!(std::fs::read(&file).expect("doc untouched"), b"current-doc");
+        assert_eq!(
+            std::fs::read(&bak).expect("prior backup restored"),
+            b"precious-prior-backup",
+            "non-RENAME_SWAP backup fallback must restore prior backup on document swap failure"
+        );
+        assert_eq!(
+            std::fs::metadata(&bak).expect("bak meta after").ino(),
+            prior_ino,
+            "restored backup must preserve the original prior backup inode"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .expect("list root")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(
+            leftovers.len(),
+            2,
+            "no staging directory may remain after rollback: {leftovers:?}"
+        );
     }
 }

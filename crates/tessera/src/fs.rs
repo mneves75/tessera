@@ -623,10 +623,7 @@ pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
     let trashing = smol::unblock(move || door.trash(id, &path));
     cx.spawn(async move |cx| {
         let trashed = trashing.await.map_err(for_prompt)?;
-        let closing = cx.update(|cx| crate::documents::close_everywhere(id, cx));
-        for closed in closing {
-            closed.await?;
-        }
+        cx.update(|cx| crate::documents::close_everywhere(id, cx));
         Ok(trashed)
     })
 }
@@ -1020,13 +1017,32 @@ impl TesseraFs {
                 write_buffer(&door, buffer, worktree, path, save_as, cx)
             },
         )));
+        let reload_door = self.door.clone();
+        cx.set_global(language::ReloadByteLoader(Arc::new(
+            move |buffer, path, cx| {
+                let claim = reload_door.documents.claim_reload_for(buffer, path);
+                let door_lock = reload_door.clone();
+                let target = path.to_path_buf();
+                cx.background_spawn(async move {
+                    Self::read_bytes_with_door(door_lock, target, ReadDoor::Load(claim)).await
+                })
+            },
+        )));
     }
 
     /// The single door document text comes in through: Zed opens a buffer with `open_sync` and
     /// reloads one after a change on disk with `load_bytes`, so both rebind the path.
     async fn read_bytes(&self, path: &Path, door: ReadDoor) -> Result<Vec<u8>> {
-        let door_lock = self.door.clone();
-        let target = path.to_path_buf();
+        Self::read_bytes_with_door(self.door.clone(), path.to_path_buf(), door).await
+    }
+
+    /// Shared descriptor-bound read path for `Fs::open_sync`, `Fs::load_bytes`, and
+    /// `language::buffer::ReloadByteLoader`.
+    async fn read_bytes_with_door(
+        door_lock: Door,
+        target: PathBuf,
+        door: ReadDoor,
+    ) -> Result<Vec<u8>> {
         smol::unblock(move || {
             door_lock.read(&target, door, |bytes, binding| match door {
                 ReadDoor::Open(_) => door_lock.documents.open(&target, &bytes, binding),

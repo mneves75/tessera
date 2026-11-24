@@ -222,12 +222,14 @@ enum MetricsUpdate {
     Replace(Vec<Run>),
 }
 
-/// Default Style weight context used when building syntax highlight overlays.
+/// Default Style typography context used when building syntax highlight overlays.
 #[derive(Clone, Copy, Debug)]
 struct StyleContext {
     default_foreground: Option<[u8; 3]>,
     default_bold: bool,
     default_face_weight: FontWeight,
+    default_italic: bool,
+    default_face_italic: bool,
     face_weight: Option<FontWeight>,
     face_italic: Option<bool>,
 }
@@ -249,12 +251,35 @@ fn overlay_weight(
     }
 }
 
+fn overlay_style(
+    italic: bool,
+    default_italic: bool,
+    default_face_italic: bool,
+    face_italic: Option<bool>,
+) -> Option<FontStyle> {
+    let style = |it| {
+        if it {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        }
+    };
+    if italic {
+        Some(FontStyle::Italic)
+    } else if let Some(it) = face_italic {
+        Some(style(it))
+    } else if default_italic {
+        Some(style(default_face_italic))
+    } else {
+        None
+    }
+}
+
 /// A style's overlay in Zed's terms.
 fn highlight_style(highlight: Highlight, ctx: StyleContext) -> HighlightStyle {
     let colour = |[r, g, b]: [u8; 3]| -> gpui::Hsla {
         gpui::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
     };
-    let italic = highlight.italic || ctx.face_italic.unwrap_or(false);
     HighlightStyle {
         color: (Some(highlight.fg) != ctx.default_foreground).then(|| colour(highlight.fg)),
         background_color: highlight.bg.map(colour),
@@ -264,11 +289,12 @@ fn highlight_style(highlight: Highlight, ctx: StyleContext) -> HighlightStyle {
             ctx.default_face_weight,
             ctx.face_weight,
         ),
-        font_style: Some(if italic {
-            FontStyle::Italic
-        } else {
-            FontStyle::Normal
-        }),
+        font_style: overlay_style(
+            highlight.italic,
+            ctx.default_italic,
+            ctx.default_face_italic,
+            ctx.face_italic,
+        ),
         underline: highlight.underline.then_some(UnderlineStyle {
             thickness: px(1.),
             color: None,
@@ -837,6 +863,8 @@ pub(crate) fn with_mirror<R, const N: usize>(
         default_foreground: None,
         default_bold: default.bold,
         default_face_weight: highlighter.default_font.face_weight,
+        default_italic: default.italic,
+        default_face_italic: highlighter.default_font.face_italic,
         face_weight: None,
         face_italic: None,
     };
@@ -1311,6 +1339,7 @@ fn mixed_lexer_fonts(
 ) -> Vec<(editor::display_map::HighlightFont, HighlightStyle)> {
     let highlighter = cx.global::<Highlighter>();
     let default_face_weight = highlighter.default_font.face_weight;
+    let default_face_italic = highlighter.default_font.face_italic;
     let Some(mirror) = highlighter.mirrors.get(&id) else {
         return Vec::new();
     };
@@ -1320,6 +1349,7 @@ fn mixed_lexer_fonts(
     }
     let default = view.style(STYLE_DEFAULT);
     let default_bold = default.bold;
+    let default_italic = default.italic;
     let base_size = crate::themes::font_pixels(default.size);
     let variants: std::collections::BTreeSet<_> = (0..=u8::MAX)
         .filter(|&style| is_buffer_style(style))
@@ -1340,12 +1370,8 @@ fn mixed_lexer_fonts(
                 .map(|name| crate::themes::resolve_font(Some(name), &installed));
             let face_weight = resolved
                 .as_ref()
-                .and_then(|font| font.weight)
-                .map(|w| FontWeight(f32::from(w)));
-            let face_italic = resolved
-                .as_ref()
-                .and_then(|font| font.italic)
-                .unwrap_or(false);
+                .map(|font| FontWeight(f32::from(font.weight.unwrap_or(400))));
+            let face_italic = resolved.as_ref().map(|font| font.italic.unwrap_or(false));
             let family = resolved.map(|font| font.family.into());
             (
                 editor::display_map::HighlightFont {
@@ -1359,11 +1385,12 @@ fn mixed_lexer_fonts(
                         default_face_weight,
                         face_weight,
                     ),
-                    font_style: Some(if italic || face_italic {
-                        FontStyle::Italic
-                    } else {
-                        FontStyle::Normal
-                    }),
+                    font_style: overlay_style(
+                        italic,
+                        default_italic,
+                        default_face_italic,
+                        face_italic,
+                    ),
                     ..Default::default()
                 },
             )
@@ -1427,6 +1454,7 @@ impl Highlighter {
             );
         }
         let default_face_weight = self.default_font.face_weight;
+        let default_face_italic = self.default_font.face_italic;
         let mirror = self.mirrors.get_mut(&id).expect("set above");
         let len = mirror.lexed.text().len();
         let end = range.end.min(len);
@@ -1435,17 +1463,21 @@ impl Highlighter {
         let (visible, metrics) = if mixed {
             // Keep the previous overlay until layout can publish its replacement with wrap geometry.
             let metrics = if need_metrics && complete {
-                Some(MetricsUpdate::Replace(
-                    mirror.lexed.paint_runs(0..len, default_face_weight)?,
-                ))
+                Some(MetricsUpdate::Replace(mirror.lexed.paint_runs(
+                    0..len,
+                    default_face_weight,
+                    default_face_italic,
+                )?))
             } else {
                 None
             };
             (None, metrics)
         } else {
-            let visible = mirror
-                .lexed
-                .paint_runs(range.start.min(end)..end, default_face_weight)?;
+            let visible = mirror.lexed.paint_runs(
+                range.start.min(end)..end,
+                default_face_weight,
+                default_face_italic,
+            )?;
             (Some(visible), need_metrics.then_some(MetricsUpdate::Clear))
         };
         Ok(PaintRuns {
@@ -1461,6 +1493,7 @@ impl Lexed {
         &self,
         range: Range<usize>,
         default_face_weight: FontWeight,
+        default_face_italic: bool,
     ) -> Result<Vec<Run>, lexilla::Error> {
         let runs = self.styled_runs(range)?;
         let default = self.view.style(STYLE_DEFAULT);
@@ -1469,6 +1502,8 @@ impl Lexed {
             default_foreground: Some(default.fg),
             default_bold: default.bold,
             default_face_weight,
+            default_italic: default.italic,
+            default_face_italic,
             face_weight: None,
             face_italic: None,
         };
@@ -3014,6 +3049,8 @@ pub(crate) mod tests {
                 default_foreground: Some(default_style.fg),
                 default_bold: default_style.bold,
                 default_face_weight: FontWeight::NORMAL,
+                default_italic: default_style.italic,
+                default_face_italic: false,
                 face_weight: None,
                 face_italic: None,
             };

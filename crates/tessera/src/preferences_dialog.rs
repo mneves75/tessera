@@ -350,6 +350,19 @@ impl Render for PreferencesDialog {
                         .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
                         .into_any_element()
                 }
+                Kind::UrlOption { .. } => {
+                    let disabled = value.trim() == "0";
+                    let box_el = Checkbox::new(("control", control_index), ToggleState::from(set))
+                        .label(label)
+                        .disabled(disabled);
+                    if disabled {
+                        box_el.into_any_element()
+                    } else {
+                        box_el
+                            .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
+                            .into_any_element()
+                    }
+                }
                 Kind::Radio { .. } | Kind::Custom { .. } => {
                     Button::new(("control", control_index), label)
                         .toggle_state(set)

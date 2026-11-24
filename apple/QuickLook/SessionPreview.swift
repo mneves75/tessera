@@ -66,6 +66,7 @@ private final class SessionReader: NSObject, XMLParserDelegate {
             guard let index = view, let fileName = attributes["filename"] else { break }
             guard totalFiles < maxFiles else {
                 summary.truncated = true
+                parser.abortParsing()
                 break
             }
             totalFiles += 1
@@ -110,11 +111,35 @@ func readSession(
     if data.count > maxBytes {
         throw SessionPreviewError.fileTooLarge
     }
-    let parser = XMLParser(data: data)
+    return try parseSession(XMLParser(data: data), maxFiles: maxFiles)
+}
+
+/// Streams a session file directly from disk after verifying regular-file bounds, avoiding a
+/// full-file RAM copy inside Quick Look's extension memory budget.
+func readSession(
+    at url: URL, maxBytes: Int = maxSessionFileBytes, maxFiles: Int = maxSessionFiles
+) throws -> SessionSummary {
+    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+    guard values.isRegularFile == true else {
+        throw SessionPreviewError.notASession
+    }
+    if let size = values.fileSize, size > maxBytes {
+        throw SessionPreviewError.fileTooLarge
+    }
+    guard let stream = InputStream(url: url) else {
+        throw SessionPreviewError.notASession
+    }
+    return try parseSession(XMLParser(stream: stream), maxFiles: maxFiles)
+}
+
+private func parseSession(_ parser: XMLParser, maxFiles: Int) throws -> SessionSummary {
     parser.shouldResolveExternalEntities = false
     let reader = SessionReader(maxFiles: maxFiles)
     parser.delegate = reader
-    guard parser.parse(), reader.sawSession else { throw SessionPreviewError.notASession }
+    let parsed = parser.parse()
+    guard (parsed || reader.summary.truncated), reader.sawSession else {
+        throw SessionPreviewError.notASession
+    }
     return reader.summary
 }
 
@@ -122,7 +147,19 @@ func readSession(
 func sessionPreviewText(
     _ data: Data, maxBytes: Int = maxSessionFileBytes, maxFiles: Int = maxSessionFiles
 ) throws -> String {
-    let summary = try readSession(data, maxBytes: maxBytes, maxFiles: maxFiles)
+    formatSessionPreview(
+        try readSession(data, maxBytes: maxBytes, maxFiles: maxFiles), maxFiles: maxFiles)
+}
+
+/// Streams the session file at `url` and formats its Quick Look preview text.
+func sessionPreviewText(
+    at url: URL, maxBytes: Int = maxSessionFileBytes, maxFiles: Int = maxSessionFiles
+) throws -> String {
+    formatSessionPreview(
+        try readSession(at: url, maxBytes: maxBytes, maxFiles: maxFiles), maxFiles: maxFiles)
+}
+
+private func formatSessionPreview(_ summary: SessionSummary, maxFiles: Int) -> String {
     let count = summary.views.reduce(0) { $0 + $1.files.count }
     var lines = ["Notepad++ session: \(count) document\(count == 1 ? "" : "s")"]
     for (index, view) in summary.views.enumerated() where !view.files.isEmpty {

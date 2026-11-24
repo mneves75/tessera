@@ -241,11 +241,15 @@ pub(crate) fn has_macro(cx: &gpui::App) -> bool {
 /// The View Current File in commands whose browser Launch Services cannot find.
 pub(crate) fn missing_browsers() -> Vec<&'static str> {
     use run::Host as _;
-    run::BROWSERS
+    let mut missing: Vec<&'static str> = run::BROWSERS
         .iter()
         .filter(|(_, bundle_id)| run::System.find_app(bundle_id).is_none())
         .map(|(name, _)| *name)
-        .collect()
+        .collect();
+    if run::System.default_browser().is_none() {
+        missing.push("IDM_VIEW_IN_IE");
+    }
+    missing
 }
 
 pub(crate) fn handles(name: &str) -> bool {

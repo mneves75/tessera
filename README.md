@@ -7,11 +7,12 @@ crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and AI requests
 [pi](https://pi.dev). It reads and writes Notepad++'s settings, themes, user-defined languages,
 shortcuts, macros and sessions, and edits, searches and converts encodings as Notepad++ does.
 
-## What it does today (0.4.1)
+## What it does today (0.4.2)
 
-- **Commands:** 477 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 419
-  by Tessera code that follows Notepad++'s source). View in IE and the updater's two items remain
-  visible and disabled
+- **Commands:** 478 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 420
+  by Tessera code that follows Notepad++'s source). `View › View Current File in › IE` is adapted
+  as **Browser** and opens the saved file in the user's default macOS browser; the updater's two
+  items remain visible and disabled
   ([command-coverage.md](docs/spec/command-coverage.md)).
 - **`config.xml`:** all 309 fields are read and written at v8.9.9's layout. 255 change what
   Tessera does, 44 have no meaning on macOS, and 10 change nothing

@@ -429,6 +429,8 @@ pub(crate) trait Host {
     fn terminal(&self, dir: &Path, cx: &App);
     /// The installed application with this bundle identifier.
     fn find_app(&self, bundle_id: &str) -> Option<PathBuf>;
+    /// The user's default web browser (Launch Services' handler for `https:`).
+    fn default_browser(&self) -> Option<PathBuf>;
     /// Opens `file` in the application at `app`.
     fn view_in(&self, app: &Path, file: &Path, cx: &App);
     /// Selects `path` in its parent's Finder window (`open -R`); launches nothing, a bundle
@@ -438,7 +440,8 @@ pub(crate) trait Host {
 
 /// View › View Current File in, by command: the macOS browser and its bundle identifier, where
 /// Notepad++ looks up `firefox.exe`, `chrome.exe` and `msedge.exe` under the registry's App Paths
-/// (`NppCommands.cpp:2499-2520`). Internet Explorer has no macOS build (windows-mapping.md).
+/// (`NppCommands.cpp:2499-2520`). `IDM_VIEW_IN_IE` is adapted on macOS as "Browser" and opens the
+/// user's default web browser via Launch Services (windows-mapping.md).
 pub(crate) const BROWSERS: &[(&str, &str)] = &[
     ("IDM_VIEW_IN_FIREFOX", "org.mozilla.firefox"),
     ("IDM_VIEW_IN_CHROME", "com.google.Chrome"),
@@ -448,7 +451,7 @@ pub(crate) const BROWSERS: &[(&str, &str)] = &[
 /// View Current File in a browser (`NppCommands.cpp:2499-2560`): the saved file on disk, opened
 /// by that browser only on this command; nothing for an untitled tab, and Notepad++'s "cannot be
 /// found" message when the browser is not installed. Notepad++'s legacy Edge fallback (2540-2548)
-/// has no macOS counterpart.
+/// has no macOS counterpart; `IDM_VIEW_IN_IE` opens the user's default web browser.
 pub(crate) fn view_in_browser(
     name: &str,
     workspace: &Workspace,
@@ -456,8 +459,13 @@ pub(crate) fn view_in_browser(
     cx: &mut Context<Workspace>,
     host: &dyn Host,
 ) {
-    let Some(&(_, bundle_id)) = BROWSERS.iter().find(|(id, _)| *id == name) else {
-        return;
+    let bundle_id = if name == "IDM_VIEW_IN_IE" {
+        None
+    } else {
+        let Some(&(_, bundle_id)) = BROWSERS.iter().find(|(id, _)| *id == name) else {
+            return;
+        };
+        Some(bundle_id)
     };
     // An untitled tab has no file to show (2506).
     let path = workspace
@@ -470,7 +478,11 @@ pub(crate) fn view_in_browser(
     let Some(path) = path else {
         return;
     };
-    match host.find_app(bundle_id) {
+    let app = match bundle_id {
+        Some(bundle_id) => host.find_app(bundle_id),
+        None => host.default_browser(),
+    };
+    match app {
         Some(app) => host.view_in(&app, &path, cx),
         // 2550-2556: the browser is not installed.
         None => {
@@ -758,6 +770,34 @@ impl Host for System {
         })
     }
 
+    /// `-[NSWorkspace URLForApplicationToOpenURL:]` for `https:`, Launch Services' default browser.
+    fn default_browser(&self) -> Option<PathBuf> {
+        use objc2::rc::{Retained, autoreleasepool};
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        // SAFETY: static C string is NUL-terminated; each message goes to a live, retained object
+        // with the declared selector signature; nil results return `None`; `UTF8String` is checked
+        // for null and copied before the autorelease pool drains.
+        autoreleasepool(|_| unsafe {
+            let text: Retained<AnyObject> =
+                msg_send![class!(NSString), stringWithUTF8String: c"https://example.com".as_ptr()];
+            let probe: Option<Retained<AnyObject>> =
+                msg_send![class!(NSURL), URLWithString: &*text];
+            let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let url: Option<Retained<AnyObject>> =
+                msg_send![&*workspace, URLForApplicationToOpenURL: &*probe?];
+            let path: Option<Retained<AnyObject>> = msg_send![&*url?, path];
+            let utf8: *const std::ffi::c_char = msg_send![&*path?, UTF8String];
+            (!utf8.is_null()).then(|| {
+                PathBuf::from(
+                    std::ffi::CStr::from_ptr(utf8)
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            })
+        })
+    }
+
     fn reveal(&self, path: &Path, cx: &App) {
         cx.reveal_path(path);
     }
@@ -783,12 +823,24 @@ mod tests {
     use super::super::file::tests::{active_editor, window_with_files};
     use super::*;
 
-    #[derive(Default)]
     struct Recorder {
         opened: RefCell<Vec<String>>,
         spawned: RefCell<Vec<Child>>,
         terminals: RefCell<Vec<PathBuf>>,
         viewed: RefCell<Vec<(PathBuf, PathBuf)>>,
+        default_browser: RefCell<Option<PathBuf>>,
+    }
+
+    impl Default for Recorder {
+        fn default() -> Self {
+            Self {
+                opened: Default::default(),
+                spawned: Default::default(),
+                terminals: Default::default(),
+                viewed: Default::default(),
+                default_browser: RefCell::new(Some("/Applications/Safari.app".into())),
+            }
+        }
     }
 
     impl Host for Recorder {
@@ -815,6 +867,9 @@ mod tests {
         }
         fn find_app(&self, bundle_id: &str) -> Option<PathBuf> {
             (bundle_id == "org.mozilla.firefox").then(|| "/Applications/Firefox.app".into())
+        }
+        fn default_browser(&self) -> Option<PathBuf> {
+            self.default_browser.borrow().clone()
         }
         fn view_in(&self, app: &Path, file: &Path, _: &App) {
             self.viewed.borrow_mut().push((app.into(), file.into()));
@@ -1053,14 +1108,38 @@ mod tests {
         assert_eq!(message, "View Current File in Browser");
         assert_eq!(detail, "Application cannot be found in your system.");
         cx.simulate_prompt_answer("OK");
+        view("IDM_VIEW_IN_IE", &mut cx);
+        assert_eq!(
+            *host.viewed.borrow(),
+            [
+                (
+                    PathBuf::from("/Applications/Firefox.app"),
+                    Path::new("/root").join(HOSTILE)
+                ),
+                (
+                    PathBuf::from("/Applications/Safari.app"),
+                    Path::new("/root").join(HOSTILE)
+                ),
+            ]
+        );
+        *host.default_browser.borrow_mut() = None;
+        view("IDM_VIEW_IN_IE", &mut cx);
+        let (message, detail) = cx
+            .pending_prompt()
+            .expect("a prompt for missing default browser");
+        assert_eq!(message, "View Current File in Browser");
+        assert_eq!(detail, "Application cannot be found in your system.");
+        cx.simulate_prompt_answer("OK");
+        *host.default_browser.borrow_mut() = Some("/Applications/Safari.app".into());
         workspace.update_in(&mut cx, |workspace, window, cx| {
             editor::Editor::new_file(workspace, &Default::default(), window, cx)
         });
         cx.run_until_parked();
         view("IDM_VIEW_IN_FIREFOX", &mut cx);
+        view("IDM_VIEW_IN_IE", &mut cx);
         assert_eq!(
             host.viewed.borrow().len(),
-            1,
+            2,
             "an untitled tab opens nothing"
         );
         assert!(host.spawned.borrow().is_empty() && host.opened.borrow().is_empty());

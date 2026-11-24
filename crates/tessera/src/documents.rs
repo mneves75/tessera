@@ -1131,6 +1131,46 @@ impl Documents {
     ///
     /// The read's `binding` waits with the decoded read for the buffer to adopt it
     /// ([`Documents::adopt`]); it comes back when no document claims the path.
+    /// Claims the oldest pending reload authorization for a specific `buffer` at `path` on the
+    /// initiating thread before spawning blocking disk I/O (ADR 0018). Always scopes the returned
+    /// claim to `buffer` when `buffer` is a registered document at `path`, so a twin buffer's
+    /// watched reload can never steal another twin's `Forced` or `Armed` authorization.
+    pub fn claim_reload_for(&self, buffer: EntityId, path: &Path) -> Option<ReloadClaim> {
+        let mut state = self.lock();
+        let is_registered = state
+            .documents
+            .get(&buffer)
+            .is_some_and(|document| document.path.as_deref() == Some(path));
+        if !is_registered {
+            return None;
+        }
+        if let Some(pos) = state
+            .reload_triggers
+            .iter()
+            .position(|(id, _)| *id == buffer)
+        {
+            let (_, kind) = state
+                .reload_triggers
+                .remove(pos)
+                .expect("position is in range");
+            if matches!(kind, ReloadKind::Forced(_))
+                && let Some(document) = state.documents.get_mut(&buffer)
+            {
+                document.forced = None;
+            }
+            return Some(ReloadClaim { buffer, kind });
+        }
+        let document = state.documents.get_mut(&buffer).expect("registered");
+        let kind = if let Some(forced) = document.forced.take() {
+            ReloadKind::Forced(forced)
+        } else if document.armed {
+            ReloadKind::Armed
+        } else {
+            ReloadKind::Watched
+        };
+        Some(ReloadClaim { buffer, kind })
+    }
+
     /// Claims the oldest pending reload authorization for `path` on the initiating thread before
     /// spawning blocking disk I/O.
     pub fn claim_reload(&self, path: &Path) -> Option<ReloadClaim> {
@@ -4091,13 +4131,10 @@ fn editors_of(buffer: EntityId, cx: &App) -> Vec<Entity<Editor>> {
     editors
 }
 
-/// Closes every tab of the document `buffer`, in every window and pane, without asking to save
-/// it: Move to Recycle Bin's `doClose` in both views (`NppIO.cpp:2377-2378`).
-pub(crate) fn close_everywhere(
-    buffer: EntityId,
-    cx: &mut App,
-) -> Vec<gpui::Task<anyhow::Result<()>>> {
-    let mut closing = Vec::new();
+/// Closes every tab of the document `buffer`, in every window and pane, synchronously without
+/// asking to save or reloading it: Move to Recycle Bin's `doClose` and deleted-file No
+/// (`NppIO.cpp:2377-2378`, `Notepad_plus.cpp:2669-2678`; `Pane::remove_item`, never a reload).
+pub(crate) fn close_everywhere(buffer: EntityId, cx: &mut App) {
     for handle in cx.windows() {
         let Some(handle) = handle.downcast::<workspace::MultiWorkspace>() else {
             continue;
@@ -4117,15 +4154,14 @@ pub(crate) fn close_everywhere(
                         .map(|item| item.item_id())
                         .collect();
                     for item in items {
-                        closing.push(pane.update(cx, |pane, cx| {
-                            pane.close_item_by_id(item, SaveIntent::Skip, window, cx)
-                        }));
+                        pane.update(cx, |pane, cx| {
+                            pane.remove_item(item, false, true, window, cx);
+                        });
                     }
                 }
             }
         });
     }
-    closing
 }
 
 /// Locks or unlocks typing in `editors`. A local buffer is never a read-only replica, so an
@@ -8264,9 +8300,9 @@ mod tests {
 
             // Order B: watcher initiates first, forced initiates second; forced finishes FIRST.
             documents.watched(watched_buf);
-            let watched_claim = documents.claim_reload(&path);
+            let watched_claim = documents.claim_reload_for(watched_buf.entity_id(), &path);
             assert!(documents.force_next_reload(forced_id, Some(forced)));
-            let forced_claim = documents.claim_reload(&path);
+            let forced_claim = documents.claim_reload_for(forced_id, &path);
             let (decoded, _) = documents
                 .reload(&path, b"caf\xe9\n".to_vec(), binding.clone(), forced_claim)
                 .expect("forced reload finishing first must succeed");
@@ -8284,6 +8320,30 @@ mod tests {
                     )
                     .is_err(),
                 "watcher finishing second must still be refused"
+            );
+
+            // Order C (out-of-enqueue-order): forced initiates FIRST, watched claims FIRST.
+            assert!(documents.force_next_reload(forced_id, Some(forced)));
+            documents.watched(watched_buf);
+            let watched_claim = documents.claim_reload_for(watched_buf.entity_id(), &path);
+            let forced_claim = documents.claim_reload_for(forced_id, &path);
+            assert!(
+                documents
+                    .reload(
+                        &path,
+                        b"external\n".to_vec(),
+                        binding.clone(),
+                        watched_claim
+                    )
+                    .is_err(),
+                "out-of-order watched claim must never steal twin's Forced authorization"
+            );
+            let (decoded, _) = documents
+                .reload(&path, b"caf\xe9\n".to_vec(), binding.clone(), forced_claim)
+                .expect("forced twin keeps its own encoding after out-of-order watched claim");
+            assert_eq!(
+                std::str::from_utf8(&decoded[BOM.len()..]).expect("utf8"),
+                "café\n"
             );
         }
 

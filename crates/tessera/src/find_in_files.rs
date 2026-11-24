@@ -378,17 +378,23 @@ pub(crate) fn find_in_files(
         in_selection: false,
         ..options.clone()
     };
+    let is_regex = options.mode == npp_core::search::Mode::Regex;
     let mut snapshots = HashMap::<_, Vec<_>>::new();
+    let mut regex_open = HashMap::<NodeIdentity, Vec<Entity<Editor>>>::new();
     for doc in documents_to_search(workspace, cx) {
-        if let Some(snapshot) = OpenSnapshot::capture(&doc.editor, cx) {
+        if is_regex {
+            regex_open.entry(doc.identity).or_default().push(doc.editor);
+        } else if let Some(snapshot) = OpenSnapshot::capture(&doc.editor, cx) {
             snapshots.entry(doc.identity).or_default().push(snapshot);
         }
     }
+    let regex_open_ids: HashSet<NodeIdentity> = regex_open.keys().copied().collect();
     let workspace = workspace.downgrade();
     let load = load_options(cx);
     let task = cx.background_spawn({
         let query = query.clone();
         let options = options.clone();
+        let whole = whole.clone();
         async move {
             // Every listed file counts as searched, one that fails to load too (`filesCount`,
             // `Notepad_plus.cpp:2300`, `:2380`).
@@ -398,6 +404,10 @@ pub(crate) fn find_in_files(
             files.each(&mut |_, _| {}, &mut |listed, _| {
                 searched += 1;
                 if let Some(file) = listed.file() {
+                    if is_regex && regex_open_ids.contains(&file) {
+                        found.push((listed.path, Source::Open(file)));
+                        return;
+                    }
                     if let Some(candidates) = snapshots.remove(&file)
                         && let Some(result) = candidates
                             .into_iter()
@@ -422,6 +432,13 @@ pub(crate) fn find_in_files(
                     found.push((path, Source::Disk(result)));
                 }
             });
+            (found, in_buffers, searched)
+        }
+    });
+    window.spawn(cx, async move |cx| {
+        let (found, mut in_buffers, files) = task.await;
+        cx.update(|window, cx| {
+            let workspace = workspace.upgrade()?;
             let mut results = Vec::new();
             let mut error = None;
             for (path, result) in found {
@@ -431,6 +448,19 @@ pub(crate) fn find_in_files(
                     Source::Disk(Err(failure)) => (String::new(), Err(failure), Document::at(path)),
                     // An open document, searched in its buffer, under the name the walk gave.
                     Source::Open(file) => {
+                        if is_regex && !in_buffers.contains_key(&file) {
+                            if let Some(editors) = regex_open.get(&file)
+                                && let Some(found) = editors.iter().find_map(|editor| {
+                                    crate::find::find_all(editor, &query, &whole, window, cx).map(
+                                        |found| (found, crate::results::document_of(editor, cx)),
+                                    )
+                                })
+                            {
+                                in_buffers.insert(file, found);
+                            } else {
+                                continue;
+                            }
+                        }
                         let (found, document) = &in_buffers[&file];
                         (found.view.clone(), found.hits.clone(), document.clone())
                     }
@@ -448,13 +478,6 @@ pub(crate) fn find_in_files(
                     }
                 }
             }
-            (results, error, searched)
-        }
-    });
-    window.spawn(cx, async move |cx| {
-        let (searched, error, files) = task.await;
-        cx.update(|window, cx| {
-            let workspace = workspace.upgrade()?;
             let summary = Summary {
                 query: &query,
                 options: &options,
@@ -464,7 +487,7 @@ pub(crate) fn find_in_files(
                 grouping: &grouping,
             };
             Some(crate::results::show(
-                &workspace, &summary, &searched, error, window, cx,
+                &workspace, &summary, &results, error, window, cx,
             ))
         })
         .ok()
@@ -759,12 +782,26 @@ pub(crate) fn replace_in_files(
                 }),
             };
             match step {
-                Ok(OpenReplaceStep::Saved { count, save }) => match save.await {
+                Ok(OpenReplaceStep::Saved {
+                    count,
+                    post_edit,
+                    save,
+                }) => match save.await {
                     Ok(()) => {
                         total += count;
                         replaced_open.push(path);
                     }
                     Err(error) => {
+                        // Roll back the single replacement transaction when the save failed (for
+                        // example, bound-writer refusal on a changed disk revision) so "Not
+                        // replaced" never leaves unapplied edits stranded in the buffer.
+                        let _ = cx.update(|_, cx| {
+                            if buffer.read(cx).version() == *post_edit.version() {
+                                buffer.update(cx, |buffer, cx| {
+                                    buffer.undo(cx);
+                                });
+                            }
+                        });
                         log::error!("Replace in Files: saving an open document: {error:#}");
                         not_replaced.push((path, format!("{error:#}")));
                     }
@@ -797,6 +834,7 @@ fn buffer_identity(buffer: &Entity<language::Buffer>, cx: &App) -> Option<NodeId
 enum OpenReplaceStep {
     Saved {
         count: usize,
+        post_edit: text::BufferSnapshot,
         save: Task<anyhow::Result<()>>,
     },
     Skipped,
@@ -854,9 +892,14 @@ fn apply_and_save_planned(
             });
         });
     }
+    let post_edit = buffer.read(cx).as_text_snapshot().clone();
     let project = workspace.read(cx).project().clone();
     let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
-    OpenReplaceStep::Saved { count, save }
+    OpenReplaceStep::Saved {
+        count,
+        post_edit,
+        save,
+    }
 }
 
 /// What Replace in Files replaces, file after file.

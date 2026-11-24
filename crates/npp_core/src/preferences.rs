@@ -29,6 +29,9 @@ pub enum Kind {
     /// A check box toggling one bit (`mask`) of an integer field (e.g. `isChangeHistoryEnabled`,
     /// `headerFontStyle`).
     Bit { mask: u8 },
+    /// Clickable-link modifier checkbox on `URL` (`0`=disabled, `1`=no-underline, `2`=underline,
+    /// `3`=no-underline+fullbox, `4`=underline+fullbox): no-op while `URL` is `0`.
+    UrlOption { no_underline: bool },
 }
 
 /// A control Tessera performs: it changes one `config.xml` field.
@@ -1202,8 +1205,22 @@ pub const PAGES: &[Page] = &[
         "Cloud",
         &[
             check(6319, "Enable", "URL", None, "2", "0"),
-            radio(6320, "No underline", "URL", None, "1"),
-            radio(6350, "Enable fullbox mode", "URL", None, "4"),
+            Control {
+                id: 6320,
+                label: "No underline",
+                entry: "URL",
+                attr: None,
+                kind: Kind::UrlOption { no_underline: true },
+            },
+            Control {
+                id: 6350,
+                label: "Enable fullbox mode",
+                entry: "URL",
+                attr: None,
+                kind: Kind::UrlOption {
+                    no_underline: false,
+                },
+            },
             text(
                 0,
                 "URI customized schemes:",
@@ -1471,6 +1488,14 @@ pub fn is_set(control: &Control, value: &str) -> bool {
         Kind::Radio { value: v } => value == v,
         Kind::Custom { .. } => value.trim().parse::<i64>().is_ok_and(|n| n > 0),
         Kind::Bit { mask } => value.trim().parse::<u8>().is_ok_and(|v| v & mask != 0),
+        Kind::UrlOption { no_underline } => {
+            let v = value.trim();
+            if no_underline {
+                matches!(v, "1" | "3")
+            } else {
+                matches!(v, "3" | "4")
+            }
+        }
         Kind::Number { .. } | Kind::Text { .. } | Kind::Char => false,
     }
 }
@@ -1562,6 +1587,17 @@ pub fn clicked(control: &Control, value: &str, step: i64) -> String {
             let now = value.trim().parse::<u8>().unwrap_or(0);
             (now ^ mask).to_string()
         }
+        Kind::UrlOption { no_underline } => match (no_underline, value.trim()) {
+            (_, "0") => "0".to_owned(),
+            (true, "1") => "2".to_owned(),
+            (true, "3") => "4".to_owned(),
+            (true, "4") => "3".to_owned(),
+            (true, _) => "1".to_owned(),
+            (false, "1") => "3".to_owned(),
+            (false, "3") => "1".to_owned(),
+            (false, "4") => "2".to_owned(),
+            (false, _) => "4".to_owned(),
+        },
     }
 }
 
@@ -1840,5 +1876,37 @@ mod tests {
             .find(|c| c.id == 6277)
             .expect("the URL box");
         assert_eq!(typed(custom, &"x".repeat(300)).len(), 259);
+    }
+
+    #[test]
+    fn url_link_controls_support_all_five_modes_and_respect_disable() {
+        let cloud = PAGES.iter().find(|p| p.key == "Cloud").expect("Cloud");
+        let enable = cloud
+            .controls
+            .iter()
+            .find(|c| c.id == 6319)
+            .expect("enable");
+        let no_under = cloud
+            .controls
+            .iter()
+            .find(|c| c.id == 6320)
+            .expect("no underline");
+        let fullbox = cloud
+            .controls
+            .iter()
+            .find(|c| c.id == 6350)
+            .expect("fullbox");
+        assert!(!is_set(enable, "0"));
+        assert_eq!(clicked(no_under, "0", 0), "0");
+        assert_eq!(clicked(fullbox, "0", 0), "0");
+        assert_eq!(clicked(enable, "0", 0), "2");
+        // Combine No underline + Fullbox => mode 3, and toggle back independently.
+        let v = clicked(no_under, "2", 0);
+        assert_eq!(v, "1");
+        let v = clicked(fullbox, &v, 0);
+        assert_eq!(v, "3");
+        assert!(is_set(enable, &v) && is_set(no_under, &v) && is_set(fullbox, &v));
+        assert_eq!(clicked(no_under, &v, 0), "4");
+        assert_eq!(clicked(fullbox, "4", 0), "2");
     }
 }
