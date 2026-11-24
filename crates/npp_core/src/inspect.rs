@@ -138,7 +138,11 @@ fn parse_default_diagnostic_line(line: &str) -> Option<DiagnosticHit> {
     None
 }
 
-/// Parses compiler/linter/grep output lines into [`DiagnosticHit`] records.
+/// Maximum diagnostic records returned by [`parse_diagnostics`] (`T1` memory budget).
+pub const MAX_DIAGNOSTIC_HITS: usize = 10_000;
+const MAX_DIAGNOSTIC_MESSAGE_CHARS: usize = 512;
+
+/// Parses compiler/linter/grep output lines into [`DiagnosticHit`] records (capped at [`MAX_DIAGNOSTIC_HITS`]).
 /// With `custom_pattern`, expects Boost regex groups: `$1` = file, `$2` = line, `$3` = column (optional),
 /// `$4` = message (falling back to `$3` when `$4` is empty).
 pub fn parse_diagnostics(
@@ -161,6 +165,9 @@ pub fn parse_diagnostics(
         };
         let _ = check.find(pattern, 0, 0, flags)?;
         for line in input.lines() {
+            if hits.len() >= MAX_DIAGNOSTIC_HITS {
+                break;
+            }
             let mut doc = SearchDocument::new(line);
             if doc.find(pattern, 0, line.len() as isize, flags)?.is_none() {
                 continue;
@@ -181,18 +188,33 @@ pub fn parse_diagnostics(
                 (None, g3)
             };
             let kind = classify_kind(message.split(':').next().unwrap_or(&message));
+            let msg: String = message
+                .trim()
+                .chars()
+                .take(MAX_DIAGNOSTIC_MESSAGE_CHARS)
+                .collect();
             hits.push(DiagnosticHit {
                 file: file.trim().to_owned(),
                 line: line_num,
                 column,
                 kind,
-                message: message.trim().to_owned(),
+                message: msg,
             });
         }
         return Ok(hits);
     }
     for line in input.lines() {
-        if let Some(hit) = parse_default_diagnostic_line(line) {
+        if hits.len() >= MAX_DIAGNOSTIC_HITS {
+            break;
+        }
+        if let Some(mut hit) = parse_default_diagnostic_line(line) {
+            if hit.message.chars().count() > MAX_DIAGNOSTIC_MESSAGE_CHARS {
+                hit.message = hit
+                    .message
+                    .chars()
+                    .take(MAX_DIAGNOSTIC_MESSAGE_CHARS)
+                    .collect();
+            }
             hits.push(hit);
         }
     }
@@ -254,29 +276,89 @@ pub struct IndentConfig {
     pub tab_size: Option<u32>,
 }
 
+fn glob_match_slice(pat: &[u8], text: &[u8]) -> bool {
+    if pat.len() > 256 || text.len() > 4096 {
+        return false;
+    }
+    let mut dp = vec![false; text.len() + 1];
+    dp[0] = true;
+    let mut i = 0usize;
+    while i < pat.len() {
+        let mut next = vec![false; text.len() + 1];
+        if i + 1 < pat.len() && pat[i] == b'*' && pat[i + 1] == b'*' {
+            while i < pat.len() && pat[i] == b'*' {
+                i += 1;
+            }
+            if i < pat.len() && pat[i] == b'/' {
+                i += 1;
+                let mut seen = false;
+                for j in 0..=text.len() {
+                    if dp[j] {
+                        next[j] = true;
+                        seen = true;
+                    }
+                    if seen && j < text.len() && text[j] == b'/' {
+                        next[j + 1] = true;
+                    }
+                }
+            } else {
+                next[0] = dp[0];
+                for j in 0..text.len() {
+                    next[j + 1] = dp[j + 1] || next[j];
+                }
+            }
+        } else if pat[i] == b'*' {
+            i += 1;
+            next[0] = dp[0];
+            for j in 0..text.len() {
+                next[j + 1] = dp[j + 1] || (next[j] && text[j] != b'/');
+            }
+        } else if pat[i] == b'?' {
+            i += 1;
+            for j in 0..text.len() {
+                if dp[j] && text[j] != b'/' {
+                    next[j + 1] = true;
+                }
+            }
+        } else {
+            let b = pat[i];
+            i += 1;
+            for j in 0..text.len() {
+                if dp[j] && text[j] == b {
+                    next[j + 1] = true;
+                }
+            }
+        }
+        dp = next;
+    }
+    dp[text.len()]
+}
+
 fn editorconfig_glob_matches(pattern: &str, rel_path: &str) -> bool {
     let pat = pattern.trim();
     if pat == "*" || pat == "**" {
         return true;
     }
-    let target = if pat.contains('/') {
-        rel_path
+    let (norm_pat, target) = if pat.contains('/') {
+        (
+            pat.trim_start_matches('/'),
+            rel_path.trim_start_matches('/'),
+        )
     } else {
-        rel_path.rsplit('/').next().unwrap_or(rel_path)
+        (pat, rel_path.rsplit('/').next().unwrap_or(rel_path))
     };
-    if let Some(inner) = pat.strip_prefix("*.{").and_then(|s| s.strip_suffix('}')) {
-        return inner
-            .split(',')
-            .any(|ext| target.ends_with(&format!(".{}", ext.trim())));
-    }
-    if let Some((prefix, suffix)) = pat.split_once('*')
-        && !suffix.contains('*')
+    if let Some(open) = norm_pat.find('{')
+        && let Some(rel_close) = norm_pat[open + 1..].find('}')
     {
-        return target.starts_with(prefix)
-            && target.ends_with(suffix)
-            && target.len() >= prefix.len() + suffix.len();
+        let close = open + 1 + rel_close;
+        let prefix = &norm_pat[..open];
+        let suffix = &norm_pat[close + 1..];
+        return norm_pat[open + 1..close].split(',').any(|alt| {
+            let expanded = format!("{prefix}{}{suffix}", alt.trim());
+            glob_match_slice(expanded.as_bytes(), target.as_bytes())
+        });
     }
-    pat == target
+    glob_match_slice(norm_pat.as_bytes(), target.as_bytes())
 }
 
 fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Option<String> {
@@ -285,7 +367,7 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Option<String> {
         use std::os::unix::fs::OpenOptionsExt as _;
         std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .ok()?
     };
@@ -485,17 +567,29 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join(".editorconfig"),
-            "root = true\n[*]\nindent_style = space\nindent_size = 4\nend_of_line = crlf\n[*.{rs,toml}]\nindent_size = 2\n",
+            "root = true\n[*]\nindent_style = space\nindent_size = 4\nend_of_line = crlf\n[src/*.rs]\nindent_size = 3\n[src/**/*.rs]\nindent_size = 2\n",
         )
         .expect("write root");
         let sub = dir.path().join("src");
-        std::fs::create_dir(&sub).expect("mkdir");
+        let nested = sub.join("nested");
+        std::fs::create_dir_all(&nested).expect("mkdir");
         std::fs::write(sub.join(".editorconfig"), "[*.rs]\nindent_style = tab\n")
             .expect("write sub");
 
         let cfg = editorconfig_for_path(&sub.join("main.rs"), 8);
         assert_eq!(cfg.style, Some(IndentStyle::Tabs));
         assert_eq!(cfg.tab_size, Some(2));
+
+        // Single `*` in `src/*.rs` must not match nested paths, while `src/**/*.rs` does.
+        let nested_cfg = editorconfig_for_path(&nested.join("leaf.rs"), 8);
+        assert_eq!(nested_cfg.style, Some(IndentStyle::Tabs));
+        assert_eq!(nested_cfg.tab_size, Some(2));
+        assert!(!editorconfig_glob_matches("src/*.rs", "src/nested/leaf.rs"));
+        assert!(editorconfig_glob_matches("src/*.rs", "src/main.rs"));
+        assert!(editorconfig_glob_matches(
+            "src/**/*.rs",
+            "src/nested/leaf.rs"
+        ));
     }
 
     #[test]

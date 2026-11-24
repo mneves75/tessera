@@ -3,6 +3,7 @@
 //! parameterized Tool Prompt. Built with [`crate::dialog`] so Enter/Escape/Tab match Tessera.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use editor::{Editor, EditorEvent};
@@ -272,6 +273,7 @@ pub(crate) fn open_command_palette(
 // ---------------------------------------------------------------------------
 
 const MAX_OPEN_FILE_CANDIDATES: usize = 2000;
+const MAX_OPEN_FILE_VISITED: usize = 10_000;
 
 enum FileTarget {
     OpenEditor(WeakEntity<Editor>),
@@ -284,17 +286,25 @@ struct FileCandidate {
     target: FileTarget,
 }
 
-fn scan_dir_bounded(dir: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 6 || out.len() >= MAX_OPEN_FILE_CANDIDATES {
+fn scan_dir_bounded(
+    dir: &Path,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+    visited: &mut usize,
+    max_files: usize,
+    depth: usize,
+) {
+    if depth > 6 || out.len() >= max_files || *visited >= MAX_OPEN_FILE_VISITED {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.filter_map(Result::ok) {
-        if out.len() >= MAX_OPEN_FILE_CANDIDATES {
+        if out.len() >= max_files || *visited >= MAX_OPEN_FILE_VISITED {
             break;
         }
+        *visited += 1;
         let p = entry.path();
         if p.file_name()
             .and_then(|n| n.to_str())
@@ -313,7 +323,7 @@ fn scan_dir_bounded(dir: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathB
                 out.push(p);
             }
         } else if meta.is_dir() {
-            scan_dir_bounded(&p, seen, out, depth + 1);
+            scan_dir_bounded(&p, seen, out, visited, max_files, depth + 1);
         }
     }
 }
@@ -434,8 +444,11 @@ pub(crate) fn open_file_by_name(
     let weak = cx.entity().downgrade();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut files: Vec<FileCandidate> = Vec::new();
-    // 1. Open tabs (both path-backed and untitled).
+    // 1. Open tabs (both path-backed and untitled, sharing the global 2,000-entry budget).
     for editor in workspace.items_of_type::<Editor>(cx) {
+        if files.len() >= MAX_OPEN_FILE_CANDIDATES {
+            break;
+        }
         let path = editor
             .read(cx)
             .buffer()
@@ -498,12 +511,21 @@ pub(crate) fn open_file_by_name(
         .worktrees(cx)
         .map(|wt| wt.read(cx).abs_path().to_path_buf())
         .collect();
+    let remaining_budget = MAX_OPEN_FILE_CANDIDATES.saturating_sub(files.len());
     let mut disk_paths = Vec::new();
+    let mut visited = 0usize;
     for root in worktrees {
-        if files.len() + disk_paths.len() >= MAX_OPEN_FILE_CANDIDATES {
+        if disk_paths.len() >= remaining_budget || visited >= MAX_OPEN_FILE_VISITED {
             break;
         }
-        scan_dir_bounded(&root, &mut seen, &mut disk_paths, 0);
+        scan_dir_bounded(
+            &root,
+            &mut seen,
+            &mut disk_paths,
+            &mut visited,
+            remaining_budget,
+            0,
+        );
     }
     for path in disk_paths
         .into_iter()
@@ -1071,7 +1093,8 @@ pub(crate) struct ToolPromptModal {
     flag2: bool,
     mode_idx: usize,
     error: Option<SharedString>,
-    saved_filters: Vec<PathBuf>,
+    saved_filters: Vec<OsString>,
+    selected_filter: Option<OsString>,
 }
 
 impl EventEmitter<DismissEvent> for ToolPromptModal {}
@@ -1095,6 +1118,7 @@ impl ToolPromptModal {
             .as_ref()
             .map(|e| dialog::text(e, cx))
             .unwrap_or_default();
+        let saved_filter = self.selected_filter.take();
         if let Some(ws) = self.workspace.upgrade() {
             let (kind, flag1, flag2, mode_idx) = (self.kind, self.flag1, self.flag2, self.mode_idx);
             let res = ws.update(cx, |workspace, cx| {
@@ -1107,6 +1131,7 @@ impl ToolPromptModal {
                         flag1,
                         flag2,
                         mode_idx,
+                        saved_filter: saved_filter.as_deref(),
                     },
                     window,
                     cx,
@@ -1196,16 +1221,12 @@ impl Render for ToolPromptModal {
             );
         }
         if !self.saved_filters.is_empty() {
-            let btns = self.saved_filters.iter().enumerate().map(|(i, p)| {
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let quoted = format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"));
-                Button::new(("saved-flt", i), name).on_click(cx.listener(
+            let btns = self.saved_filters.iter().enumerate().map(|(i, name)| {
+                let label = name.to_string_lossy().into_owned();
+                let target_name = name.clone();
+                Button::new(("saved-flt", i), label).on_click(cx.listener(
                     move |this, _, window, cx| {
-                        this.arg1
-                            .update(cx, |ed, cx| ed.set_text(quoted.clone(), window, cx));
+                        this.selected_filter = Some(target_name.clone());
                         this.run(window, cx);
                     },
                 ))
@@ -1263,6 +1284,7 @@ pub(crate) fn open_tool_prompt(
             mode_idx: 0,
             error: None,
             saved_filters,
+            selected_filter: None,
         }
     });
 }

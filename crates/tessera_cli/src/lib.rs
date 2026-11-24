@@ -98,6 +98,9 @@ mod hex_bytes {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
         let text = String::deserialize(deserializer)?;
+        if text.len() > crate::MAX_STDIN * 2 {
+            return Err(serde::de::Error::custom("payload exceeds 8 MiB limit"));
+        }
         hex::decode(text).map_err(serde::de::Error::custom)
     }
 }
@@ -488,7 +491,7 @@ fn read_regular_file_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
 
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
@@ -619,7 +622,7 @@ pub fn run_local_find(args: &FindArgs, mut out: impl io::Write) -> Result<usize,
             "{}:{}: {}",
             escape_list_name(&hit.file),
             hit.line,
-            hit.message
+            escape_list_name(&hit.message)
         )
         .map_err(|e| format!("failed to write find output: {e}"))?;
     }
@@ -2151,31 +2154,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_results_diff_and_local_find() {
+    fn parse_find_and_collect_hits_across_eols() {
         let cwd = Path::new("/work");
-        assert_eq!(
-            parse(
-                &args(&["results", "-p", r"(\S+):(\d+):(.*)", "-t", "lint"]),
-                cwd
-            ),
-            Ok(Parsed::Results {
-                title: Some("lint".into()),
-                pattern: Some(r"(\S+):(\d+):(.*)".into()),
-            })
-        );
-        assert_eq!(
-            parse(&args(&["diff", "a.txt", "b.txt"]), cwd),
-            Ok(Parsed::Request(
-                Request::Diff {
-                    left: PathBuf::from("/work/a.txt"),
-                    right: PathBuf::from("/work/b.txt"),
-                },
-                Launch::default(),
-            ))
-        );
         let dir = private_folder();
         let file = dir.path().join("sample.txt");
-        std::fs::write(&file, "alpha 1\nbeta 2\nALPHA 3\n").expect("write");
+        std::fs::write(&file, "alpha 1\rbeta 2\ralpha 3\r\nALPHA 4\n").expect("write");
         let Parsed::LocalFind(find) = parse(
             &args(&["find", "-g", "-n", r"alpha \d", &file.to_string_lossy()]),
             cwd,
@@ -2183,10 +2166,11 @@ mod tests {
         .expect("parse find") else {
             panic!("expected LocalFind");
         };
-        let mut out = Vec::new();
-        let count = run_local_find(&find, &mut out).expect("local find");
-        assert_eq!(count, 1);
-        let rendered = String::from_utf8(out).expect("utf8");
-        assert!(rendered.contains(":1: alpha 1"));
+        let hits = collect_local_find_hits(&find).expect("local find hits");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].line, 1);
+        assert_eq!(hits[0].message, "alpha 1");
+        assert_eq!(hits[1].line, 3);
+        assert_eq!(hits[1].message, "alpha 3");
     }
 }

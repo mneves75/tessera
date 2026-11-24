@@ -107,7 +107,12 @@ engine.
 matches case and
 .Fl w
 .Pq Fl \-word
-matches whole words.
+matches whole words in Normal and Extended modes
+(in
+.Fl g
+regex mode, use
+.Li \eb
+word boundaries, as in Notepad++).
 Prints
 .Dq file:line: text
 hits to standard output, or displays them in the Search Results panel with

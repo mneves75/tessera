@@ -21,11 +21,21 @@
   UI-thread-free `results::show_diagnostics` with caller `cwd`, RFC 4180 multiline CSV, total-order
   numeric sort, UTF-8 char-boundary styled exports, multi-member `.gz`/`.bz2`, and 4 MiB Hex Dump
   output cap).
-- Audited all new tests with `cccc --no-cache --min 0` and `mneves-prune-tests`: all 11 new tests
+- Audited all new tests with `cccc --no-cache --min 0` and `mneves-prune-tests`: all new tests
   guard functions with cognitive complexity > 5 or regex; 0 tests on `cog <= 5` non-regex code.
+- Ran independent cross-model `mneves-security` production gate and `mneves-verify` via Codex
+  (`gpt-6.2-sol`) on `ca11c663`; resolved the High saved-filter TOCTOU/shell-handoff finding
+  (saved Text Filters now verify ownership and non-group/world-writable permissions on the settings
+  root, `Text Filters/` dir, and script, read bytes via the bound settings door `O_NOFOLLOW_ANY`,
+  and execute a private `0700` `O_CREAT|O_EXCL|O_NOFOLLOW` snapshot directly without `/bin/sh`)
+  along with all Medium/minor findings (8 MiB `hex_bytes` decode cap, `O_NONBLOCK` on bounded CLI
+  and `.editorconfig` reads, `escape_list_name` on `tessera find` output, `10,000`-hit diagnostic
+  cap + `Arc<PathBuf>` targets, immediate process-group kill on Unix filter stdout overflow, 1 MiB
+  pre-encode Hex Dump cap, `10,000`-entry Open File traversal cap, proper `*` vs `**` `.editorconfig`
+  glob matching, non-whitespace `ProcessLines` validation, and `tessera.1` `-w` scope note).
 - Bumped workspace version to `0.5.0`, updated `CHANGELOG.md`, `README.md`, `AGENTS.md`, and spec
-  chapters; proceeding to `./init.sh --app --archive --advisories`, `mneves-security` gate, and
-  cross-model `mneves-verify`.
+  chapters; ready for clean `./init.sh --app --archive --advisories`, final `mneves-security` gate,
+  and final cross-model `mneves-verify`.
 
 ## Remaining macOS behavior
 

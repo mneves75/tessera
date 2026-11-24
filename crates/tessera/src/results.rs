@@ -6,6 +6,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use editor::{Editor, MultiBufferOffset, SelectionEffects, actions::Newline, scroll::Autoscroll};
 use gpui::{
@@ -129,6 +130,8 @@ pub(crate) struct Searched {
     pub(crate) document: Document,
 }
 
+type DiagnosticTarget = (Arc<PathBuf>, u32, Option<u32>);
+
 pub(crate) struct ResultsPanel {
     workspace: WeakEntity<Workspace>,
     editor: Entity<Editor>,
@@ -136,7 +139,7 @@ pub(crate) struct ResultsPanel {
     /// The document each line of `block` opens, line for line.
     documents: Vec<Option<Document>>,
     /// Exact `(path, line, column)` override for CLI diagnostic / `find --gui` lines (`MAC-CLI-2`).
-    diagnostic_targets: Vec<Option<(PathBuf, u32, Option<u32>)>>,
+    diagnostic_targets: Vec<Option<DiagnosticTarget>>,
     position: DockPosition,
     /// "Word wrap long lines" and "Purge for every search", from `FinderConfig` when the panel
     /// was made (`FindReplaceDlg.cpp:3919-3925`) and toggled by its menu.
@@ -260,7 +263,7 @@ impl ResultsPanel {
         &mut self,
         summary: &Summary,
         searched: &[Searched],
-        hit_targets: Option<&[(PathBuf, u32, Option<u32>)]>,
+        hit_targets: Option<&[DiagnosticTarget]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
@@ -409,7 +412,7 @@ impl ResultsPanel {
         if let Some(Some((path, target_line, target_col))) = self.diagnostic_targets.get(line) {
             open_diagnostic_hit(
                 &self.workspace,
-                path.clone(),
+                path.as_ref().clone(),
                 *target_line,
                 *target_col,
                 window,
@@ -678,8 +681,9 @@ pub(crate) fn show_diagnostics(
     cx: &mut App,
 ) -> usize {
     use std::collections::BTreeMap;
+    let capped_hits = &hits[..hits.len().min(npp_core::inspect::MAX_DIAGNOSTIC_HITS)];
     let mut grouped: BTreeMap<PathBuf, Vec<&npp_core::inspect::DiagnosticHit>> = BTreeMap::new();
-    for hit in hits {
+    for hit in capped_hits {
         let raw = PathBuf::from(&hit.file);
         let resolved = if raw.is_relative()
             && let Some(base) = cwd
@@ -691,8 +695,9 @@ pub(crate) fn show_diagnostics(
         grouped.entry(resolved).or_default().push(hit);
     }
     let mut searched = Vec::with_capacity(grouped.len());
-    let mut targets = Vec::with_capacity(hits.len());
+    let mut targets = Vec::with_capacity(capped_hits.len());
     for (path, file_hits) in grouped {
+        let shared_path = Arc::new(path.clone());
         let mut synthetic = String::new();
         let mut ranges = Vec::with_capacity(file_hits.len());
         for hit in &file_hits {
@@ -706,7 +711,7 @@ pub(crate) fn show_diagnostics(
             let end = synthetic.len();
             synthetic.push('\n');
             ranges.push(start..end);
-            targets.push((path.clone(), hit.line, hit.column));
+            targets.push((shared_path.clone(), hit.line, hit.column));
         }
         searched.push(Searched {
             name: path.to_string_lossy().into_owned(),

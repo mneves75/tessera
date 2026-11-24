@@ -6,12 +6,14 @@
 //! Styled HTML/RTF, Hex Dump, auto-soft-wrap long lines, and opt-in `.editorconfig` indentation.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use editor::{
@@ -63,6 +65,7 @@ const SPELL_HIGHLIGHT_KEY: usize = 99;
 const HIGHLIGHT_RULES_FILE: &str = "tessera-highlight-patterns.json";
 const MAX_RULES_BYTES: usize = 512 * 1024;
 const TEXT_FILTERS_SUBDIR: &str = "Text Filters";
+const MAX_SAVED_FILTER_BYTES: usize = 1 << 20;
 
 actions!(
     tessera_tools,
@@ -288,9 +291,16 @@ pub(crate) struct ToolsState {
 
 impl Global for ToolsState {}
 
-/// Lists executable regular files inside `<settings>/Text Filters/` through the settings door
-/// (refusing symlinks and linked directories).
-pub(crate) fn list_text_filters(cx: &App) -> Vec<PathBuf> {
+fn owned_non_writable_by_others(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: `geteuid()` is a standard POSIX query with no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    meta.uid() == euid && (meta.mode() & 0o022) == 0
+}
+
+/// Lists executable regular files inside `<settings>/Text Filters/` through the settings door,
+/// preserving native `OsString` names and requiring owner-only write permissions (`MAC-FILTER-1`).
+pub(crate) fn list_text_filters(cx: &App) -> Vec<OsString> {
     use std::os::unix::fs::PermissionsExt as _;
     let Some(root) = cx
         .try_global::<crate::themes::Themes>()
@@ -298,22 +308,98 @@ pub(crate) fn list_text_filters(cx: &App) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
+    let Ok(root_meta) = std::fs::symlink_metadata(root.path()) else {
+        return Vec::new();
+    };
+    if root_meta.file_type().is_symlink()
+        || !root_meta.is_dir()
+        || !owned_non_writable_by_others(&root_meta)
+    {
+        return Vec::new();
+    }
+    let dir = root.path().join(TEXT_FILTERS_SUBDIR);
+    let Ok(dir_meta) = std::fs::symlink_metadata(&dir) else {
+        return Vec::new();
+    };
+    if dir_meta.file_type().is_symlink()
+        || !dir_meta.is_dir()
+        || !owned_non_writable_by_others(&dir_meta)
+    {
+        return Vec::new();
+    }
     let Ok(listing) = root.list(Path::new(TEXT_FILTERS_SUBDIR)) else {
         return Vec::new();
     };
-    let dir = root.path().join(TEXT_FILTERS_SUBDIR);
-    let mut out: Vec<PathBuf> = listing
+    let mut out: Vec<OsString> = listing
         .files
         .into_iter()
-        .map(|name| dir.join(name))
-        .filter(|p| {
-            std::fs::symlink_metadata(p).is_ok_and(|m| {
-                !m.file_type().is_symlink() && m.is_file() && (m.permissions().mode() & 0o111) != 0
+        .filter(|name| {
+            let p = dir.join(name);
+            std::fs::symlink_metadata(&p).is_ok_and(|m| {
+                !m.file_type().is_symlink()
+                    && m.is_file()
+                    && owned_non_writable_by_others(&m)
+                    && (m.permissions().mode() & 0o111) != 0
             })
         })
         .collect();
     out.sort();
     out
+}
+
+/// Reads an approved saved Text Filter's exact bytes through the bound settings door (`O_NOFOLLOW_ANY`)
+/// after verifying directory and file ownership and non-group/world-writable permissions.
+fn read_verified_saved_filter(name: &OsStr, cx: &App) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Component;
+    let mut comps = Path::new(name).components();
+    if !matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
+        return Err("Refused saved filter: invalid filter name".into());
+    }
+    let Some(root) = cx
+        .try_global::<crate::themes::Themes>()
+        .and_then(|t| t.root.as_ref())
+    else {
+        return Err("Settings folder is unavailable".into());
+    };
+    let root_meta = std::fs::symlink_metadata(root.path())
+        .map_err(|e| format!("Could not inspect settings directory: {e}"))?;
+    if root_meta.file_type().is_symlink()
+        || !root_meta.is_dir()
+        || !owned_non_writable_by_others(&root_meta)
+    {
+        return Err(
+            "Refused settings directory: must be owned by you and not group/world writable".into(),
+        );
+    }
+    let dir = root.path().join(TEXT_FILTERS_SUBDIR);
+    let dir_meta = std::fs::symlink_metadata(&dir)
+        .map_err(|e| format!("Could not inspect Text Filters directory: {e}"))?;
+    if dir_meta.file_type().is_symlink()
+        || !dir_meta.is_dir()
+        || !owned_non_writable_by_others(&dir_meta)
+    {
+        return Err(
+            "Refused Text Filters directory: must be owned by you and not group/world writable"
+                .into(),
+        );
+    }
+    let file_path = dir.join(name);
+    let file_meta = std::fs::symlink_metadata(&file_path)
+        .map_err(|e| format!("Could not inspect saved filter: {e}"))?;
+    if file_meta.file_type().is_symlink()
+        || !file_meta.is_file()
+        || !owned_non_writable_by_others(&file_meta)
+        || (file_meta.permissions().mode() & 0o111) == 0
+    {
+        return Err("Refused saved filter: must be a regular executable owned by you and not group/world writable".into());
+    }
+    let rel = Path::new(TEXT_FILTERS_SUBDIR).join(name);
+    root.read(&rel, MAX_SAVED_FILTER_BYTES)
+        .map_err(|e| format!("Settings door refused saved filter: {e}"))
 }
 
 fn load_rules_from_disk(cx: &App) -> Vec<HighlightRule> {
@@ -1428,24 +1514,15 @@ fn kill_process_group(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// Runs a user-supplied Unix Text Filter command (`MAC-FILTER-1`) with stdin, login-shell `PATH`,
-/// isolated process group, bounded stdout, and one shared deadline across exit and pipe drain.
-pub(crate) fn run_unix_filter_command_with_path(
-    cmd_line: &str,
+fn execute_filter_command(
+    mut cmd: Command,
     stdin_text: &str,
     login_path: Option<&str>,
 ) -> Result<String, String> {
     use std::os::unix::process::CommandExt as _;
     use std::sync::mpsc;
 
-    let trimmed = cmd_line.trim();
-    if trimmed.is_empty() {
-        return Err("Filter command is empty".into());
-    }
-    let mut cmd = Command::new("/bin/sh");
-    cmd.arg("-c")
-        .arg(trimmed)
-        .stdin(Stdio::piped())
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
@@ -1462,14 +1539,19 @@ pub(crate) fn run_unix_filter_command_with_path(
             let _ = stdin.write_all(&input_bytes);
         });
     }
+    let overflowed = Arc::new(AtomicBool::new(false));
     let (out_tx, out_rx) = mpsc::channel();
     if let Some(out) = child.stdout.take() {
+        let flag = overflowed.clone();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let res = out
                 .take(FILTER_STDOUT_CAP as u64 + 1)
                 .read_to_end(&mut buf)
                 .map(|_| buf);
+            if res.as_ref().is_ok_and(|b| b.len() > FILTER_STDOUT_CAP) {
+                flag.store(true, Ordering::SeqCst);
+            }
             let _ = out_tx.send(res);
         });
     } else {
@@ -1488,6 +1570,13 @@ pub(crate) fn run_unix_filter_command_with_path(
 
     let deadline = Instant::now() + FILTER_TIMEOUT;
     let status = loop {
+        if overflowed.load(Ordering::SeqCst) {
+            kill_process_group(&mut child);
+            return Err(format!(
+                "Filter output exceeded {} MiB cap",
+                FILTER_STDOUT_CAP >> 20
+            ));
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
@@ -1507,7 +1596,10 @@ pub(crate) fn run_unix_filter_command_with_path(
     let rem_out = deadline.saturating_duration_since(Instant::now());
     let stdout = match out_rx.recv_timeout(rem_out) {
         Ok(Ok(buf)) => buf,
-        Ok(Err(e)) => return Err(format!("Failed reading filter stdout: {e}")),
+        Ok(Err(e)) => {
+            kill_process_group(&mut child);
+            return Err(format!("Failed reading filter stdout: {e}"));
+        }
         Err(_) => {
             kill_process_group(&mut child);
             return Err(format!(
@@ -1519,7 +1611,10 @@ pub(crate) fn run_unix_filter_command_with_path(
     let rem_err = deadline.saturating_duration_since(Instant::now());
     let stderr = match err_rx.recv_timeout(rem_err) {
         Ok(Ok(buf)) => buf,
-        Ok(Err(e)) => return Err(format!("Failed reading filter stderr: {e}")),
+        Ok(Err(e)) => {
+            kill_process_group(&mut child);
+            return Err(format!("Failed reading filter stderr: {e}"));
+        }
         Err(_) => {
             kill_process_group(&mut child);
             return Err(format!(
@@ -1529,6 +1624,13 @@ pub(crate) fn run_unix_filter_command_with_path(
         }
     };
 
+    if stdout.len() > FILTER_STDOUT_CAP {
+        kill_process_group(&mut child);
+        return Err(format!(
+            "Filter output exceeded {} MiB cap",
+            FILTER_STDOUT_CAP >> 20
+        ));
+    }
     if !status.success() {
         let err_msg = String::from_utf8_lossy(&stderr);
         return Err(format!(
@@ -1537,13 +1639,63 @@ pub(crate) fn run_unix_filter_command_with_path(
             err_msg.trim()
         ));
     }
-    if stdout.len() > FILTER_STDOUT_CAP {
-        return Err(format!(
-            "Filter output exceeded {} MiB cap",
-            FILTER_STDOUT_CAP >> 20
-        ));
-    }
     String::from_utf8(stdout).map_err(|_| "Filter output is not valid UTF-8".into())
+}
+
+/// Runs a user-supplied Unix Text Filter command (`MAC-FILTER-1`) with stdin, login-shell `PATH`,
+/// isolated process group, bounded stdout, and one shared deadline across exit and pipe drain.
+pub(crate) fn run_unix_filter_command_with_path(
+    cmd_line: &str,
+    stdin_text: &str,
+    login_path: Option<&str>,
+) -> Result<String, String> {
+    let trimmed = cmd_line.trim();
+    if trimmed.is_empty() {
+        return Err("Filter command is empty".into());
+    }
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg(trimmed);
+    execute_filter_command(cmd, stdin_text, login_path)
+}
+
+struct PrivateFilterDir(PathBuf);
+
+impl Drop for PrivateFilterDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Executes approved saved-filter bytes from a private `0700` snapshot without invoking `/bin/sh`,
+/// eliminating shared-directory TOCTOU substitution (`MAC-FILTER-1`).
+fn run_saved_filter_snapshot(
+    filter_bytes: &[u8],
+    stdin_text: &str,
+    login_path: Option<&str>,
+) -> Result<String, String> {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    let dir_path = std::env::temp_dir().join(format!("tessera-filter-{}", uuid::Uuid::new_v4()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir_path)
+        .map_err(|e| format!("Failed creating private filter temp dir: {e}"))?;
+    let _guard = PrivateFilterDir(dir_path.clone());
+    let exe_path = dir_path.join("filter");
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&exe_path)
+            .map_err(|e| format!("Failed creating filter snapshot: {e}"))?;
+        f.write_all(filter_bytes)
+            .map_err(|e| format!("Failed writing filter snapshot: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed flushing filter snapshot: {e}"))?;
+    }
+    let cmd = Command::new(&exe_path);
+    execute_filter_command(cmd, stdin_text, login_path)
 }
 
 fn copy_or_cut_append(
@@ -1682,16 +1834,47 @@ fn write_rich_pasteboard(rich: &[u8], _plain: &[u8], _as_html: bool, cx: &mut Ap
 }
 
 fn hex_dump_front(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    // 4 MiB of canonical hex output holds at most ~850 KiB of raw bytes; cap input before encoding
+    // so invoking Hex Dump on a multi-hundred-MiB file never stalls the UI or OOMs.
+    const HEX_INPUT_PREFIX_CAP: usize = 1 << 20;
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
         return;
     };
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
+    let buf_len = buffer.read(cx).len();
+    let truncated_input = buf_len > HEX_INPUT_PREFIX_CAP;
+    let slice: String = if truncated_input {
+        let snap = buffer.read(cx).snapshot();
+        let mut out = String::with_capacity(HEX_INPUT_PREFIX_CAP.min(buf_len));
+        for chunk in snap.as_rope().chunks() {
+            let rem = HEX_INPUT_PREFIX_CAP.saturating_sub(out.len());
+            if rem == 0 {
+                break;
+            }
+            if chunk.len() <= rem {
+                out.push_str(chunk);
+            } else {
+                let mut end = rem;
+                while end > 0 && !chunk.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.push_str(&chunk[..end]);
+                break;
+            }
+        }
+        out
+    } else {
+        buffer.read(cx).text()
+    };
     let bytes = if let Some(docs) = crate::documents::global(cx)
-        && let Some((Some(format), _)) = docs.format_of(&buffer, cx)
+        && let Some((Some(mut format), _)) = docs.format_of(&buffer, cx)
     {
-        match doc::encode(&buffer.read(cx).text(), &format) {
+        if truncated_input {
+            format.exceptions.retain(|&(at, _)| at < slice.len());
+        }
+        match doc::encode(&slice, &format) {
             Ok(encoded) => encoded,
             Err(err) => {
                 toast(
@@ -1703,9 +1886,16 @@ fn hex_dump_front(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
             }
         }
     } else {
-        buffer.read(cx).text().into_bytes()
+        slice.into_bytes()
     };
-    let dump = hex_dump(&bytes, 16, HEX_DUMP_LIMIT);
+    let mut dump = hex_dump(&bytes, 16, HEX_DUMP_LIMIT);
+    if truncated_input && !dump.contains("... truncated at ") {
+        let _ = writeln!(
+            dump,
+            "\n... truncated at {} bytes (buffer length {buf_len} bytes) ...",
+            bytes.len()
+        );
+    }
     open_untitled_with_text(workspace, dump, None, true, window, cx);
 }
 
@@ -1760,6 +1950,7 @@ pub(crate) struct PromptArgs<'a> {
     pub(crate) flag1: bool,
     pub(crate) flag2: bool,
     pub(crate) mode_idx: usize,
+    pub(crate) saved_filter: Option<&'a OsStr>,
 }
 
 /// Applies parameterized prompt actions invoked from [`crate::tessera_modals::ToolPromptModal`].
@@ -1777,13 +1968,19 @@ pub(crate) fn apply_prompt_tool(
         flag1,
         flag2,
         mode_idx,
+        saved_filter,
     } = args;
     use crate::tessera_modals::ToolKind;
     match kind {
         ToolKind::UnixFilter { from_clipboard } => {
-            if arg1.trim().is_empty() {
-                return Err("Enter a Unix filter command".into());
-            }
+            let saved_bytes = if let Some(name) = saved_filter {
+                Some(read_verified_saved_filter(name, cx)?)
+            } else {
+                if arg1.trim().is_empty() {
+                    return Err("Enter a Unix filter command".into());
+                }
+                None
+            };
             let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
                 return Err("No active editor".into());
             };
@@ -1845,7 +2042,11 @@ pub(crate) fn apply_prompt_tool(
                 .await;
                 let result = bg
                     .spawn(async move {
-                        run_unix_filter_command_with_path(&cmd, &input, login_path.as_deref())
+                        if let Some(bytes) = saved_bytes {
+                            run_saved_filter_snapshot(&bytes, &input, login_path.as_deref())
+                        } else {
+                            run_unix_filter_command_with_path(&cmd, &input, login_path.as_deref())
+                        }
                     })
                     .await;
                 let _ = workspace.update_in(cx, |workspace, _window, cx| match result {
@@ -1896,7 +2097,7 @@ pub(crate) fn apply_prompt_tool(
             Ok(())
         }
         ToolKind::ProcessLines => {
-            if arg1.is_empty() {
+            if arg1.trim().is_empty() {
                 return Err("Enter a search query first".into());
             }
             let mode = match mode_idx {
