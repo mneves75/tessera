@@ -524,13 +524,22 @@ async fn close(
 pub(crate) type Tab = (Entity<Pane>, Box<dyn ItemHandle>);
 
 /// Approval captured for a document as [`ask_each`] passes it; verified atomically right before
-/// [`remove`] so post-prompt edits can never be silently discarded.
+/// [`remove`] so post-prompt edits or format changes can never be silently discarded.
 #[derive(Clone)]
 enum Approval {
     /// Clean when inspected or saved clean; must still have `!has_unsaved_edits()` at removal.
     CleanOrSaved,
-    /// Explicitly discarded at this exact snapshot version.
-    Discarded { snapshot: Option<BufferSnapshot> },
+    /// Explicitly discarded at this exact snapshot version and format.
+    Discarded {
+        snapshot: Option<BufferSnapshot>,
+        format: Option<npp_core::doc::Format>,
+    },
+}
+
+fn current_format(buffer: &Entity<Buffer>, cx: &App) -> Option<npp_core::doc::Format> {
+    crate::documents::global(cx)
+        .and_then(|documents| documents.format_of(buffer, cx))
+        .and_then(|(format, _)| format)
 }
 
 /// The answers so far of one question sequence (`noSaveToAll`, `saveToAll`), and the tabs whose
@@ -621,18 +630,19 @@ async fn ask_each(
             }
             Answer::No | Answer::NoToAll => {
                 asking.no_save_to_all |= answer == Answer::NoToAll;
-                let (doc, buffer, snapshot) = cx.update(|_, cx| {
+                let (doc, buffer, snapshot, format) = cx.update(|_, cx| {
                     let doc = document(item.as_ref(), cx);
                     let buffer = item_buffer(item.as_ref(), cx);
                     let snapshot = buffer.as_ref().map(|buf| buf.read(cx).text_snapshot());
-                    (doc, buffer, snapshot)
+                    let format = buffer.as_ref().and_then(|buf| current_format(buf, cx));
+                    (doc, buffer, snapshot, format)
                 })?;
                 if let Some(buffer) = buffer {
                     asking.discarded.push(buffer);
                 }
                 asking
                     .approvals
-                    .insert(doc, Approval::Discarded { snapshot });
+                    .insert(doc, Approval::Discarded { snapshot, format });
                 answered.push((pane, item));
             }
             Answer::Cancel => return Ok((answered, false)),
@@ -692,9 +702,12 @@ fn stale_tabs(
         }
         let approved = matches!(
             approvals.get(&doc),
-            Some(Approval::Discarded { snapshot })
+            Some(Approval::Discarded { snapshot, format })
                 if match (item_buffer(item.as_ref(), cx), snapshot) {
-                    (Some(buffer), Some(snap)) => *snap.version() == buffer.read(cx).version(),
+                    (Some(buffer), Some(snap)) => {
+                        *snap.version() == buffer.read(cx).version()
+                            && current_format(&buffer, cx) == *format
+                    }
                     (None, None) => true,
                     _ => false,
                 }

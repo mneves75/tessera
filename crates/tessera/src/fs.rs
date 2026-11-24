@@ -921,7 +921,7 @@ enum ReadDoor {
     /// `open_sync`: text reads only, always decoded.
     Open(Option<CodePage>),
     /// `load_bytes`: reloads and images, decoded only for a path a document claims.
-    Load,
+    Load(Option<crate::documents::ReloadClaim>),
 }
 
 impl TesseraFs {
@@ -1030,9 +1030,9 @@ impl TesseraFs {
         smol::unblock(move || {
             door_lock.read(&target, door, |bytes, binding| match door {
                 ReadDoor::Open(_) => door_lock.documents.open(&target, &bytes, binding),
-                ReadDoor::Load => {
+                ReadDoor::Load(claim) => {
                     let (decoded, unclaimed) =
-                        door_lock.documents.reload(&target, bytes, binding)?;
+                        door_lock.documents.reload(&target, bytes, binding, claim)?;
                     if let Some(binding) = unclaimed {
                         door_lock.raw_bindings().insert(target.clone(), binding);
                     }
@@ -1129,13 +1129,13 @@ impl Door {
                     HUGE_UNAPPROVED_LIMIT
                 }
             }
-            ReadDoor::Load => FILE_SIZE_MAX,
+            ReadDoor::Load(_) => FILE_SIZE_MAX,
         };
         let (bytes, binding) = match read_bound_at_most(path, limit) {
             Ok(read) => read,
             Err(error) => {
-                if let ReadDoor::Load = source {
-                    self.documents.read_failed(path);
+                if let ReadDoor::Load(claim) = source {
+                    self.documents.read_failed(path, claim);
                 }
                 return Err(error);
             }
@@ -1511,7 +1511,8 @@ impl Fs for TesseraFs {
     }
 
     async fn load_bytes(&self, path: &Path) -> Result<Vec<u8>> {
-        self.read_bytes(path, ReadDoor::Load).await
+        let claim = self.door.documents.claim_reload(path);
+        self.read_bytes(path, ReadDoor::Load(claim)).await
     }
 
     async fn create_dir(&self, path: &Path) -> Result<()> {

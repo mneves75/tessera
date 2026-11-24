@@ -168,6 +168,30 @@ class VendorZedTest(unittest.TestCase):
         self.assertIn('    "workspace/test-support",\n', text)
         self.assertIn('edition = "2024"\n', text)
 
+    def test_a_new_file_patch_requires_a_ledger_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            patches_dir = root / "patches"
+            patches_dir.mkdir()
+            (patches_dir / "editor.patch").write_text(
+                "--- /dev/null\n+++ b/src/brand_new.rs\n@@ -0,0 +1 @@\n+// added\n",
+                encoding="utf-8",
+            )
+            ledger = root / "ledger.csv"
+            ledger.write_text(
+                "tessera_path,upstream_path,reason\n"
+                "vendor/zed/editor,zed:crates/editor/src/existing.rs@v1.28.1,existing\n",
+                encoding="utf-8",
+            )
+            import contextlib
+            import io
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+                vendor_zed.check_portability_ledger(ledger, patches_dir)
+            self.assertEqual(raised.exception.code, 1)
+            self.assertIn("vendor/zed/editor/src/brand_new.rs", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -207,8 +207,8 @@ impl Drop for FontPanel {
                 self.manager.setTarget(self.previous_target.as_deref());
                 self.manager.setAction(self.previous_action);
             }
+            self.panel.orderOut(None);
         }
-        self.panel.orderOut(None);
     }
 }
 

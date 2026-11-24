@@ -974,33 +974,70 @@ fn open_backup_folder(
     }
 }
 
-/// Backs up an already-validated open source file into `destination` without following symlinks.
-fn write_backup_from_open(
+/// A published backup that keeps its staging directory alive until the document swap finishes,
+/// so an existing backup replaced by `RENAME_SWAP` can be restored if the document swap fails.
+struct BackupCommit<'b> {
+    folder: &'b OpenedFolder,
+    name: CString,
+    published_identity: NodeIdentity,
+    stage: Option<Stage<'b>>,
+    replaced_identity: Option<NodeIdentity>,
+}
+
+impl BackupCommit<'_> {
+    fn restore(mut self) {
+        let Some(mut stage) = self.stage.take() else {
+            return;
+        };
+        if let Some(replaced) = self.replaced_identity {
+            // Only restore if the backup path still holds the exact file we just published.
+            if identity_at(self.folder.fd.raw(), &self.name) == Some(self.published_identity)
+                && sys::renameatx(
+                    stage.fd.raw(),
+                    c"doc",
+                    self.folder.fd.raw(),
+                    &self.name,
+                    libc::RENAME_SWAP,
+                ) == 0
+                && identity_at(self.folder.fd.raw(), &self.name) == Some(replaced)
+            {
+                stage.removable = Some(self.published_identity);
+            }
+        }
+    }
+}
+
+/// Backs up an already-validated open source file into an already-opened `backup_folder` without
+/// following symlinks.
+fn write_backup_from_open<'b>(
     source_path: &Path,
-    source_folder: &OpenedFolder,
     source_fd: &Fd,
     source_info: &libc::stat,
-    destination: &BackupDestination,
+    backup_folder: &'b OpenedFolder,
+    target_path: &Path,
     read_limit: u64,
     check_target: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), SaveError> {
-    let (backup_folder, target_path) = open_backup_folder(source_folder, destination)?;
-    if let Err(reason) = check_target(&target_path) {
-        return Err(write_failed_because(&target_path, &reason));
+) -> Result<BackupCommit<'b>, SaveError> {
+    if let Err(reason) = check_target(target_path) {
+        return Err(write_failed_because(target_path, &reason));
     }
     let c_name = sys::c_bytes(backup_folder.name.as_bytes())
-        .map_err(|code| write_failed(&target_path, code))?;
+        .map_err(|code| write_failed(target_path, code))?;
     let binding = match sys::lstat_at(backup_folder.fd.raw(), &c_name) {
         Err(libc::ENOENT) => FileBinding::Absent {
             folder: Some(backup_folder.identity),
             previous: None,
         },
-        Err(code) => return Err(write_failed(&target_path, code)),
+        Err(code) => return Err(write_failed(target_path, code)),
         Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFLNK => {
-            return Err(SaveError::ThroughLink { path: target_path });
+            return Err(SaveError::ThroughLink {
+                path: target_path.to_path_buf(),
+            });
         }
         Ok(info) if info.st_mode & libc::S_IFMT != libc::S_IFREG => {
-            return Err(SaveError::NotWritable { path: target_path });
+            return Err(SaveError::NotWritable {
+                path: target_path.to_path_buf(),
+            });
         }
         Ok(info) => FileBinding::File {
             folder: backup_folder.identity,
@@ -1011,22 +1048,46 @@ fn write_backup_from_open(
         },
     };
     let backup_bytes = read_open_regular(source_fd, source_info, source_path, read_limit)?;
-    write_into(
-        &target_path,
-        &backup_folder,
+    let mut seams = Seams::default();
+    let validated = validate_write_target(
+        target_path,
+        backup_folder,
+        &backup_bytes,
+        &binding,
+        None,
+        &mut seams,
+    )?;
+    let staged = stage_write(
+        target_path,
+        backup_folder,
         &backup_bytes,
         &binding,
         Some(source_fd),
         None,
-        &mut Seams::default(),
-    )
-    .map(drop)
+        validated,
+        &mut seams,
+    )?;
+    let (published, stage, replaced_identity) =
+        swap_staged(target_path, backup_folder, None, staged, &mut seams)?;
+    let published_identity = match published {
+        FileBinding::File { file, .. } => file,
+        FileBinding::Absent { .. } | FileBinding::Unknown => {
+            unreachable!("backup publication always yields a file")
+        }
+    };
+    Ok(BackupCommit {
+        folder: backup_folder,
+        name: c_name,
+        published_identity,
+        stage,
+        replaced_identity,
+    })
 }
 
-/// Validates `path` against `binding`, `revision`, writability, and free space, writes the
-/// optional symlink-safe backup from the verified open source descriptor, and atomically writes
-/// `bytes`. If `backup` fails, `path` is left untouched and [`WriteWithBackupError::Backup`] is
-/// returned; if `path` validation fails, `backup` is never written.
+/// Validates `path` against `binding`, `revision`, writability, and free space, stages `bytes`
+/// first so staging failures never disturb an existing backup, publishes the optional
+/// symlink-safe backup from the verified open source descriptor, and atomically swaps `bytes`
+/// into place (restoring a replaced backup if the document swap fails).
 #[allow(clippy::too_many_arguments)]
 pub fn write_atomically_with_backup(
     path: &Path,
@@ -1050,22 +1111,44 @@ pub fn write_atomically_with_backup(
     })?;
     let validated = validate_write_target(path, &folder, bytes, binding, revision, &mut seams)
         .map_err(WriteWithBackupError::Save)?;
-    if let (Some(destination), Some((source_fd, source_info))) = (backup, &validated.original) {
-        write_backup_from_open(
-            path,
-            &folder,
-            source_fd,
-            source_info,
-            destination,
-            backup_read_limit,
-            check_backup_target,
-        )
-        .map_err(WriteWithBackupError::Backup)?;
-    }
-    stage_and_swap(
+    // Stage the document completely before touching any existing backup.
+    let staged = stage_write(
         path, &folder, bytes, binding, None, revision, validated, &mut seams,
     )
-    .map_err(WriteWithBackupError::Save)
+    .map_err(WriteWithBackupError::Save)?;
+    let backup_target = if let (Some(destination), Some(_)) = (backup, &staged.original) {
+        Some(open_backup_folder(&folder, destination).map_err(WriteWithBackupError::Backup)?)
+    } else {
+        None
+    };
+    let backup_commit =
+        if let (Some((backup_folder, target_path)), Some((source_fd, source_info))) =
+            (&backup_target, &staged.original)
+        {
+            Some(
+                write_backup_from_open(
+                    path,
+                    source_fd,
+                    source_info,
+                    backup_folder,
+                    target_path,
+                    backup_read_limit,
+                    check_backup_target,
+                )
+                .map_err(WriteWithBackupError::Backup)?,
+            )
+        } else {
+            None
+        };
+    match swap_staged(path, &folder, revision, staged, &mut seams) {
+        Ok((written, _stage, _replaced)) => Ok(written),
+        Err(error) => {
+            if let Some(commit) = backup_commit {
+                commit.restore();
+            }
+            Err(WriteWithBackupError::Save(error))
+        }
+    }
 }
 
 /// FILE-BACKUP-1's copy: the file at `source`, read bound as [`read_bound`] reads it, written to
@@ -1289,6 +1372,18 @@ fn write_into(
     )
 }
 
+struct StagedWrite<'f> {
+    name: CString,
+    original: Option<(Fd, libc::stat)>,
+    expected: Option<NodeIdentity>,
+    ignores_ownership: bool,
+    stage_name: String,
+    stage: Stage<'f>,
+    staged: Fd,
+    written: NodeIdentity,
+    written_revision: FileRevision,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stage_and_swap(
     path: &Path,
@@ -1300,14 +1395,29 @@ fn stage_and_swap(
     validated: ValidatedTarget,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
+    let staged = stage_write(
+        path, folder, bytes, binding, like, revision, validated, seams,
+    )?;
+    let (written, _stage, _replaced) = swap_staged(path, folder, revision, staged, seams)?;
+    Ok(written)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_write<'f>(
+    path: &Path,
+    folder: &'f OpenedFolder,
+    bytes: &[u8],
+    binding: &FileBinding,
+    like: Option<&Fd>,
+    revision: Option<FileRevision>,
+    validated: ValidatedTarget,
+    seams: &mut Seams<'_>,
+) -> Result<StagedWrite<'f>, SaveError> {
     let ValidatedTarget {
         name,
         original,
         expected,
     } = validated;
-    let changed = || SaveError::FileChangedOnDisk {
-        path: path.to_path_buf(),
-    };
     let modified = || SaveError::FileModifiedOnDisk {
         path: path.to_path_buf(),
     };
@@ -1376,9 +1486,6 @@ fn stage_and_swap(
         // `fchmod` takes no pointer.
         check(unsafe { libc::fchmod(staged.raw(), previous.mode & 0o700) }).map_err(failure)?;
     }
-
-    let doc = c"doc";
-    let stage_fd = stage.fd.raw();
     // Detect an in-place change while staging. The swap checks the entry again after moving it.
     if let Some(revision) = revision
         && let Some((descriptor, _)) = &original
@@ -1388,6 +1495,47 @@ fn stage_and_swap(
     }
     // A later edit to the published entry must not advance the saved revision.
     let written_revision = FileRevision::of(&sys::fstat(staged.raw()).map_err(failure)?);
+    Ok(StagedWrite {
+        name,
+        original,
+        expected,
+        ignores_ownership,
+        stage_name,
+        stage,
+        staged,
+        written,
+        written_revision,
+    })
+}
+
+fn swap_staged<'f>(
+    path: &Path,
+    folder: &'f OpenedFolder,
+    revision: Option<FileRevision>,
+    staged_write: StagedWrite<'f>,
+    seams: &mut Seams<'_>,
+) -> Result<(FileBinding, Option<Stage<'f>>, Option<NodeIdentity>), SaveError> {
+    let StagedWrite {
+        name,
+        original: _,
+        expected,
+        ignores_ownership,
+        stage_name,
+        mut stage,
+        staged,
+        written,
+        written_revision,
+    } = staged_write;
+    let changed = || SaveError::FileChangedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let modified = || SaveError::FileModifiedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let failure = |code| write_failed(path, code);
+
+    let doc = c"doc";
+    let stage_fd = stage.fd.raw();
     // The swap step's errno: the hook's stand-in when it returns one, the system call's otherwise;
     // ENOTSUP, without the call, on a volume that ignores ownership.
     let rename = |flags: libc::c_uint, seams: &mut Seams<'_>| -> c_int {
@@ -1418,6 +1566,7 @@ fn stage_and_swap(
             .map_err(failure)
     };
 
+    let mut swapped_old = None;
     if let Some(expected) = expected {
         match rename(libc::RENAME_SWAP, seams) {
             0 => {
@@ -1445,6 +1594,7 @@ fn stage_and_swap(
                     });
                 }
                 stage.removable = Some(expected);
+                swapped_old = Some(expected);
             }
             libc::ENOTSUP => checked_rename()?,
             code => return Err(failure(code)),
@@ -1459,13 +1609,14 @@ fn stage_and_swap(
     }
     seams.at(Step::Written).map_err(failure)?;
     let published = sys::fstat(staged.raw()).map_err(failure)?;
-    Ok(FileBinding::File {
+    let binding = FileBinding::File {
         folder: folder.identity,
         file: NodeIdentity::of(&published),
         name: folder.name.clone(),
         permissions: FilePermissions::of(&published),
         revision: written_revision,
-    })
+    };
+    Ok((binding, Some(stage), swapped_old))
 }
 
 /// A folder resolved once and opened: its descriptor (search only, so a folder that can be searched
@@ -2613,5 +2764,52 @@ mod regression_tests {
             WriteWithBackupError::Backup(SaveError::NotReadable { .. })
         ));
         assert_eq!(std::fs::read(&file).expect("file untouched"), b"0123456789");
+    }
+
+    #[test]
+    fn write_atomically_with_backup_preserves_previous_backup_when_doc_staging_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("real");
+        let doc_dir = root.join("docdir");
+        let bak_dir = root.join("bakdir");
+        std::fs::create_dir(&doc_dir).expect("doc_dir");
+        std::fs::create_dir(&bak_dir).expect("bak_dir");
+        let file = doc_dir.join("doc.txt");
+        let bak = bak_dir.join("doc.txt.bak");
+        std::fs::write(&file, b"current").expect("seed doc");
+        std::fs::write(&bak, b"precious-old-backup").expect("seed bak");
+        let (_, binding) = read_bound(&file).expect("read");
+
+        // Make the document directory read-only so staging a new file there fails, while the
+        // file itself and the custom backup directory remain writable.
+        std::fs::set_permissions(&doc_dir, std::fs::Permissions::from_mode(0o555))
+            .expect("chmod 555");
+        let result = write_atomically_with_backup(
+            &file,
+            b"new-bytes",
+            &binding,
+            None,
+            Some(&BackupDestination::Custom {
+                dir: bak_dir.clone(),
+                name: OsString::from("doc.txt.bak"),
+            }),
+            1 << 20,
+            |_| Ok(()),
+        );
+        // Restore write permission before assertions so TempDir cleanup succeeds even on panic.
+        std::fs::set_permissions(&doc_dir, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+        assert!(
+            matches!(result, Err(WriteWithBackupError::Save(_))),
+            "unwritable doc_dir must fail Save during staging: {result:?}"
+        );
+        assert_eq!(
+            std::fs::read(&bak).expect("bak preserved"),
+            b"precious-old-backup",
+            "failed document staging must never destroy the previous backup"
+        );
+        assert_eq!(std::fs::read(&file).expect("doc preserved"), b"current");
     }
 }

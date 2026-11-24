@@ -42,6 +42,18 @@ struct Target {
     whole_document: bool,
 }
 
+struct PendingProposal {
+    proposal: crate::agent::Proposal,
+    expanded: bool,
+}
+
+impl PendingProposal {
+    fn is_truncated(&self) -> bool {
+        self.proposal.edit.old_text.chars().count() > MAX_DIFF_PREVIEW_CHARS
+            || self.proposal.edit.new_text.chars().count() > MAX_DIFF_PREVIEW_CHARS
+    }
+}
+
 pub struct AiPanel {
     workspace: WeakEntity<Workspace>,
     instruction: Entity<Editor>,
@@ -60,7 +72,7 @@ pub struct AiPanel {
     client_agent: bool,
     /// The mode of the request pi is answering; tool calls are refused unless it is on.
     request_agent: bool,
-    proposals: Vec<crate::agent::Proposal>,
+    proposals: Vec<PendingProposal>,
     position: DockPosition,
     /// The first request's wait for the login shell; dropping it cancels that request.
     starting: Option<Task<()>>,
@@ -405,11 +417,14 @@ impl AiPanel {
                     )
                 } else {
                     let buffer: &Entity<language::Buffer> = &buffers[edit.document];
-                    self.proposals.push(crate::agent::Proposal {
-                        name: documents[edit.document].name.clone(),
-                        based_on: buffer.read(cx).snapshot(),
-                        buffer: buffer.downgrade(),
-                        edit,
+                    self.proposals.push(PendingProposal {
+                        proposal: crate::agent::Proposal {
+                            name: documents[edit.document].name.clone(),
+                            based_on: buffer.read(cx).snapshot(),
+                            buffer: buffer.downgrade(),
+                            edit,
+                        },
+                        expanded: false,
                     });
                     "The proposal is shown to the user, who applies or rejects it.".into()
                 }
@@ -427,8 +442,8 @@ impl AiPanel {
         if at >= self.proposals.len() {
             return;
         }
-        let proposal = self.proposals.remove(at);
-        if let Err(error) = crate::agent::apply(&proposal, cx) {
+        let pending = self.proposals.remove(at);
+        if let Err(error) = crate::agent::apply(&pending.proposal, cx) {
             self.status = Some(format!("The edit was not applied: {error}"));
         }
         cx.notify();
@@ -651,35 +666,74 @@ impl Render for AiPanel {
                         .color(Color::Warning),
                 )
             })
-            .children(self.proposals.iter().enumerate().map(|(at, proposal)| {
+            .children(self.proposals.iter().enumerate().map(|(at, pending)| {
+                let proposal = &pending.proposal;
+                let truncated = pending.is_truncated();
+                let show_full = !truncated || pending.expanded;
+                let old_text = if show_full {
+                    proposal.edit.old_text.clone()
+                } else {
+                    preview_snippet(&proposal.edit.old_text, MAX_DIFF_PREVIEW_CHARS)
+                };
+                let new_text = if show_full {
+                    proposal.edit.new_text.clone()
+                } else {
+                    preview_snippet(&proposal.edit.new_text, MAX_DIFF_PREVIEW_CHARS)
+                };
+                let diff_body = v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new(format!("- {old_text}"))
+                            .size(LabelSize::Small)
+                            .color(Color::Deleted),
+                    )
+                    .child(
+                        Label::new(format!("+ {new_text}"))
+                            .size(LabelSize::Small)
+                            .color(Color::Created),
+                    );
+                let diff_view = if truncated && pending.expanded {
+                    div()
+                        .id(("ai-proposal-diff", at))
+                        .max_h(px(260.))
+                        .overflow_y_scroll()
+                        .child(diff_body)
+                        .into_any_element()
+                } else {
+                    diff_body.into_any_element()
+                };
                 v_flex()
                     .gap_1()
                     .child(
                         Label::new(format!("Proposed edit in {}", proposal.name))
                             .size(LabelSize::Small),
                     )
-                    .child(
-                        Label::new(format!(
-                            "- {}",
-                            preview_snippet(&proposal.edit.old_text, MAX_DIFF_PREVIEW_CHARS)
-                        ))
-                        .size(LabelSize::Small)
-                        .color(Color::Deleted),
-                    )
-                    .child(
-                        Label::new(format!(
-                            "+ {}",
-                            preview_snippet(&proposal.edit.new_text, MAX_DIFF_PREVIEW_CHARS)
-                        ))
-                        .size(LabelSize::Small)
-                        .color(Color::Created),
-                    )
+                    .child(diff_view)
                     .child(
                         h_flex()
                             .gap_1()
-                            .child(Button::new(("ai-apply", at), "Apply").on_click(
-                                cx.listener(move |panel, _, _, cx| panel.apply_proposal(at, cx)),
-                            ))
+                            .when(show_full, |this| {
+                                this.child(Button::new(("ai-apply", at), "Apply").on_click(
+                                    cx.listener(move |panel, _, _, cx| {
+                                        panel.apply_proposal(at, cx)
+                                    }),
+                                ))
+                            })
+                            .when(truncated, |this| {
+                                let label = if pending.expanded {
+                                    "Hide full diff"
+                                } else {
+                                    "Review full diff"
+                                };
+                                this.child(Button::new(("ai-expand", at), label).on_click(
+                                    cx.listener(move |panel, _, _, cx| {
+                                        if let Some(item) = panel.proposals.get_mut(at) {
+                                            item.expanded = !item.expanded;
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
                             .child(
                                 Button::new(("ai-reject", at), "Reject").on_click(cx.listener(
                                     move |panel, _, _, cx| {

@@ -330,6 +330,9 @@ pub struct Ticket {
     unmade: Option<Unmade>,
     /// Format/EOL change to commit only once `door.write` lands on disk.
     pending: Option<PendingFormat>,
+    /// Live format epoch when the ticket was prepared; prevents a delayed write from overwriting
+    /// a newer user encoding/EOL change made while the save was in flight.
+    format_epoch: u64,
     /// Set once the save failed or was dropped (`SaveClaim`): its write must claim nothing.
     abandoned: Arc<AtomicBool>,
     #[cfg(test)]
@@ -501,6 +504,8 @@ struct Document {
     content_named: bool,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
     format: Option<Format>,
+    /// Incremented whenever the live format, EOL conversions, or line-ending exceptions change.
+    format_epoch: u64,
     /// The breaks that differ from the EOL mode, each anchored to its `\n`, so edits elsewhere move
     /// them, deleting the break drops it and undoing the deletion brings it back.
     exceptions: Vec<(Anchor, Eol)>,
@@ -837,8 +842,18 @@ impl std::fmt::Display for Refusal {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReloadKind {
+    Forced(LoadOptions),
     Armed,
     Watched,
+}
+
+/// Request-bound reload authorization captured on the calling thread before a blocking read runs,
+/// so concurrent twin-window reads cannot steal each other's forced/armed/watched authorization
+/// regardless of worker completion order.
+#[derive(Clone, Copy)]
+pub struct ReloadClaim {
+    buffer: EntityId,
+    kind: ReloadKind,
 }
 
 #[derive(Default)]
@@ -1116,11 +1131,34 @@ impl Documents {
     ///
     /// The read's `binding` waits with the decoded read for the buffer to adopt it
     /// ([`Documents::adopt`]); it comes back when no document claims the path.
+    /// Claims the oldest pending reload authorization for `path` on the initiating thread before
+    /// spawning blocking disk I/O.
+    pub fn claim_reload(&self, path: &Path) -> Option<ReloadClaim> {
+        let mut state = self.lock();
+        let pos = state.reload_triggers.iter().position(|(id, _)| {
+            state
+                .documents
+                .get(id)
+                .is_some_and(|document| document.path.as_deref() == Some(path))
+        })?;
+        let (buffer, kind) = state
+            .reload_triggers
+            .remove(pos)
+            .expect("position is in range");
+        if matches!(kind, ReloadKind::Forced(_))
+            && let Some(document) = state.documents.get_mut(&buffer)
+        {
+            document.forced = None;
+        }
+        Some(ReloadClaim { buffer, kind })
+    }
+
     pub fn reload(
         &self,
         path: &Path,
         bytes: Vec<u8>,
         binding: FileBinding,
+        claim: Option<ReloadClaim>,
     ) -> anyhow::Result<(Vec<u8>, Option<FileBinding>)> {
         let mut state = self.lock();
         let mut twins: Vec<EntityId> = state
@@ -1158,22 +1196,31 @@ impl Documents {
                 .filter(|written| written.bytes == bytes_id)
                 .map(|written| written.format.clone())
         };
-        // Inspect ALL twin documents matching `path` deterministically:
-        // 1. Prefer an entry with `forced.is_some()` (Encoding > Character sets).
-        // 2. Otherwise honor the oldest pending reload trigger for `path`, isolating armed
-        //    reloads from unarmed watched reloads across twin windows.
-        // 3. Fallback deterministically across twins (armed before watched before plain).
-        let (buffer, options, kept, refused, exclusive) = if let Some(forced_id) = twins
-            .iter()
-            .copied()
-            .find(|id| state.documents.get(id).is_some_and(|d| d.forced.is_some()))
-        {
-            let forced = state
-                .documents
-                .get_mut(&forced_id)
-                .and_then(|document| document.forced.take())
-                .expect("forced was checked");
-            (forced_id, forced, None, false, true)
+        let claim = claim.filter(|claim| twins.contains(&claim.buffer));
+        let (buffer, options, kept, refused, exclusive) = if let Some(claim) = claim {
+            let has_more_watched = state.reload_triggers.iter().any(|&(other, other_kind)| {
+                other == claim.buffer && other_kind == ReloadKind::Watched
+            });
+            let document = state.documents.get_mut(&claim.buffer).expect("twin exists");
+            match claim.kind {
+                ReloadKind::Forced(forced) => (claim.buffer, forced, None, false, true),
+                ReloadKind::Armed => {
+                    let watched = std::mem::take(&mut document.watched);
+                    let kept = kept_for(document, watched);
+                    let options = options_for(document);
+                    (claim.buffer, options, kept, false, true)
+                }
+                ReloadKind::Watched => {
+                    let armed = document.armed;
+                    let kept = kept_for(document, true);
+                    if !has_more_watched {
+                        document.watched = false;
+                    }
+                    let refused = !armed && !tessera_wrote;
+                    let options = options_for(document);
+                    (claim.buffer, options, kept, refused, true)
+                }
+            }
         } else if let Some(pos) = state
             .reload_triggers
             .iter()
@@ -1189,6 +1236,10 @@ impl Documents {
                 .any(|&(other, other_kind)| other == id && other_kind == ReloadKind::Watched);
             let document = state.documents.get_mut(&id).expect("twin exists");
             match kind {
+                ReloadKind::Forced(forced) => {
+                    document.forced = None;
+                    (id, forced, None, false, true)
+                }
                 ReloadKind::Armed => {
                     let watched = std::mem::take(&mut document.watched);
                     let kept = kept_for(document, watched);
@@ -1206,6 +1257,17 @@ impl Documents {
                     (id, options, kept, refused, true)
                 }
             }
+        } else if let Some(forced_id) = twins
+            .iter()
+            .copied()
+            .find(|id| state.documents.get(id).is_some_and(|d| d.forced.is_some()))
+        {
+            let forced = state
+                .documents
+                .get_mut(&forced_id)
+                .and_then(|document| document.forced.take())
+                .expect("forced was checked");
+            (forced_id, forced, None, false, true)
         } else if let Some(armed_id) = twins
             .iter()
             .copied()
@@ -1494,6 +1556,7 @@ impl Documents {
             pending.as_ref(),
         )?;
         let from = document.path.clone();
+        let format_epoch = document.format_epoch;
         let save = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
         if let Some(document) = state.documents.get_mut(&id) {
             document.pending_utf8 = None;
@@ -1521,6 +1584,7 @@ impl Documents {
             revision_check,
             unmade,
             pending,
+            format_epoch,
             abandoned: Arc::default(),
             #[cfg(test)]
             seq: self.1.next(),
@@ -1586,7 +1650,9 @@ impl Documents {
         let current = document.path.as_deref() == Some(ticket.path.as_path())
             || ticket.save_as && document.path == ticket.from;
         if current {
-            if let Some(pending) = &ticket.pending {
+            if document.format_epoch == ticket.format_epoch
+                && let Some(pending) = &ticket.pending
+            {
                 if let Some((mode, code_page, empty_undo)) = pending.encoding {
                     if let Some(format) = document.format.as_mut() {
                         format.mode = mode;
@@ -1603,6 +1669,7 @@ impl Documents {
                     document.exceptions.clear();
                     document.conversions.clear();
                 }
+                document.format_epoch = document.format_epoch.wrapping_add(1);
             }
             document.written = Some(Wrote {
                 path: ticket.path.clone(),
@@ -2076,6 +2143,7 @@ impl Documents {
                 placeholder: None,
                 content_named: false,
                 format,
+                format_epoch: 0,
                 exceptions,
                 read_only,
                 snapshots: VecDeque::from([snapshot]),
@@ -2228,6 +2296,7 @@ impl Documents {
                     eol,
                     exceptions: Vec::new(),
                 }),
+                format_epoch: 0,
                 exceptions: Vec::new(),
                 read_only: None,
                 base: (!snapshot.is_empty()).then(|| snapshot.anchor_after(0)),
@@ -2403,6 +2472,7 @@ impl Documents {
             exceptions: Vec::new(),
             ..format
         });
+        document.format_epoch = document.format_epoch.wrapping_add(1);
         drop(state);
         // The same text in another format is still a change to save.
         if !buffer.read(cx).has_unsaved_edits() {
@@ -2538,6 +2608,7 @@ impl Documents {
                     overrides: document.exceptions.len(),
                     replaced: None,
                 });
+                document.format_epoch = document.format_epoch.wrapping_add(1);
             }
             drop(state);
             buffer.update(cx, |_, cx| cx.notify());
@@ -2550,6 +2621,7 @@ impl Documents {
                 overrides: document.exceptions.len(),
                 replaced: None,
             });
+            document.format_epoch = document.format_epoch.wrapping_add(1);
             drop(state);
             buffer.update(cx, |_, cx| cx.notify());
             return;
@@ -2563,6 +2635,7 @@ impl Documents {
             overrides: document.exceptions.len(),
             replaced: Some(snapshot.anchor_after(marker.0)),
         });
+        document.format_epoch = document.format_epoch.wrapping_add(1);
         drop(state);
         apply_marker(buffer, marker, cx);
     }
@@ -2578,13 +2651,12 @@ impl Documents {
     ) {
         if change == Change::Quiet {
             let mut state = self.lock();
-            if let Some(format) = state
-                .documents
-                .get_mut(&buffer.entity_id())
-                .and_then(|document| document.format.as_mut())
+            if let Some(document) = state.documents.get_mut(&buffer.entity_id())
+                && let Some(format) = document.format.as_mut()
             {
                 format.mode = mode;
                 format.code_page = code_page;
+                document.format_epoch = document.format_epoch.wrapping_add(1);
             }
             drop(state);
             buffer.update(cx, |_, cx| cx.notify());
@@ -2602,6 +2674,7 @@ impl Documents {
         };
         format.mode = mode;
         format.code_page = code_page;
+        document.format_epoch = document.format_epoch.wrapping_add(1);
         drop(state);
         self.mark_unsaved(buffer, cx);
         if change == Change::UnsavedEmptyingUndo {
@@ -2670,8 +2743,18 @@ impl Documents {
     }
 
     /// A read of `path` through `load_bytes` failed: the reload it served is over.
-    pub fn read_failed(&self, path: &Path) {
+    pub fn read_failed(&self, path: &Path, claim: Option<ReloadClaim>) {
         let mut state = self.lock();
+        if let Some(claim) = claim {
+            let has_more_watched = state
+                .reload_triggers
+                .iter()
+                .any(|&(other, kind)| other == claim.buffer && kind == ReloadKind::Watched);
+            if !has_more_watched && let Some(document) = state.documents.get_mut(&claim.buffer) {
+                document.watched = false;
+            }
+            return;
+        }
         if let Some(pos) = state.reload_triggers.iter().position(|(id, _)| {
             state
                 .documents
@@ -2713,13 +2796,21 @@ impl Documents {
     /// Encode in with a code page reload with uchardet off, `NppCommands.cpp:3083-3085`, `3196-3198`).
     fn force_next_reload(&self, buffer: EntityId, options: Option<LoadOptions>) -> bool {
         let mut state = self.lock();
-        match state.documents.get_mut(&buffer) {
-            Some(document) => {
-                document.forced = options;
-                true
-            }
-            None => false,
+        if !state.documents.contains_key(&buffer) {
+            return false;
         }
+        state
+            .reload_triggers
+            .retain(|&(id, kind)| !(id == buffer && matches!(kind, ReloadKind::Forced(_))));
+        if let Some(options) = options {
+            state
+                .reload_triggers
+                .push_back((buffer, ReloadKind::Forced(options)));
+        }
+        if let Some(document) = state.documents.get_mut(&buffer) {
+            document.forced = options;
+        }
+        true
     }
 
     fn save_revision(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<SaveRevision> {
@@ -2907,6 +2998,7 @@ impl Documents {
                     .into_iter()
                     .map(|(at, eol)| (snapshot.anchor_after(at), eol)),
             );
+            document.format_epoch = document.format_epoch.wrapping_add(1);
         }
         Ok(())
     }
@@ -8138,48 +8230,91 @@ mod tests {
         let id2 = b2.entity_id();
         let (_, binding) = safe_save::read_bound(&path).expect("binding");
 
-        // 1. Forced encoding reload on one twin must always pick that twin's forced options,
-        // never an arbitrary other twin, and must leave the other twin's watched flag intact.
+        // 1. Forced encoding reload vs unarmed watched twin: test BOTH worker completion orders
+        // (watcher worker finishing BEFORE forced worker, AND forced finishing before watcher).
         let cp1252 = CodePage::new(1252).expect("1252");
         let forced = LoadOptions {
             autodetect: false,
             ..load_options(Encoding::CodePage(cp1252))
         };
         for (forced_id, watched_buf) in [(id1, &b2), (id2, &b1)] {
+            // Order A: watcher initiates first, forced initiates second; watcher finishes FIRST.
             documents.watched(watched_buf);
+            let watched_claim = documents.claim_reload(&path);
             assert!(documents.force_next_reload(forced_id, Some(forced)));
+            let forced_claim = documents.claim_reload(&path);
+            assert!(
+                documents
+                    .reload(
+                        &path,
+                        b"external\n".to_vec(),
+                        binding.clone(),
+                        watched_claim
+                    )
+                    .is_err(),
+                "watcher finishing first must be refused and must not steal twin's forced options"
+            );
             let (decoded, _) = documents
-                .reload(&path, b"caf\xe9\n".to_vec(), binding.clone())
-                .expect("forced reload must succeed even when twin is watched");
+                .reload(&path, b"caf\xe9\n".to_vec(), binding.clone(), forced_claim)
+                .expect("forced reload finishing second must still succeed with its own claim");
             assert_eq!(
                 std::str::from_utf8(&decoded[BOM.len()..]).expect("utf8"),
                 "café\n"
             );
-            // The watched twin must still be refused on its own watcher reload.
+
+            // Order B: watcher initiates first, forced initiates second; forced finishes FIRST.
+            documents.watched(watched_buf);
+            let watched_claim = documents.claim_reload(&path);
+            assert!(documents.force_next_reload(forced_id, Some(forced)));
+            let forced_claim = documents.claim_reload(&path);
+            let (decoded, _) = documents
+                .reload(&path, b"caf\xe9\n".to_vec(), binding.clone(), forced_claim)
+                .expect("forced reload finishing first must succeed");
+            assert_eq!(
+                std::str::from_utf8(&decoded[BOM.len()..]).expect("utf8"),
+                "café\n"
+            );
             assert!(
                 documents
-                    .reload(&path, b"external\n".to_vec(), binding.clone())
+                    .reload(
+                        &path,
+                        b"external\n".to_vec(),
+                        binding.clone(),
+                        watched_claim
+                    )
                     .is_err(),
-                "unarmed watched twin must still be refused after sibling's forced reload"
+                "watcher finishing second must still be refused"
             );
         }
 
-        // 2. Armed twin vs unarmed watched twin: neither order may silently reload the watched
-        // twin nor falsely block the armed twin.
+        // 2. Armed twin vs unarmed watched twin: both completion orders stay isolated.
         for (armed_id, watched_buf) in [(id1, &b2), (id2, &b1)] {
             documents.watched(watched_buf);
+            let watched_claim = documents.claim_reload(&path);
             documents.arm_reload(armed_id);
+            let armed_claim = documents.claim_reload(&path);
+            // Armed finishes first, watched finishes second.
             assert!(
                 documents
-                    .reload(&path, b"external-1\n".to_vec(), binding.clone())
-                    .is_err(),
-                "watched twin's watcher reload must be refused even when sibling is armed"
+                    .reload(
+                        &path,
+                        b"external-1\n".to_vec(),
+                        binding.clone(),
+                        armed_claim
+                    )
+                    .is_ok(),
+                "armed twin's user-approved reload must succeed"
             );
             assert!(
                 documents
-                    .reload(&path, b"external-1\n".to_vec(), binding.clone())
-                    .is_ok(),
-                "armed twin's user-approved reload must succeed"
+                    .reload(
+                        &path,
+                        b"external-1\n".to_vec(),
+                        binding.clone(),
+                        watched_claim
+                    )
+                    .is_err(),
+                "watched twin's watcher reload must be refused even after armed twin completes"
             );
             cx.update(|cx| documents.reloaded(if armed_id == id1 { &b1 } else { &b2 }, cx));
         }

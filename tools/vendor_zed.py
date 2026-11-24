@@ -101,17 +101,21 @@ def check_portability_ledger(ledger_path, patches_dir):
                 crate = row["tessera_path"].split("/")[2]
                 for rel in re.findall(r"\bsrc/[A-Za-z0-9_/.-]+\.rs\b", row["reason"]):
                     covered.add(f"vendor/zed/{crate}/{rel}")
-    missing = []
+    missing = set()
     for patch in sorted(patches_dir.glob("*.patch")):
         crate = patch.stem
         for line in patch.read_text(encoding="utf-8").splitlines():
+            rel = None
             if line.startswith("--- a/"):
                 rel = line.removeprefix("--- a/")
+            elif line.startswith("+++ b/"):
+                rel = line.removeprefix("+++ b/")
+            if rel is not None and rel != "/dev/null":
                 full = f"vendor/zed/{crate}/{rel}"
                 if full not in covered:
-                    missing.append(full)
+                    missing.add(full)
     if missing:
-        fail(f"patched files missing from {ledger_path.name}: {missing}")
+        fail(f"patched files missing from {ledger_path.name}: {sorted(missing)}")
 
 
 def checkout(rev):

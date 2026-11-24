@@ -1,5 +1,5 @@
-//! Find in Files, Replace in Files and Replace All in All Opened Documents (SRCH-FIF-1, M3
-//! ticket 9). The folder walk follows `getMatchedFileNames` (`Notepad_plus.cpp:1944-1995`) over
+//! Find in Files, Replace in Files and Replace All in All Opened Documents (SRCH-FIF-1).
+//! The folder walk follows `getMatchedFileNames` (`Notepad_plus.cpp:1944-1995`) over
 //! a listing sorted by name ignoring case, as NTFS lists; a name starting with `.` or carrying
 //! `UF_HIDDEN` is hidden. Symbolic links to folders are entered, as Notepad++ enters them, but
 //! Replace in Files never writes a file reached through a link. An open document is searched
@@ -597,7 +597,7 @@ pub(crate) fn replace_in_files(
         let mut total = done.count;
         let mut replaced_open = Vec::new();
         let mut not_replaced = done.not_replaced;
-        let skipped = done.skipped;
+        let mut skipped = done.skipped;
         let invoking_alive = cx
             .update(|_, _cx| workspace.upgrade().is_some())
             .unwrap_or(false);
@@ -616,6 +616,7 @@ pub(crate) fn replace_in_files(
             if !seen_identities.insert(file) {
                 continue;
             }
+            let mut rebound = false;
             let candidate = open
                 .iter()
                 .filter(|entry| entry.identity == file)
@@ -632,44 +633,128 @@ pub(crate) fn replace_in_files(
                                 return None;
                             }
                             let buf = ed.read(cx).buffer().read(cx).as_singleton()?;
-                            Some((ws, ed, buf))
+                            if buffer_identity(&buf, cx) != Some(file) {
+                                return Some(Err(()));
+                            }
+                            Some(Ok((ws, ed, buf)))
                         })
                         .ok()
                         .flatten()?;
-                    Some((entry.window, live))
+                    match live {
+                        Ok(found) => Some((entry.window, found)),
+                        Err(()) => {
+                            rebound = true;
+                            None
+                        }
+                    }
                 });
             let Some((target_window, (ws, editor, buffer))) = candidate else {
+                if rebound {
+                    skipped.push(path);
+                }
                 continue;
             };
             if !seen_editors.insert(editor.entity_id()) || !seen_buffers.insert(buffer.entity_id())
             {
                 continue;
             }
-            let step = match target_window {
-                Some(handle) if handle.window_id() != invoking_window => {
-                    cx.update_window(handle.into(), |_, window, cx| {
-                        replace_and_save_open(
-                            &ws,
-                            &editor,
-                            &buffer,
+            // Capture an immutable buffer snapshot on the UI thread, plan replacements on a
+            // background worker, then revalidate identity & version before applying and saving.
+            let captured = cx
+                .update(|_, cx| {
+                    let documents = crate::documents::global(cx)?;
+                    let (format, read_only) = documents.format_of(&buffer, cx)?;
+                    if read_only {
+                        return Some(None);
+                    }
+                    let format = format?;
+                    let snapshot = buffer.read(cx).text_snapshot();
+                    let main = editor.update(cx, |editor, cx| {
+                        let display = editor.display_snapshot(cx);
+                        editor
+                            .selections
+                            .newest::<editor::MultiBufferOffset>(&display)
+                    });
+                    Some(Some((snapshot, format, main.start.0..main.end.0)))
+                })
+                .ok()
+                .flatten();
+            let Some(Some((based_on, format, main_lf))) = captured else {
+                continue;
+            };
+            let plan = cx
+                .background_executor()
+                .spawn({
+                    let text = based_on.text();
+                    let format = format.clone();
+                    let query = query.clone();
+                    let replacement = replacement.clone();
+                    let whole = whole.clone();
+                    async move {
+                        let Ok(view) = doc::view(&text, &format) else {
+                            return Ok(None);
+                        };
+                        let main_view = view.to_view(main_lf.start)..view.to_view(main_lf.end);
+                        let replaced = Searcher::new(view.text()).replace_all(
                             &query,
                             &replacement,
                             &whole,
-                            window,
-                            cx,
+                            main_view,
+                        )?;
+                        if replaced.count == 0 {
+                            return Ok(Some((0, replaced.stopped, None, None)));
+                        }
+                        let edits: Vec<(std::ops::Range<usize>, &str)> = replaced
+                            .edits
+                            .iter()
+                            .map(|(range, text)| (range.clone(), text.as_str()))
+                            .collect();
+                        let applied = match view.apply(&edits) {
+                            Ok(applied) => applied,
+                            Err(error) => {
+                                log::error!("Replace in Files: view edits do not apply: {error:?}");
+                                return Ok(None);
+                            }
+                        };
+                        let selection = replaced
+                            .selection
+                            .map(|range| view.to_lf(range.start)..view.to_lf(range.end));
+                        Ok(Some((
+                            replaced.count,
+                            replaced.stopped,
+                            Some(applied),
+                            selection,
+                        )))
+                    }
+                })
+                .await;
+            let (count, stopped, applied, selection) = match plan {
+                Ok(Some(planned)) => planned,
+                Ok(None) => continue,
+                Err(error) => return ReplacedIn::Failed(error),
+            };
+            if let Some(error) = stopped {
+                return ReplacedIn::Failed(error);
+            }
+            let Some(applied) = applied else {
+                continue;
+            };
+            if count == 0 {
+                continue;
+            }
+            let step = match target_window {
+                Some(handle) if handle.window_id() != invoking_window => {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        apply_and_save_planned(
+                            &ws, &editor, &buffer, file, &based_on, &format, &applied, selection,
+                            count, window, cx,
                         )
                     })
                 }
                 _ => cx.update(|window, cx| {
-                    replace_and_save_open(
-                        &ws,
-                        &editor,
-                        &buffer,
-                        &query,
-                        &replacement,
-                        &whole,
-                        window,
-                        cx,
+                    apply_and_save_planned(
+                        &ws, &editor, &buffer, file, &based_on, &format, &applied, selection,
+                        count, window, cx,
                     )
                 }),
             };
@@ -684,7 +769,9 @@ pub(crate) fn replace_in_files(
                         not_replaced.push((path, format!("{error:#}")));
                     }
                 },
-                Ok(OpenReplaceStep::Failed(error)) => return ReplacedIn::Failed(error),
+                Ok(OpenReplaceStep::Skipped) => {
+                    skipped.push(path);
+                }
                 Ok(OpenReplaceStep::Unchanged) | Err(_) => {}
             }
         }
@@ -697,37 +784,79 @@ pub(crate) fn replace_in_files(
     }))
 }
 
+fn buffer_identity(buffer: &Entity<language::Buffer>, cx: &App) -> Option<NodeIdentity> {
+    let path = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|local| local.abs_path(cx))?;
+    let found = std::fs::metadata(path).ok()?;
+    Some(NodeIdentity::of_metadata(&found))
+}
+
 enum OpenReplaceStep {
     Saved {
         count: usize,
         save: Task<anyhow::Result<()>>,
     },
+    Skipped,
     Unchanged,
-    Failed(Error),
 }
 
 #[allow(clippy::too_many_arguments)]
-fn replace_and_save_open(
+fn apply_and_save_planned(
     workspace: &Entity<Workspace>,
     editor: &Entity<Editor>,
     buffer: &Entity<language::Buffer>,
-    query: &str,
-    replacement: &str,
-    options: &Options,
+    expected_identity: NodeIdentity,
+    based_on: &text::BufferSnapshot,
+    format: &Format,
+    applied: &doc::Applied,
+    selection: Option<std::ops::Range<usize>>,
+    count: usize,
     window: &mut Window,
     cx: &mut App,
 ) -> OpenReplaceStep {
-    match crate::find::replace_all(editor, query, replacement, options, window, cx) {
-        Some(Replaced::Done(count, None)) if count > 0 => {
-            let project = workspace.read(cx).project().clone();
-            let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
-            OpenReplaceStep::Saved { count, save }
-        }
-        Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
-            OpenReplaceStep::Failed(error)
-        }
-        _ => OpenReplaceStep::Unchanged,
+    let in_pane = workspace
+        .read(cx)
+        .items_of_type::<Editor>(cx)
+        .any(|item| item.entity_id() == editor.entity_id());
+    if !in_pane || buffer_identity(buffer, cx) != Some(expected_identity) {
+        return OpenReplaceStep::Skipped;
     }
+    if buffer.read(cx).version() != *based_on.version() {
+        return OpenReplaceStep::Skipped;
+    }
+    let Some(documents) = crate::documents::global(cx) else {
+        return OpenReplaceStep::Unchanged;
+    };
+    match documents.apply_view_edits(buffer, based_on, format, applied, cx) {
+        Ok(()) => {}
+        Err(
+            crate::documents::Refusal::ReadOnly(..) | crate::documents::Refusal::ReadOnlyFile(_),
+        ) => {
+            return OpenReplaceStep::Unchanged;
+        }
+        Err(refusal) => {
+            log::error!("Replace in Files: buffer refused planned edits: {refusal:?}");
+            return OpenReplaceStep::Skipped;
+        }
+    }
+    if let Some(range) = selection {
+        editor.update(cx, |editor, cx| {
+            let len = editor.buffer().read(cx).len(cx).0;
+            let start = range.start.min(len);
+            let end = range.end.min(len);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([
+                    editor::MultiBufferOffset(start)..editor::MultiBufferOffset(end)
+                ]);
+            });
+        });
+    }
+    let project = workspace.read(cx).project().clone();
+    let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+    OpenReplaceStep::Saved { count, save }
 }
 
 /// What Replace in Files replaces, file after file.
