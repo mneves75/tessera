@@ -24,7 +24,7 @@ gpui::actions!(tessera, [RescuedDocuments]);
 
 const FOLDER: &str = "rescued";
 const PREFIX: &str = "untitled-";
-const TEXT_LIMIT: usize = 1 << 32;
+const TEXT_LIMIT: usize = 256 << 20;
 
 struct State {
     store: Option<Arc<Store>>,

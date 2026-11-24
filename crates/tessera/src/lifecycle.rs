@@ -49,8 +49,8 @@ const LAUNCHING: &str = "launching";
 /// The most `session.xml` read (stylers.md STYLE-READ-4's 64 MiB).
 pub(crate) const SESSION_LIMIT: usize = 64 << 20;
 /// The most a payload read: Notepad++ takes no snapshot of a large file (`isLargeFile`,
-/// `Buffer.cpp:1290`), so 4 GiB is far past any.
-const PAYLOAD_LIMIT: usize = 1 << 32;
+/// `Buffer.cpp:1290`), so 256 MiB bounds memory against corrupted payloads.
+const PAYLOAD_LIMIT: usize = 256 << 20;
 
 /// One document's payload: its name in `backup/`, the text it holds and the document's format
 /// it was written in, which `session.xml` records (CFG-DEV-12).
@@ -256,6 +256,99 @@ pub fn quit(cx: &mut App) -> Task<bool> {
     quit_then(|_| {}, cx)
 }
 
+/// App-global single-flight guard for [`quit_then`].
+struct Quitting;
+
+impl Global for Quitting {}
+
+/// Whether [`quit_then`] is currently running.
+pub(crate) fn is_quitting(cx: &App) -> bool {
+    cx.has_global::<Quitting>()
+}
+
+/// Ensures [`Quitting`], `Lifecycle::quitting`, and `SnapshotTimer` are restored even if a quit
+/// task is dropped mid-flight.
+struct QuitGuard {
+    cx: gpui::AsyncApp,
+    lifecycle: Option<Arc<Lifecycle>>,
+    timer_was_running: bool,
+    disarmed: bool,
+}
+
+impl QuitGuard {
+    fn cancel(mut self, cx: &gpui::AsyncApp) {
+        self.disarmed = true;
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.quitting.store(false, Ordering::SeqCst);
+        }
+        let restart = self.timer_was_running;
+        cx.update(|cx| {
+            if cx.has_global::<Quitting>() {
+                cx.remove_global::<Quitting>();
+            }
+            if restart {
+                start_timer(cx);
+            }
+        });
+    }
+}
+
+impl Drop for QuitGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.quitting.store(false, Ordering::SeqCst);
+        }
+        let restart = self.timer_was_running;
+        self.cx
+            .spawn(async move |cx| {
+                cx.update(|cx| {
+                    if cx.has_global::<Quitting>() {
+                        cx.remove_global::<Quitting>();
+                    }
+                    if restart {
+                        start_timer(cx);
+                    }
+                });
+            })
+            .detach();
+    }
+}
+
+fn multi_windows(cx: &App) -> Vec<gpui::WindowHandle<MultiWorkspace>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .collect()
+}
+
+fn unhandled_or_dirty_windows(
+    handled: &HashSet<gpui::WindowId>,
+    cx: &App,
+) -> Vec<gpui::WindowHandle<MultiWorkspace>> {
+    multi_windows(cx)
+        .into_iter()
+        .filter(|window| {
+            !handled.contains(&window.window_id())
+                || window
+                    .read_with(cx, |multi, cx| {
+                        multi.workspaces().any(|workspace| {
+                            workspace
+                                .read(cx)
+                                .items_of_type::<Editor>(cx)
+                                .filter_map(|editor| {
+                                    editor.read(cx).buffer().read(cx).as_singleton()
+                                })
+                                .any(|buffer| buffer.read(cx).has_unsaved_edits())
+                        })
+                    })
+                    .unwrap_or(false)
+        })
+        .collect()
+}
+
 /// [`quit`], running `then` (the app's quit) once it may quit, in the same turn as its last
 /// check, so no edit lands in between.
 ///
@@ -272,33 +365,41 @@ pub fn quit(cx: &mut App) -> Task<bool> {
 /// sequence then asks only about a document still unsaved, and the session is written once both
 /// agreed.
 pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bool> {
+    if cx.has_global::<Quitting>() {
+        return Task::ready(false);
+    }
+    cx.set_global(Quitting);
     crate::panels::folder_workspace::before_quit(cx);
     let mode = mode(cx);
     let lifecycle = cx
         .try_global::<GlobalLifecycle>()
         .map(|global| global.0.clone());
     cx.spawn(async move |cx| {
+        let mut guard = QuitGuard {
+            cx: cx.clone(),
+            lifecycle: lifecycle.clone(),
+            timer_was_running: false,
+            disarmed: false,
+        };
         let mut then = Some(then);
-        let mut timer_was_running = false;
-        let windows: Vec<_> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<MultiWorkspace>())
-                .collect()
-        });
+        let windows = cx.update(multi_windows);
         // `saveProjectPanelsParams` asks about each unsaved workspace after `fileCloseAll`
         // (`NppBigSwitch.cpp:2964-2971`), which asks nothing in snapshot mode: there the
         // workspaces are asked first, and Cancel stops the quit before any snapshot.
-        let workspaces_asked = mode.snapshot;
-        if workspaces_asked && !crate::panels::project::ask_at_exit(&windows, cx).await {
-            return false;
+        let mut workspaces_asked: HashSet<gpui::WindowId> = HashSet::new();
+        if mode.snapshot {
+            if !crate::panels::project::ask_at_exit(&windows, cx).await {
+                guard.cancel(cx);
+                return false;
+            }
+            workspaces_asked.extend(windows.iter().map(|window| window.window_id()));
         }
         if mode.snapshot
             && let Some(lifecycle) = &lifecycle
         {
             // Snapshots freeze: the timer stops and no other snapshot registers a payload until
             // quit is cancelled.
-            timer_was_running = cx.update(stop_timer);
+            guard.timer_was_running = cx.update(stop_timer);
             lifecycle.quitting.store(true, Ordering::SeqCst);
             for _ in 0..QUIT_ROUNDS {
                 while lifecycle.busy.load(Ordering::SeqCst) {
@@ -339,12 +440,18 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 }
                 let held = cx.update(|cx| {
                     let held = payloads_are_current(&frozen, cx);
-                    if held && let Some(then) = then.take() {
-                        then(cx);
+                    if held {
+                        if let Some(then) = then.take() {
+                            then(cx);
+                        }
+                        if cx.has_global::<Quitting>() {
+                            cx.remove_global::<Quitting>();
+                        }
                     }
                     held
                 });
                 if held {
+                    guard.disarmed = true;
                     return true;
                 }
             }
@@ -356,48 +463,74 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 (session, buffers)
             })
         });
-        // `fileCloseAll(false, isSnapshotMode)` (`NppBigSwitch.cpp:2964`) over every window, after
-        // the session is collected (`:2955`) and before it is written (`:3031`): Notepad++'s
-        // questions, with Yes to all and No to all. In snapshot mode, here only when a payload did
-        // not hold, the session names none, so each unsaved document is one whose backup is gone
-        // and is asked `NoBackupDoSaveFile` (`NppIO.cpp:1229-1254`). Zed's close sequence follows
-        // and asks only about a document still unsaved.
-        let rescued =
-            crate::commands::close::close_windows_with_rescues(&windows, mode.snapshot, cx).await;
-        // `saveProjectPanelsParams` runs whatever `fileCloseAll` answered (`:2971`).
-        let workspaces =
-            workspaces_asked || crate::panels::project::ask_at_exit(&windows, cx).await;
-        let rescued = match rescued {
-            Some(rescued)
-                if workspaces && workspace::prepare_windows_to_quit(&windows, cx).await =>
-            {
-                rescued
-            }
-            _ => {
-                // Cancelled: snapshots go on.
-                if let Some(lifecycle) = &lifecycle {
-                    lifecycle.quitting.store(false, Ordering::SeqCst);
+        let mut handled: HashSet<gpui::WindowId> = HashSet::new();
+        let mut all_rescued: HashSet<EntityId> = HashSet::new();
+        let mut batch = windows;
+        loop {
+            if !batch.is_empty() {
+                // `fileCloseAll(false, isSnapshotMode)` (`NppBigSwitch.cpp:2964`) over every
+                // window, after the session is collected (`:2955`) and before it is written
+                // (`:3031`).
+                let rescued =
+                    crate::commands::close::close_windows_with_rescues(&batch, mode.snapshot, cx)
+                        .await;
+                let unasked_workspaces: Vec<_> = batch
+                    .iter()
+                    .copied()
+                    .filter(|window| !workspaces_asked.contains(&window.window_id()))
+                    .collect();
+                // `saveProjectPanelsParams` runs whatever `fileCloseAll` answered (`:2971`).
+                let workspaces = unasked_workspaces.is_empty()
+                    || crate::panels::project::ask_at_exit(&unasked_workspaces, cx).await;
+                workspaces_asked.extend(unasked_workspaces.iter().map(|window| window.window_id()));
+                match rescued {
+                    Some(rescued)
+                        if workspaces && workspace::prepare_windows_to_quit(&batch, cx).await =>
+                    {
+                        all_rescued.extend(rescued);
+                        handled.extend(batch.iter().map(|window| window.window_id()));
+                    }
+                    _ => {
+                        guard.cancel(cx);
+                        return false;
+                    }
                 }
-                if timer_was_running {
-                    cx.update(start_timer);
+            }
+            let remaining = cx.update(|cx| unhandled_or_dirty_windows(&handled, cx));
+            if !remaining.is_empty() {
+                batch = remaining;
+                continue;
+            }
+            if let (Some((mut session, buffers)), Some(lifecycle)) = (session.clone(), &lifecycle) {
+                omit_rescued(&mut session, buffers, &all_rescued);
+                let disk = lifecycle.clone();
+                if let Err(error) = cx
+                    .background_spawn(async move { write_session(&disk.root, session) })
+                    .await
+                {
+                    log::error!("session at quit: {error:#}");
                 }
-                return false;
             }
-        };
-        if let (Some((mut session, buffers)), Some(lifecycle)) = (session, &lifecycle) {
-            omit_rescued(&mut session, buffers, &rescued);
-            let disk = lifecycle.clone();
-            if let Err(error) = cx
-                .background_spawn(async move { write_session(&disk.root, session) })
-                .await
-            {
-                log::error!("session at quit: {error:#}");
+            // Re-scan synchronously in the exact turn `then(cx)` runs so no window opened or
+            // edited during prompts or `write_session` can be abandoned on exit.
+            let more = cx.update(|cx| {
+                let more = unhandled_or_dirty_windows(&handled, cx);
+                if more.is_empty() {
+                    if let Some(then) = then.take() {
+                        then(cx);
+                    }
+                    if cx.has_global::<Quitting>() {
+                        cx.remove_global::<Quitting>();
+                    }
+                }
+                more
+            });
+            if more.is_empty() {
+                guard.disarmed = true;
+                return true;
             }
+            batch = more;
         }
-        if let Some(then) = then.take() {
-            cx.update(then);
-        }
-        true
     })
 }
 
@@ -2370,7 +2503,13 @@ mod tests {
     #[test]
     fn sessions_and_snapshots_reach_disk_only_through_the_door() {
         let source = include_str!("lifecycle.rs");
-        let code = source.split("#[cfg(test)]").next().expect("code");
+        let (code, _) = source
+            .split_once("\n#[cfg(test)]\nmod tests {")
+            .expect("production section before mod tests");
+        assert!(
+            code.contains("fn write_session("),
+            "must scan all production code, not stop at inline #[cfg(test)] helpers"
+        );
         for call in [
             "std::fs",
             "fs::File",
@@ -4624,5 +4763,102 @@ mod tests {
         assert!(quits);
         assert_eq!(asked, ["Project Panel 1", "three.workspace"]);
         assert!(rig.session_file().exists());
+    }
+
+    fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition never held");
+    }
+
+    #[gpui::test]
+    async fn reentrant_quit_is_single_flight_and_clears_on_cancel(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        append(&rig.buffer(0, cx), "dirty\n", cx);
+
+        let first = cx.update(quit);
+        wait_until(cx, |cx| cx.has_pending_prompt());
+
+        // A second concurrent quit must immediately return false without overlapping prompts.
+        let second = cx.update(quit);
+        cx.run_until_parked();
+        assert!(
+            !second.await,
+            "re-entrant quit must return false immediately"
+        );
+
+        // Cancelling the first quit must clear the guard so a later quit can run.
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!first.await, "cancelled quit returns false");
+        assert!(!cx.has_pending_prompt());
+
+        let (quits, asked) = answered(cx.update(quit), &["No"], cx);
+        assert!(quits, "subsequent quit runs after cancel cleared the guard");
+        assert_eq!(asked.len(), 1);
+    }
+
+    #[gpui::test]
+    async fn quit_includes_window_opened_during_prompts(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        append(&rig.buffer(0, cx), "dirty-a\n", cx);
+        let b_path = rig.paths[0].with_file_name("b.txt");
+        std::fs::write(&b_path, b"b\n").expect("b");
+
+        let quitting = cx.update(quit);
+        wait_until(cx, |cx| cx.has_pending_prompt());
+        let (first_msg, _) = cx.pending_prompt().expect("first prompt");
+        assert!(first_msg.contains("a.txt"), "{first_msg}");
+
+        // Open a second window with a dirty document while quit is prompting Window 1.
+        let app_state = cx.update(|cx| workspace::AppState::global(cx));
+        cx.update(|cx| crate::open_in_new_window(vec![b_path.clone()], app_state, cx))
+            .await
+            .expect("second window");
+        wait_until(cx, |cx| cx.update(|cx| cx.windows().len()) >= 2);
+        let second_win = cx
+            .update(|cx| {
+                cx.windows()
+                    .last()
+                    .and_then(|w| w.downcast::<MultiWorkspace>())
+            })
+            .expect("second window");
+        wait_until(cx, |cx| {
+            second_win
+                .read_with(cx, |m, cx| {
+                    m.workspace().read(cx).items_of_type::<Editor>(cx).any(|e| {
+                        e.read(cx)
+                            .buffer()
+                            .read(cx)
+                            .as_singleton()
+                            .is_some_and(|b| b.read(cx).file().is_some())
+                    })
+                })
+                .unwrap_or(false)
+        });
+        let b_buf = second_win
+            .read_with(cx, |m, cx| {
+                m.workspace()
+                    .read(cx)
+                    .items_of_type::<Editor>(cx)
+                    .find_map(|e| e.read(cx).buffer().read(cx).as_singleton())
+            })
+            .expect("window")
+            .expect("b buffer");
+        append(&b_buf, "dirty-b\n", cx);
+
+        // Answer No to a.txt: quit must now discover Window 2 and prompt about b.txt!
+        cx.simulate_prompt_answer("No");
+        wait_until(cx, |cx| cx.has_pending_prompt());
+        let (second_msg, _) = cx.pending_prompt().expect("prompt for Window 2's b.txt");
+        assert!(second_msg.contains("b.txt"), "{second_msg}");
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert!(quitting.await);
     }
 }

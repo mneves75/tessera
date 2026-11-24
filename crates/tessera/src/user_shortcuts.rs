@@ -64,7 +64,7 @@ fn load(root: &Root, notices: &mut Notices) -> (Option<ShortcutsFile>, bool) {
     let rel = Path::new(SHORTCUTS);
     let mut bytes = root.read(rel, format::MAX_BYTES + 1);
     if matches!(&bytes, Err(error) if error.is_not_found()) {
-        if let Err(error) = root.seed(rel, SHIPPED_FILE.as_bytes()) {
+        if let Err(error) = root.seed_private(rel, SHIPPED_FILE.as_bytes()) {
             notices.refused(&error);
             return (None, false);
         }
@@ -169,7 +169,7 @@ fn write(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) -> Result<(), String> 
     let Some(root) = cx.try_global::<Themes>().and_then(|t| t.root.as_ref()) else {
         return Err(format!("“{}” has no settings folder.", path.display()));
     };
-    root.write(Path::new(SHORTCUTS), &bytes)
+    root.write_private(Path::new(SHORTCUTS), &bytes)
         .map_err(|error| error.to_string())?;
     // What was written reads back (`ShortcutsFile::written`); it is now the file as read.
     let written = ShortcutsFile::parse(&bytes).map_err(|error| error.to_string())?;
@@ -490,5 +490,62 @@ pub(crate) fn validate(window: &mut Window, cx: &mut Context<Workspace>) -> crat
                 Ok(())
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    #[gpui::test]
+    fn shortcuts_xml_is_seeded_and_written_private_0600(cx: &mut gpui::TestAppContext) {
+        // SAFETY: `umask` takes no pointer.
+        unsafe { libc::umask(0o022) };
+        let dir = tempfile::tempdir().expect("temp dir");
+        let real = std::fs::canonicalize(dir.path()).expect("real");
+        let root = Root::open(&real).expect("root");
+        let mut notices = Notices::default();
+        let (file, writable) = load(&root, &mut notices);
+        assert!(writable && file.is_some());
+        let mode = std::fs::metadata(real.join(SHORTCUTS))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "seeded shortcuts.xml must be 0600");
+
+        // Now test write() preserves/enforces 0600 even if file was 0644 on disk.
+        std::fs::set_permissions(real.join(SHORTCUTS), std::fs::Permissions::from_mode(0o644))
+            .expect("chmod");
+        cx.update(|cx| {
+            crate::themes::init(&real, cx);
+            cx.set_global(UserShortcuts(file.expect("file")));
+            cx.set_global(Door { writable: true });
+            set_key(&[7u8; 32], cx);
+            write(cx, |shortcuts| {
+                shortcuts
+                    .user_commands
+                    .push(npp_core::formats::shortcuts::UserCommand {
+                        name: "Echo".to_owned(),
+                        key: npp_core::shortcuts::KeyCombo {
+                            ctrl: false,
+                            alt: false,
+                            shift: false,
+                            key: 0,
+                        },
+                        folder: String::new(),
+                        command: "echo hi".to_owned(),
+                    });
+            })
+            .expect("write");
+        });
+        let mode = std::fs::metadata(real.join(SHORTCUTS))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "written shortcuts.xml must be 0600");
     }
 }

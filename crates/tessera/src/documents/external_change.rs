@@ -3,7 +3,11 @@
 //! [`check_all`]), applies `npp_core::file_state`'s rules, and asks Notepad++'s questions. Zed's
 //! own watcher reload is refused at the load door unless armed here ([`Documents::reload`]).
 
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+    sync::Arc,
+};
 
 use editor::Editor;
 use gpui::{App, Context, Entity, EntityId, PromptLevel, Window};
@@ -150,11 +154,50 @@ fn buffers(workspace: &Workspace, scope: Scope, cx: &App) -> Vec<Entity<Buffer>>
 /// One question or reload to do, in order. Its reaction is decided in its turn, from the
 /// buffer as it is then ([`reload_in_turn`]).
 struct Pending {
+    documents: Arc<Documents>,
     buffer: Entity<Buffer>,
     path: String,
     status: file_state::Status,
     known: Known,
+    setting: AutoDetection,
     deletion: Option<Deletion>,
+}
+
+/// Single prompt gate per workspace (ADR 0015 decision 4): concurrent window activations or tab
+/// switches enqueue behind the running task instead of opening overlapping prompts.
+#[derive(Default)]
+struct PromptQueues(HashMap<EntityId, WorkspaceQueue>);
+
+impl gpui::Global for PromptQueues {}
+
+#[derive(Default)]
+struct WorkspaceQueue {
+    running: bool,
+    pending: VecDeque<Pending>,
+}
+
+struct QueueGuard {
+    workspace: EntityId,
+    cx: gpui::AsyncApp,
+    disarmed: bool,
+}
+
+impl Drop for QueueGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let workspace = self.workspace;
+        self.cx
+            .spawn(async move |cx| {
+                cx.update(|cx| {
+                    if cx.has_global::<PromptQueues>() {
+                        cx.global_mut::<PromptQueues>().0.remove(&workspace);
+                    }
+                });
+            })
+            .detach();
+    }
 }
 
 /// `Buffer::checkFileState` on each buffer, then `notifyBufferChanged`'s reaction. The new state
@@ -194,10 +237,12 @@ fn check(
                 None
             };
             pending.push(Pending {
+                documents: documents.clone(),
                 buffer,
                 path: path.display().to_string(),
                 status,
                 known,
+                setting,
                 deletion,
             });
         }
@@ -205,18 +250,52 @@ fn check(
     if pending.is_empty() {
         return;
     }
+    let workspace_id = cx.entity_id();
+    let queues = cx.default_global::<PromptQueues>();
+    let entry = queues.0.entry(workspace_id).or_default();
+    entry.pending.extend(pending);
+    if entry.running {
+        return;
+    }
+    entry.running = true;
     cx.spawn_in(window, async move |workspace, cx| {
-        for Pending {
-            buffer,
-            path,
-            status,
-            known,
-            deletion,
-        } in pending
-        {
+        let app: &gpui::AsyncApp = cx;
+        let mut guard = QueueGuard {
+            workspace: workspace_id,
+            cx: app.clone(),
+            disarmed: false,
+        };
+        loop {
+            let next = cx.update(|_, cx| {
+                let queues = cx.default_global::<PromptQueues>();
+                let next = queues
+                    .0
+                    .get_mut(&workspace_id)
+                    .and_then(|queue| queue.pending.pop_front());
+                if next.is_none() {
+                    queues.0.remove(&workspace_id);
+                }
+                next
+            })?;
+            let Some(Pending {
+                documents,
+                buffer,
+                path,
+                status,
+                known,
+                setting,
+                deletion,
+            }) = next
+            else {
+                guard.disarmed = true;
+                break;
+            };
             if status == file_state::Status::Deleted {
+                let Ok(version) = cx.update(|_, cx| buffer.read(cx).version()) else {
+                    continue;
+                };
                 // `doCloseOrNot` (`Notepad_plus.cpp:2669-2678`): only its No closes, in
-                // every view and unasked. A question ended any other way keeps the text.
+                // every view and unasked, and only while no edit landed while the question waited.
                 let fallback =
                     "The file \"$STR_REPLACE$\" doesn't exist anymore.\nKeep this file in editor?";
                 let answer = ask_keep(&workspace, fallback, &path, cx).await;
@@ -230,7 +309,12 @@ fn check(
                     // From the app, not this window's update: the close updates every
                     // window, this one included.
                     let app: &gpui::AsyncApp = cx;
-                    let closing = app.update(|cx| close_everywhere(id, cx));
+                    let closing = app.update(|cx| {
+                        if buffer.read(cx).version() != version {
+                            return Vec::new();
+                        }
+                        close_everywhere(id, cx)
+                    });
                     for close in closing {
                         close.await.ok();
                     }
@@ -466,8 +550,13 @@ async fn ask_keep(
 impl Documents {
     /// The next reload of `buffer` is Tessera's own (VIEW-EXT-1's Yes or silent reload).
     pub(crate) fn arm_reload(&self, buffer: EntityId) {
-        if let Some(document) = self.lock().documents.get_mut(&buffer) {
+        let mut state = self.lock();
+        if let Some(document) = state.documents.get_mut(&buffer) {
             document.armed = true;
+            document.watched = false;
+            state
+                .reload_triggers
+                .push_back((buffer, super::ReloadKind::Armed));
         }
     }
 

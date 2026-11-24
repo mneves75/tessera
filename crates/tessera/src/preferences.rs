@@ -93,20 +93,21 @@ impl Preferences {
     /// The style engine reads the live overrides. Ordinary preference saves retain the values
     /// from before this preview until the Style Configurator's Save & Close commits them.
     pub(crate) fn preview_style_override(&mut self, attr: &'static str, raw: &str) -> bool {
-        let Some(before) = self.config.value("globalOverride", Some(attr)) else {
-            return false;
-        };
+        let before = self
+            .config
+            .value("globalOverride", Some(attr))
+            .unwrap_or("no");
         if before == raw {
             return false;
         }
-        let original = self
-            .style_override_before
-            .entry(attr)
-            .or_insert_with(|| before.to_owned());
+        let before = before.to_owned();
+        if !self.config.set("globalOverride", Some(attr), raw) {
+            return false;
+        }
+        let original = self.style_override_before.entry(attr).or_insert(before);
         if original == raw {
             self.style_override_before.remove(attr);
         }
-        self.config.set("globalOverride", Some(attr), raw);
         true
     }
 
@@ -134,7 +135,7 @@ impl Preferences {
         if let Some((attr, name)) = theme {
             config.set("DarkMode", Some(attr), name);
         }
-        root.write(Path::new(CONFIG), &config.to_bytes())?;
+        root.write_private(Path::new(CONFIG), &config.to_bytes())?;
         self.config = config;
         self.writable = true;
         self.style_override_before.clear();
@@ -162,7 +163,7 @@ impl Preferences {
         } else {
             self.config.to_bytes()
         };
-        root.write(Path::new(CONFIG), &bytes)?;
+        root.write_private(Path::new(CONFIG), &bytes)?;
         Ok(true)
     }
 }
@@ -1100,7 +1101,13 @@ mod tests {
     #[test]
     fn config_is_reached_only_through_the_door() {
         let source = include_str!("preferences.rs");
-        let code = source.split("#[cfg(test)]").next().expect("code");
+        let (code, _) = source
+            .split_once("\n#[cfg(test)]\nmod tests {")
+            .expect("production section before mod tests");
+        assert!(
+            code.contains("pub fn auto_completion"),
+            "must scan all production code, not stop at inline #[cfg(test)] helpers"
+        );
         for call in ["std::fs", "File::", "OpenOptions", "::fs::Fs"] {
             assert!(!code.contains(call), "preferences.rs calls {call}");
         }
@@ -1306,5 +1313,58 @@ mod tests {
             assert!(config.set("ScintillaPrimaryView", Some("lineWrapMethod"), raw));
             assert_eq!(indent(&config), Some(expected), "{raw}");
         }
+    }
+
+    #[test]
+    fn preview_style_override_treats_missing_attr_as_no() {
+        let (_dir, root) = settings_root();
+        root.write(Path::new(CONFIG), MINIMAL.as_bytes())
+            .expect("seeded");
+        let mut notices = Notices::default();
+        let mut preferences = Preferences::load(&root, &mut notices);
+        assert!(notices.0.is_empty());
+        // MINIMAL omits globalOverride; missing attr defaults to "no".
+        assert!(!preferences.preview_style_override("fg", "no"));
+        assert!(preferences.preview_style_override("fg", "yes"));
+        assert_eq!(
+            preferences.config.value("globalOverride", Some("fg")),
+            Some("yes")
+        );
+        assert!(preferences.cancel_style_preview());
+        assert_eq!(
+            preferences.config.value("globalOverride", Some("fg")),
+            Some("no")
+        );
+        assert!(!preferences.preview_style_override("noSuchAttr", "yes"));
+    }
+
+    #[test]
+    fn config_xml_is_written_private_0600() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: `umask` takes no pointer.
+        unsafe { libc::umask(0o022) };
+        let (_dir, root) = settings_root();
+        let mut preferences = Preferences::fresh();
+        assert!(preferences.save(&root).expect("saved"));
+        let mode = std::fs::metadata(root.path().join(CONFIG))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "config.xml must be written 0600");
+
+        preferences.preview_style_override("fg", "yes");
+        preferences
+            .commit_style_preview(&root, None)
+            .expect("committed");
+        let mode = std::fs::metadata(root.path().join(CONFIG))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "commit_style_preview must keep config.xml 0600"
+        );
     }
 }

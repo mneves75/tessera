@@ -51,15 +51,27 @@ fn in_save_stage(path: &Path) -> bool {
     })
 }
 
-/// Reads `path` and binds it to the very file read, which the bytes come back with: the binding
-/// is the reading document's own (hardening K1), never shared by path. A path Tessera cannot
-/// bind (missing, a folder, unreadable) gets the `io::Error` a plain read gives, whose kind Zed's
-/// callers check. Synchronous: `TesseraFs` runs it on a blocking thread.
-fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding)> {
-    safe_save::read_bound(path).map_err(|refused| match std::fs::metadata(path) {
+/// Zed's `LocalWorktree::load_file` limit (`worktree.rs:1715-1728`).
+const FILE_SIZE_MAX: u64 = 6 * 1024 * 1024 * 1024;
+/// Largest file that does not require Notepad++'s 2 GB confirmation (`Buffer.cpp:2044-2049`).
+const HUGE_UNAPPROVED_LIMIT: u64 = i32::MAX as u64 - (1 << 20);
+/// Maximum bytes copied by FILE-BACKUP-1 before Save.
+const BACKUP_READ_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Reads `path` (at most `limit` bytes) and binds it to the very file read, which the bytes come
+/// back with: the binding is the reading document's own (hardening K1), never shared by path. A
+/// path Tessera cannot bind (missing, a folder, unreadable) gets the `io::Error` a plain read
+/// gives, whose kind Zed's callers check. Synchronous: `TesseraFs` runs it on a blocking thread.
+fn read_bound_at_most(path: &Path, limit: u64) -> Result<(Vec<u8>, FileBinding)> {
+    safe_save::read_bound_at_most(path, limit).map_err(|refused| match std::fs::metadata(path) {
         Err(io) => anyhow::Error::new(io).context(format!("reading {path:?}")),
         Ok(_) => anyhow::Error::new(refused),
     })
+}
+
+#[cfg(test)]
+fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding)> {
+    read_bound_at_most(path, FILE_SIZE_MAX)
 }
 
 /// The two folders Zed's raw mutations may change: Tessera's data folder and the system
@@ -175,6 +187,12 @@ struct Door {
 const DOOR_TRASH_VERSION: u64 = 0xFFFF_0001;
 static NEXT_TRASH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+enum WriteOutcome {
+    Saved,
+    Refused(Refused),
+    BackupFailed { error: String, target: PathBuf },
+}
+
 impl Door {
     /// Writes `bytes` to `path` through the bound writer, then records them for the ticket's
     /// document. Synchronous: callers run it on a blocking thread.
@@ -184,6 +202,28 @@ impl Door {
     /// that is no document's save (`Fs::save`, `Fs::write`) is refused on any claimed file, and a
     /// document's save on a file someone else claims.
     fn write(&self, path: &Path, bytes: &[u8], ticket: Option<&Ticket>) -> Result<(), Refused> {
+        match self.write_with_backup(path, bytes, ticket, None) {
+            WriteOutcome::Saved => Ok(()),
+            WriteOutcome::Refused(refused) => Err(refused),
+            WriteOutcome::BackupFailed { error, target } => {
+                Err(Refused::Writer(SaveError::WriteFailed {
+                    path: target,
+                    reason: error,
+                }))
+            }
+        }
+    }
+
+    /// Writes `bytes` to `path` under the save lock, optionally performing FILE-BACKUP-1's
+    /// symlink-safe backup AFTER validating `ticket.abandoned()`, claims, K1 binding, expected
+    /// revision, writability, and free space, from the verified open source descriptor.
+    fn write_with_backup(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        ticket: Option<&Ticket>,
+        backup: Option<&(safe_save::BackupDestination, PathBuf)>,
+    ) -> WriteOutcome {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
         #[cfg(test)]
@@ -198,20 +238,20 @@ impl Door {
         {
             #[cfg(test)]
             self.documents.1.refused();
-            return Err(Refused::Writer(SaveError::WriteFailed {
+            return WriteOutcome::Refused(Refused::Writer(SaveError::WriteFailed {
                 path: path.to_path_buf(),
                 reason: "its save was cancelled".into(),
             }));
         }
-        if ticket.is_none() {
-            check_raw_path(path).map_err(|error| {
-                #[cfg(test)]
-                self.documents.1.refused();
-                Refused::Writer(SaveError::WriteFailed {
-                    path: path.to_path_buf(),
-                    reason: error.to_string(),
-                })
-            })?;
+        if ticket.is_none()
+            && let Err(error) = check_raw_path(path)
+        {
+            #[cfg(test)]
+            self.documents.1.refused();
+            return WriteOutcome::Refused(Refused::Writer(SaveError::WriteFailed {
+                path: path.to_path_buf(),
+                reason: error.to_string(),
+            }));
         }
         let claimed = self.documents.claimant(path, ticket.map(Ticket::buffer));
         let refusal = claimed.map(|_| match ticket {
@@ -221,31 +261,21 @@ impl Door {
         if let Some(refusal) = refusal {
             #[cfg(test)]
             self.documents.1.refused();
-            return Err(Refused::Document(refusal));
+            return WriteOutcome::Refused(Refused::Document(refusal));
         }
         // A raw write is checked; another program may act before it reaches its folder.
         #[cfg(test)]
         if ticket.is_none() {
             gate::pass(path, gate::Call::Checked);
         }
-        // Zed's `Fs::save` and `Fs::write` create a missing folder first (`fs/src/fs.rs:1027-1046`);
-        // safe_save then writes the file itself in the folder as it finds it (a raw write makes
-        // its folders on its walk from a raw root, [`write_bound`]). A Save As whose folders were
-        // not made when its panel returned makes each one new, and writes only there.
+        // Only `Unmade::make` creates missing folders for document saves; a deleted parent of an
+        // existing bound file is rejected by K1 instead of recreating orphaned directories.
         let made = match ticket.and_then(Ticket::unmade) {
-            Some(unmade) => Some(unmade.make(path).map_err(Refused::Writer)?),
-            None => {
-                if ticket.is_some()
-                    && let Some(folder) = path.parent()
-                    && let Err(error) = std::fs::create_dir_all(folder)
-                {
-                    return Err(Refused::Writer(SaveError::WriteFailed {
-                        path: path.to_path_buf(),
-                        reason: format!("its folder could not be created: {error}"),
-                    }));
-                }
-                None
-            }
+            Some(unmade) => match unmade.make(path) {
+                Ok(made) => Some(made),
+                Err(error) => return WriteOutcome::Refused(Refused::Writer(error)),
+            },
+            None => None,
         };
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
@@ -258,28 +288,63 @@ impl Door {
                 // `made` binds a Save As into folders the door just made ([`Unmade::make`]).
                 let binding = match made {
                     Some(made) => made,
-                    None => self
-                        .documents
-                        .save_binding(ticket)
-                        .map_err(Refused::Writer)?,
+                    None => match self.documents.save_binding(ticket) {
+                        Ok(binding) => binding,
+                        Err(error) => return WriteOutcome::Refused(Refused::Writer(error)),
+                    },
                 };
                 let revision = ticket.expected_revision(&binding);
                 // The write is decided; the one-rule checker plays another program here.
                 #[cfg(test)]
                 gate::between();
-                safe_save::write_atomically_checking_revision(path, bytes, &binding, revision)
+                if let Some((destination, display_target)) = backup {
+                    match safe_save::write_atomically_with_backup(
+                        path,
+                        bytes,
+                        &binding,
+                        revision,
+                        Some(destination),
+                        BACKUP_READ_LIMIT,
+                        |target| {
+                            if self.documents.claimant(target, None).is_some() {
+                                Err(Refusal::Open(target.to_path_buf()).to_string())
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    ) {
+                        Ok(written) => written,
+                        Err(safe_save::WriteWithBackupError::Backup(error)) => {
+                            return WriteOutcome::BackupFailed {
+                                error: error.to_string(),
+                                target: display_target.clone(),
+                            };
+                        }
+                        Err(safe_save::WriteWithBackupError::Save(error)) => {
+                            return WriteOutcome::Refused(Refused::Writer(error));
+                        }
+                    }
+                } else {
+                    match safe_save::write_atomically_checking_revision(
+                        path, bytes, &binding, revision,
+                    ) {
+                        Ok(written) => written,
+                        Err(error) => return WriteOutcome::Refused(Refused::Writer(error)),
+                    }
+                }
             }
             None => {
                 let known = self.raw_bindings().get(path).cloned();
-                let written = write_bound(path, bytes, known);
-                if let Ok(written) = &written {
-                    self.raw_bindings()
-                        .insert(path.to_path_buf(), written.clone());
+                match write_bound(path, bytes, known) {
+                    Ok(written) => {
+                        self.raw_bindings()
+                            .insert(path.to_path_buf(), written.clone());
+                        written
+                    }
+                    Err(error) => return WriteOutcome::Refused(Refused::Writer(error)),
                 }
-                written
             }
-        }
-        .map_err(Refused::Writer)?;
+        };
         #[cfg(test)]
         gate::pass(path, gate::Call::Landing);
         if let Some(ticket) = ticket {
@@ -291,7 +356,7 @@ impl Door {
             path: path.to_path_buf(),
             bytes: bytes.to_vec(),
         });
-        Ok(())
+        WriteOutcome::Saved
     }
 
     /// Writes a Save a Copy As through the bound writer, under the lock every claim is checked
@@ -353,35 +418,6 @@ impl Door {
             bytes: copy.bytes.clone(),
         });
         Ok(())
-    }
-
-    /// FILE-BACKUP-1's copy, under the save lock: the file at `source`, read bound, to `target`
-    /// through `safe_save::copy_bound` with the source's ACL, mode and group, never the umask's
-    /// nor an older backup's (review 5, P1; review 6), its folder made owner-only when missing
-    /// (Notepad++'s `SHCreateDirectory`). A file open in Tessera is never the target. No file at
-    /// `source` has no previous version to keep, so nothing is copied.
-    fn backup(&self, source: &Path, target: &Path) -> std::result::Result<(), String> {
-        use std::os::unix::fs::DirBuilderExt as _;
-        let _one_at_a_time = self.lock();
-        if self.documents.claimant(target, None).is_some() {
-            return Err(Refusal::Open(target.to_path_buf()).to_string());
-        }
-        if std::fs::symlink_metadata(source)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        {
-            return Ok(());
-        }
-        if let Some(folder) = target.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(folder)
-                .map_err(|error| error.to_string())?;
-        }
-        let binding = FileBinding::destination(target).map_err(|error| error.to_string())?;
-        safe_save::copy_bound(source, target, &binding)
-            .map(drop)
-            .map_err(|error| error.to_string())
     }
 
     /// Moves `buffer`'s document's file to the Trash, under the save lock: only while that
@@ -1078,13 +1114,24 @@ impl Door {
         #[cfg(test)]
         gate::pass(path, gate::Call::Read);
         let _ownership = self.lock();
-        if let ReadDoor::Open(code_page) = source
-            && (self.documents.refuses_huge(path, code_page) || self.documents.opens_as_other(path))
-        {
-            self.documents.turn_away(path);
-            anyhow::bail!("{}: {NOT_A_DOCUMENT}", path.display());
-        }
-        let (bytes, binding) = match read_bound(path) {
+        let limit = match source {
+            ReadDoor::Open(code_page) => {
+                let pre_huge = self.documents.asks_before_opening(path);
+                if self.documents.refuses_huge(path, code_page)
+                    || self.documents.opens_as_other(path)
+                {
+                    self.documents.turn_away(path);
+                    anyhow::bail!("{}: {NOT_A_DOCUMENT}", path.display());
+                }
+                if pre_huge || !self.documents.asks_for_huge() {
+                    FILE_SIZE_MAX
+                } else {
+                    HUGE_UNAPPROVED_LIMIT
+                }
+            }
+            ReadDoor::Load => FILE_SIZE_MAX,
+        };
+        let (bytes, binding) = match read_bound_at_most(path, limit) {
             Ok(read) => read,
             Err(error) => {
                 if let ReadDoor::Load = source {
@@ -1215,24 +1262,27 @@ fn write_buffer(
         Err(refusal) => return Task::ready(Err(door.refuse(Refused::Document(refusal)))),
     };
     let claim = door.documents.claim_of(&ticket);
-    // FILE-BACKUP-1: a Save copies the file it replaces first (`NppIO.cpp:1794-1877`).
+    let save_id = ticket.save_id();
+    // FILE-BACKUP-1: a Save copies the file it replaces first (`NppIO.cpp:1794-1877`), after K1,
+    // revision, claim, and writability validation inside the door's lock.
     let backup = if save_as {
         None
     } else {
-        backup_target(&door.documents, buffer, &abs_path, cx)
+        backup_destination(&door.documents, buffer, &abs_path, cx)
     };
     let door_after = door.clone();
     let door = door.clone();
-    let source = abs_path.clone();
-    // The copy, then the write, start now off the main thread; only a failed copy waits for the
-    // main thread's question before the write.
+    let buffer_for_commit = buffer.clone();
+    // Validation, backup, and write run under the save lock off the main thread; only a failed
+    // backup asks the main thread before retrying the write without a backup.
     let first = smol::unblock(move || {
-        if let Some(target) = backup
-            && let Err(error) = door.backup(&source, &target)
-        {
-            return Err(Box::new((error, target, door, ticket)));
+        match door.write_with_backup(ticket.path(), &ticket.bytes, Some(&ticket), backup.as_ref()) {
+            WriteOutcome::Saved => Ok(Ok(())),
+            WriteOutcome::Refused(refused) => Ok(Err(refused)),
+            WriteOutcome::BackupFailed { error, target } => {
+                Err(Box::new((error, target, door, ticket)))
+            }
         }
-        Ok(door.write(ticket.path(), &ticket.bytes, Some(&ticket)))
     });
     let worktree = worktree.downgrade();
     cx.spawn(async move |cx| {
@@ -1251,6 +1301,11 @@ fn write_buffer(
             }
         };
         written.map_err(|refused| door_after.refuse(refused))?;
+        cx.update(|cx| {
+            door_after
+                .documents
+                .commit_landed(&buffer_for_commit, save_id, cx)
+        });
         let file = finish_write(worktree, path, abs_path, is_private, fs, cx).await?;
         Ok((file, Box::new(claim) as Box<dyn std::any::Any>))
     })
@@ -1258,19 +1313,34 @@ fn write_buffer(
 
 /// Where a Save of `path` copies the file first, if config.xml's `Backup` asks for a copy and
 /// the document is not in large-file mode (`NppIO.cpp:1797`).
-fn backup_target(
+fn backup_destination(
     documents: &Documents,
     buffer: &Entity<Buffer>,
     path: &Path,
     cx: &App,
-) -> Option<PathBuf> {
+) -> Option<(safe_save::BackupDestination, PathBuf)> {
     let config = &cx.try_global::<crate::preferences::Preferences>()?.config;
     let backup = npp_core::backup::Backup::from_config(config);
     if backup.action == npp_core::backup::Action::None || documents.is_large(buffer.entity_id()) {
         return None;
     }
     let at = crate::lifecycle::local_time().ok()?;
-    backup.target(path, at, |name| std::env::var(name).ok())
+    let target = backup.target(path, at, |name| std::env::var(name).ok())?;
+    let name = target.file_name()?.to_os_string();
+    let destination = if backup.use_dir && !backup.dir.is_empty() {
+        safe_save::BackupDestination::Custom {
+            dir: target.parent()?.to_path_buf(),
+            name,
+        }
+    } else if backup.action == npp_core::backup::Action::Verbose {
+        safe_save::BackupDestination::Subdir {
+            subdir: std::ffi::OsString::from("nppBackup"),
+            name,
+        }
+    } else {
+        safe_save::BackupDestination::Sibling { name }
+    };
+    Some((destination, target))
 }
 
 /// `FileBackupFailed` (`NppIO.cpp:1862-1875`): whether to save anyway. No window, or no answer,
@@ -2289,5 +2359,97 @@ mod backup_tests {
         until(cx, |_| {
             std::fs::read(&file).is_ok_and(|bytes| bytes == b"xone\n")
         });
+    }
+
+    #[gpui::test]
+    async fn backup_refuses_symlink_at_bak_and_npp_backup_dir(cx: &mut TestAppContext) {
+        let (window, _workspace, editor, folder) = crate::find::tests::open(b"one\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        let file = root.join("a.txt");
+        let outside_dir = tempfile::tempdir().expect("outside dir");
+        let outside_root = outside_dir.path().canonicalize().expect("canonical");
+        let secret = outside_root.join("secret.txt");
+        std::fs::write(&secret, b"SECRET").expect("secret");
+
+        // T1: Simple backup with a.txt.bak -> outside secret file MUST be refused.
+        let bak_link = root.join("a.txt.bak");
+        std::os::unix::fs::symlink(&secret, &bak_link).expect("bak symlink");
+        prefer("action", "1", cx);
+        type_and_save(window, &editor, "x", cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        let (message, _) = cx.pending_prompt().expect("backup failed prompt");
+        assert!(
+            message.contains("could not be saved into the backup"),
+            "{message}"
+        );
+        cx.simulate_prompt_answer("No");
+        until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(&secret).expect("secret"),
+            b"SECRET",
+            "symlink target must never be overwritten"
+        );
+        assert_eq!(std::fs::read(&file).expect("file"), b"one\n");
+
+        // T1: Verbose backup with nppBackup -> outside_root MUST be refused.
+        let npp_backup_link = root.join("nppBackup");
+        std::os::unix::fs::symlink(&outside_root, &npp_backup_link).expect("nppBackup symlink");
+        prefer("action", "2", cx);
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        until(cx, |cx| cx.has_pending_prompt());
+        let (message, _) = cx
+            .pending_prompt()
+            .expect("backup failed prompt for nppBackup");
+        assert!(
+            message.contains("could not be saved into the backup"),
+            "{message}"
+        );
+        cx.simulate_prompt_answer("No");
+        until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        let outside_entries: Vec<_> = std::fs::read_dir(&outside_root)
+            .expect("list")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(
+            outside_entries,
+            ["secret.txt"],
+            "nppBackup symlink must not receive backup files"
+        );
+    }
+
+    #[gpui::test]
+    async fn failed_save_does_not_clobber_existing_backup(cx: &mut TestAppContext) {
+        let (window, _workspace, editor, folder) = crate::find::tests::open(b"one\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        let file = root.join("a.txt");
+        let backup = root.join("a.txt.bak");
+        prefer("action", "1", cx);
+
+        // First save succeeds and creates a.txt.bak with "one\n".
+        type_and_save(window, &editor, "x", cx);
+        until(cx, |_| {
+            std::fs::read(&file).as_deref().ok() == Some(&b"xone\n"[..])
+        });
+        assert_eq!(std::fs::read(&backup).expect("bak"), b"one\n");
+
+        // Replace a.txt externally so K1 rejects the next save.
+        let incoming = root.join("incoming.txt");
+        std::fs::write(&incoming, b"external\n").expect("incoming");
+        std::fs::rename(&incoming, &file).expect("replace");
+
+        // Attempt another save: K1 refuses it, and a.txt.bak MUST NOT be clobbered with "external\n".
+        type_and_save(window, &editor, "y", cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(&backup).expect("bak preserved"),
+            b"one\n",
+            "a refused save must never overwrite the previous backup"
+        );
     }
 }

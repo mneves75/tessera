@@ -110,14 +110,18 @@ pub(super) async fn handle(
         return Ok(Some(encoding));
     }
     let buffer = cx.update(|_, cx| {
-        if !item.can_save(cx) || intent == SaveIntent::SaveAll && !item.is_dirty(cx) {
-            return None;
-        }
-        item.act_as::<Editor>(cx)?
+        let buffer = item
+            .act_as::<Editor>(cx)?
             .read(cx)
             .buffer()
             .read(cx)
-            .as_singleton()
+            .as_singleton()?;
+        if !item.can_save(cx)
+            || intent == SaveIntent::SaveAll && !buffer.read(cx).has_unsaved_edits()
+        {
+            return None;
+        }
+        Some(buffer)
     })?;
     let Some(buffer) = buffer else {
         return Ok(Some(encoding));
@@ -195,9 +199,10 @@ async fn review(
         return Ok(None);
     }
     let save = cx.update(|_, cx| {
-        if !ready(cx) || documents.lock().overwrite.is_some() || !encoding.apply(cx) {
+        if !ready(cx) || documents.lock().overwrite.is_some() {
             return None;
         }
+        let pending_encoding = encoding.arm(cx)?;
         let mut state = documents.lock();
         state.overwrite = Some(Approval {
             buffer: buffer.entity_id(),
@@ -208,9 +213,10 @@ async fn review(
         drop(state);
         // BufferWriter freezes the ticket inside this update, before its write awaits the door.
         let _approval = ApprovalScope(&documents);
-        Some(project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx)))
+        let task = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        Some((task, pending_encoding))
     })?;
-    if let Some(save) = save {
+    if let Some((save, _pending_encoding)) = save {
         save.await?;
     }
     Ok(None)

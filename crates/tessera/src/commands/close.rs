@@ -4,13 +4,14 @@
 //! then `Pane::save_item`), and a document still dirty after it stops the close; No removes the
 //! tab with no reload (`Pane::remove_item`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use editor::Editor;
 use gpui::{
     App, AsyncApp, AsyncWindowContext, Context, Entity, EntityId, PromptLevel, TaskExt as _, Window,
 };
 use language::Buffer;
+use text::BufferSnapshot;
 use workspace::{Pane, Workspace, item::ItemHandle};
 
 /// Closing is counted with the editor: its only disk write is the user's own answer to the
@@ -147,12 +148,14 @@ pub(crate) async fn close_windows_with_rescues(
         save_to_all: false,
         no_save_to_all: false,
         discarded: Vec::new(),
+        approvals: HashMap::new(),
     };
     let mut closes = Vec::new();
     for (window, plan, project) in plans {
         let asked = plan.asked;
         let carried = asking.clone();
         let task = window.update(cx, |_, window, cx| {
+            let project = project.clone();
             window.spawn(cx, async move |cx| {
                 let mut asking = carried;
                 let (_, finished) = ask_each(asked, &project, &mut asking, cx).await?;
@@ -171,35 +174,93 @@ pub(crate) async fn close_windows_with_rescues(
             // The window closed meanwhile: its documents went with it.
             Err(_) => continue,
         }
-        closes.push((window, plan.closes));
+        closes.push((window, project, plan.closes));
     }
-    let closing = tab_ids(closes.iter().flat_map(|(_, tabs)| tabs));
-    let result = rescue_and_close(asking.discarded, &closing, cx, |cx| {
-        let lock_recent = crate::recent::locked_at_exit(cx);
-        cx.set_global(ClosingOnQuit { lock_recent });
-        for (window, tabs) in closes {
-            window
-                .update(cx, |_, window, cx| remove(tabs, window, cx))
-                .ok();
-        }
-        cx.defer(|cx| {
-            cx.remove_global::<ClosingOnQuit>();
-        });
-        true
-    })
-    .await;
-    match result {
-        Ok(rescued) => Some(rescued),
-        Err(error) => {
-            log::error!("could not rescue discarded documents: {error:#}");
-            if let Some(answer) = windows.iter().find_map(|window| {
-                window
-                    .update(cx, |_, window, cx| rescue_error(&error, window, cx))
-                    .ok()
-            }) {
-                let _ = answer.await;
+    loop {
+        let closing = tab_ids(closes.iter().flat_map(|(_, _, tabs)| tabs));
+        let discarded = asking.discarded.clone();
+        let approvals = asking.approvals.clone();
+        let outcome = rescue_and_close(
+            discarded,
+            &closing,
+            cx,
+            |survivors_set, cx| {
+                let mut stale = Vec::new();
+                let mut seen = HashSet::new();
+                for (index, (_, _, tabs)) in closes.iter().enumerate() {
+                    for tab in stale_tabs(tabs, survivors_set, &approvals, cx) {
+                        if seen.insert(document(tab.1.as_ref(), cx)) {
+                            stale.push((index, tab));
+                        }
+                    }
+                }
+                stale
+            },
+            |cx| {
+                enter_closing_on_quit(cx);
+                for (window, _, tabs) in &closes {
+                    let tabs = tabs
+                        .iter()
+                        .map(|(pane, item)| (pane.clone(), item.boxed_clone()))
+                        .collect();
+                    window
+                        .update(cx, |_, window, cx| remove(tabs, window, cx))
+                        .ok();
+                }
+                leave_closing_on_quit(cx);
+                true
+            },
+        )
+        .await;
+        match outcome {
+            Ok(CloseOutcome::Closed(rescued)) => return Some(rescued),
+            Ok(CloseOutcome::Stale(stale)) => {
+                // Re-prompt explicitly for tabs that became dirty or changed after ask_each.
+                asking.save_to_all = false;
+                asking.no_save_to_all = false;
+                cx.update(|cx| {
+                    for (_, (_, item)) in &stale {
+                        let id = document(item.as_ref(), cx);
+                        asking.approvals.remove(&id);
+                        asking.discarded.retain(|buf| buf.entity_id() != id);
+                    }
+                });
+                for (index, tab) in stale {
+                    let (window, project, _) = &closes[index];
+                    let carried = asking.clone();
+                    let project = project.clone();
+                    let task = window.update(cx, |_, window, cx| {
+                        window.spawn(cx, async move |cx| {
+                            let mut asking = carried;
+                            let (_, finished) =
+                                ask_each(vec![tab], &project, &mut asking, cx).await?;
+                            anyhow::Ok((asking, finished))
+                        })
+                    });
+                    match task {
+                        Ok(task) => match task.await {
+                            Ok((next, true)) => asking = next,
+                            Ok((_, false)) => return None,
+                            Err(error) => {
+                                log::error!("the close questions: {error:#}");
+                                return None;
+                            }
+                        },
+                        Err(_) => continue,
+                    }
+                }
             }
-            None
+            Err(error) => {
+                log::error!("could not rescue discarded documents: {error:#}");
+                if let Some(answer) = windows.iter().find_map(|window| {
+                    window
+                        .update(cx, |_, window, cx| rescue_error(&error, window, cx))
+                        .ok()
+                }) {
+                    let _ = answer.await;
+                }
+                return None;
+            }
         }
     }
 }
@@ -209,6 +270,7 @@ pub(crate) async fn close_windows_with_rescues(
 /// and with `lock_recent` the closed files stay off the recent list
 /// ([`crate::recent::locked_at_exit`]).
 pub(crate) struct ClosingOnQuit {
+    active: usize,
     pub(crate) lock_recent: bool,
 }
 
@@ -216,7 +278,35 @@ impl gpui::Global for ClosingOnQuit {}
 
 /// Whether [`close_all_windows`] is closing tabs now.
 pub(crate) fn closing_on_quit(cx: &gpui::App) -> bool {
-    cx.has_global::<ClosingOnQuit>()
+    cx.try_global::<ClosingOnQuit>()
+        .is_some_and(|closing| closing.active > 0)
+}
+
+fn enter_closing_on_quit(cx: &mut gpui::App) {
+    let lock_recent = crate::recent::locked_at_exit(cx);
+    if cx.has_global::<ClosingOnQuit>() {
+        let closing = cx.global_mut::<ClosingOnQuit>();
+        closing.active += 1;
+        closing.lock_recent |= lock_recent;
+    } else {
+        cx.set_global(ClosingOnQuit {
+            active: 1,
+            lock_recent,
+        });
+    }
+}
+
+fn leave_closing_on_quit(cx: &mut gpui::App) {
+    if cx.has_global::<ClosingOnQuit>() {
+        let done = {
+            let closing = cx.global_mut::<ClosingOnQuit>();
+            closing.active = closing.active.saturating_sub(1);
+            closing.active == 0
+        };
+        if done {
+            cx.remove_global::<ClosingOnQuit>();
+        }
+    }
 }
 
 /// File › Close (`IDM_FILE_CLOSE`, `NppCommands.cpp:394-397`): `fileClose` of the active tab;
@@ -357,30 +447,91 @@ async fn close(
         save_to_all: false,
         no_save_to_all: false,
         discarded: Vec::new(),
+        approvals: HashMap::new(),
     };
     let (answered, finished) = ask_each(plan.asked, &project, &mut asking, cx).await?;
     if !finished && !plan.given {
         return Ok(());
     }
-    let closes = if plan.given { answered } else { plan.closes };
-    let closing = tab_ids(&closes);
+    let mut closes = if plan.given { answered } else { plan.closes };
     let handle = cx.window_handle();
-    let result = rescue_and_close(asking.discarded, &closing, cx, |cx| {
-        handle
-            .update(cx, |_, window, cx| remove(closes, window, cx))
-            .is_ok()
-    })
-    .await;
-    if let Err(error) = result {
-        log::error!("could not rescue discarded documents: {error:#}");
-        let _ = cx
-            .update(|window, cx| rescue_error(&error, window, cx))?
-            .await;
+    loop {
+        let closing = tab_ids(&closes);
+        let discarded = asking.discarded.clone();
+        let approvals = asking.approvals.clone();
+        let outcome = rescue_and_close(
+            discarded,
+            &closing,
+            cx,
+            |survivors_set, cx| stale_tabs(&closes, survivors_set, &approvals, cx),
+            |cx| {
+                let tabs = closes
+                    .iter()
+                    .map(|(pane, item)| (pane.clone(), item.boxed_clone()))
+                    .collect();
+                handle
+                    .update(cx, |_, window, cx| remove(tabs, window, cx))
+                    .is_ok()
+            },
+        )
+        .await;
+        match outcome {
+            Ok(CloseOutcome::Closed(_)) => return Ok(()),
+            Ok(CloseOutcome::Stale(stale)) => {
+                asking.save_to_all = false;
+                asking.no_save_to_all = false;
+                let stale_docs: HashSet<EntityId> = cx.update(|_, cx| {
+                    stale
+                        .iter()
+                        .map(|(_, item)| {
+                            let id = document(item.as_ref(), cx);
+                            asking.approvals.remove(&id);
+                            asking.discarded.retain(|buf| buf.entity_id() != id);
+                            id
+                        })
+                        .collect()
+                })?;
+                let (reanswered, refinished) = ask_each(stale, &project, &mut asking, cx).await?;
+                if !refinished {
+                    if !plan.given {
+                        return Ok(());
+                    }
+                    let approved_now: HashSet<EntityId> = cx.update(|_, cx| {
+                        reanswered
+                            .iter()
+                            .map(|(_, item)| document(item.as_ref(), cx))
+                            .collect()
+                    })?;
+                    let keep_open: HashSet<EntityId> =
+                        stale_docs.difference(&approved_now).copied().collect();
+                    cx.update(|_, cx| {
+                        closes
+                            .retain(|(_, item)| !keep_open.contains(&document(item.as_ref(), cx)));
+                    })?;
+                }
+            }
+            Err(error) => {
+                log::error!("could not rescue discarded documents: {error:#}");
+                let _ = cx
+                    .update(|window, cx| rescue_error(&error, window, cx))?
+                    .await;
+                return Ok(());
+            }
+        }
     }
-    Ok(())
 }
 
 pub(crate) type Tab = (Entity<Pane>, Box<dyn ItemHandle>);
+
+/// Approval captured for a document as [`ask_each`] passes it; verified atomically right before
+/// [`remove`] so post-prompt edits can never be silently discarded.
+#[derive(Clone)]
+enum Approval {
+    /// Clean when inspected or saved clean; must still have `!has_unsaved_edits()` at removal.
+    CleanOrSaved,
+    /// Explicitly discarded at this exact snapshot version.
+    Discarded { snapshot: Option<BufferSnapshot> },
+}
 
 /// The answers so far of one question sequence (`noSaveToAll`, `saveToAll`), and the tabs whose
 /// unsaved documents `getNbDirtyBuffers` counts (`NppIO.cpp:1270`).
@@ -393,6 +544,7 @@ struct Asking {
     save_to_all: bool,
     no_save_to_all: bool,
     discarded: Vec<Entity<Buffer>>,
+    approvals: HashMap<EntityId, Approval>,
 }
 
 /// What `fileCloseAll` asks about an unsaved document.
@@ -426,6 +578,8 @@ async fn ask_each(
     let mut answered = Vec::new();
     for (pane, item) in asked {
         if !cx.update(|_, cx| dirty(item.as_ref(), cx))? {
+            let doc = cx.update(|_, cx| document(item.as_ref(), cx))?;
+            asking.approvals.insert(doc, Approval::CleanOrSaved);
             answered.push((pane, item));
             continue;
         }
@@ -461,13 +615,24 @@ async fn ask_each(
                     return Ok((answered, false));
                 }
                 asking.save_to_all |= answer == Answer::YesToAll;
+                let doc = cx.update(|_, cx| document(item.as_ref(), cx))?;
+                asking.approvals.insert(doc, Approval::CleanOrSaved);
                 answered.push((pane, item));
             }
             Answer::No | Answer::NoToAll => {
                 asking.no_save_to_all |= answer == Answer::NoToAll;
-                if let Some(buffer) = cx.update(|_, cx| item_buffer(item.as_ref(), cx))? {
+                let (doc, buffer, snapshot) = cx.update(|_, cx| {
+                    let doc = document(item.as_ref(), cx);
+                    let buffer = item_buffer(item.as_ref(), cx);
+                    let snapshot = buffer.as_ref().map(|buf| buf.read(cx).text_snapshot());
+                    (doc, buffer, snapshot)
+                })?;
+                if let Some(buffer) = buffer {
                     asking.discarded.push(buffer);
                 }
+                asking
+                    .approvals
+                    .insert(doc, Approval::Discarded { snapshot });
                 answered.push((pane, item));
             }
             Answer::Cancel => return Ok((answered, false)),
@@ -507,12 +672,52 @@ fn survivors(closing: &TabIds, cx: &App) -> HashSet<EntityId> {
     survivors
 }
 
-async fn rescue_and_close(
+/// Tabs in `tabs` that would lose unapproved unsaved edits if removed now, deduplicated by
+/// document. Checked synchronously in the same `cx.update` turn as [`remove`].
+fn stale_tabs(
+    tabs: &[Tab],
+    survivors_set: &HashSet<EntityId>,
+    approvals: &HashMap<EntityId, Approval>,
+    cx: &App,
+) -> Vec<Tab> {
+    let mut stale = Vec::new();
+    let mut seen = HashSet::new();
+    for (pane, item) in tabs {
+        if pane.read(cx).index_for_item(item.as_ref()).is_none() {
+            continue;
+        }
+        let doc = document(item.as_ref(), cx);
+        if survivors_set.contains(&doc) || !dirty(item.as_ref(), cx) {
+            continue;
+        }
+        let approved = matches!(
+            approvals.get(&doc),
+            Some(Approval::Discarded { snapshot })
+                if match (item_buffer(item.as_ref(), cx), snapshot) {
+                    (Some(buffer), Some(snap)) => *snap.version() == buffer.read(cx).version(),
+                    (None, None) => true,
+                    _ => false,
+                }
+        );
+        if !approved && seen.insert(doc) {
+            stale.push((pane.clone(), item.boxed_clone()));
+        }
+    }
+    stale
+}
+
+enum CloseOutcome<S> {
+    Closed(HashSet<EntityId>),
+    Stale(Vec<S>),
+}
+
+async fn rescue_and_close<S>(
     mut buffers: Vec<Entity<Buffer>>,
     closing: &TabIds,
     cx: &AsyncApp,
+    find_stale: impl FnOnce(&HashSet<EntityId>, &App) -> Vec<S>,
     close_tabs: impl FnOnce(&mut App) -> bool,
-) -> anyhow::Result<HashSet<EntityId>> {
+) -> anyhow::Result<CloseOutcome<S>> {
     let mut batch = cx.update(|cx| {
         if !buffers.is_empty() {
             let survivors = survivors(closing, cx);
@@ -521,23 +726,37 @@ async fn rescue_and_close(
         crate::rescue::Batch::prepare(buffers, cx)
     })?;
     batch.preserve(cx).await?;
-    let closed = cx.update(|cx| {
-        if let Err(error) = batch.check_current(|| survivors(closing, cx), cx) {
-            return Err((batch, error));
+    enum Step<S> {
+        Closed(Option<(HashSet<EntityId>, gpui::Task<()>)>),
+        Stale(crate::rescue::Batch, Vec<S>),
+        Error(crate::rescue::Batch, anyhow::Error),
+    }
+    let step = cx.update(|cx| {
+        let survivors_set = survivors(closing, cx);
+        let stale = find_stale(&survivors_set, cx);
+        if !stale.is_empty() {
+            return Step::Stale(batch, stale);
+        }
+        if let Err(error) = batch.check_current(|| survivors_set, cx) {
+            return Step::Error(batch, error);
         }
         if !close_tabs(cx) {
             // The window disappeared while its drafts were being written. Keep the drafts.
-            return Ok(None);
+            return Step::Closed(None);
         }
-        Ok(Some(batch.committed(cx)))
+        Step::Closed(Some(batch.committed(cx)))
     });
-    match closed {
-        Ok(Some((rescued, retirement))) => {
+    match step {
+        Step::Closed(Some((rescued, retirement))) => {
             retirement.await;
-            Ok(rescued)
+            Ok(CloseOutcome::Closed(rescued))
         }
-        Ok(None) => Ok(HashSet::new()),
-        Err((batch, error)) => {
+        Step::Closed(None) => Ok(CloseOutcome::Closed(HashSet::new())),
+        Step::Stale(batch, stale) => {
+            batch.roll_back(cx).await;
+            Ok(CloseOutcome::Stale(stale))
+        }
+        Step::Error(batch, error) => {
             batch.roll_back(cx).await;
             Err(error)
         }
@@ -659,6 +878,7 @@ fn full_name(item: &dyn ItemHandle, cx: &gpui::App) -> String {
 
 #[cfg(test)]
 mod tests {
+    use editor::Editor;
     use gpui::TestAppContext;
 
     use super::super::file::tests::{
@@ -1183,5 +1403,58 @@ mod tests {
     #[gpui::test]
     async fn the_tab_menu_s_close_asks_notepad_s_question(cx: &mut TestAppContext) {
         closes_ask_notepad_s_question(Way::TabMenu, cx).await;
+    }
+
+    #[gpui::test]
+    async fn close_all_re_asks_when_passed_tab_becomes_dirty_during_prompts(
+        cx: &mut TestAppContext,
+    ) {
+        let (_folder, root) = user_folder();
+        let a_path = root.join("a.txt");
+        let b_path = root.join("b.txt");
+        std::fs::write(&a_path, "a\n").expect("a");
+        std::fs::write(&b_path, "b\n").expect("b");
+        let (window, workspace) = window_on_disk(cx, &[a_path.clone(), b_path.clone()]).await;
+
+        let editors = workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>()
+        });
+        let a = editors
+            .iter()
+            .find(|e| e.read_with(cx, |e, cx| e.text(cx)) == "a\n")
+            .expect("a")
+            .clone();
+        let b = editors
+            .iter()
+            .find(|e| e.read_with(cx, |e, cx| e.text(cx)) == "b\n")
+            .expect("b")
+            .clone();
+
+        // Only b.txt is dirty when Close All starts; ask_each passes clean a.txt and asks about b.txt.
+        type_text(cx, window, &b, "dirty-b ");
+        funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
+        let (prompt, _) = cx.pending_prompt().expect("prompt for b.txt");
+        assert!(prompt.contains("b.txt"), "{prompt}");
+
+        // While b.txt's prompt is open, an edit lands in a.txt after ask_each passed it.
+        a.update(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("singleton");
+            buffer.update(cx, |buf, cx| buf.edit([(0..0, "post-prompt ")], None, cx));
+        });
+        cx.run_until_parked();
+
+        // Answer No to b.txt: a.txt MUST NOT be silently removed; Close All must re-ask about a.txt!
+        answer(cx, "No");
+        let (reprompt, _) = cx
+            .pending_prompt()
+            .expect("Close All must re-ask about a.txt instead of silently discarding its edits");
+        assert!(reprompt.contains("a.txt"), "{reprompt}");
+
+        // Cancel preserves both tabs and a.txt's post-prompt edits.
+        answer(cx, "Cancel");
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(a.read_with(cx, |e, cx| e.text(cx)), "post-prompt a\n");
+        let (left, _) = views(cx, &workspace);
+        assert_eq!(left[0].len(), 2, "Cancel keeps both tabs: {left:?}");
     }
 }

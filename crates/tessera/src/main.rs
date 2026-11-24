@@ -431,6 +431,47 @@ fn close_instance(
     }
 }
 
+#[derive(Default)]
+struct ClosingWindows(std::collections::HashSet<gpui::WindowId>);
+
+impl gpui::Global for ClosingWindows {}
+
+struct ClosingWindowGuard {
+    id: gpui::WindowId,
+    cx: gpui::AsyncApp,
+    disarmed: bool,
+}
+
+impl ClosingWindowGuard {
+    fn clear(mut self, cx: &gpui::AsyncApp) {
+        self.disarmed = true;
+        let id = self.id;
+        cx.update(|cx| {
+            if cx.has_global::<ClosingWindows>() {
+                cx.global_mut::<ClosingWindows>().0.remove(&id);
+            }
+        });
+    }
+}
+
+impl Drop for ClosingWindowGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let id = self.id;
+        self.cx
+            .spawn(async move |cx| {
+                cx.update(|cx| {
+                    if cx.has_global::<ClosingWindows>() {
+                        cx.global_mut::<ClosingWindows>().0.remove(&id);
+                    }
+                });
+            })
+            .detach();
+    }
+}
+
 /// A window that is not the last closes as a Notepad++ instance exits (`WM_CLOSE`,
 /// `NppBigSwitch.cpp:2964-2989`), without its session: `fileCloseAll`'s questions over its
 /// documents, Yes to all and No to all while more than one is unsaved, and every tab closes once
@@ -440,7 +481,19 @@ fn close_instance(
 /// window. Zed's `close_window` follows, asks again about any document still unsaved, and
 /// removes the window.
 fn close_window(handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut gpui::App) {
+    if crate::lifecycle::is_quitting(cx) {
+        return;
+    }
+    let id = handle.window_id();
+    if !cx.default_global::<ClosingWindows>().0.insert(id) {
+        return;
+    }
     cx.spawn(async move |cx| {
+        let guard = ClosingWindowGuard {
+            id,
+            cx: cx.clone(),
+            disarmed: false,
+        };
         let documents = crate::commands::close::close_all_windows(&[handle], false, cx).await;
         let workspaces = crate::panels::project::ask_at_exit(&[handle], cx).await;
         if documents && workspaces {
@@ -450,6 +503,7 @@ fn close_window(handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut gpui::App) 
                 })
                 .ok();
         }
+        guard.clear(cx);
     })
     .detach();
 }
@@ -492,15 +546,18 @@ fn never_empty(cx: &mut gpui::App) {
             // Rule 4 holds for an untitled buffer only (`isUntitled`, Notepad_plus.cpp:4977):
             // Tessera's own untitled editor, not every item with no path (Zed's tab for a file
             // that cannot be opened has none and is never dirty).
-            let untitled = item.downcast::<Editor>().is_some_and(|editor| {
+            let clean_untitled = item.downcast::<Editor>().is_some_and(|editor| {
                 editor
                     .read(cx)
                     .buffer()
                     .read(cx)
                     .as_singleton()
-                    .is_some_and(|buffer| buffer.read(cx).file().is_none())
+                    .is_some_and(|buffer| {
+                        let buffer = buffer.read(cx);
+                        buffer.file().is_none() && !buffer.has_unsaved_edits()
+                    })
             });
-            if untitled && !item.is_dirty(cx) {
+            if clean_untitled {
                 let item = item.boxed_clone();
                 pane.update(cx, |pane, cx| {
                     pane.add_item(item, true, true, None, window, cx)
@@ -582,7 +639,8 @@ fn replace_clean_untitled(
         };
         let placeholder = crate::documents::global(cx)
             .is_some_and(|documents| documents.placeholder(buffer.entity_id()).is_some());
-        buffer.read(cx).file().is_none() && !item.is_dirty(cx) && !placeholder
+        let read = buffer.read(cx);
+        read.file().is_none() && !read.has_unsaved_edits() && !placeholder
     };
     let read = pane.read(cx);
     if read.items_len() != 2 || !has_file(added, cx) {

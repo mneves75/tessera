@@ -191,11 +191,18 @@ impl Approved {
     }
 }
 
+#[derive(Clone)]
+struct PendingFormat {
+    encoding: Option<(UniMode, Option<CodePage>, bool)>,
+    eol: Option<Eol>,
+}
+
 struct ApprovedSaveAs {
     path: PathBuf,
     destination: Approved,
     revision: Option<SaveRevision>,
     allow_loss: bool,
+    pending: Option<PendingFormat>,
 }
 
 /// The nearest folder above a Save As destination that existed when its panel returned, by
@@ -321,6 +328,8 @@ pub struct Ticket {
     /// A Save As whose folder did not exist when its panel returned: the folder above it that
     /// did, which the write makes the rest under.
     unmade: Option<Unmade>,
+    /// Format/EOL change to commit only once `door.write` lands on disk.
+    pending: Option<PendingFormat>,
     /// Set once the save failed or was dropped (`SaveClaim`): its write must claim nothing.
     abandoned: Arc<AtomicBool>,
     #[cfg(test)]
@@ -334,6 +343,10 @@ impl Ticket {
 
     pub(crate) fn buffer(&self) -> EntityId {
         self.buffer
+    }
+
+    pub(crate) fn save_id(&self) -> u64 {
+        self.save
     }
 
     pub(crate) fn expected_revision(
@@ -521,6 +534,10 @@ struct Document {
     forced: Option<LoadOptions>,
     /// The exact revision, format and path accepted for a lossy write (MAC-SAVE-1).
     lossy_confirmed: Option<SaveRevision>,
+    /// One-shot "Save as UTF-8" choice for the in-flight save; applied only once `door.write` lands.
+    pending_utf8: Option<SaveRevision>,
+    /// Deferred `forget_history` for a landed Save As that changed encoding from Unicode.
+    forget_history_for: Option<(u64, BufferSnapshot)>,
     /// The next reload is the one Zed starts when the file changed under a clean buffer
     /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
     /// Tessera's own write. Only that reload may keep the format Tessera wrote.
@@ -818,6 +835,12 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReloadKind {
+    Armed,
+    Watched,
+}
+
 #[derive(Default)]
 struct State {
     reads: VecDeque<Read>,
@@ -829,6 +852,8 @@ struct State {
     reinterpreting: HashSet<EntityId>,
     /// Reloads read and not yet adopted, kept apart from `reads` so no search read evicts one.
     reloads: Vec<Reload>,
+    /// Ordered armed/watched reload triggers so twin buffers on one path stay isolated.
+    reload_triggers: VecDeque<(EntityId, ReloadKind)>,
     /// The destination each buffer's Save As panel returned, as it was the moment the panel
     /// returned: the file the user chose to replace, or none.
     approved: HashMap<EntityId, ApprovedSaveAs>,
@@ -1098,6 +1123,16 @@ impl Documents {
         binding: FileBinding,
     ) -> anyhow::Result<(Vec<u8>, Option<FileBinding>)> {
         let mut state = self.lock();
+        let mut twins: Vec<EntityId> = state
+            .documents
+            .iter()
+            .filter(|(_, document)| document.path.as_deref() == Some(path))
+            .map(|(&id, _)| id)
+            .collect();
+        if twins.is_empty() {
+            return Ok((bytes, Some(binding)));
+        }
+        twins.sort_unstable();
         // Bytes Tessera last wrote at the path, for any document there.
         let tessera_wrote = state.documents.values().any(|document| {
             document.written.as_ref().is_some_and(|written| {
@@ -1105,42 +1140,101 @@ impl Documents {
             })
         });
         let autodetect = !state.no_encoding_detection;
-        let claimed = state
-            .documents
-            .iter_mut()
-            .find(|(_, document)| document.path.as_deref() == Some(path))
-            .map(|(&id, document)| {
-                if let Some(forced) = document.forced.take() {
-                    return (id, forced, None, false);
-                }
-                // File > Reload and a close's Discard read the format from disk (`Buffer.cpp:1094-1137`).
-                let watched = std::mem::take(&mut document.watched);
-                // Kept until a reload lands ([`Documents::reloaded`]): Zed's watcher reload of the
-                // same change can replace the armed one after its read, and must pass in its place.
-                let armed = document.armed;
-                let kept = document
-                    .written
-                    .as_ref()
-                    .filter(|_| watched)
-                    .filter(|written| written.path == path)
-                    .filter(|written| written.bytes == TextId::of_bytes(&bytes))
-                    .map(|written| written.format.clone());
-                // VIEW-EXT-1: Zed's own reload of a clean buffer whose file another program
-                // changed decides nothing; Tessera's check asks or reloads by `Auto-detection`.
-                // Its reload of Tessera's own write changes no text, so it still runs.
-                let refused = watched && !armed && !tessera_wrote;
-                let code_page = document.format.as_ref().and_then(|format| format.code_page);
-                let encoding = code_page.map_or(Encoding::Undecided, Encoding::CodePage);
-                let options = LoadOptions {
-                    autodetect,
-                    ..load_options(encoding)
-                };
-                (id, options, kept, refused)
-            });
-        drop(state);
-        let Some((buffer, options, kept, refused)) = claimed else {
-            return Ok((bytes, Some(binding)));
+        let bytes_id = TextId::of_bytes(&bytes);
+        let options_for = |document: &Document| {
+            let code_page = document.format.as_ref().and_then(|format| format.code_page);
+            let encoding = code_page.map_or(Encoding::Undecided, Encoding::CodePage);
+            LoadOptions {
+                autodetect,
+                ..load_options(encoding)
+            }
         };
+        let kept_for = |document: &Document, watched: bool| {
+            document
+                .written
+                .as_ref()
+                .filter(|_| watched)
+                .filter(|written| written.path == path)
+                .filter(|written| written.bytes == bytes_id)
+                .map(|written| written.format.clone())
+        };
+        // Inspect ALL twin documents matching `path` deterministically:
+        // 1. Prefer an entry with `forced.is_some()` (Encoding > Character sets).
+        // 2. Otherwise honor the oldest pending reload trigger for `path`, isolating armed
+        //    reloads from unarmed watched reloads across twin windows.
+        // 3. Fallback deterministically across twins (armed before watched before plain).
+        let (buffer, options, kept, refused, exclusive) = if let Some(forced_id) = twins
+            .iter()
+            .copied()
+            .find(|id| state.documents.get(id).is_some_and(|d| d.forced.is_some()))
+        {
+            let forced = state
+                .documents
+                .get_mut(&forced_id)
+                .and_then(|document| document.forced.take())
+                .expect("forced was checked");
+            (forced_id, forced, None, false, true)
+        } else if let Some(pos) = state
+            .reload_triggers
+            .iter()
+            .position(|(id, _)| twins.contains(id))
+        {
+            let (id, kind) = state
+                .reload_triggers
+                .remove(pos)
+                .expect("position is in range");
+            let has_more_watched = state
+                .reload_triggers
+                .iter()
+                .any(|&(other, other_kind)| other == id && other_kind == ReloadKind::Watched);
+            let document = state.documents.get_mut(&id).expect("twin exists");
+            match kind {
+                ReloadKind::Armed => {
+                    let watched = std::mem::take(&mut document.watched);
+                    let kept = kept_for(document, watched);
+                    let options = options_for(document);
+                    (id, options, kept, false, true)
+                }
+                ReloadKind::Watched => {
+                    let armed = document.armed;
+                    let kept = kept_for(document, true);
+                    if !has_more_watched {
+                        document.watched = false;
+                    }
+                    let refused = !armed && !tessera_wrote;
+                    let options = options_for(document);
+                    (id, options, kept, refused, true)
+                }
+            }
+        } else if let Some(armed_id) = twins
+            .iter()
+            .copied()
+            .find(|id| state.documents.get(id).is_some_and(|d| d.armed))
+        {
+            let document = state.documents.get_mut(&armed_id).expect("twin exists");
+            let watched = std::mem::take(&mut document.watched);
+            let kept = kept_for(document, watched);
+            let options = options_for(document);
+            (armed_id, options, kept, false, true)
+        } else if let Some(watched_id) = twins.iter().copied().find(|id| {
+            state
+                .documents
+                .get(id)
+                .is_some_and(|d| d.watched && !d.armed)
+        }) {
+            let document = state.documents.get_mut(&watched_id).expect("twin exists");
+            document.watched = false;
+            let kept = kept_for(document, true);
+            let refused = !tessera_wrote;
+            let options = options_for(document);
+            (watched_id, options, kept, refused, true)
+        } else {
+            let id = twins[0];
+            let document = state.documents.get(&id).expect("twin exists");
+            let options = options_for(document);
+            (id, options, None, false, false)
+        };
+        drop(state);
         let (text, read) = self.decode(path, &bytes, binding, options, kept);
         let decoded = [BOM, text.as_bytes()].concat();
         let mut state = self.lock();
@@ -1157,14 +1251,23 @@ impl Documents {
                 path.display()
             );
         }
-        // `load_bytes` names only the path, so every document on it gets the read: one file open
-        // in two windows reloads into each, and each adopts the read with its own text.
-        let holders: Vec<EntityId> = state
-            .documents
-            .iter()
-            .filter(|&(&id, document)| id == buffer || document.path.as_deref() == Some(path))
-            .map(|(&id, _)| id)
-            .collect();
+        // Only deliver the decoded read to authorized twin(s): a forced, armed, or watched reload
+        // targets its own buffer (never an unarmed watched twin); an ordinary reload reaches
+        // non-watched twins on the path.
+        let holders: Vec<EntityId> = if exclusive {
+            vec![buffer]
+        } else {
+            state
+                .documents
+                .iter()
+                .filter(|&(&id, document)| {
+                    id == buffer
+                        || (document.path.as_deref() == Some(path)
+                            && (!document.watched || document.armed))
+                })
+                .map(|(&id, _)| id)
+                .collect()
+        };
         for holder in holders {
             state.reloads.push(Reload {
                 buffer: holder,
@@ -1172,6 +1275,19 @@ impl Documents {
             });
         }
         Ok((decoded, None))
+    }
+
+    /// Whether `path`'s current size would trigger the 2 GB warning under current preferences.
+    pub(crate) fn asks_before_opening(&self, path: &Path) -> bool {
+        let Ok(size) = std::fs::metadata(path).map(|metadata| metadata.len()) else {
+            return false;
+        };
+        self.lock().restriction.asks_before_opening(size)
+    }
+
+    /// Whether the 2 GB confirmation warning is active (not suppressed).
+    pub(crate) fn asks_for_huge(&self) -> bool {
+        !self.lock().restriction.suppress_2gb_warning
     }
 
     /// The place a claim remembers is the file the bound read read (`FileId::bound`).
@@ -1257,6 +1373,7 @@ impl Documents {
             destination: Approved::at(path),
             revision: None,
             allow_loss: false,
+            pending: None,
         };
         self.lock().approved.insert(buffer, approved);
     }
@@ -1312,6 +1429,7 @@ impl Documents {
         // and took, or last wrote; one whose base is unknown (a conflicted read, a rename onto
         // another file) is refused. A Save As writes where the panel's destination was.
         let mut allow_loss = false;
+        let mut pending = None;
         let (base, unmade) = if save_as {
             // The destination as the panel returned it, which it must still be: the user approved
             // replacing that file, or writing where there was none (Codex review of e49ba0b, P1).
@@ -1324,6 +1442,7 @@ impl Documents {
                 return Err(refused(Refusal::SaveRevisionChanged));
             }
             allow_loss = approved.allow_loss;
+            pending = approved.pending;
             let now = FileBinding::destination(path);
             match &approved.destination {
                 Approved::Entry(approved) => {
@@ -1356,24 +1475,37 @@ impl Documents {
             let (_, _, bound) = written.next().ok_or_else(|| refused(Refusal::Unbound))?;
             (Ok(bound.binding.clone()), None)
         };
-        let (format, bytes) = encoded(
+        if !save_as
+            && let Some(utf8_rev) = &document.pending_utf8
+            && document.format_at(&snapshot).is_some_and(|format| {
+                utf8_rev.matches(&snapshot, &format, document.path.as_deref())
+            })
+        {
+            pending = Some(PendingFormat {
+                encoding: Some((UniMode::Utf8NoBom, None, false)),
+                eol: None,
+            });
+        }
+        let (format, bytes) = encoded_with(
             document,
             &snapshot,
             path,
             crate::tessera_defaults::WARN_ON_LOSSY_SAVE.get(cx) && !allow_loss,
+            pending.as_ref(),
         )?;
         let from = document.path.clone();
         let save = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
-        if let Ok(base) = &base
-            && let Some(document) = state.documents.get_mut(&id)
-        {
-            document.queued.push(Queued {
-                save,
-                path: path.to_path_buf(),
-                base: base.clone(),
-                pinned_base: save_as
-                    || matches!(revision_check, Some(save_revision::Check::Approved(_))),
-            });
+        if let Some(document) = state.documents.get_mut(&id) {
+            document.pending_utf8 = None;
+            if let Ok(base) = &base {
+                document.queued.push(Queued {
+                    save,
+                    path: path.to_path_buf(),
+                    base: base.clone(),
+                    pinned_base: save_as
+                        || matches!(revision_check, Some(save_revision::Check::Approved(_))),
+                });
+            }
         }
         Ok(Ticket {
             buffer: id,
@@ -1388,6 +1520,7 @@ impl Documents {
             base,
             revision_check,
             unmade,
+            pending,
             abandoned: Arc::default(),
             #[cfg(test)]
             seq: self.1.next(),
@@ -1453,6 +1586,24 @@ impl Documents {
         let current = document.path.as_deref() == Some(ticket.path.as_path())
             || ticket.save_as && document.path == ticket.from;
         if current {
+            if let Some(pending) = &ticket.pending {
+                if let Some((mode, code_page, empty_undo)) = pending.encoding {
+                    if let Some(format) = document.format.as_mut() {
+                        format.mode = mode;
+                        format.code_page = code_page;
+                    }
+                    if empty_undo {
+                        document.forget_history_for = Some((ticket.save, ticket.snapshot.clone()));
+                    }
+                }
+                if let Some(eol) = pending.eol {
+                    if let Some(format) = document.format.as_mut() {
+                        format.eol = Some(eol);
+                    }
+                    document.exceptions.clear();
+                    document.conversions.clear();
+                }
+            }
             document.written = Some(Wrote {
                 path: ticket.path.clone(),
                 bytes: TextId::of_bytes(&ticket.bytes),
@@ -1460,6 +1611,32 @@ impl Documents {
                 snapshot: ticket.snapshot.clone(),
             });
         }
+    }
+
+    /// Commits main-thread side effects (undo-history reset and status refresh) only after a
+    /// save's bytes have landed on disk.
+    pub(crate) fn commit_landed(&self, buffer: &Entity<Buffer>, save: u64, cx: &mut App) {
+        let forget = {
+            let mut state = self.lock();
+            state
+                .documents
+                .get_mut(&buffer.entity_id())
+                .and_then(|document| {
+                    let matches = document
+                        .forget_history_for
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == save);
+                    matches
+                        .then(|| document.forget_history_for.take())
+                        .flatten()
+                })
+        };
+        if let Some((_, snapshot)) = forget
+            && buffer.read(cx).version() == *snapshot.version()
+        {
+            forget_history(buffer, cx);
+        }
+        buffer.update(cx, |_, cx| cx.notify());
     }
 
     /// The ticket's claim on its file, held while its save runs (`SaveClaim`).
@@ -1849,6 +2026,10 @@ impl Documents {
         let written = previous.and_then(|document| document.written.clone());
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
         let queued = previous.map_or_else(Vec::new, |document| document.queued.clone());
+        // What the file held on the descriptor that read these bytes, never a racy path stat.
+        let known = Some(file_state::Known::read(external_change::published(
+            &read.binding.binding,
+        )));
         // A save that landed after this read keeps its binding and place.
         let (place, binding) = match previous {
             Some(document) if !newer(document.binding.as_ref(), &read.binding) => {
@@ -1882,8 +2063,6 @@ impl Documents {
             (None, true) => Some(Capability::ReadWrite),
             (None, false) => None,
         };
-        // What the file is now, as Notepad++ stamps a buffer it loads (`Buffer::updateTimeStamp`).
-        let known = Some(file_state::Known::read(external_change::on_disk(&path)));
         state.documents.insert(
             buffer.entity_id(),
             Document {
@@ -1907,6 +2086,8 @@ impl Documents {
                 conversions: Vec::new(),
                 forced: None,
                 lossy_confirmed: None,
+                pending_utf8: None,
+                forget_history_for: None,
                 watched: false,
                 armed: false,
                 known,
@@ -1927,8 +2108,14 @@ impl Documents {
     /// buffer as it was, saved at the version the reload began from (`buffer.rs:1769`), so its
     /// read is dropped; one it took leaves the buffer saved at its current version.
     fn reloaded(&self, buffer: &Entity<Buffer>, cx: &mut App) {
-        if let Some(document) = self.lock().documents.get_mut(&buffer.entity_id()) {
-            document.armed = false;
+        let id = buffer.entity_id();
+        {
+            let mut state = self.lock();
+            if let Some(document) = state.documents.get_mut(&id) {
+                document.armed = false;
+                document.watched = false;
+            }
+            state.reload_triggers.retain(|&(other, _)| other != id);
         }
         let taken = {
             let buffer = buffer.read(cx);
@@ -2000,6 +2187,7 @@ impl Documents {
         state.documents.remove(&buffer);
         state.approved.remove(&buffer);
         state.reloads.retain(|reload| reload.buffer != buffer);
+        state.reload_triggers.retain(|&(other, _)| other != buffer);
         drop(state);
         self.drop_idle_reloads(cx);
     }
@@ -2050,6 +2238,8 @@ impl Documents {
                 conversions: Vec::new(),
                 forced: None,
                 lossy_confirmed: None,
+                pending_utf8: None,
+                forget_history_for: None,
                 watched: false,
                 armed: false,
                 known: None,
@@ -2480,7 +2670,27 @@ impl Documents {
 
     /// A read of `path` through `load_bytes` failed: the reload it served is over.
     pub fn read_failed(&self, path: &Path) {
-        for document in self.lock().documents.values_mut() {
+        let mut state = self.lock();
+        if let Some(pos) = state.reload_triggers.iter().position(|(id, _)| {
+            state
+                .documents
+                .get(id)
+                .is_some_and(|document| document.path.as_deref() == Some(path))
+        }) {
+            let (id, _) = state
+                .reload_triggers
+                .remove(pos)
+                .expect("position is in range");
+            let has_more_watched = state
+                .reload_triggers
+                .iter()
+                .any(|&(other, kind)| other == id && kind == ReloadKind::Watched);
+            if !has_more_watched && let Some(document) = state.documents.get_mut(&id) {
+                document.watched = false;
+            }
+            return;
+        }
+        for document in state.documents.values_mut() {
             if document.path.as_deref() == Some(path) {
                 document.watched = false;
             }
@@ -2488,8 +2698,13 @@ impl Documents {
     }
 
     fn watched(&self, buffer: &Entity<Buffer>) {
-        if let Some(document) = self.lock().documents.get_mut(&buffer.entity_id()) {
+        let id = buffer.entity_id();
+        let mut state = self.lock();
+        if let Some(document) = state.documents.get_mut(&id) {
             document.watched = true;
+            if !document.armed {
+                state.reload_triggers.push_back((id, ReloadKind::Watched));
+            }
         }
     }
 
@@ -2554,33 +2769,32 @@ impl Documents {
             .map(|message| (message, revision))
     }
 
-    fn answer_lossy(
-        &self,
+    fn arm_lossy(
+        self: &Arc<Self>,
         buffer: &Entity<Buffer>,
         revision: SaveRevision,
         answer: LossyChoice,
-        cx: &mut App,
-    ) -> bool {
+        cx: &App,
+    ) -> Option<PendingEncodingGuard> {
         let current = buffer.read(cx).text_snapshot();
         let mut state = self.lock();
-        let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
-            return false;
-        };
-        let Some(format) = document.format_at(&current) else {
-            return false;
-        };
+        let document = state.documents.get_mut(&buffer.entity_id())?;
+        let format = document.format_at(&current)?;
         if !revision.matches(&current, &format, document.path.as_deref()) {
-            return false;
+            return None;
         }
         match answer {
-            LossyChoice::SaveAnyway => document.lossy_confirmed = Some(revision),
+            LossyChoice::SaveAnyway => {
+                document.lossy_confirmed = Some(revision);
+                Some(PendingEncodingGuard { documents: None })
+            }
             LossyChoice::Utf8 => {
-                drop(state);
-                // Convert to UTF-8 from a code page (NppCommands.cpp:3236-3241).
-                self.set_format(buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx);
+                document.pending_utf8 = Some(revision);
+                Some(PendingEncodingGuard {
+                    documents: Some((self.clone(), buffer.entity_id())),
+                })
             }
         }
-        true
     }
 
     /// A document's format now, exceptions included, and whether it is read-only: ENC-EX-7,
@@ -2837,10 +3051,30 @@ fn encoded(
     path: &Path,
     warn: bool,
 ) -> Result<(Format, Vec<u8>), Refusal> {
+    encoded_with(document, snapshot, path, warn, None)
+}
+
+fn encoded_with(
+    document: &Document,
+    snapshot: &BufferSnapshot,
+    path: &Path,
+    warn: bool,
+    pending: Option<&PendingFormat>,
+) -> Result<(Format, Vec<u8>), Refusal> {
     // Only an undecodable document has no format, and it is read-only.
-    let format = document
+    let mut format = document
         .format_at(snapshot)
         .ok_or_else(|| Refusal::Unclaimed(path.to_path_buf()))?;
+    if let Some(pending) = pending {
+        if let Some((mode, code_page, _)) = pending.encoding {
+            format.mode = mode;
+            format.code_page = code_page;
+        }
+        if let Some(eol) = pending.eol {
+            format.eol = Some(eol);
+            format.exceptions.clear();
+        }
+    }
     let text = snapshot.text();
     if warn
         && let Some(page) = format.code_page
@@ -3039,7 +3273,7 @@ fn read_only_path(editor: &Entity<Editor>, cx: &App) -> Option<PathBuf> {
     let multi = editor.read(cx).buffer().read(cx);
     let buffer = multi.as_singleton()?;
     let read = buffer.read(cx);
-    if read.capability() == Capability::ReadWrite || !read.is_dirty() {
+    if read.capability() == Capability::ReadWrite || !read.has_unsaved_edits() {
         return None;
     }
     Some(abs_path(&buffer, cx).unwrap_or_else(|| PathBuf::from(multi.title(cx).as_ref())))
@@ -3465,7 +3699,7 @@ pub fn run_encoding(
                     })?;
                     anyhow::Ok(answer.await? == 0)
                 };
-                if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
+                if cx.update(|_, cx| buffer.read(cx).has_unsaved_edits())? {
                     if !ask(cx, "SaveCurrentModifWarning", "Save Current Modification").await? {
                         return Ok(());
                     }
@@ -3481,13 +3715,15 @@ pub fn run_encoding(
                             save_revision::handle_buffer(&project, &buffer, encoding, cx).await?
                         {
                             let save = cx.update(|_, cx| {
-                                encoding.apply(cx).then(|| {
-                                    project.update(cx, |project, cx| {
-                                        project.save_buffer(buffer.clone(), cx)
-                                    })
-                                })
+                                let guard = encoding.arm(cx)?;
+                                let task = project.update(cx, |project, cx| {
+                                    project.save_buffer(buffer.clone(), cx)
+                                });
+                                Some((task, guard))
                             })?;
-                            let Some(save) = save else { return Ok(()) };
+                            let Some((save, _guard)) = save else {
+                                return Ok(());
+                            };
                             save.await?;
                         }
                     } else if let Some((pane, item)) = untitled_item {
@@ -3503,7 +3739,7 @@ pub fn run_encoding(
                         .await?;
                     }
                     // Typed while it saved: the command ends here, and the typing keeps its undo.
-                    if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
+                    if cx.update(|_, cx| buffer.read(cx).has_unsaved_edits())? {
                         return Ok(());
                     }
                     cx.update(|_, cx| forget_history(&buffer, cx))?;
@@ -3525,7 +3761,8 @@ pub fn run_encoding(
                 // version it may replace there and then (ADR 0016): nothing typed in between can
                 // be read over. Reloading a dirty buffer would replace its edits (`3190`).
                 let reload = cx.update(|_, cx| {
-                    if buffer.read(cx).is_dirty() || !documents.force_next_reload(id, Some(options))
+                    if buffer.read(cx).has_unsaved_edits()
+                        || !documents.force_next_reload(id, Some(options))
                     {
                         return None;
                     }
@@ -3694,21 +3931,14 @@ async fn item_save_path(
             if selected.eol.is_some() && buffer.read(cx).capability() != Capability::ReadWrite {
                 return false;
             }
-            if encoding != (revision.format.mode, revision.format.code_page) {
+            let encoding_change = (encoding != (revision.format.mode, revision.format.code_page))
                 // Convert to from a code page keeps undo (NppCommands.cpp:3236-3241).
-                let change = if revision.format.code_page.is_some() {
-                    Change::Unsaved
-                } else {
-                    Change::UnsavedEmptyingUndo
-                };
-                documents.set_format(&buffer, encoding.0, encoding.1, change, cx);
-            }
-            if let Some(eol) = selected.eol {
-                documents.convert_eol(&buffer, eol, cx);
-            }
-            let Some(revision) = documents.save_revision(&buffer, cx) else {
-                return false;
-            };
+                .then_some((encoding.0, encoding.1, revision.format.code_page.is_none()));
+            let pending =
+                (encoding_change.is_some() || selected.eol.is_some()).then_some(PendingFormat {
+                    encoding: encoding_change,
+                    eol: selected.eol,
+                });
             crate::commands::file::remember_folder(&selected.path, cx);
             documents.lock().approved.insert(
                 buffer.entity_id(),
@@ -3717,6 +3947,7 @@ async fn item_save_path(
                     destination,
                     revision: Some(revision),
                     allow_loss,
+                    pending,
                 },
             );
             true
@@ -3938,10 +4169,14 @@ pub(crate) async fn save_document_with_intent(
 ) -> anyhow::Result<()> {
     let (refusal, named_buffer) = cx.update(|_, cx| {
         let editor = item.act_as::<Editor>(cx);
-        let refusal = editor
-            .as_ref()
-            .and_then(|editor| read_only_path(editor, cx))
-            .map(|path| read_only_message(&path, cx));
+        let refusal = (!matches!(intent, SaveIntent::SaveAs | SaveIntent::Skip))
+            .then(|| {
+                editor
+                    .as_ref()
+                    .and_then(|editor| read_only_path(editor, cx))
+                    .map(|path| read_only_message(&path, cx))
+            })
+            .flatten();
         let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
         let named_buffer = buffer.filter(|buffer| {
             buffer.read(cx).file().is_some()
@@ -3972,11 +4207,16 @@ pub(crate) async fn save_document_with_intent(
     else {
         return Ok(());
     };
-    if !cx.update(|_, cx| {
-        pane.read(cx).index_for_item(item.as_ref()).is_some() && encoding.apply(cx)
-    })? {
+    let Some(_pending_encoding) = cx.update(|_, cx| {
+        pane.read(cx)
+            .index_for_item(item.as_ref())
+            .is_some()
+            .then(|| encoding.arm(cx))
+            .flatten()
+    })?
+    else {
         return Ok(());
-    }
+    };
     workspace::Pane::save_item_with_conflict_check(
         project,
         pane,
@@ -4009,6 +4249,20 @@ async fn prompt_lossy_save(
     })
 }
 
+pub(super) struct PendingEncodingGuard {
+    documents: Option<(Arc<Documents>, EntityId)>,
+}
+
+impl Drop for PendingEncodingGuard {
+    fn drop(&mut self) {
+        if let Some((documents, buffer)) = self.documents.take()
+            && let Some(document) = documents.lock().documents.get_mut(&buffer)
+        {
+            document.pending_utf8 = None;
+        }
+    }
+}
+
 enum NamedSaveEncoding {
     Current,
     Confirmed {
@@ -4020,15 +4274,15 @@ enum NamedSaveEncoding {
 }
 
 impl NamedSaveEncoding {
-    fn apply(self, cx: &mut App) -> bool {
+    fn arm(self, cx: &App) -> Option<PendingEncodingGuard> {
         match self {
-            Self::Current => true,
+            Self::Current => Some(PendingEncodingGuard { documents: None }),
             Self::Confirmed {
                 documents,
                 buffer,
                 revision,
                 choice,
-            } => documents.answer_lossy(&buffer, revision, choice, cx),
+            } => documents.arm_lossy(&buffer, revision, choice, cx),
         }
     }
 }
@@ -7872,5 +8126,115 @@ mod tests {
             .to_string();
         assert!(error.contains("also open"), "{error}");
         assert_eq!(std::fs::read(&path).expect("read"), b"a\n");
+    }
+
+    #[gpui::test]
+    async fn twin_window_reload_prefers_forced_and_isolates_armed_vs_watched(
+        cx: &mut TestAppContext,
+    ) {
+        let (_folder, path) = user_file("twin.txt", b"initial\n");
+        let (_w1, _ws1, b1) = window_with(path.clone(), cx).await;
+        let (_w2, _ws2, b2) = window_with(path.clone(), cx).await;
+        let documents = registry(cx);
+        let id1 = b1.entity_id();
+        let id2 = b2.entity_id();
+        let (_, binding) = safe_save::read_bound(&path).expect("binding");
+
+        // 1. Forced encoding reload on one twin must always pick that twin's forced options,
+        // never an arbitrary other twin, and must leave the other twin's watched flag intact.
+        let cp1252 = CodePage::new(1252).expect("1252");
+        let forced = LoadOptions {
+            autodetect: false,
+            ..load_options(Encoding::CodePage(cp1252))
+        };
+        for (forced_id, watched_buf) in [(id1, &b2), (id2, &b1)] {
+            documents.watched(watched_buf);
+            assert!(documents.force_next_reload(forced_id, Some(forced.clone())));
+            let (decoded, _) = documents
+                .reload(&path, b"caf\xe9\n".to_vec(), binding.clone())
+                .expect("forced reload must succeed even when twin is watched");
+            assert_eq!(
+                std::str::from_utf8(&decoded[BOM.len()..]).expect("utf8"),
+                "café\n"
+            );
+            // The watched twin must still be refused on its own watcher reload.
+            assert!(
+                documents
+                    .reload(&path, b"external\n".to_vec(), binding.clone())
+                    .is_err(),
+                "unarmed watched twin must still be refused after sibling's forced reload"
+            );
+        }
+
+        // 2. Armed twin vs unarmed watched twin: neither order may silently reload the watched
+        // twin nor falsely block the armed twin.
+        for (armed_id, watched_buf) in [(id1, &b2), (id2, &b1)] {
+            documents.watched(watched_buf);
+            documents.arm_reload(armed_id);
+            assert!(
+                documents
+                    .reload(&path, b"external-1\n".to_vec(), binding.clone())
+                    .is_err(),
+                "watched twin's watcher reload must be refused even when sibling is armed"
+            );
+            assert!(
+                documents
+                    .reload(&path, b"external-1\n".to_vec(), binding.clone())
+                    .is_ok(),
+                "armed twin's user-approved reload must succeed"
+            );
+            cx.update(|cx| documents.reloaded(if armed_id == id1 { &b1 } else { &b2 }, cx));
+        }
+    }
+
+    fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("condition never held");
+    }
+
+    #[gpui::test]
+    async fn save_as_succeeds_on_dirty_read_only_document(cx: &mut TestAppContext) {
+        let (_folder, path) = user_file("ro.txt", b"original\n");
+        let dest = path.with_file_name("ro-copy.txt");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        buffer.update(cx, |buf, cx| {
+            buf.edit([(0..0, "edited ")], None, cx);
+            buf.set_capability(Capability::Read, cx);
+        });
+        cx.run_until_parked();
+
+        // Plain Save on a dirty read-only document is refused.
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        wait_until(cx, |cx| cx.has_pending_prompt());
+        let (title, _) = cx.pending_prompt().expect("read-only refusal");
+        assert!(title.contains("Read-Only"), "{title}");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+
+        // SaveIntent::SaveAs on the same dirty read-only document MUST proceed to the save path panel.
+        cx.simulate_new_path_selection({
+            let dest = dest.clone();
+            move |_| Some(dest.clone())
+        });
+        cx.dispatch_action(
+            window.into(),
+            workspace::Save {
+                save_intent: Some(SaveIntent::SaveAs),
+            },
+        );
+        wait_until(cx, |_| {
+            std::fs::read(&dest).as_deref().ok() == Some(&b"edited original\n"[..])
+        });
+        assert!(
+            !cx.has_pending_prompt(),
+            "SaveAs on dirty read-only document must not show Read-Only refusal"
+        );
+        let _ = workspace;
     }
 }

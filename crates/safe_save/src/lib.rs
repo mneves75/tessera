@@ -692,7 +692,11 @@ fn read_in(
     if u64::try_from(info.st_size).unwrap_or(0) > limit {
         return Err(too_large());
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(info.st_size).unwrap_or(0));
+    const MAX_INITIAL_CAPACITY: usize = 64 << 20;
+    let initial = usize::try_from(info.st_size)
+        .unwrap_or(MAX_INITIAL_CAPACITY)
+        .min(MAX_INITIAL_CAPACITY);
+    let mut bytes = Vec::with_capacity(initial);
     let mut chunk = vec![0u8; 1 << 20];
     loop {
         // SAFETY: `chunk` is writable for its whole length, which is what `read` is told.
@@ -766,12 +770,310 @@ pub fn write_atomically_checking_revision(
     resolve_and_write(path, bytes, binding, None, revision, &mut Seams::default())
 }
 
+/// Where a backup copy goes relative to the validated source folder, or in a custom directory.
+/// Every backup component refuses symlinks (`O_NOFOLLOW` / `O_NOFOLLOW_ANY`).
+#[derive(Clone, Debug)]
+pub enum BackupDestination {
+    /// Simple backup next to the source file (`<source_folder>/<name>`).
+    Sibling { name: OsString },
+    /// Verbose backup under a direct child folder of the source folder (`<source_folder>/<subdir>/<name>`).
+    Subdir { subdir: OsString, name: OsString },
+    /// Custom backup directory (`<dir>/<name>`).
+    Custom { dir: PathBuf, name: OsString },
+}
+
+impl BackupDestination {
+    fn path_in(&self, source_folder: &Path) -> PathBuf {
+        match self {
+            Self::Sibling { name } => source_folder.join(name),
+            Self::Subdir { subdir, name } => source_folder.join(subdir).join(name),
+            Self::Custom { dir, name } => dir.join(name),
+        }
+    }
+}
+
+/// Failure from [`write_atomically_with_backup`]: distinguishes a backup error (after the save
+/// itself was validated, before the source file was touched) from a save error.
+#[derive(Debug)]
+pub enum WriteWithBackupError {
+    Save(SaveError),
+    Backup(SaveError),
+}
+
+/// Reads at most `limit` bytes from an already-opened regular file descriptor `file` (clearing
+/// `O_NONBLOCK` first so evicted files read whole) with initial capacity capped at 64 MiB.
+fn read_open_regular(
+    file: &Fd,
+    info: &libc::stat,
+    path: &Path,
+    limit: u64,
+) -> Result<Vec<u8>, SaveError> {
+    let failure = |code| SaveError::NotReadable {
+        path: path.to_path_buf(),
+        reason: strerror(code),
+    };
+    let too_large = || SaveError::NotReadable {
+        path: path.to_path_buf(),
+        reason: format!("it is larger than {limit} bytes"),
+    };
+    // SAFETY: `file` is an open descriptor borrowed for this call; `F_GETFL` takes no third arg.
+    let flags = unsafe { libc::fcntl(file.raw(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(failure(errno()));
+    }
+    // SAFETY: same open descriptor; `F_SETFL` clears `O_NONBLOCK` for blocking regular-file reads.
+    if unsafe { libc::fcntl(file.raw(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } != 0 {
+        return Err(failure(errno()));
+    }
+    if u64::try_from(info.st_size).unwrap_or(0) > limit {
+        return Err(too_large());
+    }
+    const MAX_INITIAL_CAPACITY: usize = 64 << 20;
+    let initial = usize::try_from(info.st_size)
+        .unwrap_or(MAX_INITIAL_CAPACITY)
+        .min(MAX_INITIAL_CAPACITY);
+    let mut bytes = Vec::with_capacity(initial);
+    let mut chunk = vec![0u8; 1 << 20];
+    loop {
+        // SAFETY: `chunk` is writable for its whole length.
+        let count = unsafe { libc::read(file.raw(), chunk.as_mut_ptr().cast(), chunk.len()) };
+        if count < 0 {
+            let code = errno();
+            if code == libc::EINTR {
+                continue;
+            }
+            return Err(failure(code));
+        }
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count.unsigned_abs()]);
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+            return Err(too_large());
+        }
+    }
+    Ok(bytes)
+}
+
+/// Opens or creates a child directory `name` inside `parent` with `0700`, refusing symlinks.
+fn open_or_create_dir_nofollow(parent: &Fd, name: &OsStr, path: &Path) -> Result<Fd, SaveError> {
+    let flags = libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let c_name = sys::c_bytes(name.as_bytes()).map_err(|code| write_failed(path, code))?;
+    match Fd::open_at(parent.raw(), &c_name, flags, 0) {
+        Ok(fd) => Ok(fd),
+        Err(libc::ENOENT) => {
+            // SAFETY: `parent` is open and owned for this call; `c_name` is NUL-terminated.
+            match check(unsafe { libc::mkdirat(parent.raw(), c_name.as_ptr(), 0o700) }) {
+                Ok(()) | Err(libc::EEXIST) => {}
+                Err(code) => return Err(write_failed(path, code)),
+            }
+            Fd::open_at(parent.raw(), &c_name, flags, 0).map_err(|code| {
+                if matches!(code, libc::ELOOP | libc::ENOTDIR) {
+                    SaveError::ThroughLink {
+                        path: path.to_path_buf(),
+                    }
+                } else {
+                    write_failed(path, code)
+                }
+            })
+        }
+        Err(libc::ELOOP | libc::ENOTDIR) => {
+            if sys::lstat_at(parent.raw(), &c_name)
+                .is_ok_and(|info| info.st_mode & libc::S_IFMT == libc::S_IFLNK)
+            {
+                Err(SaveError::ThroughLink {
+                    path: path.to_path_buf(),
+                })
+            } else {
+                Err(write_failed(path, libc::ENOTDIR))
+            }
+        }
+        Err(code) => Err(write_failed(path, code)),
+    }
+}
+
+/// Opens a backup destination folder without following symlinks at any backup component.
+fn open_backup_folder(
+    source_folder: &OpenedFolder,
+    destination: &BackupDestination,
+) -> Result<(OpenedFolder, PathBuf), SaveError> {
+    let target_path = destination.path_in(&source_folder.path);
+    match destination {
+        BackupDestination::Sibling { name } => {
+            let fd = Fd::open_at(
+                source_folder.fd.raw(),
+                c".",
+                libc::O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                0,
+            )
+            .map_err(|code| write_failed(&target_path, code))?;
+            Ok((
+                OpenedFolder {
+                    fd,
+                    identity: source_folder.identity,
+                    path: source_folder.path.clone(),
+                    name: name.clone(),
+                },
+                target_path,
+            ))
+        }
+        BackupDestination::Subdir { subdir, name } => {
+            let dir_path = source_folder.path.join(subdir);
+            let fd = open_or_create_dir_nofollow(&source_folder.fd, subdir, &dir_path)?;
+            let identity = NodeIdentity::of(
+                &sys::fstat(fd.raw()).map_err(|code| write_failed(&dir_path, code))?,
+            );
+            Ok((
+                OpenedFolder {
+                    fd,
+                    identity,
+                    path: dir_path,
+                    name: name.clone(),
+                },
+                target_path,
+            ))
+        }
+        BackupDestination::Custom { dir, name } => {
+            use std::path::Component;
+            let mut parts = dir.components();
+            if parts.next() != Some(Component::RootDir) {
+                return Err(write_failed_because(
+                    &target_path,
+                    "backup directory must be an absolute path",
+                ));
+            }
+            let mut fd = Fd::open(
+                c"/",
+                libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            )
+            .map_err(|code| write_failed(&target_path, code))?;
+            let mut walked = PathBuf::from("/");
+            for part in parts {
+                let Component::Normal(segment) = part else {
+                    return Err(write_failed_because(
+                        &target_path,
+                        "backup directory contains an invalid path component",
+                    ));
+                };
+                walked.push(segment);
+                fd = open_or_create_dir_nofollow(&fd, segment, &walked)?;
+            }
+            let identity = NodeIdentity::of(
+                &sys::fstat(fd.raw()).map_err(|code| write_failed(&target_path, code))?,
+            );
+            Ok((
+                OpenedFolder {
+                    fd,
+                    identity,
+                    path: walked,
+                    name: name.clone(),
+                },
+                target_path,
+            ))
+        }
+    }
+}
+
+/// Backs up an already-validated open source file into `destination` without following symlinks.
+fn write_backup_from_open(
+    source_path: &Path,
+    source_folder: &OpenedFolder,
+    source_fd: &Fd,
+    source_info: &libc::stat,
+    destination: &BackupDestination,
+    read_limit: u64,
+    check_target: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), SaveError> {
+    let (backup_folder, target_path) = open_backup_folder(source_folder, destination)?;
+    if let Err(reason) = check_target(&target_path) {
+        return Err(write_failed_because(&target_path, &reason));
+    }
+    let c_name = sys::c_bytes(backup_folder.name.as_bytes())
+        .map_err(|code| write_failed(&target_path, code))?;
+    let binding = match sys::lstat_at(backup_folder.fd.raw(), &c_name) {
+        Err(libc::ENOENT) => FileBinding::Absent {
+            folder: Some(backup_folder.identity),
+            previous: None,
+        },
+        Err(code) => return Err(write_failed(&target_path, code)),
+        Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFLNK => {
+            return Err(SaveError::ThroughLink { path: target_path });
+        }
+        Ok(info) if info.st_mode & libc::S_IFMT != libc::S_IFREG => {
+            return Err(SaveError::NotWritable { path: target_path });
+        }
+        Ok(info) => FileBinding::File {
+            folder: backup_folder.identity,
+            file: NodeIdentity::of(&info),
+            name: backup_folder.name.clone(),
+            permissions: FilePermissions::of(&info),
+            revision: FileRevision::of(&info),
+        },
+    };
+    let backup_bytes = read_open_regular(source_fd, source_info, source_path, read_limit)?;
+    write_into(
+        &target_path,
+        &backup_folder,
+        &backup_bytes,
+        &binding,
+        Some(source_fd),
+        None,
+        &mut Seams::default(),
+    )
+    .map(drop)
+}
+
+/// Validates `path` against `binding`, `revision`, writability, and free space, writes the
+/// optional symlink-safe backup from the verified open source descriptor, and atomically writes
+/// `bytes`. If `backup` fails, `path` is left untouched and [`WriteWithBackupError::Backup`] is
+/// returned; if `path` validation fails, `backup` is never written.
+#[allow(clippy::too_many_arguments)]
+pub fn write_atomically_with_backup(
+    path: &Path,
+    bytes: &[u8],
+    binding: &FileBinding,
+    revision: Option<FileRevision>,
+    backup: Option<&BackupDestination>,
+    backup_read_limit: u64,
+    check_backup_target: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<FileBinding, WriteWithBackupError> {
+    let mut seams = Seams::default();
+    let following = !matches!(binding, FileBinding::Absent { .. });
+    let folder = open_folder(path, following, &mut seams).map_err(|code| {
+        WriteWithBackupError::Save(if code == libc::ELOOP {
+            SaveError::FileChangedOnDisk {
+                path: path.to_path_buf(),
+            }
+        } else {
+            write_failed(path, code)
+        })
+    })?;
+    let validated = validate_write_target(path, &folder, bytes, binding, revision, &mut seams)
+        .map_err(WriteWithBackupError::Save)?;
+    if let (Some(destination), Some((source_fd, source_info))) = (backup, &validated.original) {
+        write_backup_from_open(
+            path,
+            &folder,
+            source_fd,
+            source_info,
+            destination,
+            backup_read_limit,
+            check_backup_target,
+        )
+        .map_err(WriteWithBackupError::Backup)?;
+    }
+    stage_and_swap(
+        path, &folder, bytes, binding, None, revision, validated, &mut seams,
+    )
+    .map_err(WriteWithBackupError::Save)
+}
+
 /// FILE-BACKUP-1's copy: the file at `source`, read bound as [`read_bound`] reads it, written to
 /// `target` as [`write_atomically`] writes, bound by `binding`. The copy takes the source's
 /// extended ACL, mode and group (`fchown`; owner-only where the group cannot be kept), never those
 /// of a file it replaces or the umask's, so a file a deny entry protects never gets a more open
 /// copy. The staged file stays owner-only, and private in its staging directory, until the ACL
-/// is on it, before any byte (K10). Returns the target's binding.
+/// is on it, before any byte (K10). Refuses symlinks at `target`. Returns the target's binding.
 pub fn copy_bound(
     source: &Path,
     target: &Path,
@@ -779,6 +1081,8 @@ pub fn copy_bound(
 ) -> Result<FileBinding, SaveError> {
     copy_bound_with(source, target, binding, &mut Seams::default())
 }
+
+const DEFAULT_COPY_LIMIT: u64 = 6 * 1024 * 1024 * 1024;
 
 pub(crate) fn copy_bound_with(
     source: &Path,
@@ -795,11 +1099,40 @@ pub(crate) fn copy_bound_with(
         source,
         folder,
         libc::O_NOFOLLOW,
-        u64::MAX,
+        DEFAULT_COPY_LIMIT,
         failure,
         &mut Seams::default(),
     )?;
-    resolve_and_write(target, &bytes, binding, Some(&file), None, seams)
+    seams
+        .at(Step::Resolving)
+        .map_err(|code| write_failed(target, code))?;
+    let target_folder = open_folder(target, false, seams).map_err(|code| {
+        if code == libc::ELOOP {
+            SaveError::ThroughLink {
+                path: target.to_path_buf(),
+            }
+        } else {
+            write_failed(target, code)
+        }
+    })?;
+    let c_name =
+        sys::c_bytes(target_folder.name.as_bytes()).map_err(|code| write_failed(target, code))?;
+    if sys::lstat_at(target_folder.fd.raw(), &c_name)
+        .is_ok_and(|info| info.st_mode & libc::S_IFMT == libc::S_IFLNK)
+    {
+        return Err(SaveError::ThroughLink {
+            path: target.to_path_buf(),
+        });
+    }
+    write_into(
+        target,
+        &target_folder,
+        &bytes,
+        binding,
+        Some(&file),
+        None,
+        seams,
+    )
 }
 
 pub(crate) fn write_atomically_with(
@@ -836,19 +1169,22 @@ fn resolve_and_write(
     write_into(path, &folder, bytes, binding, like, revision, seams)
 }
 
-/// The writer from the opened folder on: `folder` is where `path`'s final name is, opened by
-/// [`open_folder`] or reached by [`within::within`]'s walk, and nothing is looked up by path again.
-/// `like`, when given, is the open file whose ACL, mode and group the written file takes
-/// ([`copy_bound`]).
-fn write_into(
+struct ValidatedTarget {
+    name: CString,
+    original: Option<(Fd, libc::stat)>,
+    expected: Option<NodeIdentity>,
+}
+
+/// Validates K1 folder/name/inode identity, expected revision, writability, and volume free space
+/// before staging or writing anything.
+fn validate_write_target(
     path: &Path,
     folder: &OpenedFolder,
     bytes: &[u8],
     binding: &FileBinding,
-    like: Option<&Fd>,
     revision: Option<FileRevision>,
     seams: &mut Seams<'_>,
-) -> Result<FileBinding, SaveError> {
+) -> Result<ValidatedTarget, SaveError> {
     let changed = || SaveError::FileChangedOnDisk {
         path: path.to_path_buf(),
     };
@@ -927,6 +1263,55 @@ fn write_into(
             available,
         });
     }
+    Ok(ValidatedTarget {
+        name,
+        original,
+        expected,
+    })
+}
+
+/// The writer from the opened folder on: `folder` is where `path`'s final name is, opened by
+/// [`open_folder`] or reached by [`within::within`]'s walk, and nothing is looked up by path again.
+/// `like`, when given, is the open file whose ACL, mode and group the written file takes
+/// ([`copy_bound`]).
+fn write_into(
+    path: &Path,
+    folder: &OpenedFolder,
+    bytes: &[u8],
+    binding: &FileBinding,
+    like: Option<&Fd>,
+    revision: Option<FileRevision>,
+    seams: &mut Seams<'_>,
+) -> Result<FileBinding, SaveError> {
+    let validated = validate_write_target(path, folder, bytes, binding, revision, seams)?;
+    stage_and_swap(
+        path, folder, bytes, binding, like, revision, validated, seams,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_and_swap(
+    path: &Path,
+    folder: &OpenedFolder,
+    bytes: &[u8],
+    binding: &FileBinding,
+    like: Option<&Fd>,
+    revision: Option<FileRevision>,
+    validated: ValidatedTarget,
+    seams: &mut Seams<'_>,
+) -> Result<FileBinding, SaveError> {
+    let ValidatedTarget {
+        name,
+        original,
+        expected,
+    } = validated;
+    let changed = || SaveError::FileChangedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let modified = || SaveError::FileModifiedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let failure = |code| write_failed(path, code);
 
     // A volume that ignores ownership treats every user as the owner of every file, so the staging
     // directory isolates nothing: such a volume saves as one without the swap (K7.2, N4).
@@ -2046,12 +2431,8 @@ pub fn trash_entry(
     }
     // The Trash folder refuses a reading open without Full Disk Access; a search open is enough.
     let into = open(trash, libc::O_SEARCH)?;
-    for n in 1..=100 {
-        let target = if n == 1 {
-            name.to_owned()
-        } else {
-            format!("{name} {n}")
-        };
+    for n in 1..=10_000 {
+        let target = trash_folder_name(name, n);
         let target_c = sys::c_bytes(target.as_bytes()).map_err(error)?;
         match sys::renameatx(from, &name_c, into.raw(), &target_c, libc::RENAME_EXCL) {
             0 => return Ok(trash.join(target)),
@@ -2060,4 +2441,177 @@ pub fn trash_entry(
         }
     }
     Err(error(libc::EEXIST))
+}
+
+fn trash_folder_name(name: &str, attempt: u32) -> String {
+    const NAME_MAX: usize = 255;
+    if attempt == 1 && name.len() <= NAME_MAX {
+        return name.to_owned();
+    }
+    let suffix = if attempt == 1 {
+        String::new()
+    } else {
+        format!(" {attempt}")
+    };
+    let mut room = NAME_MAX.saturating_sub(suffix.len()).min(name.len());
+    while !name.is_char_boundary(room) {
+        room -= 1;
+    }
+    format!("{}{suffix}", &name[..room])
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use std::os::fd::AsFd as _;
+
+    use super::*;
+
+    #[test]
+    fn trash_entry_truncates_max_length_name_on_collision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("real");
+        let source = root.join("source");
+        let trash = root.join("trash");
+        std::fs::create_dir(&source).expect("source");
+        std::fs::create_dir(&trash).expect("trash");
+        let long_name = "p".repeat(255);
+        std::fs::create_dir(source.join(&long_name)).expect("plugin");
+        std::fs::create_dir(trash.join(&long_name)).expect("existing in trash");
+
+        let opened = std::fs::File::open(&source).expect("open");
+        let moved = trash_entry(opened.as_fd(), &source, &long_name, &trash)
+            .expect("must truncate safely to NAME_MAX instead of ENAMETOOLONG");
+        assert!(moved.is_dir());
+        assert!(moved.file_name().expect("name").len() <= 255);
+    }
+
+    #[test]
+    fn write_atomically_with_backup_refuses_symlinks_and_preserves_backup_on_refusal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("real");
+        let outside_dir = tempfile::tempdir().expect("outside");
+        let outside = std::fs::canonicalize(outside_dir.path()).expect("real outside");
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, b"SECRET").expect("secret");
+
+        let file = root.join("doc.txt");
+        std::fs::write(&file, b"v1").expect("seed");
+        let (_, binding) = read_bound(&file).expect("read");
+
+        // 1. Symlink at sibling .bak target is refused without touching secret or doc.txt.
+        std::os::unix::fs::symlink(&secret, root.join("doc.txt.bak")).expect("bak link");
+        let err = write_atomically_with_backup(
+            &file,
+            b"v2",
+            &binding,
+            None,
+            Some(&BackupDestination::Sibling {
+                name: OsString::from("doc.txt.bak"),
+            }),
+            1 << 20,
+            |_| Ok(()),
+        )
+        .expect_err("symlink .bak must be refused");
+        assert!(matches!(
+            err,
+            WriteWithBackupError::Backup(SaveError::ThroughLink { .. })
+        ));
+        assert_eq!(std::fs::read(&secret).expect("secret"), b"SECRET");
+        assert_eq!(std::fs::read(&file).expect("file"), b"v1");
+
+        // 2. Symlink at nppBackup subdir is refused without writing into outside dir.
+        std::os::unix::fs::symlink(&outside, root.join("nppBackup")).expect("nppBackup link");
+        let err = write_atomically_with_backup(
+            &file,
+            b"v2",
+            &binding,
+            None,
+            Some(&BackupDestination::Subdir {
+                subdir: OsString::from("nppBackup"),
+                name: OsString::from("doc.txt.2026-11-24_000000.bak"),
+            }),
+            1 << 20,
+            |_| Ok(()),
+        )
+        .expect_err("symlink nppBackup must be refused");
+        assert!(matches!(
+            err,
+            WriteWithBackupError::Backup(SaveError::ThroughLink { .. })
+        ));
+        assert_eq!(
+            std::fs::read_dir(&outside).expect("dir").count(),
+            1,
+            "outside dir must not receive a backup"
+        );
+        assert_eq!(std::fs::read(&file).expect("file"), b"v1");
+
+        // 3. Valid backup succeeds, then K1 refusal on replaced source preserves previous .bak.
+        std::fs::remove_file(root.join("doc.txt.bak")).expect("rm link");
+        let binding2 = write_atomically_with_backup(
+            &file,
+            b"v2",
+            &binding,
+            None,
+            Some(&BackupDestination::Sibling {
+                name: OsString::from("doc.txt.bak"),
+            }),
+            1 << 20,
+            |_| Ok(()),
+        )
+        .expect("valid write with backup");
+        assert_eq!(std::fs::read(&file).expect("file"), b"v2");
+        assert_eq!(std::fs::read(root.join("doc.txt.bak")).expect("bak"), b"v1");
+
+        // Replace file externally so binding2 is stale: save fails BEFORE backup runs.
+        let tmp = root.join("incoming");
+        std::fs::write(&tmp, b"external").expect("tmp");
+        std::fs::rename(&tmp, &file).expect("swap");
+        let err = write_atomically_with_backup(
+            &file,
+            b"v3",
+            &binding2,
+            None,
+            Some(&BackupDestination::Sibling {
+                name: OsString::from("doc.txt.bak"),
+            }),
+            1 << 20,
+            |_| Ok(()),
+        )
+        .expect_err("K1 must refuse");
+        assert!(matches!(
+            err,
+            WriteWithBackupError::Save(SaveError::FileChangedOnDisk { .. })
+        ));
+        assert_eq!(
+            std::fs::read(root.join("doc.txt.bak")).expect("bak preserved"),
+            b"v1",
+            "refused save must not clobber existing backup"
+        );
+    }
+
+    #[test]
+    fn write_atomically_with_backup_enforces_backup_read_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("real");
+        let file = root.join("doc.txt");
+        std::fs::write(&file, b"0123456789").expect("seed");
+        let (_, binding) = read_bound(&file).expect("read");
+        let err = write_atomically_with_backup(
+            &file,
+            b"new",
+            &binding,
+            None,
+            Some(&BackupDestination::Sibling {
+                name: OsString::from("doc.txt.bak"),
+            }),
+            4,
+            |_| Ok(()),
+        )
+        .expect_err("backup read cap must refuse oversize source");
+        assert!(matches!(
+            err,
+            WriteWithBackupError::Backup(SaveError::NotReadable { .. })
+        ));
+        assert_eq!(std::fs::read(&file).expect("file untouched"), b"0123456789");
+    }
 }
