@@ -54,6 +54,8 @@ mod shortcuts_host;
 mod smart_highlight;
 mod spotlight;
 mod tessera_defaults;
+mod tessera_modals;
+mod tessera_tools;
 mod themes;
 mod title;
 mod toolbar;
@@ -252,6 +254,7 @@ fn main() -> anyhow::Result<()> {
         editor::init(cx);
         marks::init(cx);
         links::init(cx);
+        tessera_tools::init(cx);
         workspace::init(app_state.clone(), cx);
         command_palette::init(cx);
         never_empty(cx);
@@ -293,6 +296,7 @@ fn main() -> anyhow::Result<()> {
             incremental::register(workspace, window, cx);
             panels::register(workspace, window, cx);
             toolbar::register(workspace, window, cx);
+            tessera_tools::register(workspace, window, cx);
         })
         .detach();
 

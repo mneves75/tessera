@@ -30,6 +30,32 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
+        Ok(Parsed::Results { title, pattern }) => {
+            match tessera_cli::read_stdin(std::io::stdin().lock()) {
+                Ok(bytes) => (
+                    Request::Results {
+                        title,
+                        pattern,
+                        bytes,
+                    },
+                    Launch::default(),
+                ),
+                Err(error) => {
+                    eprintln!("tessera: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        Ok(Parsed::LocalFind(find)) => {
+            match tessera_cli::run_local_find(&find, std::io::stdout().lock()) {
+                Ok(0) => return ExitCode::FAILURE,
+                Ok(_) => return ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("tessera: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
         Ok(Parsed::Help) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;

@@ -16,10 +16,15 @@ INTENTS = {
     "NewTesseraDocumentWithText": "New Tessera document with text",
     "SortLines": "Sort Lines",
     "ReplaceAllInText": "Replace All in Text",
+    "ExtractLinesContaining": "Extract Lines Containing",
+    "DeleteLinesContaining": "Delete Lines Containing",
+    "ProcessDuplicateLines": "Process Duplicate Lines",
+    "TransformText": "Transform Text",
 }
 MAIN_INTENTS = {
     "GetFrontDocumentText": "Get Front Document Text",
     "SetFrontDocumentText": "Set Front Document Text",
+    "SetFrontDocumentSelectionRange": "Set Front Document Selection Range",
 }
 
 

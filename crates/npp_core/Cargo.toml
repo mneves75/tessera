@@ -10,12 +10,16 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bzip2.workspace = true
+flate2.workspace = true
+imara-diff.workspace = true
 md-5.workspace = true
 npp_regex = { path = "../npp_regex" }
 quick-xml = "0.41"
 roxmltree.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+unicode-normalization.workspace = true
 unicode-width.workspace = true
 uchardet = { path = "../uchardet" }
 

@@ -138,6 +138,74 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
             Ok(()) => Reply::default(),
             Err(error) => Reply::refused(format!("{error:#}")),
         },
+        Request::Results {
+            title,
+            pattern,
+            bytes,
+        } => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let parsed = npp_core::inspect::parse_diagnostics(&text, pattern.as_deref());
+            match parsed {
+                Err(error) => Reply::refused(error.to_string()),
+                Ok(hits) => cx.update(|cx| {
+                    let Some((win, ws)) = crate::tessera_tools::active_workspace(cx) else {
+                        return Reply::refused("Tessera has no window");
+                    };
+                    let label = title.unwrap_or_else(|| "CLI Results".into());
+                    let _ = win.update(cx, |_, window, cx| {
+                        crate::results::show_diagnostics(&ws, &label, &hits, window, cx);
+                    });
+                    Reply::default()
+                }),
+            }
+        }
+        Request::Find {
+            query,
+            paths,
+            mode,
+            match_case,
+            whole_word,
+        } => {
+            let find_args = tessera_cli::FindArgs {
+                query: query.clone(),
+                paths,
+                mode,
+                match_case,
+                whole_word,
+                gui: false,
+            };
+            let collected = cx
+                .background_executor()
+                .spawn(async move { tessera_cli::collect_local_find_hits(&find_args) })
+                .await;
+            match collected {
+                Err(error) => Reply::refused(error),
+                Ok(hits) => cx.update(|cx| {
+                    let Some((win, ws)) = crate::tessera_tools::active_workspace(cx) else {
+                        return Reply::refused("Tessera has no window");
+                    };
+                    let _ = win.update(cx, |_, window, cx| {
+                        crate::results::show_diagnostics(&ws, &query, &hits, window, cx);
+                    });
+                    Reply::default()
+                }),
+            }
+        }
+        Request::Diff { left, right } => cx.update(|cx| {
+            let Some((win, ws)) = crate::tessera_tools::active_workspace(cx) else {
+                return Reply::refused("Tessera has no window");
+            };
+            let result = win.update(cx, |_, window, cx| {
+                ws.update(cx, |workspace, cx| {
+                    crate::tessera_tools::open_diff_files(workspace, &left, &right, window, cx)
+                })
+            });
+            match result {
+                Ok(Ok(())) => Reply::default(),
+                Ok(Err(error)) => Reply::refused(error),
+                Err(error) => Reply::refused(format!("{error:#}")),
+            }
+        }),
         Request::Open {
             paths,
             line,

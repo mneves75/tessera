@@ -6,7 +6,7 @@ private enum TextActionError: Error, CustomLocalizedStringResourceConvertible {
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
-        case .searchFailed: "Tessera could not complete the replacement. Check the search and replacement expressions."
+        case .searchFailed: "Tessera could not complete the search operation. Check the search and replacement expressions."
         case .transformFailed: "Tessera could not transform the text."
         }
     }
@@ -116,6 +116,195 @@ struct ReplaceAllInText: AppIntent {
                 }
             }
         }
+        return .result(value: try takeText(result))
+    }
+}
+
+struct ExtractLinesContaining: AppIntent {
+    static let title: LocalizedStringResource = "Extract Lines Containing"
+    static let description = IntentDescription("Keeps only lines containing matches for the given string or pattern.")
+
+    @Parameter(title: "Text")
+    var text: String
+
+    @Parameter(title: "Match")
+    var query: String
+
+    @Parameter(title: "Search mode", default: .normal)
+    var mode: TextSearchMode
+
+    @Parameter(title: "Match case", default: false)
+    var matchCase: Bool
+
+    @Parameter(title: "Whole word", default: false)
+    var wholeWord: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Extract lines containing \(\.$query) from \(\.$text)") {
+            \.$mode
+            \.$matchCase
+            \.$wholeWord
+        }
+    }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let options = TesseraReplaceOptions(
+            mode: mode.rawValue, match_case: matchCase, whole_word: wholeWord,
+            dot_matches_newline: false)
+        let result = withInput(text) { input in
+            withInput(query) { find in
+                tessera_extract_lines_containing(input, find, options)
+            }
+        }
+        return .result(value: try takeText(result))
+    }
+}
+
+struct DeleteLinesContaining: AppIntent {
+    static let title: LocalizedStringResource = "Delete Lines Containing"
+    static let description = IntentDescription("Removes lines containing a match for the given string or pattern.")
+
+    @Parameter(title: "Text")
+    var text: String
+
+    @Parameter(title: "Match")
+    var query: String
+
+    @Parameter(title: "Search mode", default: .normal)
+    var mode: TextSearchMode
+
+    @Parameter(title: "Match case", default: false)
+    var matchCase: Bool
+
+    @Parameter(title: "Whole word", default: false)
+    var wholeWord: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Delete lines containing \(\.$query) from \(\.$text)") {
+            \.$mode
+            \.$matchCase
+            \.$wholeWord
+        }
+    }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let options = TesseraReplaceOptions(
+            mode: mode.rawValue, match_case: matchCase, whole_word: wholeWord,
+            dot_matches_newline: false)
+        let result = withInput(text) { input in
+            withInput(query) { find in
+                tessera_delete_lines_containing(input, find, options)
+            }
+        }
+        return .result(value: try takeText(result))
+    }
+}
+
+struct ProcessDuplicateLines: AppIntent {
+    static let title: LocalizedStringResource = "Process Duplicate Lines"
+    static let description = IntentDescription("Removes duplicate lines with configurable match behavior.")
+
+    @Parameter(title: "Text")
+    var text: String
+
+    @Parameter(title: "Case sensitive", default: true)
+    var caseSensitive: Bool
+
+    @Parameter(title: "Ignore leading whitespace", default: false)
+    var ignoreLeadingWhitespace: Bool
+
+    @Parameter(title: "Ignore empty lines", default: false)
+    var ignoreEmptyLines: Bool
+
+    @Parameter(title: "Match numbers numerically", default: false)
+    var matchNumbersNumerically: Bool
+
+    @Parameter(title: "Remove all matches", default: false)
+    var removeAllMatches: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Process duplicate lines in \(\.$text)") {
+            \.$caseSensitive
+            \.$ignoreLeadingWhitespace
+            \.$ignoreEmptyLines
+            \.$matchNumbersNumerically
+            \.$removeAllMatches
+        }
+    }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let options = TesseraDedupOptions(
+            case_sensitive: caseSensitive,
+            ignore_leading_whitespace: ignoreLeadingWhitespace,
+            ignore_empty_lines: ignoreEmptyLines,
+            match_numbers_numerically: matchNumbersNumerically,
+            remove_all_matches: removeAllMatches)
+        let result = withInput(text) { tessera_process_duplicate_lines($0, options) }
+        return .result(value: try takeText(result))
+    }
+}
+
+enum TextTransformOperation: UInt32, AppEnum {
+    case upperCase = 0
+    case lowerCase = 1
+    case titleCase = 2
+    case wordCase = 3
+    case sentenceCase = 4
+    case lineCase = 5
+    case alternateCase = 6
+    case stripTrailingWhitespace = 7
+    case removeBlankLines = 8
+    case removeLineBreaks = 9
+    case ensureLineBreakAtEof = 10
+    case normalizeLineEndings = 11
+    case normalizeSpaces = 12
+    case educateQuotes = 13
+    case straightenQuotes = 14
+    case precomposeUnicode = 15
+    case decomposeUnicode = 16
+    case stripDiacriticals = 17
+    case convertToAscii = 18
+
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Text Operation")
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .upperCase: "Upper Case",
+        .lowerCase: "Lower Case",
+        .titleCase: "Title Case",
+        .wordCase: "Word Case",
+        .sentenceCase: "Sentence Case",
+        .lineCase: "Line Case",
+        .alternateCase: "Alternate Case",
+        .stripTrailingWhitespace: "Strip Trailing Whitespace",
+        .removeBlankLines: "Remove Blank Lines",
+        .removeLineBreaks: "Remove Line Breaks",
+        .ensureLineBreakAtEof: "Ensure Line Break at EOF",
+        .normalizeLineEndings: "Normalize Line Endings",
+        .normalizeSpaces: "Normalize Spaces",
+        .educateQuotes: "Educate Quotes",
+        .straightenQuotes: "Straighten Quotes",
+        .precomposeUnicode: "Precompose Unicode (NFC)",
+        .decomposeUnicode: "Decompose Unicode (NFD)",
+        .stripDiacriticals: "Strip Diacriticals",
+        .convertToAscii: "Convert to ASCII",
+    ]
+}
+
+struct TransformText: AppIntent {
+    static let title: LocalizedStringResource = "Transform Text"
+    static let description = IntentDescription("Transforms input text using a Tessera text operation.")
+
+    @Parameter(title: "Text")
+    var text: String
+
+    @Parameter(title: "Operation", default: .stripTrailingWhitespace)
+    var operation: TextTransformOperation
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Transform \(\.$text) using \(\.$operation)")
+    }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let result = withInput(text) { tessera_transform_text($0, operation.rawValue) }
         return .result(value: try takeText(result))
     }
 }

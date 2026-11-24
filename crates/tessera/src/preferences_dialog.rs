@@ -279,6 +279,11 @@ impl Render for PreferencesDialog {
                                 .label(setting.label)
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     setting.set(!setting.get(cx), cx);
+                                    if setting.key
+                                        == crate::tessera_defaults::SPELL_CHECK_AS_YOU_TYPE.key
+                                    {
+                                        crate::tessera_tools::repaint_all_editors(cx);
+                                    }
                                     cx.notify();
                                 }))
                         }),

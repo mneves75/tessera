@@ -569,6 +569,81 @@ pub(crate) fn show(
     FindAll { hits, error }
 }
 
+/// Populates the Search Results panel from CLI diagnostics (`tessera results`, `MAC-CLI-2`) or
+/// `tessera find --gui`, making every `file:line[:col]` hit clickable.
+pub(crate) fn show_diagnostics(
+    workspace: &Entity<Workspace>,
+    title: &str,
+    hits: &[npp_core::inspect::DiagnosticHit],
+    window: &mut Window,
+    cx: &mut App,
+) -> usize {
+    use std::collections::BTreeMap;
+    let mut grouped: BTreeMap<&str, Vec<&npp_core::inspect::DiagnosticHit>> = BTreeMap::new();
+    for hit in hits {
+        grouped.entry(hit.file.as_str()).or_default().push(hit);
+    }
+    let mut searched = Vec::with_capacity(grouped.len());
+    for (file, file_hits) in grouped {
+        let path = PathBuf::from(file);
+        // Build a synthetic view whose line numbers match each diagnostic hit's 1-based line,
+        // or read the real file when available so byte ranges select the exact line/column.
+        let disk_text = std::fs::read_to_string(&path).ok();
+        let (view, ranges) = if let Some(text) = disk_text {
+            let mut line_starts = vec![0usize];
+            for (idx, b) in text.bytes().enumerate() {
+                if b == b'\n' {
+                    line_starts.push(idx + 1);
+                }
+            }
+            let mut ranges = Vec::with_capacity(file_hits.len());
+            for hit in &file_hits {
+                let row = (hit.line.saturating_sub(1) as usize).min(line_starts.len() - 1);
+                let start = line_starts[row];
+                let line_end = line_starts
+                    .get(row + 1)
+                    .map(|&n| n.saturating_sub(1))
+                    .unwrap_or(text.len());
+                let col_off = hit.column.map_or(0, |c| c.saturating_sub(1) as usize);
+                let mut hit_start = (start + col_off).min(line_end);
+                while hit_start > start && !text.is_char_boundary(hit_start) {
+                    hit_start -= 1;
+                }
+                let hit_end = line_end.max(hit_start);
+                ranges.push(hit_start..hit_end);
+            }
+            (text, ranges)
+        } else {
+            let mut synthetic = String::new();
+            let mut ranges = Vec::with_capacity(file_hits.len());
+            for hit in &file_hits {
+                let start = synthetic.len();
+                synthetic.push_str(&hit.message);
+                let end = synthetic.len();
+                synthetic.push('\n');
+                ranges.push(start..end);
+            }
+            (synthetic, ranges)
+        };
+        searched.push(Searched {
+            name: file.to_owned(),
+            view,
+            hits: ranges,
+            document: Document::at(path),
+        });
+    }
+    let options = Options::default();
+    let summary = Summary {
+        query: title,
+        options: &options,
+        selection: false,
+        line_filter: false,
+        searched: searched.len(),
+        grouping: ",",
+    };
+    show(workspace, &summary, &searched, None, window, cx).hits
+}
+
 impl EventEmitter<PanelEvent> for ResultsPanel {}
 
 impl Focusable for ResultsPanel {

@@ -23,7 +23,21 @@ typedef struct {
     bool dot_matches_newline;
 } TesseraReplaceOptions;
 
+typedef struct {
+    bool case_sensitive;
+    bool ignore_leading_whitespace;
+    bool ignore_empty_lines;
+    bool match_numbers_numerically;
+    bool remove_all_matches;
+} TesseraDedupOptions;
+
 TesseraTextResult tessera_sort_lines(TesseraTextInput input, bool descending, bool match_case);
 TesseraTextResult tessera_replace_all_in_text(TesseraTextInput input, TesseraTextInput query,
     TesseraTextInput replacement, TesseraReplaceOptions options);
+TesseraTextResult tessera_extract_lines_containing(TesseraTextInput input, TesseraTextInput query,
+    TesseraReplaceOptions options);
+TesseraTextResult tessera_delete_lines_containing(TesseraTextInput input, TesseraTextInput query,
+    TesseraReplaceOptions options);
+TesseraTextResult tessera_process_duplicate_lines(TesseraTextInput input, TesseraDedupOptions options);
+TesseraTextResult tessera_transform_text(TesseraTextInput input, uint32_t operation);
 void tessera_free_text_result(TesseraTextResult result);

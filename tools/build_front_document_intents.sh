@@ -18,7 +18,7 @@ mkdir -p "$work" "$resources"
 
 print -rl -- "$swift_source" > "$work/sources.txt"
 print -rl -- "$work/$module.swiftconstvalues" > "$work/constvalues.txt"
-print -r -- '["AppIntent"]' > "$work/protocols.json"
+print -r -- '["AppIntent","AppEnum"]' > "$work/protocols.json"
 xcrun swiftc -O -wmo -parse-as-library -swift-version 6 -strict-concurrency=complete \
 	-module-name "$module" -target "$target" -sdk "$sdk" -emit-object \
 	-import-objc-header "$repo/apple/FrontDocumentIntents/FrontDocumentIntents.h" \

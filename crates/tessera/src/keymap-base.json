@@ -22,7 +22,9 @@
       "escape": "menu::Cancel",
       "cmd-q": "tessera::Quit",
       "cmd-h": "tessera::Hide",
-      "alt-cmd-h": "tessera::HideOthers"
+      "alt-cmd-h": "tessera::HideOthers",
+      "alt-cmd-p": "tessera_tools::OpenCommandPalette",
+      "cmd-shift-o": "tessera_tools::OpenFileByName"
     }
   },
   {

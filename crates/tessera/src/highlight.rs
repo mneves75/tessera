@@ -902,6 +902,44 @@ pub(crate) fn styles(
     mirror.lexed.document.styles(range).ok()
 }
 
+/// Lexilla syntax style runs across `range` of `buffer`, for Copy as Styled HTML/RTF (`MAC-TEXT-2`).
+pub(crate) fn style_runs(
+    buffer: &gpui::Entity<Buffer>,
+    range: Range<usize>,
+    cx: &mut App,
+) -> Vec<npp_core::text_tools::StyleRun> {
+    let Some(bytes) = styles(buffer, range.clone(), cx) else {
+        return Vec::new();
+    };
+    let view = cx
+        .try_global::<Highlighter>()
+        .and_then(|h| h.mirrors.get(&buffer.entity_id()))
+        .map(|m| m.lexed.view.clone());
+    let Some(view) = view else {
+        return Vec::new();
+    };
+    let mut runs = Vec::new();
+    let mut start = 0usize;
+    while start < bytes.len() {
+        let style_id = bytes[start];
+        let mut end = start + 1;
+        while end < bytes.len() && bytes[end] == style_id {
+            end += 1;
+        }
+        let hl = view.style(style_id);
+        let [r, g, b] = hl.fg;
+        let fg_rgb = u32::from_be_bytes([0, r, g, b]);
+        runs.push(npp_core::text_tools::StyleRun {
+            range: start..end,
+            fg_rgb,
+            bold: hl.bold,
+            italic: hl.italic,
+        });
+        start = end;
+    }
+    runs
+}
+
 /// The appearance's Default Style colours as `0xRRGGBB` (`getCurrentDefaultFgColor` and
 /// `getCurrentDefaultBgColor`, set from the global Default Style, `Notepad_plus.cpp:483-489`);
 /// black on white where a colour is unset, as Notepad++'s start (`Parameters.h:1935-1936`).

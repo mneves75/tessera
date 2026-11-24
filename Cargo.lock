@@ -5957,6 +5957,9 @@ dependencies = [
 name = "npp_core"
 version = "0.4.2"
 dependencies = [
+ "bzip2",
+ "flate2",
+ "imara-diff",
  "libc",
  "md-5",
  "npp_regex",
@@ -5967,6 +5970,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "uchardet",
+ "unicode-normalization",
  "unicode-width 0.2.2",
 ]
 
@@ -9984,6 +9988,7 @@ dependencies = [
  "remote_connection",
  "rope",
  "safe_save",
+ "serde",
  "serde_json",
  "session",
  "settings",

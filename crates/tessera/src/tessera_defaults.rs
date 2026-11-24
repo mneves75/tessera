@@ -27,10 +27,57 @@ pub(crate) const RESCUE_DISCARDED_UNTITLED: BoolSetting = BoolSetting {
     default: true,
 };
 
+pub(crate) const AUTO_WRAP_LONG_LINES: BoolSetting = BoolSetting {
+    key: "autoWrapLongLines",
+    label: "Auto-soft-wrap documents with very long lines (> 8,192 bytes)",
+    default: true,
+};
+
+pub(crate) const HONOR_EDITORCONFIG_INDENT: BoolSetting = BoolSetting {
+    key: "honorEditorConfigIndent",
+    label: "Use .editorconfig indentation (tab size and spaces/tabs only)",
+    default: false,
+};
+
+pub(crate) const SPELL_CHECK_AS_YOU_TYPE: BoolSetting = BoolSetting {
+    key: "spellCheckAsYouType",
+    label: "Check spelling as you type (macOS NSSpellChecker, up to 1 MiB)",
+    default: false,
+};
+
+pub(crate) const TRANSPARENT_COMPRESSED_FILES: BoolSetting = BoolSetting {
+    key: "transparentCompressedFiles",
+    label: "Open .gz and .bz2 files transparently as read-only text (up to 64 MiB)",
+    default: true,
+};
+
+/// Reads `transparentCompressedFiles` from any thread (used on background load threads).
+#[cfg(not(test))]
+pub(crate) fn transparent_compressed_enabled() -> bool {
+    use objc2_foundation::{NSString, NSUserDefaults};
+
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(TRANSPARENT_COMPRESSED_FILES.key);
+    if defaults.objectForKey(&key).is_some() {
+        defaults.boolForKey(&key)
+    } else {
+        TRANSPARENT_COMPRESSED_FILES.default
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn transparent_compressed_enabled() -> bool {
+    TRANSPARENT_COMPRESSED_FILES.default
+}
+
 pub(crate) const BOOLEAN_SETTINGS: &[BoolSetting] = &[
     WARN_ON_LOSSY_SAVE,
     CONFIRM_OVERWRITE_CHANGED_FILE,
     RESCUE_DISCARDED_UNTITLED,
+    AUTO_WRAP_LONG_LINES,
+    HONOR_EDITORCONFIG_INDENT,
+    SPELL_CHECK_AS_YOU_TYPE,
+    TRANSPARENT_COMPRESSED_FILES,
 ];
 
 pub(crate) struct RetentionSetting {

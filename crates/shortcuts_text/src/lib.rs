@@ -5,6 +5,10 @@ use std::{panic::catch_unwind, ptr, slice, str};
 use npp_core::doc::{self, Applied, Eol, Format, UniMode};
 use npp_core::search::{Mode, Options, Searcher};
 use npp_core::sort::{Columns, SortKind, sort_order};
+use npp_core::text_tools::{
+    DedupOptions, LineAction, TransformOp, process_duplicate_lines, process_lines_containing,
+    transform_text,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -122,6 +126,23 @@ pub struct ReplaceOptions {
     dot_matches_newline: bool,
 }
 
+fn search_options(options: &ReplaceOptions) -> Result<Options, TextError> {
+    let mode = match options.mode {
+        0 => Mode::Normal,
+        1 => Mode::Extended,
+        2 => Mode::Regex,
+        _ => return Err(TextError::Input),
+    };
+    Ok(Options {
+        mode,
+        match_case: options.match_case,
+        whole_word: options.whole_word,
+        dot_matches_newline: options.dot_matches_newline,
+        wrap: true,
+        ..Options::default()
+    })
+}
+
 /// # Safety
 /// All three inputs point to readable bytes for the duration of this call when nonempty.
 #[unsafe(no_mangle)]
@@ -132,35 +153,98 @@ pub unsafe extern "C" fn tessera_replace_all_in_text(
     options: ReplaceOptions,
 ) -> TextResult {
     result_of(|| {
-        let mode = match options.mode {
-            0 => Mode::Normal,
-            1 => Mode::Extended,
-            2 => Mode::Regex,
-            _ => return Err(TextError::Input),
-        };
+        let opts = search_options(&options)?;
         // SAFETY: The caller supplies each UTF-8 buffer for the duration of the call.
         let (input, query, replacement) =
             unsafe { (input.as_str()?, query.as_str()?, replacement.as_str()?) };
         let mut search = Searcher::new(input);
         let replaced = search
-            .replace_all(
-                query,
-                replacement,
-                &Options {
-                    mode,
-                    match_case: options.match_case,
-                    whole_word: options.whole_word,
-                    dot_matches_newline: options.dot_matches_newline,
-                    wrap: true,
-                    ..Options::default()
-                },
-                0..0,
-            )
+            .replace_all(query, replacement, &opts, 0..0)
             .map_err(|_| TextError::Search)?;
         if replaced.stopped.is_some() {
             return Err(TextError::Search);
         }
         Ok(search.text().as_bytes().to_vec())
+    })
+}
+
+/// # Safety
+/// Both inputs point to readable bytes for the duration of this call when nonempty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_extract_lines_containing(
+    input: TextInput,
+    query: TextInput,
+    options: ReplaceOptions,
+) -> TextResult {
+    result_of(|| {
+        let opts = search_options(&options)?;
+        // SAFETY: The caller supplies each UTF-8 buffer for the duration of the call.
+        let (input, query) = unsafe { (input.as_str()?, query.as_str()?) };
+        let out = process_lines_containing(input, query, &opts, LineAction::ExtractMatching)
+            .map_err(|_| TextError::Search)?;
+        Ok(out.into_bytes())
+    })
+}
+
+/// # Safety
+/// Both inputs point to readable bytes for the duration of this call when nonempty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_delete_lines_containing(
+    input: TextInput,
+    query: TextInput,
+    options: ReplaceOptions,
+) -> TextResult {
+    result_of(|| {
+        let opts = search_options(&options)?;
+        // SAFETY: The caller supplies each UTF-8 buffer for the duration of the call.
+        let (input, query) = unsafe { (input.as_str()?, query.as_str()?) };
+        let out = process_lines_containing(input, query, &opts, LineAction::DeleteMatching)
+            .map_err(|_| TextError::Search)?;
+        Ok(out.into_bytes())
+    })
+}
+
+#[repr(C)]
+pub struct DedupC {
+    case_sensitive: bool,
+    ignore_leading_whitespace: bool,
+    ignore_empty_lines: bool,
+    match_numbers_numerically: bool,
+    remove_all_matches: bool,
+}
+
+/// # Safety
+/// The input points to readable bytes for the duration of this call when nonempty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_process_duplicate_lines(
+    input: TextInput,
+    options: DedupC,
+) -> TextResult {
+    result_of(|| {
+        // SAFETY: The caller supplies the UTF-8 buffer for the duration of the call.
+        let input = unsafe { input.as_str()? };
+        let opts = DedupOptions {
+            case_sensitive: options.case_sensitive,
+            ignore_leading_whitespace: options.ignore_leading_whitespace,
+            ignore_empty_lines: options.ignore_empty_lines,
+            match_numbers_numerically: options.match_numbers_numerically,
+            remove_all_matches: options.remove_all_matches,
+            key_pattern: None,
+        };
+        let out = process_duplicate_lines(input, &opts).map_err(|_| TextError::Transform)?;
+        Ok(out.into_bytes())
+    })
+}
+
+/// # Safety
+/// The input points to readable bytes for the duration of this call when nonempty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_transform_text(input: TextInput, operation: u32) -> TextResult {
+    result_of(|| {
+        let op = TransformOp::from_u32(operation).ok_or(TextError::Input)?;
+        // SAFETY: The caller supplies the UTF-8 buffer for the duration of the call.
+        let input = unsafe { input.as_str()? };
+        Ok(transform_text(input, op).into_bytes())
     })
 }
 

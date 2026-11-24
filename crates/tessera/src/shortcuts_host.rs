@@ -2,7 +2,7 @@
 
 use std::{slice, str, sync::OnceLock};
 
-use editor::Editor;
+use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
 use gpui::App;
 use npp_core::doc::{self, Applied, Eol};
 use objc2::MainThreadMarker;
@@ -18,8 +18,12 @@ struct Request {
 }
 
 enum Action {
-    Get,
-    Set(String),
+    GetEntire,
+    SetEntire(String),
+    GetSelection,
+    GetSelectionOrEntire,
+    SetSelection(String),
+    SetSelectionRange(usize, usize),
 }
 
 #[repr(u32)]
@@ -61,6 +65,18 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+fn read_utf8_payload(bytes: *const u8, count: usize) -> Option<String> {
+    if count == 0 {
+        return Some(String::new());
+    }
+    if bytes.is_null() || count > isize::MAX as usize {
+        return None;
+    }
+    // SAFETY: Caller guarantees `bytes` is readable for `count` bytes during the FFI call.
+    let slice = unsafe { slice::from_raw_parts(bytes, count) };
+    str::from_utf8(slice).ok().map(str::to_owned)
+}
+
 /// # Safety
 /// The caller supplies `count` readable bytes for the duration of the call when nonempty.
 #[unsafe(no_mangle)]
@@ -77,15 +93,28 @@ pub unsafe extern "C" fn tessera_submit_front_document_intent(
         return Status::Busy as u32;
     }
     let action = match action {
-        0 if count == 0 => Action::Get,
-        1 if count == 0 => Action::Set(String::new()),
-        1 if !bytes.is_null() && count <= isize::MAX as usize => {
-            // SAFETY: The caller guarantees the input is valid for the call. The copy in the
-            // request owns its text before the function returns.
-            let Ok(text) = str::from_utf8(unsafe { slice::from_raw_parts(bytes, count) }) else {
+        0 if count == 0 => Action::GetEntire,
+        1 => match read_utf8_payload(bytes, count) {
+            Some(text) => Action::SetEntire(text),
+            None => return Status::Unavailable as u32,
+        },
+        2 if count == 0 => Action::GetSelection,
+        3 if count == 0 => Action::GetSelectionOrEntire,
+        4 => match read_utf8_payload(bytes, count) {
+            Some(text) => Action::SetSelection(text),
+            None => return Status::Unavailable as u32,
+        },
+        5 => {
+            let Some(spec) = read_utf8_payload(bytes, count) else {
                 return Status::Unavailable as u32;
             };
-            Action::Set(text.to_owned())
+            let Some((s, l)) = spec.split_once(':') else {
+                return Status::Unavailable as u32;
+            };
+            let (Ok(start), Ok(length)) = (s.parse::<usize>(), l.parse::<usize>()) else {
+                return Status::Unavailable as u32;
+            };
+            Action::SetSelectionRange(start, length)
         }
         _ => return Status::Unavailable as u32,
     };
@@ -94,6 +123,12 @@ pub unsafe extern "C" fn tessera_submit_front_document_intent(
         Err(TrySendError::Full(_)) => Status::Busy as u32,
         Err(TrySendError::Closed(_)) => Status::Unavailable as u32,
     }
+}
+
+fn clamp_char_boundary(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte_idx, _)| byte_idx)
 }
 
 fn act(action: Action, cx: &mut App) -> Result<String, Status> {
@@ -119,8 +154,8 @@ fn act(action: Action, cx: &mut App) -> Result<String, Status> {
                 .read(cx)
                 .active_item_as::<Editor>(cx)
                 .ok_or(Status::NoDocument)?;
-            let editor = editor.read(cx);
             let buffer = editor
+                .read(cx)
                 .buffer()
                 .read(cx)
                 .as_singleton()
@@ -129,17 +164,33 @@ fn act(action: Action, cx: &mut App) -> Result<String, Status> {
             let (format, read_only) = documents
                 .format_of(&buffer, cx)
                 .ok_or(Status::Unavailable)?;
-            if matches!(action, Action::Set(_)) && (read_only || editor.read_only(cx)) {
+            let is_write = matches!(action, Action::SetEntire(_) | Action::SetSelection(_));
+            if is_write && (read_only || editor.read(cx).read_only(cx)) {
                 return Err(Status::ReadOnly);
             }
             let format = format.ok_or(Status::Unavailable)?;
             let current = buffer.read(cx);
             let text = current.text();
             let view = doc::view(&text, &format).map_err(|_| Status::Unavailable)?;
+            let sel_range = editor.update(cx, |ed, cx| {
+                let display = ed.display_snapshot(cx);
+                let sel = ed.selections.newest::<MultiBufferOffset>(&display);
+                let start = sel.start.0.min(text.len());
+                let end = sel.end.0.min(text.len());
+                start.min(end)..start.max(end)
+            });
             match action {
-                Action::Get => Ok(view.text().to_owned()),
-                Action::Set(new_text) if view.text() == new_text => Ok(String::new()),
-                Action::Set(new_text) => {
+                Action::GetEntire => Ok(view.text().to_owned()),
+                Action::GetSelection => Ok(text[sel_range].to_owned()),
+                Action::GetSelectionOrEntire => {
+                    if sel_range.is_empty() {
+                        Ok(view.text().to_owned())
+                    } else {
+                        Ok(text[sel_range].to_owned())
+                    }
+                }
+                Action::SetEntire(new_text) if view.text() == new_text => Ok(String::new()),
+                Action::SetEntire(new_text) => {
                     let snapshot = current.text_snapshot();
                     let applied = Applied::replacing(
                         0..text.len(),
@@ -150,6 +201,37 @@ fn act(action: Action, cx: &mut App) -> Result<String, Status> {
                     documents
                         .apply_view_edits(&buffer, &snapshot, &format, &applied, cx)
                         .map_err(|_| Status::Unavailable)?;
+                    Ok(String::new())
+                }
+                Action::SetSelection(new_text) => {
+                    let snapshot = current.text_snapshot();
+                    let applied = Applied::replacing(
+                        sel_range,
+                        &new_text,
+                        &format.exceptions,
+                        format.eol.unwrap_or(Eol::Unix),
+                    );
+                    documents
+                        .apply_view_edits(&buffer, &snapshot, &format, &applied, cx)
+                        .map_err(|_| Status::Unavailable)?;
+                    Ok(String::new())
+                }
+                Action::SetSelectionRange(start_chars, len_chars) => {
+                    let start_byte = clamp_char_boundary(&text, start_chars);
+                    let end_byte =
+                        clamp_char_boundary(&text, start_chars.saturating_add(len_chars));
+                    editor.update(cx, |editor, cx| {
+                        editor.change_selections(
+                            SelectionEffects::scroll(Autoscroll::fit()),
+                            window,
+                            cx,
+                            |s| {
+                                s.select_ranges([
+                                    MultiBufferOffset(start_byte)..MultiBufferOffset(end_byte)
+                                ]);
+                            },
+                        );
+                    });
                     Ok(String::new())
                 }
             }

@@ -51,6 +51,34 @@ pub enum Request {
         #[serde(with = "hex_bytes")]
         bytes: Vec<u8>,
     },
+    /// `tessera results`: parses diagnostic lines from stdin and shows clickable hits in the
+    /// Search Results panel (MAC-CLI-2).
+    Results {
+        title: Option<String>,
+        pattern: Option<String>,
+        #[serde(with = "hex_bytes")]
+        bytes: Vec<u8>,
+    },
+    /// `tessera find --gui`: searches `paths` and displays matches in the Search Results panel.
+    Find {
+        query: String,
+        paths: Vec<PathBuf>,
+        mode: SearchMode,
+        match_case: bool,
+        whole_word: bool,
+    },
+    /// `tessera diff <left> <right>`: compares two files in Tessera (MAC-DIFF-1).
+    Diff { left: PathBuf, right: PathBuf },
+}
+
+/// Search mode for `tessera find` (`MAC-CLI-2`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMode {
+    #[default]
+    Normal,
+    Extended,
+    Regex,
 }
 
 /// The most bytes `tessera -` reads from standard input.
@@ -144,7 +172,21 @@ pub const USAGE: &str =
        tessera goto <line> [col]
        tessera run <IDM_* name or id>
        tessera text <file>
+       tessera diff <left> <right>
+       tessera find <query> <paths...> [-g|--regex] [-e|--extended] [-n|--case] [-w|--word] [--gui]
+       <command> | tessera results [-p PATTERN] [-t TITLE]
        <command> | tessera -";
+
+/// Arguments for `tessera find`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindArgs {
+    pub query: String,
+    pub paths: Vec<PathBuf>,
+    pub mode: SearchMode,
+    pub match_case: bool,
+    pub whole_word: bool,
+    pub gui: bool,
+}
 
 /// What the command line asks for: a request and how to start the app if none answers, or the
 /// usage text.
@@ -153,6 +195,13 @@ pub enum Parsed {
     Request(Request, Launch),
     /// `tessera -`: the request is [`Request::Untitled`] with what [`read_stdin`] reads.
     Stdin,
+    /// `tessera results`: reads stdin up to [`MAX_STDIN`] and sends [`Request::Results`].
+    Results {
+        title: Option<String>,
+        pattern: Option<String>,
+    },
+    /// `tessera find` without `--gui`: searches locally and prints `file:line: text`.
+    LocalFind(FindArgs),
     Help,
 }
 
@@ -311,7 +360,9 @@ pub fn parse(args: &[String], cwd: &Path) -> Result<Parsed, String> {
     let (command, rest) = match args.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => return Ok(Parsed::Help),
         Some("-") => return standard_input(&args[1..]),
-        Some(c @ ("open" | "wait" | "list" | "goto" | "run" | "text")) => (c, &args[1..]),
+        Some(
+            c @ ("open" | "wait" | "list" | "goto" | "run" | "text" | "results" | "find" | "diff"),
+        ) => (c, &args[1..]),
         Some(_) => ("open", args),
     };
     let request = match command {
@@ -340,12 +391,232 @@ pub fn parse(args: &[String], cwd: &Path) -> Result<Parsed, String> {
             },
             _ => return Err("text needs one file".into()),
         },
+        "diff" => match rest {
+            [left, right] => Request::Diff {
+                left: absolute(left, cwd),
+                right: absolute(right, cwd),
+            },
+            _ => return Err("diff needs two files".into()),
+        },
+        "results" => return parse_results(rest),
+        "find" => return parse_find(rest, cwd),
         _ => {
             let (request, launch) = open(rest, cwd, command == "wait")?;
             return Ok(Parsed::Request(request, launch));
         }
     };
     Ok(Parsed::Request(request, Launch::default()))
+}
+
+fn parse_results(rest: &[String]) -> Result<Parsed, String> {
+    let (mut pattern, mut title) = (None, None);
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-p" | "--pattern" => {
+                let value = iter.next().ok_or("-p needs a regex pattern")?;
+                pattern = Some(value.clone());
+            }
+            "-t" | "--title" => {
+                let value = iter.next().ok_or("-t needs a title")?;
+                title = Some(value.clone());
+            }
+            other => return Err(format!("unexpected results argument {other}")),
+        }
+    }
+    Ok(Parsed::Results { title, pattern })
+}
+
+fn parse_find(rest: &[String], cwd: &Path) -> Result<Parsed, String> {
+    let mut mode = SearchMode::Normal;
+    let (mut match_case, mut whole_word, mut gui) = (false, false, false);
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut switches = true;
+    for arg in rest {
+        if switches && arg == "--" {
+            switches = false;
+            continue;
+        }
+        if switches && arg.starts_with('-') {
+            match arg.as_str() {
+                "-g" | "--regex" => mode = SearchMode::Regex,
+                "-e" | "--extended" => mode = SearchMode::Extended,
+                "-n" | "--case" => match_case = true,
+                "-w" | "--word" => whole_word = true,
+                "--gui" => gui = true,
+                other => return Err(format!("unknown find flag {other}")),
+            }
+        } else {
+            positionals.push(arg);
+        }
+    }
+    let Some((&query, raw_paths)) = positionals.split_first() else {
+        return Err("find needs a query and at least one path".into());
+    };
+    if raw_paths.is_empty() {
+        return Err("find needs at least one path".into());
+    }
+    let paths: Vec<PathBuf> = raw_paths.iter().map(|p| absolute(p, cwd)).collect();
+    if gui {
+        Ok(Parsed::Request(
+            Request::Find {
+                query: query.to_owned(),
+                paths,
+                mode,
+                match_case,
+                whole_word,
+            },
+            Launch::default(),
+        ))
+    } else {
+        Ok(Parsed::LocalFind(FindArgs {
+            query: query.to_owned(),
+            paths,
+            mode,
+            match_case,
+            whole_word,
+            gui: false,
+        }))
+    }
+}
+
+/// Collects structured `tessera find` matches across files without opening the GUI.
+pub fn collect_local_find_hits(
+    args: &FindArgs,
+) -> Result<Vec<npp_core::inspect::DiagnosticHit>, String> {
+    use npp_core::codepage::CodePage;
+    use npp_core::doc::{self, Encoding, LoadOptions};
+    use npp_core::inspect::{DiagnosticHit, DiagnosticKind};
+    use npp_core::search::{Mode, Options, Searcher};
+
+    const MAX_HITS: usize = 10_000;
+    let load_opts = LoadOptions {
+        encoding: Encoding::Undecided,
+        autodetect: true,
+        default_code_page: CodePage::new(1252).expect("Windows-1252"),
+    };
+
+    let mode = match args.mode {
+        SearchMode::Normal => Mode::Normal,
+        SearchMode::Extended => Mode::Extended,
+        SearchMode::Regex => Mode::Regex,
+    };
+    let opts = Options {
+        mode,
+        match_case: args.match_case,
+        whole_word: args.whole_word,
+        wrap: false,
+        ..Options::default()
+    };
+    let mut files = Vec::new();
+    for path in &args.paths {
+        collect_search_files(path, &mut files, 0);
+    }
+    let mut results = Vec::new();
+    for file in files {
+        if results.len() >= MAX_HITS {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(&file) else {
+            continue;
+        };
+        if meta.len() > (16 << 20) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let Ok(loaded) = doc::load(&bytes, &load_opts) else {
+            continue;
+        };
+        let Ok(view) = doc::view(&loaded.text, &loaded.format) else {
+            continue;
+        };
+        let mut searcher = Searcher::new(view.text());
+        let hits = searcher
+            .find_all(&args.query, &opts, 0..0)
+            .map_err(|e| e.to_string())?;
+        if hits.is_empty() {
+            continue;
+        }
+        let text = view.text();
+        let file_label = file.to_string_lossy().into_owned();
+        let mut last_line = 0usize;
+        for hit in hits {
+            if results.len() >= MAX_HITS {
+                break;
+            }
+            let start = hit.start.min(text.len());
+            let line_no = text[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+            if line_no == last_line {
+                continue;
+            }
+            last_line = line_no;
+            let line_start = text[..start].rfind('\n').map_or(0, |p| p + 1);
+            let line_end = text[start..]
+                .find(['\n', '\r'])
+                .map_or(text.len(), |p| start + p);
+            let snippet = &text[line_start..line_end];
+            results.push(DiagnosticHit {
+                file: file_label.clone(),
+                line: u32::try_from(line_no).unwrap_or(u32::MAX),
+                column: None,
+                kind: DiagnosticKind::Note,
+                message: snippet.to_owned(),
+            });
+        }
+    }
+    Ok(results)
+}
+
+/// Runs `tessera find` locally without opening the GUI, writing `file:line: text` matches to `out`.
+pub fn run_local_find(args: &FindArgs, mut out: impl io::Write) -> Result<usize, String> {
+    let hits = collect_local_find_hits(args)?;
+    for hit in &hits {
+        let _ = writeln!(
+            out,
+            "{}:{}: {}",
+            escape_list_name(&hit.file),
+            hit.line,
+            hit.message
+        );
+    }
+    Ok(hits.len())
+}
+
+fn collect_search_files(path: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 32 || out.len() >= 10_000 {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_file() {
+        out.push(path.to_path_buf());
+        return;
+    }
+    if !meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_none_or(|n| !n.starts_with('.'))
+        })
+        .collect();
+    children.sort();
+    for child in children {
+        collect_search_files(&child, out, depth + 1);
+    }
 }
 
 fn open(args: &[String], cwd: &Path, wait: bool) -> Result<(Request, Launch), String> {
@@ -917,7 +1188,9 @@ mod tests {
     fn parsed(list: &[&str]) -> Request {
         match parse(&args(list), Path::new("/work")).expect("parses") {
             Parsed::Request(request, _) => request,
-            Parsed::Help | Parsed::Stdin => panic!("no request"),
+            Parsed::Help | Parsed::Stdin | Parsed::Results { .. } | Parsed::LocalFind(_) => {
+                panic!("no request")
+            }
         }
     }
 
@@ -951,7 +1224,9 @@ mod tests {
     fn launch(list: &[&str]) -> Launch {
         match parse(&args(list), Path::new("/work")).expect("parses") {
             Parsed::Request(_, launch) => launch,
-            Parsed::Help | Parsed::Stdin => panic!("no request"),
+            Parsed::Help | Parsed::Stdin | Parsed::Results { .. } | Parsed::LocalFind(_) => {
+                panic!("no request")
+            }
         }
     }
 
@@ -1768,7 +2043,9 @@ mod tests {
     #[test]
     fn the_man_page_covers_the_usage_and_lints_clean() {
         let page = include_str!("../tessera.1");
-        for command in ["open", "wait", "list", "goto", "run", "text", "-"] {
+        for command in [
+            "open", "wait", "list", "goto", "run", "text", "diff", "find", "results", "-",
+        ] {
             assert!(
                 page.lines().any(|line| line == format!(".Cm {command}")
                     || line.starts_with(&format!(".It Cm {command}"))),
@@ -1829,5 +2106,45 @@ mod tests {
         );
         drop(reader);
         let _ = handle.join();
+    }
+
+    #[test]
+    fn parse_results_diff_and_local_find() {
+        let cwd = Path::new("/work");
+        assert_eq!(
+            parse(
+                &args(&["results", "-p", r"(\S+):(\d+):(.*)", "-t", "lint"]),
+                cwd
+            ),
+            Ok(Parsed::Results {
+                title: Some("lint".into()),
+                pattern: Some(r"(\S+):(\d+):(.*)".into()),
+            })
+        );
+        assert_eq!(
+            parse(&args(&["diff", "a.txt", "b.txt"]), cwd),
+            Ok(Parsed::Request(
+                Request::Diff {
+                    left: PathBuf::from("/work/a.txt"),
+                    right: PathBuf::from("/work/b.txt"),
+                },
+                Launch::default(),
+            ))
+        );
+        let dir = private_folder();
+        let file = dir.path().join("sample.txt");
+        std::fs::write(&file, "alpha 1\nbeta 2\nALPHA 3\n").expect("write");
+        let Parsed::LocalFind(find) = parse(
+            &args(&["find", "-g", "-n", r"alpha \d", &file.to_string_lossy()]),
+            cwd,
+        )
+        .expect("parse find") else {
+            panic!("expected LocalFind");
+        };
+        let mut out = Vec::new();
+        let count = run_local_find(&find, &mut out).expect("local find");
+        assert_eq!(count, 1);
+        let rendered = String::from_utf8(out).expect("utf8");
+        assert!(rendered.contains(":1: alpha 1"));
     }
 }

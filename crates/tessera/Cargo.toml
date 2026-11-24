@@ -27,12 +27,13 @@ log.workspace = true
 npp_core.workspace = true
 lexilla.workspace = true
 objc2 = "0.6.3"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSColorPanel", "NSColorSpace", "NSControl", "NSFont", "NSFontManager", "NSFontPanel", "NSLayoutConstraint", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSStackView", "NSTextField", "NSUserInterfaceLayout", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSColorPanel", "NSColorSpace", "NSControl", "NSFont", "NSFontManager", "NSFontPanel", "NSLayoutConstraint", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSSpellChecker", "NSStackView", "NSTextField", "NSUserInterfaceLayout", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL", "NSUserDefaults"] }
 pi_rpc.workspace = true
 plugin_rpc.workspace = true
 raw-window-handle.workspace = true
 safe_save.workspace = true
+serde.workspace = true
 tessera_cli.workspace = true
 serde_json.workspace = true
 unicode-general-category.workspace = true

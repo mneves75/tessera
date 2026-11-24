@@ -1139,6 +1139,17 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
         item("About Tessera", Box::new(About), None),
         MenuItem::separator(),
         item(
+            "Command Palette…",
+            Box::new(crate::tessera_tools::OpenCommandPalette),
+            None,
+        ),
+        item(
+            "Open File by Name…",
+            Box::new(crate::tessera_tools::OpenFileByName),
+            None,
+        ),
+        MenuItem::separator(),
+        item(
             "Install Command Line Tool…",
             Box::new(InstallCommandLineTool),
             None,
@@ -1230,6 +1241,10 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
                     None,
                 )])));
             }
+            if *name == "Tools" {
+                items.push(MenuItem::separator());
+                items.push(tessera_tools_submenu());
+            }
             if *name == "Search" {
                 items.push(MenuItem::separator());
                 items.push(MenuItem::Action {
@@ -1245,6 +1260,98 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
         }
     }
     menus
+}
+
+fn tessera_tools_submenu() -> MenuItem {
+    use crate::tessera_tools::*;
+    MenuItem::submenu(Menu::new("Tessera").items([
+        item("Command Palette…", Box::new(OpenCommandPalette), None),
+        item("Open File by Name…", Box::new(OpenFileByName), None),
+        item("Open Counterpart", Box::new(OpenCounterpart), None),
+        MenuItem::separator(),
+        item("Pattern Playground…", Box::new(OpenPatternPlayground), None),
+        item(
+            "Extract Matches to New Document",
+            Box::new(ExtractMatches),
+            None,
+        ),
+        item(
+            "Process Lines Containing…",
+            Box::new(ProcessLinesContainingAction),
+            None,
+        ),
+        item(
+            "Find & Select All Matches",
+            Box::new(FindAndSelectAll),
+            None,
+        ),
+        item("Highlight Patterns…", Box::new(OpenHighlightPatterns), None),
+        MenuItem::separator(),
+        item("Compare Active Views", Box::new(CompareActiveViews), None),
+        item(
+            "Compare Against Disk File",
+            Box::new(CompareAgainstDisk),
+            None,
+        ),
+        MenuItem::separator(),
+        item(
+            "Apply Unix Text Filter…",
+            Box::new(ApplyUnixTextFilter),
+            None,
+        ),
+        item("Paste Using Filter…", Box::new(PasteUsingFilter), None),
+        MenuItem::separator(),
+        MenuItem::submenu(Menu::new("Text & Unicode").items([
+            item("Zap Gremlins…", Box::new(ZapGremlinsAction), None),
+            MenuItem::separator(),
+            item(
+                "Precompose Unicode (NFC)",
+                Box::new(PrecomposeUnicode),
+                None,
+            ),
+            item("Decompose Unicode (NFD)", Box::new(DecomposeUnicode), None),
+            item("Strip Diacriticals", Box::new(StripDiacriticals), None),
+            item("Convert to ASCII", Box::new(ConvertToAscii), None),
+            item(
+                "Normalize Spaces (NBSP → Space)",
+                Box::new(NormalizeSpaces),
+                None,
+            ),
+            item("Educate Quotes", Box::new(EducateQuotes), None),
+            item("Straighten Quotes", Box::new(StraightenQuotes), None),
+            MenuItem::separator(),
+            item("Regex Sort Lines…", Box::new(RegexSortLines), None),
+            item("Regex Deduplicate Lines…", Box::new(RegexDedupLines), None),
+            item("CSV / TSV Columns…", Box::new(CsvColumnsAction), None),
+            item("Canonize…", Box::new(CanonizeAction), None),
+            item(
+                "Prefix / Suffix Lines…",
+                Box::new(PrefixSuffixLinesAction),
+                None,
+            ),
+            item("Hard Wrap…", Box::new(HardWrapAction), None),
+        ])),
+        MenuItem::submenu(Menu::new("Clipboard & Export").items([
+            item("Copy & Append", Box::new(CopyAndAppend), None),
+            item("Cut & Append", Box::new(CutAndAppend), None),
+            item(
+                "Paste & Match Indentation",
+                Box::new(PasteMatchIndentation),
+                None,
+            ),
+            MenuItem::separator(),
+            item("Copy as Styled HTML", Box::new(CopyAsStyledHtml), None),
+            item("Copy as Styled RTF", Box::new(CopyAsStyledRtf), None),
+        ])),
+        MenuItem::separator(),
+        item("Hex Dump Front Document", Box::new(HexDumpDocument), None),
+        item("Toggle Spell Check", Box::new(ToggleSpellCheck), None),
+        item(
+            "Find Next Misspelled Word",
+            Box::new(FindNextMisspelledWord),
+            None,
+        ),
+    ]))
 }
 
 /// The Plugins menu as `PluginsManager::initMenu` builds it (`PluginsManager.cpp:622-640`): each

@@ -1406,13 +1406,34 @@ impl Documents {
         options: LoadOptions,
         kept: Option<Format>,
     ) -> (String, Read) {
+        // MAC-INSPECT-1: transparently decompress .gz/.bz2 archives read-only with a 64 MiB cap
+        // so a plain Save never overwrites a compressed file with uncompressed bytes.
+        let (effective_bytes, archive_read_only): (std::borrow::Cow<'_, [u8]>, Option<String>) =
+            if crate::tessera_defaults::transparent_compressed_enabled()
+                && let Some(kind) = npp_core::inspect::detect_compressed(path, bytes)
+            {
+                match npp_core::inspect::decompress_bounded(bytes, kind, 64 << 20) {
+                    Ok(plain) => (
+                        std::borrow::Cow::Owned(plain),
+                        Some("opened read-only from compressed archive; use Save As to save uncompressed".into()),
+                    ),
+                    Err(err) => (
+                        std::borrow::Cow::Borrowed(bytes),
+                        Some(format!("compressed archive could not be expanded: {err}")),
+                    ),
+                }
+            } else {
+                (std::borrow::Cow::Borrowed(bytes), None)
+            };
+        let bytes = effective_bytes.as_ref();
         let sniffed = lang_from_text_beginning(&bytes[..bytes.len().min(DETECT_BLOCK_BYTES)]);
         let loaded = doc::load(bytes, &options);
-        let (text, format, read_only, own) = match loaded {
+        let (text, format, mut read_only, own) = match loaded {
             Ok(loaded)
-                if kept.as_ref().is_some_and(|kept| {
-                    doc::encode(&loaded.text, kept).is_ok_and(|written| written == bytes)
-                }) =>
+                if archive_read_only.is_none()
+                    && kept.as_ref().is_some_and(|kept| {
+                        doc::encode(&loaded.text, kept).is_ok_and(|written| written == bytes)
+                    }) =>
             {
                 (loaded.text, kept, None, true)
             }
@@ -1431,6 +1452,9 @@ impl Documents {
                 false,
             ),
         };
+        if archive_read_only.is_some() {
+            read_only = archive_read_only;
+        }
         let read = Read {
             path: path.to_path_buf(),
             text: TextId::of(&text),

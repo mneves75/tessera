@@ -27,6 +27,23 @@
 .Cm text
 .Ar file
 .Nm
+.Cm diff
+.Ar left
+.Ar right
+.Nm
+.Cm find
+.Ar query
+.Ar path ...
+.Op Fl g | Fl \-regex
+.Op Fl e | Fl \-extended
+.Op Fl n | Fl \-case
+.Op Fl w | Fl \-word
+.Op Fl \-gui
+.Nm
+.Cm results
+.Op Fl p Ar pattern
+.Op Fl t Ar title
+.Nm
 .Cm -
 .Sh DESCRIPTION
 .Nm
@@ -77,6 +94,24 @@ lists a folder, starts a program or reaches the network is refused, naming it.
 Prints the text of an open document as the editor holds it, with its own line
 breaks.
 It never reads the disk, and refuses a file that is not open.
+.It Cm diff Ar left Ar right
+Opens both files in Tessera and displays a unified diff comparing them.
+.It Cm find Ar query Ar path ...
+Searches files with Notepad++'s Normal, Extended
+.Pq Fl e ,
+or Boost regular-expression
+.Pq Fl g
+engine.
+Prints
+.Dq file:line: text
+hits to standard output, or displays them in the Search Results panel with
+.Fl \-gui .
+.It Cm results Op Fl p Ar pattern Op Fl t Ar title
+Reads diagnostic output from standard input (at most 8 MiB), parses
+.Dq file:line[:col]: message
+lines (or lines matching a custom Boost regular expression
+.Fl p ) ,
+and opens them as clickable hits in the Search Results panel.
 .It Cm -
 Reads standard input, at most 8 MiB, and opens it as a new untitled document,
 unsaved, decoded as the bytes of a file would be.
