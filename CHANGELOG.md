@@ -45,6 +45,27 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   applies to the revision shown in the warning.
 - Text Direction RTL and LTR use Core Text geometry and apply to both views of a cloned tab.
   The app now performs 477 of the 480 Notepad++ menu commands.
+- Font loading strips stray quotes from `stylers.xml` font names (such as `"'Geist Mono Semibold'"`)
+  and resolves Core Text face names, PostScript names and weights without falling back to Menlo or
+  Helvetica; syntax highlights preserve the configured base font weight, printing uses the resolved
+  Core Text weight, and UDL Styler exposes font family and size controls.
+- Preferences exposes over 45 additional `config.xml` controls across 13 pages, Windows dialog adds
+  Shift-click range selection, ⌘A, ⌘C and Copy Name(s)/Path(s), and multi-display restoration picks
+  the display with the largest overlap.
+- Save, backup and close/quit hardening: backups stage the document first and refuse symlinks via
+  `O_NOFOLLOW`/`O_NOFOLLOW_ANY` with rollback on swap failure; Close All and Quit atomically recheck
+  post-prompt edits, format changes and new windows, use ref-counted deferred `ClosingOnQuit`, and
+  guard against re-entrant quits (formally checked with Z3 + explicit-state BFS); twin-window
+  reloads bind authorization to each request before blocking I/O; Save As defers live format/undo
+  mutations until write landing and checks format epochs; Save All and dirty indicators consistently
+  use `has_unsaved_edits()`.
+- Core editing, search and security fixes: fixed `block_comment` UTF-8 boundary panic, RTL
+  Backspace, off-UI-thread Find/Replace in Files open-buffer planning with Save As rebind scope
+  revalidation, macro pending-input flush and re-entrancy locking, Boost regex backward match
+  preservation, O(N²) search/mark/macro loops, `tessera-cli` symlink spawn loop and read deadline,
+  Quick Look `.session` byte/entry limits, plugin prompt sanitization, scrollable full-diff
+  inspection before applying truncated AI proposals, and `0600` private writes for `config.xml` and
+  `shortcuts.xml`.
 
 ## 0.4.0 — 2026-11-21
 

@@ -29,10 +29,10 @@ Use this skill whenever a change touches Tessera's document close, window close,
 
 - **Verifier:** [tools/verify_lifecycle_model.py](../../../tools/verify_lifecycle_model.py)
 - **Tool & reproducible version:** `/opt/homebrew/bin/z3` (`Z3 version 5.4.1 - 64 bit`) + Python 3 stdlib (zero third-party Python packages; runs under `python3 -I`).
-- **Sync commit:** `b8a1511e041119ce2063ffc05fd1595a7d5a5443` (`b8a1511e`, branch `fix/icon-only-toolbar`).
-  - **Verification status at `b8a1511e`:** HEAD matches `--mode fixed` (atomic pre-remove dirty/version recheck in `commands/close.rs`, pre-quit `cx.windows()` rescan and `Quitting`/`ClosingWindows` guards in `lifecycle.rs`, ref-counted `ClosingOnQuit` with `cx.defer` cleanup in `commands/close.rs`). `--mode baseline` continues to reproduce the historical `028475e9` Findings #1 and #2 as regression proof.
+- **Sync commit:** `096f233274b6899d8fc0bf2aab5476ffda7e9925` (`096f2332`, branch `fix/icon-only-toolbar`).
+  - **Verification status at `096f2332`:** HEAD matches `--mode fixed` (atomic pre-remove dirty/version/format recheck in `commands/close.rs`, pre-quit `cx.windows()` rescan and `Quitting`/`ClosingWindows` guards in `lifecycle.rs`, ref-counted `ClosingOnQuit` with `cx.defer` cleanup in `commands/close.rs`). `--mode baseline` continues to reproduce the historical `028475e9` Findings #1 and #2 as regression proof.
 
-Check whether your change touches any of these covered files and functions (`git diff --name-only b8a1511e..HEAD`):
+Check whether your change touches any of these covered files and functions (`git diff --name-only 096f2332..HEAD`):
 
 | File | Covered functions / types |
 | --- | --- |
