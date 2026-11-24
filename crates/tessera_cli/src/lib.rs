@@ -555,8 +555,9 @@ pub fn collect_local_find_hits(
         ..Options::default()
     };
     let mut files = Vec::new();
+    let mut visited = 0usize;
     for path in &args.paths {
-        collect_search_files(path, &mut files, 0);
+        collect_search_files(path, &mut files, &mut visited, 0);
     }
     let mut results = Vec::new();
     for file in files {
@@ -574,29 +575,27 @@ pub fn collect_local_find_hits(
         };
         let text = view.text();
         let mut searcher = Searcher::new(text);
-        let hits = searcher
-            .find_all(&args.query, &opts, 0..0)
+        let first = searcher
+            .find(
+                &args.query,
+                0,
+                text.len() as isize,
+                &opts,
+                npp_core::search::Operation::FindNext,
+            )
             .map_err(|e| e.to_string())?;
-        if hits.is_empty() {
+        let Some(mut hit) = first else {
             continue;
-        }
+        };
         let starts = line_starts_eol_aware(text);
         let file_label = file.to_string_lossy().into_owned();
-        let mut last_line = 0usize;
-        for hit in hits {
-            if results.len() >= MAX_HITS {
-                break;
-            }
+        while results.len() < MAX_HITS {
             let mut start = hit.start.min(text.len());
             while start > 0 && !text.is_char_boundary(start) {
                 start -= 1;
             }
             let row = starts.partition_point(|&s| s <= start).saturating_sub(1);
             let line_no = row + 1;
-            if line_no == last_line {
-                continue;
-            }
-            last_line = line_no;
             let line_start = starts[row];
             let next_start = starts.get(row + 1).copied().unwrap_or(text.len());
             let snippet = text[line_start..next_start].trim_end_matches(['\r', '\n']);
@@ -608,6 +607,22 @@ pub fn collect_local_find_hits(
                 kind: DiagnosticKind::Note,
                 message: trimmed_snippet,
             });
+            if next_start >= text.len() || results.len() >= MAX_HITS {
+                break;
+            }
+            let Some(next_hit) = searcher
+                .find(
+                    &args.query,
+                    next_start as isize,
+                    text.len() as isize,
+                    &opts,
+                    npp_core::search::Operation::FindNext,
+                )
+                .map_err(|e| e.to_string())?
+            else {
+                break;
+            };
+            hit = next_hit;
         }
     }
     Ok(results)
@@ -629,8 +644,10 @@ pub fn run_local_find(args: &FindArgs, mut out: impl io::Write) -> Result<usize,
     Ok(hits.len())
 }
 
-fn collect_search_files(path: &Path, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 32 || out.len() >= 10_000 {
+fn collect_search_files(path: &Path, out: &mut Vec<PathBuf>, visited: &mut usize, depth: usize) {
+    const MAX_SEARCH_FILES: usize = 10_000;
+    const MAX_SEARCH_VISITED: usize = 50_000;
+    if depth > 32 || out.len() >= MAX_SEARCH_FILES || *visited >= MAX_SEARCH_VISITED {
         return;
     }
     let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -649,18 +666,26 @@ fn collect_search_files(path: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     let Ok(entries) = std::fs::read_dir(path) else {
         return;
     };
-    let mut children: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_none_or(|n| !n.starts_with('.'))
-        })
-        .collect();
+    let mut children = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        if *visited >= MAX_SEARCH_VISITED || out.len() + children.len() >= MAX_SEARCH_FILES {
+            break;
+        }
+        *visited += 1;
+        let p = entry.path();
+        if p.file_name()
+            .and_then(|n| n.to_str())
+            .is_none_or(|n| !n.starts_with('.'))
+        {
+            children.push(p);
+        }
+    }
     children.sort();
     for child in children {
-        collect_search_files(&child, out, depth + 1);
+        if out.len() >= MAX_SEARCH_FILES || *visited >= MAX_SEARCH_VISITED {
+            break;
+        }
+        collect_search_files(&child, out, visited, depth + 1);
     }
 }
 

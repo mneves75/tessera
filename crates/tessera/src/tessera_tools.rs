@@ -291,115 +291,36 @@ pub(crate) struct ToolsState {
 
 impl Global for ToolsState {}
 
-fn owned_non_writable_by_others(meta: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    // SAFETY: `geteuid()` is a standard POSIX query with no preconditions.
-    let euid = unsafe { libc::geteuid() };
-    meta.uid() == euid && (meta.mode() & 0o022) == 0
-}
-
-/// Lists executable regular files inside `<settings>/Text Filters/` through the settings door,
-/// preserving native `OsString` names and requiring owner-only write permissions (`MAC-FILTER-1`).
+/// Lists executable regular files inside `<settings>/Text Filters/` directly through the bound
+/// settings-door descriptor, requiring owner-only write permissions and no extended ACLs on the
+/// settings root, its ancestors, `Text Filters/`, and each script (`MAC-FILTER-1`).
 pub(crate) fn list_text_filters(cx: &App) -> Vec<OsString> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let Some(root) = cx
-        .try_global::<crate::themes::Themes>()
+    cx.try_global::<crate::themes::Themes>()
         .and_then(|t| t.root.as_ref())
-    else {
-        return Vec::new();
-    };
-    let Ok(root_meta) = std::fs::symlink_metadata(root.path()) else {
-        return Vec::new();
-    };
-    if root_meta.file_type().is_symlink()
-        || !root_meta.is_dir()
-        || !owned_non_writable_by_others(&root_meta)
-    {
-        return Vec::new();
-    }
-    let dir = root.path().join(TEXT_FILTERS_SUBDIR);
-    let Ok(dir_meta) = std::fs::symlink_metadata(&dir) else {
-        return Vec::new();
-    };
-    if dir_meta.file_type().is_symlink()
-        || !dir_meta.is_dir()
-        || !owned_non_writable_by_others(&dir_meta)
-    {
-        return Vec::new();
-    }
-    let Ok(listing) = root.list(Path::new(TEXT_FILTERS_SUBDIR)) else {
-        return Vec::new();
-    };
-    let mut out: Vec<OsString> = listing
-        .files
-        .into_iter()
-        .filter(|name| {
-            let p = dir.join(name);
-            std::fs::symlink_metadata(&p).is_ok_and(|m| {
-                !m.file_type().is_symlink()
-                    && m.is_file()
-                    && owned_non_writable_by_others(&m)
-                    && (m.permissions().mode() & 0o111) != 0
-            })
+        .and_then(|root| {
+            root.list_verified_executables(OsStr::new(TEXT_FILTERS_SUBDIR))
+                .ok()
         })
-        .collect();
-    out.sort();
-    out
+        .unwrap_or_default()
 }
 
-/// Reads an approved saved Text Filter's exact bytes through the bound settings door (`O_NOFOLLOW_ANY`)
-/// after verifying directory and file ownership and non-group/world-writable permissions.
+/// Reads an approved saved Text Filter's exact bytes directly through the bound settings-door
+/// descriptor (`O_NOFOLLOW_ANY`) after verifying ownership, non-group/world-writable permissions,
+/// and absence of extended ACLs across the settings root, all ancestors, `Text Filters/`, and the
+/// opened file descriptor.
 fn read_verified_saved_filter(name: &OsStr, cx: &App) -> Result<Vec<u8>, String> {
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::path::Component;
-    let mut comps = Path::new(name).components();
-    if !matches!(
-        (comps.next(), comps.next()),
-        (Some(Component::Normal(_)), None)
-    ) {
-        return Err("Refused saved filter: invalid filter name".into());
-    }
     let Some(root) = cx
         .try_global::<crate::themes::Themes>()
         .and_then(|t| t.root.as_ref())
     else {
         return Err("Settings folder is unavailable".into());
     };
-    let root_meta = std::fs::symlink_metadata(root.path())
-        .map_err(|e| format!("Could not inspect settings directory: {e}"))?;
-    if root_meta.file_type().is_symlink()
-        || !root_meta.is_dir()
-        || !owned_non_writable_by_others(&root_meta)
-    {
-        return Err(
-            "Refused settings directory: must be owned by you and not group/world writable".into(),
-        );
-    }
-    let dir = root.path().join(TEXT_FILTERS_SUBDIR);
-    let dir_meta = std::fs::symlink_metadata(&dir)
-        .map_err(|e| format!("Could not inspect Text Filters directory: {e}"))?;
-    if dir_meta.file_type().is_symlink()
-        || !dir_meta.is_dir()
-        || !owned_non_writable_by_others(&dir_meta)
-    {
-        return Err(
-            "Refused Text Filters directory: must be owned by you and not group/world writable"
-                .into(),
-        );
-    }
-    let file_path = dir.join(name);
-    let file_meta = std::fs::symlink_metadata(&file_path)
-        .map_err(|e| format!("Could not inspect saved filter: {e}"))?;
-    if file_meta.file_type().is_symlink()
-        || !file_meta.is_file()
-        || !owned_non_writable_by_others(&file_meta)
-        || (file_meta.permissions().mode() & 0o111) == 0
-    {
-        return Err("Refused saved filter: must be a regular executable owned by you and not group/world writable".into());
-    }
-    let rel = Path::new(TEXT_FILTERS_SUBDIR).join(name);
-    root.read(&rel, MAX_SAVED_FILTER_BYTES)
-        .map_err(|e| format!("Settings door refused saved filter: {e}"))
+    root.read_verified_executable(
+        OsStr::new(TEXT_FILTERS_SUBDIR),
+        name,
+        MAX_SAVED_FILTER_BYTES,
+    )
+    .map_err(|e| format!("Settings door refused saved filter: {e}"))
 }
 
 fn load_rules_from_disk(cx: &App) -> Vec<HighlightRule> {
@@ -1608,6 +1529,13 @@ fn execute_filter_command(
             ));
         }
     };
+    if stdout.len() > FILTER_STDOUT_CAP || overflowed.load(Ordering::SeqCst) {
+        kill_process_group(&mut child);
+        return Err(format!(
+            "Filter output exceeded {} MiB cap",
+            FILTER_STDOUT_CAP >> 20
+        ));
+    }
     let rem_err = deadline.saturating_duration_since(Instant::now());
     let stderr = match err_rx.recv_timeout(rem_err) {
         Ok(Ok(buf)) => buf,
@@ -1623,14 +1551,6 @@ fn execute_filter_command(
             ));
         }
     };
-
-    if stdout.len() > FILTER_STDOUT_CAP {
-        kill_process_group(&mut child);
-        return Err(format!(
-            "Filter output exceeded {} MiB cap",
-            FILTER_STDOUT_CAP >> 20
-        ));
-    }
     if !status.success() {
         let err_msg = String::from_utf8_lossy(&stderr);
         return Err(format!(
@@ -1666,7 +1586,8 @@ impl Drop for PrivateFilterDir {
     }
 }
 
-/// Executes approved saved-filter bytes from a private `0700` snapshot without invoking `/bin/sh`,
+/// Executes approved saved-filter bytes from a private `0700` snapshot inside macOS's verified
+/// per-user Darwin temporary directory (ignoring inherited `TMPDIR`) without invoking `/bin/sh`,
 /// eliminating shared-directory TOCTOU substitution (`MAC-FILTER-1`).
 fn run_saved_filter_snapshot(
     filter_bytes: &[u8],
@@ -1674,7 +1595,9 @@ fn run_saved_filter_snapshot(
     login_path: Option<&str>,
 ) -> Result<String, String> {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-    let dir_path = std::env::temp_dir().join(format!("tessera-filter-{}", uuid::Uuid::new_v4()));
+    let private_root = safe_save::settings::verified_private_temp_dir()
+        .map_err(|e| format!("Private Darwin temp directory unavailable: {e}"))?;
+    let dir_path = private_root.join(format!("tessera-filter-{}", uuid::Uuid::new_v4()));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir_path)

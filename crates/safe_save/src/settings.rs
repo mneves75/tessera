@@ -248,6 +248,113 @@ impl Root {
         self.list_folder(c".", Path::new(""))
     }
 
+    /// Verifies that the retained settings-root descriptor `self.fd` and every ancestor directory
+    /// from `/` down to its kernel `F_GETPATH` are owned by root or the effective user, not group-
+    /// or world-writable, and carry no extended ACL entries, and that `self.fd` itself is owned by
+    /// the effective user.
+    fn verify_locked(&self) -> Result<()> {
+        let refused = |code| Error::code(&self.path, code);
+        let root_info = sys::fstat(self.fd.raw()).map_err(refused)?;
+        if !sys::fd_owned_no_other_write(self.fd.raw(), false, false).map_err(refused)? {
+            return Err(refused(libc::EACCES));
+        }
+        let real = sys::fd_path(self.fd.raw()).map_err(refused)?;
+        let leaf = sys::verify_locked_dir_chain(&real, false).map_err(refused)?;
+        let leaf_info = sys::fstat(leaf.raw()).map_err(refused)?;
+        if NodeIdentity::of(&leaf_info) != NodeIdentity::of(&root_info) {
+            return Err(refused(libc::EACCES));
+        }
+        Ok(())
+    }
+
+    /// Lists regular single-link executable files inside `subdir` directly through `self.fd`,
+    /// requiring owner-only write permissions and no extended ACLs on the settings root, all its
+    /// ancestors, `subdir`, and each listed file.
+    pub fn list_verified_executables(&self, subdir: &OsStr) -> Result<Vec<OsString>> {
+        let rel = Path::new(subdir);
+        let c_sub = single_name(rel)?;
+        self.verify_locked()?;
+        let sub_path = self.path.join(rel);
+        let refused = |code| Error::code(&sub_path, code);
+        let folder = Fd::open_at(self.fd.raw(), &c_sub, FOLDER, 0).map_err(refused)?;
+        if !sys::fd_owned_no_other_write(folder.raw(), false, false).map_err(refused)? {
+            return Err(refused(libc::EACCES));
+        }
+        let entries = sys::names(folder.raw()).map_err(refused)?;
+        let mut out = Vec::new();
+        for raw_name in entries {
+            let Ok(c_name) = sys::c_bytes(&raw_name) else {
+                continue;
+            };
+            let Ok(fd) = Fd::open_at(
+                folder.raw(),
+                &c_name,
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+                0,
+            ) else {
+                continue;
+            };
+            let Ok(info) = sys::fstat(fd.raw()) else {
+                continue;
+            };
+            if info.st_mode & libc::S_IFMT == libc::S_IFREG
+                && info.st_nlink == 1
+                && (info.st_mode & 0o111) != 0
+                && sys::fd_owned_no_other_write(fd.raw(), false, false).unwrap_or(false)
+            {
+                out.push(OsStr::from_bytes(&raw_name).to_os_string());
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// Reads the exact bytes of an executable regular file `subdir/name` directly through `self.fd`
+    /// after verifying ownership, non-group/world-writable permissions, and absence of extended
+    /// ACLs on the settings root, all its ancestors, `subdir`, and the opened file descriptor.
+    pub fn read_verified_executable(
+        &self,
+        subdir: &OsStr,
+        name: &OsStr,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        let sub_rel = Path::new(subdir);
+        let name_rel = Path::new(name);
+        let c_sub = single_name(sub_rel)?;
+        let c_name = single_name(name_rel)?;
+        self.verify_locked()?;
+        let sub_path = self.path.join(sub_rel);
+        let folder = Fd::open_at(self.fd.raw(), &c_sub, FOLDER, 0)
+            .map_err(|code| Error::code(&sub_path, code))?;
+        if !sys::fd_owned_no_other_write(folder.raw(), false, false)
+            .map_err(|code| Error::code(&sub_path, code))?
+        {
+            return Err(Error::code(&sub_path, libc::EACCES));
+        }
+        let file_path = sub_path.join(name_rel);
+        let fd = Fd::open_at(
+            folder.raw(),
+            &c_name,
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            0,
+        )
+        .map_err(|code| Error::code(&file_path, code))?;
+        let info = sys::fstat(fd.raw()).map_err(|code| Error::code(&file_path, code))?;
+        if info.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return Err(Error::NotAFile(file_path));
+        }
+        if info.st_nlink != 1 {
+            return Err(Error::Link(file_path));
+        }
+        if (info.st_mode & 0o111) == 0
+            || !sys::fd_owned_no_other_write(fd.raw(), false, false)
+                .map_err(|code| Error::code(&file_path, code))?
+        {
+            return Err(Error::code(&file_path, libc::EACCES));
+        }
+        bounded(fd.into_file(), limit, &file_path)
+    }
+
     fn list_folder(&self, c_rel: &CStr, rel: &Path) -> Result<Listing> {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
@@ -523,6 +630,29 @@ impl Root {
         let name = rel.file_name().ok_or_else(|| Error::Name(rel.to_owned()))?;
         Ok((folder, sys::c_bytes(name.as_bytes()).map_err(refused)?))
     }
+}
+
+/// Validates that `rel` is a single normal filename component (no `/`, `.`, `..`, or root).
+fn single_name(rel: &Path) -> Result<CString> {
+    let mut parts = rel.components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) => {
+            sys::c_path(rel).map_err(|_| Error::Name(rel.to_owned()))
+        }
+        _ => Err(Error::Name(rel.to_owned())),
+    }
+}
+
+/// Returns macOS's per-user Darwin temporary directory (`confstr(_CS_DARWIN_USER_TEMP_DIR)`),
+/// completely ignoring inherited `TMPDIR`, after verifying that every ancestor from `/` down is
+/// owned by root or the effective user with no group/world write bits and no extended ACLs, and
+/// that the leaf directory is owned by the effective user with mode `0700` and no extended ACLs.
+pub fn verified_private_temp_dir() -> std::io::Result<PathBuf> {
+    let raw = sys::darwin_user_temp_dir().map_err(std::io::Error::from_raw_os_error)?;
+    let canonical = std::fs::canonicalize(&raw)?;
+    let _leaf = sys::verify_locked_dir_chain(&canonical, true)
+        .map_err(std::io::Error::from_raw_os_error)?;
+    Ok(canonical)
 }
 
 /// `rel` as a C string when it is plain names: not empty, nothing absolute, no `.` or `..`.

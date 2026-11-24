@@ -3,7 +3,8 @@
 Tessera (working name) is a GPL-3 native macOS app compatible with Notepad++ v8.9.9: it reads and
 writes Notepad++'s configuration and data formats and matches its editing, search and encoding
 behavior. Since 0.3.0 it is a Rust app built on Zed's editor and workspace crates, with AI calls
-through pi ([ADR 0011](docs/adr/0011-rust-on-zed.md), [ADR 0012](docs/adr/0012-pi-over-rpc.md)).
+through pi ([ADR 0011](docs/adr/0011-rust-on-zed.md), [ADR 0012](docs/adr/0012-pi-over-rpc.md));
+0.5.0 adds opt-in BBEdit-inspired macOS power tools under `Tools › Tessera`.
 The Swift build (0.2.x) is archived in `archive/swift/` and still builds there. The product name
 never contains "Notepad++" (a trademark).
 

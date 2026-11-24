@@ -277,9 +277,130 @@ pub(crate) const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
 unsafe extern "C" {
     pub(crate) fn acl_init(count: c_int) -> Acl;
     pub(crate) fn acl_free(object: *mut c_void) -> c_int;
+    pub(crate) fn acl_get_entry(acl: Acl, entry_id: c_int, entry_p: *mut *mut c_void) -> c_int;
     pub(crate) fn acl_set_fd(descriptor: c_int, acl: Acl) -> c_int;
     pub(crate) fn acl_get_fd_np(descriptor: c_int, kind: c_int) -> Acl;
     pub(crate) fn acl_set_fd_np(descriptor: c_int, acl: Acl, kind: c_int) -> c_int;
+}
+
+/// Whether `descriptor` has any extended ACL entry (`ACL_TYPE_EXTENDED`).
+/// Returns `Ok(false)` when no ACL exists (`ENOENT`) or the volume does not support ACLs (`ENOTSUP`).
+pub(crate) fn has_extended_acl(descriptor: c_int) -> Result<bool, c_int> {
+    // SAFETY: `acl_get_fd_np` takes any descriptor and returns an owned ACL or NULL.
+    let acl = unsafe { acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let code = errno();
+        return if code == libc::ENOENT || code == libc::ENOTSUP {
+            Ok(false)
+        } else {
+            Err(code)
+        };
+    }
+    let mut entry: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `acl` is the non-null ACL returned above; `ACL_FIRST_ENTRY` (0) queries the first entry.
+    let has_entry = unsafe { acl_get_entry(acl, 0, &mut entry) } == 0;
+    // SAFETY: `acl` was allocated by `acl_get_fd_np` and is freed once.
+    unsafe { acl_free(acl) };
+    Ok(has_entry)
+}
+
+/// Canonical kernel path of an open descriptor via `fcntl(F_GETPATH)`.
+pub(crate) fn fd_path(descriptor: c_int) -> Result<std::path::PathBuf, c_int> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: `buf` is a writable buffer of `MAXPATHLEN` (`PATH_MAX`) bytes as `F_GETPATH` requires.
+    check(unsafe { libc::fcntl(descriptor, libc::F_GETPATH, buf.as_mut_ptr()) })?;
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(std::path::PathBuf::from(OsStr::from_bytes(&buf[..len])))
+}
+
+/// macOS per-user temp directory via `confstr(_CS_DARWIN_USER_TEMP_DIR)`, ignoring `TMPDIR`.
+pub(crate) fn darwin_user_temp_dir() -> Result<std::path::PathBuf, c_int> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    // SAFETY: passing NULL/0 queries the required buffer length.
+    let needed = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return Err(errno());
+    }
+    let mut buf = vec![0u8; needed];
+    // SAFETY: `buf` is writable for `buf.len()` bytes.
+    let written = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast::<c_char>(),
+            buf.len(),
+        )
+    };
+    if written == 0 || written > buf.len() {
+        return Err(errno());
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(written);
+    Ok(std::path::PathBuf::from(OsStr::from_bytes(&buf[..len])))
+}
+
+/// Checks that `descriptor` is owned by the effective user (or root when `allow_root` is set),
+/// not writable by group or others (and not readable/traversable when `require_owner_only` is set),
+/// and carries no extended ACL entries.
+pub(crate) fn fd_owned_no_other_write(
+    descriptor: c_int,
+    require_owner_only: bool,
+    allow_root: bool,
+) -> Result<bool, c_int> {
+    let info = fstat(descriptor)?;
+    // SAFETY: `geteuid()` is a standard POSIX query with no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let owner_ok = info.st_uid == euid || (allow_root && info.st_uid == 0);
+    let mask = if require_owner_only { 0o077 } else { 0o022 };
+    if !owner_ok || (info.st_mode & mask) != 0 {
+        return Ok(false);
+    }
+    Ok(!has_extended_acl(descriptor)?)
+}
+
+/// Walks an absolute canonical directory path from `/` with `O_NOFOLLOW_ANY`, verifying that every
+/// ancestor is owned by root or the effective user with no group/world write bits and no extended
+/// ACL, and that the leaf directory is owned by the effective user (and `0700` when
+/// `require_leaf_0700` is true) with no extended ACL.
+pub(crate) fn verify_locked_dir_chain(
+    canonical: &Path,
+    require_leaf_0700: bool,
+) -> Result<Fd, c_int> {
+    use std::path::Component;
+    const DIR_FLAGS: c_int =
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC;
+    let mut parts = canonical.components();
+    if parts.next() != Some(Component::RootDir) {
+        return Err(libc::EINVAL);
+    }
+    let mut fd = Fd::open(c"/", DIR_FLAGS)?;
+    if !fd_owned_no_other_write(fd.raw(), false, true)? {
+        return Err(libc::EACCES);
+    }
+    let rest: Vec<&std::ffi::OsStr> = parts
+        .map(|part| match part {
+            Component::Normal(name) => Ok(name),
+            _ => Err(libc::EINVAL),
+        })
+        .collect::<Result<_, _>>()?;
+    if rest.is_empty() {
+        return Err(libc::EACCES);
+    }
+    for (idx, name) in rest.iter().enumerate() {
+        let c_name = c_bytes(name.as_bytes())?;
+        fd = Fd::open_at(fd.raw(), &c_name, DIR_FLAGS, 0)?;
+        let is_leaf = idx + 1 == rest.len();
+        let ok = if is_leaf {
+            fd_owned_no_other_write(fd.raw(), require_leaf_0700, false)?
+        } else {
+            fd_owned_no_other_write(fd.raw(), false, true)?
+        };
+        if !ok {
+            return Err(libc::EACCES);
+        }
+    }
+    Ok(fd)
 }
 
 /// The real `acl_set_fd`: 0 or the errno.

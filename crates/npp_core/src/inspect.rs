@@ -335,6 +335,7 @@ fn glob_match_slice(pat: &[u8], text: &[u8]) -> bool {
 }
 
 fn editorconfig_glob_matches(pattern: &str, rel_path: &str) -> bool {
+    const MAX_BRACE_ALTERNATIVES: usize = 32;
     let pat = pattern.trim();
     if pat == "*" || pat == "**" {
         return true;
@@ -347,16 +348,22 @@ fn editorconfig_glob_matches(pattern: &str, rel_path: &str) -> bool {
     } else {
         (pat, rel_path.rsplit('/').next().unwrap_or(rel_path))
     };
+    if norm_pat.len() > 256 || target.len() > 4096 {
+        return false;
+    }
     if let Some(open) = norm_pat.find('{')
         && let Some(rel_close) = norm_pat[open + 1..].find('}')
     {
         let close = open + 1 + rel_close;
         let prefix = &norm_pat[..open];
         let suffix = &norm_pat[close + 1..];
-        return norm_pat[open + 1..close].split(',').any(|alt| {
-            let expanded = format!("{prefix}{}{suffix}", alt.trim());
-            glob_match_slice(expanded.as_bytes(), target.as_bytes())
-        });
+        return norm_pat[open + 1..close]
+            .split(',')
+            .take(MAX_BRACE_ALTERNATIVES)
+            .any(|alt| {
+                let expanded = format!("{prefix}{}{suffix}", alt.trim());
+                glob_match_slice(expanded.as_bytes(), target.as_bytes())
+            });
     }
     glob_match_slice(norm_pat.as_bytes(), target.as_bytes())
 }

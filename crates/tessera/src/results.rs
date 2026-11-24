@@ -104,12 +104,19 @@ pub(crate) fn needs_results(name: &str) -> bool {
 #[derive(Clone)]
 pub(crate) struct Document {
     buffer: Option<WeakEntity<Buffer>>,
-    path: Option<PathBuf>,
+    path: Option<Arc<PathBuf>>,
 }
 
 impl Document {
     /// A file that is not open.
     pub(crate) fn at(path: PathBuf) -> Self {
+        Document {
+            buffer: None,
+            path: Some(Arc::new(path)),
+        }
+    }
+
+    fn at_shared(path: Arc<PathBuf>) -> Self {
         Document {
             buffer: None,
             path: Some(path),
@@ -516,7 +523,7 @@ fn open_hit(
         ..Default::default()
     };
     let task = workspace.update(cx, |workspace, cx| {
-        workspace.open_abs_path(path, options, window, cx)
+        workspace.open_abs_path(path.as_ref().clone(), options, window, cx)
     });
     window
         .spawn(cx, async move |cx| {
@@ -549,7 +556,7 @@ fn name_of(editor: &Entity<Editor>, cx: &App) -> (String, Document) {
     };
     let document = Document {
         buffer: buffer.map(|buffer| buffer.downgrade()),
-        path,
+        path: path.map(Arc::new),
     };
     (name, document)
 }
@@ -681,43 +688,74 @@ pub(crate) fn show_diagnostics(
     cx: &mut App,
 ) -> usize {
     use std::collections::BTreeMap;
+    const MAX_PATH_BYTES: usize = 4096;
+    const MAX_DIAGNOSTIC_TEXT_BYTES: usize = 4 << 20;
+    const MAX_MESSAGE_CHARS: usize = 512;
+
+    let safe_cwd = cwd.filter(|base| base.as_os_str().len() <= MAX_PATH_BYTES);
     let capped_hits = &hits[..hits.len().min(npp_core::inspect::MAX_DIAGNOSTIC_HITS)];
     let mut grouped: BTreeMap<PathBuf, Vec<&npp_core::inspect::DiagnosticHit>> = BTreeMap::new();
+    let mut total_path_bytes = 0usize;
     for hit in capped_hits {
+        if hit.file.len() > MAX_PATH_BYTES {
+            continue;
+        }
         let raw = PathBuf::from(&hit.file);
         let resolved = if raw.is_relative()
-            && let Some(base) = cwd
+            && let Some(base) = safe_cwd
         {
             base.join(&raw)
         } else {
             raw
         };
+        if resolved.as_os_str().len() > MAX_PATH_BYTES {
+            continue;
+        }
+        if !grouped.contains_key(&resolved) {
+            total_path_bytes = total_path_bytes.saturating_add(resolved.as_os_str().len());
+            if total_path_bytes > MAX_DIAGNOSTIC_TEXT_BYTES {
+                break;
+            }
+        }
         grouped.entry(resolved).or_default().push(hit);
     }
     let mut searched = Vec::with_capacity(grouped.len());
     let mut targets = Vec::with_capacity(capped_hits.len());
+    let mut total_synthetic_bytes = 0usize;
     for (path, file_hits) in grouped {
-        let shared_path = Arc::new(path.clone());
+        if total_synthetic_bytes >= MAX_DIAGNOSTIC_TEXT_BYTES {
+            break;
+        }
+        let shared_path = Arc::new(path);
         let mut synthetic = String::new();
         let mut ranges = Vec::with_capacity(file_hits.len());
         for hit in &file_hits {
-            let start = synthetic.len();
             let loc = match hit.column {
                 Some(col) => format!("L{}:{col}: ", hit.line),
                 None => format!("L{}: ", hit.line),
             };
+            let msg: String = hit.message.chars().take(MAX_MESSAGE_CHARS).collect();
+            let row_bytes = loc.len() + msg.len() + 1;
+            if total_synthetic_bytes.saturating_add(row_bytes) > MAX_DIAGNOSTIC_TEXT_BYTES {
+                break;
+            }
+            let start = synthetic.len();
             synthetic.push_str(&loc);
-            synthetic.push_str(&hit.message);
+            synthetic.push_str(&msg);
             let end = synthetic.len();
             synthetic.push('\n');
+            total_synthetic_bytes += row_bytes;
             ranges.push(start..end);
             targets.push((shared_path.clone(), hit.line, hit.column));
         }
+        if ranges.is_empty() {
+            continue;
+        }
         searched.push(Searched {
-            name: path.to_string_lossy().into_owned(),
+            name: shared_path.to_string_lossy().into_owned(),
             view: synthetic,
             hits: ranges,
-            document: Document::at(path),
+            document: Document::at_shared(shared_path),
         });
     }
     let options = Options::default();
