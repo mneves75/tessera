@@ -1,26 +1,26 @@
 {
-  "commit": "fee2fcbf05f30e9c3615e016c00dcf6b82994e66",
+  "commit": "ff42d6249d46c98996d6fb7bbadb6b6f612ba3e5",
   "dirtyTree": false,
-  "ranAt": "2026-11-24T19:41:42Z",
+  "ranAt": "2026-11-24T21:50:19Z",
   "checks": [
     {"name":"fmt","status":"pass","seconds":1,"last":""},
-    {"name":"clippy","status":"pass","seconds":33,"last":"    Finished `dev` profile [unoptimized + debuginfo] target(s) in 33.43s"},
-    {"name":"save-orderings","status":"pass","seconds":157,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"},
-    {"name":"test","status":"pass","seconds":1285,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"},
-    {"name":"release-build","status":"pass","seconds":251,"last":"    Finished `release` profile [optimized + debuginfo] target(s) in 4m 11s"},
-    {"name":"menu-table","status":"pass","seconds":0,"last":"menu table matches Notepad_plus.rc v8.9.9"},
+    {"name":"clippy","status":"pass","seconds":34,"last":"    Finished `dev` profile [unoptimized + debuginfo] target(s) in 34.20s"},
+    {"name":"save-orderings","status":"pass","seconds":166,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"},
+    {"name":"test","status":"pass","seconds":1667,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"},
+    {"name":"release-build","status":"pass","seconds":333,"last":"    Finished `release` profile [optimized + debuginfo] target(s) in 5m 33s"},
+    {"name":"menu-table","status":"pass","seconds":1,"last":"menu table matches Notepad_plus.rc v8.9.9"},
     {"name":"shortcut-table","status":"pass","seconds":0,"last":"shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"},
     {"name":"char-category","status":"pass","seconds":0,"last":"character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"},
     {"name":"udl-expected","status":"pass","seconds":0,"last":"expected Markdown UDL model matches the shipped fixture"},
     {"name":"search-tables","status":"pass","seconds":0,"last":"search tables match Scintilla v8.9.9"},
     {"name":"vendor-zed","status":"pass","seconds":4,"last":"vendor/zed/workspace matches Zed v1.28.1 (e8bc16a) plus workspace.patch"},
-    {"name":"vendor-zed-test","status":"pass","seconds":21,"last":"OK"},
+    {"name":"vendor-zed-test","status":"pass","seconds":23,"last":"OK"},
     {"name":"sign-args","status":"pass","seconds":0,"last":"-"},
     {"name":"scripts","status":"pass","seconds":5,"last":"OK"},
-    {"name":"apple-tests","status":"pass","seconds":0,"last":"ok  the service name is the one Info.plist.in declares"},
+    {"name":"apple-tests","status":"pass","seconds":1,"last":"ok  the service name is the one Info.plist.in declares"},
     {"name":"diff-check","status":"pass","seconds":0,"last":""},
-    {"name":"app","status":"pass","seconds":311,"last":"built /Users/mneves/Library/Developer/Tessera/app/Tessera.app"},
-    {"name":"archive","status":"pass","seconds":66,"last":"diff-check             pass  "},
-    {"name":"advisories","status":"pass","seconds":1,"last":"warning: 14 allowed warnings found"}
+    {"name":"app","status":"pass","seconds":525,"last":"built /Users/mneves/Library/Developer/Tessera/app/Tessera.app"},
+    {"name":"archive","status":"pass","seconds":127,"last":"diff-check             pass  "},
+    {"name":"advisories","status":"pass","seconds":0,"last":"warning: 14 allowed warnings found"}
   ]
 }
