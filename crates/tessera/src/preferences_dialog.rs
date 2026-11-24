@@ -141,6 +141,7 @@ impl PreferencesDialog {
         }
         let (entry, attr) = control.field(crate::themes::is_dark(cx));
         cx.global_mut::<Preferences>().change(entry, attr, &raw);
+        crate::preferences::apply(cx);
         crate::preferences::save(cx);
         cx.notify();
     }
@@ -343,7 +344,7 @@ impl Render for PreferencesDialog {
             let set = preferences::is_set(control, &value);
             let label = preferences::label(control, &items);
             let element = match control.kind {
-                Kind::Check { .. } => {
+                Kind::Check { .. } | Kind::Bit { .. } => {
                     Checkbox::new(("control", control_index), ToggleState::from(set))
                         .label(label)
                         .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
@@ -785,5 +786,87 @@ mod tests {
         dialog.update(cx, |dialog, cx| dialog.pick_language("English", cx));
         cx.run_until_parked();
         assert!(menu_names(cx).contains(&"File".to_owned()));
+    }
+
+    #[gpui::test]
+    async fn newly_wired_controls_persist_and_apply_live(cx: &mut TestAppContext) {
+        let (_folder, path) = file("a.txt", "alpha beta alpha\n");
+        let (window, workspace, _editor) = window_with(path, cx).await;
+        menu(command("IDM_SETTING_PREFERENCE"), window, &workspace, cx);
+        let dialog = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<PreferencesDialog>(cx)
+            })
+            .expect("the dialog opens");
+
+        // Performance: toggle Large File Restriction off.
+        let perf_idx = PAGES
+            .iter()
+            .position(|page| page.key == "Performance")
+            .expect("Performance");
+        let large_enabled = PAGES[perf_idx]
+            .controls
+            .iter()
+            .find(|c| c.id == 7143)
+            .expect("7143");
+        dialog.update(cx, |dialog, cx| {
+            dialog.select_page(perf_idx, cx);
+            dialog.click(large_enabled, 0, cx);
+        });
+
+        // Margins/Border/Edge: toggle Change History "Show in the text" bit (1 -> 3).
+        let mbe_idx = PAGES
+            .iter()
+            .position(|page| page.key == "MarginsBorderEdge")
+            .expect("MarginsBorderEdge");
+        let ch_text = PAGES[mbe_idx]
+            .controls
+            .iter()
+            .find(|c| c.id == 6296)
+            .expect("6296");
+        dialog.update(cx, |dialog, cx| {
+            dialog.select_page(mbe_idx, cx);
+            dialog.click(ch_text, 0, cx);
+        });
+
+        // Cloud & Link: type custom URI schemes and verify live apply + config.xml write.
+        let cloud_idx = PAGES
+            .iter()
+            .position(|page| page.key == "Cloud")
+            .expect("Cloud");
+        let schemes = PAGES[cloud_idx]
+            .controls
+            .iter()
+            .find(|c| c.entry == "uriCustomizedSchemes")
+            .expect("uriCustomizedSchemes");
+        dialog.update(cx, |dialog, cx| {
+            dialog.select_page(cloud_idx, cx);
+            dialog.type_text(schemes, "https:// tessera://", cx);
+        });
+
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let root = cx
+                .global::<crate::themes::Themes>()
+                .root
+                .as_ref()
+                .expect("settings folder");
+            let bytes = root
+                .read(Path::new(crate::preferences::CONFIG), MAX_FILE_BYTES)
+                .expect("config.xml written");
+            let config = Config::parse(&bytes).expect("parses");
+            assert_eq!(
+                config.value("largeFileRestriction", Some("isEnabled")),
+                Some("no")
+            );
+            assert_eq!(
+                config.value("ScintillaPrimaryView", Some("isChangeHistoryEnabled")),
+                Some("3")
+            );
+            assert_eq!(
+                config.value("uriCustomizedSchemes", None),
+                Some("https:// tessera://")
+            );
+        });
     }
 }

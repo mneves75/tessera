@@ -59,12 +59,13 @@ pub(crate) fn init(point: Option<(i32, i32)>, cx: &mut App) {
     }
 }
 
-/// Zed's record of AppPosition kept on the primary display, where a Tessera window opens: the
-/// display's id and the frame, `Maximized` when `isMaximized` (GPUI zooms such a window).
+/// Zed's record of AppPosition kept on the display the frame belongs to (falling back to the
+/// primary display): the display's id and the frame, `Maximized` when `isMaximized` (GPUI zooms
+/// such a window).
 fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
     let preferences = cx.try_global::<Preferences>()?;
-    let display = cx.primary_display();
-    let screens: Vec<[i32; 4]> = display
+    let displays = cx.displays();
+    let screens: Vec<[i32; 4]> = displays
         .iter()
         .map(|display| {
             let area = display.visible_bounds();
@@ -84,6 +85,9 @@ fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
         .fitted(&screens),
         None => saved.on_screen(&screens),
     };
+    let display = pick_screen_index(position, &screens)
+        .and_then(|index| displays.get(index).cloned())
+        .or_else(|| cx.primary_display());
     let uuid = display
         .and_then(|display| display.uuid().ok())
         .unwrap_or_default();
@@ -133,6 +137,25 @@ fn record(window: &Window, cx: &mut App) {
 /// A GPUI length as config.xml's whole points: the fraction dropped, a length past the `int`
 /// range saturated to its end, NaN 0. Rust's float-to-int `as` is defined to do exactly this,
 /// and no `TryFrom` exists for floats.
+/// Index of the screen with the largest positive overlap with `position`.
+fn pick_screen_index(position: AppPosition, screens: &[[i32; 4]]) -> Option<usize> {
+    let left = i64::from(position.x);
+    let top = i64::from(position.y);
+    let right = left + i64::from(position.width);
+    let bottom = top + i64::from(position.height);
+    screens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &[s_left, s_top, s_right, s_bottom])| {
+            let w = (right.min(i64::from(s_right)) - left.max(i64::from(s_left))).max(0);
+            let h = (bottom.min(i64::from(s_bottom)) - top.max(i64::from(s_top))).max(0);
+            let area = w * h;
+            (area > 0).then_some((index, area))
+        })
+        .max_by_key(|&(_, area)| area)
+        .map(|(index, _)| index)
+}
+
 fn points(length: Pixels) -> i32 {
     length.as_f32() as i32
 }
@@ -330,5 +353,29 @@ mod tests {
                 maximized: false,
             }
         );
+    }
+
+    #[test]
+    fn multi_display_picks_the_screen_containing_app_position() {
+        let screens = [[0, 0, 1440, 900], [1440, 0, 3360, 1080]];
+        let on_second = AppPosition {
+            x: 1600,
+            y: 120,
+            width: 800,
+            height: 600,
+            maximized: false,
+        };
+        let resolved = on_second.on_screen(&screens);
+        assert_eq!(resolved, on_second);
+        assert_eq!(super::pick_screen_index(resolved, &screens), Some(1));
+
+        let on_first = AppPosition {
+            x: 100,
+            y: 100,
+            width: 800,
+            height: 600,
+            maximized: false,
+        };
+        assert_eq!(super::pick_screen_index(on_first, &screens), Some(0));
     }
 }

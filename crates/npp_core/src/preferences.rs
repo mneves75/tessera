@@ -25,6 +25,9 @@ pub enum Kind {
     /// A one-character box whose field keeps the character's number (`EM_LIMITTEXT` 1 and
     /// `static_cast<char>`, `preferenceDlg.cpp:6547-6552`, `:6640-6653`).
     Char,
+    /// A check box toggling one bit (`mask`) of an integer field (e.g. `isChangeHistoryEnabled`,
+    /// `headerFontStyle`).
+    Bit { mask: u8 },
 }
 
 /// A control Tessera performs: it changes one `config.xml` field.
@@ -109,6 +112,38 @@ const fn number(
         entry,
         attr,
         kind: Kind::Number { min, max },
+    }
+}
+
+const fn text(
+    id: u32,
+    label: &'static str,
+    entry: &'static str,
+    attr: Option<&'static str>,
+    max: usize,
+) -> Control {
+    Control {
+        id,
+        label,
+        entry,
+        attr,
+        kind: Kind::Text { max },
+    }
+}
+
+const fn bit(
+    id: u32,
+    label: &'static str,
+    entry: &'static str,
+    attr: Option<&'static str>,
+    mask: u8,
+) -> Control {
+    Control {
+        id,
+        label,
+        entry,
+        attr,
+        kind: Kind::Bit { mask },
     }
 }
 
@@ -273,6 +308,52 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            // `preference.rc:138-140`, EDIT-WRAP-1.
+            radio(6228, "Default", SPV, Some("lineWrapMethod"), "default"),
+            radio(6229, "Aligned", SPV, Some("lineWrapMethod"), "aligned"),
+            radio(6230, "Indent", SPV, Some("lineWrapMethod"), "indent"),
+            check(
+                6236,
+                "Enable scrolling beyond last line",
+                SPV,
+                Some("scrollBeyondLastLine"),
+                "yes",
+                "no",
+            ),
+            check(
+                6239,
+                "Keep selection when right-click outside of selection",
+                SPV,
+                Some("rightClickKeepsSelection"),
+                "yes",
+                "no",
+            ),
+            check(
+                6266,
+                "Disable selected text drag-and-drop",
+                SPV,
+                Some("disableSelectedTextDragDrop"),
+                "yes",
+                "no",
+            ),
+            check(
+                6225,
+                "Apply custom color to selected text foreground",
+                SPV,
+                Some("selectedTextForegroundSingleColor"),
+                "yes",
+                "no",
+            ),
+            radio(6652, "None", SPV, Some("currentLineIndicator"), "0"),
+            radio(
+                6653,
+                "Highlight Background",
+                SPV,
+                Some("currentLineIndicator"),
+                "1",
+            ),
+            radio(6654, "Frame", SPV, Some("currentLineIndicator"), "2"),
+            number(0, "Frame width:", SPV, Some("currentLineFrameWidth"), 1, 6),
         ],
     ),
     // `preference.rc:157-158` (EDIT-SEL-2, EDIT-COLSEL-1).
@@ -300,11 +381,16 @@ pub const PAGES: &[Page] = &[
     ),
     page("Dark Mode", "DarkMode", &[]),
     // `preference.rc:237`: Line Number, Display; `:222-224`, the Border Width slider
-    // (`preferenceDlg.cpp:3157-3162`, VIEW-TABBAR-1).
+    // (`preferenceDlg.cpp:3157-3162`, VIEW-TABBAR-1), Fold Margin, Change History, Edge, Padding.
     page(
         "Margins/Border/Edge",
         "MarginsBorderEdge",
         &[
+            radio(6202, "Simple", SPV, Some("folderMarkStyle"), "simple"),
+            radio(6203, "Arrow", SPV, Some("folderMarkStyle"), "arrow"),
+            radio(6204, "Circle tree", SPV, Some("folderMarkStyle"), "circle"),
+            radio(6205, "Box tree", SPV, Some("folderMarkStyle"), "box"),
+            radio(6226, "None", SPV, Some("folderMarkStyle"), "none"),
             check(
                 6206,
                 "Display",
@@ -313,7 +399,68 @@ pub const PAGES: &[Page] = &[
                 "show",
                 "hide",
             ),
+            radio(
+                6292,
+                "Dynamic width",
+                SPV,
+                Some("lineNumberDynamicWidth"),
+                "yes",
+            ),
+            radio(
+                6293,
+                "Constant width",
+                SPV,
+                Some("lineNumberDynamicWidth"),
+                "no",
+            ),
+            check(
+                6207,
+                "Display bookmark",
+                SPV,
+                Some("bookMarkMargin"),
+                "show",
+                "hide",
+            ),
+            bit(
+                6223,
+                "Show in the margin",
+                SPV,
+                Some("isChangeHistoryEnabled"),
+                1,
+            ),
+            bit(
+                6296,
+                "Show in the text",
+                SPV,
+                Some("isChangeHistoryEnabled"),
+                2,
+            ),
+            check(
+                6213,
+                "Background mode",
+                SPV,
+                Some("isEdgeBgMode"),
+                "yes",
+                "no",
+            ),
+            text(
+                0,
+                "Vertical Edge Columns:",
+                SPV,
+                Some("edgeMultiColumnPos"),
+                256,
+            ),
             number(6233, "Border Width", SPV, Some("borderWidth"), 0, 30),
+            number(0, "Padding Left", SPV, Some("paddingLeft"), 0, 30),
+            number(0, "Padding Right", SPV, Some("paddingRight"), 0, 30),
+            number(
+                0,
+                "Distraction Free",
+                SPV,
+                Some("distractionFreeDivPart"),
+                3,
+                9,
+            ),
         ],
     ),
     // `preference.rc:262-271`. ANSI is not offered: on the UTF-8 code page the reader makes it
@@ -341,9 +488,54 @@ pub const PAGES: &[Page] = &[
                 Some("encoding"),
                 "3",
             ),
+            check(
+                6432,
+                "Always open a new document in addition at startup",
+                NDDS,
+                Some("addNewDocumentOnStartup"),
+                "yes",
+                "no",
+            ),
+            check(
+                6433,
+                "Use the first line of document as untitled tab name",
+                NDDS,
+                Some("useContentAsTabName"),
+                "yes",
+                "no",
+            ),
         ],
     ),
-    page("Default Directory", "DefaultDir", &[]),
+    page(
+        "Default Directory",
+        "DefaultDir",
+        &[
+            radio(
+                6414,
+                "Follow current document",
+                "openSaveDir",
+                Some("value"),
+                "0",
+            ),
+            radio(
+                6415,
+                "Remember last used directory",
+                "openSaveDir",
+                Some("value"),
+                "1",
+            ),
+            radio(0, "Custom directory:", "openSaveDir", Some("value"), "2"),
+            text(0, "", "openSaveDir", Some("defaultDirPath"), 259),
+            check(
+                6431,
+                "Open all files of folder instead of launching Folder as Workspace on folder dropping",
+                "MISC",
+                Some("isFolderDroppedOpenFiles"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     // `preference.rc` Recent Files History, `RecentFilesHistorySubDlg::run_dlgProc`
     // (`preferenceDlg.cpp:4085-4313`): the max at most 30 (`NB_MAX_LRF_FILE`), "Don't check"
     // the opposite of `CheckHistoryFiles`, the length -1 (full path), 0 (file name) or 1–259.
@@ -409,6 +601,14 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            check(
+                6335,
+                "Treat backslash as escape character for SQL",
+                "MISC",
+                Some("backSlashIsEscapeCharacterForSql"),
+                "yes",
+                "no",
+            ),
         ],
     ),
     // `preference.rc:339-349`: Indent size, Indent using, Auto-indent.
@@ -445,8 +645,127 @@ pub const PAGES: &[Page] = &[
             ),
         ],
     ),
-    page("Highlighting", "Highlighting", &[]),
-    page("Print", "Print", &[]),
+    page(
+        "Highlighting",
+        "Highlighting",
+        &[
+            check(
+                6352,
+                "Match case",
+                "MarkAll",
+                Some("matchCase"),
+                "yes",
+                "no",
+            ),
+            check(
+                6353,
+                "Match whole word only",
+                "MarkAll",
+                Some("wholeWordOnly"),
+                "yes",
+                "no",
+            ),
+            check(6326, "Enable", "SmartHighLight", None, "yes", "no"),
+            check(
+                6332,
+                "Match case",
+                "SmartHighLight",
+                Some("matchCase"),
+                "yes",
+                "no",
+            ),
+            check(
+                6338,
+                "Match whole word only",
+                "SmartHighLight",
+                Some("wholeWordOnly"),
+                "yes",
+                "no",
+            ),
+            check(
+                6339,
+                "Use Find dialog settings",
+                "SmartHighLight",
+                Some("useFindSettings"),
+                "yes",
+                "no",
+            ),
+            check(
+                6340,
+                "Highlight another view",
+                "SmartHighLight",
+                Some("onAnotherView"),
+                "yes",
+                "no",
+            ),
+            check(6327, "Enable", "TagsMatchHighLight", None, "yes", "no"),
+            check(
+                6328,
+                "Highlight tag attributes",
+                "TagsMatchHighLight",
+                Some("TagAttrHighLight"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
+    page(
+        "Print",
+        "Print",
+        &[
+            check(
+                6601,
+                "Print line number",
+                "Print",
+                Some("lineNumber"),
+                "yes",
+                "no",
+            ),
+            check(
+                6616,
+                "Print formfeed as page break",
+                "Print",
+                Some("formFeedPageBreak"),
+                "yes",
+                "no",
+            ),
+            radio(6603, "WYSIWYG", "Print", Some("printOption"), "0"),
+            radio(6604, "Invert", "Print", Some("printOption"), "1"),
+            radio(6605, "Black on white", "Print", Some("printOption"), "2"),
+            radio(
+                6606,
+                "No background color",
+                "Print",
+                Some("printOption"),
+                "3",
+            ),
+            number(0, "Left margin (mm):", "Print", Some("margeLeft"), 0, 100),
+            number(0, "Top margin (mm):", "Print", Some("margeTop"), 0, 100),
+            number(0, "Right margin (mm):", "Print", Some("margeRight"), 0, 100),
+            number(
+                0,
+                "Bottom margin (mm):",
+                "Print",
+                Some("margeBottom"),
+                0,
+                100,
+            ),
+            text(0, "Header Left:", "Print", Some("headerLeft"), 256),
+            text(0, "Header Middle:", "Print", Some("headerMiddle"), 256),
+            text(0, "Header Right:", "Print", Some("headerRight"), 256),
+            text(0, "Header Font:", "Print", Some("headerFontName"), 128),
+            number(0, "Header Size:", "Print", Some("headerFontSize"), 0, 72),
+            bit(6706, "Bold", "Print", Some("headerFontStyle"), 1),
+            bit(6707, "Italic", "Print", Some("headerFontStyle"), 2),
+            text(0, "Footer Left:", "Print", Some("footerLeft"), 256),
+            text(0, "Footer Middle:", "Print", Some("footerMiddle"), 256),
+            text(0, "Footer Right:", "Print", Some("footerRight"), 256),
+            text(0, "Footer Font:", "Print", Some("footerFontName"), 128),
+            number(0, "Footer Size:", "Print", Some("footerFontSize"), 0, 72),
+            bit(6717, "Bold", "Print", Some("footerFontStyle"), 1),
+            bit(6718, "Italic", "Print", Some("footerFontStyle"), 2),
+        ],
+    ),
     // `preference.rc:432-453`; `SearchingSubDlg::run_dlgProc` (`preferenceDlg.cpp:7238-7400`).
     page(
         "Searching",
@@ -526,7 +845,56 @@ pub const PAGES: &[Page] = &[
             ),
         ],
     ),
-    page("Backup", "Backup", &[]),
+    page(
+        "Backup",
+        "Backup",
+        &[
+            check(
+                6818,
+                "Enable session snapshot and periodic backup",
+                "Backup",
+                Some("isSnapshotMode"),
+                "yes",
+                "no",
+            ),
+            number(
+                6819,
+                "Trigger backup on modification in every (ms):",
+                "Backup",
+                Some("snapshotBackupTiming"),
+                1000,
+                3_600_000,
+            ),
+            check(
+                6309,
+                "Remember current session for next launch",
+                "RememberLastSession",
+                None,
+                "yes",
+                "no",
+            ),
+            check(
+                6825,
+                "Remember inaccessible files from past session",
+                "KeepSessionAbsentFileEntries",
+                None,
+                "yes",
+                "no",
+            ),
+            radio(6315, "None", "Backup", Some("action"), "0"),
+            radio(6316, "Simple backup", "Backup", Some("action"), "1"),
+            radio(6317, "Verbose backup", "Backup", Some("action"), "2"),
+            check(
+                6804,
+                "Custom Backup Directory",
+                "Backup",
+                Some("useCustumDir"),
+                "yes",
+                "no",
+            ),
+            text(0, "Directory:", "Backup", Some("dir"), 259),
+        ],
+    ),
     // `preference.rc:485-502`. The check turns typing's list off (0) or on as both (3).
     page(
         "Auto-Completion",
@@ -555,6 +923,14 @@ pub const PAGES: &[Page] = &[
                 "Ignore numbers",
                 AC,
                 Some("autoCIgnoreNumbers"),
+                "yes",
+                "no",
+            ),
+            check(
+                6872,
+                "Make auto-completion list brief",
+                AC,
+                Some("autoCBrief"),
                 "yes",
                 "no",
             ),
@@ -603,12 +979,96 @@ pub const PAGES: &[Page] = &[
         "Multi-Instance & Date",
         "MultiInstance",
         &[
+            radio(
+                6152,
+                "Open session in a new instance (and save session automatically on exit)",
+                "multiInst",
+                Some("setting"),
+                "1",
+            ),
+            radio(
+                6153,
+                "Always in multi-instance mode",
+                "multiInst",
+                Some("setting"),
+                "2",
+            ),
+            radio(
+                6154,
+                "Default (mono-instance)",
+                "multiInst",
+                Some("setting"),
+                "0",
+            ),
             // `preference.rc:535`, EDIT-DATE-2.
             check(
                 6175,
                 "Reverse default date time order (short && long formats)",
                 "insertDateTime",
                 Some("reverseDefaultOrder"),
+                "yes",
+                "no",
+            ),
+            text(
+                0,
+                "Custom format:",
+                "insertDateTime",
+                Some("customizedFormat"),
+                128,
+            ),
+            check(
+                6183,
+                "Clipboard History",
+                "multiInst",
+                Some("clipboardHistory"),
+                "yes",
+                "no",
+            ),
+            check(
+                6184,
+                "Document List",
+                "multiInst",
+                Some("documentList"),
+                "yes",
+                "no",
+            ),
+            check(
+                6185,
+                "Character Panel",
+                "multiInst",
+                Some("characterPanel"),
+                "yes",
+                "no",
+            ),
+            check(
+                6186,
+                "Folder as Workspace",
+                "multiInst",
+                Some("folderAsWorkspace"),
+                "yes",
+                "no",
+            ),
+            check(
+                6187,
+                "Project Panels",
+                "multiInst",
+                Some("projectPanels"),
+                "yes",
+                "no",
+            ),
+            check(
+                6188,
+                "Document Map",
+                "multiInst",
+                Some("documentMap"),
+                "yes",
+                "no",
+            ),
+            check(
+                6189,
+                "Function List",
+                "multiInst",
+                Some("fuctionList"),
                 "yes",
                 "no",
             ),
@@ -667,8 +1127,92 @@ pub const PAGES: &[Page] = &[
             ),
         ],
     ),
-    page("Performance", "Performance", &[]),
-    page("Cloud & Link", "Cloud", &[]),
+    page(
+        "Performance",
+        "Performance",
+        &[
+            check(
+                7143,
+                "Enable Large File Restriction (no syntax highlighting)",
+                "largeFileRestriction",
+                Some("isEnabled"),
+                "yes",
+                "no",
+            ),
+            number(
+                0,
+                "Define Large File Size (MB):",
+                "largeFileRestriction",
+                Some("fileSizeMB"),
+                1,
+                2046,
+            ),
+            check(
+                7147,
+                "Allow Brace Match",
+                "largeFileRestriction",
+                Some("allowBraceMatch"),
+                "yes",
+                "no",
+            ),
+            check(
+                7148,
+                "Allow Auto-Completion",
+                "largeFileRestriction",
+                Some("allowAutoCompletion"),
+                "yes",
+                "no",
+            ),
+            check(
+                7149,
+                "Allow Smart Highlighting",
+                "largeFileRestriction",
+                Some("allowSmartHilite"),
+                "yes",
+                "no",
+            ),
+            check(
+                7150,
+                "Deactivate Word Wrap globally",
+                "largeFileRestriction",
+                Some("deactivateWordWrap"),
+                "yes",
+                "no",
+            ),
+            check(
+                7151,
+                "Allow URL Clickable Link",
+                "largeFileRestriction",
+                Some("allowClickableLink"),
+                "yes",
+                "no",
+            ),
+            check(
+                7152,
+                "Suppress warning when opening ≥2GB files",
+                "largeFileRestriction",
+                Some("suppress2GBWarning"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
+    page(
+        "Cloud & Link",
+        "Cloud",
+        &[
+            check(6319, "Enable", "URL", None, "2", "0"),
+            radio(6320, "No underline", "URL", None, "1"),
+            radio(6350, "Enable fullbox mode", "URL", None, "4"),
+            text(
+                0,
+                "URI customized schemes:",
+                "uriCustomizedSchemes",
+                None,
+                512,
+            ),
+        ],
+    ),
     // `preference.rc:603-609`, `SearchEngineSubDlg::run_dlgProc` (`preferenceDlg.cpp:7131-7232`):
     // the choice is `SearchEngineChoice` (`Parameters.h:877`); the text box sets the custom URL
     // on each change (`EN_CHANGE`, `:7183-7189`) into a `MAX_PATH` buffer.
@@ -700,6 +1244,16 @@ pub const PAGES: &[Page] = &[
         "MISC.",
         "MISC",
         &[
+            check(
+                6334,
+                "Autodetect character encoding",
+                "DetectEncoding",
+                None,
+                "yes",
+                "no",
+            ),
+            check(6114, "Enable", "TaskList", None, "yes", "no"),
+            check(6117, "Enable MRU behaviour", "MRU", None, "yes", "no"),
             check(
                 6360,
                 "Mute all sounds",
@@ -740,6 +1294,14 @@ pub const PAGES: &[Page] = &[
                 "Enable Save All confirm dialog",
                 "SaveAllConfirm",
                 None,
+                "yes",
+                "no",
+            ),
+            check(
+                6366,
+                "Allow loading symlinks in Folder as Workspace panel",
+                "MISC",
+                Some("isFawSymlinkAllowed"),
                 "yes",
                 "no",
             ),
@@ -831,87 +1393,47 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Global", 6132) => config::effect("MISC", Some("hideMenuRightShortcuts")),
         ("Toolbar", _) => config::effect("ToolBar", Some("fluentColor")),
         ("Tabbar", _) => config::effect("TabBar", None),
-        ("Scintillas", 6228..=6230) => {
-            "Not performed: Zed's soft wrap has no indent for wrapped lines."
-        }
         ("Scintillas", 6234) => "Windows only: works around Windows touchpad drivers.",
         ("Scintillas", 6215) => "Windows only: ClearType; macOS always smooths fonts.",
-        ("Scintillas", 6236) => "Not performed: Zed's own scrolling past the last line is kept.",
-        ("Scintillas", 6239) => "Not performed: Zed's context menu decides the selection.",
         ("Scintillas", 6245) => "Not performed: Zed has no virtual space.",
-        ("Scintillas", 6266) => "Not performed: Zed's selection drag stays on.",
-        ("Scintillas", 6225 | 6652..=6654) => {
-            "Not performed: the theme colours the selection and the current line (STYLE-PAINT)."
-        }
         ("Scintillas2", 6259) => config::effect("ScintillaPrimaryView", Some("npcNoInputC0")),
         ("Scintillas2", 6248..=6258) => {
             "Not performed: Zed draws control and invisible characters its own way."
         }
         ("DarkMode", _) => config::effect("DarkMode", None),
-        ("MarginsBorderEdge", 6202..=6205 | 6226) => {
-            "Not performed: Zed draws its own fold markers."
-        }
-        ("MarginsBorderEdge", 6292 | 6293) => {
-            "Not performed: Zed sizes the line-number gutter itself."
-        }
-        ("MarginsBorderEdge", 6207) => "Not performed: Zed has no bookmark margin to hide.",
-        ("MarginsBorderEdge", 6223 | 6296) => {
-            "Not performed: Zed shows changes in its git gutter only."
-        }
-        ("MarginsBorderEdge", 6213 | 6235) => {
-            "Not performed: the vertical edge is not mapped to Zed's wrap guides."
-        }
+        ("MarginsBorderEdge", 6235) => "Clear the Vertical Edge Columns field to disable the edge.",
         ("NewDoc", 6406) => {
             "Not offered: on the UTF-8 code page ANSI reads as UTF-8 with BOM (Parameters.cpp:6540-6547)."
         }
         ("NewDoc", 6420) => "Not performed: needs ANSI, which this code page does not have.",
-        ("NewDoc", 6432) => "Not performed: Tessera opens no extra document at launch.",
-        ("NewDoc", 6433) => "Not performed: an untitled tab keeps its \"new N\" name.",
-        ("DefaultDir", 6414 | 6415) => config::effect("openSaveDir", None),
-        ("DefaultDir", 6431) => {
-            "Not performed: a dropped folder opens in Folder as Workspace (FAW)."
-        }
         ("FileAssoc", _) => {
             "Windows only: macOS sets file associations in the Finder (Get Info > Open with)."
         }
-        ("Language", 6335) => "Not performed: the SQL lexer's backslash option is not set.",
         ("Indentation", 6510) => {
             "Not performed: a language's indent comes from langs.xml only (CFG-APPLY-1)."
         }
-        ("Highlighting", 6352 | 6353) => config::effect("MarkAll", None),
-        ("Highlighting", 6326 | 6332 | 6338 | 6339 | 6340) => {
-            config::effect("SmartHighLight", None)
+        ("Highlighting", 6330) => {
+            config::effect("TagsMatchHighLight", Some("HighLightNonHtmlZone"))
         }
-        ("Highlighting", 6327 | 6328 | 6330) => config::effect("TagsMatchHighLight", None),
         ("Print", _) => {
-            "Not performed: macOS's print panel sets these; the header and footer apply (FILE-PRINT-2)."
+            "Type $(FULL_CURRENT_PATH), $(FILE_NAME), $(CURRENT_DIRECTORY), $(CURRENT_PRINTING_PAGE), $(SHORT_DATE), $(LONG_DATE), or $(TIME) in the Header/Footer fields."
         }
         ("Searching", _) => {
             "Not performed: the Find window keeps Notepad++'s default here (chapter 04)."
         }
-        ("Backup", 6309) => config::effect("RememberLastSession", None),
-        ("Backup", 6825) => config::effect("KeepSessionAbsentFileEntries", None),
-        ("Backup", _) => config::effect("Backup", None),
         ("AutoCompletion", 6869) => "The group of the TAB and ENTER boxes, which set the keys.",
-        ("AutoCompletion", 6872) => "Not performed: the brief list is not wired (EDIT-AC-1).",
-        ("MultiInstance", 6152..=6154) => config::effect("multiInst", None),
-        ("MultiInstance", 6182..=6190) => {
-            "Not performed: one instance, and panels do not reopen at launch."
+        ("MultiInstance", 6182) => {
+            "Tessera applies the panel flags below in any instance or -nosession launch."
         }
-        ("Performance", _) => config::effect("largeFileRestriction", None),
+        ("MultiInstance", 6190) => "Not performed: Tessera has no plugin panels to restore.",
         ("Cloud", 6263 | 6267) => {
             "Not performed: settings stay in Tessera's own folder; nothing reaches the network (00-overview)."
         }
-        ("Cloud", 6319 | 6320 | 6350) => config::effect("URL", None),
         ("SearchEngine", 6274) => {
             "Retired: Notepad++ shows Bing as DuckDuckGo (preferenceDlg.cpp:7138-7149)."
         }
-        ("MISC", AUTO_UPDATER | 6313 | 6325) => config::effect("noUpdate", None),
-        ("MISC", 6334) => config::effect("DetectEncoding", None),
-        ("MISC", 6114 | 6117) => config::effect("TaskList", None),
-        ("MISC", 6366) => {
-            "Not performed: Folder as Workspace follows Zed's project panel for links."
-        }
+        ("MISC", AUTO_UPDATER) => config::effect("noUpdate", None),
+        ("MISC", 6313 | 6325) => config::effect("Auto-detection", None),
         _ if key == "MISC" => WINDOWS,
         _ => UNREASONED,
     }
@@ -945,6 +1467,7 @@ pub fn is_set(control: &Control, value: &str) -> bool {
         Kind::Check { off, .. } => value != off,
         Kind::Radio { value: v } => value == v,
         Kind::Custom { .. } => value.trim().parse::<i64>().is_ok_and(|n| n > 0),
+        Kind::Bit { mask } => value.trim().parse::<u8>().is_ok_and(|v| v & mask != 0),
         Kind::Number { .. } | Kind::Text { .. } | Kind::Char => false,
     }
 }
@@ -1026,6 +1549,10 @@ pub fn clicked(control: &Control, value: &str, step: i64) -> String {
             } else {
                 default.to_string()
             }
+        }
+        Kind::Bit { mask } => {
+            let now = value.trim().parse::<u8>().unwrap_or(0);
+            (now ^ mask).to_string()
         }
     }
 }
@@ -1305,5 +1832,20 @@ mod tests {
             .find(|c| c.id == 6277)
             .expect("the URL box");
         assert_eq!(typed(custom, &"x".repeat(300)).len(), 259);
+    }
+
+    #[test]
+    fn bit_controls_toggle_individual_bits() {
+        let mbe = PAGES
+            .iter()
+            .find(|p| p.key == "MarginsBorderEdge")
+            .expect("page");
+        let margin = mbe.controls.iter().find(|c| c.id == 6223).expect("margin");
+        let text = mbe.controls.iter().find(|c| c.id == 6296).expect("text");
+        assert!(is_set(margin, "1") && !is_set(text, "1"));
+        assert_eq!(clicked(text, "1", 0), "3");
+        assert!(is_set(margin, "3") && is_set(text, "3"));
+        assert_eq!(clicked(margin, "3", 0), "2");
+        assert!(!is_set(margin, "2") && is_set(text, "2"));
     }
 }

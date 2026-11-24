@@ -303,6 +303,7 @@ pub(crate) struct WindowsDialog {
     /// `_idxMap`: the view's documents in the list's order.
     order: Vec<EntityId>,
     selected: BTreeSet<EntityId>,
+    anchor: Option<EntityId>,
     /// `_currentColumn` and `_reverseSort`: the column sorted, if any, and its direction.
     sorted: Option<(Column, bool)>,
     /// `_lastSort`: a second click on it reverses.
@@ -322,6 +323,7 @@ impl WindowsDialog {
             order,
             // `resetSelection` (WindowsDlg.cpp:1003-1022): the current tab.
             selected: current.into_iter().collect(),
+            anchor: current,
             sorted: None,
             last: None,
         });
@@ -372,24 +374,77 @@ impl WindowsDialog {
         self.order = rows.into_iter().map(|(id, _)| id).collect();
     }
 
-    /// A click selects one row, ⌘-click adds or removes one; a double click activates
-    /// (`NM_DBLCLK`, WindowsDlg.cpp:548-552).
+    /// A click selects one row, ⌘-click adds or removes one, Shift-click selects a range;
+    /// a double click activates (`NM_DBLCLK`, WindowsDlg.cpp:548-552).
     pub(crate) fn click_row(
         &mut self,
         id: EntityId,
         toggle: bool,
+        range: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if toggle {
+        if range
+            && let Some(anchor) = self.anchor
+            && let (Some(a), Some(b)) = (
+                self.order.iter().position(|row| *row == anchor),
+                self.order.iter().position(|row| *row == id),
+            )
+        {
+            let (lo, hi) = (a.min(b), a.max(b));
+            if !toggle {
+                self.selected.clear();
+            }
+            self.selected.extend(self.order[lo..=hi].iter().copied());
+        } else if toggle {
             if !self.selected.remove(&id) {
                 self.selected.insert(id);
             }
+            self.anchor = Some(id);
         } else {
             self.selected = BTreeSet::from([id]);
+            self.anchor = Some(id);
         }
         let _ = window;
         cx.notify();
+    }
+
+    pub(crate) fn select_all(
+        &mut self,
+        _: &editor::actions::SelectAll,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rows(cx);
+        self.selected = self.order.iter().copied().collect();
+        cx.notify();
+    }
+
+    pub(crate) fn copy(
+        &mut self,
+        _: &editor::actions::Copy,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_selected(true, cx);
+    }
+
+    pub(crate) fn copy_selected(&mut self, paths: bool, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        let lines: Vec<String> = rows
+            .into_iter()
+            .filter(|(id, _)| self.selected.contains(id))
+            .map(|(_, tab)| {
+                if paths && !tab.path.is_empty() {
+                    tab.path
+                } else {
+                    tab.name
+                }
+            })
+            .collect();
+        if !lines.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(lines.join("\n")));
+        }
     }
 
     /// The selected rows' items, in the list's order.
@@ -569,7 +624,13 @@ impl Render for WindowsDialog {
                             .child(Label::new(tab.cell(column)).size(LabelSize::Small))
                     }))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.click_row(id, event.modifiers().platform, window, cx);
+                        this.click_row(
+                            id,
+                            event.modifiers().platform,
+                            event.modifiers().shift,
+                            window,
+                            cx,
+                        );
                         if event.click_count() == 2 {
                             this.activate(window, cx);
                         }
@@ -598,6 +659,16 @@ impl Render for WindowsDialog {
                     .on_click(cx.listener(|this, _, window, cx| this.sort_tabs(window, cx))),
             )
             .child(
+                Button::new("windows-copy-names", "Copy Name(s)")
+                    .disabled(selected == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_selected(false, cx))),
+            )
+            .child(
+                Button::new("windows-copy-paths", "Copy Path(s)")
+                    .disabled(selected == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_selected(true, cx))),
+            )
+            .child(
                 Button::new("windows-ok", "OK")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
             );
@@ -606,6 +677,8 @@ impl Render for WindowsDialog {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::copy))
             .elevation_3(cx)
             .p_3()
             .gap_2()
@@ -751,7 +824,7 @@ mod tests {
                 .find(|(_, tab)| tab.name == name)
                 .map(|(id, _)| *id)
                 .expect("a row");
-            dialog.click_row(id, false, window, cx);
+            dialog.click_row(id, false, false, window, cx);
         });
     }
 
@@ -867,5 +940,69 @@ mod tests {
             workspace.active_modal::<WindowsDialog>(cx).is_some()
         });
         assert!(!open, "Activate closes the dialog");
+    }
+
+    #[gpui::test]
+    async fn the_windows_dialog_supports_shift_select_all_and_copy(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let paths: Vec<_> = [("one.txt", "1"), ("two.txt", "2"), ("three.txt", "3")]
+            .iter()
+            .map(|(name, text)| {
+                let path = root.join(name);
+                std::fs::write(&path, text).expect("write");
+                path
+            })
+            .collect();
+        let (window, workspace) = window_on_disk(cx, &paths).await;
+        run(cx, window, &workspace, "IDM_WINDOW_WINDOWS");
+        let dialog = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<WindowsDialog>(cx)
+            })
+            .expect("the dialog opens");
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let ids: Vec<_> = dialog.update(cx, |dialog, cx| {
+            dialog.rows(cx).into_iter().map(|(id, _)| id).collect()
+        });
+        assert_eq!(ids.len(), 3);
+
+        // Click first row, then Shift-click third row: all 3 rows selected.
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.click_row(ids[0], false, false, window, cx);
+            dialog.click_row(ids[2], false, true, window, cx);
+        });
+        assert_eq!(dialog.read_with(cx, |d, _| d.selected.len()), 3);
+
+        // Copy Name(s) and Copy Path(s).
+        dialog.update(cx, |dialog, cx| dialog.copy_selected(false, cx));
+        let names = cx
+            .read(|cx| cx.read_from_clipboard().and_then(|i| i.text()))
+            .expect("clipboard names");
+        assert_eq!(names, "one.txt\ntwo.txt\nthree.txt");
+
+        dialog.update(cx, |dialog, cx| dialog.copy_selected(true, cx));
+        let copied_paths = cx
+            .read(|cx| cx.read_from_clipboard().and_then(|i| i.text()))
+            .expect("clipboard paths");
+        let expected_paths = paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(copied_paths, expected_paths);
+
+        // Single-select, then SelectAll (⌘A) and Copy (⌘C).
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.click_row(ids[1], false, false, window, cx);
+            assert_eq!(dialog.selected.len(), 1);
+            dialog.select_all(&editor::actions::SelectAll, window, cx);
+            assert_eq!(dialog.selected.len(), 3);
+            dialog.copy(&editor::actions::Copy, window, cx);
+        });
+        let copied = cx
+            .read(|cx| cx.read_from_clipboard().and_then(|i| i.text()))
+            .expect("clipboard cmd-c");
+        assert_eq!(copied, expected_paths);
     }
 }

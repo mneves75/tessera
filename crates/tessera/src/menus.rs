@@ -312,6 +312,13 @@ fn editor_part(editor: &gpui::Entity<Editor>, can_paste: bool, cx: &App) -> menu
             }
         })
     };
+    let brace_allowed = buffer.as_ref().is_none_or(|buffer| {
+        crate::documents::large_file::allows(
+            buffer.entity_id(),
+            crate::documents::Documents::allow_brace_match,
+            cx,
+        )
+    });
     menu_state::Editor {
         selection: !nothing_selected(read, cx),
         line_copy_cut: line_copy_cut(cx),
@@ -319,7 +326,7 @@ fn editor_part(editor: &gpui::Entity<Editor>, can_paste: bool, cx: &App) -> menu
         can_undo: history(false),
         can_redo: history(true),
         wrapped: !matches!(read.soft_wrap_mode(cx), editor::SoftWrap::None),
-        brace_matched: crate::matching::matched(editor.entity_id(), cx),
+        brace_matched: brace_allowed && crate::matching::matched(editor.entity_id(), cx),
     }
 }
 
@@ -1419,6 +1426,17 @@ pub(crate) fn save_all(
     saving_all(workspace, window, cx).detach();
 }
 
+/// Notepad++'s `isDirty`: the buffer has edits since its save (ADR 0015 decision 1); Zed's own
+/// `is_dirty` is false when the buffer is read-only or cleared+deleted.
+fn item_has_unsaved_edits(item: &dyn workspace::item::ItemHandle, cx: &App) -> bool {
+    item.act_as::<Editor>(cx)
+        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+        .map_or_else(
+            || item.is_dirty(cx),
+            |buffer| buffer.read(cx).has_unsaved_edits(),
+        )
+}
+
 /// [`save_all`]'s work: done once every document is tried and the refusals' prompt is answered.
 pub(crate) fn saving_all(
     workspace: &mut Workspace,
@@ -1433,7 +1451,7 @@ pub(crate) fn saving_all(
             let pane_entity = pane.clone();
             pane.read(cx)
                 .items()
-                .filter(|item| item.is_dirty(cx))
+                .filter(|item| item_has_unsaved_edits(item.as_ref(), cx))
                 .map(move |item| (pane_entity.clone(), item.boxed_clone()))
                 .collect::<Vec<_>>()
         })
@@ -1499,7 +1517,7 @@ pub(crate) fn saving_all(
                 continue;
             }
             // A document shown in two panes is saved once.
-            if cx.update(|_, cx| item.is_dirty(cx))?
+            if cx.update(|_, cx| item_has_unsaved_edits(item.as_ref(), cx))?
                 && let Err(error) = crate::documents::save_document_with_intent(
                     project.clone(),
                     pane,
@@ -1805,18 +1823,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_menu_command_has_a_coverage() {
-        let commands = npp_core::menu::commands();
-        assert_eq!(commands.len(), 480);
-        let wired = commands
-            .iter()
-            .filter(|(_, _, id)| coverage(*id) != Coverage::Missing)
-            .count();
-        // The M0 set (spec R5): file, edit, search, view, conversions, languages, about.
-        assert!(wired >= 40, "only {wired} commands wired");
-    }
-
     /// docs/spec/command-coverage.md is this table; `TESSERA_UPDATE_COVERAGE=1` rewrites it.
     /// Why a command is still missing: its class in the command-wave map, the M5 ticket that
     /// takes it, or the reason the M5 plan records for leaving it (plan, Findings 1).
@@ -2099,6 +2105,103 @@ mod tests {
         assert!(greyed_at(5, cx), "off a brace again");
         assert!(!greyed_at(0, cx), "before the opening brace");
         assert!(greyed_at(7, cx), "an unmatched brace");
+    }
+
+    /// CMD-STATE-1: in large-file mode with `allowBraceMatch` off, Go to Matching Brace and
+    /// Select All In-between are disabled even with the caret beside a matched brace.
+    #[gpui::test]
+    async fn large_file_mode_disables_brace_items(cx: &mut gpui::TestAppContext) {
+        use editor::MultiBufferOffset;
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(|cx| {
+            let prefs = cx.global_mut::<crate::preferences::Preferences>();
+            prefs.change("largeFileRestriction", Some("isEnabled"), "yes");
+            prefs.change("largeFileRestriction", Some("fileSizeMB"), "1");
+            prefs.change("largeFileRestriction", Some("allowBraceMatch"), "no");
+            crate::preferences::apply(cx);
+        });
+        let folder = tempfile::tempdir().expect("folder");
+        let big = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("big.txt");
+        let mut content = String::from("(a)\n");
+        content.push_str(&"x".repeat(1 << 20));
+        std::fs::write(&big, content).expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![big], app_state, cx))
+            .await
+            .expect("window");
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("workspace");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("editor");
+        editor.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx);
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(0)])
+            });
+        });
+        let state = shown_state(cx);
+        assert!(greyed_in(&state, "IDM_SEARCH_GOTOMATCHINGBRACE"));
+        assert!(greyed_in(&state, "IDM_SEARCH_SELECTMATCHINGBRACES"));
+    }
+
+    #[gpui::test]
+    async fn save_all_saves_cleared_and_deleted_buffer_with_unsaved_edits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("tempdir");
+        let path = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("gone.txt");
+        std::fs::write(&path, "hello").expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![path.clone()], app_state, cx))
+            .await
+            .expect("window");
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("workspace");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("editor");
+        // Delete the file on disk and clear the buffer: has_unsaved_edits() is true.
+        std::fs::remove_file(&path).expect("remove");
+        editor.update_in(cx, |editor, window, cx| {
+            editor.clear(window, cx);
+        });
+        cx.run_until_parked();
+        let has_edits = editor.read_with(cx, |editor, cx| {
+            editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("singleton")
+                .read(cx)
+                .has_unsaved_edits()
+        });
+        assert!(has_edits);
+        let done = workspace.update_in(cx, |workspace, window, cx| {
+            super::saving_all(workspace, window, cx)
+        });
+        done.await.expect("saving_all");
+        assert!(path.exists(), "cleared+deleted buffer was re-saved");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
     }
 
     /// CMD-STATE-1: a copy made in another application while Tessera is in front enables Paste

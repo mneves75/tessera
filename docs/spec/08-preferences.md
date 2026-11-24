@@ -25,15 +25,27 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   either appearance. Its page list and controls scroll within the dialog, and Done closes it.
 - **PREF-CTRL-1.** The controls Tessera performs carry Notepad++'s label and resource ID
   (`preference.rc`, `preference_rc.h`), named by the localization file when one is loaded:
-  Editing 1's caret width and blink (`preference.rc:125-133`);
-  Margins' line-number Display (`:237`); New Document's format and encoding (`:262-271`;
-  ANSI is not offered, the UTF-8 code page makes it UTF-8 with BOM); Indentation's size, tab or
-  spaces and auto-indent (`:339-349`); Auto-Completion's enable, kind, "From" and Ignore numbers
-  (`:485-502`); Search Engine's five choices and URL box (`:603-609`). A change writes
-  `config.xml` and applies at once, as each sub-dialog applies its control when it changes; the
-  URL box writes `searchEngineCustom` as it is typed, at most 259 characters (`EN_CHANGE` into a
-  `MAX_PATH` buffer, `preferenceDlg.cpp:7183-7189`). Deviation: the box is editable whatever the
-  choice; Notepad++ disables it unless the custom choice is picked.
+  General's status bar; Toolbar's hide and icon set; Tab Bar's behavior and look-and-feel;
+  Editing 1's caret width/blink, line-wrap indent, scrolling beyond last line, right-click
+  selection, drag-and-drop, foreground selection color, current-line indicator/width, copy/cut
+  without selection, and toggleable fold commands; Editing 2's multi-editing; Margins/Border/Edge's
+  fold margin style, line-number display/width, bookmark margin, change-history margin/text bits,
+  vertical edge columns/background mode, border width, padding, and distraction-free divisor;
+  New Document's format, encoding, startup document, and first-line tab name; Default Directory's
+  open/save directory mode, custom path, and folder-drop behavior; Recent Files History; Language's
+  compact menu and SQL backslash escape; Indentation's size, tab/spaces, auto-indent, and
+  backspace unindent; Highlighting's Mark All, Smart Highlighting, and Tag Matching; Print's
+  line numbers, formfeed, color options, margins, and header/footer parts/fonts; Searching;
+  Backup's snapshot mode, timing, session remember/absent entries, backup on save, and custom
+  directory; Auto-Completion's enable, kind, "From", ignore numbers, brief list, TAB/ENTER, hints,
+  and auto-insert pairs; Multi-Instance & Date's instance mode, date order/custom format, and
+  panel keep flags; Delimiter; Performance's large-file restriction and per-feature flags; Cloud &
+  Link's clickable link mode and URI schemes; Search Engine's five choices and URL box; and
+  MISC.'s encoding autodetect, document switcher, MRU, sounds, document peeker, short title bar,
+  Save All confirm, and FAW symlinks. A change writes `config.xml` and applies at once, as each
+  sub-dialog applies its control when it changes; text boxes write on `EN_CHANGE` within their
+  character limit. Deviation: Search Engine's custom URL box is editable whatever the choice;
+  Notepad++ disables it unless the custom choice is picked.
 - **Appearance.** Dark Mode offers Light mode, Dark mode and Follow macOS
   (`preference.rc:183-185`, `preferenceDlg.cpp:2709-2736`). A choice writes
   `DarkMode enable` and `enableWindowsMode` together, then applies the resulting

@@ -939,8 +939,8 @@ modal (CMD-DIALOG-1), `crates/tessera/src/commands/window.rs`.
 | WIN-DLG-4 | Sort tabs gives the view's tabs the list's order, by name ascending when no column was sorted; Zed keeps pinned tabs first, so the pinned and unpinned groups each take the order in place | wd:381-397, :1269-1300 | same |
 
 Deviations: ⌘-click adds or removes a row where Windows uses Ctrl-click; Shift-click ranges,
-⌘A, ⌘C (copy names or paths), type-to-select and the context menu (`IDM_WINDOW_COPY_NAME`,
-`IDM_WINDOW_COPY_PATH`) are not performed yet; the dialog's size and place are not remembered.
+⌘A, ⌘C (copy paths), and Copy Name(s) / Copy Path(s) buttons are performed; type-to-select
+and the dialog's size and place are not remembered.
 
 The dialog shows no tab colour: Notepad++ fills its list with the default style's colours only
 (wd:767-775) and its custom draw paints selection and hover alone (`ListView.cpp:76-160`), unlike
