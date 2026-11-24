@@ -1219,8 +1219,15 @@ fn write_atomically_with_backup_with(
     match swap_staged(path, &folder, revision, staged, false, doc_seams) {
         Ok((written, _stage, _replaced, _fallback)) => Ok(written),
         Err(error) => {
-            if let Some(commit) = backup_commit {
-                commit.restore();
+            if let Some(commit) = backup_commit
+                && let Some((backup_path, kept_at)) = commit.restore()
+            {
+                return Err(WriteWithBackupError::Backup(
+                    SaveError::FileChangedOnDiskKeptAside {
+                        path: backup_path,
+                        kept_at,
+                    },
+                ));
             }
             Err(WriteWithBackupError::Save(error))
         }
