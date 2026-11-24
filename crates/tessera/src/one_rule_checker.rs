@@ -1714,6 +1714,8 @@ fn ignores_case() -> bool {
 /// of each scenario that failed.
 fn check(scenarios: Vec<Scenario>, cx: &mut TestAppContext) {
     let _app_state = crate::tests::real_app_state(cx);
+    // `one_rule_checker` substitutes `ScriptedFile` for `LocalFile` to interleave reload reads.
+    cx.update(|cx| cx.remove_global::<language::ReloadByteLoader>());
     let real = cx.update(|cx| RealFs::new(None, cx.background_executor().clone()));
     let ignoring_case = ignores_case();
     let started = Instant::now();

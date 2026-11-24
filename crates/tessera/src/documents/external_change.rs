@@ -157,6 +157,8 @@ struct Pending {
     documents: Arc<Documents>,
     buffer: Entity<Buffer>,
     path: String,
+    initial_path: PathBuf,
+    initial_snapshot: text::BufferSnapshot,
     status: file_state::Status,
     known: Known,
     setting: AutoDetection,
@@ -236,10 +238,13 @@ fn check(
             } else {
                 None
             };
+            let initial_snapshot = buffer.read(cx).as_text_snapshot().clone();
             pending.push(Pending {
                 documents: documents.clone(),
                 buffer,
                 path: path.display().to_string(),
+                initial_path: path,
+                initial_snapshot,
                 status,
                 known,
                 setting,
@@ -281,6 +286,8 @@ fn check(
                 documents,
                 buffer,
                 path,
+                initial_path,
+                initial_snapshot,
                 status,
                 known,
                 setting,
@@ -291,19 +298,19 @@ fn check(
                 break;
             };
             if status == file_state::Status::Deleted {
-                let Ok((version, local_path)) = cx.update(|_, cx| {
+                let Ok(still_same) = cx.update(|_, cx| {
                     let buf = buffer.read(cx);
-                    let local_path = buf
-                        .file()
-                        .and_then(|file| file.as_local())
-                        .map(|file| file.abs_path(cx));
-                    (buf.version(), local_path)
+                    buf.version() == *initial_snapshot.version()
+                        && abs_path(&buffer, cx).as_deref() == Some(initial_path.as_path())
                 }) else {
                     continue;
                 };
+                if !still_same {
+                    continue;
+                }
                 // `doCloseOrNot` (`Notepad_plus.cpp:2669-2678`): only its No closes, in
-                // every view and unasked, and only while neither edits nor Save As landed while
-                // the question waited.
+                // every view and unasked, and only while neither edits nor Save As landed since
+                // deletion was detected.
                 let fallback =
                     "The file \"$STR_REPLACE$\" doesn't exist anymore.\nKeep this file in editor?";
                 let answer = ask_keep(&workspace, fallback, &path, cx).await;
@@ -320,11 +327,9 @@ fn check(
                     let app: &gpui::AsyncApp = cx;
                     app.update(|cx| {
                         let buf = buffer.read(cx);
-                        let current_path = buf
-                            .file()
-                            .and_then(|file| file.as_local())
-                            .map(|file| file.abs_path(cx));
-                        if buf.version() != version || current_path != local_path {
+                        if buf.version() != *initial_snapshot.version()
+                            || abs_path(&buffer, cx).as_deref() != Some(initial_path.as_path())
+                        {
                             return;
                         }
                         close_everywhere(id, cx);

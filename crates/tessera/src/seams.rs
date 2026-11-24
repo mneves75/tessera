@@ -238,7 +238,10 @@ impl Fs for Recorder {
 /// itself (ADR 0018), which would hide what Zed does with raw bytes.
 fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>) {
     let real = crate::tests::real_app_state(cx);
-    cx.update(|cx| cx.remove_global::<project::buffer_store::BufferWriter>());
+    cx.update(|cx| {
+        cx.remove_global::<project::buffer_store::BufferWriter>();
+        cx.remove_global::<language::ReloadByteLoader>();
+    });
     let raw: Arc<dyn Fs> = cx.update(|cx| fs::RealFs::new(None, cx.background_executor().clone()));
     let recorder = Arc::new(Recorder {
         inner: raw,

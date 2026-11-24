@@ -1165,8 +1165,13 @@ impl Documents {
             ReloadKind::Forced(forced)
         } else if document.armed {
             ReloadKind::Armed
-        } else {
+        } else if document.watched {
             ReloadKind::Watched
+        } else {
+            // Explicit reload (`File › Reload`, `View › Monitoring`, or direct `buffer.reload`):
+            // not a watcher event, so allow reloading changed bytes while keeping the claim
+            // strictly bound to `buffer`.
+            ReloadKind::Armed
         };
         Some(ReloadClaim { buffer, kind })
     }
@@ -2959,6 +2964,18 @@ impl Documents {
         applied: &npp_core::doc::Applied,
         cx: &mut App,
     ) -> Result<(), Refusal> {
+        self.apply_view_edits_tx(buffer, based_on, format, applied, cx)
+            .map(|_| ())
+    }
+
+    pub(crate) fn apply_view_edits_tx(
+        &self,
+        buffer: &Entity<Buffer>,
+        based_on: &BufferSnapshot,
+        format: &Format,
+        applied: &npp_core::doc::Applied,
+        cx: &mut App,
+    ) -> Result<Option<language::TransactionId>, Refusal> {
         if let Some(refusal) = self.read_only(buffer, cx) {
             return Err(refusal);
         }
@@ -3021,14 +3038,15 @@ impl Documents {
             (edits, new_breaks)
         };
         if edits.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
-        buffer.update(cx, |buffer, cx| {
+        let tx_id = buffer.update(cx, |buffer, cx| {
             buffer.finalize_last_transaction();
             buffer.start_transaction();
             buffer.edit(edits, None, cx);
-            buffer.end_transaction(cx);
+            let tx_id = buffer.end_transaction(cx);
             buffer.finalize_last_transaction();
+            tx_id
         });
         let snapshot = buffer.read(cx).text_snapshot();
         let mut state = self.lock();
@@ -3040,7 +3058,7 @@ impl Documents {
             );
             document.format_epoch = document.format_epoch.wrapping_add(1);
         }
-        Ok(())
+        Ok(tx_id)
     }
 
     /// Why `buffer` may be neither changed nor saved but by Save As, as `fileSave` refuses it

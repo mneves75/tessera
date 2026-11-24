@@ -980,6 +980,7 @@ fn open_backup_folder(
 struct BackupCommit<'b> {
     folder: &'b OpenedFolder,
     name: CString,
+    stage_name: String,
     published_identity: NodeIdentity,
     stage: Option<Stage<'b>>,
     replaced_identity: Option<NodeIdentity>,
@@ -991,9 +992,11 @@ impl BackupCommit<'_> {
         let Some(mut stage) = self.stage.take() else {
             return;
         };
-        if let Some(replaced) = self.replaced_identity
-            && identity_at(self.folder.fd.raw(), &self.name) == Some(self.published_identity)
-        {
+        let Some(replaced) = self.replaced_identity else {
+            return;
+        };
+        let mut restored = false;
+        if identity_at(self.folder.fd.raw(), &self.name) == Some(self.published_identity) {
             let swap_code = if self.used_fallback_rename {
                 libc::ENOTSUP
             } else {
@@ -1008,6 +1011,7 @@ impl BackupCommit<'_> {
             match swap_code {
                 0 if identity_at(self.folder.fd.raw(), &self.name) == Some(replaced) => {
                     stage.removable = Some(self.published_identity);
+                    restored = true;
                 }
                 libc::ENOTSUP
                     if identity_at(self.folder.fd.raw(), &self.name)
@@ -1025,10 +1029,25 @@ impl BackupCommit<'_> {
                     };
                     if rc == 0 && identity_at(self.folder.fd.raw(), &self.name) == Some(replaced) {
                         stage.removable = None;
+                        restored = true;
                     }
                 }
                 _ => {}
             }
+        }
+        if !restored {
+            // Never delete a parked prior backup when rollback fails or the destination changed:
+            // keep the staging directory intact and log its recovery path.
+            stage.removable = None;
+            stage.keep = true;
+            log::warn!(
+                "safe_save: could not restore prior backup; preserved at {}",
+                self.folder
+                    .path
+                    .join(&self.stage_name)
+                    .join("doc")
+                    .display()
+            );
         }
     }
 }
@@ -1094,6 +1113,7 @@ fn write_backup_from_open<'b>(
         validated,
         seams,
     )?;
+    let stage_name = staged.stage_name.clone();
     let (published, stage, replaced_identity, used_fallback_rename) =
         swap_staged(target_path, backup_folder, None, staged, true, seams)?;
     let published_identity = match published {
@@ -1105,6 +1125,7 @@ fn write_backup_from_open<'b>(
     Ok(BackupCommit {
         folder: backup_folder,
         name: c_name,
+        stage_name,
         published_identity,
         stage,
         replaced_identity,
@@ -1670,6 +1691,24 @@ fn swap_staged<'f>(
                     libc::renameat(folder.fd.raw(), name.as_ptr(), stage_fd, prior.as_ptr())
                 })
                 .map_err(failure)?;
+                // Verify the moved entry is the exact expected backup BEFORE publishing `doc`,
+                // so a concurrent replacement or an inode-changing filesystem never strands an
+                // unrelated entry while reporting success.
+                if identity_at(stage_fd, prior) != Some(expected) {
+                    let put_back = sys::lstat_at(folder.fd.raw(), &name) == Err(libc::ENOENT)
+                        // SAFETY: both descriptors remain open and both names are NUL-terminated.
+                        && unsafe {
+                            libc::renameat(stage_fd, prior.as_ptr(), folder.fd.raw(), name.as_ptr())
+                        } == 0;
+                    if !put_back {
+                        stage.keep = true;
+                        return Err(SaveError::FileChangedOnDiskKeptAside {
+                            path: path.to_path_buf(),
+                            kept_at: folder.path.join(&stage_name).join("prior"),
+                        });
+                    }
+                    return Err(changed());
+                }
                 // SAFETY: `stage_fd` and `folder.fd` remain open; `doc` and `name` are NUL-terminated.
                 if let Err(code) = check(unsafe {
                     libc::renameat(stage_fd, doc.as_ptr(), folder.fd.raw(), name.as_ptr())

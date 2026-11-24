@@ -3,6 +3,7 @@
 // <NotepadPlus><Session activeView><mainView|subView activeIndex><File filename lang
 // userReadOnly backupFilePath/>. It never opens a file the session names.
 
+import Darwin
 import Foundation
 
 let maxSessionFileBytes = 64 * 1024 * 1024
@@ -114,22 +115,104 @@ func readSession(
     return try parseSession(XMLParser(data: data), maxFiles: maxFiles)
 }
 
-/// Streams a session file directly from disk after verifying regular-file bounds, avoiding a
-/// full-file RAM copy inside Quick Look's extension memory budget.
+/// Streams a session file directly from an opened descriptor after `fstat` regular-file and
+/// size validation, enforcing `maxBytes` during streaming so concurrent growth or replacement
+/// cannot bypass the byte cap while keeping Quick Look peak memory low.
 func readSession(
     at url: URL, maxBytes: Int = maxSessionFileBytes, maxFiles: Int = maxSessionFiles
 ) throws -> SessionSummary {
-    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-    guard values.isRegularFile == true else {
+    let handle = try FileHandle(forReadingFrom: url)
+    var st = stat()
+    guard fstat(handle.fileDescriptor, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG
+    else {
+        try? handle.close()
         throw SessionPreviewError.notASession
     }
-    if let size = values.fileSize, size > maxBytes {
+    if st.st_size > Int64(maxBytes) {
+        try? handle.close()
         throw SessionPreviewError.fileTooLarge
     }
-    guard let stream = InputStream(url: url) else {
+
+    var inStream: InputStream?
+    var outStream: OutputStream?
+    Stream.getBoundStreams(withBufferSize: 65_536, inputStream: &inStream, outputStream: &outStream)
+    guard let input = inStream, let output = outStream else {
+        try? handle.close()
         throw SessionPreviewError.notASession
     }
-    return try parseSession(XMLParser(stream: stream), maxFiles: maxFiles)
+
+    final class StreamFeedState: @unchecked Sendable {
+        let lock = NSLock()
+        let output: OutputStream
+        var exceededBytes = false
+        init(_ output: OutputStream) { self.output = output }
+    }
+    let feed = StreamFeedState(output)
+    let done = DispatchSemaphore(value: 0)
+    output.open()
+
+    DispatchQueue.global(qos: .userInitiated).async {
+        defer {
+            feed.output.close()
+            try? handle.close()
+            done.signal()
+        }
+        var total = 0
+        let chunkSize = 65_536
+        while true {
+            let chunk: Data?
+            do {
+                chunk = try handle.read(upToCount: chunkSize)
+            } catch {
+                break
+            }
+            guard let data = chunk, !data.isEmpty else { break }
+            total += data.count
+            if total > maxBytes {
+                feed.lock.lock()
+                feed.exceededBytes = true
+                feed.lock.unlock()
+                break
+            }
+            let wroteAll = data.withUnsafeBytes { raw -> Bool in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return true }
+                var offset = 0
+                while offset < data.count {
+                    let n = feed.output.write(
+                        base.advanced(by: offset), maxLength: data.count - offset)
+                    if n <= 0 { return false }
+                    offset += n
+                }
+                return true
+            }
+            if !wroteAll { break }
+        }
+    }
+
+    let summary: SessionSummary
+    do {
+        summary = try parseSession(XMLParser(stream: input), maxFiles: maxFiles)
+    } catch {
+        input.close()
+        done.wait()
+        feed.lock.lock()
+        let overflow = feed.exceededBytes
+        feed.lock.unlock()
+        if overflow {
+            throw SessionPreviewError.fileTooLarge
+        }
+        throw error
+    }
+    input.close()
+    done.wait()
+    feed.lock.lock()
+    let overflow = feed.exceededBytes
+    feed.lock.unlock()
+    if overflow {
+        throw SessionPreviewError.fileTooLarge
+    }
+    return summary
 }
 
 private func parseSession(_ parser: XMLParser, maxFiles: Int) throws -> SessionSummary {

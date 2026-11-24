@@ -449,15 +449,44 @@ pub(crate) fn find_in_files(
                     // An open document, searched in its buffer, under the name the walk gave.
                     Source::Open(file) => {
                         if is_regex && !in_buffers.contains_key(&file) {
-                            if let Some(editors) = regex_open.get(&file)
-                                && let Some(found) = editors.iter().find_map(|editor| {
+                            let matched = regex_open.get(&file).and_then(|editors| {
+                                editors.iter().find_map(|editor| {
+                                    let still_bound = editor
+                                        .read(cx)
+                                        .buffer()
+                                        .read(cx)
+                                        .as_singleton()
+                                        .is_some_and(|buf| buffer_identity(&buf, cx) == Some(file));
+                                    if !still_bound {
+                                        return None;
+                                    }
                                     crate::find::find_all(editor, &query, &whole, window, cx).map(
                                         |found| (found, crate::results::document_of(editor, cx)),
                                     )
                                 })
-                            {
+                            });
+                            if let Some(found) = matched {
                                 in_buffers.insert(file, found);
                             } else {
+                                // Editor was rebound (e.g. Save As) or closed during traversal:
+                                // fall back to searching the walked file on disk.
+                                match safe_save::read_bound(&path).ok().and_then(|(bytes, _)| {
+                                    files::search(&bytes, &load, &query, &options)
+                                }) {
+                                    Some(Ok(found)) => {
+                                        results.push(Searched {
+                                            name,
+                                            view: found.view,
+                                            hits: found.hits,
+                                            document: Document::at(path),
+                                        });
+                                    }
+                                    Some(Err(failure)) => {
+                                        error = Some(failure);
+                                        break;
+                                    }
+                                    None => {}
+                                }
                                 continue;
                             }
                         }
@@ -785,6 +814,7 @@ pub(crate) fn replace_in_files(
                 Ok(OpenReplaceStep::Saved {
                     count,
                     post_edit,
+                    tx_id,
                     save,
                 }) => match save.await {
                     Ok(()) => {
@@ -792,16 +822,17 @@ pub(crate) fn replace_in_files(
                         replaced_open.push(path);
                     }
                     Err(error) => {
-                        // Roll back the single replacement transaction when the save failed (for
-                        // example, bound-writer refusal on a changed disk revision) so "Not
-                        // replaced" never leaves unapplied edits stranded in the buffer.
-                        let _ = cx.update(|_, cx| {
-                            if buffer.read(cx).version() == *post_edit.version() {
-                                buffer.update(cx, |buffer, cx| {
-                                    buffer.undo(cx);
-                                });
-                            }
-                        });
+                        // Roll back ONLY the exact replacement transaction created by this pass
+                        // (never an unrelated prior user transaction on a no-op replacement).
+                        if let Some(tx_id) = tx_id {
+                            let _ = cx.update(|_, cx| {
+                                if buffer.read(cx).version() == *post_edit.version() {
+                                    buffer.update(cx, |buffer, cx| {
+                                        buffer.undo_transaction(tx_id, cx);
+                                    });
+                                }
+                            });
+                        }
                         log::error!("Replace in Files: saving an open document: {error:#}");
                         not_replaced.push((path, format!("{error:#}")));
                     }
@@ -835,6 +866,7 @@ enum OpenReplaceStep {
     Saved {
         count: usize,
         post_edit: text::BufferSnapshot,
+        tx_id: Option<language::TransactionId>,
         save: Task<anyhow::Result<()>>,
     },
     Skipped,
@@ -868,8 +900,8 @@ fn apply_and_save_planned(
     let Some(documents) = crate::documents::global(cx) else {
         return OpenReplaceStep::Unchanged;
     };
-    match documents.apply_view_edits(buffer, based_on, format, applied, cx) {
-        Ok(()) => {}
+    let tx_id = match documents.apply_view_edits_tx(buffer, based_on, format, applied, cx) {
+        Ok(tx_id) => tx_id,
         Err(
             crate::documents::Refusal::ReadOnly(..) | crate::documents::Refusal::ReadOnlyFile(_),
         ) => {
@@ -879,7 +911,7 @@ fn apply_and_save_planned(
             log::error!("Replace in Files: buffer refused planned edits: {refusal:?}");
             return OpenReplaceStep::Skipped;
         }
-    }
+    };
     if let Some(range) = selection {
         editor.update(cx, |editor, cx| {
             let len = editor.buffer().read(cx).len(cx).0;
@@ -898,6 +930,7 @@ fn apply_and_save_planned(
     OpenReplaceStep::Saved {
         count,
         post_edit,
+        tx_id,
         save,
     }
 }
