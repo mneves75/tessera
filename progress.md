@@ -574,3 +574,12 @@ archived Swift tests. The Swift archive has its own maintenance scope. Proposed 
 | `commands/edit.rs`: repeated accented sort case in `LINE_CASES` | The first row runs the same command and asserts identical sorted output and byte-for-byte Undo against the same fixture. |
 | `toolbar.rs`: `menu_item` lookup in `every_button_draws_something` | `the_toolbar_follows_config_xml` renders each button through the same lookup. Keep the icon-or-label assertion. |
 | `plugins/tests.rs`: `commands::handles` assertion in `the_plugins_menu_without_plugins` | `coverage_doc_is_current` guards the command's exact coverage row. Keep the empty-menu order and presence checks. |
+
+## Release 0.4.2 (2026-11-24)
+
+- [x] Adapted `View › View Current File in › IE` (`IDM_VIEW_IN_IE`) as **Browser**, resolving the macOS default web browser through `NSWorkspace` and opening the saved file (`478 of 480` menu commands performed; 1 recordable command unperformed).
+- [x] Created and wired the native macOS 26/27 Liquid Glass app icon (`apple/AppIcon.icon`, compiled via `actool` into `Assets.car` + `AppIcon.icns` fallback, verified by `tools/check_bundle.py`).
+- [x] Cleared `SEC-11` non-`RENAME_SWAP` backup rollback preservation (`crates/safe_save/src/lib.rs`, `WriteWithBackupError::SaveWithKeptBackup`, `crates/tessera/src/fs.rs`).
+- [x] Cleared Quick Look 64 MiB / 10,000-entry load verification: replaced buffered loading with single-threaded `O_NONBLOCK` + `fstat` + `libxml2` SAX2 push parsing (`maxBytes`, `maxFiles`, `maxDepth`, `maxElements`, `XML_PARSE_NONET`), dropping 64 MiB peak memory footprint from `141.5 MiB` / `5,736.5 ms` to `8.4 MiB` / `51.9 ms` (`14/14` Swift tests passing).
+- [x] Cleared `gate:audit`: completed independent line-by-line review of `3f813c01..224f796f` (11 findings fixed) and independent review of the `0.4.2` delta (`e4204a84..8c44af37`, all findings fixed).
+- [x] Full `./init.sh --app --advisories` passed `18/18` checks on `3c6d68f1` (`dirtyTree: false`), building and signing `Tessera.app` `0.4.2` (build `1452`), installed and verified at `~/Applications/Tessera.app`.
