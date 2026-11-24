@@ -30,7 +30,14 @@ while (( $# )); do
 		--archive) with_archive=1 ;;
 		--advisories) with_advisories=1 ;;
 		# Made absolute before the script moves into the repository.
-		--json) json="${${2:?$usage}:a}"; shift ;;
+		--json)
+			if (( $# < 2 )) || [[ -z "$2" ]]; then
+				print -u2 "$usage"
+				exit 2
+			fi
+			json="${2:a}"
+			shift
+			;;
 		--print-plan) print_plan=1 ;;
 		*) print -u2 "$usage"; exit 2 ;;
 	esac
@@ -68,7 +75,11 @@ check() {
 	local log; log="$(mktemp "$root/init-log.XXXXXX")"
 	local started=$SECONDS
 	if "$@" >"$log" 2>&1; then outcome=pass; else outcome=fail; failed=1; fi
-	local last; last="$(grep -v '^[[:space:]]*$' "$log" | tail -1 | tr -d '"\\' | cut -c1-200)"
+	local last; last="$(grep -v '^[[:space:]]*$' "$log" | tail -1 | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | cut -c1-200)"
+	last="${last//\\/\\\\}"
+	last="${last//\"/\\\"}"
+	last="${last//$'\t'/\\t}"
+	last="${last//$'\r'/\\r}"
 	printf '%-16s %s  %s\n' "$name" "$outcome" "$last"
 	results+=("{\"name\":\"$name\",\"status\":\"$outcome\",\"seconds\":$(( SECONDS - started )),\"last\":\"$last\"}")
 	if [[ "$outcome" == pass ]]; then
@@ -137,7 +148,13 @@ fi
 	print "  \"dirtyTree\": $dirty,"
 	print "  \"ranAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
 	print "  \"checks\": ["
-	print -l -- "    ${(j:,\n    :)results}"
+	for (( i = 1; i <= ${#results}; i++ )); do
+		if (( i < ${#results} )); then
+			print -r -- "    ${results[i]},"
+		else
+			print -r -- "    ${results[i]}"
+		fi
+	done
 	print "  ]"
 	print "}"
 } > "$json" || { print -u2 "init.sh: cannot write $json"; exit 1 }

@@ -171,7 +171,7 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 
-const STARTUP_ARG: &str = "--tessera-cli-startup=";
+pub const STARTUP_ARG: &str = "--tessera-cli-startup=";
 
 /// Mark a CLI-started process. An open also carries the ID so it can use that launch's result.
 pub fn mark_startup(request: &mut Request, launch: &mut Launch) {
@@ -190,6 +190,83 @@ pub fn take_startup_id(args: &mut Vec<String>) -> Option<String> {
     let id = args.last()?.strip_prefix(STARTUP_ARG)?.to_owned();
     args.pop();
     Some(id)
+}
+
+/// Like [`start_command`], but canonicalizes `me` and refuses if the resolved target would
+/// re-invoke `me` itself (e.g. an unbundled symlink whose fallback points back at the CLI).
+pub fn checked_start_command(
+    launch: Launch,
+    me: &Path,
+    app: Option<std::ffi::OsString>,
+) -> io::Result<std::process::Command> {
+    let me = std::fs::canonicalize(me)?;
+    if let Some(ref target) = app
+        && std::fs::canonicalize(target).is_ok_and(|resolved| resolved == me)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to spawn tessera-cli recursively",
+        ));
+    }
+    let bundle = me
+        .ancestors()
+        .find(|a| a.extension().is_some_and(|e| e == "app"));
+    if app.is_none() && bundle.is_none() {
+        let fallback = me.parent().unwrap_or(Path::new(".")).join("tessera");
+        if fallback == me || std::fs::canonicalize(&fallback).is_ok_and(|resolved| resolved == me) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to spawn tessera-cli recursively",
+            ));
+        }
+    }
+    Ok(start_command(launch, &me, app))
+}
+
+/// Escapes control (`C0`, `DEL`, `C1`), format (`Cf`), and backslash characters in a document
+/// name printed by `list`, preventing terminal/agent output spoofing.
+pub fn escape_list_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c == '\\' {
+            out.push_str("\\\\");
+        } else if is_control_or_format(c) {
+            for escaped in c.escape_default() {
+                out.push(escaped);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_control_or_format(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c as u32,
+            0x00AD
+                | 0x0600..=0x0605
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0001
+                | 0xE0020..=0xE007F
+        )
 }
 
 /// How the CLI at `me` starts the app (`app` is `TESSERA_APP`): that program, else the bundle the
@@ -728,13 +805,50 @@ pub fn serve(listener: UnixListener, mut handle: impl FnMut(Incoming)) {
     }
 }
 
+/// How long a whole request read may take before the client is dropped.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 fn read_request(stream: &UnixStream) -> io::Result<Request> {
     check_peer(stream)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    // One line of at most MAX_REQUEST_LINE, so a peer cannot make the app buffer without end.
-    let mut line = String::new();
-    BufReader::new(io::Read::take(stream, MAX_REQUEST_LINE)).read_line(&mut line)?;
+    let line = read_line_by(stream, MAX_REQUEST_LINE, Instant::now() + REQUEST_TIMEOUT)?;
     serde_json::from_str(&line).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Reads a single `\n`-terminated line of at most `max_bytes` by `deadline`: each read may wait
+/// only for what is left, since a socket read timeout alone restarts whenever a read makes some
+/// progress.
+fn read_line_by(mut stream: &UnixStream, max_bytes: u64, deadline: Instant) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if bytes.len() as u64 >= max_bytes {
+            break;
+        }
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the client took too long to send a request",
+                )
+            })?;
+        stream.set_read_timeout(Some(left))?;
+        let cap = ((max_bytes - bytes.len() as u64) as usize).min(buf.len());
+        match stream.read(&mut buf[..cap]) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Some(pos) = buf[..n].iter().position(|&b| b == b'\n') {
+                    bytes.extend_from_slice(&buf[..=pos]);
+                    break;
+                }
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// Sends `request` and waits for the reply (no time limit: `wait` blocks until documents close).
@@ -1682,5 +1796,38 @@ mod tests {
                 String::from_utf8_lossy(&lint.stdout)
             );
         }
+    }
+
+    #[test]
+    fn escape_list_name_neutralizes_control_and_format_chars() {
+        assert_eq!(escape_list_name("plain.txt"), "plain.txt");
+        assert_eq!(escape_list_name("a\nb\rc\x1b[31m"), "a\\nb\\rc\\u{1b}[31m");
+        assert_eq!(escape_list_name("bidi\u{202e}txt"), "bidi\\u{202e}txt");
+        assert_eq!(escape_list_name("back\\slash"), "back\\\\slash");
+    }
+
+    #[test]
+    fn read_line_by_enforces_overall_deadline_across_slow_chunks() {
+        let (mut writer, reader) = UnixStream::pair().expect("pair");
+        let handle = std::thread::spawn(move || {
+            for _ in 0..10 {
+                if writer.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let err = read_line_by(&reader, 1024, Instant::now() + Duration::from_millis(120))
+            .expect_err("slow trickle must hit overall deadline");
+        assert!(
+            matches!(
+                err.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ),
+            "unexpected error kind: {:?}",
+            err.kind()
+        );
+        drop(reader);
+        let _ = handle.join();
     }
 }

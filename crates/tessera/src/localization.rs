@@ -15,9 +15,12 @@ use crate::themes::Themes;
 /// The user's file in the settings folder (`Parameters.cpp:1628-1630`).
 pub const NATIVE_LANG: &str = "nativeLang.xml";
 
+#[path = "localization_files.rs"]
+mod localization_files;
+
 /// The localization folder Tessera ships, Notepad++'s `localization\` (`Notepad_plus_Window.cpp:
 /// 220-227`): its 95 files, by name, in file-name order (L10N-SHIP-1).
-pub const SHIPPED: &[(&str, &[u8])] = include!("localization_files.rs");
+pub const SHIPPED: &[(&str, &[u8])] = localization_files::FILES;
 
 /// The shipped file named `name`.
 pub fn shipped(name: &str) -> Option<&'static [u8]> {

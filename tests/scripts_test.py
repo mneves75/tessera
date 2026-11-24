@@ -1,6 +1,7 @@
 """Failure-injection tests for init.sh and build.sh (from the 0.3.0 review); they never build or
 install the real app. Run: python3 -I tests/scripts_test.py"""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -166,6 +167,43 @@ mv() {
             restored = apps / "Tessera.app" / "Contents" / "Info.plist"
             self.assertTrue(restored.exists(), "rollback did not restore a valid app bundle")
             self.assertEqual(restored.read_text(), "current", "rollback restored the wrong build")
+
+    def test_init_missing_json_arg_exits_2(self):
+        result = subprocess.run(
+            ["/bin/zsh", str(REPO / "init.sh"), "--json"],
+            cwd=REPO, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("usage:", result.stderr)
+
+    def test_init_escapes_control_chars_in_tests_json(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            pinned_rustc(root)
+            rustc = root / "toolchain" / "bin" / "rustc"
+            stub(
+                bin_dir / "rustup",
+                f'case "$1" in\n  which) echo "{rustc}";;\n  run) shift 2; "$@";;\nesac',
+            )
+            stub(
+                bin_dir / "cargo",
+                'printf "err\\twith\\r\\\\\\"quotes\\" and \\033[31mansi\\033[0m\\n"',
+            )
+            stub(bin_dir / "python3", "exit 0")
+            stub(bin_dir / "git", 'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
+            env = dict(os.environ)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+            json_path = root / "tests.json"
+            subprocess.run(
+                ["/bin/zsh", str(REPO / "init.sh"), "--json", str(json_path)],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            parsed = json.loads(json_path.read_text())
+            self.assertTrue(parsed["checks"], parsed)
+            self.assertIn('\t', parsed["checks"][0]["last"])
 
 
 if __name__ == "__main__":

@@ -1029,7 +1029,8 @@ fn failed(folder: &str, why: String, cx: &mut App) {
     // Its keys go with it (red team P3).
     crate::keymap::load(cx);
     crate::menus::refresh(cx);
-    let name = display_name(folder, cx);
+    let name = shown_name(&display_name(folder, cx), NAME_MAX);
+    let why = shown_text(&why, MESSAGE_MAX);
     let folder = folder.to_owned();
     with_window(cx, move |_, window, cx| {
         let detail = format!("{why}\n\nIts commands are disabled until it is restarted.");
@@ -1933,9 +1934,10 @@ pub(crate) fn run_item(
         return gpui::Task::ready(());
     };
     let answer = plugin.run_command(command.index, plugins.timeout);
-    let name = display_name(&command.folder, cx);
+    let name = shown_name(&display_name(&command.folder, cx), NAME_MAX);
     cx.spawn_in(window, async move |_, cx| {
         if let Err(plugin_rpc::Error::Remote { message, .. }) = answer.await {
+            let message = shown_text(&message, MESSAGE_MAX);
             cx.update(|window, cx| {
                 let shown = window.prompt(
                     PromptLevel::Warning,

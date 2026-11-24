@@ -21,6 +21,25 @@ if ! cargo audit --version >/dev/null 2>&1; then
 fi
 # From the repository root, so cargo-audit reads .cargo/audit.toml.
 cd "$repo" || exit 2
+python3 -I -c '
+import pathlib, re, sys, tomllib
+
+audit = tomllib.loads(pathlib.Path(".cargo/audit.toml").read_text(encoding="utf-8"))
+ignored = audit.get("advisories", {}).get("ignore", [])
+doc_text = pathlib.Path("docs/security/dependency-advisories.md").read_text(encoding="utf-8")
+documented = set()
+for line in doc_text.splitlines():
+    year = None
+    for m in re.finditer(r"RUSTSEC-(\d{4})-(\d{4})|(?<=, )-(\d{4})\b", line):
+        if m.group(1):
+            year = m.group(1)
+            documented.add(f"RUSTSEC-{year}-{m.group(2)}")
+        elif year:
+            documented.add(f"RUSTSEC-{year}-{m.group(3)}")
+missing = [aid for aid in ignored if aid not in documented]
+if missing:
+    sys.exit(f"check-advisories: .cargo/audit.toml ids missing from docs/security/dependency-advisories.md: {missing}")
+' || exit 1
 cargo audit --file "$repo/Cargo.lock" "$@"
 result=$?
 (( result > 1 )) && exit 2

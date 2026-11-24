@@ -82,13 +82,9 @@ No fix is pending for these; they leave with a Zed bump.
 
 ## Record
 
-- Date: 2026-11-20, at `117549f` (`Cargo.lock` unchanged since `0d81844`).
-- Tool: `cargo-audit` 0.22.2, `cargo audit --file Cargo.lock --json`: 21 vulnerabilities and 36
-  warnings (11 unmaintained, 22 unsound, 3 yanked) among 1,143 locked crates.
-- Advisory database: `~/.cargo/advisory-db` at `f291af9b` (2026-11-20 11:39 UTC), fetched for this
-  record; the copy cached before it was `02e2517f` (2026-11-15). The audit at `0d81844` on the
-  cached database listed 13 vulnerabilities; the 8 wasmtime ids RUSTSEC-2026-0566 to -0573 are
-  new in the fetched one.
+- Date: 2026-11-23, at `028475e9` (`Cargo.lock` updated for vendored `gpui`/`gpui_apple` and `url` 2.5.9 / `form_urlencoded` 1.2.3).
+- Tool: `cargo-audit` 0.22.2, `cargo audit --file Cargo.lock --no-fetch --json`: 0 unignored vulnerabilities and 14 warnings (11 unmaintained, 3 yanked; the 21 vulnerabilities and 22 unsound warnings above are ignored in `.cargo/audit.toml`) among 1,144 locked crates.
+- Advisory database: `~/.cargo/advisory-db` at `55e1c3df`, checked offline.
 - Rule: a new advisory gets a row here before its id goes into `.cargo/audit.toml`.
 - Not covered: the vendored C and C++ (`crates/lexilla/upstream`, `crates/npp_regex/upstream`,
   `crates/uchardet/upstream`) are not crates, and `cargo audit` does not see them.

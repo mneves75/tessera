@@ -62,7 +62,7 @@ main_intents_work="$(mktemp -d "$root/apple/main-intents.XXXXXX")"
 cleanup() { rm -rf -- "$staging" "$main_intents_work"; }
 trap cleanup EXIT INT TERM
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
-zsh "$repo/tools/build_front_document_intents.sh" "$main_intents_work" "$staging/Contents/Resources"
+"$repo/tools/build_front_document_intents.sh" "$main_intents_work" "$staging/Contents/Resources"
 (
 	export TESSERA_FRONT_INTENTS_OBJECT="$main_intents_work/TesseraFrontDocumentIntents.o"
 	export TESSERA_FRONT_INTENTS_SWIFT_LIB="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx"
@@ -74,7 +74,7 @@ zsh "$repo/tools/build_front_document_intents.sh" "$main_intents_work" "$staging
 )
 binary="$CARGO_TARGET_DIR/$profile/tessera"
 host="$(rustc -vV | sed -n 's/^host: //p')"
-zed_assets_manifest="$(cargo metadata --locked --offline --format-version 1 --filter-platform "$host" |
+zed_assets_manifest="$(rustup run "$toolchain" cargo metadata --locked --offline --format-version 1 --filter-platform "$host" |
 	python3 -I -c '
 import json
 import sys

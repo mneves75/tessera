@@ -68,6 +68,36 @@ check("a File outside a view is not listed") {
     ).views.allSatisfy(\.files.isEmpty)
 }
 
+check("oversized session data is refused") {
+    do {
+        _ = try readSession(session, maxBytes: 16)
+        return false
+    } catch SessionPreviewError.fileTooLarge {
+        return true
+    }
+}
+
+check("oversized session file is refused before loading") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("big.session")
+    try session.write(to: file)
+    do {
+        _ = try readSessionFile(at: file, maxBytes: 16)
+        return false
+    } catch SessionPreviewError.fileTooLarge {
+        return true
+    }
+}
+
+check("session preview caps File entries and shows a truncation notice") {
+    let text = try sessionPreviewText(session, maxFiles: 2)
+    return text.contains("Notepad++ session: 2 documents")
+        && text.contains("… truncated at 2 files")
+        && !text.contains("new 1")
+}
+
 check("the extension finds Tessera.app from Contents/Extensions") {
     containingApp(
         of: URL(fileURLWithPath: "/Applications/Tessera.app/Contents/Extensions/TesseraIntents.appex")

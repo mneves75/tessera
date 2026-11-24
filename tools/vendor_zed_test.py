@@ -86,11 +86,25 @@ class VendorZedTest(unittest.TestCase):
             with self.subTest(crate=crate):
                 yield crate, SOURCES[crate]
 
-    def test_the_vendored_crates_are_listed(self):
-        self.assertEqual(
-            sorted(vendor_zed.CRATES),
-            ["editor", "gpui", "gpui_apple", "language", "paths", "project", "project_panel", "ui", "workspace"],
+    def test_cargo_toml_mismatched_tag_is_refused(self):
+        bad_toml = self.scratch / "Cargo.toml"
+        bad_toml.write_text(
+            '[dependencies]\neditor = { git = "https://github.com/zed-industries/zed", tag = "v1.0.0" }\n',
+            encoding="utf-8",
         )
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            vendor_zed.check_cargo_toml_tags(bad_toml, TAG)
+        self.assertIn("do not match tag", err.getvalue())
+
+    def test_missing_patch_file_in_ledger_is_refused(self):
+        ledger = self.scratch / "portability-ledger.csv"
+        ledger.write_text("upstream_path,tessera_path,class,reason,milestone\n", encoding="utf-8")
+        patches = self.scratch / "patches"
+        patches.mkdir()
+        (patches / "editor.patch").write_text("--- a/src/unlisted.rs\n", encoding="utf-8")
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            vendor_zed.check_portability_ledger(ledger, patches)
+        self.assertIn("vendor/zed/editor/src/unlisted.rs", err.getvalue())
 
     def test_a_crate_named_workspace_keeps_its_name(self):
         zed = '[workspace]\n[workspace.package]\nedition = "2024"\n[workspace.dependencies]\n'

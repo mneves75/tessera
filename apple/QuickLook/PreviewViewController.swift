@@ -21,6 +21,6 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     }
 
     func preparePreviewOfFile(at url: URL) async throws {
-        textView.string = try sessionPreviewText(try Data(contentsOf: url))
+        textView.string = try sessionPreviewText(try readSessionFile(at: url))
     }
 }

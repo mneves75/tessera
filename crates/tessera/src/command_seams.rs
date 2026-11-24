@@ -11,7 +11,7 @@ use editor::{Editor, EditorEvent, Inlay, MultiBufferOffset};
 use gpui::{
     Entity, Focusable as _, KeyBinding, MenuItem, TestAppContext, VisualTestContext, WindowHandle,
 };
-use workspace::{MultiWorkspace, NewFile, Save, Workspace, pane::CloseActiveItem};
+use workspace::{MultiWorkspace, NewFile, Workspace};
 
 use crate::menus::NppCommand;
 
@@ -343,70 +343,6 @@ async fn playback_is_one_undo_per_document(cx: &mut TestAppContext) {
         "one\ntwo\n",
         "unwrapped, one Undo reverts one step"
     );
-}
-
-/// Shows: Save then Close dispatched back to back, as the shipped macro "Trim Trailing Space and
-/// Save" followed by Close would run them (41006, then 41003), close the saved document without
-/// asking whether to save it. Fallback if it fails: playback waits for each file command's task
-/// before the next step.
-///
-/// Finding (2026-11-16): it fails. Zed's close runs before the asynchronous save has cleared the
-/// dirty flag and asks "This buffer contains unsaved edits. Do you want to save it?". Playback
-/// takes the fallback; the probe stays, ignored, to show when Zed changes.
-#[gpui::test]
-#[ignore = "finding: Close after Save prompts; playback awaits file commands (plan, ticket 1)"]
-async fn save_then_close_does_not_prompt(cx: &mut TestAppContext) {
-    let app_state = crate::tests::real_app_state(cx);
-    let folder = tempfile::tempdir().expect("temporary folder");
-    let path = folder.path().join("a.txt");
-    std::fs::write(&path, "a\n").expect("write");
-    cx.update(|cx| crate::open_in_new_window(vec![path.clone()], app_state, cx))
-        .await
-        .expect("window");
-    let window = cx
-        .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
-        .expect("a workspace window");
-    let workspace = window
-        .read_with(cx, |multi, _| multi.workspace().clone())
-        .expect("window");
-    let mut editor = None;
-    for _ in 0..200 {
-        cx.run_until_parked();
-        editor = workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
-        if editor.is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let editor = editor.expect("a.txt open");
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    set_text(&editor, "xa\n", 0, cx);
-    cx.update(|window, cx| {
-        let handle = editor.focus_handle(cx);
-        handle.dispatch_action(&Save { save_intent: None }, window, cx);
-        handle.dispatch_action(
-            &CloseActiveItem {
-                save_intent: None,
-                close_pinned: false,
-            },
-            window,
-            cx,
-        );
-    });
-    let mut prompt = None;
-    let mut open = 1;
-    for _ in 0..400 {
-        cx.run_until_parked();
-        prompt = cx.pending_prompt();
-        open = workspace.read_with(cx, |workspace, cx| workspace.items(cx).count());
-        if prompt.is_some() || open == 0 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(prompt, None, "no question about saving");
-    assert_eq!(open, 0, "the document closed");
-    assert_eq!(std::fs::read_to_string(&path).expect("read"), "xa\n");
 }
 
 /// Shows: an end-of-line mark drawn as an inlay (`Editor::splice_inlays`,

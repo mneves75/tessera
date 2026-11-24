@@ -5,6 +5,9 @@
 
 import Foundation
 
+let maxSessionFileBytes = 64 * 1024 * 1024
+let maxSessionFiles = 10_000
+
 struct SessionFile {
     var fileName: String
     var lang: String
@@ -20,17 +23,25 @@ struct SessionView {
 struct SessionSummary {
     var activeView = 0
     var views = [SessionView(), SessionView()]
+    var truncated = false
 }
 
 enum SessionPreviewError: Error, Equatable {
     case notASession
+    case fileTooLarge
 }
 
 private final class SessionReader: NSObject, XMLParserDelegate {
     var summary = SessionSummary()
     private var path: [String] = []
     private var view: Int?
+    private let maxFiles: Int
+    private var totalFiles = 0
     var sawSession = false
+
+    init(maxFiles: Int = maxSessionFiles) {
+        self.maxFiles = maxFiles
+    }
 
     func parser(
         _ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
@@ -53,6 +64,11 @@ private final class SessionReader: NSObject, XMLParserDelegate {
         case (4, "File"):
             // Parameters.cpp: an entry without filename is skipped.
             guard let index = view, let fileName = attributes["filename"] else { break }
+            guard totalFiles < maxFiles else {
+                summary.truncated = true
+                break
+            }
+            totalFiles += 1
             summary.views[index].files.append(
                 SessionFile(
                     fileName: fileName,
@@ -73,19 +89,40 @@ private final class SessionReader: NSObject, XMLParserDelegate {
     }
 }
 
-/// Reads a session's bytes; anything that is not a Notepad++ session throws.
-func readSession(_ data: Data) throws -> SessionSummary {
+/// Reads at most `maxBytes` from `url`, refusing oversized files before loading them.
+func readSessionFile(at url: URL, maxBytes: Int = maxSessionFileBytes) throws -> Data {
+    if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > maxBytes {
+        throw SessionPreviewError.fileTooLarge
+    }
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+    if data.count > maxBytes {
+        throw SessionPreviewError.fileTooLarge
+    }
+    return data
+}
+
+/// Reads a session's bytes; anything that is not a Notepad++ session or exceeds bounds throws.
+func readSession(
+    _ data: Data, maxBytes: Int = maxSessionFileBytes, maxFiles: Int = maxSessionFiles
+) throws -> SessionSummary {
+    if data.count > maxBytes {
+        throw SessionPreviewError.fileTooLarge
+    }
     let parser = XMLParser(data: data)
     parser.shouldResolveExternalEntities = false
-    let reader = SessionReader()
+    let reader = SessionReader(maxFiles: maxFiles)
     parser.delegate = reader
     guard parser.parse(), reader.sawSession else { throw SessionPreviewError.notASession }
     return reader.summary
 }
 
 /// The preview: each view that holds files, its files in tab order, the active one marked.
-func sessionPreviewText(_ data: Data) throws -> String {
-    let summary = try readSession(data)
+func sessionPreviewText(
+    _ data: Data, maxBytes: Int = maxSessionFileBytes, maxFiles: Int = maxSessionFiles
+) throws -> String {
+    let summary = try readSession(data, maxBytes: maxBytes, maxFiles: maxFiles)
     let count = summary.views.reduce(0) { $0 + $1.files.count }
     var lines = ["Notepad++ session: \(count) document\(count == 1 ? "" : "s")"]
     for (index, view) in summary.views.enumerated() where !view.files.isEmpty {
@@ -99,6 +136,10 @@ func sessionPreviewText(_ data: Data) throws -> String {
             if file.backup { line += "  unsaved changes kept" }
             lines.append(line)
         }
+    }
+    if summary.truncated {
+        lines.append("")
+        lines.append("… truncated at \(maxFiles) files")
     }
     return lines.joined(separator: "\n") + "\n"
 }

@@ -25,11 +25,22 @@ pub(crate) enum Found {
     Other(String),
 }
 
+fn reject_translocated(tool: &Path) -> io::Result<()> {
+    if tool.to_string_lossy().contains("/AppTranslocation/") {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "move Tessera out of App Translocation before installing the command-line tool",
+        ));
+    }
+    Ok(())
+}
+
 /// The `tessera-cli` beside the running executable: `Contents/MacOS/tessera-cli` in the bundle.
 pub(crate) fn bundled_tool() -> io::Result<PathBuf> {
     let tool = std::env::current_exe()?
         .canonicalize()?
         .with_file_name("tessera-cli");
+    reject_translocated(&tool)?;
     if tool.is_file() {
         Ok(tool)
     } else {
@@ -66,6 +77,7 @@ pub(crate) fn inspect(at: &Path, tool: &Path) -> io::Result<Found> {
 /// inspected is kept and the link is refused; with it on, the entry itself (a file or a link,
 /// never what a link points to) is swapped for the link in one rename, which fails on a folder.
 pub(crate) fn link(at: &Path, tool: &Path, replace: bool) -> io::Result<()> {
+    reject_translocated(tool)?;
     if !replace {
         return std::os::unix::fs::symlink(tool, at);
     }
@@ -343,5 +355,17 @@ mod tests {
                     && action.name() == "tessera::InstallCommandLineTool")
         });
         assert!(found);
+    }
+
+    #[test]
+    fn app_translocation_target_is_refused() {
+        let folder = tempfile::tempdir().expect("folder");
+        let at = folder.path().join("tessera");
+        let translocated = Path::new(
+            "/private/var/folders/xx/yy/T/AppTranslocation/1234/d/Tessera.app/Contents/MacOS/tessera-cli",
+        );
+        let err = link(&at, translocated, false).expect_err("must refuse AppTranslocation");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(std::fs::symlink_metadata(&at).is_err());
     }
 }

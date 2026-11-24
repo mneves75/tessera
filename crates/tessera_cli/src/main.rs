@@ -10,7 +10,16 @@ use tessera_cli::{Launch, Parsed, Request, USAGE};
 const START_LIMIT: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(s) => args.push(s),
+            Err(bad) => {
+                eprintln!("tessera: non-UTF-8 argument: {}", bad.to_string_lossy());
+                return ExitCode::from(2);
+            }
+        }
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let (mut request, mut launch) = match tessera_cli::parse(&args, &cwd) {
         Ok(Parsed::Request(request, launch)) => (request, launch),
@@ -47,7 +56,7 @@ fn main() -> ExitCode {
             }
             for document in reply.documents {
                 let mark = if document.dirty { "*" } else { "" };
-                println!("{}{mark}", document.name);
+                println!("{}{mark}", tessera_cli::escape_list_name(&document.name));
             }
             if let (Request::Text { .. }, Some(text)) = (&request, reply.text) {
                 print!("{text}");
@@ -61,10 +70,20 @@ fn main() -> ExitCode {
     }
 }
 
-/// Starts the app as [`tessera_cli::start_command`] says, detached from this terminal.
+/// Starts the app as [`tessera_cli::checked_start_command`] says, detached from this terminal.
 fn start_app(launch: Launch) -> std::io::Result<()> {
-    let me = std::env::current_exe()?;
-    let mut command = tessera_cli::start_command(launch, &me, std::env::var_os("TESSERA_APP"));
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg.to_string_lossy().starts_with(tessera_cli::STARTUP_ARG))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to start Tessera from a startup invocation",
+        ));
+    }
+    let me = std::fs::canonicalize(std::env::current_exe()?)?;
+    let mut command =
+        tessera_cli::checked_start_command(launch, &me, std::env::var_os("TESSERA_APP"))?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

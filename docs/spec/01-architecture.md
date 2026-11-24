@@ -47,6 +47,7 @@ crates/npp_regex Notepad++'s Boost regex search, compiled unchanged against a st
 crates/uchardet  the uchardet copy Notepad++ vendors (ADR 0014 and portability ledger)
 crates/tessera_cli the agent CLI's protocol and the `tessera-cli` client (ADR 0021, MAC-CLI-1);
                  no Zed, no GPUI
+crates/shortcuts_text pure text operations for the App Intents extension over a C ABI; no Zed, no GPUI
 ```
 
 One build system: Cargo through rustup with Zed's toolchain pin; `build.sh` assembles the `.app`.
@@ -58,13 +59,14 @@ The pure crates build and test without Zed in seconds; the app crate takes about
   API; where Notepad++ behaves differently and the API cannot express it, the difference is a
   recorded deviation until a vendored patch is justified (ADR 0011). A patch is a vendored copy
   under `vendor/zed/<crate>` plus its `.patch`, rebuilt and checked by `tools/vendor_zed.py`
-  (ADR 0016, ADR 0018), with a row in `portability-ledger.csv`. Seven crates are vendored:
+  (ADR 0016, ADR 0018), with a row in `portability-ledger.csv`. Nine crates are vendored:
   `paths` (Zed's state under Tessera's folder), `language` (a reload never drops typed text),
   `project` (the buffer writer, and a git store that tracks no repository), `project_panel`
-  (Folder as Workspace moves, copies and creates nothing; `isFawSymlinkAllowed`), `ui` and
+  (Folder as Workspace moves, copies and creates nothing; `isFawSymlinkAllowed`), `gpui` and
+  `gpui_apple` (per-run font sizes and directional shaping), `ui` and
   `workspace` (tab tints, the tab bar's settings, the window title) and `editor` (link finder
   and bracket highlight off, the double-click and representation hooks, line-end marks, the wrap
-  symbol).
+  symbol, directional layout).
 - Notepad++ semantics live in `npp_core` with their `path:line` citations and tests, so they can
   be tested without a window and reused by the oracle (14-conformance).
 
@@ -144,10 +146,11 @@ calls run under the tests instead:
 | Save writer | `safe_save/src/lib.rs`, `sys.rs`: descriptors, stage, swap, ACLs, flags, creation date, volume capacity | `safe_save` `tests.rs` (`k2_*`, `k7_*`, `k9_*`, `k10_*`, `enc_save_1_*`) |
 | Bound walks | `safe_save/src/within.rs`: `mkdirat`, `symlinkat`, `renameat`, `unlinkat`, listings | `within.rs` `walks_never_follow_links_and_stay_in_their_roots`, `safe_save` tests |
 | Settings door | `safe_save/src/settings.rs`, `settings_checker.rs` | `settings_checker.rs` tests |
-| Plugin processes | `plugin_rpc/src/spawn.rs`, `client.rs`: `posix_spawn`, `waitpid`, `kill` | `plugin_rpc` `client/tests.rs` (`a_plugin_inherits_only_its_three_pipes`) |
+| Plugin processes | `plugin_rpc/src/spawn.rs`, `client.rs`: `posix_spawn`, `waitpid`, `kill`; `tessera/src/plugins/audit.rs` + `audit.c` | `plugin_rpc` `client/tests.rs` (`a_plugin_inherits_only_its_three_pipes`) |
 | pi | `pi_rpc/src/lib.rs`: extension folder by descriptor, `kill` | `pi_rpc` tests, `tests/isolation.rs` |
 | CLI socket | `tessera_cli/src/lib.rs`: `confstr`, `getpeereid`, `fstatat`, `unlinkat`, `umask` | `tessera_cli` tests (`a_request_round_trips_over_a_0600_socket`, `a_socket_folder_others_can_enter_or_a_linked_one_is_refused`, `a_folder_swapped_in_after_the_check_keeps_its_entry`) |
-| AppKit and Foundation | `tessera/src`: pasteboard, dates and locale, print view, Spotlight, quit event, `localtime_r` | `tessera` tests (`commands/binary.rs`, `commands/edit.rs`, `panels/clipboard_history.rs` `a_write_raises_the_change_count`) |
+| App Intents FFI | `shortcuts_text/src/lib.rs` (C ABI buffers), `tessera/src/shortcuts_host.rs` (callback bridge) | `shortcuts_text` unit tests, `tools/apple_tests.sh` |
+| AppKit and Foundation | `tessera/src`: pasteboard, dates and locale, print view, Spotlight, quit event, `localtime_r`, `services.rs`, `configurator/{color_panel,font_panel}.rs`, `commands/native_file_panel.rs`, `find_window.rs`, `app_position.rs`, `menus.rs`, `fs.rs` | `tessera` tests (`commands/binary.rs`, `commands/edit.rs`, `panels/clipboard_history.rs` `a_write_raises_the_change_count`) |
 | Test-only | `npp_core/tests/stall_memory.rs` (a counting `GlobalAlloc` over `System`) | itself |
 
 ## Commands

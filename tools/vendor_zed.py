@@ -19,6 +19,7 @@ usage: python3 -I tools/vendor_zed.py [--check]
   --check  build the trees elsewhere and exit 1 when a vendor/zed/<crate> differs from its own.
 """
 import argparse
+import csv
 import filecmp
 import json
 import os
@@ -56,6 +57,61 @@ def pinned_zed():
     if len(sources) != 1:
         fail(f"Cargo.lock names {len(sources)} Zed sources, expected one: {sorted(sources)}")
     return sources.pop()
+
+
+def check_cargo_toml_tags(cargo_toml_path, expected_tag):
+    """Verify every Zed git dependency in Cargo.toml uses `expected_tag`."""
+    data = tomllib.loads(cargo_toml_path.read_text(encoding="utf-8"))
+    deps = data.get("workspace", {}).get("dependencies", {}) or data.get("dependencies", {})
+    zed_tags = {
+        name: spec.get("tag")
+        for name, spec in deps.items()
+        if isinstance(spec, dict) and spec.get("git") == ZED_URL
+    }
+    bad = {name: tag for name, tag in zed_tags.items() if tag != expected_tag}
+    if bad:
+        fail(f"Cargo.toml Zed dependencies do not match tag {expected_tag}: {bad}")
+    if not zed_tags:
+        fail("Cargo.toml has no Zed git dependencies")
+
+
+def _expand_braces(text):
+    match = re.search(r"\{([^{}]+)\}", text)
+    if not match:
+        return [text]
+    out = []
+    for part in match.group(1).split(","):
+        out.extend(_expand_braces(text[: match.start()] + part.strip() + text[match.end() :]))
+    return out
+
+
+def check_portability_ledger(ledger_path, patches_dir):
+    """Verify every file modified by vendor/zed/*.patch has a row in portability-ledger.csv."""
+    covered = set()
+    with ledger_path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            for path in _expand_braces(row["tessera_path"]):
+                covered.add(path)
+            upstream = row["upstream_path"]
+            if upstream.startswith("zed:crates/"):
+                body = upstream.removeprefix("zed:crates/").split("@", 1)[0]
+                for path in _expand_braces(body):
+                    covered.add(f"vendor/zed/{path}")
+            if row["tessera_path"].startswith("vendor/zed/"):
+                crate = row["tessera_path"].split("/")[2]
+                for rel in re.findall(r"\bsrc/[A-Za-z0-9_/.-]+\.rs\b", row["reason"]):
+                    covered.add(f"vendor/zed/{crate}/{rel}")
+    missing = []
+    for patch in sorted(patches_dir.glob("*.patch")):
+        crate = patch.stem
+        for line in patch.read_text(encoding="utf-8").splitlines():
+            if line.startswith("--- a/"):
+                rel = line.removeprefix("--- a/")
+                full = f"vendor/zed/{crate}/{rel}"
+                if full not in covered:
+                    missing.append(full)
+    if missing:
+        fail(f"patched files missing from {ledger_path.name}: {missing}")
 
 
 def checkout(rev):
@@ -265,6 +321,9 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     tag, rev = pinned_zed()
+    if args.check:
+        check_cargo_toml_tags(ROOT / "Cargo.toml", tag)
+        check_portability_ledger(ROOT / "docs/spec/portability-ledger.csv", ROOT / "vendor/zed")
     zed_root = checkout(rev)
     with tempfile.TemporaryDirectory(prefix="vendor-zed-") as scratch:
         built = {}

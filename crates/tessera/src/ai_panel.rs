@@ -68,6 +68,21 @@ pub struct AiPanel {
     _quit: Subscription,
 }
 
+/// Maximum pending edit proposals queued for user review.
+const MAX_PROPOSALS: usize = 64;
+/// Maximum characters rendered for each old/new diff snippet in the panel.
+const MAX_DIFF_PREVIEW_CHARS: usize = 512;
+
+fn preview_snippet(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
 impl AiPanel {
     fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let instruction = cx.new(|cx| {
@@ -384,14 +399,20 @@ impl AiPanel {
             Outcome::Answer(text) => text,
             Outcome::Refuse(reason) => format!("Refused: {reason}"),
             Outcome::Propose(edit) => {
-                let buffer: &Entity<language::Buffer> = &buffers[edit.document];
-                self.proposals.push(crate::agent::Proposal {
-                    name: documents[edit.document].name.clone(),
-                    based_on: buffer.read(cx).snapshot(),
-                    buffer: buffer.downgrade(),
-                    edit,
-                });
-                "The proposal is shown to the user, who applies or rejects it.".into()
+                if self.proposals.len() >= MAX_PROPOSALS {
+                    format!(
+                        "Refused: at most {MAX_PROPOSALS} pending proposals may be queued at once."
+                    )
+                } else {
+                    let buffer: &Entity<language::Buffer> = &buffers[edit.document];
+                    self.proposals.push(crate::agent::Proposal {
+                        name: documents[edit.document].name.clone(),
+                        based_on: buffer.read(cx).snapshot(),
+                        buffer: buffer.downgrade(),
+                        edit,
+                    });
+                    "The proposal is shown to the user, who applies or rejects it.".into()
+                }
             }
         };
         if let Some(client) = &self.client
@@ -638,14 +659,20 @@ impl Render for AiPanel {
                             .size(LabelSize::Small),
                     )
                     .child(
-                        Label::new(format!("- {}", proposal.edit.old_text))
-                            .size(LabelSize::Small)
-                            .color(Color::Deleted),
+                        Label::new(format!(
+                            "- {}",
+                            preview_snippet(&proposal.edit.old_text, MAX_DIFF_PREVIEW_CHARS)
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Deleted),
                     )
                     .child(
-                        Label::new(format!("+ {}", proposal.edit.new_text))
-                            .size(LabelSize::Small)
-                            .color(Color::Created),
+                        Label::new(format!(
+                            "+ {}",
+                            preview_snippet(&proposal.edit.new_text, MAX_DIFF_PREVIEW_CHARS)
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Created),
                     )
                     .child(
                         h_flex()
@@ -998,5 +1025,14 @@ mod tests {
         let dirs = search_dirs(None, None, Path::new("/Users/u"));
         assert_eq!(dirs.first(), Some(&PathBuf::from("/Users/u/.bun/bin")));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+    }
+
+    #[test]
+    fn preview_snippet_caps_long_diff_text() {
+        assert_eq!(preview_snippet("short", 10), "short");
+        let long = "a".repeat(MAX_DIFF_PREVIEW_CHARS + 50);
+        let shown = preview_snippet(&long, MAX_DIFF_PREVIEW_CHARS);
+        assert_eq!(shown.chars().count(), MAX_DIFF_PREVIEW_CHARS + 1);
+        assert!(shown.ends_with('…'));
     }
 }
