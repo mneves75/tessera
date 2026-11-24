@@ -501,8 +501,6 @@ mod tests {
 
     #[gpui::test]
     fn shortcuts_xml_is_seeded_and_written_private_0600(cx: &mut gpui::TestAppContext) {
-        // SAFETY: `umask` takes no pointer.
-        unsafe { libc::umask(0o022) };
         let dir = tempfile::tempdir().expect("temp dir");
         let real = std::fs::canonicalize(dir.path()).expect("real");
         let root = Root::open(&real).expect("root");

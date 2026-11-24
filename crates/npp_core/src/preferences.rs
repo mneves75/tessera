@@ -14,8 +14,9 @@ pub enum Kind {
     Check { on: &'static str, off: &'static str },
     /// One radio button, or one item of a drop-down list: the field takes `value`.
     Radio { value: &'static str },
-    /// A number, stepped within `min..=max`.
-    Number { min: i64, max: i64 },
+    /// A number stepped in display units within `min..=max`, stored multiplied by `scale`
+    /// (e.g. `scale = 1000` for `snapshotBackupTiming`, shown in seconds and stored in ms).
+    Number { min: i64, max: i64, scale: i64 },
     /// A text box: the field takes what is typed, at most `max` characters (the `WM_GETTEXT`
     /// buffer less its NUL).
     Text { max: usize },
@@ -106,12 +107,24 @@ const fn number(
     min: i64,
     max: i64,
 ) -> Control {
+    number_scaled(id, label, entry, attr, min, max, 1)
+}
+
+const fn number_scaled(
+    id: u32,
+    label: &'static str,
+    entry: &'static str,
+    attr: Option<&'static str>,
+    min: i64,
+    max: i64,
+    scale: i64,
+) -> Control {
     Control {
         id,
         label,
         entry,
         attr,
-        kind: Kind::Number { min, max },
+        kind: Kind::Number { min, max, scale },
     }
 }
 
@@ -353,7 +366,7 @@ pub const PAGES: &[Page] = &[
                 "1",
             ),
             radio(6654, "Frame", SPV, Some("currentLineIndicator"), "2"),
-            number(0, "Frame width:", SPV, Some("currentLineFrameWidth"), 1, 6),
+            number(6655, "Width:", SPV, Some("currentLineFrameWidth"), 1, 6),
         ],
     ),
     // `preference.rc:157-158` (EDIT-SEL-2, EDIT-COLSEL-1).
@@ -428,13 +441,6 @@ pub const PAGES: &[Page] = &[
                 Some("isChangeHistoryEnabled"),
                 1,
             ),
-            bit(
-                6296,
-                "Show in the text",
-                SPV,
-                Some("isChangeHistoryEnabled"),
-                2,
-            ),
             check(
                 6213,
                 "Background mode",
@@ -451,10 +457,10 @@ pub const PAGES: &[Page] = &[
                 256,
             ),
             number(6233, "Border Width", SPV, Some("borderWidth"), 0, 30),
-            number(0, "Padding Left", SPV, Some("paddingLeft"), 0, 30),
-            number(0, "Padding Right", SPV, Some("paddingRight"), 0, 30),
+            number(6209, "Left", SPV, Some("paddingLeft"), 0, 30),
+            number(6210, "Right", SPV, Some("paddingRight"), 0, 30),
             number(
-                0,
+                6212,
                 "Distraction Free",
                 SPV,
                 Some("distractionFreeDivPart"),
@@ -739,27 +745,20 @@ pub const PAGES: &[Page] = &[
                 Some("printOption"),
                 "3",
             ),
-            number(0, "Left margin (mm):", "Print", Some("margeLeft"), 0, 100),
-            number(0, "Top margin (mm):", "Print", Some("margeTop"), 0, 100),
-            number(0, "Right margin (mm):", "Print", Some("margeRight"), 0, 100),
-            number(
-                0,
-                "Bottom margin (mm):",
-                "Print",
-                Some("margeBottom"),
-                0,
-                100,
-            ),
-            text(0, "Header Left:", "Print", Some("headerLeft"), 256),
-            text(0, "Header Middle:", "Print", Some("headerMiddle"), 256),
-            text(0, "Header Right:", "Print", Some("headerRight"), 256),
+            number(6612, "Left", "Print", Some("margeLeft"), 0, 100),
+            number(6613, "Top", "Print", Some("margeTop"), 0, 100),
+            number(6614, "Right", "Print", Some("margeRight"), 0, 100),
+            number(6615, "Bottom", "Print", Some("margeBottom"), 0, 100),
+            text(6709, "Left part", "Print", Some("headerLeft"), 256),
+            text(6710, "Middle part", "Print", Some("headerMiddle"), 256),
+            text(6711, "Right part", "Print", Some("headerRight"), 256),
             text(0, "Header Font:", "Print", Some("headerFontName"), 128),
             number(0, "Header Size:", "Print", Some("headerFontSize"), 0, 72),
             bit(6706, "Bold", "Print", Some("headerFontStyle"), 1),
             bit(6707, "Italic", "Print", Some("headerFontStyle"), 2),
-            text(0, "Footer Left:", "Print", Some("footerLeft"), 256),
-            text(0, "Footer Middle:", "Print", Some("footerMiddle"), 256),
-            text(0, "Footer Right:", "Print", Some("footerRight"), 256),
+            text(6720, "Left part", "Print", Some("footerLeft"), 256),
+            text(6721, "Middle part", "Print", Some("footerMiddle"), 256),
+            text(6722, "Right part", "Print", Some("footerRight"), 256),
             text(0, "Footer Font:", "Print", Some("footerFontName"), 128),
             number(0, "Footer Size:", "Print", Some("footerFontSize"), 0, 72),
             bit(6717, "Bold", "Print", Some("footerFontStyle"), 1),
@@ -857,13 +856,14 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
-            number(
+            number_scaled(
                 6819,
-                "Trigger backup on modification in every (ms):",
+                "Trigger backup on modification in every",
                 "Backup",
                 Some("snapshotBackupTiming"),
-                1000,
-                3_600_000,
+                1,
+                3_600,
+                1_000,
             ),
             check(
                 6309,
@@ -892,7 +892,7 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
-            text(0, "Directory:", "Backup", Some("dir"), 259),
+            text(6803, "Directory:", "Backup", Some("dir"), 259),
         ],
     ),
     // `preference.rc:485-502`. The check turns typing's list off (0) or on as both (3).
@@ -1402,6 +1402,9 @@ fn reason(key: &str, id: u32) -> &'static str {
         }
         ("DarkMode", _) => config::effect("DarkMode", None),
         ("MarginsBorderEdge", 6235) => "Clear the Vertical Edge Columns field to disable the edge.",
+        ("MarginsBorderEdge", 6296) => {
+            "Not performed yet: Change History is shown in the margin only (02-formats/config.md)."
+        }
         ("NewDoc", 6406) => {
             "Not offered: on the UTF-8 code page ANSI reads as UTF-8 with BOM (Parameters.cpp:6540-6547)."
         }
@@ -1487,7 +1490,8 @@ pub fn typed(control: &Control, text: &str) -> String {
     }
 }
 
-/// What a box shows for the field's `value`: a [`Kind::Char`] box its character.
+/// What a box or number control shows for the field's `value`: a [`Kind::Char`] box shows its
+/// character, and a scaled [`Kind::Number`] shows display units.
 pub fn shown(control: &Control, value: &str) -> String {
     match control.kind {
         Kind::Char => value
@@ -1497,6 +1501,10 @@ pub fn shown(control: &Control, value: &str) -> String {
             .filter(|&b| b != 0)
             .map(|b| char::from(b).to_string())
             .unwrap_or_default(),
+        Kind::Number { min, max, scale } if scale > 1 => {
+            let raw: i64 = value.trim().parse().unwrap_or(min * scale);
+            (raw / scale).clamp(min, max).to_string()
+        }
         _ => value.to_owned(),
     }
 }
@@ -1538,9 +1546,9 @@ pub fn clicked(control: &Control, value: &str, step: i64) -> String {
     match control.kind {
         Kind::Check { on, off } => if is_set(control, value) { off } else { on }.to_owned(),
         Kind::Radio { value } => value.to_owned(),
-        Kind::Number { min, max } => {
-            let now: i64 = value.parse().unwrap_or(min);
-            (now + step).clamp(min, max).to_string()
+        Kind::Number { min, max, scale } => {
+            let now: i64 = value.trim().parse().unwrap_or(min * scale) / scale;
+            ((now + step).clamp(min, max) * scale).to_string()
         }
         Kind::Text { .. } | Kind::Char => value.to_owned(),
         Kind::Custom { default } => {
@@ -1832,20 +1840,5 @@ mod tests {
             .find(|c| c.id == 6277)
             .expect("the URL box");
         assert_eq!(typed(custom, &"x".repeat(300)).len(), 259);
-    }
-
-    #[test]
-    fn bit_controls_toggle_individual_bits() {
-        let mbe = PAGES
-            .iter()
-            .find(|p| p.key == "MarginsBorderEdge")
-            .expect("page");
-        let margin = mbe.controls.iter().find(|c| c.id == 6223).expect("margin");
-        let text = mbe.controls.iter().find(|c| c.id == 6296).expect("text");
-        assert!(is_set(margin, "1") && !is_set(text, "1"));
-        assert_eq!(clicked(text, "1", 0), "3");
-        assert!(is_set(margin, "3") && is_set(text, "3"));
-        assert_eq!(clicked(margin, "3", 0), "2");
-        assert!(!is_set(margin, "2") && is_set(text, "2"));
     }
 }

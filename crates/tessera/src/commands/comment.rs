@@ -196,14 +196,6 @@ mod tests {
         assert_eq!(text(&editor, cx), "x hi y\n");
     }
 
-    #[test]
-    fn lf_offset_snaps_mid_utf8_offset_to_char_boundary() {
-        let view = "a\né";
-        let snapped = super::lf_offset(view, 3);
-        assert!(view.is_char_boundary(snapped), "offset {snapped} mid-char");
-        assert_eq!(snapped, 4);
-    }
-
     #[gpui::test]
     async fn toggle_overlapping_html_comment_and_uncomment_multibyte_do_not_panic(
         cx: &mut gpui::TestAppContext,

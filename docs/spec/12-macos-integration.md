@@ -104,7 +104,8 @@ below, where the user picks.
   and it is removed with `unlinkat` on that descriptor; anything else is refused and named. Replies leave the UI thread, at most 8 at
   once (the next client is dropped unanswered), and a client that reads nothing for 5 s is dropped.
 - Commands: `open <files>`, `list`, `goto <line> [col]`, `run <IDM_* name or id>`, `text <file>`,
-  `wait <files>`. Bare files mean `open`. `text` reads an open document's buffer, its breaks as
+  `wait <files>`. Bare files mean `open`. `list` escapes control and format characters so terminal
+  output cannot be spoofed by filenames. `text` reads an open document's buffer, its breaks as
   their own bytes, never the disk, and refuses a file that is not open; a name that is no file on
   disk reaches the untitled tab of that name (`tessera text "new 2"`), and a real file of that name
   wins (`text_reaches_an_untitled_document_by_its_name`). `run` goes through the
@@ -165,7 +166,8 @@ below, where the user picks.
   also offers it at first run, which Tessera does not): a save panel suggests `tessera` in `~/.local/bin` or `~/bin` when
   there is one, else the home folder, and the link goes only where the user picks; Tessera never
   picks a system folder itself. It points at the `tessera-cli` beside the running executable,
-  resolved through links. A link already there to that tool is left as it is. A file, or a
+  resolved through links, and refuses to install a symlink pointing into `/AppTranslocation/`.
+  A link already there to that tool is left as it is. A file, or a
   link to one, is replaced without a second question: the save panel already asked whether to
   replace it. A link to nothing, which the panel does not see, is named ("a link to …") and
   asked about, "Cancel" first, then "Replace". Replacing swaps the entry itself, never what a
@@ -208,9 +210,13 @@ below, where the user picks.
 - `agent::decide` answers each call. Refused: every call with the mode off; a document named by a
   path or by an id no open document has; any tool Tessera did not define (a built-in that starts
   anyway stops the request).
-- A proposal shows as old and new text with Apply and Reject. Apply is one undo step through
+- At most 64 pending proposals may be queued at once. Each proposal shows as old and new text
+  with Apply and Reject; proposals longer than 512 characters on either side require expanding
+  a scrollable full diff before Apply is offered. Apply is one undo step through
   `Documents::apply_view_edits` on the snapshot the proposal was made on, so a document changed
   since, or an edit whose range is not the proposed text, is refused.
+- Quick Look `.session` previews cap input at 64 MiB and 10,000 `<File>` entries; session
+  snapshot payloads are capped at 256 MiB, and `config.xml`/`shortcuts.xml` are written 0600.
 - Tests: `agent::tests` (the negative control), `pi_rpc` (agent flags, tool calls answered, the
   environment kept, an aliased login refused and kept, an existing agent folder made 0700), `pi_rpc/tests/isolation.rs` (the real pi, started by `Client::spawn`, does not
   load an extension in the inherited agent folder that registers `tessera_read_document`, a plain

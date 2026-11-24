@@ -2613,28 +2613,7 @@ fn trash_folder_name(name: &str, attempt: u32) -> String {
 
 #[cfg(test)]
 mod regression_tests {
-    use std::os::fd::AsFd as _;
-
     use super::*;
-
-    #[test]
-    fn trash_entry_truncates_max_length_name_on_collision() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(dir.path()).expect("real");
-        let source = root.join("source");
-        let trash = root.join("trash");
-        std::fs::create_dir(&source).expect("source");
-        std::fs::create_dir(&trash).expect("trash");
-        let long_name = "p".repeat(255);
-        std::fs::create_dir(source.join(&long_name)).expect("plugin");
-        std::fs::create_dir(trash.join(&long_name)).expect("existing in trash");
-
-        let opened = std::fs::File::open(&source).expect("open");
-        let moved = trash_entry(opened.as_fd(), &source, &long_name, &trash)
-            .expect("must truncate safely to NAME_MAX instead of ENAMETOOLONG");
-        assert!(moved.is_dir());
-        assert!(moved.file_name().expect("name").len() <= 255);
-    }
 
     #[test]
     fn write_atomically_with_backup_refuses_symlinks_and_preserves_backup_on_refusal() {

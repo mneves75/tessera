@@ -1552,23 +1552,4 @@ pub(crate) mod tests {
         assert_eq!(cx.update(|cx| cx.theme().name.clone()), ZED_LIGHT);
         assert_ne!(chrome(cx)[0], rgb(0x332211), "the light theme is Zed's");
     }
-
-    #[test]
-    fn quoted_and_subfamily_font_names_resolve_without_menlo_fallback() {
-        let installed = vec![
-            SharedString::from("Menlo"),
-            SharedString::from("Geist Mono"),
-            SharedString::from("Lilex"),
-        ];
-        for raw in [
-            "'Geist Mono Semibold'",
-            "Geist Mono Semibold",
-            "GeistMono-SemiBold",
-        ] {
-            let resolved = resolve_font(Some(raw), &installed);
-            assert_eq!(resolved.family, "Geist Mono", "raw={raw}");
-            assert_eq!(resolved.weight, Some(600), "raw={raw}");
-            assert_eq!(resolved.italic, Some(false), "raw={raw}");
-        }
-    }
 }

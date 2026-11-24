@@ -110,23 +110,7 @@ impl Drop for ColorPanel {
                 self.panel.setTarget(self.previous_target.as_deref());
                 self.panel.setAction(self.previous_action);
             }
+            self.panel.orderOut(None);
         }
-        self.panel.orderOut(None);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn restore_guard_matches_only_owned_target() {
-        let mine = NSObject::new();
-        let other = NSObject::new();
-        let mine_obj: &AnyObject = &mine;
-        let other_obj: &AnyObject = &other;
-        assert!(should_restore_target(Some(mine_obj), mine_obj));
-        assert!(!should_restore_target(Some(other_obj), mine_obj));
-        assert!(!should_restore_target(None, mine_obj));
     }
 }

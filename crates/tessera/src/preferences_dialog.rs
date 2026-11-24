@@ -363,7 +363,7 @@ impl Render for PreferencesDialog {
                         .child(Button::new(("less", control_index), "-").on_click(
                             cx.listener(move |this, _, _, cx| this.click(control, -1, cx)),
                         ))
-                        .child(Label::new(value))
+                        .child(Label::new(preferences::shown(control, &value)))
                         .child(Button::new(("more", control_index), "+").on_click(
                             cx.listener(move |this, _, _, cx| this.click(control, 1, cx)),
                         ))
@@ -814,19 +814,35 @@ mod tests {
             dialog.click(large_enabled, 0, cx);
         });
 
-        // Margins/Border/Edge: toggle Change History "Show in the text" bit (1 -> 3).
+        // Margins/Border/Edge: toggle Change History "Show in the margin" bit (1 -> 0).
         let mbe_idx = PAGES
             .iter()
             .position(|page| page.key == "MarginsBorderEdge")
             .expect("MarginsBorderEdge");
-        let ch_text = PAGES[mbe_idx]
+        let ch_margin = PAGES[mbe_idx]
             .controls
             .iter()
-            .find(|c| c.id == 6296)
-            .expect("6296");
+            .find(|c| c.id == 6223)
+            .expect("6223");
         dialog.update(cx, |dialog, cx| {
             dialog.select_page(mbe_idx, cx);
-            dialog.click(ch_text, 0, cx);
+            dialog.click(ch_margin, 0, cx);
+        });
+
+        // Backup: snapshotBackupTiming displays seconds and stores ms (+1s: 7000 -> 8000).
+        let backup_idx = PAGES
+            .iter()
+            .position(|page| page.key == "Backup")
+            .expect("Backup");
+        let timing = PAGES[backup_idx]
+            .controls
+            .iter()
+            .find(|c| c.id == 6819)
+            .expect("6819");
+        assert_eq!(preferences::shown(timing, "7000"), "7");
+        dialog.update(cx, |dialog, cx| {
+            dialog.select_page(backup_idx, cx);
+            dialog.click(timing, 1, cx);
         });
 
         // Cloud & Link: type custom URI schemes and verify live apply + config.xml write.
@@ -861,7 +877,11 @@ mod tests {
             );
             assert_eq!(
                 config.value("ScintillaPrimaryView", Some("isChangeHistoryEnabled")),
-                Some("3")
+                Some("0")
+            );
+            assert_eq!(
+                config.value("Backup", Some("snapshotBackupTiming")),
+                Some("8000")
             );
             assert_eq!(
                 config.value("uriCustomizedSchemes", None),

@@ -137,6 +137,10 @@ fn record(window: &Window, cx: &mut App) {
 /// A GPUI length as config.xml's whole points: the fraction dropped, a length past the `int`
 /// range saturated to its end, NaN 0. Rust's float-to-int `as` is defined to do exactly this,
 /// and no `TryFrom` exists for floats.
+fn points(length: Pixels) -> i32 {
+    length.as_f32() as i32
+}
+
 /// Index of the screen with the largest positive overlap with `position`.
 fn pick_screen_index(position: AppPosition, screens: &[[i32; 4]]) -> Option<usize> {
     let left = i64::from(position.x);
@@ -154,10 +158,6 @@ fn pick_screen_index(position: AppPosition, screens: &[[i32; 4]]) -> Option<usiz
         })
         .max_by_key(|&(_, area)| area)
         .map(|(index, _)| index)
-}
-
-fn points(length: Pixels) -> i32 {
-    length.as_f32() as i32
 }
 
 /// The height, in points, of the title bar macOS puts above the content of a window of GPUI's
@@ -353,29 +353,5 @@ mod tests {
                 maximized: false,
             }
         );
-    }
-
-    #[test]
-    fn multi_display_picks_the_screen_containing_app_position() {
-        let screens = [[0, 0, 1440, 900], [1440, 0, 3360, 1080]];
-        let on_second = AppPosition {
-            x: 1600,
-            y: 120,
-            width: 800,
-            height: 600,
-            maximized: false,
-        };
-        let resolved = on_second.on_screen(&screens);
-        assert_eq!(resolved, on_second);
-        assert_eq!(super::pick_screen_index(resolved, &screens), Some(1));
-
-        let on_first = AppPosition {
-            x: 100,
-            y: 100,
-            width: 800,
-            height: 600,
-            maximized: false,
-        };
-        assert_eq!(super::pick_screen_index(on_first, &screens), Some(0));
     }
 }

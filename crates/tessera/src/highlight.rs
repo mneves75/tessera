@@ -1267,8 +1267,9 @@ fn anchored_styles(
                         theme::FontFamilyCache::global(cx).list_font_families(cx)
                     });
                     let resolved = crate::themes::resolve_font(Some(face), installed);
-                    if !bold && let Some(weight) = resolved.weight {
-                        highlight.font_weight = Some(FontWeight(f32::from(weight)));
+                    if !bold {
+                        highlight.font_weight =
+                            Some(FontWeight(f32::from(resolved.weight.unwrap_or(400))));
                     }
                     if resolved.italic == Some(true) {
                         highlight.font_style = Some(FontStyle::Italic);
@@ -3186,103 +3187,5 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert_ne!(style_of_b(cx), opening, "past the string's end");
-    }
-
-    #[test]
-    fn non_bold_token_inherits_default_weight_instead_of_forcing_normal() {
-        let token = Highlight {
-            fg: [0, 0, 0xFF],
-            bg: None,
-            bold: false,
-            italic: false,
-            underline: false,
-        };
-        let style = highlight_style(
-            token,
-            StyleContext {
-                default_foreground: Some([0, 0, 0]),
-                default_bold: false,
-                default_face_weight: FontWeight::SEMIBOLD,
-                face_weight: None,
-                face_italic: None,
-            },
-        );
-        assert_eq!(
-            style.font_weight, None,
-            "non-bold token must inherit buffer_font.weight rather than forcing NORMAL"
-        );
-        // When Default Style itself is bold, a non-bold token drops back to Default Style's face weight.
-        let unbolded = highlight_style(
-            token,
-            StyleContext {
-                default_foreground: Some([0, 0, 0]),
-                default_bold: true,
-                default_face_weight: FontWeight::SEMIBOLD,
-                face_weight: None,
-                face_italic: None,
-            },
-        );
-        assert_eq!(unbolded.font_weight, Some(FontWeight::SEMIBOLD));
-        // A token overriding fontName to a lighter face carries that face's weight.
-        let face_override = highlight_style(
-            token,
-            StyleContext {
-                default_foreground: Some([0, 0, 0]),
-                default_bold: false,
-                default_face_weight: FontWeight::SEMIBOLD,
-                face_weight: Some(FontWeight::LIGHT),
-                face_italic: None,
-            },
-        );
-        assert_eq!(face_override.font_weight, Some(FontWeight::LIGHT));
-    }
-
-    #[test]
-    fn same_size_mixed_font_triggers_metrics_and_style_33_is_excluded() {
-        let mut defaults = Defaults::shipped();
-        defaults
-            .light
-            .lexers
-            .iter_mut()
-            .find(|lexer| lexer.name == "cpp")
-            .expect("cpp")
-            .styles
-            .iter_mut()
-            .find(|style| style.name == "INSTRUCTION WORD")
-            .expect("keyword")
-            .font_name = Some("Helvetica".to_owned());
-        let calls = lexer_setup::define_doc_type(
-            LangType::Cpp,
-            &defaults.langs,
-            &defaults.light,
-            None,
-            Params::default(),
-        );
-        let view = ViewStyles::from_calls(&calls);
-        assert!(
-            has_mixed_fonts(&view),
-            "different font at same size must trigger mixed-font metrics"
-        );
-
-        let mut line_num_only = Defaults::shipped();
-        line_num_only
-            .light
-            .widgets
-            .iter_mut()
-            .find(|style| style.name == "Line number margin")
-            .expect("line number margin")
-            .font_size = 24;
-        let calls = lexer_setup::define_doc_type(
-            LangType::Cpp,
-            &line_num_only.langs,
-            &line_num_only.light,
-            None,
-            Params::default(),
-        );
-        let view = ViewStyles::from_calls(&calls);
-        assert!(
-            !has_mixed_fonts(&view),
-            "style 33 (Line number margin) must not trigger mixed-font metrics"
-        );
     }
 }

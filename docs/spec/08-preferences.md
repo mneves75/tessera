@@ -32,20 +32,28 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   fold margin style, line-number display/width, bookmark margin, change-history margin/text bits,
   vertical edge columns/background mode, border width, padding, and distraction-free divisor;
   New Document's format, encoding, startup document, and first-line tab name; Default Directory's
-  open/save directory mode, custom path, and folder-drop behavior; Recent Files History; Language's
-  compact menu and SQL backslash escape; Indentation's size, tab/spaces, auto-indent, and
-  backspace unindent; Highlighting's Mark All, Smart Highlighting, and Tag Matching; Print's
-  line numbers, formfeed, color options, margins, and header/footer parts/fonts; Searching;
-  Backup's snapshot mode, timing, session remember/absent entries, backup on save, and custom
-  directory; Auto-Completion's enable, kind, "From", ignore numbers, brief list, TAB/ENTER, hints,
-  and auto-insert pairs; Multi-Instance & Date's instance mode, date order/custom format, and
-  panel keep flags; Delimiter; Performance's large-file restriction and per-feature flags; Cloud &
-  Link's clickable link mode and URI schemes; Search Engine's five choices and URL box; and
-  MISC.'s encoding autodetect, document switcher, MRU, sounds, document peeker, short title bar,
-  Save All confirm, and FAW symlinks. A change writes `config.xml` and applies at once, as each
-  sub-dialog applies its control when it changes; text boxes write on `EN_CHANGE` within their
-  character limit. Deviation: Search Engine's custom URL box is editable whatever the choice;
-  Notepad++ disables it unless the custom choice is picked.
+  (`preference.rc:48-156`, `:157-158`, `:222-271`, `:291-502`, `:505-650`): General's
+  localization, tab/status bar, and panel toggles; Toolbar's hide, size and dark-mode icon sets;
+  Tab Bar's layout and behaviour; Editing's caret, line wrap, current-line indicator/width,
+  virtual-space/scroll flags, and smooth-font note; Editing 2's multi-editing; Dark Mode's
+  appearance; Margins/Border/Edge's fold margin, line-number margin/width, bookmark margin,
+  Change History margin (`isChangeHistoryEnabled` bit 1; bit 2 in-text stays disabled), vertical
+  edge background/columns, border width, padding, and distraction-free width; New Document's
+  format, encoding, language and empty-file open; Default Directory's open/save directory mode,
+  custom path, and folder-drop behavior; Recent Files History; Language's compact menu and SQL
+  backslash escape; Indentation's size, tab/spaces, auto-indent, and backspace unindent;
+  Highlighting's Mark All, Smart Highlighting, and Tag Matching; Print's line numbers, formfeed,
+  color options, margins, and header/footer parts/fonts; Searching; Backup's snapshot mode, timing
+  (shown in seconds, stored in milliseconds), session remember/absent entries, backup on save, and
+  custom directory; Auto-Completion's enable, kind, "From", ignore numbers, brief list, TAB/ENTER,
+  hints, and auto-insert pairs; Multi-Instance & Date's instance mode, date order/custom format,
+  and panel keep flags; Delimiter; Performance's large-file restriction and per-feature flags;
+  Cloud & Link's clickable link mode and URI schemes; Search Engine's five choices and URL box;
+  and MISC.'s encoding autodetect, document switcher, MRU, sounds, document peeker, short title
+  bar, Save All confirm, and FAW symlinks. A change writes `config.xml` (0600 private) and applies
+  at once, as each sub-dialog applies its control when it changes; text boxes write on `EN_CHANGE`
+  within their character limit. Deviation: Search Engine's custom URL box is editable whatever the
+  choice; Notepad++ disables it unless the custom choice is picked.
 - **Appearance.** Dark Mode offers Light mode, Dark mode and Follow macOS
   (`preference.rc:183-185`, `preferenceDlg.cpp:2709-2736`). A choice writes
   `DarkMode enable` and `enableWindowsMode` together, then applies the resulting
@@ -64,9 +72,9 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   page the `IDD_*STATIC*` texts, whose ids other pages reuse), any other control disabled with a
   tooltip saying why. Each control has its own reason (`npp_core::preferences::reason`): its
   field's effect where that says why (02-formats/config.md, `config::effect`), else a written
-  one: Windows only (touchpad workaround, ClearType, file associations, sounds), no macOS
-  counterpart (menu bar, tray, document switcher), Zed draws it its own way (fold
-  markers, invisible characters, gutter widths), or not performed yet and what stands instead.
+  one: Windows only (touchpad workaround, ClearType, file associations), no macOS counterpart
+  (menu bar, tray), Zed draws it its own way (fold markers, invisible characters, gutter widths),
+  or not performed yet and what stands instead (such as Change History in-text).
   The auto-updater and its two checks (`IDC_AUTOUPDATE_STATIC`, `preference_rc.h:293`) say Tessera
   has no updater and reaches no network. A drop-down's own entries (`<ComboBox>`) are not
   listed. Test: `every_disabled_control_has_its_own_reason` (no row may carry the unreasoned

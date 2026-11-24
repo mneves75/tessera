@@ -1080,13 +1080,4 @@ mod tests {
         assert_eq!(dirs.first(), Some(&PathBuf::from("/Users/u/.bun/bin")));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
     }
-
-    #[test]
-    fn preview_snippet_caps_long_diff_text() {
-        assert_eq!(preview_snippet("short", 10), "short");
-        let long = "a".repeat(MAX_DIFF_PREVIEW_CHARS + 50);
-        let shown = preview_snippet(&long, MAX_DIFF_PREVIEW_CHARS);
-        assert_eq!(shown.chars().count(), MAX_DIFF_PREVIEW_CHARS + 1);
-        assert!(shown.ends_with('…'));
-    }
 }

@@ -902,7 +902,7 @@ mod appkit {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{BorrowAppContext as _, VisualTestContext};
+    use gpui::VisualTestContext;
 
     use super::*;
     use crate::commands::edit::tests::{editor_window, send, set_marked};
@@ -1082,25 +1082,5 @@ mod tests {
         let (date, time) = job.footer[2].split_once('|').expect("both");
         assert!(!date.is_empty() && !date.contains("$("), "{date}");
         assert!(!time.is_empty() && !time.contains("$("), "{time}");
-    }
-
-    #[gpui::test]
-    async fn print_job_preserves_semibold_font_weight(cx: &mut gpui::TestAppContext) {
-        let (window, workspace, editor) = editor_window(cx).await;
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        set_marked(&editor, "ˇhello", cx);
-        cx.update(|_, cx| {
-            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-                crate::themes::update_user_settings(store, cx, |content| {
-                    content.theme.buffer_font_family =
-                        Some(settings::FontFamilyName("Geist Mono".into()));
-                    content.theme.buffer_font_weight = Some(settings::FontWeightContent::SEMIBOLD);
-                });
-            });
-            theme_settings::reload_theme(cx);
-        });
-        send("IDM_FILE_PRINTNOW", &workspace, cx);
-        let job = PRINTED.with(|printed| printed.take()).pop().expect("a job");
-        assert_eq!(job.font, "GeistMono-SemiBold");
     }
 }

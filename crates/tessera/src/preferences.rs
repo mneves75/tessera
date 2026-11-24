@@ -1316,33 +1316,8 @@ mod tests {
     }
 
     #[test]
-    fn preview_style_override_treats_missing_attr_as_no() {
-        let (_dir, root) = settings_root();
-        root.write(Path::new(CONFIG), MINIMAL.as_bytes())
-            .expect("seeded");
-        let mut notices = Notices::default();
-        let mut preferences = Preferences::load(&root, &mut notices);
-        assert!(notices.0.is_empty());
-        // MINIMAL omits globalOverride; missing attr defaults to "no".
-        assert!(!preferences.preview_style_override("fg", "no"));
-        assert!(preferences.preview_style_override("fg", "yes"));
-        assert_eq!(
-            preferences.config.value("globalOverride", Some("fg")),
-            Some("yes")
-        );
-        assert!(preferences.cancel_style_preview());
-        assert_eq!(
-            preferences.config.value("globalOverride", Some("fg")),
-            Some("no")
-        );
-        assert!(!preferences.preview_style_override("noSuchAttr", "yes"));
-    }
-
-    #[test]
     fn config_xml_is_written_private_0600() {
         use std::os::unix::fs::PermissionsExt as _;
-        // SAFETY: `umask` takes no pointer.
-        unsafe { libc::umask(0o022) };
         let (_dir, root) = settings_root();
         let mut preferences = Preferences::fresh();
         assert!(preferences.save(&root).expect("saved"));

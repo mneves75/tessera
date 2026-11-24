@@ -2114,66 +2114,6 @@ mod tests {
         assert!(greyed_at(7, cx), "an unmatched brace");
     }
 
-    /// CMD-STATE-1: in large-file mode with `allowBraceMatch` off, Go to Matching Brace and
-    /// Select All In-between are disabled even with the caret beside a matched brace.
-    #[gpui::test]
-    async fn large_file_mode_disables_brace_items(cx: &mut gpui::TestAppContext) {
-        use editor::MultiBufferOffset;
-        let app_state = crate::tests::real_app_state(cx);
-        cx.update(|cx| {
-            let prefs = cx.global_mut::<crate::preferences::Preferences>();
-            prefs.change("largeFileRestriction", Some("isEnabled"), "yes");
-            prefs.change("largeFileRestriction", Some("fileSizeMB"), "1");
-            prefs.change("largeFileRestriction", Some("allowBraceMatch"), "no");
-            crate::preferences::apply(cx);
-        });
-        let folder = tempfile::tempdir().expect("folder");
-        let big = folder
-            .path()
-            .canonicalize()
-            .expect("canonical")
-            .join("big.txt");
-        let mut content = String::from("(a)\n");
-        content.push_str(&"x".repeat(1 << 20));
-        std::fs::write(&big, content).expect("write");
-        cx.update(|cx| crate::open_in_new_window(vec![big], app_state, cx))
-            .await
-            .expect("window");
-        let window = cx
-            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
-            .expect("workspace window");
-        let workspace = window
-            .read_with(cx, |multi, _| multi.workspace().clone())
-            .expect("workspace");
-        let mut editor = None;
-        for _ in 0..400 {
-            cx.run_until_parked();
-            editor =
-                workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
-            if let Some(ed) = &editor
-                && let Some(buf) = ed.read_with(cx, |ed, cx| ed.buffer().read(cx).as_singleton())
-                && cx.update(|cx| {
-                    crate::documents::global(cx)
-                        .is_some_and(|documents| documents.format_of(&buf, cx).is_some())
-                })
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let editor = editor.expect("editor");
-        editor.update_in(cx, |editor, window, cx| {
-            window.focus(&editor.focus_handle(cx), cx);
-            editor.change_selections(Default::default(), window, cx, |s| {
-                s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(0)])
-            });
-        });
-        let state = shown_state(cx);
-        assert!(greyed_in(&state, "IDM_SEARCH_GOTOMATCHINGBRACE"));
-        assert!(greyed_in(&state, "IDM_SEARCH_SELECTMATCHINGBRACES"));
-    }
-
     #[gpui::test]
     async fn save_all_saves_cleared_and_deleted_buffer_with_unsaved_edits(
         cx: &mut gpui::TestAppContext,

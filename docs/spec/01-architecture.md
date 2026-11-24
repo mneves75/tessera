@@ -150,7 +150,7 @@ calls run under the tests instead:
 | pi | `pi_rpc/src/lib.rs`: extension folder by descriptor, `kill` | `pi_rpc` tests, `tests/isolation.rs` |
 | CLI socket | `tessera_cli/src/lib.rs`: `confstr`, `getpeereid`, `fstatat`, `unlinkat`, `umask` | `tessera_cli` tests (`a_request_round_trips_over_a_0600_socket`, `a_socket_folder_others_can_enter_or_a_linked_one_is_refused`, `a_folder_swapped_in_after_the_check_keeps_its_entry`) |
 | App Intents FFI | `shortcuts_text/src/lib.rs` (C ABI buffers), `tessera/src/shortcuts_host.rs` (callback bridge) | `shortcuts_text` unit tests, `tools/apple_tests.sh` |
-| AppKit and Foundation | `tessera/src`: pasteboard, dates and locale, print view, Spotlight, quit event, `localtime_r`, `services.rs`, `configurator/{color_panel,font_panel}.rs`, `commands/native_file_panel.rs`, `find_window.rs`, `app_position.rs`, `menus.rs`, `fs.rs` | `tessera` tests (`commands/binary.rs`, `commands/edit.rs`, `panels/clipboard_history.rs` `a_write_raises_the_change_count`) |
+| AppKit, CoreText and Foundation | `tessera/src`: pasteboard, dates and locale, print view, Spotlight, quit event, `localtime_r`, `services.rs`, `themes.rs` (CoreText/CF face & trait catalog), `configurator/{color_panel,font_panel}.rs`, `commands/native_file_panel.rs`, `find_window.rs`, `app_position.rs`, `menus.rs`, `fs.rs` | `tessera` tests (`commands/binary.rs`, `commands/edit.rs`, `panels/clipboard_history.rs` `a_write_raises_the_change_count`, `npp_core::theme::tests`) |
 | Test-only | `npp_core/tests/stall_memory.rs` (a counting `GlobalAlloc` over `System`) | itself |
 
 ## Commands

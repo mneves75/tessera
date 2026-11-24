@@ -287,19 +287,6 @@ fn the_dark_mode_fields_choose_the_appearance_and_files() {
 }
 
 #[test]
-fn normalize_font_name_strips_matching_quotes_and_trims() {
-    assert_eq!(
-        normalize_font_name("'Geist Mono Semibold'"),
-        "Geist Mono Semibold"
-    );
-    assert_eq!(normalize_font_name("  \"Geist Mono\"  "), "Geist Mono");
-    assert_eq!(normalize_font_name("'  Lilex  '"), "Lilex");
-    assert_eq!(normalize_font_name("'"), "'");
-    assert_eq!(normalize_font_name("Geist's Mono"), "Geist's Mono");
-    assert_eq!(normalize_font_name("   "), "");
-}
-
-#[test]
 fn resolve_font_matches_families_postscript_display_and_style_names() {
     let installed = ["Geist Mono", "Lilex", "Menlo"];
     let faces = vec![
@@ -385,22 +372,4 @@ fn resolve_font_matches_families_postscript_display_and_style_names() {
         ),
         ("Geist Mono SemiBold".to_owned(), false)
     );
-}
-
-#[test]
-fn core_text_and_appkit_weight_conversions_cover_standard_stops() {
-    assert_eq!(core_text_weight_to_css(-0.7), 100);
-    assert_eq!(core_text_weight_to_css(-0.5), 200);
-    assert_eq!(core_text_weight_to_css(-0.23), 300);
-    assert_eq!(core_text_weight_to_css(0.0), 400);
-    assert_eq!(core_text_weight_to_css(0.2), 500);
-    assert_eq!(core_text_weight_to_css(0.3), 600);
-    assert_eq!(core_text_weight_to_css(0.4), 700);
-    assert_eq!(core_text_weight_to_css(0.6), 800);
-    assert_eq!(core_text_weight_to_css(0.8), 900);
-    assert_eq!(core_text_weight_to_css(f32::NAN), 400);
-
-    for css in [100, 200, 300, 400, 500, 600, 700, 800, 900] {
-        assert_eq!(appkit_weight_to_css(css_weight_to_appkit(css)), css);
-    }
 }

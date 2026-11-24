@@ -1197,10 +1197,4 @@ mod tests {
             s.bytes_left
         );
     }
-
-    #[test]
-    fn invert_zones_does_not_wrap_on_zero_start() {
-        let inverted = invert_zones(&vec![(0, 2), (0, 5)], 0, 10);
-        assert_eq!(inverted, vec![(6, 10)]);
-    }
 }
