@@ -555,10 +555,72 @@
           "sanitizerReports": 0
         },
         "candidate": {
-          "bundle": "init-0401/app/Tessera.app",
+          "bundle": "init-0401-v3/app/Tessera.app",
+          "sourceCheckpoint": "da0a4c26800416a989c4e67132165b4069b1004c",
+          "tree": "031ab67acf036f90182bff208926adf4f01cccc3",
           "version": "0.4.1",
-          "build": 1432,
-          "executableSha256": "2de46cc691ccb3ec14396f1036013d5d811dc349240ea44129e5152fe015613e"
+          "build": 1445,
+          "initChecksPassed": 19,
+          "initChecksFailed": 0,
+          "executableSha256": "037caaecb22b35119ef15137a433a08dd488f624f1950a847a02b48819c66c7d",
+          "cliSha256": "7b8c277ac746b6de9165908566826f7e1db71a27ac6eb73e36c6479c05208da0",
+          "codesignStrict": "pass",
+          "formalLifecycleVerifier": {
+            "tool": "z3 5.4.1 + explicit-state BFS",
+            "smtObligationsProved": 11,
+            "bfsStates": 3429,
+            "bfsViolations": 0,
+            "negativeControlsCaught": 6
+          },
+          "nativeSanitizersV2": {
+            "crates": [
+              "lexilla",
+              "npp_regex",
+              "uchardet"
+            ],
+            "sanitizers": [
+              "address",
+              "undefined"
+            ],
+            "passed": 46,
+            "ignored": 1,
+            "sanitizerReports": 0
+          },
+          "freshAdvisoryScan": {
+            "databaseRevision": "52384ab5581a4487b62c549eef95cf7ba7e8bad5",
+            "advisoriesLoaded": 1563,
+            "dependenciesScanned": 1144,
+            "unignoredVulnerabilities": 0,
+            "allowedWarnings": 14
+          },
+          "nativeAcceptance": {
+            "verdict": "BLOCKED",
+            "verifier": "GPT-6 (Codex) source-blind",
+            "passed": 4,
+            "failed": 0,
+            "blocked": 10,
+            "rows": {
+              "Toolbar": "PASS",
+              "Appearance": "BLOCKED",
+              "Style Configurator": "BLOCKED",
+              "Quoted fontName & UDL Styler": "BLOCKED (quoted fontName Geist Mono SemiBold 16pt visually verified; UDL styler unverified)",
+              "Preferences": "BLOCKED",
+              "Find": "BLOCKED",
+              "Native file panels": "PASS",
+              "Save confirmations": "BLOCKED",
+              "Text direction": "BLOCKED",
+              "Document Map": "BLOCKED",
+              "Untitled recovery": "PASS",
+              "Finder integration": "BLOCKED",
+              "Shortcuts": "BLOCKED",
+              "Bundled CLI": "PASS"
+            }
+          },
+          "securityGate": {
+            "verdict": "BLOCK",
+            "confirmedCriticalOrHigh": 0,
+            "record": ".scratch/security-gate/da0a4c26800416a989c4e67132165b4069b1004c/production.md"
+          }
         }
       }
     }

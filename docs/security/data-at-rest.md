@@ -16,9 +16,11 @@
 - **Notepad++'s settings tree**: `config.xml`, `session.xml`, `shortcuts.xml`, `langs.xml`,
   `stylers.xml`, `themes/` and the user-defined languages, in
   `~/Library/Application Support/Tessera/`, or in the folder `-settingsDir=` names. Every read and
-  write goes through the settings door of `safe_save`; the files follow the umask and hold paths,
-  positions and settings, not document text (`docs/spec/01-architecture.md`, "Settings location";
-  MAC-REST-1).
+  write goes through the settings door of `safe_save`. `config.xml` writes and `shortcuts.xml`
+  seeding and writes use private `0600` mode with an empty ACL (existing files written by earlier
+  builds retain their prior mode until rewritten); the other settings files follow the umask and
+  hold paths, positions and settings, not document text (`docs/spec/01-architecture.md`, "Settings
+  location"; MAC-REST-1).
 - **Session snapshots and the periodic backup of unsaved text**, in `<settings>/backup/`: the
   folder exactly 0700 and every file in it exactly 0600, whatever the umask. Snapshot mode is off
   by default (CFG-DEV-6) (`docs/spec/02-formats/session.md:12`, `:154`, `:263-268`; MAC-REST-1).

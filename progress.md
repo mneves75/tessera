@@ -89,6 +89,40 @@ and discarded untitled recovery. Acceptance on the new signed bundle is pending.
   The other twelve rows are BLOCKED until an unlocked rerun. Finder and Shortcuts also need the
   owner to decide whether the candidate's extensions may replace the installed 0.4.0 ones. The portability ledger records the corrections and their
   upstream provenance.
+- Full repository hardening and code review (`028475e9..da0a4c26`) landed font-name quote
+  stripping and CoreText face/weight resolution (`"'Geist Mono Semibold'"` -> `GeistMono-SemiBold`),
+  syntax-token weight preservation, UDL Styler font/size controls, 45+ wired Preferences controls
+  (including `snapshotBackupTiming` in seconds and real `english.xml` IDs), Windows dialog
+  multi-select/copy conveniences, atomic pre-remove dirty/version/format close/quit rechecks with
+  ref-counted deferred `ClosingOnQuit` and `Quitting`/`ClosingWindows` guards (proved in Z3 5.4.1
+  across 11 SMT obligations + 3,429 explicit BFS states + 6/6 negative controls), document-first
+  symlink-safe backups with rollback on swap failure, request-bound twin-window reloads, Save As
+  format-epoch guards, off-UI-thread Replace in Files with Save As rebind scope revalidation, CLI
+  symlink fork-bomb and read-deadline hardening, Quick Look 64 MiB / 10,000-entry caps, scrollable
+  full-diff inspection for truncated AI proposals, `0600` private writes for `config.xml` and
+  `shortcuts.xml`, C++ UB/bounds fixes (`BoostRegExSearch.cxx`, `UniConversion.cxx`, `bridge.cxx`),
+  and test pruning (`mneves-prune-tests`, 16 low-complexity `cccc <= 5` tests removed).
+- Native sanitizers (ASan+UBSan on `lexilla`, `npp_regex`, `uchardet`, `task-432`) passed 46 tests
+  with 1 ignored and 0 sanitizer reports. Independent cross-model adversarial review (Codex
+  GPT-6.2 Sol) surfaced 9 findings (1 High, 5 Medium, 3 Low), all fixed and verified; two-axis
+  Standards+Spec code review surfaced 5 Spec fixes and 16 test-prune candidates, all resolved.
+- Commit `da0a4c26` (tree `031ab67a`) passed all 19 `./init.sh --app --archive --advisories` checks
+  (build **1445**, `init-0401-v3/app/Tessera.app`, `tessera` SHA-256 `037caaec…c66c7d`,
+  `tessera-cli` SHA-256 `7b8c277a…5208da0`, `codesign --verify --deep --strict` valid). Fresh
+  online RustSec scan (`52384ab5`, 1,563 advisories across 1,144 dependencies) passed with 0
+  unignored vulnerabilities and 14 allowed warnings. Host reports `FileVault is On.`
+- Fresh source-blind independent native acceptance of build 1445 (Codex GPT-6, `.scratch/verify-0401-1445/evidence/`)
+  returned **0 FAIL**: **4 PASS** (Toolbar, Native file panels, Untitled recovery with byte-exact
+  `cmp`/`xxd`, Bundled CLI including 247-sample symlink fork-bomb check and `lsof` zero-IP check)
+  and **10 BLOCKED** (with direct live visual confirmation that `stylers.xml` with
+  `fontName="'Geist Mono Semibold'"` loaded cleanly, Style Configurator showed `Geist Mono SemiBold`
+  at size 16, and the editor rendered the heavier face; remaining rows blocked by background GUI
+  driver focus/hover limits and shared bundle ID with installed 0.4.0 for Finder/Shortcuts).
+- Exact-commit `mneves-security` Deploy Gate (`.scratch/security-gate/da0a4c26800416a989c4e67132165b4069b1004c/production.md`)
+  confirmed 0 Critical/High vulnerabilities and resolved Quick Look caps; production verdict remains
+  **BLOCK** pending owner named waivers / release sign-offs (`SEC-11`, `SEC-12`, `SEC-16`,
+  `SEC-17`, `SEC-18`, `SEC-20`, `SEC-21`, `SEC-23`) and full interactive acceptance of remaining
+  blocked rows.
 
 ## Toolbar and appearance follow-up
 
