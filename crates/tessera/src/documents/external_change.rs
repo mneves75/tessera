@@ -5,7 +5,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -305,12 +305,12 @@ fn check(
                 }) else {
                     continue;
                 };
-                if !still_same {
+                if !still_same || on_disk(&initial_path).is_some() {
                     continue;
                 }
                 // `doCloseOrNot` (`Notepad_plus.cpp:2669-2678`): only its No closes, in
-                // every view and unasked, and only while neither edits nor Save As landed since
-                // deletion was detected.
+                // every view and unasked, and only while neither edits, Save As, nor file
+                // recreation landed since deletion was detected.
                 let fallback =
                     "The file \"$STR_REPLACE$\" doesn't exist anymore.\nKeep this file in editor?";
                 let answer = ask_keep(&workspace, fallback, &path, cx).await;
@@ -329,6 +329,7 @@ fn check(
                         let buf = buffer.read(cx);
                         if buf.version() != *initial_snapshot.version()
                             || abs_path(&buffer, cx).as_deref() != Some(initial_path.as_path())
+                            || on_disk(&initial_path).is_some()
                         {
                             return;
                         }
@@ -570,6 +571,9 @@ impl Documents {
         if let Some(document) = state.documents.get_mut(&buffer) {
             document.armed = true;
             document.watched = false;
+            state
+                .reload_triggers
+                .retain(|&(id, kind)| !(id == buffer && kind == super::ReloadKind::Watched));
             state
                 .reload_triggers
                 .push_back((buffer, super::ReloadKind::Armed));

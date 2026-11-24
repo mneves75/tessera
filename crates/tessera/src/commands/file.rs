@@ -109,7 +109,11 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
         return super::done();
     };
     let project = workspace.project().clone();
+    let buffer_id = buffer.entity_id();
     if !buffer.read(cx).has_unsaved_edits() {
+        if let Some(documents) = crate::documents::global(cx) {
+            documents.arm_reload(buffer_id);
+        }
         return editor.update(cx, |editor, cx| editor.reload(project, window, cx));
     }
     // `DocReloadWarning` (`NppIO.cpp:592`): its message is the question.
@@ -126,7 +130,12 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
     window.spawn(cx, async move |cx| {
         if answer.await? == 0 {
             editor
-                .update_in(cx, |editor, window, cx| editor.reload(project, window, cx))?
+                .update_in(cx, |editor, window, cx| {
+                    if let Some(documents) = crate::documents::global(cx) {
+                        documents.arm_reload(buffer_id);
+                    }
+                    editor.reload(project, window, cx)
+                })?
                 .await?;
         }
         anyhow::Ok(())

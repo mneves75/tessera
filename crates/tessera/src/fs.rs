@@ -323,6 +323,28 @@ impl Door {
                         Err(safe_save::WriteWithBackupError::Save(error)) => {
                             return WriteOutcome::Refused(Refused::Writer(error));
                         }
+                        Err(safe_save::WriteWithBackupError::SaveWithKeptBackup {
+                            save,
+                            backup_path,
+                            kept_at,
+                        }) => {
+                            log::error!(
+                                "save of {} failed ({save}); previous backup of {} was kept at {}",
+                                path.display(),
+                                backup_path.display(),
+                                kept_at.display()
+                            );
+                            return WriteOutcome::Refused(Refused::Writer(
+                                SaveError::WriteFailed {
+                                    path: path.to_path_buf(),
+                                    reason: format!(
+                                        "{save}; previous backup of {} was kept at {}",
+                                        backup_path.display(),
+                                        kept_at.display()
+                                    ),
+                                },
+                            ));
+                        }
                     }
                 } else {
                     match safe_save::write_atomically_checking_revision(
@@ -1307,9 +1329,9 @@ fn write_buffer(
             Err(failed) => {
                 let (error, target, door, ticket) = *failed;
                 log::error!("backup of {}: {error}", abs_path.display());
-                if !save_without_backup(&target, cx).await {
+                if !save_without_backup(&target, &error, cx).await {
                     anyhow::bail!(
-                        "{} was not saved: its backup could not be written",
+                        "{} was not saved: its backup could not be written ({error})",
                         abs_path.display()
                     );
                 }
@@ -1361,8 +1383,9 @@ fn backup_destination(
 
 /// `FileBackupFailed` (`NppIO.cpp:1862-1875`): whether to save anyway. No window, or no answer,
 /// saves nothing.
-async fn save_without_backup(target: &Path, cx: &mut gpui::AsyncApp) -> bool {
+async fn save_without_backup(target: &Path, detail: &str, cx: &mut gpui::AsyncApp) -> bool {
     let target = target.display().to_string();
+    let detail = detail.to_string();
     let answer = cx.update(|cx| {
         let window = cx
             .active_window()
@@ -1382,7 +1405,13 @@ async fn save_without_backup(target: &Path, cx: &mut gpui::AsyncApp) -> bool {
                     0,
                     Some(&target),
                 );
-                window.prompt(gpui::PromptLevel::Critical, &text, None, &["Yes", "No"], cx)
+                window.prompt(
+                    gpui::PromptLevel::Critical,
+                    &text,
+                    (!detail.is_empty()).then_some(detail.as_str()),
+                    &["Yes", "No"],
+                    cx,
+                )
             })
             .ok()
     });

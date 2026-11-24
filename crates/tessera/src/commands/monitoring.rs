@@ -150,6 +150,9 @@ fn start(
             }
             seen = now;
             let reloading = editors[0].update_in(cx, |editor, window, cx| {
+                if let Some(documents) = crate::documents::global(cx) {
+                    documents.arm_reload(id);
+                }
                 editor.reload(project.clone(), window, cx)
             });
             let Ok(reloading) = reloading else { return };

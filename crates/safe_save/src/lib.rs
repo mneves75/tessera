@@ -798,6 +798,13 @@ impl BackupDestination {
 pub enum WriteWithBackupError {
     Save(SaveError),
     Backup(SaveError),
+    /// The document save failed and restoring the replaced prior backup also failed, so the prior
+    /// backup was preserved intact in its staging directory at `kept_at`.
+    SaveWithKeptBackup {
+        save: SaveError,
+        backup_path: PathBuf,
+        kept_at: PathBuf,
+    },
 }
 
 /// Reads at most `limit` bytes from an already-opened regular file descriptor `file` (clearing
@@ -1033,9 +1040,9 @@ impl BackupCommit<'_> {
                 _ => {}
             }
         }
-        if !restored {
+        if !restored && identity_at(stage.fd.raw(), c"doc") == Some(replaced) {
             // Never delete a parked prior backup when rollback fails or the destination changed:
-            // keep the staging directory intact and report its recovery path to the caller.
+            // keep the staging directory intact and report its exact recovery path to the caller.
             stage.removable = None;
             stage.keep = true;
             return Some((
@@ -1217,12 +1224,11 @@ fn write_atomically_with_backup_with(
             if let Some(commit) = backup_commit
                 && let Some((backup_path, kept_at)) = commit.restore()
             {
-                return Err(WriteWithBackupError::Backup(
-                    SaveError::FileChangedOnDiskKeptAside {
-                        path: backup_path,
-                        kept_at,
-                    },
-                ));
+                return Err(WriteWithBackupError::SaveWithKeptBackup {
+                    save: error,
+                    backup_path,
+                    kept_at,
+                });
             }
             Err(WriteWithBackupError::Save(error))
         }

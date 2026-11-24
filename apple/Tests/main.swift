@@ -117,6 +117,49 @@ check("streaming session preview enforces size and File caps from disk") {
     }
 }
 
+check("streaming session preview handles multi-chunk (>64 KiB) files and XML entities") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("multi.session")
+    var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<NotepadPlus><Session activeView=\"0\"><mainView activeIndex=\"0\">\n"
+    xml += "<File filename=\"/tmp/a &amp; b.txt\" lang=\"Rust\"/>\n"
+    for i in 1..<800 {
+        xml += "<File filename=\"/tmp/long_directory_padding_for_multi_chunk_streaming_\(i)/file_\(i).txt\" lang=\"Normal Text\"/>\n"
+    }
+    xml += "</mainView></Session></NotepadPlus>\n"
+    let data = Data(xml.utf8)
+    guard data.count > 70_000 else { return false }
+    try data.write(to: file)
+    let text = try sessionPreviewText(at: file, maxFiles: 10)
+    return text.contains("/tmp/a & b.txt  [Rust]")
+        && text.contains("Notepad++ session: 10 documents")
+        && text.contains("… truncated at 10 files")
+}
+
+check("streaming session preview rejects FIFOs without blocking and caps XML depth") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fifo = dir.appendingPathComponent("pipe.session")
+    guard mkfifo(fifo.path, 0o600) == 0 else { return false }
+    var fifoRejected = false
+    do {
+        _ = try sessionPreviewText(at: fifo)
+    } catch SessionPreviewError.notASession {
+        fifoRejected = true
+    }
+    let deep = Data(
+        (String(repeating: "<a>", count: 80) + String(repeating: "</a>", count: 80)).utf8)
+    var deepRejected = false
+    do {
+        _ = try sessionPreviewText(deep)
+    } catch SessionPreviewError.notASession {
+        deepRejected = true
+    }
+    return fifoRejected && deepRejected
+}
+
 check("the extension finds Tessera.app from Contents/Extensions") {
     containingApp(
         of: URL(fileURLWithPath: "/Applications/Tessera.app/Contents/Extensions/TesseraIntents.appex")

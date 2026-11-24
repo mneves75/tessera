@@ -439,6 +439,15 @@ pub(crate) fn find_in_files(
         let (found, mut in_buffers, files) = task.await;
         cx.update(|window, cx| {
             let workspace = workspace.upgrade()?;
+            let open_editors: std::collections::HashSet<gpui::EntityId> = if is_regex {
+                workspace
+                    .read(cx)
+                    .items_of_type::<Editor>(cx)
+                    .map(|editor| editor.entity_id())
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
             let mut results = Vec::new();
             let mut error = None;
             for (path, result) in found {
@@ -451,12 +460,15 @@ pub(crate) fn find_in_files(
                         if is_regex && !in_buffers.contains_key(&file) {
                             let matched = regex_open.get(&file).and_then(|editors| {
                                 editors.iter().find_map(|editor| {
-                                    let still_bound = editor
-                                        .read(cx)
-                                        .buffer()
-                                        .read(cx)
-                                        .as_singleton()
-                                        .is_some_and(|buf| buffer_identity(&buf, cx) == Some(file));
+                                    let still_bound = open_editors.contains(&editor.entity_id())
+                                        && editor
+                                            .read(cx)
+                                            .buffer()
+                                            .read(cx)
+                                            .as_singleton()
+                                            .is_some_and(|buf| {
+                                                buffer_identity(&buf, cx) == Some(file)
+                                            });
                                     if !still_bound {
                                         return None;
                                     }

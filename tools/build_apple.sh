@@ -39,7 +39,7 @@ preview="$contents/PlugIns/TesseraPreview.appex"
 mkdir -p "$preview/Contents/MacOS"
 plist "$apple/QuickLook/Info.plist.in" "$preview/Contents/Info.plist"
 xcrun swiftc -O -parse-as-library -application-extension -module-name TesseraPreview \
-	-target "$target" -sdk "$sdk" -framework QuickLookUI \
+	-target "$target" -sdk "$sdk" -framework QuickLookUI -lxml2 \
 	-Xlinker -e -Xlinker _NSExtensionMain \
 	"$apple/QuickLook/PreviewViewController.swift" "$apple/QuickLook/SessionPreview.swift" \
 	-o "$preview/Contents/MacOS/TesseraPreview"

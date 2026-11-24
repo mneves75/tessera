@@ -407,6 +407,48 @@ async fn bom_prefixed_text_bypasses_detection(cx: &mut TestAppContext) {
     );
 }
 
+/// The installed `language::ReloadByteLoader` seam (ADR 0018) keeps BOM-prefixed decoding intact
+/// and allows an explicit `arm_reload` (`File › Reload` / `View › Monitoring`) to succeed even
+/// after a pending watcher `ReloadNeeded` event queued a `Watched` trigger for the same buffer.
+#[gpui::test]
+async fn reload_byte_loader_preserves_bom_and_allows_armed_reload(cx: &mut TestAppContext) {
+    let app_state = crate::tests::real_app_state(cx);
+    let (_folder, dir) = canonical_folder();
+    let path = dir.join("reload_seam.txt");
+    let first = "first\r\ncaf\u{e9}";
+    std::fs::write(&path, [BOM, first.as_bytes()].concat()).expect("write initial");
+
+    let (window, _) = window_with_editors(Vec::new(), 1, app_state, cx).await;
+    let project = workspace_of(window, cx).update(cx, |workspace, _| {
+        crate::documents::register(workspace);
+        workspace.project().clone()
+    });
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+        .await
+        .expect("open BOM-prefixed file");
+    cx.run_until_parked();
+    let buffer_id = buffer.entity_id();
+    let docs = cx
+        .update(|cx| crate::documents::global(cx))
+        .expect("documents installed");
+
+    // Simulate an external write + explicit arm_reload (`File › Reload` / `View › Monitoring`).
+    let updated = "second\n\0\x1b\u{89}PNG\u{e9}";
+    std::fs::write(&path, [BOM, updated.as_bytes()].concat()).expect("rewrite externally");
+    docs.arm_reload(buffer_id);
+
+    let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+    run_until(cx, |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text() == updated)
+    });
+    drop(reload);
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
+        assert!(buffer.has_bom());
+    });
+}
+
 /// Plan, "Conversions dirty": dirty is structural, so replacing one non-break character with
 /// itself dirties a clean buffer; undo cleans it and redo dirties it again; `forget_transaction`
 /// takes it out of undo.

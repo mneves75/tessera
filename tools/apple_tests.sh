@@ -5,7 +5,7 @@ set -euo pipefail
 repo="${0:A:h:h}"
 out="$(mktemp -d "${TMPDIR:-/tmp}/tessera-apple-tests.XXXXXX")"
 trap 'rm -rf -- "$out"' EXIT
-xcrun swiftc -module-name TesseraAppleTests \
+xcrun swiftc -module-name TesseraAppleTests -lxml2 \
 	"$repo/apple/Tests/main.swift" \
 	"$repo/apple/QuickLook/SessionPreview.swift" \
 	"$repo/apple/Intents/Containing.swift" \
