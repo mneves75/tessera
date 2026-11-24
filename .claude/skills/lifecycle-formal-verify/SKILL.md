@@ -29,10 +29,10 @@ Use this skill whenever a change touches Tessera's document close, window close,
 
 - **Verifier:** [tools/verify_lifecycle_model.py](../../../tools/verify_lifecycle_model.py)
 - **Tool & reproducible version:** `/opt/homebrew/bin/z3` (`Z3 version 5.4.1 - 64 bit`) + Python 3 stdlib (zero third-party Python packages; runs under `python3 -I`).
-- **Sync commit:** `028475e96f968b95a12111e5155fb8bcca169009` (`028475e9`, branch `fix/icon-only-toolbar`).
-  - **Important status note at `028475e9`:** HEAD `028475e9` matches `--mode baseline` and reproduces confirmed Findings #1 and #2 (see below). `--mode fixed` models the Track 2 lifecycle fixes (atomic pre-remove dirty/version recheck, pre-quit `cx.windows()` rescan, app-global `Quitting` single-flight guard, per-window closing guard, ref-counted `ClosingOnQuit`). **Once Track 2's commit lands, inspect the diff against `--mode fixed` and bump this sync commit only after confirming the Rust code matches the verified model.**
+- **Sync commit:** `b8a1511e041119ce2063ffc05fd1595a7d5a5443` (`b8a1511e`, branch `fix/icon-only-toolbar`).
+  - **Verification status at `b8a1511e`:** HEAD matches `--mode fixed` (atomic pre-remove dirty/version recheck in `commands/close.rs`, pre-quit `cx.windows()` rescan and `Quitting`/`ClosingWindows` guards in `lifecycle.rs`, ref-counted `ClosingOnQuit` with `cx.defer` cleanup in `commands/close.rs`). `--mode baseline` continues to reproduce the historical `028475e9` Findings #1 and #2 as regression proof.
 
-Check whether your change touches any of these covered files and functions (`git diff --name-only 028475e9..HEAD`):
+Check whether your change touches any of these covered files and functions (`git diff --name-only b8a1511e..HEAD`):
 
 | File | Covered functions / types |
 | --- | --- |
