@@ -642,21 +642,29 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
             ..Options::default()
         };
         let mut searcher = Searcher::new(&text);
-        let Ok(hits) = searcher.find_all(&rule.pattern, &opts, 0..0) else {
-            continue;
-        };
-        if hits.is_empty() {
-            continue;
+        let mut anchors = Vec::new();
+        let mut pos = 0usize;
+        while pos < text.len() && anchors.len() < 4096 {
+            let Ok(Some(r)) = searcher.find(
+                &rule.pattern,
+                pos as isize,
+                text.len() as isize,
+                &opts,
+                npp_core::search::Operation::FindNext,
+            ) else {
+                break;
+            };
+            if !r.is_empty() && r.end <= text.len() {
+                anchors.push(
+                    snapshot.anchor_after(MultiBufferOffset(r.start))
+                        ..snapshot.anchor_before(MultiBufferOffset(r.end)),
+                );
+                pos = r.end;
+            } else {
+                let step = text[pos..].chars().next().map_or(1, char::len_utf8);
+                pos = pos.saturating_add(step);
+            }
         }
-        let anchors: Vec<Range<editor::Anchor>> = hits
-            .into_iter()
-            .take(4096)
-            .filter(|r| !r.is_empty() && r.end <= text.len())
-            .map(|r| {
-                snapshot.anchor_after(MultiBufferOffset(r.start))
-                    ..snapshot.anchor_before(MultiBufferOffset(r.end))
-            })
-            .collect();
         if !anchors.is_empty() {
             painted_max = idx + 1;
             let color: Hsla = gpui::rgba(rule.rgba).into();

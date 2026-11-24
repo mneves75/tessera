@@ -758,9 +758,10 @@ pub(crate) fn show_diagnostics(
             document: Document::at_shared(shared_path),
         });
     }
+    let capped_title: String = title.chars().take(512).collect();
     let options = Options::default();
     let summary = Summary {
-        query: title,
+        query: &capped_title,
         options: &options,
         selection: false,
         line_filter: false,

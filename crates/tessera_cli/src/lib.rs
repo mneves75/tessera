@@ -647,7 +647,7 @@ pub fn run_local_find(args: &FindArgs, mut out: impl io::Write) -> Result<usize,
 fn collect_search_files(path: &Path, out: &mut Vec<PathBuf>, visited: &mut usize, depth: usize) {
     const MAX_SEARCH_FILES: usize = 10_000;
     const MAX_SEARCH_VISITED: usize = 50_000;
-    if depth > 32 || out.len() >= MAX_SEARCH_FILES || *visited >= MAX_SEARCH_VISITED {
+    if depth > 32 || out.len() >= MAX_SEARCH_FILES {
         return;
     }
     let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -660,7 +660,7 @@ fn collect_search_files(path: &Path, out: &mut Vec<PathBuf>, visited: &mut usize
         out.push(path.to_path_buf());
         return;
     }
-    if !meta.is_dir() {
+    if !meta.is_dir() || *visited >= MAX_SEARCH_VISITED {
         return;
     }
     let Ok(entries) = std::fs::read_dir(path) else {
@@ -682,7 +682,7 @@ fn collect_search_files(path: &Path, out: &mut Vec<PathBuf>, visited: &mut usize
     }
     children.sort();
     for child in children {
-        if out.len() >= MAX_SEARCH_FILES || *visited >= MAX_SEARCH_VISITED {
+        if out.len() >= MAX_SEARCH_FILES {
             break;
         }
         collect_search_files(&child, out, visited, depth + 1);

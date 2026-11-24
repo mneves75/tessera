@@ -274,18 +274,30 @@ pub(crate) type Acl = *mut c_void;
 /// `ACL_TYPE_EXTENDED` (`sys/acl.h:102`).
 pub(crate) const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
 
+/// `ACL_EXTENDED_DENY` (`sys/acl.h:106`).
+const ACL_EXTENDED_DENY: u32 = 2;
+/// `ACL_FIRST_ENTRY` / `ACL_NEXT_ENTRY` (`sys/acl.h:97-98`).
+const ACL_FIRST_ENTRY: c_int = 0;
+const ACL_NEXT_ENTRY: c_int = -1;
+/// `MNT_LOCAL` / `MNT_IGNORE_OWNERSHIP` (`sys/mount.h`).
+const MNT_LOCAL: u32 = 0x0000_1000;
+const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+
 unsafe extern "C" {
     pub(crate) fn acl_init(count: c_int) -> Acl;
     pub(crate) fn acl_free(object: *mut c_void) -> c_int;
     pub(crate) fn acl_get_entry(acl: Acl, entry_id: c_int, entry_p: *mut *mut c_void) -> c_int;
+    pub(crate) fn acl_get_tag_type(entry_d: *mut c_void, tag_type_p: *mut u32) -> c_int;
     pub(crate) fn acl_set_fd(descriptor: c_int, acl: Acl) -> c_int;
     pub(crate) fn acl_get_fd_np(descriptor: c_int, kind: c_int) -> Acl;
     pub(crate) fn acl_set_fd_np(descriptor: c_int, acl: Acl, kind: c_int) -> c_int;
 }
 
-/// Whether `descriptor` has any extended ACL entry (`ACL_TYPE_EXTENDED`).
-/// Returns `Ok(false)` when no ACL exists (`ENOENT`) or the volume does not support ACLs (`ENOTSUP`).
-pub(crate) fn has_extended_acl(descriptor: c_int) -> Result<bool, c_int> {
+/// Whether `descriptor` has any extended ACL entry that could grant access (`ACL_EXTENDED_ALLOW`
+/// or any non-deny tag). Strictly `ACL_EXTENDED_DENY` entries (such as macOS's default
+/// `group:everyone deny delete` on `~`, `~/Library`, and `~/Library/Application Support`) only
+/// restrict permissions and are accepted.
+pub(crate) fn has_allow_acl(descriptor: c_int) -> Result<bool, c_int> {
     // SAFETY: `acl_get_fd_np` takes any descriptor and returns an owned ACL or NULL.
     let acl = unsafe { acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) };
     if acl.is_null() {
@@ -297,11 +309,23 @@ pub(crate) fn has_extended_acl(descriptor: c_int) -> Result<bool, c_int> {
         };
     }
     let mut entry: *mut c_void = std::ptr::null_mut();
-    // SAFETY: `acl` is the non-null ACL returned above; `ACL_FIRST_ENTRY` (0) queries the first entry.
-    let has_entry = unsafe { acl_get_entry(acl, 0, &mut entry) } == 0;
+    let mut which = ACL_FIRST_ENTRY;
+    let mut found_allow = false;
+    // SAFETY: `acl` is the non-null ACL returned above; `acl_get_entry` advances through entries
+    // and returns `0` while an entry is populated.
+    while unsafe { acl_get_entry(acl, which, &mut entry) } == 0 {
+        which = ACL_NEXT_ENTRY;
+        let mut tag: u32 = 0;
+        // SAFETY: `entry` was populated by `acl_get_entry` above and `tag` is a writable `u32`.
+        let rc = unsafe { acl_get_tag_type(entry, &mut tag) };
+        if rc != 0 || tag != ACL_EXTENDED_DENY {
+            found_allow = true;
+            break;
+        }
+    }
     // SAFETY: `acl` was allocated by `acl_get_fd_np` and is freed once.
     unsafe { acl_free(acl) };
-    Ok(has_entry)
+    Ok(found_allow)
 }
 
 /// Canonical kernel path of an open descriptor via `fcntl(F_GETPATH)`.
@@ -340,23 +364,37 @@ pub(crate) fn darwin_user_temp_dir() -> Result<std::path::PathBuf, c_int> {
     Ok(std::path::PathBuf::from(OsStr::from_bytes(&buf[..len])))
 }
 
-/// Checks that `descriptor` is owned by the effective user (or root when `allow_root` is set),
-/// not writable by group or others (and not readable/traversable when `require_owner_only` is set),
-/// and carries no extended ACL entries.
+/// Checks that `descriptor` resides on a local mount that enforces ownership (rejecting
+/// `MNT_IGNORE_OWNERSHIP` / `noowners` and non-local mounts), is owned by the effective user (or
+/// root when `allow_root` is set), has no group/other write bits (or exact mode `0700` when
+/// `require_owner_only` is set), and carries no allow-granting extended ACL entries.
 pub(crate) fn fd_owned_no_other_write(
     descriptor: c_int,
     require_owner_only: bool,
     allow_root: bool,
 ) -> Result<bool, c_int> {
+    // SAFETY: `statfs` is plain old data; all zeroes is a valid initial value.
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `fs` is a valid writable `statfs` struct and `descriptor` is open.
+    check(unsafe { libc::fstatfs(descriptor, &mut fs) })?;
+    if (fs.f_flags & MNT_LOCAL) == 0 || (fs.f_flags & MNT_IGNORE_OWNERSHIP) != 0 {
+        return Ok(false);
+    }
     let info = fstat(descriptor)?;
     // SAFETY: `geteuid()` is a standard POSIX query with no preconditions.
     let euid = unsafe { libc::geteuid() };
     let owner_ok = info.st_uid == euid || (allow_root && info.st_uid == 0);
-    let mask = if require_owner_only { 0o077 } else { 0o022 };
-    if !owner_ok || (info.st_mode & mask) != 0 {
+    if !owner_ok {
         return Ok(false);
     }
-    Ok(!has_extended_acl(descriptor)?)
+    if require_owner_only {
+        if (info.st_mode & 0o7777) != 0o700 {
+            return Ok(false);
+        }
+    } else if (info.st_mode & 0o022) != 0 {
+        return Ok(false);
+    }
+    Ok(!has_allow_acl(descriptor)?)
 }
 
 /// Walks an absolute canonical directory path from `/` with `O_NOFOLLOW_ANY`, verifying that every
