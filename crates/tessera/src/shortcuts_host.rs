@@ -65,7 +65,10 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-fn read_utf8_payload(bytes: *const u8, count: usize) -> Option<String> {
+/// # Safety
+/// The caller must guarantee that when `count > 0`, `bytes` is valid for reading `count` bytes
+/// for the duration of this call.
+unsafe fn read_utf8_payload(bytes: *const u8, count: usize) -> Option<String> {
     if count == 0 {
         return Some(String::new());
     }
@@ -92,20 +95,22 @@ pub unsafe extern "C" fn tessera_submit_front_document_intent(
     if sender.is_full() {
         return Status::Busy as u32;
     }
+    // SAFETY: Our caller guarantees `bytes` is readable for `count` bytes for this call.
+    let payload = || unsafe { read_utf8_payload(bytes, count) };
     let action = match action {
         0 if count == 0 => Action::GetEntire,
-        1 => match read_utf8_payload(bytes, count) {
+        1 => match payload() {
             Some(text) => Action::SetEntire(text),
             None => return Status::Unavailable as u32,
         },
         2 if count == 0 => Action::GetSelection,
         3 if count == 0 => Action::GetSelectionOrEntire,
-        4 => match read_utf8_payload(bytes, count) {
+        4 => match payload() {
             Some(text) => Action::SetSelection(text),
             None => return Status::Unavailable as u32,
         },
         5 => {
-            let Some(spec) = read_utf8_payload(bytes, count) else {
+            let Some(spec) = payload() else {
                 return Status::Unavailable as u32;
             };
             let Some((s, l)) = spec.split_once(':') else {
@@ -169,8 +174,10 @@ fn act(action: Action, cx: &mut App) -> Result<String, Status> {
                 return Err(Status::ReadOnly);
             }
             let format = format.ok_or(Status::Unavailable)?;
-            let current = buffer.read(cx);
-            let text = current.text();
+            let (text, snapshot) = {
+                let current = buffer.read(cx);
+                (current.text(), current.text_snapshot())
+            };
             let view = doc::view(&text, &format).map_err(|_| Status::Unavailable)?;
             let sel_range = editor.update(cx, |ed, cx| {
                 let display = ed.display_snapshot(cx);
@@ -179,19 +186,24 @@ fn act(action: Action, cx: &mut App) -> Result<String, Status> {
                 let end = sel.end.0.min(text.len());
                 start.min(end)..start.max(end)
             });
+            let sel_view_start = view.to_view(sel_range.start).min(view.text().len());
+            let sel_view_end = view.to_view(sel_range.end).min(view.text().len());
+            let sel_view_text = view
+                .text()
+                .get(sel_view_start..sel_view_end)
+                .unwrap_or_default();
             match action {
                 Action::GetEntire => Ok(view.text().to_owned()),
-                Action::GetSelection => Ok(text[sel_range].to_owned()),
+                Action::GetSelection => Ok(sel_view_text.to_owned()),
                 Action::GetSelectionOrEntire => {
                     if sel_range.is_empty() {
                         Ok(view.text().to_owned())
                     } else {
-                        Ok(text[sel_range].to_owned())
+                        Ok(sel_view_text.to_owned())
                     }
                 }
                 Action::SetEntire(new_text) if view.text() == new_text => Ok(String::new()),
                 Action::SetEntire(new_text) => {
-                    let snapshot = current.text_snapshot();
                     let applied = Applied::replacing(
                         0..text.len(),
                         &new_text,
@@ -204,7 +216,6 @@ fn act(action: Action, cx: &mut App) -> Result<String, Status> {
                     Ok(String::new())
                 }
                 Action::SetSelection(new_text) => {
-                    let snapshot = current.text_snapshot();
                     let applied = Applied::replacing(
                         sel_range,
                         &new_text,
@@ -217,9 +228,12 @@ fn act(action: Action, cx: &mut App) -> Result<String, Status> {
                     Ok(String::new())
                 }
                 Action::SetSelectionRange(start_chars, len_chars) => {
-                    let start_byte = clamp_char_boundary(&text, start_chars);
-                    let end_byte =
-                        clamp_char_boundary(&text, start_chars.saturating_add(len_chars));
+                    let view_text = view.text();
+                    let start_view = clamp_char_boundary(view_text, start_chars);
+                    let end_view =
+                        clamp_char_boundary(view_text, start_chars.saturating_add(len_chars));
+                    let start_byte = view.to_lf(start_view).min(text.len());
+                    let end_byte = view.to_lf(end_view).min(text.len());
                     editor.update(cx, |editor, cx| {
                         editor.change_selections(
                             SelectionEffects::scroll(Autoscroll::fit()),

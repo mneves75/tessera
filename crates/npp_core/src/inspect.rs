@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use bzip2::read::BzDecoder;
-use flate2::read::GzDecoder;
+use bzip2::read::MultiBzDecoder;
+use flate2::read::MultiGzDecoder;
 use imara_diff::{Algorithm, BasicLineDiffPrinter, Diff, InternedInput, UnifiedDiffConfig};
 use npp_regex::{EmptyMatch, FindFlags, SearchDocument};
 
@@ -218,7 +218,8 @@ pub fn detect_compressed(path: &Path, bytes: &[u8]) -> Option<CompressedKind> {
     }
 }
 
-/// Decompresses `bytes` with a strict output cap (`max_bytes`) to stop decompression bombs (`T1`).
+/// Decompresses single- or multi-member `bytes` with a strict output cap (`max_bytes`) to stop
+/// decompression bombs (`T1`).
 pub fn decompress_bounded(
     bytes: &[u8],
     kind: CompressedKind,
@@ -227,8 +228,8 @@ pub fn decompress_bounded(
     let cap = max_bytes as u64 + 1;
     let mut out = Vec::new();
     let res = match kind {
-        CompressedKind::Gzip => GzDecoder::new(bytes).take(cap).read_to_end(&mut out),
-        CompressedKind::Bzip2 => BzDecoder::new(bytes).take(cap).read_to_end(&mut out),
+        CompressedKind::Gzip => MultiGzDecoder::new(bytes).take(cap).read_to_end(&mut out),
+        CompressedKind::Bzip2 => MultiBzDecoder::new(bytes).take(cap).read_to_end(&mut out),
     };
     res.map_err(|e| format!("failed to decompress archive: {e}"))?;
     if out.len() > max_bytes {
@@ -253,20 +254,53 @@ pub struct IndentConfig {
     pub tab_size: Option<u32>,
 }
 
-fn editorconfig_glob_matches(pattern: &str, name: &str) -> bool {
+fn editorconfig_glob_matches(pattern: &str, rel_path: &str) -> bool {
     let pat = pattern.trim();
     if pat == "*" || pat == "**" {
         return true;
     }
+    let target = if pat.contains('/') {
+        rel_path
+    } else {
+        rel_path.rsplit('/').next().unwrap_or(rel_path)
+    };
     if let Some(inner) = pat.strip_prefix("*.{").and_then(|s| s.strip_suffix('}')) {
         return inner
             .split(',')
-            .any(|ext| name.ends_with(&format!(".{}", ext.trim())));
+            .any(|ext| target.ends_with(&format!(".{}", ext.trim())));
     }
-    if let Some(suffix) = pat.strip_prefix('*') {
-        return name.ends_with(suffix);
+    if let Some((prefix, suffix)) = pat.split_once('*')
+        && !suffix.contains('*')
+    {
+        return target.starts_with(prefix)
+            && target.ends_with(suffix)
+            && target.len() >= prefix.len() + suffix.len();
     }
-    pat == name
+    pat == target
+}
+
+fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Option<String> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_bytes as u64 {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 /// Parses one `.editorconfig` file for `file_name`, returning `(is_root, indent_config)`.
@@ -331,11 +365,13 @@ pub fn editorconfig_for_path(file_path: &Path, max_depth: usize) -> IndentConfig
             break;
         };
         let candidate = current.join(".editorconfig");
-        let ok_file = std::fs::symlink_metadata(&candidate).is_ok_and(|meta| {
-            !meta.file_type().is_symlink() && meta.is_file() && meta.len() <= 64 * 1024
-        });
-        if ok_file && let Ok(content) = std::fs::read_to_string(&candidate) {
-            let (is_root, cfg) = parse_editorconfig(&content, file_name);
+        if let Some(content) = read_regular_file_capped(&candidate, 64 * 1024) {
+            let rel = file_path
+                .strip_prefix(current)
+                .ok()
+                .and_then(|p| p.to_str())
+                .unwrap_or(file_name);
+            let (is_root, cfg) = parse_editorconfig(&content, rel);
             layers.push(cfg);
             if is_root {
                 break;

@@ -209,3 +209,19 @@ Tests: npp_core's `the_table_is_notepad_plus_plus_quotes` (against the clone),
 `quote_flags_are_read`; the app's `a_quote_text_is_typed_into_a_new_document`,
 `a_named_quote_is_typed_with_its_quoter`, `a_quote_file_is_read_and_typed`,
 `a_missing_quote_file_types_nothing`.
+
+## Results, Find, and Diff (`MAC-CLI-2`, 0.5.0)
+
+Beyond Notepad++'s flags and `MAC-CLI-1`, `tessera-cli` provides three BBEdit-inspired workflow
+subcommands (`docs/specs/bbedit-features/spec.md`, `crates/tessera_cli/tessera.1`):
+
+- **`<cmd> | tessera results [-p|--pattern PATTERN] [-t|--title TITLE]`**: reads up to `MAX_STDIN`
+  (8 MiB), sends the caller's working directory (`cwd`) with the bytes, parses `file:line[:col]: msg`
+  (or custom Boost regex groups `$1`..`$4`) off the UI thread, and opens clickable diagnostic hits
+  in the Search Results panel without reading files on the UI thread.
+- **`tessera find <query> <paths...> [-g|--regex] [-e|--extended] [-n|--case] [-w|--word] [--gui]`**:
+  searches regular non-symlink files (bounded `O_NOFOLLOW` read up to 16 MiB per file, up to
+  10,000 hits) using `npp_core::search` + `uchardet` encoding detection and EOL-aware LF/CRLF/CR
+  line numbers; prints `file:line: text` to stdout or opens hits in Search Results with `--gui`.
+- **`tessera diff <left> <right>`**: reads both files bounded (32 MiB cap) off the UI thread,
+  opens both files in Tessera, and displays a read-only `Diff`-highlighted unified diff tab.

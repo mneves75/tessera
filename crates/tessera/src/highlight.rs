@@ -918,12 +918,18 @@ pub(crate) fn style_runs(
     let Some(view) = view else {
         return Vec::new();
     };
+    let text = buffer.read(cx).text();
+    let slice = text.get(range).unwrap_or_default();
     let mut runs = Vec::new();
     let mut start = 0usize;
-    while start < bytes.len() {
+    let limit = bytes.len().min(slice.len());
+    while start < limit {
         let style_id = bytes[start];
         let mut end = start + 1;
-        while end < bytes.len() && bytes[end] == style_id {
+        while end < limit && bytes[end] == style_id {
+            end += 1;
+        }
+        while end < limit && !slice.is_char_boundary(end) {
             end += 1;
         }
         let hl = view.style(style_id);

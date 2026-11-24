@@ -1415,7 +1415,7 @@ impl Documents {
                 match npp_core::inspect::decompress_bounded(bytes, kind, 64 << 20) {
                     Ok(plain) => (
                         std::borrow::Cow::Owned(plain),
-                        Some("opened read-only from compressed archive; use Save As to save uncompressed".into()),
+                        Some("opened read-only from compressed archive; copy to a new document to edit or save uncompressed".into()),
                     ),
                     Err(err) => (
                         std::borrow::Cow::Borrowed(bytes),

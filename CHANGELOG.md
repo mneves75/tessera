@@ -4,6 +4,21 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## 0.5.0 — 2026-11-24
+
+- Added 13 BBEdit-inspired macOS power-editor features under `Tools › Tessera` (plus `Command Palette…` `⌥⌘P` and `Open File by Name…` `⌘⇧O` in the `Tessera` app menu), keeping Notepad++'s generated menu bar (`478/480` commands), shortcut table (`⌘⇧P` stays `IDM_MACRO_PLAYBACKRECORDEDMACRO`), and XML formats untouched (`docs/specs/bbedit-features/spec.md`):
+  - **Command Palette (`⌥⌘P`) & Open File by Name (`⌘⇧O`)** (`MAC-NAV-1`): localized searchable command runner with focus-restoring dispatch, and fuzzy file switcher across open/untitled tabs, Project Panels, and Folder as Workspace roots (bounded 2,000-entry scan).
+  - **CLI `tessera results`, `tessera find`, and `tessera diff`** (`MAC-CLI-2`): pipe compiler/linter output into the clickable Search Results panel with caller `cwd` and custom Boost regex (`-p`/`--pattern`, `-t`/`--title`), search files locally or in `--gui` with Notepad++ Normal/Extended/Regex + encoding detection, and open files with a unified diff (`tessera.1` updated and lint-clean).
+  - **Unix Text Filters** (`MAC-FILTER-1`): `Apply Unix Text Filter…` and `Paste Using Filter…` pipe text through local commands or executable scripts in `<settings>/Text Filters/` (enumerated via the settings door) with login-shell `PATH`, isolated process group, 16 MiB stdout cap, 15 s shared deadline, and buffer-revision guard.
+  - **Expanded Shortcuts App Intents** (`MAC-INT-1`): sandboxed extension (`TesseraIntents.appex`) grows from 4 to 8 intents (`Extract Lines Containing`, `Delete Lines Containing`, `Process Duplicate Lines`, `Transform Text` with 19 ops); main-app foreground intents grow to 3 (`Get Front Document Text` with source enum, `Set Front Document Text` with target enum, `Set Front Document Selection Range`).
+  - **Search Extract, Process Lines Containing & Find & Select All** (`MAC-SRCH-1`): extract matches (honoring In Selection and mode replacements) to a new tab, extract/delete matching or non-matching lines (Normal/Extended/Regex), and multi-select every match on CRLF/CR/LF views.
+  - **Pattern Playground** (`MAC-REGEX-1`): live Boost.Regex tester showing `$0` and `$1..$9` captures, live replacement preview (including deletions), and syntax cheat sheet.
+  - **Zap Gremlins & Unicode / Quote Hygiene** (`MAC-TEXT-1`): delete, replace with `•`, or escape control/NUL/zero-width/non-ASCII characters; NFC/NFD, strip diacriticals, convert to ASCII, normalize spaces, educate/straighten quotes—all EOL-preserving.
+  - **Built-in Diff / Compare** (`MAC-DIFF-1`): Compare Active Views (Main vs Sub View or MRU tabs) and Compare Against Disk File (bounded off-thread Histogram diff in a clean read-only `Diff` tab).
+  - **Highlight Patterns & Native macOS Spell Checking** (`MAC-HL-1`, `MAC-SPELL-1`): persistent live Boost regex/literal highlight rules stored via the `0600` settings door (`tessera-highlight-patterns.json`), and offline `NSSpellChecker` highlighting + Find Next Misspelled Word (1 MiB cap, skipped in large-file mode).
+  - **Power Text Transforms & Clipboard/Export** (`MAC-TEXT-2`): regex-keyed Sort (total numeric/lexical order) and Deduplicate, RFC 4180 multiline CSV/TSV Columns (Extract/Rearrange/Delete), Canonize batch lookup replace, Prefix/Suffix Lines, Hard Wrap, Copy/Cut & Append, Paste & Match Indentation (caret-inserting), and Copy as Styled HTML/RTF.
+  - **Hex Dump, Transparent `.gz`/`.bz2` & Ergonomics** (`MAC-INSPECT-1`, `MAC-ERG-1`): canonical Hex Dump (4 MiB output cap), bounded read-only multi-member `.gz`/`.bz2` decompression (64 MiB cap), Open Counterpart (`.h`/`.cpp`, `.ts`/`.test.ts`, etc.), auto-soft-wrap for lines > 8,192 bytes, and opt-in indent-only `.editorconfig` support (four new toggles in Preferences › Tessera).
+
 ## 0.4.2 — 2026-11-24
 
 - `View › View Current File in › IE` (`IDM_VIEW_IN_IE`) is adapted on macOS as **Browser** and

@@ -5,7 +5,7 @@
 //! transforms, Power Text Transforms, Copy/Cut & Append, Paste & Match Indentation, Copy as
 //! Styled HTML/RTF, Hex Dump, auto-soft-wrap long lines, and opt-in `.editorconfig` indentation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::ops::Range;
@@ -18,11 +18,11 @@ use editor::{
     Editor, EditorEvent, HighlightKey, MultiBufferOffset, SelectionEffects, scroll::Autoscroll,
 };
 use gpui::{
-    App, BorrowAppContext as _, ClipboardItem, Context, Entity, EntityId, Global, Hsla,
+    Action, App, BorrowAppContext as _, ClipboardItem, Context, Entity, EntityId, Global, Hsla,
     Subscription, WeakEntity, Window, actions,
 };
-use language::{BufferEvent, language_settings::SoftWrap};
-use npp_core::doc::{self, Applied, Eol};
+use language::{Buffer, BufferEvent, BufferSnapshot, language_settings::SoftWrap};
+use npp_core::doc::{self, Applied, Eol, Format};
 use npp_core::formats::langs::LangType;
 use npp_core::inspect::{
     IndentConfig, IndentStyle, editorconfig_for_path, find_counterpart, unified_diff,
@@ -39,7 +39,7 @@ use settings::{LocalSettingsKind, LocalSettingsPath, SettingsStore, WorktreeId};
 use util::rel_path::RelPath;
 use workspace::item::Item as _;
 use workspace::notifications::NotificationId;
-use workspace::{MultiWorkspace, NewFile, Toast, Workspace};
+use workspace::{MultiWorkspace, Toast, Workspace};
 
 use crate::tessera_defaults::{
     AUTO_WRAP_LONG_LINES, HONOR_EDITORCONFIG_INDENT, SPELL_CHECK_AS_YOU_TYPE,
@@ -53,11 +53,16 @@ const FILTER_STDOUT_CAP: usize = 16 << 20;
 const FILTER_TIMEOUT: Duration = Duration::from_secs(15);
 /// Line length threshold for `autoWrapLongLines` (`MAC-ERG-1`).
 const LONG_LINE_THRESHOLD: usize = 8192;
-/// Maximum bytes formatted into a Hex Dump tab (`MAC-INSPECT-1`).
+/// Maximum formatted output bytes for a Hex Dump tab (`MAC-INSPECT-1`).
 const HEX_DUMP_LIMIT: usize = 4 << 20;
+/// Maximum file size read for Compare Against Disk / `tessera diff` (`T1` DoS cap).
+const DIFF_FILE_CAP: u64 = 32 << 20;
 /// Base `HighlightKey::HighlightsTreeView` slot for Highlight Patterns (marks use 0..6, spell uses 99).
 const HIGHLIGHT_PATTERN_BASE_KEY: usize = 100;
 const SPELL_HIGHLIGHT_KEY: usize = 99;
+const HIGHLIGHT_RULES_FILE: &str = "tessera-highlight-patterns.json";
+const MAX_RULES_BYTES: usize = 512 * 1024;
+const TEXT_FILTERS_SUBDIR: &str = "Text Filters";
 
 actions!(
     tessera_tools,
@@ -133,6 +138,130 @@ actions!(
     ]
 );
 
+/// Shared catalogue of Tessera-only commands (exact spec labels) for both `menus.rs` and the Command Palette.
+pub(crate) type ActionCtor = fn() -> Box<dyn Action>;
+
+pub(crate) const TESSERA_COMMANDS: &[(&str, &str, ActionCtor)] = &[
+    ("Tessera", "Command Palette…", || {
+        Box::new(OpenCommandPalette)
+    }),
+    ("Tessera", "Open File by Name…", || {
+        Box::new(OpenFileByName)
+    }),
+    ("Tessera", "Open Counterpart", || Box::new(OpenCounterpart)),
+    ("Tessera", "Pattern Playground…", || {
+        Box::new(OpenPatternPlayground)
+    }),
+    ("Tessera", "Extract Matches to New Document", || {
+        Box::new(ExtractMatches)
+    }),
+    ("Tessera", "Process Lines Containing…", || {
+        Box::new(ProcessLinesContainingAction)
+    }),
+    ("Tessera", "Find & Select All", || {
+        Box::new(FindAndSelectAll)
+    }),
+    ("Tessera", "Highlight Patterns…", || {
+        Box::new(OpenHighlightPatterns)
+    }),
+    ("Tessera", "Compare Active Views", || {
+        Box::new(CompareActiveViews)
+    }),
+    ("Tessera", "Compare Against Disk File", || {
+        Box::new(CompareAgainstDisk)
+    }),
+    ("Tessera", "Apply Unix Text Filter…", || {
+        Box::new(ApplyUnixTextFilter)
+    }),
+    ("Tessera", "Paste Using Filter…", || {
+        Box::new(PasteUsingFilter)
+    }),
+    ("Tessera › Text & Unicode", "Zap Gremlins…", || {
+        Box::new(ZapGremlinsAction)
+    }),
+    (
+        "Tessera › Text & Unicode",
+        "Precompose Unicode (NFC)",
+        || Box::new(PrecomposeUnicode),
+    ),
+    (
+        "Tessera › Text & Unicode",
+        "Decompose Unicode (NFD)",
+        || Box::new(DecomposeUnicode),
+    ),
+    ("Tessera › Text & Unicode", "Strip Diacriticals", || {
+        Box::new(StripDiacriticals)
+    }),
+    ("Tessera › Text & Unicode", "Convert to ASCII", || {
+        Box::new(ConvertToAscii)
+    }),
+    (
+        "Tessera › Text & Unicode",
+        "Normalize Spaces (NBSP → space)",
+        || Box::new(NormalizeSpaces),
+    ),
+    ("Tessera › Text & Unicode", "Educate Quotes", || {
+        Box::new(EducateQuotes)
+    }),
+    ("Tessera › Text & Unicode", "Straighten Quotes", || {
+        Box::new(StraightenQuotes)
+    }),
+    (
+        "Tessera › Text & Unicode",
+        "Regex-Keyed Sort Lines…",
+        || Box::new(RegexSortLines),
+    ),
+    (
+        "Tessera › Text & Unicode",
+        "Regex-Keyed Deduplicate Lines…",
+        || Box::new(RegexDedupLines),
+    ),
+    ("Tessera › Text & Unicode", "CSV / TSV Columns…", || {
+        Box::new(CsvColumnsAction)
+    }),
+    ("Tessera › Text & Unicode", "Canonize…", || {
+        Box::new(CanonizeAction)
+    }),
+    (
+        "Tessera › Text & Unicode",
+        "Prefix / Suffix Lines…",
+        || Box::new(PrefixSuffixLinesAction),
+    ),
+    ("Tessera › Text & Unicode", "Hard Wrap…", || {
+        Box::new(HardWrapAction)
+    }),
+    ("Tessera › Clipboard & Export", "Copy & Append", || {
+        Box::new(CopyAndAppend)
+    }),
+    ("Tessera › Clipboard & Export", "Cut & Append", || {
+        Box::new(CutAndAppend)
+    }),
+    (
+        "Tessera › Clipboard & Export",
+        "Paste & Match Indentation",
+        || Box::new(PasteMatchIndentation),
+    ),
+    (
+        "Tessera › Clipboard & Export",
+        "Copy as Styled HTML",
+        || Box::new(CopyAsStyledHtml),
+    ),
+    (
+        "Tessera › Clipboard & Export",
+        "Copy as Styled RTF",
+        || Box::new(CopyAsStyledRtf),
+    ),
+    ("Tessera", "Hex Dump Front Document", || {
+        Box::new(HexDumpDocument)
+    }),
+    ("Tessera", "Toggle Spell Check", || {
+        Box::new(ToggleSpellCheck)
+    }),
+    ("Tessera", "Find Next Misspelled Word", || {
+        Box::new(FindNextMisspelledWord)
+    }),
+];
+
 /// One persistent Highlight Pattern rule (`MAC-HL-1`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HighlightRule {
@@ -145,38 +274,38 @@ pub(crate) struct HighlightRule {
     pub(crate) rgba: u32,
 }
 
-const HIGHLIGHT_RULES_FILE: &str = "tessera-highlight-patterns.json";
-const MAX_RULES_BYTES: usize = 512 * 1024;
-
 #[derive(Default)]
 pub(crate) struct ToolsState {
     pub(crate) rules: Vec<HighlightRule>,
     editors: Vec<WeakEntity<Editor>>,
     /// Per-editor spellcheck & highlight subscriptions.
     subscriptions: HashMap<EntityId, Vec<Subscription>>,
+    /// Highest Highlight Patterns layer count painted on each editor so deleted rules clear cleanly.
+    painted_layers: HashMap<EntityId, usize>,
     /// Synthesized indent-only `.editorconfig` overrides per worktree directory.
     editorconfig_rules: HashMap<(WorktreeId, Arc<RelPath>), BTreeMap<String, IndentConfig>>,
 }
 
 impl Global for ToolsState {}
 
-/// Folder where user-installed executable Unix Text Filters live (`MAC-FILTER-1`).
-pub(crate) fn text_filters_dir(cx: &App) -> PathBuf {
-    cx.try_global::<crate::themes::Themes>()
-        .map(|themes| themes.folder.join("Text Filters"))
-        .unwrap_or_else(|| paths::data_dir().join("Text Filters"))
-}
-
-/// Lists executable files inside `<settings>/Text Filters/` (sorted by name, ignoring symlinks).
+/// Lists executable regular files inside `<settings>/Text Filters/` through the settings door
+/// (refusing symlinks and linked directories).
 pub(crate) fn list_text_filters(cx: &App) -> Vec<PathBuf> {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = text_filters_dir(cx);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Some(root) = cx
+        .try_global::<crate::themes::Themes>()
+        .and_then(|t| t.root.as_ref())
+    else {
         return Vec::new();
     };
-    let mut out: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
+    let Ok(listing) = root.list(Path::new(TEXT_FILTERS_SUBDIR)) else {
+        return Vec::new();
+    };
+    let dir = root.path().join(TEXT_FILTERS_SUBDIR);
+    let mut out: Vec<PathBuf> = listing
+        .files
+        .into_iter()
+        .map(|name| dir.join(name))
         .filter(|p| {
             std::fs::symlink_metadata(p).is_ok_and(|m| {
                 !m.file_type().is_symlink() && m.is_file() && (m.permissions().mode() & 0o111) != 0
@@ -200,25 +329,60 @@ fn load_rules_from_disk(cx: &App) -> Vec<HighlightRule> {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
-pub(crate) fn save_rules(rules: Vec<HighlightRule>, cx: &mut App) {
-    if let Ok(json) = serde_json::to_vec_pretty(&rules)
-        && let Some(root) = cx
-            .try_global::<crate::themes::Themes>()
-            .and_then(|t| t.root.as_ref())
-        && let Err(err) = root.write_private(Path::new(HIGHLIGHT_RULES_FILE), &json)
+/// Persists Highlight Patterns via the settings door (`0600`, atomic rename, `O_NOFOLLOW_ANY`),
+/// updating live state only if the write succeeds.
+pub(crate) fn save_rules(rules: Vec<HighlightRule>, cx: &mut App) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(&rules)
+        .map_err(|e| format!("Failed to encode highlight rules: {e}"))?;
+    if json.len() > MAX_RULES_BYTES {
+        return Err(format!(
+            "Highlight rules exceed {} KiB storage limit",
+            MAX_RULES_BYTES >> 10
+        ));
+    }
+    if let Some(root) = cx
+        .try_global::<crate::themes::Themes>()
+        .and_then(|t| t.root.as_ref())
     {
-        log::error!("highlight patterns save refused: {err}");
+        root.write_private(Path::new(HIGHLIGHT_RULES_FILE), &json)
+            .map_err(|e| format!("Could not save highlight rules: {e}"))?;
     }
     if cx.has_global::<ToolsState>() {
         cx.global_mut::<ToolsState>().rules = rules;
     }
     repaint_all_editors(cx);
+    Ok(())
 }
 
 pub(crate) fn highlight_rules(cx: &App) -> Vec<HighlightRule> {
     cx.try_global::<ToolsState>()
         .map(|s| s.rules.clone())
         .unwrap_or_default()
+}
+
+/// Clears all synthesized `.editorconfig` indentation overrides when the preference is turned off.
+pub(crate) fn clear_editorconfig_overrides(cx: &mut App) {
+    let keys: Vec<(WorktreeId, Arc<RelPath>)> = cx
+        .try_global::<ToolsState>()
+        .map(|s| s.editorconfig_rules.keys().cloned().collect())
+        .unwrap_or_default();
+    if cx.has_global::<ToolsState>() {
+        cx.global_mut::<ToolsState>().editorconfig_rules.clear();
+    }
+    if !keys.is_empty() && cx.has_global::<SettingsStore>() {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            for (worktree_id, dir_rel) in keys {
+                let _ = store.set_local_settings(
+                    worktree_id,
+                    LocalSettingsPath::InWorktree(dir_rel),
+                    LocalSettingsKind::Editorconfig,
+                    None,
+                    cx,
+                );
+            }
+        });
+        cx.refresh_windows();
+    }
 }
 
 /// Initializes Highlight Patterns, Spell Checking, auto-soft-wrap long lines, and `.editorconfig`.
@@ -232,6 +396,7 @@ pub(crate) fn init(cx: &mut App) {
         rules,
         editors: Vec::new(),
         subscriptions: HashMap::new(),
+        painted_layers: HashMap::new(),
         editorconfig_rules: HashMap::new(),
     });
     cx.observe_new(|editor: &mut Editor, _window, cx: &mut Context<Editor>| {
@@ -242,13 +407,14 @@ pub(crate) fn init(cx: &mut App) {
         let editor_id = cx.entity().entity_id();
         cx.update_global(|state: &mut ToolsState, _| {
             state.editors.retain(|e| e.upgrade().is_some());
-            let alive: std::collections::HashSet<EntityId> = state
+            let alive: HashSet<EntityId> = state
                 .editors
                 .iter()
                 .map(|e| e.entity_id())
                 .chain(std::iter::once(editor_id))
                 .collect();
             state.subscriptions.retain(|id, _| alive.contains(id));
+            state.painted_layers.retain(|id, _| alive.contains(id));
             state.editors.push(weak.clone());
         });
         apply_editor_open_ergonomics(editor, cx);
@@ -273,7 +439,14 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-fn escape_editorconfig_glob(name: &str) -> String {
+fn is_document_buffer(buffer: &Entity<Buffer>, cx: &App) -> bool {
+    crate::documents::global(cx).is_some_and(|docs| docs.format_of(buffer, cx).is_some())
+}
+
+fn escape_editorconfig_glob(name: &str) -> Option<String> {
+    if name.contains('\n') || name.contains('\r') {
+        return None;
+    }
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
         if matches!(ch, '\\' | '[' | ']' | '*' | '?' | '{' | '}' | '#' | ';') {
@@ -281,13 +454,16 @@ fn escape_editorconfig_glob(name: &str) -> String {
         }
         out.push(ch);
     }
-    out
+    Some(out)
 }
 
 fn render_indent_only_editorconfig(entries: &BTreeMap<String, IndentConfig>) -> String {
     let mut out = String::from("root = true\n");
     for (name, cfg) in entries {
-        let _ = writeln!(out, "[{}]", escape_editorconfig_glob(name));
+        let Some(escaped) = escape_editorconfig_glob(name) else {
+            continue;
+        };
+        let _ = writeln!(out, "[{escaped}]");
         if let Some(style) = cfg.style {
             let value = match style {
                 IndentStyle::Spaces => "space",
@@ -303,12 +479,32 @@ fn render_indent_only_editorconfig(entries: &BTreeMap<String, IndentConfig>) -> 
     out
 }
 
-/// Applies `autoWrapLongLines` and opt-in `.editorconfig` indentation on newly opened editors
-/// (`MAC-ERG-1`), without altering Notepad++'s global settings or `ENC-EOL-1` on save.
+fn snapshot_has_long_line(snap: &BufferSnapshot, threshold: usize) -> bool {
+    let mut current_len = 0usize;
+    for chunk in snap.as_rope().chunks() {
+        for &byte in chunk.as_bytes() {
+            if byte == b'\n' || byte == b'\r' {
+                current_len = 0;
+            } else {
+                current_len += 1;
+                if current_len > threshold {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Applies `autoWrapLongLines` and opt-in `.editorconfig` indentation on newly opened document
+/// editors (`MAC-ERG-1`), without altering Notepad++'s global settings or `ENC-EOL-1` on save.
 fn apply_editor_open_ergonomics(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
         return;
     };
+    if !is_document_buffer(&buffer, cx) {
+        return;
+    }
     let is_large =
         crate::documents::global(cx).is_some_and(|docs| docs.is_large(buffer.entity_id()));
     if is_large {
@@ -316,12 +512,7 @@ fn apply_editor_open_ergonomics(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     if AUTO_WRAP_LONG_LINES.get(cx) {
         let snap = buffer.read(cx).snapshot();
-        let has_long_line = snap
-            .text()
-            .lines()
-            .take(512)
-            .any(|line| line.len() > LONG_LINE_THRESHOLD);
-        if has_long_line {
+        if snapshot_has_long_line(&snap, LONG_LINE_THRESHOLD) {
             editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
         }
     }
@@ -330,36 +521,53 @@ fn apply_editor_open_ergonomics(editor: &mut Editor, cx: &mut Context<Editor>) {
         && let Some(local) = file.as_local()
     {
         let abs_path = local.abs_path(cx);
-        let cfg = editorconfig_for_path(&abs_path, 16);
-        if cfg.style.is_some() || cfg.tab_size.is_some() {
-            let worktree_id = file.worktree_id(cx);
-            let rel_path = file.path();
-            let dir_rel: Arc<RelPath> = rel_path
-                .parent()
-                .map(Into::into)
-                .unwrap_or_else(|| RelPath::empty().into());
-            let Some(file_name) = abs_path.file_name().and_then(|n| n.to_str()) else {
+        let worktree_id = file.worktree_id(cx);
+        let dir_rel: Arc<RelPath> = file
+            .path()
+            .parent()
+            .map(Into::into)
+            .unwrap_or_else(|| RelPath::empty().into());
+        let Some(file_name) = abs_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.contains('\n') && !n.contains('\r'))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |_, cx| {
+            let cfg = bg
+                .spawn(async move { editorconfig_for_path(&abs_path, 16) })
+                .await;
+            if cfg.style.is_none() && cfg.tab_size.is_none() {
                 return;
-            };
-            let snippet = cx.update_global(|state: &mut ToolsState, _| {
-                let bucket = state
-                    .editorconfig_rules
-                    .entry((worktree_id, dir_rel.clone()))
-                    .or_default();
-                bucket.insert(file_name.to_owned(), cfg);
-                render_indent_only_editorconfig(bucket)
+            }
+            cx.update(|cx| {
+                if !HONOR_EDITORCONFIG_INDENT.get(cx) {
+                    return;
+                }
+                let snippet = cx.update_global(|state: &mut ToolsState, _| {
+                    let bucket = state
+                        .editorconfig_rules
+                        .entry((worktree_id, dir_rel.clone()))
+                        .or_default();
+                    bucket.insert(file_name, cfg);
+                    render_indent_only_editorconfig(bucket)
+                });
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    let _ = store.set_local_settings(
+                        worktree_id,
+                        LocalSettingsPath::InWorktree(dir_rel),
+                        LocalSettingsKind::Editorconfig,
+                        Some(&snippet),
+                        cx,
+                    );
+                });
+                cx.refresh_windows();
             });
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                let _ = store.set_local_settings(
-                    worktree_id,
-                    LocalSettingsPath::InWorktree(dir_rel),
-                    LocalSettingsKind::Editorconfig,
-                    Some(&snippet),
-                    cx,
-                );
-            });
-            cx.refresh_windows();
-        }
+        })
+        .detach();
     }
 }
 
@@ -377,22 +585,41 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
         return;
     };
-    let is_large =
-        crate::documents::global(cx).is_some_and(|docs| docs.is_large(buffer.entity_id()));
-    let text = buffer.read(cx).text();
+    if !is_document_buffer(&buffer, cx) {
+        return;
+    }
+    let editor_id = cx.entity().entity_id();
     let rules = highlight_rules(cx);
-    let max_layers = rules.len().max(16);
-    for idx in 0..max_layers {
-        editor.clear_highlights(
+    let spell_on = SPELL_CHECK_AS_YOU_TYPE.get(cx);
+    let prev_layers = cx
+        .try_global::<ToolsState>()
+        .and_then(|s| s.painted_layers.get(&editor_id).copied())
+        .unwrap_or(0);
+    let clear_count = prev_layers.max(rules.len());
+    for idx in 0..clear_count {
+        editor.clear_background_highlights(
             HighlightKey::HighlightsTreeView(HIGHLIGHT_PATTERN_BASE_KEY + idx),
             cx,
         );
     }
-    editor.clear_highlights(HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY), cx);
-    if is_large || text.len() > LIVE_SCAN_LIMIT {
+    editor.clear_background_highlights(HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY), cx);
+
+    let any_active_rule = rules.iter().any(|r| r.enabled && !r.pattern.is_empty());
+    let is_large =
+        crate::documents::global(cx).is_some_and(|docs| docs.is_large(buffer.entity_id()));
+    let buf_len = buffer.read(cx).len();
+    if is_large || buf_len > LIVE_SCAN_LIMIT || (!any_active_rule && !spell_on) {
+        if cx.has_global::<ToolsState>() {
+            cx.global_mut::<ToolsState>()
+                .painted_layers
+                .insert(editor_id, 0);
+        }
         return;
     }
+
+    let text = buffer.read(cx).text();
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let mut painted_max = 0usize;
     for (idx, rule) in rules.iter().enumerate() {
         if !rule.enabled || rule.pattern.is_empty() {
             continue;
@@ -424,6 +651,7 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
             })
             .collect();
         if !anchors.is_empty() {
+            painted_max = idx + 1;
             let color: Hsla = gpui::rgba(rule.rgba).into();
             editor.highlight_background(
                 HighlightKey::HighlightsTreeView(HIGHLIGHT_PATTERN_BASE_KEY + idx),
@@ -433,7 +661,12 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
             );
         }
     }
-    if SPELL_CHECK_AS_YOU_TYPE.get(cx) {
+    if cx.has_global::<ToolsState>() {
+        cx.global_mut::<ToolsState>()
+            .painted_layers
+            .insert(editor_id, painted_max);
+    }
+    if spell_on {
         let misspelled = find_misspelled_ranges(&text);
         if !misspelled.is_empty() {
             let anchors: Vec<Range<editor::Anchor>> = misspelled
@@ -454,7 +687,8 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
-/// Scans `text` for misspelled words using macOS `NSSpellChecker` (offline, respects system languages).
+/// Scans `text` for misspelled words using macOS `NSSpellChecker` (offline, automatic system
+/// preferred languages, `wrap = false` to guarantee forward progress).
 #[cfg(not(test))]
 pub(crate) fn find_misspelled_ranges(text: &str) -> Vec<Range<usize>> {
     use objc2::MainThreadMarker;
@@ -470,7 +704,6 @@ pub(crate) fn find_misspelled_ranges(text: &str) -> Vec<Range<usize>> {
     let checker = NSSpellChecker::sharedSpellChecker();
     let ns_text = NSString::from_str(text);
     let utf16_len = ns_text.length();
-    // Map UTF-16 code unit indices to UTF-8 byte offsets.
     let mut utf16_to_byte = Vec::with_capacity(utf16_len + 1);
     for (byte_idx, ch) in text.char_indices() {
         for _ in 0..ch.len_utf16() {
@@ -484,11 +717,26 @@ pub(crate) fn find_misspelled_ranges(text: &str) -> Vec<Range<usize>> {
     let mut guard = 0usize;
     while offset < utf16_len && guard < 2048 {
         guard += 1;
-        let found = checker.checkSpellingOfString_startingAt(&ns_text, offset as isize);
-        if found.length == 0 || found.location >= utf16_len {
+        // SAFETY: `ns_text` is valid for this main-thread call; `language = None` uses system
+        // automatic spell-check languages, `wrap = false` prevents wrap-around loops, and
+        // `word_count = null_mut()` is explicitly permitted by AppKit.
+        let found = unsafe {
+            checker.checkSpellingOfString_startingAt_language_wrap_inSpellDocumentWithTag_wordCount(
+                &ns_text,
+                offset as isize,
+                None,
+                false,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if found.length == 0 || found.location < offset || found.location >= utf16_len {
             break;
         }
-        let end_u16 = (found.location + found.length).min(utf16_len);
+        let end_u16 = found.location.saturating_add(found.length).min(utf16_len);
+        if end_u16 <= offset {
+            break;
+        }
         let start_b = utf16_to_byte[found.location];
         let end_b = utf16_to_byte[end_u16];
         if start_b < end_b && text.is_char_boundary(start_b) && text.is_char_boundary(end_b) {
@@ -700,7 +948,48 @@ fn newest_selection_range(editor: &Entity<Editor>, max_len: usize, cx: &mut App)
     })
 }
 
-/// Replaces the current selection (or whole document when empty) in one undoable transaction.
+fn apply_lf_buffer_edit(
+    workspace: &mut Workspace,
+    buffer: &Entity<Buffer>,
+    range: Range<usize>,
+    replaced: String,
+    external_eol: bool,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(documents) = crate::documents::global(cx) else {
+        buffer.update(cx, |buf, cx| {
+            buf.edit([(range, replaced)], None, cx);
+        });
+        return;
+    };
+    if let Some((Some(format), read_only)) = documents.format_of(buffer, cx) {
+        if read_only {
+            toast(workspace, "Document is read-only", cx);
+            return;
+        }
+        let snapshot = buffer.read(cx).text_snapshot();
+        let applied = if external_eol {
+            Applied::replacing(
+                range,
+                &replaced,
+                &format.exceptions,
+                format.eol.unwrap_or(Eol::Unix),
+            )
+        } else {
+            Applied::of_edits(vec![(range, replaced)], &format.exceptions)
+        };
+        if let Err(err) = documents.apply_view_edits(buffer, &snapshot, &format, &applied, cx) {
+            toast(workspace, format!("Edit refused: {err:?}"), cx);
+        }
+    } else {
+        buffer.update(cx, |buf, cx| {
+            buf.edit([(range, replaced)], None, cx);
+        });
+    }
+}
+
+/// Replaces the current selection (or whole document when empty) in one undoable transaction,
+/// preserving the document's existing EOL format (`ENC-EOL-1`).
 pub(crate) fn replace_selection_or_document(
     workspace: &mut Workspace,
     transform: impl FnOnce(&str) -> Result<String, String>,
@@ -737,35 +1026,34 @@ pub(crate) fn replace_selection_or_document(
     if replaced == slice {
         return;
     }
-    let Some(documents) = crate::documents::global(cx) else {
-        buffer.update(cx, |buf, cx| {
-            buf.edit([(range, replaced)], None, cx);
-        });
-        return;
-    };
-    if let Some((Some(format), read_only)) = documents.format_of(&buffer, cx) {
-        if read_only {
-            toast(workspace, "Document is read-only", cx);
-            return;
-        }
-        let snapshot = buffer.read(cx).text_snapshot();
-        let applied = Applied::replacing(
-            range,
-            &replaced,
-            &format.exceptions,
-            format.eol.unwrap_or(Eol::Unix),
-        );
-        if let Err(err) = documents.apply_view_edits(&buffer, &snapshot, &format, &applied, cx) {
-            toast(workspace, format!("Edit refused: {err:?}"), cx);
-        }
-    } else {
-        buffer.update(cx, |buf, cx| {
-            buf.edit([(range, replaced)], None, cx);
-        });
-    }
+    apply_lf_buffer_edit(workspace, &buffer, range, replaced, false, cx);
 }
 
-/// Opens a new untitled tab with `contents`, optional `lang`, and optional `read_only`.
+/// Inserts at the caret (or replaces the current selection) without expanding an empty selection to
+/// the whole document.
+fn insert_or_replace_selection(
+    workspace: &mut Workspace,
+    inserted: String,
+    external_eol: bool,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return;
+    };
+    if editor.read(cx).read_only(cx) {
+        toast(workspace, "Document is read-only", cx);
+        return;
+    }
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return;
+    };
+    let len = buffer.read(cx).len();
+    let sel_range = newest_selection_range(&editor, len, cx);
+    apply_lf_buffer_edit(workspace, &buffer, sel_range, inserted, external_eol, cx);
+}
+
+/// Asynchronously opens a brand-new untitled tab with `contents`, optional `lang`, and optional
+/// `read_only` (marked clean so read-only Diff/Hex previews never prompt to save on close).
 pub(crate) fn open_untitled_with_text(
     workspace: &mut Workspace,
     contents: String,
@@ -774,28 +1062,37 @@ pub(crate) fn open_untitled_with_text(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    Editor::new_file(workspace, &NewFile, window, cx);
-    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
-        return;
-    };
-    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
-        return;
-    };
-    buffer.update(cx, |buf, cx| {
-        let len = buf.len();
-        buf.edit([(0..len, contents)], None, cx);
-    });
-    if let Some(lang) = lang
-        && let Some(docs) = crate::documents::global(cx)
-    {
-        docs.set_language(buffer.entity_id(), lang, "");
-    }
-    if read_only {
-        editor.update(cx, |ed, cx| {
-            ed.set_read_only(true);
-            cx.notify();
+    let creating = Editor::new_in_workspace(workspace, window, cx);
+    cx.spawn_in(window, async move |_, cx| {
+        let Ok(editor) = creating.await else {
+            return;
+        };
+        let _ = cx.update(|_, cx| {
+            let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                return;
+            };
+            buffer.update(cx, |buf, cx| {
+                let len = buf.len();
+                buf.edit([(0..len, contents)], None, cx);
+                if read_only {
+                    let version = buf.version();
+                    buf.did_save(version, None, cx);
+                }
+            });
+            if let Some(lang) = lang
+                && let Some(docs) = crate::documents::global(cx)
+            {
+                docs.set_language(buffer.entity_id(), lang, "");
+            }
+            if read_only {
+                editor.update(cx, |ed, cx| {
+                    ed.set_read_only(true);
+                    cx.notify();
+                });
+            }
         });
-    }
+    })
+    .detach();
 }
 
 fn apply_pure_transform(
@@ -833,6 +1130,7 @@ fn open_counterpart(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
         .flatten()
         .filter_map(Result::ok)
         .map(|e| e.path())
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
         .collect();
     let Some(target) = find_counterpart(&path, &siblings) else {
         toast(workspace, "No sibling counterpart file found", cx);
@@ -870,8 +1168,21 @@ fn extract_active_matches(
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    let (_, _, view, _) = crate::commands::document_view(&buffer, cx);
-    match extract_matches(&view, &query, &replacement, &options) {
+    let (_, _, view, to_view) = crate::commands::document_view(&buffer, cx);
+    let scope_text = if options.in_selection {
+        let lf_len = buffer.read(cx).len();
+        let sel = newest_selection_range(&editor, lf_len, cx);
+        if sel.is_empty() {
+            view.as_str()
+        } else {
+            let v_start = to_view(sel.start).min(view.len());
+            let v_end = to_view(sel.end).min(view.len());
+            view.get(v_start..v_end).unwrap_or(view.as_str())
+        }
+    } else {
+        view.as_str()
+    };
+    match extract_matches(scope_text, &query, &replacement, &options) {
         Ok(hits) if hits.is_empty() => toast(workspace, "No matches to extract", cx),
         Ok(hits) => {
             let count = hits.len();
@@ -905,8 +1216,9 @@ fn find_and_select_all(
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    let text = buffer.read(cx).text();
-    let mut searcher = Searcher::new(&text);
+    let lf_len = buffer.read(cx).len();
+    let (_, _, view, to_view) = crate::commands::document_view(&buffer, cx);
+    let mut searcher = Searcher::new(&view);
     let opts = Options {
         in_selection: false,
         ..options
@@ -924,10 +1236,17 @@ fn find_and_select_all(
     }
     let ranges: Vec<Range<MultiBufferOffset>> = hits
         .into_iter()
-        .take(4096)
-        .filter(|r| r.end <= text.len())
-        .map(|r| MultiBufferOffset(r.start)..MultiBufferOffset(r.end))
+        .filter_map(|r| {
+            let start = doc::lf_offset(&to_view, lf_len, r.start)?;
+            let end = doc::lf_offset(&to_view, lf_len, r.end)
+                .or_else(|| doc::lf_offset(&to_view, lf_len, r.end.saturating_sub(1)))?;
+            Some(MultiBufferOffset(start)..MultiBufferOffset(end))
+        })
         .collect();
+    if ranges.is_empty() {
+        toast(workspace, "No matches found", cx);
+        return;
+    }
     let count = ranges.len();
     editor.update(cx, |ed, cx| {
         ed.change_selections(
@@ -947,20 +1266,52 @@ fn compare_active_views(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let editors: Vec<Entity<Editor>> = workspace.items_of_type::<Editor>(cx).collect();
-    if editors.len() < 2 {
+    let panes = workspace.panes();
+    let pair = if panes.len() >= 2
+        && let Some(left) = panes[0]
+            .read(cx)
+            .active_item()
+            .and_then(|i| i.act_as::<Editor>(cx))
+        && let Some(right) = panes[1]
+            .read(cx)
+            .active_item()
+            .and_then(|i| i.act_as::<Editor>(cx))
+    {
+        Some((left, right))
+    } else {
+        let active = workspace.active_item_as::<Editor>(cx);
+        let all: Vec<Entity<Editor>> = workspace.items_of_type::<Editor>(cx).collect();
+        match active {
+            Some(first) => all
+                .into_iter()
+                .find(|e| e.entity_id() != first.entity_id())
+                .map(|second| (first, second)),
+            None if all.len() >= 2 => Some((all[0].clone(), all[1].clone())),
+            None => None,
+        }
+    };
+    let Some((left_ed, right_ed)) = pair else {
         toast(workspace, "Open at least two documents to compare", cx);
         return;
-    }
-    let (left_ed, right_ed) = (&editors[0], &editors[1]);
-    let (left_name, left_text) = editor_label_and_text(left_ed, cx);
-    let (right_name, right_text) = editor_label_and_text(right_ed, cx);
-    let report = unified_diff(&left_name, &left_text, &right_name, &right_text);
-    let header = format!(
-        "# Diff: {left_name}  vs  {right_name} (+{} / -{} lines across {} hunk(s))\n\n{}",
-        report.added, report.removed, report.hunks, report.unified
-    );
-    open_untitled_with_text(workspace, header, Some(LangType::Diff), true, window, cx);
+    };
+    let (left_name, left_text) = editor_label_and_view(&left_ed, cx);
+    let (right_name, right_text) = editor_label_and_view(&right_ed, cx);
+    let bg = cx.background_executor().clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let body = bg
+            .spawn(async move {
+                let report = unified_diff(&left_name, &left_text, &right_name, &right_text);
+                format!(
+                    "# Diff: {left_name}  vs  {right_name} (+{} / -{} lines across {} hunk(s))\n\n{}",
+                    report.added, report.removed, report.hunks, report.unified
+                )
+            })
+            .await;
+        let _ = workspace.update_in(cx, |workspace, window, cx| {
+            open_untitled_with_text(workspace, body, Some(LangType::Diff), true, window, cx);
+        });
+    })
+    .detach();
 }
 
 fn compare_against_disk(
@@ -983,77 +1334,76 @@ fn compare_against_disk(
         toast(workspace, "Active document has no file on disk", cx);
         return;
     };
-    let disk_bytes = match safe_save::read_bound(&path) {
-        Ok((bytes, _)) => bytes,
-        Err(err) => {
-            toast(workspace, format!("Could not read disk file: {err}"), cx);
-            return;
-        }
-    };
-    let load_opts = doc::LoadOptions {
-        encoding: doc::Encoding::Undecided,
-        autodetect: true,
-        default_code_page: npp_core::codepage::CodePage::new(1252).expect("Windows-1252"),
-    };
-    let disk_text = match doc::load(&disk_bytes, &load_opts) {
-        Ok(loaded) => loaded.text,
-        Err(err) => {
-            toast(workspace, format!("Could not decode disk file: {err}"), cx);
-            return;
-        }
-    };
-    let live_text = buffer.read(cx).text();
-    let label = path.to_string_lossy();
-    let report = unified_diff(
-        &format!("{label} (on disk)"),
-        &disk_text,
-        &format!("{label} (buffer)"),
-        &live_text,
+    let (_, _, live_view, _) = crate::commands::document_view(&buffer, cx);
+    let doc_encoding = crate::documents::global(cx)
+        .and_then(|docs| docs.format_of(&buffer, cx))
+        .and_then(|(fmt, _)| fmt.and_then(|f| f.code_page).map(doc::Encoding::CodePage))
+        .unwrap_or(doc::Encoding::Undecided);
+    let load_opts = crate::documents::global(cx).map_or_else(
+        || crate::documents::load_options(doc_encoding),
+        |docs| docs.load_options(doc_encoding),
     );
-    let header = format!(
-        "# Compare Against Disk: {label} (+{} / -{} lines across {} hunk(s))\n\n{}",
-        report.added, report.removed, report.hunks, report.unified
-    );
-    open_untitled_with_text(workspace, header, Some(LangType::Diff), true, window, cx);
+    let bg = cx.background_executor().clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let result = bg
+            .spawn(async move {
+                let (disk_bytes, _) = safe_save::read_bound_at_most(&path, DIFF_FILE_CAP)
+                    .map_err(|err| format!("Could not read disk file: {err}"))?;
+                let loaded = doc::load(&disk_bytes, &load_opts)
+                    .map_err(|err| format!("Could not decode disk file: {err}"))?;
+                let disk_view = doc::view(&loaded.text, &loaded.format)
+                    .map_err(|err| format!("Could not build disk view: {err}"))?;
+                let label = path.to_string_lossy();
+                let report = unified_diff(
+                    &format!("{label} (on disk)"),
+                    disk_view.text(),
+                    &format!("{label} (buffer)"),
+                    &live_view,
+                );
+                Ok::<String, String>(format!(
+                    "# Compare Against Disk: {label} (+{} / -{} lines across {} hunk(s))\n\n{}",
+                    report.added, report.removed, report.hunks, report.unified
+                ))
+            })
+            .await;
+        let _ = workspace.update_in(cx, |workspace, window, cx| match result {
+            Ok(body) => {
+                open_untitled_with_text(workspace, body, Some(LangType::Diff), true, window, cx);
+            }
+            Err(err) => toast(workspace, err, cx),
+        });
+    })
+    .detach();
 }
 
-/// Used by `tessera diff <left> <right>` over the CLI socket (`MAC-CLI-2` / `MAC-DIFF-1`).
-pub(crate) fn open_diff_files(
-    workspace: &mut Workspace,
-    left: &Path,
-    right: &Path,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Result<(), String> {
-    let (lb, _) = safe_save::read_bound(left).map_err(|e| format!("{}: {e}", left.display()))?;
-    let (rb, _) = safe_save::read_bound(right).map_err(|e| format!("{}: {e}", right.display()))?;
-    let load_opts = doc::LoadOptions {
-        encoding: doc::Encoding::Undecided,
-        autodetect: true,
-        default_code_page: npp_core::codepage::CodePage::new(1252).expect("Windows-1252"),
-    };
-    let lt = doc::load(&lb, &load_opts)
-        .map_err(|e| format!("{}: {e}", left.display()))?
-        .text;
-    let rt = doc::load(&rb, &load_opts)
-        .map_err(|e| format!("{}: {e}", right.display()))?
-        .text;
+/// Computes a bounded unified diff between two files off the UI thread (used by `tessera diff`).
+pub(crate) fn compute_file_diff(left: &Path, right: &Path) -> Result<String, String> {
+    let (lb, _) = safe_save::read_bound_at_most(left, DIFF_FILE_CAP)
+        .map_err(|e| format!("{}: {e}", left.display()))?;
+    let (rb, _) = safe_save::read_bound_at_most(right, DIFF_FILE_CAP)
+        .map_err(|e| format!("{}: {e}", right.display()))?;
+    let load_opts = crate::documents::load_options(doc::Encoding::Undecided);
+    let left_loaded = doc::load(&lb, &load_opts).map_err(|e| format!("{}: {e}", left.display()))?;
+    let right_loaded =
+        doc::load(&rb, &load_opts).map_err(|e| format!("{}: {e}", right.display()))?;
+    let left_view = doc::view(&left_loaded.text, &left_loaded.format)
+        .map_err(|e| format!("{}: {e}", left.display()))?;
+    let right_view = doc::view(&right_loaded.text, &right_loaded.format)
+        .map_err(|e| format!("{}: {e}", right.display()))?;
     let l_name = left.to_string_lossy();
     let r_name = right.to_string_lossy();
-    let report = unified_diff(&l_name, &lt, &r_name, &rt);
-    let body = format!(
+    let report = unified_diff(&l_name, left_view.text(), &r_name, right_view.text());
+    Ok(format!(
         "# Diff: {l_name}  vs  {r_name} (+{} / -{} lines across {} hunk(s))\n\n{}",
         report.added, report.removed, report.hunks, report.unified
-    );
-    open_untitled_with_text(workspace, body, Some(LangType::Diff), true, window, cx);
-    Ok(())
+    ))
 }
 
-fn editor_label_and_text(editor: &Entity<Editor>, cx: &App) -> (String, String) {
+fn editor_label_and_view(editor: &Entity<Editor>, cx: &App) -> (String, String) {
     let buffer = editor.read(cx).buffer().read(cx).as_singleton();
     let text = buffer
         .as_ref()
-        .map(|b| b.read(cx).text())
+        .map(|b| crate::commands::document_view(b, cx).2)
         .unwrap_or_default();
     let label = buffer
         .and_then(|b| {
@@ -1066,18 +1416,43 @@ fn editor_label_and_text(editor: &Entity<Editor>, cx: &App) -> (String, String) 
     (label, text)
 }
 
-/// Runs a user-supplied Unix Text Filter command (`MAC-FILTER-1`) with stdin, bounded stdout, and timeout.
-pub(crate) fn run_unix_filter_command(cmd_line: &str, stdin_text: &str) -> Result<String, String> {
+fn kill_process_group(child: &mut std::process::Child) {
+    let pid = child.id() as libc::pid_t;
+    if pid > 0 {
+        // SAFETY: Child was spawned with `process_group(0)` so its PID is its own process group ID.
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Runs a user-supplied Unix Text Filter command (`MAC-FILTER-1`) with stdin, login-shell `PATH`,
+/// isolated process group, bounded stdout, and one shared deadline across exit and pipe drain.
+pub(crate) fn run_unix_filter_command_with_path(
+    cmd_line: &str,
+    stdin_text: &str,
+    login_path: Option<&str>,
+) -> Result<String, String> {
+    use std::os::unix::process::CommandExt as _;
+    use std::sync::mpsc;
+
     let trimmed = cmd_line.trim();
     if trimmed.is_empty() {
         return Err("Filter command is empty".into());
     }
-    let mut child = Command::new("/bin/sh")
-        .arg("-c")
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
         .arg(trimmed)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0);
+    if let Some(path) = login_path {
+        cmd.env("PATH", path);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start filter: {e}"))?;
 
@@ -1087,43 +1462,72 @@ pub(crate) fn run_unix_filter_command(cmd_line: &str, stdin_text: &str) -> Resul
             let _ = stdin.write_all(&input_bytes);
         });
     }
-    let stdout_handle = child.stdout.take().map(|out| {
+    let (out_tx, out_rx) = mpsc::channel();
+    if let Some(out) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = out.take(FILTER_STDOUT_CAP as u64 + 1).read_to_end(&mut buf);
-            buf
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|err| {
+            let res = out
+                .take(FILTER_STDOUT_CAP as u64 + 1)
+                .read_to_end(&mut buf)
+                .map(|_| buf);
+            let _ = out_tx.send(res);
+        });
+    } else {
+        let _ = out_tx.send(Ok(Vec::new()));
+    }
+    let (err_tx, err_rx) = mpsc::channel();
+    if let Some(err) = child.stderr.take() {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = err.take(64 * 1024).read_to_end(&mut buf);
-            buf
-        })
-    });
+            let res = err.take(64 * 1024).read_to_end(&mut buf).map(|_| buf);
+            let _ = err_tx.send(res);
+        });
+    } else {
+        let _ = err_tx.send(Ok(Vec::new()));
+    }
 
     let deadline = Instant::now() + FILTER_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_process_group(&mut child);
                 return Err(format!(
                     "Unix filter timed out after {} s",
                     FILTER_TIMEOUT.as_secs()
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(15)),
-            Err(e) => return Err(format!("Failed waiting for filter: {e}")),
+            Err(e) => {
+                kill_process_group(&mut child);
+                return Err(format!("Failed waiting for filter: {e}"));
+            }
         }
     };
-    let stdout = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    let rem_out = deadline.saturating_duration_since(Instant::now());
+    let stdout = match out_rx.recv_timeout(rem_out) {
+        Ok(Ok(buf)) => buf,
+        Ok(Err(e)) => return Err(format!("Failed reading filter stdout: {e}")),
+        Err(_) => {
+            kill_process_group(&mut child);
+            return Err(format!(
+                "Unix filter timed out waiting for output after {} s",
+                FILTER_TIMEOUT.as_secs()
+            ));
+        }
+    };
+    let rem_err = deadline.saturating_duration_since(Instant::now());
+    let stderr = match err_rx.recv_timeout(rem_err) {
+        Ok(Ok(buf)) => buf,
+        Ok(Err(e)) => return Err(format!("Failed reading filter stderr: {e}")),
+        Err(_) => {
+            kill_process_group(&mut child);
+            return Err(format!(
+                "Unix filter timed out waiting for stderr after {} s",
+                FILTER_TIMEOUT.as_secs()
+            ));
+        }
+    };
 
     if !status.success() {
         let err_msg = String::from_utf8_lossy(&stderr);
@@ -1174,7 +1578,7 @@ fn copy_or_cut_append(
 
 fn paste_matching_indent(
     workspace: &mut Workspace,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
@@ -1193,7 +1597,7 @@ fn paste_matching_indent(
     let indent_len = line_prefix.len() - line_prefix.trim_start_matches([' ', '\t']).len();
     let target_indent = line_prefix[..indent_len].to_owned();
     let formatted = paste_match_indentation(&target_indent, &pasted);
-    replace_selection_or_document(workspace, |_| Ok(formatted), window, cx);
+    insert_or_replace_selection(workspace, formatted, true, cx);
 }
 
 fn copy_styled(
@@ -1286,9 +1690,18 @@ fn hex_dump_front(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
     };
     let bytes = if let Some(docs) = crate::documents::global(cx)
         && let Some((Some(format), _)) = docs.format_of(&buffer, cx)
-        && let Ok(encoded) = doc::encode(&buffer.read(cx).text(), &format)
     {
-        encoded
+        match doc::encode(&buffer.read(cx).text(), &format) {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                toast(
+                    workspace,
+                    format!("Could not encode document for hex dump: {err}"),
+                    cx,
+                );
+                return;
+            }
+        }
     } else {
         buffer.read(cx).text().into_bytes()
     };
@@ -1307,32 +1720,37 @@ fn find_next_misspelled(
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    let text = buffer.read(cx).text();
-    let ranges = find_misspelled_ranges(&text);
-    if ranges.is_empty() {
-        toast(workspace, "No misspelled words found", cx);
+    let is_large =
+        crate::documents::global(cx).is_some_and(|docs| docs.is_large(buffer.entity_id()));
+    if is_large || buffer.read(cx).len() > LIVE_SCAN_LIMIT {
+        toast(
+            workspace,
+            "Document exceeds live spell-check size limit (1 MiB)",
+            cx,
+        );
         return;
     }
+    let text = buffer.read(cx).text();
     let caret = newest_selection_range(&editor, text.len(), cx).end;
-    let next = ranges
-        .iter()
-        .find(|r| r.start > caret)
-        .or_else(|| ranges.first())
-        .cloned();
-    if let Some(target) = next {
-        editor.update(cx, |ed, cx| {
-            ed.change_selections(
-                SelectionEffects::scroll(Autoscroll::fit()),
-                window,
-                cx,
-                |s| {
-                    s.select_ranges([
-                        MultiBufferOffset(target.start)..MultiBufferOffset(target.end)
-                    ]);
-                },
-            );
-        });
-    }
+    let tail_ranges = find_misspelled_ranges(&text[caret..]);
+    let target = tail_ranges
+        .first()
+        .map(|r| (caret + r.start)..(caret + r.end))
+        .or_else(|| find_misspelled_ranges(&text).into_iter().next());
+    let Some(target) = target else {
+        toast(workspace, "No misspelled words found", cx);
+        return;
+    };
+    editor.update(cx, |ed, cx| {
+        ed.change_selections(
+            SelectionEffects::scroll(Autoscroll::fit()),
+            window,
+            cx,
+            |s| {
+                s.select_ranges([MultiBufferOffset(target.start)..MultiBufferOffset(target.end)]);
+            },
+        );
+    });
 }
 
 /// Arguments collected by [`crate::tessera_modals::ToolPromptModal`].
@@ -1341,94 +1759,195 @@ pub(crate) struct PromptArgs<'a> {
     pub(crate) arg2: &'a str,
     pub(crate) flag1: bool,
     pub(crate) flag2: bool,
+    pub(crate) mode_idx: usize,
 }
 
 /// Applies parameterized prompt actions invoked from [`crate::tessera_modals::ToolPromptModal`].
+/// Returns `Err(message)` when input validation fails so the modal stays open and shows the error.
 pub(crate) fn apply_prompt_tool(
     workspace: &mut Workspace,
     kind: crate::tessera_modals::ToolKind,
     args: PromptArgs<'_>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> Result<(), String> {
     let PromptArgs {
         arg1,
         arg2,
         flag1,
         flag2,
+        mode_idx,
     } = args;
     use crate::tessera_modals::ToolKind;
     match kind {
         ToolKind::UnixFilter { from_clipboard } => {
-            let cmd = arg1.to_owned();
+            if arg1.trim().is_empty() {
+                return Err("Enter a Unix filter command".into());
+            }
+            let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+                return Err("No active editor".into());
+            };
+            if editor.read(cx).read_only(cx) {
+                return Err("Document is read-only".into());
+            }
+            let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                return Err("No active buffer".into());
+            };
+            let captured_format: Option<Format> = if let Some(docs) = crate::documents::global(cx) {
+                if let Some((fmt, ro)) = docs.format_of(&buffer, cx) {
+                    if ro {
+                        return Err("Document is read-only".into());
+                    }
+                    fmt
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let (text, snapshot) = {
+                let b = buffer.read(cx);
+                (b.text(), b.text_snapshot())
+            };
+            let sel_range = newest_selection_range(&editor, text.len(), cx);
+            let target_range = if from_clipboard {
+                sel_range
+            } else if sel_range.is_empty() {
+                0..text.len()
+            } else {
+                sel_range
+            };
             let input = if from_clipboard {
                 let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) else {
-                    toast(workspace, "Clipboard is empty", cx);
-                    return;
+                    return Err("Clipboard is empty".into());
                 };
                 clip
             } else {
-                let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
-                    return;
-                };
-                if editor.read(cx).read_only(cx) {
-                    toast(workspace, "Document is read-only", cx);
-                    return;
-                }
-                let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
-                    return;
-                };
-                let text = buffer.read(cx).text();
-                let sel_range = newest_selection_range(&editor, text.len(), cx);
-                let range = if sel_range.is_empty() {
-                    0..text.len()
-                } else {
-                    sel_range
-                };
-                let Some(slice) = text.get(range) else {
-                    return;
-                };
-                slice.to_owned()
+                let (_, _, view, to_view) = crate::commands::document_view(&buffer, cx);
+                let v_start = to_view(target_range.start).min(view.len());
+                let v_end = to_view(target_range.end).min(view.len());
+                view.get(v_start..v_end).unwrap_or(view.as_str()).to_owned()
             };
+            let cmd = arg1.to_owned();
+            let weak_editor = editor.downgrade();
+            let weak_buffer = buffer.downgrade();
+            let expected_version = snapshot.version().clone();
             let bg = cx.background_executor().clone();
+            let login_task = cx
+                .background_executor()
+                .spawn(crate::ai_panel::login_path());
+            let login_limit = cx.background_executor().timer(Duration::from_secs(2));
             cx.spawn_in(window, async move |workspace, cx| {
+                let login_path = smol::future::or(login_task, async {
+                    login_limit.await;
+                    None
+                })
+                .await;
                 let result = bg
-                    .spawn(async move { run_unix_filter_command(&cmd, &input) })
+                    .spawn(async move {
+                        run_unix_filter_command_with_path(&cmd, &input, login_path.as_deref())
+                    })
                     .await;
-                let _ = workspace.update_in(cx, |workspace, window, cx| match result {
-                    Ok(out) => replace_selection_or_document(workspace, |_| Ok(out), window, cx),
+                let _ = workspace.update_in(cx, |workspace, _window, cx| match result {
                     Err(err) => toast(workspace, err, cx),
+                    Ok(out) => {
+                        let (Some(ed), Some(buf)) = (weak_editor.upgrade(), weak_buffer.upgrade())
+                        else {
+                            toast(
+                                workspace,
+                                "Target document closed while Unix filter was running",
+                                cx,
+                            );
+                            return;
+                        };
+                        if ed.read(cx).read_only(cx)
+                            || buf.read(cx).version() != expected_version
+                        {
+                            toast(
+                                workspace,
+                                "Target document changed while Unix filter was running; edit cancelled",
+                                cx,
+                            );
+                            return;
+                        }
+                        if let Some(docs) = crate::documents::global(cx)
+                            && let Some(format) = captured_format
+                        {
+                            let applied = Applied::replacing(
+                                target_range,
+                                &out,
+                                &format.exceptions,
+                                format.eol.unwrap_or(Eol::Unix),
+                            );
+                            if let Err(err) =
+                                docs.apply_view_edits(&buf, &snapshot, &format, &applied, cx)
+                            {
+                                toast(workspace, format!("Edit refused: {err:?}"), cx);
+                            }
+                        } else {
+                            buf.update(cx, |b, cx| {
+                                b.edit([(target_range, out)], None, cx);
+                            });
+                        }
+                    }
                 });
             })
             .detach();
+            Ok(())
         }
         ToolKind::ProcessLines => {
+            if arg1.is_empty() {
+                return Err("Enter a search query first".into());
+            }
+            let mode = match mode_idx {
+                1 => Mode::Extended,
+                2 => Mode::Regex,
+                _ => Mode::Normal,
+            };
             let opts = Options {
-                mode: if flag1 { Mode::Regex } else { Mode::Normal },
+                mode,
                 match_case: true,
                 ..Options::default()
             };
-            let action = if flag2 {
-                LineAction::DeleteMatching
-            } else {
-                LineAction::ExtractMatching
+            let action = match (flag1, flag2) {
+                (false, false) => LineAction::ExtractMatching,
+                (true, false) => LineAction::ExtractNonMatching,
+                (false, true) => LineAction::DeleteMatching,
+                (true, true) => LineAction::DeleteNonMatching,
             };
-            replace_selection_or_document(
-                workspace,
-                |s| process_lines_containing(s, arg1, &opts, action).map_err(|e| e.to_string()),
-                window,
-                cx,
-            );
+            if matches!(
+                action,
+                LineAction::ExtractMatching | LineAction::ExtractNonMatching
+            ) {
+                let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+                    return Err("No active editor".into());
+                };
+                let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                    return Err("No active buffer".into());
+                };
+                let (_, _, view, _) = crate::commands::document_view(&buffer, cx);
+                let extracted = process_lines_containing(&view, arg1, &opts, action)
+                    .map_err(|e| e.to_string())?;
+                open_untitled_with_text(workspace, extracted, None, false, window, cx);
+            } else {
+                replace_selection_or_document(
+                    workspace,
+                    |s| process_lines_containing(s, arg1, &opts, action).map_err(|e| e.to_string()),
+                    window,
+                    cx,
+                );
+            }
+            Ok(())
         }
         ToolKind::ZapGremlins => {
             let target = ZapTarget {
                 non_ascii: flag1,
                 ..ZapTarget::default()
             };
-            let mode = if flag2 {
-                ZapMode::ReplaceWithEscape
-            } else {
-                ZapMode::Delete
+            let mode = match mode_idx {
+                1 => ZapMode::ReplaceWithChar('•'),
+                2 => ZapMode::ReplaceWithEscape,
+                _ => ZapMode::Delete,
             };
             let mut removed = 0usize;
             replace_selection_or_document(
@@ -1442,6 +1961,7 @@ pub(crate) fn apply_prompt_tool(
                 cx,
             );
             toast(workspace, format!("Zapped {removed} gremlin(s)"), cx);
+            Ok(())
         }
         ToolKind::RegexSort => {
             replace_selection_or_document(
@@ -1450,6 +1970,7 @@ pub(crate) fn apply_prompt_tool(
                 window,
                 cx,
             );
+            Ok(())
         }
         ToolKind::RegexDedup => {
             let opts = DedupOptions {
@@ -1465,21 +1986,22 @@ pub(crate) fn apply_prompt_tool(
                 window,
                 cx,
             );
+            Ok(())
         }
         ToolKind::CsvColumns => {
             let delim = if flag1 { '\t' } else { ',' };
             let indices: Vec<usize> = arg1
                 .split(|c: char| !c.is_ascii_digit())
                 .filter_map(|t| t.parse::<usize>().ok())
+                .filter(|&n| n > 0)
                 .collect();
             if indices.is_empty() {
-                toast(workspace, "Enter 1-based column numbers (e.g. 2,1,3)", cx);
-                return;
+                return Err("Enter 1-based column numbers (e.g. 2,1,3)".into());
             }
-            let op = if flag2 {
-                ColumnOp::Delete(indices)
-            } else {
-                ColumnOp::Rearrange(indices)
+            let op = match mode_idx {
+                1 => ColumnOp::Rearrange(indices),
+                2 => ColumnOp::Delete(indices),
+                _ => ColumnOp::Extract(indices),
             };
             replace_selection_or_document(
                 workspace,
@@ -1487,6 +2009,7 @@ pub(crate) fn apply_prompt_tool(
                 window,
                 cx,
             );
+            Ok(())
         }
         ToolKind::Canonize => {
             let opts = CanonizeOptions {
@@ -1500,6 +2023,7 @@ pub(crate) fn apply_prompt_tool(
                 window,
                 cx,
             );
+            Ok(())
         }
         ToolKind::PrefixSuffix => {
             replace_selection_or_document(
@@ -1508,6 +2032,7 @@ pub(crate) fn apply_prompt_tool(
                 window,
                 cx,
             );
+            Ok(())
         }
         ToolKind::HardWrap => {
             let width = arg1.trim().parse::<usize>().unwrap_or(80).clamp(10, 1000);
@@ -1517,6 +2042,7 @@ pub(crate) fn apply_prompt_tool(
                 window,
                 cx,
             );
+            Ok(())
         }
     }
 }
@@ -1539,17 +2065,19 @@ pub(crate) fn active_workspace(
 
 #[cfg(test)]
 mod tests {
-    use super::run_unix_filter_command;
+    use super::run_unix_filter_command_with_path;
 
     #[test]
     fn unix_filter_pipes_stdin_and_rejects_errors() {
-        let out = run_unix_filter_command("tr 'a-z' 'A-Z'", "hello\nworld\n").expect("tr");
+        let out = run_unix_filter_command_with_path("tr 'a-z' 'A-Z'", "hello\nworld\n", None)
+            .expect("tr");
         assert_eq!(out, "HELLO\nWORLD\n");
 
-        let empty = run_unix_filter_command("   ", "x").expect_err("empty cmd");
+        let empty = run_unix_filter_command_with_path("   ", "x", None).expect_err("empty cmd");
         assert!(empty.contains("empty"));
 
-        let fail = run_unix_filter_command("echo oops >&2; exit 2", "x").expect_err("exit 2");
+        let fail = run_unix_filter_command_with_path("echo oops >&2; exit 2", "x", None)
+            .expect_err("exit 2");
         assert!(fail.contains("2") && fail.contains("oops"));
     }
 }

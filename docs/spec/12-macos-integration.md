@@ -629,6 +629,20 @@ BBEdit keeps the contents of an untitled document closed with "Don't Save" for 7
   associated with their original payload until successful Save or deliberate discard
   ([discarded untitled spec](../specs/discarded-untitled/spec.md)).
 
+## BBEdit-inspired power tools (0.5.0, `MAC-NAV-1` – `MAC-ERG-1`)
+
+Shipped in 0.5.0 under `Tools › Tessera` (plus `Command Palette…` `⌥⌘P` and `Open File by Name…`
+`⌘⇧O` in the `Tessera` application menu) and documented normatively in
+[docs/specs/bbedit-features/spec.md](../specs/bbedit-features/spec.md): Command Palette, Open File
+by Name, Open Counterpart, `tessera results`/`find`/`diff`, Unix Text Filters, expanded Shortcuts
+App Intents (8 extension + 3 foreground document intents), Extract Matches / Process Lines
+Containing / Find & Select All, Boost Pattern Playground, Zap Gremlins & Unicode/quote hygiene,
+built-in Diff/Compare, persistent Highlight Patterns (`0600` via settings door), offline macOS
+`NSSpellChecker`, regex-keyed Sort/Deduplicate, multiline CSV/TSV Columns, Canonize, Prefix/Suffix,
+Hard Wrap, Copy/Cut & Append, Paste & Match Indentation, Copy as Styled HTML/RTF, Hex Dump,
+bounded read-only `.gz`/`.bz2` viewing, auto-soft-wrap for long lines, and opt-in indent-only
+`.editorconfig` support.
+
 ## Decided against (owner decision, 2026-11-09)
 
 - Closing the window quits the app, as VIEW-WIN-1 says and Notepad++ does. BBEdit keeps running
@@ -640,10 +654,9 @@ BBEdit keeps the contents of an untitled document closed with "Don't Save" for 7
 
 - App Sandbox: BBEdit needs a read-write exception for `/` and a first-run access prompt.
 - BBEdit's reload dialog labels: Notepad++'s question text is localized through `nativeLang.xml`.
-- Multiple text windows, AppleScript dictionary, `x-bbedit://` URL scheme, compare (`bbdiff`),
-  per-save backup folders, FTP/Git/LSP, key emulations, its own updater: outside Notepad++'s
-  feature set, or already defined by a Notepad++ setting.
-- `bbfind` and `bbresults`: revisit in chapter 11 after Find in Files (M3b).
+- Multiple text windows, AppleScript dictionary, `x-bbedit://` URL scheme, per-save backup folders,
+  FTP/Git/LSP, key emulations, its own updater: outside Notepad++'s feature set, or already defined
+  by a Notepad++ setting.
 
 ## Not determinable from the bundle
 

@@ -278,11 +278,17 @@ impl Render for PreferencesDialog {
                             Checkbox::new(setting.key, ToggleState::from(setting.get(cx)))
                                 .label(setting.label)
                                 .on_click(cx.listener(move |_, _, _, cx| {
-                                    setting.set(!setting.get(cx), cx);
+                                    let next = !setting.get(cx);
+                                    setting.set(next, cx);
                                     if setting.key
                                         == crate::tessera_defaults::SPELL_CHECK_AS_YOU_TYPE.key
                                     {
                                         crate::tessera_tools::repaint_all_editors(cx);
+                                    } else if setting.key
+                                        == crate::tessera_defaults::HONOR_EDITORCONFIG_INDENT.key
+                                        && !next
+                                    {
+                                        crate::tessera_tools::clear_editorconfig_overrides(cx);
                                     }
                                     cx.notify();
                                 }))

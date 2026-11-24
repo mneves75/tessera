@@ -7,7 +7,7 @@ crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and AI requests
 [pi](https://pi.dev). It reads and writes Notepad++'s settings, themes, user-defined languages,
 shortcuts, macros and sessions, and edits, searches and converts encodings as Notepad++ does.
 
-## What it does today (0.4.2)
+## What it does today (0.5.0)
 
 - **Commands:** 478 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 420
   by Tessera code that follows Notepad++'s source). `View › View Current File in › IE` is adapted
@@ -38,12 +38,19 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
   Preferences searches localized control labels, and the Document Map previews inactive tabs.
 - **Plugins** run out of process in a sandbox over a JSON-RPC protocol
   ([ADR 0020](docs/adr/0020-out-of-process-plugins.md)); Windows plugin DLLs do not load.
-- **macOS:** the app and `tessera-cli` take Notepad++'s command-line flags, and `tessera-cli`
-  drives the running app over a user-only socket, standard input included; Quick Look previews
-  sessions, and Services open selected text or files. Shortcuts can transform text and access
-  the foreground document after local authentication. File › Rescued Documents recovers discarded
-  untitled text. The AI panel asks pi, and
-  an opt-in agent mode lets pi read and propose edits to open documents
+- **macOS & Tessera power tools:** the app and `tessera-cli` take Notepad++'s command-line flags
+  and add `tessera results`, `tessera find`, and `tessera diff`; `tessera-cli` drives the running
+  app over a user-only socket, standard input included. `Tools › Tessera` (plus `Command Palette…`
+  `⌥⌘P` and `Open File by Name…` `⌘⇧O` in the `Tessera` menu) adds Pattern Playground, Extract
+  Matches, Process Lines Containing, Find & Select All, persistent Highlight Patterns, offline
+  macOS `NSSpellChecker`, built-in Diff/Compare, Unix Text Filters, Zap Gremlins, Unicode/quote
+  transforms, regex-keyed Sort/Deduplicate, CSV/TSV Columns, Canonize, Prefix/Suffix, Hard Wrap,
+  Copy/Cut & Append, Paste & Match Indentation, Copy as Styled HTML/RTF, Hex Dump, transparent
+  read-only `.gz`/`.bz2` viewing, Open Counterpart, auto-soft-wrap for long lines, and opt-in
+  indent-only `.editorconfig` support. Quick Look previews sessions, Services open selected text or
+  files, and Shortcuts exposes 8 sandboxed text-transform intents plus 3 local-authenticated
+  foreground document intents. File › Rescued Documents recovers discarded untitled text. The AI
+  panel asks pi, and an opt-in agent mode lets pi read and propose edits to open documents
   ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)).
 - Tessera keeps editing and search local. Asking pi, opening a link or launching a command can
   contact an external service.

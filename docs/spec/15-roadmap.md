@@ -43,7 +43,10 @@ review and verification.
 | M8 | 969469f | — |
 | M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48; the macOS waves d0da22b and 4432cc1; the command-line waves b2b76a7, 3a2926c and 928d783 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) are built; they are proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
 
-This table records the merges. The full build proof for 0.4.0 runs
+This table records the merges. 0.4.2 adapted `View in IE` as Browser (478/480 commands), added the
+Liquid Glass icon, and closed the `gate:audit` pass. 0.5.0 adds the 13 BBEdit-inspired macOS
+power-editor features (`docs/specs/bbedit-features/spec.md`) without altering any Notepad++ format
+or generated command table. The full build proof runs
 `./init.sh --app --archive --advisories` at the release commit with the pinned compiler
 (`tools/pinned_toolchain.zsh`). Live app verification and the security gate are separate release
 checks.

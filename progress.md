@@ -1,5 +1,32 @@
 # Progress — Tessera on Rust and Zed
 
+## 0.5.0 — BBEdit-inspired macOS power-editor features (2026-11-24)
+
+- Authored normative spec [docs/specs/bbedit-features/spec.md](docs/specs/bbedit-features/spec.md)
+  covering 13 BBEdit 16.1-inspired macOS features under Option A menu placement (`Tools › Tessera`
+  plus `Command Palette…` `⌥⌘P` and `Open File by Name…` `⌘⇧O` in the `Tessera` menu), keeping
+  Notepad++'s `MAIN_MENU` (478/480), `shortcut_table.rs`, and XML formats untouched.
+- Implemented pure engines in `npp_core::{text_tools, inspect}`, expanded `shortcuts_text` +
+  `TesseraIntents.appex` (8 intents) and `FrontDocumentIntents` + `shortcuts_host.rs` (3 intents),
+  added `tessera results`, `tessera find`, and `tessera diff` in `tessera_cli` + `tessera.1`, and
+  wired all 34 actions, modals, `NSSpellChecker`, Highlight Patterns (`0600` settings door),
+  bounded Diff/Compare, Unix Text Filters, `.gz`/`.bz2` read-only viewing, auto-soft-wrap, and
+  opt-in indent-only `.editorconfig` in `crates/tessera`.
+- Ran independent cross-model `code-review` (Standards + Spec via Codex `gpt-6.2-sol`) plus a
+  read-only `improve` audit on `main...917942e2`; fixed every Blocker, Important, and Minor finding
+  (async `Editor::new_in_workspace` + clean read-only previews, `shortcuts_host.rs` borrow & CRLF
+  view offsets, `Applied::of_edits` EOL preservation, caret-inserting paste, captured buffer/version
+  Unix filter guard + process-group `killpg` + login-shell `PATH`, `NSSpellChecker` `wrap=false`,
+  `clear_background_highlights` + tracked layers, modal `EditorEvent::BufferEdited` subscriptions,
+  UI-thread-free `results::show_diagnostics` with caller `cwd`, RFC 4180 multiline CSV, total-order
+  numeric sort, UTF-8 char-boundary styled exports, multi-member `.gz`/`.bz2`, and 4 MiB Hex Dump
+  output cap).
+- Audited all new tests with `cccc --no-cache --min 0` and `mneves-prune-tests`: all 11 new tests
+  guard functions with cognitive complexity > 5 or regex; 0 tests on `cog <= 5` non-regex code.
+- Bumped workspace version to `0.5.0`, updated `CHANGELOG.md`, `README.md`, `AGENTS.md`, and spec
+  chapters; proceeding to `./init.sh --app --archive --advisories`, `mneves-security` gate, and
+  cross-model `mneves-verify`.
+
 ## Remaining macOS behavior
 
 The command table and the macOS integration chapter govern this follow-up. Internet Explorer

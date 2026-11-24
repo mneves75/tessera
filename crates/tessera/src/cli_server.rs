@@ -141,10 +141,16 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
         Request::Results {
             title,
             pattern,
+            cwd,
             bytes,
         } => {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            let parsed = npp_core::inspect::parse_diagnostics(&text, pattern.as_deref());
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    npp_core::inspect::parse_diagnostics(&text, pattern.as_deref())
+                })
+                .await;
             match parsed {
                 Err(error) => Reply::refused(error.to_string()),
                 Ok(hits) => cx.update(|cx| {
@@ -153,7 +159,14 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                     };
                     let label = title.unwrap_or_else(|| "CLI Results".into());
                     let _ = win.update(cx, |_, window, cx| {
-                        crate::results::show_diagnostics(&ws, &label, &hits, window, cx);
+                        crate::results::show_diagnostics(
+                            &ws,
+                            &label,
+                            &hits,
+                            cwd.as_deref(),
+                            window,
+                            cx,
+                        );
                     });
                     Reply::default()
                 }),
@@ -185,27 +198,56 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                         return Reply::refused("Tessera has no window");
                     };
                     let _ = win.update(cx, |_, window, cx| {
-                        crate::results::show_diagnostics(&ws, &query, &hits, window, cx);
+                        crate::results::show_diagnostics(&ws, &query, &hits, None, window, cx);
                     });
                     Reply::default()
                 }),
             }
         }
-        Request::Diff { left, right } => cx.update(|cx| {
-            let Some((win, ws)) = crate::tessera_tools::active_workspace(cx) else {
-                return Reply::refused("Tessera has no window");
-            };
-            let result = win.update(cx, |_, window, cx| {
-                ws.update(cx, |workspace, cx| {
-                    crate::tessera_tools::open_diff_files(workspace, &left, &right, window, cx)
+        Request::Diff { left, right } => {
+            let diff_body = cx
+                .background_executor()
+                .spawn({
+                    let left = left.clone();
+                    let right = right.clone();
+                    async move { crate::tessera_tools::compute_file_diff(&left, &right) }
                 })
-            });
-            match result {
-                Ok(Ok(())) => Reply::default(),
-                Ok(Err(error)) => Reply::refused(error),
-                Err(error) => Reply::refused(format!("{error:#}")),
+                .await;
+            match diff_body {
+                Err(error) => Reply::refused(error),
+                Ok(body) => {
+                    let opened = open(
+                        vec![left.clone(), right.clone()],
+                        false,
+                        false,
+                        app_state,
+                        cx,
+                    )
+                    .await;
+                    if let Err(error) = opened {
+                        return Reply::refused(format!("{error:#}"));
+                    }
+                    cx.update(|cx| {
+                        let Some((win, ws)) = crate::tessera_tools::active_workspace(cx) else {
+                            return Reply::refused("Tessera has no window");
+                        };
+                        let _ = win.update(cx, |_, window, cx| {
+                            ws.update(cx, |workspace, cx| {
+                                crate::tessera_tools::open_untitled_with_text(
+                                    workspace,
+                                    body,
+                                    Some(npp_core::formats::langs::LangType::Diff),
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        });
+                        Reply::default()
+                    })
+                }
             }
-        }),
+        }
         Request::Open {
             paths,
             line,

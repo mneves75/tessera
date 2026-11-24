@@ -56,6 +56,8 @@ pub enum Request {
     Results {
         title: Option<String>,
         pattern: Option<String>,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
         #[serde(with = "hex_bytes")]
         bytes: Vec<u8>,
     },
@@ -480,6 +482,46 @@ fn parse_find(rest: &[String], cwd: &Path) -> Result<Parsed, String> {
     }
 }
 
+fn read_regular_file_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_bytes as u64 {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() <= max_bytes).then_some(buf)
+}
+
+fn line_starts_eol_aware(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut starts = vec![0usize];
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            starts.push(i);
+        } else if bytes[i] == b'\n' {
+            i += 1;
+            starts.push(i);
+        } else {
+            i += 1;
+        }
+    }
+    starts
+}
+
 /// Collects structured `tessera find` matches across files without opening the GUI.
 pub fn collect_local_find_hits(
     args: &FindArgs,
@@ -490,6 +532,7 @@ pub fn collect_local_find_hits(
     use npp_core::search::{Mode, Options, Searcher};
 
     const MAX_HITS: usize = 10_000;
+    const MAX_FILE_BYTES: usize = 16 << 20;
     let load_opts = LoadOptions {
         encoding: Encoding::Undecided,
         autodetect: true,
@@ -517,13 +560,7 @@ pub fn collect_local_find_hits(
         if results.len() >= MAX_HITS {
             break;
         }
-        let Ok(meta) = std::fs::metadata(&file) else {
-            continue;
-        };
-        if meta.len() > (16 << 20) {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&file) else {
+        let Some(bytes) = read_regular_file_bounded(&file, MAX_FILE_BYTES) else {
             continue;
         };
         let Ok(loaded) = doc::load(&bytes, &load_opts) else {
@@ -532,37 +569,41 @@ pub fn collect_local_find_hits(
         let Ok(view) = doc::view(&loaded.text, &loaded.format) else {
             continue;
         };
-        let mut searcher = Searcher::new(view.text());
+        let text = view.text();
+        let mut searcher = Searcher::new(text);
         let hits = searcher
             .find_all(&args.query, &opts, 0..0)
             .map_err(|e| e.to_string())?;
         if hits.is_empty() {
             continue;
         }
-        let text = view.text();
+        let starts = line_starts_eol_aware(text);
         let file_label = file.to_string_lossy().into_owned();
         let mut last_line = 0usize;
         for hit in hits {
             if results.len() >= MAX_HITS {
                 break;
             }
-            let start = hit.start.min(text.len());
-            let line_no = text[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+            let mut start = hit.start.min(text.len());
+            while start > 0 && !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let row = starts.partition_point(|&s| s <= start).saturating_sub(1);
+            let line_no = row + 1;
             if line_no == last_line {
                 continue;
             }
             last_line = line_no;
-            let line_start = text[..start].rfind('\n').map_or(0, |p| p + 1);
-            let line_end = text[start..]
-                .find(['\n', '\r'])
-                .map_or(text.len(), |p| start + p);
-            let snippet = &text[line_start..line_end];
+            let line_start = starts[row];
+            let next_start = starts.get(row + 1).copied().unwrap_or(text.len());
+            let snippet = text[line_start..next_start].trim_end_matches(['\r', '\n']);
+            let trimmed_snippet: String = snippet.chars().take(512).collect();
             results.push(DiagnosticHit {
                 file: file_label.clone(),
                 line: u32::try_from(line_no).unwrap_or(u32::MAX),
                 column: None,
                 kind: DiagnosticKind::Note,
-                message: snippet.to_owned(),
+                message: trimmed_snippet,
             });
         }
     }
@@ -573,13 +614,14 @@ pub fn collect_local_find_hits(
 pub fn run_local_find(args: &FindArgs, mut out: impl io::Write) -> Result<usize, String> {
     let hits = collect_local_find_hits(args)?;
     for hit in &hits {
-        let _ = writeln!(
+        writeln!(
             out,
             "{}:{}: {}",
             escape_list_name(&hit.file),
             hit.line,
             hit.message
-        );
+        )
+        .map_err(|e| format!("failed to write find output: {e}"))?;
     }
     Ok(hits.len())
 }

@@ -41,8 +41,8 @@
 .Op Fl \-gui
 .Nm
 .Cm results
-.Op Fl p Ar pattern
-.Op Fl t Ar title
+.Op Fl p | Fl \-pattern Ar pattern
+.Op Fl t | Fl \-title Ar title
 .Nm
 .Cm -
 .Sh DESCRIPTION
@@ -98,19 +98,37 @@ It never reads the disk, and refuses a file that is not open.
 Opens both files in Tessera and displays a unified diff comparing them.
 .It Cm find Ar query Ar path ...
 Searches files with Notepad++'s Normal, Extended
-.Pq Fl e ,
+.Pq Fl e , Fl \-extended ,
 or Boost regular-expression
-.Pq Fl g
+.Pq Fl g , Fl \-regex
 engine.
+.Fl n
+.Pq Fl \-case
+matches case and
+.Fl w
+.Pq Fl \-word
+matches whole words.
 Prints
 .Dq file:line: text
 hits to standard output, or displays them in the Search Results panel with
 .Fl \-gui .
-.It Cm results Op Fl p Ar pattern Op Fl t Ar title
+.It Cm results Op Fl p | Fl \-pattern Ar pattern Op Fl t | Fl \-title Ar title
 Reads diagnostic output from standard input (at most 8 MiB), parses
 .Dq file:line[:col]: message
 lines (or lines matching a custom Boost regular expression
-.Fl p ) ,
+.Fl p / Fl \-pattern
+with capture groups
+.Li $1
+file,
+.Li $2
+line, optional
+.Li $3
+column, and
+.Li $4
+or
+.Li $3
+message), labels the block with
+.Fl t / Fl \-title ,
 and opens them as clickable hits in the Search Results panel.
 .It Cm -
 Reads standard input, at most 8 MiB, and opens it as a new untitled document,

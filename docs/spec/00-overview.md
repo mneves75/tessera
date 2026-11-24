@@ -49,21 +49,22 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 - Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
   from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
 
-## Status (0.4.1)
+## Status (0.5.0)
 
-Milestones M0–M9 are merged ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
+Milestones M0–M9 and the 0.5.0 macOS power-editor wave (`docs/specs/bbedit-features/spec.md`) are
+shipped ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
 
-- [command-coverage.md](command-coverage.md): 477 of v8.9.9's 480 main-menu commands performed
-  (58 by a Zed action, 419 by Tessera). View in IE and the updater's two items remain disabled.
+- [command-coverage.md](command-coverage.md): 478 of v8.9.9's 480 main-menu commands performed
+  (58 by a Zed action, 420 by Tessera). Only the updater's two items remain disabled.
 - [02-formats/config.md](02-formats/config.md) (CFG-FIELD-1): all 309 `config.xml` fields read
   and written at v8.9.9's layout. 255 are applied, 44 have no effect on macOS, and 10 are
   kept for other reasons.
 - Notepad++'s own oracles run as tests (`TESSERA_NPP_ORACLE`): the FunctionList cases,
   UrlDetection, the xmlValidator schemas against the files Tessera writes, and the shipped model
   files' round trips ([14-conformance.md](14-conformance.md)).
-- App Intents and Quick Look ship in the bundle
-  ([12-macos-integration.md](12-macos-integration.md)). The release's gaps are listed in
-  `CHANGELOG.md` under Known gaps.
+- App Intents (8 extension intents + 3 foreground document intents), Quick Look, and `Tools › Tessera`
+  power tools ship in the bundle ([12-macos-integration.md](12-macos-integration.md)). The
+  release's history and gaps are listed in `CHANGELOG.md`.
 
 ## What "compatible" means, testably
 

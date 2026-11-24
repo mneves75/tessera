@@ -36,6 +36,7 @@ fn main() -> ExitCode {
                     Request::Results {
                         title,
                         pattern,
+                        cwd: Some(cwd.clone()),
                         bytes,
                     },
                     Launch::default(),

@@ -135,6 +135,8 @@ pub(crate) struct ResultsPanel {
     block: Option<Block>,
     /// The document each line of `block` opens, line for line.
     documents: Vec<Option<Document>>,
+    /// Exact `(path, line, column)` override for CLI diagnostic / `find --gui` lines (`MAC-CLI-2`).
+    diagnostic_targets: Vec<Option<(PathBuf, u32, Option<u32>)>>,
     position: DockPosition,
     /// "Word wrap long lines" and "Purge for every search", from `FinderConfig` when the panel
     /// was made (`FindReplaceDlg.cpp:3919-3925`) and toggled by its menu.
@@ -194,6 +196,7 @@ impl ResultsPanel {
             editor,
             block: None,
             documents: Vec::new(),
+            diagnostic_targets: Vec::new(),
             position: DockPosition::Bottom,
             wrapped: config.wrapped_lines,
             purge: config.purge_before_every_search,
@@ -250,6 +253,17 @@ impl ResultsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
+        self.add_search_with_targets(summary, searched, None, window, cx)
+    }
+
+    fn add_search_with_targets(
+        &mut self,
+        summary: &Summary,
+        searched: &[Searched],
+        hit_targets: Option<&[(PathBuf, u32, Option<u32>)]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
         let files: Vec<FileHits> = searched
             .iter()
             .map(|searched| FileHits {
@@ -259,34 +273,49 @@ impl ResultsPanel {
             })
             .collect();
         // `showOnlyOneEntryPerFoundLine`, read at each found line (`:5894`).
-        let mut block = finder_block(summary, &files, finder_config(cx).one_entry_per_line);
+        let mut block = finder_block(
+            summary,
+            &files,
+            hit_targets.is_none() && finder_config(cx).one_entry_per_line,
+        );
         // Purge for every search empties the panel first (`findAllIn`, `:3950-3953`).
         if self.purge {
             self.block = None;
             self.documents.clear();
+            self.diagnostic_targets.clear();
         }
         let hits = searched.iter().map(|searched| searched.hits.len()).sum();
         // Each line opens the document of the title above it.
         let mut documents = Vec::with_capacity(block.lines.len());
+        let mut targets = Vec::with_capacity(block.lines.len());
         let mut found = searched.iter().filter(|searched| !searched.hits.is_empty());
+        let mut target_iter = hit_targets.into_iter().flatten().cloned();
         let mut current = None;
         for line in &block.lines {
             match line.kind {
-                npp_core::search::finder::Kind::Search => current = None,
+                npp_core::search::finder::Kind::Search => {
+                    current = None;
+                    targets.push(None);
+                }
                 npp_core::search::finder::Kind::File => {
                     current = found.next().map(|searched| searched.document.clone());
+                    targets.push(None);
                 }
-                npp_core::search::finder::Kind::Hit(_) => {}
+                npp_core::search::finder::Kind::Hit(_) => {
+                    targets.push(target_iter.next());
+                }
             }
             documents.push(current.clone());
         }
         if let Some(older) = self.block.take() {
             block.append(older);
             documents.append(&mut self.documents);
+            targets.append(&mut self.diagnostic_targets);
         }
         let text = block.text.replace("\r\n", "\n");
         self.block = Some(block);
         self.documents = documents;
+        self.diagnostic_targets = targets;
         self.editor.update(cx, |editor, cx| {
             editor.set_read_only(false);
             editor.set_text(text, window, cx);
@@ -377,8 +406,76 @@ impl ResultsPanel {
                 },
             );
         });
-        open_hit(&self.workspace, document.clone(), hit, window, cx);
+        if let Some(Some((path, target_line, target_col))) = self.diagnostic_targets.get(line) {
+            open_diagnostic_hit(
+                &self.workspace,
+                path.clone(),
+                *target_line,
+                *target_col,
+                window,
+                cx,
+            );
+        } else {
+            open_hit(&self.workspace, document.clone(), hit, window, cx);
+        }
     }
+}
+
+/// Opens or activates `path` through the normal bound loader and places the caret at `(line, column)`.
+fn open_diagnostic_hit(
+    workspace: &WeakEntity<Workspace>,
+    path: PathBuf,
+    line: u32,
+    column: Option<u32>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(workspace) = workspace.upgrade() else {
+        return;
+    };
+    let open = workspace.update(cx, |workspace, cx| {
+        workspace.items_of_type::<Editor>(cx).find(|editor| {
+            editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .and_then(|b| b.read(cx).file()?.as_local().map(|f| f.abs_path(cx)))
+                .as_deref()
+                == Some(path.as_path())
+        })
+    });
+    if let Some(editor) = open {
+        workspace.update(cx, |workspace, cx| {
+            workspace.activate_item(&editor, true, false, window, cx);
+        });
+        editor.update(cx, |editor, cx| {
+            crate::cli_server::place_caret(editor, line, column, window, cx);
+        });
+        return;
+    }
+    let options = workspace::OpenOptions {
+        focus: Some(false),
+        ..Default::default()
+    };
+    let task = workspace.update(cx, |workspace, cx| {
+        workspace.open_abs_path(path, options, window, cx)
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(item) = task.await else {
+                return;
+            };
+            cx.update(|window, cx| {
+                if let Some(editor) = item.act_as::<Editor>(cx) {
+                    editor.update(cx, |editor, cx| {
+                        crate::cli_server::place_caret(editor, line, column, window, cx);
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
 }
 
 /// Shows `document` in its pane, without focusing it, and selects `hit` of its view; a
@@ -570,64 +667,50 @@ pub(crate) fn show(
 }
 
 /// Populates the Search Results panel from CLI diagnostics (`tessera results`, `MAC-CLI-2`) or
-/// `tessera find --gui`, making every `file:line[:col]` hit clickable.
+/// `tessera find --gui`, rendering diagnostic snippets directly without reading files on the UI
+/// thread and navigating to exact `(path, line, column)` when a hit is activated.
 pub(crate) fn show_diagnostics(
     workspace: &Entity<Workspace>,
     title: &str,
     hits: &[npp_core::inspect::DiagnosticHit],
+    cwd: Option<&std::path::Path>,
     window: &mut Window,
     cx: &mut App,
 ) -> usize {
     use std::collections::BTreeMap;
-    let mut grouped: BTreeMap<&str, Vec<&npp_core::inspect::DiagnosticHit>> = BTreeMap::new();
+    let mut grouped: BTreeMap<PathBuf, Vec<&npp_core::inspect::DiagnosticHit>> = BTreeMap::new();
     for hit in hits {
-        grouped.entry(hit.file.as_str()).or_default().push(hit);
+        let raw = PathBuf::from(&hit.file);
+        let resolved = if raw.is_relative()
+            && let Some(base) = cwd
+        {
+            base.join(&raw)
+        } else {
+            raw
+        };
+        grouped.entry(resolved).or_default().push(hit);
     }
     let mut searched = Vec::with_capacity(grouped.len());
-    for (file, file_hits) in grouped {
-        let path = PathBuf::from(file);
-        // Build a synthetic view whose line numbers match each diagnostic hit's 1-based line,
-        // or read the real file when available so byte ranges select the exact line/column.
-        let disk_text = std::fs::read_to_string(&path).ok();
-        let (view, ranges) = if let Some(text) = disk_text {
-            let mut line_starts = vec![0usize];
-            for (idx, b) in text.bytes().enumerate() {
-                if b == b'\n' {
-                    line_starts.push(idx + 1);
-                }
-            }
-            let mut ranges = Vec::with_capacity(file_hits.len());
-            for hit in &file_hits {
-                let row = (hit.line.saturating_sub(1) as usize).min(line_starts.len() - 1);
-                let start = line_starts[row];
-                let line_end = line_starts
-                    .get(row + 1)
-                    .map(|&n| n.saturating_sub(1))
-                    .unwrap_or(text.len());
-                let col_off = hit.column.map_or(0, |c| c.saturating_sub(1) as usize);
-                let mut hit_start = (start + col_off).min(line_end);
-                while hit_start > start && !text.is_char_boundary(hit_start) {
-                    hit_start -= 1;
-                }
-                let hit_end = line_end.max(hit_start);
-                ranges.push(hit_start..hit_end);
-            }
-            (text, ranges)
-        } else {
-            let mut synthetic = String::new();
-            let mut ranges = Vec::with_capacity(file_hits.len());
-            for hit in &file_hits {
-                let start = synthetic.len();
-                synthetic.push_str(&hit.message);
-                let end = synthetic.len();
-                synthetic.push('\n');
-                ranges.push(start..end);
-            }
-            (synthetic, ranges)
-        };
+    let mut targets = Vec::with_capacity(hits.len());
+    for (path, file_hits) in grouped {
+        let mut synthetic = String::new();
+        let mut ranges = Vec::with_capacity(file_hits.len());
+        for hit in &file_hits {
+            let start = synthetic.len();
+            let loc = match hit.column {
+                Some(col) => format!("L{}:{col}: ", hit.line),
+                None => format!("L{}: ", hit.line),
+            };
+            synthetic.push_str(&loc);
+            synthetic.push_str(&hit.message);
+            let end = synthetic.len();
+            synthetic.push('\n');
+            ranges.push(start..end);
+            targets.push((path.clone(), hit.line, hit.column));
+        }
         searched.push(Searched {
-            name: file.to_owned(),
-            view,
+            name: path.to_string_lossy().into_owned(),
+            view: synthetic,
             hits: ranges,
             document: Document::at(path),
         });
@@ -641,7 +724,20 @@ pub(crate) fn show_diagnostics(
         searched: searched.len(),
         grouping: ",",
     };
-    show(workspace, &summary, &searched, None, window, cx).hits
+    let Some(panel) = workspace.read(cx).panel::<ResultsPanel>(cx) else {
+        return 0;
+    };
+    let count = panel.update(cx, |panel, cx| {
+        panel.add_search_with_targets(&summary, &searched, Some(&targets), window, cx)
+    });
+    workspace.update(cx, |workspace, cx| {
+        if count > 0 {
+            workspace.focus_panel::<ResultsPanel>(window, cx);
+        } else {
+            workspace.open_panel::<ResultsPanel>(window, cx);
+        }
+    });
+    count
 }
 
 impl EventEmitter<PanelEvent> for ResultsPanel {}

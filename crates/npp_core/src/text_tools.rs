@@ -487,8 +487,9 @@ pub fn transform_text(input: &str, op: TransformOp) -> String {
     }
 }
 
-/// Extracts every match of `query` in `input` (or formats each regex match with `replacement` when
-/// `options.mode == Mode::Regex` and `replacement` is non-empty), joined by `\n`.
+/// Extracts every match of `query` in `input` (or formats each match with `replacement` when
+/// `replacement` is non-empty: Boost format in Regex mode, unescaped in Extended mode, literal in
+/// Normal mode).
 pub fn extract_matches(
     input: &str,
     query: &str,
@@ -534,10 +535,82 @@ pub fn extract_matches(
         ..options.clone()
     };
     let hits = searcher.find_all(query, &opts, 0..0)?;
-    Ok(hits
-        .into_iter()
-        .filter_map(|r| input.get(r).map(str::to_owned))
-        .collect())
+    if replacement.is_empty() {
+        return Ok(hits
+            .into_iter()
+            .filter_map(|r| input.get(r).map(str::to_owned))
+            .collect());
+    }
+    let mut out = Vec::with_capacity(hits.len());
+    for r in hits {
+        if let Some(slice) = input.get(r) {
+            let mut sub = Searcher::new(slice);
+            let _ = sub.replace_all(query, replacement, &opts, 0..0)?;
+            out.push(sub.text().to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// One regex match with its `$0` full match and `$1..` capture groups (for Pattern Playground).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegexMatchCaptures {
+    pub full: String,
+    pub groups: Vec<String>,
+}
+
+/// Finds up to `limit` Boost.Regex matches in `input`, returning `$0` and non-empty `$1..$9` captures.
+pub fn find_regex_captures(
+    input: &str,
+    pattern: &str,
+    match_case: bool,
+    dot_matches_newline: bool,
+    limit: usize,
+) -> Result<(usize, Vec<RegexMatchCaptures>), SearchError> {
+    if pattern.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let mut doc = SearchDocument::new(input);
+    let flags = FindFlags {
+        match_case,
+        whole_word: false,
+        dot_matches_newline,
+        empty_match: EmptyMatch::NotAfterMatch,
+        allow_empty_at_start: false,
+        skip_crlf_as_one: true,
+    };
+    let len = input.len() as isize;
+    let mut pos = 0isize;
+    let mut total = 0usize;
+    let mut shown = Vec::new();
+    while pos <= len {
+        let Some(found) = doc.find(pattern, pos, len, flags)? else {
+            break;
+        };
+        total += 1;
+        if shown.len() < limit {
+            let full = input.get(found.clone()).unwrap_or_default().to_owned();
+            let mut groups = Vec::new();
+            for g in 1..=9 {
+                let expr = format!("${g}");
+                if let Ok(val) = doc.format_all(&expr)
+                    && !val.is_empty()
+                {
+                    groups.push(format!("${g}={val}"));
+                }
+            }
+            shown.push(RegexMatchCaptures { full, groups });
+        }
+        pos = if found.is_empty() {
+            next_char_step(input, found.end)
+        } else {
+            found.end as isize
+        };
+        if pos > len {
+            break;
+        }
+    }
+    Ok((total, shown))
 }
 
 fn next_char_step(text: &str, offset: usize) -> isize {
@@ -733,8 +806,10 @@ pub fn sort_lines_by_regex(
     }
     rows.sort_by(|a, b| {
         let ord = match (a.2, b.2) {
-            (Some(na), Some(nb)) => na.total_cmp(&nb),
-            _ => a.1.cmp(&b.1),
+            (Some(na), Some(nb)) => na.total_cmp(&nb).then_with(|| a.1.cmp(&b.1)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.1.cmp(&b.1),
         };
         if descending { ord.reverse() } else { ord }
     });
@@ -762,12 +837,18 @@ pub enum ColumnOp {
     Rearrange(Vec<usize>),
 }
 
-fn parse_delimited_row(line: &str, delim: char) -> Vec<String> {
+/// Splits RFC 4180 delimited input into logical `(fields, trailing_eol)` records, keeping quoted
+/// newlines inside a single field.
+fn parse_delimited_records(input: &str, delim: char) -> Vec<(Vec<String>, &'static str)> {
+    let mut records = Vec::new();
     let mut fields = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
+    let mut chars = input.chars().peekable();
+    let mut started_record = false;
+
     while let Some(c) = chars.next() {
+        started_record = true;
         if in_quotes {
             if c == '"' {
                 if chars.peek() == Some(&'"') {
@@ -779,16 +860,37 @@ fn parse_delimited_row(line: &str, delim: char) -> Vec<String> {
             } else {
                 current.push(c);
             }
-        } else if c == '"' && current.is_empty() {
+            continue;
+        }
+        if c == '"' && current.is_empty() {
             in_quotes = true;
         } else if c == delim {
             fields.push(std::mem::take(&mut current));
+        } else if c == '\r' || c == '\n' {
+            let eol = if c == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+                "\r\n"
+            } else if c == '\r' {
+                "\r"
+            } else {
+                "\n"
+            };
+            if fields.is_empty() && current.is_empty() {
+                records.push((Vec::new(), eol));
+            } else {
+                fields.push(std::mem::take(&mut current));
+                records.push((std::mem::take(&mut fields), eol));
+            }
+            started_record = false;
         } else {
             current.push(c);
         }
     }
-    fields.push(current);
-    fields
+    if started_record || !fields.is_empty() || !current.is_empty() {
+        fields.push(current);
+        records.push((fields, ""));
+    }
+    records
 }
 
 fn format_delimited_field(field: &str, delim: char) -> String {
@@ -800,15 +902,14 @@ fn format_delimited_field(field: &str, delim: char) -> String {
     }
 }
 
-/// Applies a delimiter-aware (CSV/TSV) column operation line by line.
+/// Applies a delimiter-aware (CSV/TSV) column operation record by record (preserving quoted multiline fields).
 pub fn csv_columns(input: &str, delim: char, op: &ColumnOp) -> String {
     let mut out = String::with_capacity(input.len());
-    for (body, eol) in split_lines_preserving_eols(input) {
-        if body.is_empty() {
+    for (cols, eol) in parse_delimited_records(input, delim) {
+        if cols.is_empty() {
             out.push_str(eol);
             continue;
         }
-        let cols = parse_delimited_row(body, delim);
         let selected: Vec<&str> = match op {
             ColumnOp::Extract(indices) => indices
                 .iter()
@@ -1026,6 +1127,22 @@ fn push_html_escaped(out: &mut String, s: &str) {
     }
 }
 
+fn snap_char_boundary_down(text: &str, idx: usize) -> usize {
+    let mut pos = idx.min(text.len());
+    while pos > 0 && !text.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    pos
+}
+
+fn snap_char_boundary_up(text: &str, idx: usize) -> usize {
+    let mut pos = idx.min(text.len());
+    while pos < text.len() && !text.is_char_boundary(pos) {
+        pos += 1;
+    }
+    pos
+}
+
 /// Exports `text` with syntax `runs` as self-contained inline-styled HTML `<pre>`.
 pub fn styled_html_export(text: &str, runs: &[StyleRun], default_fg: u32, bg: u32) -> String {
     let mut out = String::with_capacity(text.len() * 2);
@@ -1035,10 +1152,11 @@ pub fn styled_html_export(text: &str, runs: &[StyleRun], default_fg: u32, bg: u3
     );
     let mut cursor = 0usize;
     for run in runs {
-        let start = run.range.start.clamp(cursor, text.len());
-        let end = run.range.end.clamp(start, text.len());
+        let start = snap_char_boundary_down(text, run.range.start).max(cursor);
+        let end = snap_char_boundary_up(text, run.range.end).max(start);
         if start > cursor {
             push_html_escaped(&mut out, &text[cursor..start]);
+            cursor = start;
         }
         if end > start {
             let mut style = format!("color:#{:06X};", run.fg_rgb & 0xFF_FFFF);
@@ -1110,10 +1228,11 @@ pub fn styled_rtf_export(text: &str, runs: &[StyleRun], default_fg: u32) -> Stri
     out.push_str("}\\f0\\fs22\\cf1 ");
     let mut cursor = 0usize;
     for (range, cf, bold, italic) in indexed {
-        let start = range.start.clamp(cursor, text.len());
-        let end = range.end.clamp(start, text.len());
+        let start = snap_char_boundary_down(text, range.start).max(cursor);
+        let end = snap_char_boundary_up(text, range.end).max(start);
         if start > cursor {
             push_rtf_escaped(&mut out, &text[cursor..start]);
+            cursor = start;
         }
         if end > start {
             out.push('{');
@@ -1137,11 +1256,16 @@ pub fn styled_rtf_export(text: &str, runs: &[StyleRun], default_fg: u32) -> Stri
     out
 }
 
-/// Canonical hex + ASCII dump of `bytes`, capped at `max_bytes` input bytes.
-pub fn hex_dump(bytes: &[u8], bytes_per_line: usize, max_bytes: usize) -> String {
+/// Canonical hex + ASCII dump of `bytes`, keeping total formatted output within `max_output_bytes`.
+pub fn hex_dump(bytes: &[u8], bytes_per_line: usize, max_output_bytes: usize) -> String {
     let width = bytes_per_line.clamp(4, 32);
-    let limit = bytes.len().min(max_bytes);
-    let mut out = String::with_capacity((limit / width + 2) * (width * 4 + 16));
+    // Each rendered row is: 8 hex offset + 2 spaces + 3*width hex + 1 mid-space + 2 (" |") + width ASCII + 2 ("|\n").
+    let row_bytes = width * 4 + 15;
+    let footer_reserve = 96usize;
+    let budget = max_output_bytes.saturating_sub(footer_reserve);
+    let max_rows = (budget / row_bytes).max(1);
+    let limit = bytes.len().min(max_rows.saturating_mul(width));
+    let mut out = String::with_capacity((limit / width + 2) * row_bytes + footer_reserve);
     for (row_idx, chunk) in bytes[..limit].chunks(width).enumerate() {
         let offset = row_idx * width;
         let _ = write!(out, "{offset:08x}  ");
@@ -1268,21 +1392,25 @@ mod tests {
         .expect("dedup");
         assert_eq!(deduped, "k=10 alpha\nk=2 beta\n");
 
-        let sorted =
-            sort_lines_by_regex("b:10\na:2\nc:1\n", r":(\d+)", false, true, true).expect("sort");
-        assert_eq!(sorted, "c:1\na:2\nb:10\n");
+        let sorted = sort_lines_by_regex("b:10\na:2\nc:1\nd:15a\n", r":(\S+)", false, true, true)
+            .expect("sort");
+        assert_eq!(sorted, "c:1\na:2\nb:10\nd:15a\n");
     }
 
     #[test]
     fn csv_columns_canonize_and_hard_wrap_handle_edge_cases() {
-        let csv = "a,\"b,1\",c\n1,\"2\"\"x\",3\n";
+        let csv = "a,\"b,1\nline2\",c\n1,\"2\"\"x\",3\n";
         assert_eq!(
             csv_columns(csv, ',', &ColumnOp::Rearrange(vec![3, 1])),
-            "c,a,\"b,1\"\n3,1,\"2\"\"x\"\n"
+            "c,a,\"b,1\nline2\"\n3,1,\"2\"\"x\"\n"
         );
         assert_eq!(
             csv_columns(csv, ',', &ColumnOp::Delete(vec![2])),
             "a,c\n1,3\n"
+        );
+        assert_eq!(
+            csv_columns(csv, ',', &ColumnOp::Extract(vec![2])),
+            "\"b,1\nline2\"\n\"2\"\"x\"\n"
         );
 
         let table = "# comment\nfoo\tbar\n(\\d+)\t#$1\n";
@@ -1304,15 +1432,25 @@ mod tests {
 
     #[test]
     fn styled_exports_and_hex_dump_format_special_chars_and_bounds() {
-        let runs = vec![StyleRun {
-            range: 0..4,
-            fg_rgb: 0xFF00AA,
-            bold: true,
-            italic: false,
-        }];
+        // Include a mid-codepoint run over 'é' (2 UTF-8 bytes) and an empty gap run.
+        let runs = vec![
+            StyleRun {
+                range: 0..4,
+                fg_rgb: 0xFF00AA,
+                bold: true,
+                italic: false,
+            },
+            StyleRun {
+                range: 5..6,
+                fg_rgb: 0x00FF00,
+                bold: false,
+                italic: false,
+            },
+        ];
         let html = styled_html_export("<hi>&é", &runs, 0x112233, 0xFFFFFF);
         assert!(html.contains("color:#FF00AA;font-weight:bold;"));
-        assert!(html.contains("&lt;hi&gt;</span>&amp;é"));
+        assert!(html.contains("&lt;hi&gt;</span>&amp;<span"));
+        assert!(html.contains("é</span>"));
 
         let rtf_runs = vec![StyleRun {
             range: 0..5,
@@ -1326,9 +1464,10 @@ mod tests {
         assert!(rtf.contains("\\\\\\{b\\}"));
         assert!(rtf.contains("\\u233?"));
 
-        let dump = hex_dump(b"Hello\x00World!", 8, 6);
-        assert!(dump.contains("00000000  48 65 6c 6c  6f 00"));
-        assert!(dump.contains("|Hello.|"));
-        assert!(dump.contains("truncated at 6 of 12 bytes"));
+        let dump = hex_dump(b"Hello\x00World!", 8, 150);
+        assert!(dump.contains("00000000  48 65 6c 6c  6f 00 57 6f"));
+        assert!(dump.contains("|Hello.Wo|"));
+        assert!(dump.contains("truncated at 8 of 12 bytes"));
+        assert!(dump.len() <= 160);
     }
 }
