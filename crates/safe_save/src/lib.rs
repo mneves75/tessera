@@ -988,13 +988,11 @@ struct BackupCommit<'b> {
 }
 
 impl BackupCommit<'_> {
-    fn restore(mut self) {
-        let Some(mut stage) = self.stage.take() else {
-            return;
-        };
-        let Some(replaced) = self.replaced_identity else {
-            return;
-        };
+    /// Attempts to restore the replaced prior backup. Returns `Some((backup_path, kept_at))` if
+    /// restoration did not succeed and the prior backup was kept intact in its staging directory.
+    fn restore(mut self) -> Option<(PathBuf, PathBuf)> {
+        let mut stage = self.stage.take()?;
+        let replaced = self.replaced_identity?;
         let mut restored = false;
         if identity_at(self.folder.fd.raw(), &self.name) == Some(self.published_identity) {
             let swap_code = if self.used_fallback_rename {
@@ -1037,18 +1035,15 @@ impl BackupCommit<'_> {
         }
         if !restored {
             // Never delete a parked prior backup when rollback fails or the destination changed:
-            // keep the staging directory intact and log its recovery path.
+            // keep the staging directory intact and report its recovery path to the caller.
             stage.removable = None;
             stage.keep = true;
-            log::warn!(
-                "safe_save: could not restore prior backup; preserved at {}",
-                self.folder
-                    .path
-                    .join(&self.stage_name)
-                    .join("doc")
-                    .display()
-            );
+            return Some((
+                self.folder.path.join(&self.folder.name),
+                self.folder.path.join(&self.stage_name).join("doc"),
+            ));
         }
+        None
     }
 }
 
@@ -1702,7 +1697,7 @@ fn swap_staged<'f>(
                 // so a concurrent replacement or an inode-changing filesystem never strands an
                 // unrelated entry while reporting success.
                 if identity_at(stage_fd, prior) != Some(expected) {
-                    let put_back = sys::lstat_at(folder.fd.raw(), &name) == Err(libc::ENOENT)
+                    let put_back = matches!(sys::lstat_at(folder.fd.raw(), &name), Err(libc::ENOENT))
                         // SAFETY: both descriptors remain open and both names are NUL-terminated.
                         && unsafe {
                             libc::renameat(stage_fd, prior.as_ptr(), folder.fd.raw(), name.as_ptr())
