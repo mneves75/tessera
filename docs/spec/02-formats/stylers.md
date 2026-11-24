@@ -176,11 +176,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   background only where it differs from style 32's. A distinct lexer face or point size reaches
   the painted text and caret coordinates even when colors and traits equal Default Style's
   (`ScintillaEditView.cpp:863–894`, STYLE-FONT-1/2).
-  With mixed sizes, uniform rows share a baseline from the configured styles' maximum ascent
-  and descent (`ViewStyle.cxx:381–423,799–809`). Painting and wrapping publish the same
-  document-wide lexer ranges. The wrapper measures actual advances for logical native glyph
-  order and uses sized character widths for reordered glyphs. Zed still expands tabs into
-  spaces. See [Mixed lexer font sizes](../../specs/mixed-style-metrics/spec.md).
+  With mixed sizes or mixed faces across buffer styles (excluding non-buffer widget styles 33–39
+  such as Line Number Margin and Call Tip), uniform rows share a baseline from the configured
+  styles' maximum ascent and descent (`ViewStyle.cxx:381–423,799–809`). Painting and wrapping
+  publish the same document-wide lexer ranges. The wrapper measures actual advances for logical
+  native glyph order and uses sized character widths for reordered glyphs. Zed still expands tabs
+  into spaces. See [Mixed lexer font sizes](../../specs/mixed-style-metrics/spec.md).
 - STYLE-VIEW-8. A lexed range's style bytes become runs: maximal byte ranges of one style.
 
 ### Painting (`crates/tessera/src/highlight.rs`, M4 ticket 3)
@@ -511,10 +512,19 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   `themes::tests::the_dark_mode_fields_choose_the_styles`,
   `npp_core::theme::tests::the_dark_mode_fields_choose_the_appearance_and_files`.
 - STYLE-FONT-1. Upstream replaces a face that is not installed with `DEFAULT_FONT_NAME`
-  (`ScintillaEditView.cpp:872–883`). Tessera uses installed families as written and Menlo as
-  the macOS fallback. The factory Default Style explicitly names Zed's Lilex. Choosing
-  Courier New or another family saves that name in the selected XML theme. Style Configurator
-  previews the result immediately, including the Default Style's bold and italic.
+  (`ScintillaEditView.cpp:872–883`). Tessera strips matching outer `'...'` or `"..."` quotes and
+  whitespace when resolving `fontName` (without rewriting XML until the user saves), then matches
+  case-insensitively across installed families (including bundled Lilex) and CoreText face
+  descriptors (PostScript name, display name, or `family + " " + style`), mapping CoreText weight
+  and slant traits to CSS weights (`100`–`900`) and italic; Menlo is used only when no installed
+  family or face matches. A Default Style face weight (such as `SemiBold`, 600) is preserved across
+  non-bold syntax tokens unless the token overrides `fontName` or clears Default Style's explicit
+  `bold` bit. The factory Default Style explicitly names Zed's Lilex. Choosing Courier New or
+  another family/weight in Style Configurator stores the family name for Regular/Bold (`fontStyle`
+  carries bold) or the clean upright face display name (e.g. `"Geist Mono SemiBold"`) with
+  `bold=false` for intermediate weights so XML round-trips without non-standard attributes. Style
+  Configurator previews the result immediately, including the Default Style's weight, bold, and
+  italic, and preserves View zoom changes made while the dialog is open.
   Zed uses GPUI to browse font families. Tessera's AppKit Fonts panel gives access to the
   family's faces and point sizes. [Zed font-family picker at v1.28.1](https://github.com/zed-industries/zed/blob/v1.28.1/crates/settings_ui/src/components/font_picker.rs#L9-L33).
 - STYLE-FONT-2. Point sizes are multiplied by 96/72 and rounded to the nearest integer: a Windows

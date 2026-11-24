@@ -122,7 +122,7 @@ pub fn panel(
 /// 100 or more; otherwise `CB_FINDSTRING` from item 1, the first item after it, wrapping, that
 /// starts with the size's digits. With this list the start does not matter (item 0 is blank and
 /// no later item starts with item 1's "5"), so a scan from item 0 finds the same item.
-fn shown_size(size: i32) -> Option<usize> {
+pub fn shown_size(size: i32) -> Option<usize> {
     if size == STYLE_NOT_USED || size >= 100 {
         return Some(0);
     }
@@ -146,12 +146,17 @@ pub fn set_colour(style: &mut Style, fore: bool, colour: Colour, on: bool) {
     }
 }
 
-/// `updateFontSize` (`:827-855`) with item `index` of [`FONT_SIZES`] picked: the blank item is 0.
-pub fn set_font_size(style: &mut Style, index: usize) {
-    style.font_size = match FONT_SIZES.get(index) {
+/// The point size stored for item `index` of [`FONT_SIZES`]: the blank item is 0.
+pub fn font_size_for_index(index: usize) -> i32 {
+    match FONT_SIZES.get(index) {
         Some(text) if index != 0 => text.parse().unwrap_or(STYLE_NOT_USED),
         _ => 0,
-    };
+    }
+}
+
+/// `updateFontSize` (`:827-855`) with item `index` of [`FONT_SIZES`] picked: the blank item is 0.
+pub fn set_font_size(style: &mut Style, index: usize) {
+    style.font_size = font_size_for_index(index);
 }
 
 /// `updateFontName` (`:876-882`).

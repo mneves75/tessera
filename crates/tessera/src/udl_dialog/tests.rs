@@ -267,14 +267,15 @@ fn style_of(lang: &UserLang, id: u8) -> udl::Style {
 }
 
 /// UDL-DLG-6: a style row's Styler opens Notepad++'s Styler dialog on that style. Foreground and
-/// background colour, Transparent, Bold, Italic, Underline and the nesting boxes edit the style at
-/// once and re-highlight the document in that language; Cancel puts the style back; OK keeps it,
-/// and the dialog's close writes it to the UDL file through the settings door. Font name and size
-/// are shown disabled and kept as the file gave them. Nesting boxes are enabled only for the
-/// comment and delimiter styles (`StylerDlg(..., SCE_USER_MASK_NESTING_NONE)` elsewhere).
+/// background colour, Transparent, Bold, Italic, Underline, font name/size and the nesting boxes
+/// edit the style at once and re-highlight the document in that language; Cancel puts the style
+/// back; OK keeps it, and the dialog's close writes it to the UDL file through the settings door.
+/// Nesting boxes are enabled only for the comment and delimiter styles
+/// (`StylerDlg(..., SCE_USER_MASK_NESTING_NONE)` elsewhere).
 #[gpui::test]
 async fn styler_edits_a_style_and_rehighlights(cx: &mut TestAppContext) {
     use super::styler::{BOLD, ITALIC, NESTING_KEYWORD1, UNDERLINE};
+    use crate::configurator::font_panel::FontChange;
 
     let (_folder, path) = file("notes.txt", "Alpha alpha\n");
     let (window, workspace, editor) = window_with(path, cx).await;
@@ -301,16 +302,32 @@ async fn styler_edits_a_style_and_rehighlights(cx: &mut TestAppContext) {
     assert_eq!(keyword_runs(&editor, cx), vec![6..11]);
     let before = painted_style(&editor, 4, cx).expect("Keywords1 is painted");
 
-    // Cancel puts the style back and repaints.
+    // Cancel puts the style back (including font name and size) and repaints.
     act(window, &dialog, cx, |dialog, window, cx| {
         dialog.open_styler(4, window, cx)
     });
     let styler = dialog.read_with(cx, |dialog, cx| dialog.styler_state(cx));
     let styler = styler.expect("the Styler opens");
-    assert!(!styler.font_enabled, "font name and size are disabled");
+    assert!(styler.font_enabled, "font name and size are enabled");
     assert_eq!(styler.font_name, "Consolas");
     assert_eq!(styler.font_size, "12");
     assert_eq!(styler.enabled_nesters, 0, "Keywords1 nests nothing");
+    act(window, &dialog, cx, |dialog, _, cx| {
+        dialog.apply_styler_font_change(
+            FontChange {
+                family: Some("Menlo".to_owned()),
+                points: Some(16),
+                bold: None,
+                italic: None,
+            },
+            cx,
+        )
+    });
+    let preview = dialog
+        .read_with(cx, |dialog, cx| dialog.styler_state(cx))
+        .expect("styler open");
+    assert_eq!(preview.font_name, "Menlo");
+    assert_eq!(preview.font_size, "16");
     let fg = dialog
         .read_with(cx, |dialog, _| dialog.styler_field(true))
         .expect("the foreground field");
@@ -343,8 +360,11 @@ async fn styler_edits_a_style_and_rehighlights(cx: &mut TestAppContext) {
         Some(before),
         "Cancel restores"
     );
+    let reverted = style_of(&dialog.read_with(cx, |d, _| d.lang().clone()), 4);
+    assert_eq!(reverted.font_name, "Consolas", "Cancel restores font name");
+    assert_eq!(reverted.font_size, 12, "Cancel restores font size");
 
-    // OK keeps the edits; closing the dialog writes them.
+    // OK keeps the edits (including font name and size); closing the dialog writes them.
     act(window, &dialog, cx, |dialog, window, cx| {
         dialog.open_styler(4, window, cx)
     });
@@ -357,6 +377,19 @@ async fn styler_edits_a_style_and_rehighlights(cx: &mut TestAppContext) {
         })
         .expect("window");
     cx.run_until_parked();
+    act(window, &dialog, cx, |dialog, _, cx| {
+        dialog.apply_styler_font_change(
+            FontChange {
+                family: Some("Geist Mono SemiBold".to_owned()),
+                points: None,
+                bold: None,
+                italic: None,
+            },
+            cx,
+        );
+        // Index 10 in FONT_SIZES is "16".
+        dialog.set_styler_font_size(10, cx);
+    });
     for bit in [BOLD, ITALIC, UNDERLINE] {
         act(window, &dialog, cx, |dialog, _, cx| {
             dialog.toggle_font_style(bit, cx)
@@ -395,8 +428,11 @@ async fn styler_edits_a_style_and_rehighlights(cx: &mut TestAppContext) {
     assert_eq!(keywords1.fg, 0x00_00AB);
     assert_eq!(keywords1.font_style, BOLD | ITALIC | UNDERLINE);
     assert_eq!(keywords1.color_style, 1, "the background is transparent");
-    assert_eq!(keywords1.font_name, "Consolas", "font name is kept");
-    assert_eq!(keywords1.font_size, 12, "font size is kept");
+    assert_eq!(
+        keywords1.font_name, "Geist Mono SemiBold",
+        "edited font name is saved"
+    );
+    assert_eq!(keywords1.font_size, 16, "edited font size is saved");
     assert_eq!(style_of(&foo, 16).nesting, NESTING_KEYWORD1);
 }
 

@@ -82,6 +82,16 @@ pub(crate) fn print_now_and_wait(workspace: &mut Workspace, cx: &mut Context<Wor
     }
 }
 
+fn resolve_print_font(family: &str, weight: gpui::FontWeight) -> String {
+    let css = weight.0.round().clamp(100.0, 900.0) as u16;
+    if css != 400
+        && let Some(postscript) = crate::themes::postscript_for_family_weight(family, css, false)
+    {
+        return postscript;
+    }
+    family.to_owned()
+}
+
 /// The job `name` (Print or Print Now) prints for the active document.
 fn job(name: &str, workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<Job> {
     let editor = workspace.active_item_as::<Editor>(cx)?;
@@ -112,12 +122,17 @@ fn job(name: &str, workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Op
             EditorSettings::get_global(cx).gutter.line_numbers && settings.line_numbers,
             settings.form_feed,
         );
-        let paints = paints(&printed, &document, id, settings.colour, cx);
+        let (paints, plain_bold) = paints(&printed, &document, id, settings.colour, cx);
+        let base_weight = if plain_bold {
+            crate::highlight::default_face_weight(cx)
+        } else {
+            theme.buffer_font.weight
+        };
         let (paints, breaks) = in_utf16(&printed, paints);
         Some(Job {
             title,
             text: printed.text,
-            font: theme.buffer_font.family.to_string(),
+            font: resolve_print_font(theme.buffer_font.family.as_ref(), base_weight),
             size: f64::from(f32::from(theme.buffer_font_size(cx))),
             show_dialog,
             header,
@@ -132,14 +147,14 @@ fn job(name: &str, workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Op
 /// The style each printed byte has on screen (the Lexilla styles of STYLE-PAINT-1, the Default
 /// Style for a document in large-file mode or with no lexer, the line-number style for numbers),
 /// in `mode`'s colours (`SCI_SETPRINTCOLOURMODE`, `Printer.cpp:333`), as byte ranges of
-/// `printed.text`.
+/// `printed.text`, plus whether Default Style has its explicit `bold` bit set.
 fn paints(
     printed: &Printed,
     document: &str,
     buffer: gpui::EntityId,
     mode: ColourMode,
     cx: &App,
-) -> Vec<(Range<usize>, Paint)> {
+) -> (Vec<(Range<usize>, Paint)>, bool) {
     let (defaults, dark) = crate::highlight::current(cx);
     let (fore, back) = crate::highlight::default_colours(cx);
     let rgb = |colour: u32| {
@@ -216,7 +231,7 @@ fn paints(
         }
     }
     paints.sort_by_key(|(range, _)| range.start);
-    paints
+    (paints, plain.bold)
 }
 
 /// `paints` and `printed.breaks` as UTF-16 offsets, which AppKit's text ranges count.
@@ -887,7 +902,7 @@ mod appkit {
 
 #[cfg(test)]
 mod tests {
-    use gpui::VisualTestContext;
+    use gpui::{BorrowAppContext as _, VisualTestContext};
 
     use super::*;
     use crate::commands::edit::tests::{editor_window, send, set_marked};
@@ -1067,5 +1082,25 @@ mod tests {
         let (date, time) = job.footer[2].split_once('|').expect("both");
         assert!(!date.is_empty() && !date.contains("$("), "{date}");
         assert!(!time.is_empty() && !time.contains("$("), "{time}");
+    }
+
+    #[gpui::test]
+    async fn print_job_preserves_semibold_font_weight(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "ˇhello", cx);
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                crate::themes::update_user_settings(store, cx, |content| {
+                    content.theme.buffer_font_family =
+                        Some(settings::FontFamilyName("Geist Mono".into()));
+                    content.theme.buffer_font_weight = Some(settings::FontWeightContent::SEMIBOLD);
+                });
+            });
+            theme_settings::reload_theme(cx);
+        });
+        send("IDM_FILE_PRINTNOW", &workspace, cx);
+        let job = PRINTED.with(|printed| printed.take()).pop().expect("a job");
+        assert_eq!(job.font, "GeistMono-SemiBold");
     }
 }

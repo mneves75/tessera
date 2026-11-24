@@ -328,10 +328,10 @@ and `UserDefineDialog.rc` below). Tessera's is `crates/tessera/src/udl_dialog.rs
   - OK keeps the edits. Cancel, Escape or closing the UDL dialog while the Styler is open restores
     the style (`:2007-2025`, `:2101-2113`). The style reaches its UDL file through the settings
     door with the dialog's other edits (UDL-DLG-5).
-  - Font name and size are shown disabled, and the file's values are kept and written back
-    unchanged. Zed cannot set a font per run: its highlight (`HighlightStyle`) sets colour,
-    weight, slant and underline but no font family or size, so those controls could change
-    nothing on screen.
+  - Font name and size are editable: the Name button opens the macOS Fonts panel (reusing Style
+    Configurator's `FontPanel`, STYLE-FONT-1), and the Size menu offers `FONT_SIZES` (blank/0 to
+    inherit, or 5–28 pt). Both preview live on open UDL documents, persist on OK and dialog close,
+    and revert on Cancel or Escape.
 
   **Deviations:**
   - The Styler replaces the UDL dialog's controls until it is closed. In Notepad++ it is a modal

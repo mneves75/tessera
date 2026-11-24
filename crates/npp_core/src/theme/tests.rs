@@ -285,3 +285,122 @@ fn the_dark_mode_fields_choose_the_appearance_and_files() {
         assert_eq!(Choice::from_config(&config).dark, dark, "{raw:?}");
     }
 }
+
+#[test]
+fn normalize_font_name_strips_matching_quotes_and_trims() {
+    assert_eq!(
+        normalize_font_name("'Geist Mono Semibold'"),
+        "Geist Mono Semibold"
+    );
+    assert_eq!(normalize_font_name("  \"Geist Mono\"  "), "Geist Mono");
+    assert_eq!(normalize_font_name("'  Lilex  '"), "Lilex");
+    assert_eq!(normalize_font_name("'"), "'");
+    assert_eq!(normalize_font_name("Geist's Mono"), "Geist's Mono");
+    assert_eq!(normalize_font_name("   "), "");
+}
+
+#[test]
+fn resolve_font_matches_families_postscript_display_and_style_names() {
+    let installed = ["Geist Mono", "Lilex", "Menlo"];
+    let faces = vec![
+        FontFace {
+            family: "Geist Mono".to_owned(),
+            postscript_name: "GeistMono-Regular".to_owned(),
+            display_name: "Geist Mono Regular".to_owned(),
+            style_name: "Regular".to_owned(),
+            weight: 400,
+            italic: false,
+        },
+        FontFace {
+            family: "Geist Mono".to_owned(),
+            postscript_name: "GeistMono-SemiBold".to_owned(),
+            display_name: "Geist Mono SemiBold".to_owned(),
+            style_name: "SemiBold".to_owned(),
+            weight: 600,
+            italic: false,
+        },
+        FontFace {
+            family: "Geist Mono".to_owned(),
+            postscript_name: "GeistMono-SemiBoldItalic".to_owned(),
+            display_name: "Geist Mono SemiBold Italic".to_owned(),
+            style_name: "SemiBold Italic".to_owned(),
+            weight: 600,
+            italic: true,
+        },
+    ];
+
+    let exact = resolve_font(Some("geist mono"), &installed, &faces);
+    assert_eq!(exact.family, "Geist Mono");
+    assert_eq!(exact.weight, None);
+    assert_eq!(exact.italic, None);
+    assert!(exact.matched);
+
+    for raw in [
+        "'Geist Mono Semibold'",
+        "Geist Mono Semibold",
+        "GeistMono-SemiBold",
+        "\"GEIST MONO SEMIBOLD\"",
+    ] {
+        let resolved = resolve_font(Some(raw), &installed, &faces);
+        assert_eq!(resolved.family, "Geist Mono", "raw={raw}");
+        assert_eq!(resolved.weight, Some(600), "raw={raw}");
+        assert_eq!(resolved.italic, Some(false), "raw={raw}");
+        assert_eq!(resolved.display_name, "Geist Mono SemiBold", "raw={raw}");
+        assert_eq!(
+            resolved.postscript_name.as_deref(),
+            Some("GeistMono-SemiBold"),
+            "raw={raw}"
+        );
+        assert!(resolved.matched);
+    }
+
+    let italic = resolve_font(Some("GeistMono-SemiBoldItalic"), &installed, &faces);
+    assert_eq!(italic.weight, Some(600));
+    assert_eq!(italic.italic, Some(true));
+
+    // Bundled font not in CoreText catalog still resolves with style suffix.
+    let bundled = resolve_font(Some("Lilex SemiBold"), &installed, &faces);
+    assert_eq!(bundled.family, "Lilex");
+    assert_eq!(bundled.weight, Some(600));
+    assert!(bundled.matched);
+
+    let missing = resolve_font(Some("NoSuchFont"), &installed, &faces);
+    assert_eq!(missing.family, "Menlo");
+    assert!(!missing.matched);
+
+    assert_eq!(
+        face_name_for_storage("Geist Mono", 400, Some("Geist Mono Regular"), &faces),
+        ("Geist Mono".to_owned(), false)
+    );
+    assert_eq!(
+        face_name_for_storage("Geist Mono", 700, Some("Geist Mono Bold"), &faces),
+        ("Geist Mono".to_owned(), true)
+    );
+    assert_eq!(
+        face_name_for_storage(
+            "Geist Mono",
+            600,
+            Some("Geist Mono SemiBold Italic"),
+            &faces
+        ),
+        ("Geist Mono SemiBold".to_owned(), false)
+    );
+}
+
+#[test]
+fn core_text_and_appkit_weight_conversions_cover_standard_stops() {
+    assert_eq!(core_text_weight_to_css(-0.7), 100);
+    assert_eq!(core_text_weight_to_css(-0.5), 200);
+    assert_eq!(core_text_weight_to_css(-0.23), 300);
+    assert_eq!(core_text_weight_to_css(0.0), 400);
+    assert_eq!(core_text_weight_to_css(0.2), 500);
+    assert_eq!(core_text_weight_to_css(0.3), 600);
+    assert_eq!(core_text_weight_to_css(0.4), 700);
+    assert_eq!(core_text_weight_to_css(0.6), 800);
+    assert_eq!(core_text_weight_to_css(0.8), 900);
+    assert_eq!(core_text_weight_to_css(f32::NAN), 400);
+
+    for css in [100, 200, 300, 400, 500, 600, 700, 800, 900] {
+        assert_eq!(appkit_weight_to_css(css_weight_to_appkit(css)), css);
+    }
+}

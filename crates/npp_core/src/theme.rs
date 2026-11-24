@@ -373,5 +373,330 @@ impl Choice {
     }
 }
 
+/// A face descriptor from the host font catalog (CoreText on macOS).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontFace {
+    pub family: String,
+    pub postscript_name: String,
+    pub display_name: String,
+    pub style_name: String,
+    /// CSS weight in 100..=900 (400 Normal, 600 SemiBold, 700 Bold).
+    pub weight: u16,
+    pub italic: bool,
+}
+
+/// A resolved `fontName` attribute (STYLE-FONT-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedFont {
+    pub family: String,
+    /// Face-implied CSS weight when `fontName` named a specific face; `None` for a family match.
+    pub weight: Option<u16>,
+    /// Face-implied italic when `fontName` named a specific face; `None` for a family match.
+    pub italic: Option<bool>,
+    /// Display name for UI controls (`"Geist Mono SemiBold"`, `"Lilex"`, `"Menlo"`).
+    pub display_name: String,
+    /// PostScript name when matched to a catalog face.
+    pub postscript_name: Option<String>,
+    /// False only when no installed family or face matched and `"Menlo"` fallback was used.
+    pub matched: bool,
+}
+
+/// Strips outer whitespace and matching outer `'...'` or `"..."` quotes from a `fontName`.
+pub fn normalize_font_name(raw: &str) -> &str {
+    let mut name = raw.trim();
+    loop {
+        let stripped = name
+            .strip_prefix('\'')
+            .and_then(|inner| inner.strip_suffix('\''))
+            .or_else(|| {
+                name.strip_prefix('"')
+                    .and_then(|inner| inner.strip_suffix('"'))
+            });
+        match stripped {
+            Some(inner) => name = inner.trim(),
+            None => return name,
+        }
+    }
+}
+
+/// CoreText `kCTFontWeightTrait` stops matching `font-kit` / GPUI's CoreText weight table.
+const CORE_TEXT_WEIGHT_STOPS: [f32; 9] = [-0.7, -0.5, -0.23, 0.0, 0.2, 0.3, 0.4, 0.6, 0.8];
+
+/// Maps CoreText's normalized weight trait (`-1.0..=1.0`) to a CSS weight (`100..=900`).
+pub fn core_text_weight_to_css(weight: f32) -> u16 {
+    if !weight.is_finite() {
+        return 400;
+    }
+    let stops = CORE_TEXT_WEIGHT_STOPS;
+    if weight <= stops[0] {
+        return 100;
+    }
+    if weight >= stops[stops.len() - 1] {
+        return 900;
+    }
+    let upper = stops
+        .iter()
+        .position(|&stop| stop >= weight)
+        .unwrap_or(stops.len() - 1);
+    let index = if upper == 0 {
+        0.0
+    } else {
+        let lo = stops[upper - 1];
+        let hi = stops[upper];
+        (upper - 1) as f32 + (weight - lo) / (hi - lo)
+    };
+    let css = ((index + 1.0) * 100.0 / 100.0).round() as u16 * 100;
+    css.clamp(100, 900)
+}
+
+/// Maps AppKit `NSFontManager` weights (`0..=15`) to CSS weights (`100..=900`).
+pub fn appkit_weight_to_css(weight: isize) -> u16 {
+    match weight {
+        ..=1 => 100,
+        2 => 200,
+        3..=4 => 300,
+        5 => 400,
+        6..=7 => 500,
+        8 => 600,
+        9 => 700,
+        10 => 800,
+        11.. => 900,
+    }
+}
+
+/// Maps CSS weights (`100..=900`) to AppKit `NSFontManager` weights (`0..=15`).
+pub fn css_weight_to_appkit(css: u16) -> isize {
+    match css {
+        ..=149 => 1,
+        150..=249 => 2,
+        250..=349 => 3,
+        350..=449 => 5,
+        450..=549 => 6,
+        550..=649 => 8,
+        650..=749 => 9,
+        750..=849 => 10,
+        850.. => 11,
+    }
+}
+
+/// Standard English weight name for a CSS weight (`100..=900`).
+pub fn css_weight_label(css: u16) -> &'static str {
+    match css {
+        ..=149 => "Thin",
+        150..=249 => "ExtraLight",
+        250..=349 => "Light",
+        350..=449 => "Regular",
+        450..=549 => "Medium",
+        550..=649 => "SemiBold",
+        650..=749 => "Bold",
+        750..=849 => "ExtraBold",
+        850.. => "Black",
+    }
+}
+
+/// Parses a CSS weight from an English style or face suffix (case-insensitive).
+pub fn style_name_weight(style: &str) -> Option<u16> {
+    let compact: String = style
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    const WEIGHTS: &[(&str, u16)] = &[
+        ("extralight", 200),
+        ("ultralight", 200),
+        ("semibold", 600),
+        ("demibold", 600),
+        ("extrabold", 800),
+        ("ultrabold", 800),
+        ("extrablack", 900),
+        ("ultrablack", 900),
+        ("hairline", 100),
+        ("thin", 100),
+        ("light", 300),
+        ("regular", 400),
+        ("normal", 400),
+        ("book", 400),
+        ("roman", 400),
+        ("medium", 500),
+        ("demi", 600),
+        ("heavy", 800),
+        ("black", 900),
+        ("bold", 700),
+    ];
+    WEIGHTS
+        .iter()
+        .find(|(token, _)| compact.contains(token))
+        .map(|(_, weight)| *weight)
+}
+
+fn eq_case_insensitive(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
+fn find_installed_family<'a>(installed: &'a [&str], target: &str) -> Option<&'a str> {
+    installed
+        .iter()
+        .copied()
+        .find(|&family| family == target)
+        .or_else(|| {
+            installed
+                .iter()
+                .copied()
+                .find(|&family| eq_case_insensitive(family, target))
+        })
+}
+
+fn face_display_name(face: &FontFace, canonical_family: &str) -> String {
+    if !face.display_name.is_empty() {
+        return face.display_name.clone();
+    }
+    if face.style_name.is_empty() {
+        canonical_family.to_owned()
+    } else {
+        format!("{canonical_family} {}", face.style_name)
+    }
+}
+
+fn match_catalog_face(name: &str, installed: &[&str], faces: &[FontFace]) -> Option<ResolvedFont> {
+    let find_by = |predicate: &dyn Fn(&FontFace) -> bool| {
+        faces.iter().find_map(|face| {
+            let family = find_installed_family(installed, &face.family)?;
+            predicate(face).then(|| ResolvedFont {
+                family: family.to_owned(),
+                weight: Some(face.weight),
+                italic: Some(face.italic),
+                display_name: face_display_name(face, family),
+                postscript_name: (!face.postscript_name.is_empty())
+                    .then(|| face.postscript_name.clone()),
+                matched: true,
+            })
+        })
+    };
+    find_by(&|face| eq_case_insensitive(&face.postscript_name, name))
+        .or_else(|| find_by(&|face| eq_case_insensitive(&face.display_name, name)))
+        .or_else(|| {
+            find_by(&|face| {
+                !face.style_name.is_empty()
+                    && eq_case_insensitive(&format!("{} {}", face.family, face.style_name), name)
+            })
+        })
+}
+
+fn parse_style_suffix(suffix: &str) -> Option<(Option<u16>, Option<bool>)> {
+    let mut weight = None;
+    let mut italic = false;
+    let mut words = suffix.split_whitespace().peekable();
+    let mut matched_any = false;
+    while let Some(word) = words.next() {
+        if word.eq_ignore_ascii_case("italic") || word.eq_ignore_ascii_case("oblique") {
+            italic = true;
+            matched_any = true;
+            continue;
+        }
+        let pair = words.peek().map(|next| format!("{word}{next}"));
+        if let Some(w) = pair.as_deref().and_then(style_name_weight) {
+            words.next();
+            weight = Some(w);
+            matched_any = true;
+        } else {
+            let w = style_name_weight(word)?;
+            weight = Some(w);
+            matched_any = true;
+        }
+    }
+    matched_any.then_some((weight, italic.then_some(true)))
+}
+
+fn match_family_with_suffix(name: &str, installed: &[&str]) -> Option<ResolvedFont> {
+    let lower = name.to_lowercase();
+    installed.iter().copied().find_map(|family| {
+        let prefix = format!("{} ", family.to_lowercase());
+        let suffix = lower.strip_prefix(&prefix)?;
+        let (weight, italic) = parse_style_suffix(suffix)?;
+        let suffix_len = name.len().saturating_sub(suffix.len());
+        let display_suffix = name.get(suffix_len..).unwrap_or(suffix).trim();
+        Some(ResolvedFont {
+            family: family.to_owned(),
+            weight,
+            italic,
+            display_name: format!("{family} {display_suffix}"),
+            postscript_name: None,
+            matched: true,
+        })
+    })
+}
+
+/// Resolves a `fontName` attribute against GPUI's installed families and CoreText's face catalog.
+/// Strips matching outer quotes, matches family names first, then PostScript/display/`family style`
+/// faces case-insensitively, falling back to `"Menlo"` only when nothing matches.
+pub fn resolve_font(raw: Option<&str>, installed: &[&str], faces: &[FontFace]) -> ResolvedFont {
+    let fallback = || ResolvedFont {
+        family: "Menlo".to_owned(),
+        weight: None,
+        italic: None,
+        display_name: "Menlo".to_owned(),
+        postscript_name: None,
+        matched: false,
+    };
+    let Some(name) = raw.map(normalize_font_name).filter(|name| !name.is_empty()) else {
+        return fallback();
+    };
+    if let Some(family) = find_installed_family(installed, name) {
+        return ResolvedFont {
+            family: family.to_owned(),
+            weight: None,
+            italic: None,
+            display_name: family.to_owned(),
+            postscript_name: None,
+            matched: true,
+        };
+    }
+    match_catalog_face(name, installed, faces)
+        .or_else(|| match_family_with_suffix(name, installed))
+        .unwrap_or_else(fallback)
+}
+
+/// Finds the best-matching catalog face for `(family, weight, italic)`.
+pub fn find_face<'a>(
+    faces: &'a [FontFace],
+    family: &str,
+    weight: u16,
+    italic: bool,
+) -> Option<&'a FontFace> {
+    faces
+        .iter()
+        .filter(|face| eq_case_insensitive(&face.family, family) && face.italic == italic)
+        .min_by_key(|face| face.weight.abs_diff(weight))
+}
+
+/// Computes the `(fontName, bold)` pair stored in Notepad++ XML for a picked font face.
+/// Normal (400) and Bold (700) store the family name with `bold = false/true`; intermediate weights
+/// (such as SemiBold 600) store the clean upright display name with `bold = false` so XML
+/// round-trips without non-standard attributes.
+pub fn face_name_for_storage(
+    family: &str,
+    weight: u16,
+    display_name: Option<&str>,
+    faces: &[FontFace],
+) -> (String, bool) {
+    match weight {
+        400 => (family.to_owned(), false),
+        700 => (family.to_owned(), true),
+        _ => {
+            let upright = find_face(faces, family, weight, false)
+                .filter(|face| face.weight == weight)
+                .map(|face| face_display_name(face, family));
+            let name = upright
+                .or_else(|| {
+                    display_name
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| format!("{family} {}", css_weight_label(weight)));
+            (name, false)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

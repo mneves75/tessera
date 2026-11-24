@@ -27,7 +27,7 @@ use workspace::{DismissDecision, ModalView, Workspace};
 
 use crate::highlight::{self, Defaults};
 mod color_panel;
-mod font_panel;
+pub(crate) mod font_panel;
 mod preferences_link;
 mod theme_picker;
 use color_panel::ColorPanel;
@@ -255,12 +255,27 @@ struct Open {
     dialog: WeakEntity<StyleConfigurator>,
     window: AnyWindowHandle,
     zoom: gpui::Pixels,
+    pending_zoom: bool,
 }
 
 impl Global for Open {}
 
-pub(crate) fn preview_zoom(cx: &App) -> Option<gpui::Pixels> {
-    cx.try_global::<Open>().map(|open| open.zoom)
+pub(crate) fn preview_zoom(
+    old_size: gpui::Pixels,
+    actual_size: gpui::Pixels,
+    cx: &mut App,
+) -> Option<gpui::Pixels> {
+    let open = cx.try_global_mut::<Open>()?;
+    if !open.pending_zoom && theme_settings::clamp_font_size(old_size + open.zoom) != actual_size {
+        open.zoom = actual_size - old_size;
+    }
+    Some(open.zoom)
+}
+
+pub(crate) fn set_preview_zoom_pending(pending: bool, cx: &mut App) {
+    if let Some(open) = cx.try_global_mut::<Open>() {
+        open.pending_zoom = pending;
+    }
 }
 
 impl StyleConfigurator {
@@ -336,6 +351,7 @@ impl StyleConfigurator {
             dialog: cx.entity().downgrade(),
             window: window.window_handle(),
             zoom,
+            pending_zoom: false,
         });
         // Closing the window removes it and its modal without a dismissal
         // (`multi_workspace.rs:555`): that is Cancel too.
@@ -504,6 +520,31 @@ impl StyleConfigurator {
         }
     }
 
+    fn displayed_font_name(&self, style: Option<&Style>, cx: &App) -> String {
+        let raw = style.and_then(|style| style.font_name.as_deref());
+        let is_default =
+            self.session.lexer == 0 && style.is_some_and(|style| style.name == "Default Style");
+        let normalized = raw.map(npp_core::theme::normalize_font_name).unwrap_or("");
+        let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+        if is_default {
+            if normalized.is_empty() {
+                let settings = theme_settings::ThemeSettings::get_global(cx);
+                return gpui::font_name_with_fallbacks(&settings.buffer_font.family, "Menlo")
+                    .to_owned();
+            }
+            return crate::themes::resolve_font(Some(normalized), &installed).display_name;
+        }
+        if normalized.is_empty() {
+            return "Default font".to_owned();
+        }
+        let resolved = crate::themes::resolve_font(Some(normalized), &installed);
+        if resolved.matched {
+            resolved.display_name
+        } else {
+            normalized.to_owned()
+        }
+    }
+
     fn choose_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.font_picker = None;
         self.color_picker = None;
@@ -515,11 +556,19 @@ impl StyleConfigurator {
         };
         let settings = theme_settings::ThemeSettings::get_global(cx);
         let default = self.session.lexer == 0 && style.name == "Default Style";
-        let family = if default || family.is_empty() {
-            gpui::font_name_with_fallbacks(&settings.buffer_font.family, "Menlo")
+        let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+        let normalized = npp_core::theme::normalize_font_name(family);
+        let raw_face = if normalized.is_empty() {
+            self.session
+                .working
+                .widget("Default Style")
+                .and_then(|widget| widget.font_name.as_deref())
+                .filter(|name| !npp_core::theme::normalize_font_name(name).is_empty())
+                .unwrap_or(settings.buffer_font.family.as_ref())
         } else {
-            family
+            normalized
         };
+        let resolved = crate::themes::resolve_font(Some(raw_face), &installed);
         let typography = if style.font_style == -1 {
             self.session
                 .working
@@ -536,10 +585,12 @@ impl StyleConfigurator {
             (size * 72. / 96.).round().clamp(1., 1024.) as i32
         };
         let selection = Font {
-            family: family.to_owned(),
+            family: resolved.family,
+            postscript_name: resolved.postscript_name,
+            weight: resolved.weight.unwrap_or(400),
             points,
             bold: traits.bold,
-            italic: traits.italic,
+            italic: traits.italic || resolved.italic.unwrap_or(false),
         };
         let Some((panel, mut changes)) = FontPanel::open(&selection) else {
             return;
@@ -805,18 +856,7 @@ impl Render for StyleConfigurator {
         let mut controls = v_flex().flex_none().gap_2();
         if let Some(panel) = &panel {
             let style = self.session.styles().get(self.session.style);
-            let family = style.and_then(|style| style.font_name.as_deref());
-            let family = if self.session.lexer == 0
-                && style.is_some_and(|style| style.name == "Default Style")
-            {
-                let settings = theme_settings::ThemeSettings::get_global(cx);
-                gpui::font_name_with_fallbacks(&settings.buffer_font.family, "Menlo").to_owned()
-            } else {
-                family
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("Default font")
-                    .to_owned()
-            };
+            let family = self.displayed_font_name(style, cx);
             let foreground_editable = self.colour_editable(true, cx);
             let well = |id: &'static str,
                         label: &'static str,
@@ -1222,6 +1262,52 @@ mod tests {
         );
         dialog.update(cx, |_, cx| cx.emit(DismissEvent));
         assert_eq!(cx.update(size), original);
+    }
+
+    #[gpui::test]
+    async fn zooming_while_configurator_open_is_preserved_on_edit(cx: &mut TestAppContext) {
+        let (_folder, path) = file("sample.txt", "Sample\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        let size =
+            |cx: &mut App| theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
+        let dialog = open(window, &workspace, cx);
+        cx.update(|cx| crate::preferences::set_zoom_steps(3, cx));
+        // Index 8 in FONT_SIZES is "12" pt -> 16 px; with +3 zoom -> 19 px.
+        dialog.update(cx, |dialog, cx| dialog.set_size(8, cx));
+        assert_eq!(
+            cx.update(size),
+            gpui::px(19.),
+            "zoom changed while configurator is open must not snap back"
+        );
+    }
+
+    #[gpui::test]
+    async fn configurator_displays_resolved_face_name_instead_of_menlo(cx: &mut TestAppContext) {
+        let (_folder, path) = file("sample.txt", "Sample\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        let dialog = open(window, &workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.select_lexer(0, window, cx);
+                    let default = dialog
+                        .style_names()
+                        .iter()
+                        .position(|name| name == "Default Style")
+                        .expect("Default Style");
+                    dialog.select_style(default, window, cx);
+                    dialog.session.edit(|style| {
+                        style.font_name = Some("'Lilex'".to_owned());
+                    });
+                    let style = dialog.session.styles().get(dialog.session.style);
+                    let shown = dialog.displayed_font_name(style, cx);
+                    let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+                    let expected =
+                        crate::themes::resolve_font(Some("'Lilex'"), &installed).display_name;
+                    assert_eq!(shown, expected);
+                });
+            })
+            .expect("editor window");
     }
 
     /// Picks C++'s INSTRUCTION WORD and gives it a colour, a keyword of its own and an extension,

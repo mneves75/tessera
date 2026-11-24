@@ -206,6 +206,7 @@ struct Run {
     range: Range<usize>,
     style: u8,
     highlight: HighlightStyle,
+    bold: bool,
     face: Option<String>,
     size_delta: gpui::Pixels,
 }
@@ -221,20 +222,49 @@ enum MetricsUpdate {
     Replace(Vec<Run>),
 }
 
+/// Default Style weight context used when building syntax highlight overlays.
+#[derive(Clone, Copy, Debug)]
+struct StyleContext {
+    default_foreground: Option<[u8; 3]>,
+    default_bold: bool,
+    default_face_weight: FontWeight,
+    face_weight: Option<FontWeight>,
+    face_italic: Option<bool>,
+}
+
+fn overlay_weight(
+    bold: bool,
+    default_bold: bool,
+    default_face_weight: FontWeight,
+    face_weight: Option<FontWeight>,
+) -> Option<FontWeight> {
+    if bold {
+        Some(FontWeight::BOLD)
+    } else if let Some(weight) = face_weight {
+        Some(weight)
+    } else if default_bold {
+        Some(default_face_weight)
+    } else {
+        None
+    }
+}
+
 /// A style's overlay in Zed's terms.
-fn highlight_style(highlight: Highlight, default_foreground: Option<[u8; 3]>) -> HighlightStyle {
+fn highlight_style(highlight: Highlight, ctx: StyleContext) -> HighlightStyle {
     let colour = |[r, g, b]: [u8; 3]| -> gpui::Hsla {
         gpui::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
     };
+    let italic = highlight.italic || ctx.face_italic.unwrap_or(false);
     HighlightStyle {
-        color: (Some(highlight.fg) != default_foreground).then(|| colour(highlight.fg)),
+        color: (Some(highlight.fg) != ctx.default_foreground).then(|| colour(highlight.fg)),
         background_color: highlight.bg.map(colour),
-        font_weight: Some(if highlight.bold {
-            FontWeight::BOLD
-        } else {
-            FontWeight::NORMAL
-        }),
-        font_style: Some(if highlight.italic {
+        font_weight: overlay_weight(
+            highlight.bold,
+            ctx.default_bold,
+            ctx.default_face_weight,
+            ctx.face_weight,
+        ),
+        font_style: Some(if italic {
             FontStyle::Italic
         } else {
             FontStyle::Normal
@@ -320,7 +350,7 @@ struct Highlighter {
     defaults: Arc<Defaults>,
     /// The system appearance is dark: STYLE-APPEAR-1's choice of styles.
     dark: bool,
-    default_font_style: FontStyle,
+    default_font: crate::themes::AppliedDefaultFont,
     mirrors: HashMap<EntityId, Mirror>,
     /// The editors showing each buffer, which a language change repaints.
     editors: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
@@ -370,7 +400,7 @@ pub fn init(
         documents,
         defaults: Arc::new(defaults),
         dark: crate::themes::is_dark(cx),
-        default_font_style: FontStyle::Normal,
+        default_font: crate::themes::AppliedDefaultFont::default(),
         mirrors: HashMap::new(),
         editors: HashMap::new(),
         painted: HashMap::new(),
@@ -383,8 +413,8 @@ pub fn init(
         let highlighter = cx.global::<Highlighter>();
         (highlighter.defaults.clone(), highlighter.dark)
     };
-    let font_style = crate::themes::apply(&defaults, dark, cx);
-    cx.global_mut::<Highlighter>().default_font_style = font_style;
+    let default_font = crate::themes::apply(&defaults, dark, cx);
+    cx.global_mut::<Highlighter>().default_font = default_font;
     // Zed's workspace reloads the theme when the system appearance changes
     // (`workspace.rs:2060-2066`).
     cx.observe_global::<theme::GlobalTheme>(|cx| {
@@ -395,9 +425,9 @@ pub fn init(
         cx.global_mut::<Highlighter>().dark = dark;
         // The buffer font is the appearance's Default Style's (STYLE-FONT-1).
         let defaults = cx.global::<Highlighter>().defaults.clone();
-        let font_style = crate::themes::apply(&defaults, dark, cx);
+        let default_font = crate::themes::apply(&defaults, dark, cx);
         let highlighter = cx.global_mut::<Highlighter>();
-        highlighter.default_font_style = font_style;
+        highlighter.default_font = default_font;
         let buffers: Vec<EntityId> = highlighter.editors.keys().copied().collect();
         for buffer in buffers {
             repaint(buffer, cx);
@@ -797,15 +827,29 @@ pub(crate) fn with_mirror<R, const N: usize>(
     cx: &App,
     f: impl FnOnce(&Lexed, [HighlightStyle; N]) -> R,
 ) -> Option<R> {
-    let mirror = cx
-        .try_global::<Highlighter>()?
-        .mirrors
-        .get(&buffer.entity_id())?;
+    let highlighter = cx.try_global::<Highlighter>()?;
+    let mirror = highlighter.mirrors.get(&buffer.entity_id())?;
     if mirror.synced.version() != &buffer.read(cx).version() {
         return None;
     }
-    let styles = ids.map(|id| highlight_style(mirror.lexed.highlight(id), None));
+    let default = mirror.lexed.view.style(STYLE_DEFAULT);
+    let ctx = StyleContext {
+        default_foreground: None,
+        default_bold: default.bold,
+        default_face_weight: highlighter.default_font.face_weight,
+        face_weight: None,
+        face_italic: None,
+    };
+    let styles = ids.map(|id| highlight_style(mirror.lexed.highlight(id), ctx));
     Some(f(&mirror.lexed, styles))
+}
+
+/// The resolved Default Style face weight (before applying Default Style's `bold` bit).
+pub(crate) fn default_face_weight(cx: &App) -> FontWeight {
+    cx.try_global::<Highlighter>()
+        .map_or(FontWeight::NORMAL, |highlighter| {
+            highlighter.default_font.face_weight
+        })
 }
 
 /// The lexer style of each byte of `range` of `buffer`, styled first that far (Split Lines'
@@ -911,9 +955,9 @@ pub(crate) fn set_lexer_params(params: Params, cx: &mut App) {
 
 pub fn set_styles(defaults: Defaults, cx: &mut App) {
     let dark = cx.global::<Highlighter>().dark;
-    let font_style = crate::themes::apply(&defaults, dark, cx);
+    let default_font = crate::themes::apply(&defaults, dark, cx);
     let highlighter = cx.global_mut::<Highlighter>();
-    highlighter.default_font_style = font_style;
+    highlighter.default_font = default_font;
     highlighter.defaults = Arc::new(defaults);
     highlighter.mirrors.clear();
     highlighter.painted.clear();
@@ -1155,7 +1199,7 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     }
     editor.set_text_style_refinement(TextStyleRefinement {
-        font_style: Some(cx.global::<Highlighter>().default_font_style),
+        font_style: Some(cx.global::<Highlighter>().default_font.style),
         ..Default::default()
     });
     cx.notify();
@@ -1204,7 +1248,8 @@ fn anchored_styles(
     for Run {
         range,
         style,
-        highlight,
+        mut highlight,
+        bold,
         face,
         size_delta,
     } in runs
@@ -1217,20 +1262,24 @@ fn anchored_styles(
         }
         keys.entry(style)
             .or_insert_with(|| {
-                let face = face.as_deref().map(|face| {
+                let family = face.as_deref().map(|face| {
                     let installed = installed.get_or_insert_with(|| {
                         theme::FontFamilyCache::global(cx).list_font_families(cx)
                     });
-                    crate::themes::installed_family(Some(face), installed)
+                    let resolved = crate::themes::resolve_font(Some(face), installed);
+                    if !bold && let Some(weight) = resolved.weight {
+                        highlight.font_weight = Some(FontWeight(f32::from(weight)));
+                    }
+                    if resolved.italic == Some(true) {
+                        highlight.font_style = Some(FontStyle::Italic);
+                    }
+                    resolved.family.into()
                 });
                 editor::display_map::LexerWrapStyle {
                     key: HighlightKey::ConsoleAnsiHighlight(usize::from(style)),
                     highlight,
                     ranges: Vec::new(),
-                    font: editor::display_map::HighlightFont {
-                        family: face,
-                        size_delta,
-                    },
+                    font: editor::display_map::HighlightFont { family, size_delta },
                 }
             })
             .ranges
@@ -1239,26 +1288,40 @@ fn anchored_styles(
     keys
 }
 
-fn has_mixed_sizes(view: &ViewStyles) -> bool {
-    let default = view.style(STYLE_DEFAULT).size;
-    (0..=u8::MAX).any(|style| style != 38 && view.style(style).size != default)
+/// Non-buffer widget styles (`STYLE_LINENUMBER` 33 through `STYLE_FOLDDISPLAYTEXT` 39) are
+/// excluded from document-wide mixed-font metrics so gutter/calltip sizes never inflate rows.
+fn is_buffer_style(style: u8) -> bool {
+    !(33..=39).contains(&style)
+}
+
+fn has_mixed_fonts(view: &ViewStyles) -> bool {
+    let default = view.style(STYLE_DEFAULT);
+    (0..=u8::MAX)
+        .filter(|&style| is_buffer_style(style))
+        .any(|style| {
+            let style = view.style(style);
+            style.size != default.size || style.font != default.font
+        })
 }
 
 fn mixed_lexer_fonts(
     id: EntityId,
     cx: &mut App,
 ) -> Vec<(editor::display_map::HighlightFont, HighlightStyle)> {
-    let Some(mirror) = cx.global::<Highlighter>().mirrors.get(&id) else {
+    let highlighter = cx.global::<Highlighter>();
+    let default_face_weight = highlighter.default_font.face_weight;
+    let Some(mirror) = highlighter.mirrors.get(&id) else {
         return Vec::new();
     };
     let view = &mirror.lexed.view;
-    let default = view.style(STYLE_DEFAULT);
-    let base_size = crate::themes::font_pixels(default.size);
-    let ids = (0..=u8::MAX).filter(|&style| style != 38);
-    if !has_mixed_sizes(view) {
+    if !has_mixed_fonts(view) {
         return Vec::new();
     }
-    let variants: std::collections::BTreeSet<_> = ids
+    let default = view.style(STYLE_DEFAULT);
+    let default_bold = default.bold;
+    let base_size = crate::themes::font_pixels(default.size);
+    let variants: std::collections::BTreeSet<_> = (0..=u8::MAX)
+        .filter(|&style| is_buffer_style(style))
         .map(|id| {
             let style = view.style(id);
             let family = (style.font != default.font)
@@ -1270,22 +1333,32 @@ fn mixed_lexer_fonts(
     let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
     variants
         .into_iter()
-        .map(|(family, points, bold, italic)| {
-            let family = family
+        .map(|(face, points, bold, italic)| {
+            let resolved = face
                 .as_deref()
-                .map(|name| crate::themes::installed_family(Some(name), &installed));
+                .map(|name| crate::themes::resolve_font(Some(name), &installed));
+            let face_weight = resolved
+                .as_ref()
+                .and_then(|font| font.weight)
+                .map(|w| FontWeight(f32::from(w)));
+            let face_italic = resolved
+                .as_ref()
+                .and_then(|font| font.italic)
+                .unwrap_or(false);
+            let family = resolved.map(|font| font.family.into());
             (
                 editor::display_map::HighlightFont {
                     family,
                     size_delta: crate::themes::font_pixels(points) - base_size,
                 },
                 HighlightStyle {
-                    font_weight: Some(if bold {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::NORMAL
-                    }),
-                    font_style: Some(if italic {
+                    font_weight: overlay_weight(
+                        bold,
+                        default_bold,
+                        default_face_weight,
+                        face_weight,
+                    ),
+                    font_style: Some(if italic || face_italic {
                         FontStyle::Italic
                     } else {
                         FontStyle::Normal
@@ -1352,21 +1425,26 @@ impl Highlighter {
                 },
             );
         }
+        let default_face_weight = self.default_font.face_weight;
         let mirror = self.mirrors.get_mut(&id).expect("set above");
         let len = mirror.lexed.text().len();
         let end = range.end.min(len);
-        let mixed = has_mixed_sizes(&mirror.lexed.view);
+        let mixed = has_mixed_fonts(&mirror.lexed.view);
         let complete = mirror.lexed.style_bounded(if mixed { len } else { end })?;
         let (visible, metrics) = if mixed {
             // Keep the previous overlay until layout can publish its replacement with wrap geometry.
             let metrics = if need_metrics && complete {
-                Some(MetricsUpdate::Replace(mirror.lexed.paint_runs(0..len)?))
+                Some(MetricsUpdate::Replace(
+                    mirror.lexed.paint_runs(0..len, default_face_weight)?,
+                ))
             } else {
                 None
             };
             (None, metrics)
         } else {
-            let visible = mirror.lexed.paint_runs(range.start.min(end)..end)?;
+            let visible = mirror
+                .lexed
+                .paint_runs(range.start.min(end)..end, default_face_weight)?;
             (Some(visible), need_metrics.then_some(MetricsUpdate::Clear))
         };
         Ok(PaintRuns {
@@ -1378,10 +1456,21 @@ impl Highlighter {
 }
 
 impl Lexed {
-    fn paint_runs(&self, range: Range<usize>) -> Result<Vec<Run>, lexilla::Error> {
+    fn paint_runs(
+        &self,
+        range: Range<usize>,
+        default_face_weight: FontWeight,
+    ) -> Result<Vec<Run>, lexilla::Error> {
         let runs = self.styled_runs(range)?;
         let default = self.view.style(STYLE_DEFAULT);
         let default_size = crate::themes::font_pixels(default.size);
+        let ctx = StyleContext {
+            default_foreground: Some(default.fg),
+            default_bold: default.bold,
+            default_face_weight,
+            face_weight: None,
+            face_italic: None,
+        };
         Ok(runs
             .into_iter()
             .map(|(range, style)| {
@@ -1389,10 +1478,12 @@ impl Lexed {
                 let face = (view_style.font != default.font)
                     .then(|| view_style.font.clone())
                     .flatten();
+                let highlight = self.highlight(style);
                 Run {
                     range,
                     style,
-                    highlight: highlight_style(self.highlight(style), Some(default.fg)),
+                    highlight: highlight_style(highlight, ctx),
+                    bold: highlight.bold,
                     face,
                     size_delta: crate::themes::font_pixels(view_style.size) - default_size,
                 }
@@ -2917,14 +3008,16 @@ pub(crate) mod tests {
                 .collect();
             ids.sort();
             ids.dedup();
-            let default_foreground = Some(lexed.highlight(STYLE_DEFAULT).fg);
+            let default_style = lexed.view.style(STYLE_DEFAULT);
+            let ctx = StyleContext {
+                default_foreground: Some(default_style.fg),
+                default_bold: default_style.bold,
+                default_face_weight: FontWeight::NORMAL,
+                face_weight: None,
+                face_italic: None,
+            };
             ids.into_iter()
-                .map(|style| {
-                    (
-                        style,
-                        highlight_style(lexed.highlight(style), default_foreground),
-                    )
-                })
+                .map(|style| (style, highlight_style(lexed.highlight(style), ctx)))
                 .collect::<Vec<_>>()
         };
         let defaults = Defaults::shipped();
@@ -3093,5 +3186,103 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert_ne!(style_of_b(cx), opening, "past the string's end");
+    }
+
+    #[test]
+    fn non_bold_token_inherits_default_weight_instead_of_forcing_normal() {
+        let token = Highlight {
+            fg: [0, 0, 0xFF],
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+        };
+        let style = highlight_style(
+            token,
+            StyleContext {
+                default_foreground: Some([0, 0, 0]),
+                default_bold: false,
+                default_face_weight: FontWeight::SEMIBOLD,
+                face_weight: None,
+                face_italic: None,
+            },
+        );
+        assert_eq!(
+            style.font_weight, None,
+            "non-bold token must inherit buffer_font.weight rather than forcing NORMAL"
+        );
+        // When Default Style itself is bold, a non-bold token drops back to Default Style's face weight.
+        let unbolded = highlight_style(
+            token,
+            StyleContext {
+                default_foreground: Some([0, 0, 0]),
+                default_bold: true,
+                default_face_weight: FontWeight::SEMIBOLD,
+                face_weight: None,
+                face_italic: None,
+            },
+        );
+        assert_eq!(unbolded.font_weight, Some(FontWeight::SEMIBOLD));
+        // A token overriding fontName to a lighter face carries that face's weight.
+        let face_override = highlight_style(
+            token,
+            StyleContext {
+                default_foreground: Some([0, 0, 0]),
+                default_bold: false,
+                default_face_weight: FontWeight::SEMIBOLD,
+                face_weight: Some(FontWeight::LIGHT),
+                face_italic: None,
+            },
+        );
+        assert_eq!(face_override.font_weight, Some(FontWeight::LIGHT));
+    }
+
+    #[test]
+    fn same_size_mixed_font_triggers_metrics_and_style_33_is_excluded() {
+        let mut defaults = Defaults::shipped();
+        defaults
+            .light
+            .lexers
+            .iter_mut()
+            .find(|lexer| lexer.name == "cpp")
+            .expect("cpp")
+            .styles
+            .iter_mut()
+            .find(|style| style.name == "INSTRUCTION WORD")
+            .expect("keyword")
+            .font_name = Some("Helvetica".to_owned());
+        let calls = lexer_setup::define_doc_type(
+            LangType::Cpp,
+            &defaults.langs,
+            &defaults.light,
+            None,
+            Params::default(),
+        );
+        let view = ViewStyles::from_calls(&calls);
+        assert!(
+            has_mixed_fonts(&view),
+            "different font at same size must trigger mixed-font metrics"
+        );
+
+        let mut line_num_only = Defaults::shipped();
+        line_num_only
+            .light
+            .widgets
+            .iter_mut()
+            .find(|style| style.name == "Line number margin")
+            .expect("line number margin")
+            .font_size = 24;
+        let calls = lexer_setup::define_doc_type(
+            LangType::Cpp,
+            &line_num_only.langs,
+            &line_num_only.light,
+            None,
+            Params::default(),
+        );
+        let view = ViewStyles::from_calls(&calls);
+        assert!(
+            !has_mixed_fonts(&view),
+            "style 33 (Line number margin) must not trigger mixed-font metrics"
+        );
     }
 }

@@ -5,11 +5,15 @@
 //! it, and the UDL dialog writes it with the rest of its edits (UDL-DLG-5).
 
 use editor::{Editor, EditorEvent};
-use gpui::{AnyElement, ClickEvent, Context, Entity, Subscription, Window};
+use futures::StreamExt as _;
+use gpui::{AnyElement, ClickEvent, Context, Entity, Subscription, Task, Window};
+use npp_core::style_config::{FONT_SIZES, font_size_for_index, shown_size};
 use npp_core::udl;
-use ui::{Button, Label, LabelSize, ToggleState, h_flex, prelude::*, v_flex};
+use settings::Settings as _;
+use ui::{Button, ButtonSize, Label, LabelSize, ToggleState, h_flex, prelude::*, v_flex};
 
 use super::{Tab, UdlDialog};
+use crate::configurator::font_panel::{Font, FontChange, FontPanel};
 use crate::dialog;
 
 /// `FONTSTYLE_*` (`NppConstants.h:304-307`).
@@ -106,6 +110,7 @@ pub(super) struct Styler {
     initial: udl::Style,
     fg: Entity<Editor>,
     bg: Entity<Editor>,
+    font_picker: Option<(FontPanel, Task<()>)>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -204,6 +209,7 @@ impl UdlDialog {
             initial,
             fg,
             bg,
+            font_picker: None,
             _subscriptions: subscriptions,
         });
         self.changed(cx);
@@ -248,7 +254,117 @@ impl UdlDialog {
 
     /// Bold, Italic or Underline (`:2076-2082`).
     pub(crate) fn toggle_font_style(&mut self, bit: i32, cx: &mut Context<Self>) {
+        if let Some(styler) = self.styler.as_mut() {
+            styler.font_picker = None;
+        }
         self.edit_style(|style| style.font_style ^= bit, cx);
+    }
+
+    /// Picks a point size from [`FONT_SIZES`] (index 0 clears to inherit).
+    pub(crate) fn set_styler_font_size(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(styler) = self.styler.as_mut() {
+            styler.font_picker = None;
+        }
+        let size = font_size_for_index(index);
+        self.edit_style(|style| style.font_size = size, cx);
+    }
+
+    /// Sets the UDL style's font name directly (empty clears to inherit).
+    pub(crate) fn set_styler_font_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(styler) = self.styler.as_mut() {
+            styler.font_picker = None;
+        }
+        self.edit_style(|style| style.font_name = name.to_owned(), cx);
+    }
+
+    /// Applies an edit delivered by the native macOS Fonts panel.
+    pub(crate) fn apply_styler_font_change(&mut self, change: FontChange, cx: &mut Context<Self>) {
+        self.edit_style(
+            |style| {
+                if let Some(family) = &change.family {
+                    style.font_name = family.clone();
+                }
+                if let Some(points) = change.points {
+                    style.font_size = points;
+                }
+                if let Some(bold) = change.bold {
+                    if bold {
+                        style.font_style |= BOLD;
+                    } else {
+                        style.font_style &= !BOLD;
+                    }
+                }
+                if let Some(italic) = change.italic {
+                    if italic {
+                        style.font_style |= ITALIC;
+                    } else {
+                        style.font_style &= !ITALIC;
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Opens the macOS Fonts panel for the Styler's current UDL style.
+    fn choose_styler_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.styler.as_ref().map(|styler| styler.id) else {
+            return;
+        };
+        if let Some(styler) = self.styler.as_mut() {
+            styler.font_picker = None;
+        }
+        let Some(style) = self.style(id).cloned() else {
+            return;
+        };
+        let settings = theme_settings::ThemeSettings::get_global(cx);
+        let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+        let normalized = npp_core::theme::normalize_font_name(&style.font_name);
+        let resolved = if normalized.is_empty() {
+            crate::themes::resolve_font(Some(settings.buffer_font.family.as_ref()), &installed)
+        } else {
+            crate::themes::resolve_font(Some(normalized), &installed)
+        };
+        let points = if style.font_size > 0 {
+            style.font_size
+        } else {
+            let size: f32 = settings.buffer_font_size_settings().into();
+            (size * 72. / 96.).round().clamp(1., 1024.) as i32
+        };
+        let checks = font_checks(&style);
+        let weight = resolved.weight.unwrap_or_else(|| {
+            if normalized.is_empty() {
+                settings.buffer_font.weight.0.round().clamp(100.0, 900.0) as u16
+            } else {
+                400
+            }
+        });
+        let selection = Font {
+            family: resolved.family,
+            postscript_name: resolved.postscript_name,
+            weight,
+            points,
+            bold: checks & BOLD != 0,
+            italic: checks & ITALIC != 0 || resolved.italic.unwrap_or(false),
+        };
+        let Some((panel, mut changes)) = FontPanel::open(&selection) else {
+            return;
+        };
+        let task = cx.spawn_in(window, async move |view, cx| {
+            while let Some(change) = changes.next().await {
+                if !matches!(
+                    cx.update(|_, cx| {
+                        view.update(cx, |this, cx| this.apply_styler_font_change(change, cx))
+                    }),
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+        });
+        if let Some(styler) = self.styler.as_mut() {
+            styler.font_picker = Some((panel, task));
+        }
     }
 
     /// A Transparent box (`:2030-2053`): the colour is kept and not painted.
@@ -290,9 +406,9 @@ impl UdlDialog {
         let id = self.styler.as_ref()?.id;
         let style = self.style(id)?;
         Some(State {
-            font_enabled: false,
+            font_enabled: true,
             font_name: style.font_name.clone(),
-            font_size: if style.font_size == -1 {
+            font_size: if style.font_size <= 0 {
                 String::new()
             } else {
                 style.font_size.to_string()
@@ -331,8 +447,7 @@ impl UdlDialog {
     }
 
     /// The Styler in place of the UDL dialog's controls while it is open, as Notepad++'s modal
-    /// popup takes the input (`doDialog`, `UserDefineDialog.h:454-456`). Font name and size are
-    /// shown and disabled (UDL-DLG-6).
+    /// popup takes the input (`doDialog`, `UserDefineDialog.h:454-456`).
     pub(super) fn styler_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let styler = self.styler.as_ref()?;
         let style = self.style(styler.id)?;
@@ -348,11 +463,34 @@ impl UdlDialog {
                 cx.listener(move |this, _: &ToggleState, _, cx| this.toggle_font_style(bit, cx)),
             ));
         }
-        let size = if style.font_size == -1 {
-            String::new()
-        } else {
-            style.font_size.to_string()
+        let font_label = {
+            let normalized = npp_core::theme::normalize_font_name(&style.font_name);
+            if normalized.is_empty() {
+                "Default font".to_owned()
+            } else {
+                let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+                let resolved = crate::themes::resolve_font(Some(normalized), &installed);
+                if resolved.matched {
+                    resolved.display_name
+                } else {
+                    normalized.to_owned()
+                }
+            }
         };
+        let selected_size = shown_size(style.font_size);
+        let size_picker = h_flex().id("udl-styler-size").flex_wrap().gap_1().children(
+            FONT_SIZES.iter().enumerate().map(|(index, size)| {
+                Button::new(
+                    ("udl-styler-size", index),
+                    if size.is_empty() { "-" } else { *size },
+                )
+                .size(ButtonSize::Compact)
+                .toggle_state(selected_size == Some(index))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_styler_font_size(index, cx)
+                }))
+            }),
+        );
         let well = |id: &'static str,
                     label: &'static str,
                     fore: bool,
@@ -405,12 +543,28 @@ impl UdlDialog {
                 .child(
                     h_flex()
                         .gap_2()
+                        .flex_wrap()
                         .child(Label::new("Name:"))
                         .child(
-                            Button::new("udl-styler-font", style.font_name.clone()).disabled(true),
+                            Button::new("udl-styler-font", font_label).on_click(cx.listener(
+                                |this, _: &ClickEvent, window, cx| {
+                                    this.choose_styler_font(window, cx)
+                                },
+                            )),
                         )
+                        .when(!style.font_name.is_empty(), |row| {
+                            row.child(Button::new("udl-styler-font-clear", "Reset").on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.set_styler_font_name("", cx)
+                                }),
+                            ))
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
                         .child(Label::new("Size:"))
-                        .child(Button::new("udl-styler-size", size).disabled(true)),
+                        .child(size_picker),
                 )
                 .child(fonts)
                 .child(well(

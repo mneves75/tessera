@@ -2,10 +2,11 @@
 //! STYLE-USER-1, STYLE-GLOBAL-4, STYLE-THEME-1..3): the styles files read from Tessera's settings
 //! folder, the Zed theme built from their global styles (ADR 0017), and the theme import.
 
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use gpui::{App, BorrowAppContext as _, FontStyle, Hsla, SharedString, TaskExt as _};
+use gpui::{App, BorrowAppContext as _, FontStyle, FontWeight, Hsla, SharedString, TaskExt as _};
 use npp_core::{
     formats::{
         FormatError, MAX_FILE_BYTES,
@@ -13,7 +14,10 @@ use npp_core::{
         stylers::{Colour, Stylers, StylersFile},
     },
     lexer_setup,
-    theme::{Appearance, Choice, global_colours},
+    theme::{
+        Appearance, Choice, FontFace, ResolvedFont, core_text_weight_to_css, find_face,
+        global_colours, resolve_font as resolve_catalog_font, style_name_weight,
+    },
     view_style::{STYLE_DEFAULT, ViewStyles},
 };
 use safe_save::settings::{self as door, Root};
@@ -637,11 +641,206 @@ fn hsla([r, g, b]: [u8; 3]) -> Hsla {
     gpui::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
 }
 
-/// STYLE-FONT-1: use an installed face as written, with Menlo for a missing face.
+/// Default Style typography applied to Zed's editor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AppliedDefaultFont {
+    pub style: FontStyle,
+    pub face_weight: FontWeight,
+}
+
+impl Default for AppliedDefaultFont {
+    fn default() -> Self {
+        Self {
+            style: FontStyle::Normal,
+            face_weight: FontWeight::NORMAL,
+        }
+    }
+}
+
+/// CoreText face descriptors available on the host, cached once.
+pub(crate) fn core_text_faces() -> &'static [FontFace] {
+    static FACES: LazyLock<Vec<FontFace>> = LazyLock::new(collect_core_text_faces);
+    &FACES
+}
+
+fn collect_core_text_faces() -> Vec<FontFace> {
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+    use core_foundation_sys::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
+    use core_foundation_sys::base::{CFGetTypeID, CFRelease, CFTypeRef};
+    use core_foundation_sys::dictionary::{
+        CFDictionaryGetTypeID, CFDictionaryGetValue, CFDictionaryRef,
+    };
+    use core_foundation_sys::number::{
+        CFNumberGetTypeID, CFNumberGetValue, CFNumberRef, kCFNumberFloat64Type, kCFNumberSInt32Type,
+    };
+    use core_foundation_sys::string::{CFStringGetTypeID, CFStringRef};
+
+    const CT_FONT_TRAIT_ITALIC: u32 = 1 << 0;
+    const CT_FONT_TRAIT_BOLD: u32 = 1 << 1;
+
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        static kCTFontNameAttribute: CFStringRef;
+        static kCTFontDisplayNameAttribute: CFStringRef;
+        static kCTFontFamilyNameAttribute: CFStringRef;
+        static kCTFontStyleNameAttribute: CFStringRef;
+        static kCTFontTraitsAttribute: CFStringRef;
+        static kCTFontWeightTrait: CFStringRef;
+        static kCTFontSlantTrait: CFStringRef;
+        static kCTFontSymbolicTrait: CFStringRef;
+
+        fn CTFontCollectionCreateFromAvailableFonts(options: CFDictionaryRef) -> *const c_void;
+        fn CTFontCollectionCreateMatchingFontDescriptors(collection: *const c_void) -> CFArrayRef;
+        fn CTFontDescriptorCopyAttribute(
+            descriptor: *const c_void,
+            attribute: CFStringRef,
+        ) -> CFTypeRef;
+    }
+
+    unsafe fn copy_string(descriptor: *const c_void, attr: CFStringRef) -> Option<String> {
+        let value = unsafe { CTFontDescriptorCopyAttribute(descriptor, attr) };
+        if value.is_null() {
+            return None;
+        }
+        // SAFETY: `value` is owned under Core Foundation's Create Rule; release on non-string.
+        if unsafe { CFGetTypeID(value) != CFStringGetTypeID() } {
+            unsafe { CFRelease(value) };
+            return None;
+        }
+        Some(unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string())
+    }
+
+    unsafe fn dict_f64(dict: CFDictionaryRef, key: CFStringRef) -> Option<f64> {
+        let value = unsafe { CFDictionaryGetValue(dict, key.cast()) };
+        if value.is_null() || unsafe { CFGetTypeID(value) != CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut out = 0.0f64;
+        let ok = unsafe {
+            CFNumberGetValue(
+                value as CFNumberRef,
+                kCFNumberFloat64Type,
+                (&raw mut out).cast(),
+            )
+        };
+        ok.then_some(out)
+    }
+
+    unsafe fn dict_u32(dict: CFDictionaryRef, key: CFStringRef) -> Option<u32> {
+        let value = unsafe { CFDictionaryGetValue(dict, key.cast()) };
+        if value.is_null() || unsafe { CFGetTypeID(value) != CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut out = 0i32;
+        let ok = unsafe {
+            CFNumberGetValue(
+                value as CFNumberRef,
+                kCFNumberSInt32Type,
+                (&raw mut out).cast(),
+            )
+        };
+        ok.then_some(out as u32)
+    }
+
+    unsafe fn read_face_traits(descriptor: *const c_void) -> (Option<f64>, f64, u32) {
+        let traits = unsafe { CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) };
+        if traits.is_null() {
+            return (None, 0.0, 0);
+        }
+        // SAFETY: `traits` follows CF Create Rule and is released before returning.
+        let result = if unsafe { CFGetTypeID(traits) == CFDictionaryGetTypeID() } {
+            let dict = traits as CFDictionaryRef;
+            unsafe {
+                (
+                    dict_f64(dict, kCTFontWeightTrait),
+                    dict_f64(dict, kCTFontSlantTrait).unwrap_or(0.0),
+                    dict_u32(dict, kCTFontSymbolicTrait).unwrap_or(0),
+                )
+            }
+        } else {
+            (None, 0.0, 0)
+        };
+        unsafe { CFRelease(traits) };
+        result
+    }
+
+    // SAFETY: CoreText collection and descriptor array follow CF Create Rule and are released below.
+    unsafe {
+        let collection = CTFontCollectionCreateFromAvailableFonts(std::ptr::null());
+        if collection.is_null() {
+            return Vec::new();
+        }
+        let array = CTFontCollectionCreateMatchingFontDescriptors(collection);
+        CFRelease(collection);
+        if array.is_null() {
+            return Vec::new();
+        }
+        let count = CFArrayGetCount(array);
+        let mut faces = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+        for index in 0..count {
+            let descriptor = CFArrayGetValueAtIndex(array, index);
+            if descriptor.is_null() {
+                continue;
+            }
+            let Some(family) = copy_string(descriptor, kCTFontFamilyNameAttribute) else {
+                continue;
+            };
+            let postscript_name = copy_string(descriptor, kCTFontNameAttribute).unwrap_or_default();
+            let display_name =
+                copy_string(descriptor, kCTFontDisplayNameAttribute).unwrap_or_default();
+            let style_name = copy_string(descriptor, kCTFontStyleNameAttribute).unwrap_or_default();
+            let (ct_weight, slant, symbolic) = read_face_traits(descriptor);
+            let weight = ct_weight
+                .map(|w| core_text_weight_to_css(w as f32))
+                .or_else(|| style_name_weight(&style_name))
+                .or_else(|| style_name_weight(&display_name))
+                .unwrap_or(if symbolic & CT_FONT_TRAIT_BOLD != 0 {
+                    700
+                } else {
+                    400
+                });
+            let italic = symbolic & CT_FONT_TRAIT_ITALIC != 0 || slant > 0.01;
+            faces.push(FontFace {
+                family,
+                postscript_name,
+                display_name,
+                style_name,
+                weight,
+                italic,
+            });
+        }
+        CFRelease(array.cast());
+        faces
+    }
+}
+
+/// Finds a CoreText catalog face by its PostScript name (case-insensitive).
+pub(crate) fn face_by_postscript(name: &str) -> Option<&'static FontFace> {
+    core_text_faces()
+        .iter()
+        .find(|face| face.postscript_name.eq_ignore_ascii_case(name))
+}
+
+/// Finds the PostScript name of the closest CoreText face for `(family, weight, italic)`.
+pub(crate) fn postscript_for_family_weight(
+    family: &str,
+    weight: u16,
+    italic: bool,
+) -> Option<String> {
+    let face = find_face(core_text_faces(), family, weight, italic)?;
+    (!face.postscript_name.is_empty()).then(|| face.postscript_name.clone())
+}
+
+/// STYLE-FONT-1: resolve a `fontName` attribute across installed families and CoreText faces.
+pub(crate) fn resolve_font(face: Option<&str>, installed: &[SharedString]) -> ResolvedFont {
+    let families: Vec<&str> = installed.iter().map(SharedString::as_ref).collect();
+    resolve_catalog_font(face, &families, core_text_faces())
+}
+
+/// STYLE-FONT-1: use an installed family or face, with Menlo only when nothing matches.
 pub(crate) fn installed_family(face: Option<&str>, installed: &[SharedString]) -> SharedString {
-    face.and_then(|face| installed.iter().find(|name| name.as_ref() == face))
-        .cloned()
-        .unwrap_or_else(|| "Menlo".into())
+    resolve_font(face, installed).family.into()
 }
 
 /// STYLE-FONT-2: convert Windows points to macOS points at the same 1x pixel size.
@@ -653,7 +852,7 @@ pub(crate) fn font_pixels(points: Option<i32>) -> gpui::Pixels {
 
 /// Selects One Light and One Dark where the editor palette is uncustomized, or the theme made
 /// from each appearance's XML styles, with the active appearance's buffer typography.
-pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> FontStyle {
+pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> AppliedDefaultFont {
     let registry = theme::ThemeRegistry::global(cx);
     let [light_theme, dark_theme] = [
         (false, ZED_LIGHT, LIGHT, theme::Appearance::Light),
@@ -688,13 +887,15 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> FontStyle {
     );
     let default = view.style(STYLE_DEFAULT);
     let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
-    let family = installed_family(default.font.as_deref(), &installed);
-    let size = font_pixels(default.size);
-    let weight = if default.bold {
-        settings::FontWeightContent::BOLD
+    let resolved = resolve_font(default.font.as_deref(), &installed);
+    let face_weight = resolved.weight.unwrap_or(400);
+    let effective_weight = if default.bold {
+        face_weight.max(700)
     } else {
-        settings::FontWeightContent::NORMAL
+        face_weight
     };
+    let size = font_pixels(default.size);
+    let weight = settings::FontWeightContent(f32::from(effective_weight));
     // STYLE-APPEAR-1: Zed's own chrome follows the same choice.
     let mode = match cx
         .try_global::<Themes>()
@@ -706,8 +907,9 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> FontStyle {
     };
     let previous = theme_settings::ThemeSettings::get_global(cx);
     let old_size = previous.buffer_font_size_settings();
-    let zoom = crate::configurator::preview_zoom(cx)
-        .unwrap_or_else(|| previous.buffer_font_size(cx) - old_size);
+    let actual_size = previous.buffer_font_size(cx);
+    let zoom = crate::configurator::preview_zoom(old_size, actual_size, cx)
+        .unwrap_or_else(|| actual_size - old_size);
     cx.update_global::<settings::SettingsStore, _>(|store, cx| {
         update_user_settings(store, cx, |content| {
             content.theme.theme = Some(settings::ThemeSelection::Dynamic {
@@ -716,7 +918,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> FontStyle {
                 dark: settings::ThemeName(dark_theme.into()),
             });
             content.theme.buffer_font_family =
-                Some(settings::FontFamilyName(family.as_ref().into()));
+                Some(settings::FontFamilyName(resolved.family.into()));
             content.theme.buffer_font_size = Some(settings::FontSize(f32::from(size)));
             content.theme.buffer_font_weight = Some(weight);
         });
@@ -726,17 +928,23 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> FontStyle {
     // Zed's settings observer resets its absolute zoom when the base size changes.
     if new_size != old_size && zoom != gpui::Pixels::ZERO {
         let steps = f32::from(zoom).round().clamp(-100., 100.) as i64;
+        crate::configurator::set_preview_zoom_pending(true, cx);
         cx.defer(move |cx| {
             if theme_settings::ThemeSettings::get_global(cx).buffer_font_size_settings() == new_size
             {
                 crate::preferences::set_zoom_steps(steps, cx);
             }
+            crate::configurator::set_preview_zoom_pending(false, cx);
         });
     }
-    if default.italic {
-        FontStyle::Italic
-    } else {
-        FontStyle::Normal
+    let italic = default.italic || resolved.italic.unwrap_or(false);
+    AppliedDefaultFont {
+        style: if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+        face_weight: FontWeight(f32::from(face_weight)),
     }
 }
 
@@ -1336,5 +1544,29 @@ pub(crate) mod tests {
         set(&[("enable", "no")], cx);
         assert_eq!(cx.update(|cx| cx.theme().name.clone()), ZED_LIGHT);
         assert_ne!(chrome(cx)[0], rgb(0x332211), "the light theme is Zed's");
+    }
+
+    #[test]
+    fn quoted_and_subfamily_font_names_resolve_without_menlo_fallback() {
+        let installed = vec![
+            SharedString::from("Menlo"),
+            SharedString::from("Geist Mono"),
+            SharedString::from("Lilex"),
+        ];
+        for raw in [
+            "'Geist Mono Semibold'",
+            "Geist Mono Semibold",
+            "GeistMono-SemiBold",
+        ] {
+            let resolved = resolve_font(Some(raw), &installed);
+            assert_eq!(resolved.family, "Geist Mono", "raw={raw}");
+            assert_eq!(resolved.weight, Some(600), "raw={raw}");
+            assert_eq!(resolved.italic, Some(false), "raw={raw}");
+            assert_eq!(
+                installed_family(Some(raw), &installed),
+                SharedString::from("Geist Mono"),
+                "raw={raw}"
+            );
+        }
     }
 }

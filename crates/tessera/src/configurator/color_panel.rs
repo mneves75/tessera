@@ -1,6 +1,9 @@
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, Sel},
+    sel,
 };
 use objc2_app_kit::{NSColor, NSColorPanel, NSColorSpace};
 use objc2_foundation::NSObject;
@@ -29,9 +32,37 @@ define_class!(
     }
 );
 
+fn panel_target(panel: &NSColorPanel) -> Option<Retained<AnyObject>> {
+    // SAFETY: `respondsToSelector:` and `target` are standard Objective-C getters on AppKit panels.
+    unsafe {
+        let responds: bool = msg_send![panel, respondsToSelector: sel!(target)];
+        if !responds {
+            return None;
+        }
+        msg_send![panel, target]
+    }
+}
+
+fn panel_action(panel: &NSColorPanel) -> Option<Sel> {
+    // SAFETY: `respondsToSelector:` and `action` are standard Objective-C getters on AppKit panels.
+    unsafe {
+        let responds: bool = msg_send![panel, respondsToSelector: sel!(action)];
+        if !responds {
+            return None;
+        }
+        msg_send![panel, action]
+    }
+}
+
+fn should_restore_target(current: Option<&AnyObject>, expected: &AnyObject) -> bool {
+    current.is_some_and(|current| std::ptr::eq(current, expected))
+}
+
 pub(super) struct ColorPanel {
     panel: Retained<NSColorPanel>,
-    _target: Retained<ColorTarget>,
+    target: Retained<ColorTarget>,
+    previous_target: Option<Retained<AnyObject>>,
+    previous_action: Option<Sel>,
 }
 
 impl ColorPanel {
@@ -48,6 +79,8 @@ impl ColorPanel {
         panel.setColor(&rgb);
         let (changes, receiver) = unbounded();
         let target = ColorTarget::alloc(mtm).set_ivars(changes);
+        let previous_target = panel_target(&panel);
+        let previous_action = panel_action(&panel);
         // SAFETY: this class implements the single-argument action and retains its target.
         let target: Retained<ColorTarget> = unsafe {
             let target: Retained<ColorTarget> = msg_send![super(target), init];
@@ -59,7 +92,9 @@ impl ColorPanel {
         Some((
             Self {
                 panel,
-                _target: target,
+                target,
+                previous_target,
+                previous_action,
             },
             receiver,
         ))
@@ -68,11 +103,30 @@ impl ColorPanel {
 
 impl Drop for ColorPanel {
     fn drop(&mut self) {
-        // SAFETY: disconnect the panel's unretained target before dropping it.
-        unsafe {
-            self.panel.setTarget(None);
-            self.panel.setAction(None);
+        let target: &AnyObject = &self.target;
+        if should_restore_target(panel_target(&self.panel).as_deref(), target) {
+            // SAFETY: restore the previous target and selector before dropping our target.
+            unsafe {
+                self.panel.setTarget(self.previous_target.as_deref());
+                self.panel.setAction(self.previous_action);
+            }
         }
         self.panel.orderOut(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_guard_matches_only_owned_target() {
+        let mine = NSObject::new();
+        let other = NSObject::new();
+        let mine_obj: &AnyObject = &mine;
+        let other_obj: &AnyObject = &other;
+        assert!(should_restore_target(Some(mine_obj), mine_obj));
+        assert!(!should_restore_target(Some(other_obj), mine_obj));
+        assert!(!should_restore_target(None, mine_obj));
     }
 }
