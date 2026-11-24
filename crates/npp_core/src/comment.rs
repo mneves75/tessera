@@ -153,6 +153,16 @@ impl Doc {
         pos.clamp(0, self.len())
     }
 
+    /// Snaps `pos` forward to a UTF-8 character boundary in `self.bytes`, as Scintilla's
+    /// `MovePositionOutsideChar` does so a +1 byte nudge never lands inside a multi-byte scalar.
+    fn snap_utf8_forward(&self, pos: i64) -> i64 {
+        let mut at = self.clamp(pos) as usize;
+        while at < self.bytes.len() && (self.bytes[at] & 0xC0) == 0x80 {
+            at += 1;
+        }
+        at as i64
+    }
+
     fn selection_start(&self) -> i64 {
         self.anchor.min(self.caret)
     }
@@ -371,7 +381,7 @@ impl Doc {
                         } else if selection_end > line_indent {
                             selection_end = line_indent;
                             if line_indent == line_start && i != sel_start_line {
-                                selection_end += 1;
+                                selection_end = self.snap_utf8_forward(selection_end + 1);
                             }
                         }
                     } else {
@@ -382,21 +392,27 @@ impl Doc {
                 }
             } else if mode != BlockMode::Comment {
                 let l = line.len() as i64;
-                // `substr` past the end throws in Notepad++ (`:5725`); a line that short is
-                // left alone here.
-                let ends = l >= adv_end_length - 1
+                let min_len = (adv_start_length - 1) + (adv_end_length - 1);
+                // `substr` past the end throws in Notepad++ (`:5725`); a line too short to hold
+                // both delimiters without overlapping is left alone here.
+                let ends = l >= min_len
                     && strnicmp(
                         &line[(l - adv_end_length + 1) as usize..],
                         symbols.end.as_bytes(),
                         adv_end_length - 1,
                     );
                 if strnicmp(&line, adv_start.as_bytes(), adv_start_length - 1) && ends {
-                    let start_len = if at(adv_start_length - 1) == b' ' {
+                    let start_len = if at(adv_start_length - 1) == b' '
+                        && adv_start_length + (adv_end_length - 1) <= l
+                    {
                         adv_start_length
                     } else {
                         adv_start_length - 1
                     };
-                    let end_len = if at(l - adv_end_length) == b' ' {
+                    let end_len = if l >= adv_end_length
+                        && at(l - adv_end_length) == b' '
+                        && start_len + adv_end_length <= l
+                    {
                         adv_end_length
                     } else {
                         adv_end_length - 1
@@ -422,7 +438,7 @@ impl Doc {
                         } else if selection_end > line_indent {
                             selection_end = line_indent;
                             if line_indent == line_start && i != sel_start_line {
-                                selection_end += 1;
+                                selection_end = self.snap_utf8_forward(selection_end + 1);
                             }
                         }
                     } else {
@@ -683,3 +699,106 @@ fn strnicmp(a: &[u8], b: &[u8], n: i64) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    const HTML: Symbols<'static> = Symbols {
+        line: "",
+        start: "<!--",
+        end: "-->",
+        quirk: Quirk::None,
+    };
+
+    const CSS: Symbols<'static> = Symbols {
+        line: "",
+        start: "/*",
+        end: "*/",
+        quirk: Quirk::None,
+    };
+
+    const C_LINE: Symbols<'static> = Symbols {
+        line: "//",
+        start: "/*",
+        end: "*/",
+        quirk: Quirk::None,
+    };
+
+    #[test]
+    fn overlapping_stream_delimiters_do_not_panic_or_corrupt_previous_line() {
+        // "é\n<!-->" (HTML): line 2 is 5 bytes, shorter than "<!--" (4) + "-->" (3) = 7.
+        let text = "é\n<!-->";
+        let caret = text.len();
+        for mode in [BlockMode::Toggle, BlockMode::Uncomment] {
+            let outcome = block_comment(
+                text,
+                HTML,
+                Selection {
+                    anchor: caret,
+                    caret,
+                },
+                mode,
+            );
+            let after = apply(text, &outcome.edits);
+            assert!(
+                after.starts_with("é\n"),
+                "{mode:?}: corrupted line 1: {after:?}"
+            );
+            if mode == BlockMode::Toggle {
+                assert_eq!(after, "é\n<!-- <!--> -->");
+            } else {
+                assert_eq!(after, text);
+            }
+        }
+
+        // CSS "a\n/*/" (3 bytes < 2 + 2 = 4).
+        let css = "a\n/*/";
+        let out = block_comment(
+            css,
+            CSS,
+            Selection {
+                anchor: css.len(),
+                caret: css.len(),
+            },
+            BlockMode::Toggle,
+        );
+        assert_eq!(apply(css, &out.edits), "a\n/* /*/ */");
+
+        // Shared single space: "é\n<!-- -->" (8 bytes, start_len + end_len must cap at 8).
+        let shared = "é\n<!-- -->";
+        let out = block_comment(
+            shared,
+            HTML,
+            Selection {
+                anchor: shared.len(),
+                caret: shared.len(),
+            },
+            BlockMode::Toggle,
+        );
+        assert_eq!(apply(shared, &out.edits), "é\n");
+    }
+
+    #[test]
+    fn uncomment_selection_nudge_keeps_utf8_char_boundaries() {
+        // Selection ends inside "//" at the start of line 2 ("//é").
+        let text = "a\n//é";
+        let out = block_comment(
+            text,
+            C_LINE,
+            Selection {
+                anchor: 0,
+                caret: 3,
+            },
+            BlockMode::Uncomment,
+        );
+        let after = apply(text, &out.edits);
+        assert_eq!(after, "a\né");
+        let sel = out.selection.expect("selection set");
+        assert!(
+            after.is_char_boundary(sel.anchor) && after.is_char_boundary(sel.caret),
+            "selection {sel:?} not on UTF-8 boundaries of {after:?}"
+        );
+        assert_eq!(sel.caret, after.len());
+    }
+}

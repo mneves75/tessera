@@ -201,11 +201,17 @@ fn block_uncomment() {
 
 #[test]
 fn block_advanced_uncomment_edges() {
-    // "/*/" both starts and ends the comment: the two removals overlap (`:5729-5733`). At the
-    // start of the document the second `SCI_SETSEL` gets a negative start and removes nothing.
-    check(TOGGLE, C_STREAM_ONLY, "/*/»", Some("/»"));
-    // Indented, the second removal takes the byte before the indent and the remaining "/".
-    check(TOGGLE, C_STREAM_ONLY, "  /*/»", Some(" »"));
+    // Safety deviation from Notepad++ (`:5729-5733`): Notepad++ allows start and end delimiters
+    // to overlap on lines shorter than `start.len() + end.len()` (e.g. `"/*/"`, `"<!-->"`),
+    // which panics on UTF-8 boundaries (`"é\n<!-->"`) and corrupts line 1 (`"a\n<!-->"`).
+    // Tessera requires non-overlapping delimiters, so `"/*/"` is treated as uncommented and
+    // wrapped on Toggle rather than partially deleted across line boundaries.
+    check(TOGGLE, C_STREAM_ONLY, "/*/»", Some("/* /*/» */"));
+    check(TOGGLE, C_STREAM_ONLY, "  /*/»", Some("  /* /*/» */"));
+    check(TOGGLE, HTML, "é\n<!-->»", Some("é\n<!-- <!-->» -->"));
+    check(TOGGLE, HTML, "a\n<!-->»", Some("a\n<!-- <!-->» -->"));
+    check(UNCOMMENT, HTML, "é\n<!-->»", None);
+    check(UNCOMMENT, HTML, "a\n<!-->»", None);
 }
 
 const C_STREAM_ONLY: Symbols = Symbols {

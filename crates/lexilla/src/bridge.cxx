@@ -299,7 +299,9 @@ int tl_sub_style_bases(TesseraLexilla *handle, unsigned char *bases, size_t capa
 	return Guard([&] {
 		const char *all = handle->lexer->GetSubStyleBases();
 		const size_t n = all ? std::min(std::strlen(all), capacity) : 0;
-		std::memcpy(bases, all, n);
+		if (n > 0) {
+			std::memcpy(bases, all, n);
+		}
 		*count = n;
 	});
 }

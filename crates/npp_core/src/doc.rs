@@ -782,14 +782,23 @@ pub fn expand_environment(text: &str, env: impl Fn(&str) -> Option<String>) -> S
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
         match after.find('%') {
-            Some(end)
-                if end > 0
-                    && let Some(value) = env(&after[..end]) =>
-            {
-                out.push_str(&value);
+            Some(0) => {
+                out.push('%');
+                rest = after;
+            }
+            Some(end) => {
+                let name = &after[..end];
+                match env(name) {
+                    Some(value) => out.push_str(&value),
+                    None => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
                 rest = &after[end + 1..];
             }
-            _ => {
+            None => {
                 out.push('%');
                 rest = after;
             }
@@ -892,6 +901,17 @@ mod tests {
         // Closing "new 2" frees 2 for the next new document.
         assert_eq!(next_untitled_number(&[3, 1]), 2);
         assert_eq!(next_untitled_number(&[2]), 1);
+    }
+
+    #[test]
+    fn expand_environment_advances_past_closing_percent_of_unset_var() {
+        let env = |name: &str| (name == "HOME").then(|| "/Users/test".to_owned());
+        assert_eq!(expand_environment("%UNKNOWN%HOME%", env), "%UNKNOWN%HOME%");
+        assert_eq!(
+            expand_environment("%UNKNOWN%%HOME%", env),
+            "%UNKNOWN%/Users/test"
+        );
+        assert_eq!(expand_environment("%%HOME%", env), "%/Users/test");
     }
 
     #[test]

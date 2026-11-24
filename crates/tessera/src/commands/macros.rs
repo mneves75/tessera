@@ -44,9 +44,21 @@ struct Recorder {
     refused: Option<&'static str>,
     /// `_recordingSaved`: the current recording is in `shortcuts.xml` (`NppCommands.cpp:1500-1509`).
     saved: bool,
-    /// Playbacks started and not yet ended, so tests wait for the end instead of a fixed time.
-    #[cfg(test)]
+    /// Deferred `InputHandled` commits queued until end-of-frame or flushed before a keystroke,
+    /// command, or Stop Recording so rapid typing never drops or reorders steps.
+    pending_inputs: Vec<PendingInput>,
+    /// Playbacks started and not yet ended: prevents concurrent re-entrant playback and lets tests
+    /// wait for completion.
     playing: usize,
+}
+
+struct PendingInput {
+    editor: gpui::WeakEntity<Editor>,
+    text: String,
+    range: Option<Range<isize>>,
+    before: text::BufferSnapshot,
+    carets: Vec<isize>,
+    watch: Rc<RefCell<Watch>>,
 }
 
 /// Marks the current recording as one playback refuses, saying why.
@@ -99,7 +111,7 @@ pub(crate) fn run(
             super::done()
         }
         _ => {
-            perform(name, cx);
+            perform(name, window, cx);
             super::done()
         }
     }
@@ -107,12 +119,14 @@ pub(crate) fn run(
 
 /// The three commands are one case: each stops a recording, or clears the macro and starts one
 /// (`NppCommands.cpp:1444-1474`).
-fn perform(_name: &str, cx: &mut Context<Workspace>) {
-    let recorder = cx.default_global::<Recorder>();
-    if recorder.recording {
-        recorder.recording = false;
+fn perform(_name: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    if recording(cx) {
+        flush_pending_inputs(window, cx);
+        cx.default_global::<Recorder>().recording = false;
     } else {
+        let recorder = cx.default_global::<Recorder>();
         recorder.steps.clear();
+        recorder.pending_inputs.clear();
         recorder.refused = None;
         recorder.saved = false;
         recorder.recording = true;
@@ -588,17 +602,9 @@ fn lines_and_caret(workspace: &Workspace, cx: &mut App) -> Option<(usize, usize)
     let editor = workspace.active_item_as::<Editor>(cx)?;
     Some(editor.update(cx, |editor, cx| {
         let display = editor.display_snapshot(cx);
-        let caret = editor
-            .selections
-            .newest::<editor::MultiBufferOffset>(&display)
-            .head()
-            .0;
-        let text = editor.text(cx);
-        let caret = caret.min(text.len());
-        (
-            text.matches('\n').count() + 1,
-            text[..caret].matches('\n').count(),
-        )
+        let lines = display.buffer_snapshot().max_point().row as usize + 1;
+        let caret = editor.selections.newest::<text::Point>(&display).head().row as usize;
+        (lines, caret)
     }))
 }
 
@@ -613,6 +619,9 @@ fn play_steps(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
+    if cx.try_global::<Recorder>().is_some_and(|r| r.playing > 0) {
+        return super::done();
+    }
     let playable = refused
         .map_or_else(|| playable(&steps), |reason| Err(reason.to_string()))
         .and_then(|playable| {
@@ -645,10 +654,8 @@ fn play_steps(
         }
         Ok(first) => first,
     };
-    #[cfg(test)]
-    {
-        cx.default_global::<Recorder>().playing += 1;
-    }
+    cx.default_global::<Recorder>().playing += 1;
+    let app = cx.to_async();
     let mut first = Some(first);
     let mut runs = 0usize;
     let mut eof: Option<npp_core::macros::UntilEof> = None;
@@ -683,8 +690,10 @@ fn play_steps(
             cx,
         )
         .await;
-        #[cfg(test)]
-        cx.update(|_, cx| cx.default_global::<Recorder>().playing -= 1)?;
+        app.update(|cx| {
+            let recorder = cx.default_global::<Recorder>();
+            recorder.playing = recorder.playing.saturating_sub(1);
+        });
         played
     })
 }
@@ -796,12 +805,13 @@ fn document_eol(editor: &Entity<Editor>, cx: &App) -> &'static str {
 pub(crate) fn before_command(
     id: CommandId,
     workspace: &Workspace,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> bool {
     if !recording(cx) {
         return false;
     }
+    flush_pending_inputs(window, cx);
     let Some(editor) = focused_pane_editor(workspace, window, cx) else {
         return crate::menus::zed_action(id.name).is_none();
     };
@@ -914,7 +924,8 @@ pub(crate) fn scintilla_message(action: &dyn Action) -> Option<&'static str> {
 /// A keystroke whose action a pane editor performed, while recording. A key bound to `NppCommand`
 /// is the funnel's to record. Enter records its line ending one character at a time, as
 /// Scintilla reports it (`S/Editor.cxx:3354-3361`), so the EOL rule makes it one `SCI_NEWLINE`.
-fn record_keystroke(action: &dyn Action, window: &Window, cx: &mut App) {
+fn record_keystroke(action: &dyn Action, window: &mut Window, cx: &mut App) {
+    flush_pending_inputs(window, cx);
     let Some(multi) = window.root::<MultiWorkspace>().flatten() else {
         return;
     };
@@ -1020,23 +1031,46 @@ fn record_input(
         let watch = watch.borrow();
         (watch.before.clone(), watch.carets.clone())
     };
-    window.defer(cx, move |window, cx| {
+    cx.default_global::<Recorder>()
+        .pending_inputs
+        .push(PendingInput {
+            editor: editor.downgrade(),
+            text,
+            range,
+            before,
+            carets,
+            watch,
+        });
+    window.defer(cx, |window, cx| flush_pending_inputs(window, cx));
+}
+
+/// Drains and records any queued `InputHandled` commits in FIFO order.
+fn flush_pending_inputs(window: &mut Window, cx: &mut App) {
+    if !cx.has_global::<Recorder>() {
+        return;
+    }
+    let pending = std::mem::take(&mut cx.global_mut::<Recorder>().pending_inputs);
+    for item in pending {
+        let Some(editor) = item.editor.upgrade() else {
+            continue;
+        };
         let composing = editor.update(cx, |editor, cx| {
             editor.marked_text_range(window, cx).is_some()
         });
         if composing {
-            watch.borrow_mut().composing = true;
-            return;
+            item.watch.borrow_mut().composing = true;
+            continue;
         }
-        let commit = std::mem::take(&mut watch.borrow_mut().composing);
+        let commit = std::mem::take(&mut item.watch.borrow_mut().composing);
         let mut steps = Vec::new();
-        if let Some(range) = range.filter(|range| !commit && !range.is_empty()) {
+        if let Some(range) = item.range.filter(|range| !commit && !range.is_empty()) {
             // Zed replaced `range` relative to each caret as it was before the edit
             // (`editor/src/input.rs:43-66`); the moves select it from every caret at once, so
             // they are the same from each.
-            let mut each = carets
+            let mut each = item
+                .carets
                 .iter()
-                .map(|&caret| selecting_moves(before.as_rope(), caret, range.clone()));
+                .map(|&caret| selecting_moves(item.before.as_rope(), caret, range.clone()));
             steps = each.next().unwrap_or_default();
             if each.any(|moves| moves != steps) {
                 refuse(
@@ -1054,11 +1088,11 @@ fn record_input(
             let step = Step::Text {
                 message: SCI_REPLACESEL,
                 wparam: 0,
-                text,
+                text: item.text,
             };
             record_message(recorded, step, windows);
         });
-    });
+    }
 }
 
 /// The steps that take an empty selection at UTF-16 offset `caret` of `text` to one over
@@ -1255,35 +1289,36 @@ impl RunMacroDialog {
         cx.emit(gpui::DismissEvent);
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
-            let _ = workspace.update(cx, |_, cx| {
-                crate::user_shortcuts::guarded(
-                    window,
-                    cx,
-                    move |trusted, workspace, window, cx| {
-                        if recording(cx) {
-                            return super::done();
-                        }
-                        let (steps, refused) = match saved {
-                            None => (
-                                recorded(cx),
-                                cx.try_global::<Recorder>().and_then(|r| r.refused),
-                            ),
-                            Some(index) => match trusted.macros.get(index) {
-                                Some(saved) => (
-                                    saved
-                                        .steps
-                                        .iter()
-                                        .map(npp_core::macros::from_file)
-                                        .collect(),
-                                    None,
-                                ),
-                                None => return super::done(),
-                            },
-                        };
-                        play_steps(steps, refused, times, workspace, window, cx)
-                    },
-                )
-                .detach_and_log_err(cx);
+            let _ = workspace.update(cx, |workspace, cx| match saved {
+                None => {
+                    if recording(cx) {
+                        return;
+                    }
+                    let steps = recorded(cx);
+                    let refused = cx.try_global::<Recorder>().and_then(|r| r.refused);
+                    play_steps(steps, refused, times, workspace, window, cx).detach_and_log_err(cx);
+                }
+                Some(index) => {
+                    crate::user_shortcuts::guarded(
+                        window,
+                        cx,
+                        move |trusted, workspace, window, cx| {
+                            if recording(cx) {
+                                return super::done();
+                            }
+                            let Some(saved) = trusted.macros.get(index) else {
+                                return super::done();
+                            };
+                            let steps = saved
+                                .steps
+                                .iter()
+                                .map(npp_core::macros::from_file)
+                                .collect();
+                            play_steps(steps, None, times, workspace, window, cx)
+                        },
+                    )
+                    .detach_and_log_err(cx);
+                }
             });
         });
     }
@@ -3334,5 +3369,93 @@ mod tests {
         cx.dispatch_action(editor::actions::Undo);
         cx.run_until_parked();
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "a\nb\nc");
+    }
+
+    #[gpui::test]
+    async fn stop_recording_and_keystrokes_flush_pending_input(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        // 1. Typing and Stop Recording in the same frame (before `window.defer` drains) must not
+        // drop the last character.
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        let stop = command("IDM_MACRO_STOPRECORDINGMACRO");
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, "z", window, cx);
+            });
+            window.dispatch_action(Box::new(NppCommand { id: stop }), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| recorded(cx)),
+            [typed("z")],
+            "Stop Recording must flush pending deferred input"
+        );
+
+        // 2. Typing and a keystroke in the same frame must record text before the keystroke.
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, "q", window, cx);
+            });
+            super::record_keystroke(&editor::actions::MoveLeft, window, cx);
+        });
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        assert_eq!(
+            cx.update(|_, cx| recorded(cx)),
+            [typed("q"), sci("SCI_CHARLEFT")],
+            "keystroke must flush pending deferred input first"
+        );
+    }
+
+    #[gpui::test]
+    async fn run_macro_dialog_runs_current_recording_without_shortcuts_trust(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        // Write an untrusted shortcuts.xml (no trust key set) so user_shortcuts::guarded would prompt.
+        let path = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join(crate::user_shortcuts::SHORTCUTS)
+        });
+        std::fs::write(&path, "<NotepadPlus><Macros/></NotepadPlus>").expect("write shortcuts.xml");
+        cx.update(|_, cx| super::set_macro(vec![typed("x")], cx));
+        perform("IDM_MACRO_RUNMULTIMACRODLG", cx);
+        let dialog = workspace
+            .read_with(cx, |w, cx| w.active_modal::<super::RunMacroDialog>(cx))
+            .expect("RunMacroDialog");
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.set(0, "2", false, window, cx);
+            dialog.confirm(&menu::Confirm, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.pending_prompt().is_none(),
+            "in-memory current recording must not prompt for shortcuts.xml trust"
+        );
+        settle(cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "xxone");
+    }
+
+    #[gpui::test]
+    async fn concurrent_playback_is_ignored_while_already_playing(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("a", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            super::set_macro(vec![typed("x")], cx);
+            cx.default_global::<super::Recorder>().playing = 1;
+        });
+        perform("IDM_MACRO_PLAYBACKRECORDEDMACRO", cx);
+        cx.run_until_parked();
+        assert_eq!(
+            editor.read_with(cx, |e, cx| e.text(cx)),
+            "a",
+            "second playback must be ignored while playing > 0"
+        );
+        cx.update(|_, cx| {
+            cx.default_global::<super::Recorder>().playing = 0;
+        });
     }
 }

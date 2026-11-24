@@ -141,7 +141,11 @@ fn backspace(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
         return;
     }
     editor.update(cx, |editor, cx| {
-        editor.select_left(&actions::SelectLeft, window, cx);
+        if editor.text_direction(cx) == Some(gpui::TextDirection::RightToLeft) {
+            editor.select_right(&actions::SelectRight, window, cx);
+        } else {
+            editor.select_left(&actions::SelectLeft, window, cx);
+        }
         editor.backspace(&actions::Backspace, window, cx);
     });
 }
@@ -226,6 +230,28 @@ mod tests {
             left.len() - left.trim_start().len(),
             4,
             "yes: to the tab stop: {left:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn backspace_in_rtl_leading_spaces_deletes_preceding_space(cx: &mut TestAppContext) {
+        let (_folder, path) = file("rtl.txt", "    abc\n");
+        let (window, _, editor) = window_with(path, cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text_direction(Some(gpui::TextDirection::RightToLeft), cx);
+            let at = MultiBufferOffset(4);
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([at..at])
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.dispatch_action(editor::actions::Backspace);
+        cx.run_until_parked();
+        let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+        assert_eq!(
+            text, "   abc\n",
+            "RTL backspace in leading spaces must delete the preceding space, not 'a'"
         );
     }
 

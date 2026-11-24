@@ -53,6 +53,21 @@ impl Indicator {
         if range.is_empty() || range.end > self.len {
             return;
         }
+        match self.filled.last_mut() {
+            None => {
+                self.filled.push(range);
+                return;
+            }
+            Some(last) if last.end < range.start => {
+                self.filled.push(range);
+                return;
+            }
+            Some(last) if last.start <= range.start => {
+                last.end = last.end.max(range.end);
+                return;
+            }
+            _ => {}
+        }
         let mut merged = range;
         let mut kept = Vec::with_capacity(self.filled.len() + 1);
         for run in self.filled.drain(..) {
@@ -640,6 +655,29 @@ mod tests {
         assert_eq!(
             copy_marked(text, &[&Indicator::new(text.len())], true),
             None
+        );
+    }
+
+    #[test]
+    fn fill_handles_fifty_thousand_ascending_ranges_fast() {
+        let count = 50_000usize;
+        let mut marks = Indicator::new(count * 3);
+        let started = std::time::Instant::now();
+        for i in 0..count {
+            marks.fill(i * 3..i * 3 + 1);
+            // Adjacent fill merges in O(1) too.
+            marks.fill(i * 3 + 1..i * 3 + 2);
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(marks.runs().len(), count);
+        assert_eq!(marks.runs()[0], 0..2);
+        assert_eq!(
+            marks.runs()[count - 1],
+            (count - 1) * 3..(count - 1) * 3 + 2
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "50k ascending fills took {elapsed:?} (expected O(K))"
         );
     }
 }

@@ -7,21 +7,21 @@
 //! bytes, read and written with `safe_save`, so a file changed between the two is not
 //! overwritten; a file that does not load back to its own bytes is never rewritten.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use editor::Editor;
-use gpui::{App, AppContext as _, Entity, Task, Window};
+use gpui::{App, AppContext as _, Entity, Task, WeakEntity, Window, WindowHandle};
 use npp_core::doc::{self, Format};
 use npp_core::search::files::{self, Rewrite};
 use npp_core::search::filters::{self, Entry, Filters, Walk};
 use npp_core::search::finder::Summary;
-use npp_core::search::{Error, Mode, Options, Searcher};
+use npp_core::search::{Error, Options, Searcher};
 use rope::Rope;
 use safe_save::{Folder, NodeIdentity};
-use workspace::Workspace;
+use workspace::{MultiWorkspace, Workspace};
 
 use crate::find::{FoundAll, Replaced};
 use crate::results::{Document, FindAll, Searched};
@@ -217,32 +217,98 @@ impl Listed {
     }
 }
 
+/// An open document discovered across all workspace windows.
+struct OpenDocument {
+    identity: NodeIdentity,
+    window: Option<WindowHandle<MultiWorkspace>>,
+    workspace: WeakEntity<Workspace>,
+    editor: Entity<Editor>,
+}
+
+/// Weak handle retained across the background disk walk so closing a tab mid-walk drops it
+/// normally and prevents stale write-back.
+struct OpenRef {
+    identity: NodeIdentity,
+    window: Option<WindowHandle<MultiWorkspace>>,
+    workspace: WeakEntity<Workspace>,
+    editor: WeakEntity<Editor>,
+}
+
+/// All live workspaces across every window, with `invoking` first.
+fn all_workspaces(
+    invoking: &Entity<Workspace>,
+    cx: &App,
+) -> Vec<(Option<WindowHandle<MultiWorkspace>>, Entity<Workspace>)> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let windows: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| {
+            let multi = window.downcast::<MultiWorkspace>()?;
+            let workspace = multi.read(cx).ok()?.workspace().clone();
+            Some((multi, workspace))
+        })
+        .collect();
+    if let Some((multi, workspace)) = windows
+        .iter()
+        .find(|(_, w)| w.entity_id() == invoking.entity_id())
+    {
+        seen.insert(workspace.entity_id());
+        out.push((Some(*multi), workspace.clone()));
+    } else {
+        seen.insert(invoking.entity_id());
+        out.push((None, invoking.clone()));
+    }
+    for (multi, workspace) in windows {
+        if seen.insert(workspace.entity_id()) {
+            out.push((Some(multi), workspace));
+        }
+    }
+    out
+}
+
 /// The open documents Find and Replace in Files take from their buffers: none with
 /// `FiF_ignoreunsavedChangesInOpenedFiles`, which reads every file from disk
 /// (`Notepad_plus.cpp:2108`, `:2216`, `:2323`).
-fn documents_to_search(
-    workspace: &Entity<Workspace>,
-    cx: &App,
-) -> Vec<(NodeIdentity, Entity<Editor>)> {
+fn documents_to_search(workspace: &Entity<Workspace>, cx: &App) -> Vec<OpenDocument> {
     if crate::results::finder_config(cx).ignore_unsaved_in_open_files {
         return Vec::new();
     }
     open_documents(workspace, cx)
 }
 
-/// The open documents, each with the editor that shows it, by the file it shows now (device and
-/// inode, links followed): a walked file is matched by that, whatever path reached it.
-fn open_documents(workspace: &Entity<Workspace>, cx: &App) -> Vec<(NodeIdentity, Entity<Editor>)> {
-    workspace
-        .read(cx)
-        .items_of_type::<Editor>(cx)
-        .filter_map(|editor| {
-            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-            let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-            let found = std::fs::metadata(path).ok()?;
-            Some((NodeIdentity::of_metadata(&found), editor))
-        })
-        .collect()
+/// The open documents across all workspaces, each with the editor that shows it, by the file it
+/// shows now (device and inode, links followed): a walked file is matched by that, whatever path
+/// reached it.
+fn open_documents(workspace: &Entity<Workspace>, cx: &App) -> Vec<OpenDocument> {
+    let mut out = Vec::new();
+    for (window, ws) in all_workspaces(workspace, cx) {
+        let weak_ws = ws.downgrade();
+        for editor in ws.read(cx).items_of_type::<Editor>(cx) {
+            let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                continue;
+            };
+            let Some(path) = buffer
+                .read(cx)
+                .file()
+                .and_then(|file| file.as_local())
+                .map(|local| local.abs_path(cx))
+            else {
+                continue;
+            };
+            let Ok(found) = std::fs::metadata(path) else {
+                continue;
+            };
+            out.push(OpenDocument {
+                identity: NodeIdentity::of_metadata(&found),
+                window,
+                workspace: weak_ws.clone(),
+                editor,
+            });
+        }
+    }
+    out
 }
 
 /// How a walked file is decoded, read when the search starts: as opening it would, with uchardet
@@ -313,17 +379,9 @@ pub(crate) fn find_in_files(
         ..options.clone()
     };
     let mut snapshots = HashMap::<_, Vec<_>>::new();
-    let mut in_buffers = HashMap::new();
-    for (file, editor) in documents_to_search(workspace, cx) {
-        if options.mode == Mode::Regex {
-            // Boost's empty-match continuation belongs to the editor's cached search document.
-            if let Some(found) = crate::find::find_all(&editor, &query, &whole, window, cx) {
-                in_buffers
-                    .entry(file)
-                    .or_insert_with(|| (found, crate::results::document_of(&editor, cx)));
-            }
-        } else if let Some(snapshot) = OpenSnapshot::capture(&editor, cx) {
-            snapshots.entry(file).or_default().push(snapshot);
+    for doc in documents_to_search(workspace, cx) {
+        if let Some(snapshot) = OpenSnapshot::capture(&doc.editor, cx) {
+            snapshots.entry(doc.identity).or_default().push(snapshot);
         }
     }
     let workspace = workspace.downgrade();
@@ -334,6 +392,7 @@ pub(crate) fn find_in_files(
         async move {
             // Every listed file counts as searched, one that fails to load too (`filesCount`,
             // `Notepad_plus.cpp:2300`, `:2380`).
+            let mut in_buffers = HashMap::new();
             let mut searched = 0;
             let mut found: Vec<(PathBuf, Source)> = Vec::new();
             files.each(&mut |_, _| {}, &mut |listed, _| {
@@ -494,8 +553,16 @@ pub(crate) fn replace_in_files(
             return None;
         }
     };
-    let open = documents_to_search(workspace, cx);
-    let identities: Vec<NodeIdentity> = open.iter().map(|(file, _)| *file).collect();
+    let open: Vec<OpenRef> = documents_to_search(workspace, cx)
+        .into_iter()
+        .map(|doc| OpenRef {
+            identity: doc.identity,
+            window: doc.window,
+            workspace: doc.workspace,
+            editor: doc.editor.downgrade(),
+        })
+        .collect();
+    let identities: Vec<NodeIdentity> = open.iter().map(|entry| entry.identity).collect();
     let whole = Options {
         wrap: true,
         in_selection: false,
@@ -520,63 +587,147 @@ pub(crate) fn replace_in_files(
             )
         }
     });
+    let invoking_window = window.window_handle().window_id();
     let workspace = workspace.downgrade();
     Some(window.spawn(cx, async move |cx| {
         let (done, hits) = match task.await {
             Ok(on_disk) => on_disk,
             Err(error) => return ReplacedIn::Failed(error),
         };
-        // What is told when the window or its workspace is gone: the files on disk only.
-        let unseen = ReplacedIn::Done {
-            count: done.count,
-            open: Vec::new(),
-            skipped: done.skipped.clone(),
-            not_replaced: done.not_replaced.clone(),
-        };
-        cx.update(|window, cx| {
-            let workspace = workspace.upgrade()?;
-            let mut total = done.count;
-            let mut replaced_open = Vec::new();
-            for (path, file) in hits {
-                let Some((_, editor)) = open.iter().find(|(open, _)| *open == file) else {
-                    continue;
-                };
-                match crate::find::replace_all(editor, &query, &replacement, &whole, window, cx) {
-                    Some(Replaced::Done(count, None)) if count > 0 => {
-                        total += count;
-                        replaced_open.push(path);
-                        let buffer = editor.read(cx).buffer().read(cx).as_singleton();
-                        let project = workspace.read(cx).project().clone();
-                        if let Some(buffer) = buffer {
-                            let save =
-                                project.update(cx, |project, cx| project.save_buffer(buffer, cx));
-                            cx.spawn(async move |_| {
-                                if let Err(error) = save.await {
-                                    log::error!(
-                                        "Replace in Files: saving an open document: {error:#}"
-                                    );
-                                }
-                            })
-                            .detach();
-                        }
-                    }
-                    Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
-                        return Some(ReplacedIn::Failed(error));
-                    }
-                    _ => {}
-                }
-            }
-            Some(ReplacedIn::Done {
+        let mut total = done.count;
+        let mut replaced_open = Vec::new();
+        let mut not_replaced = done.not_replaced;
+        let skipped = done.skipped;
+        let invoking_alive = cx
+            .update(|_, cx| workspace.upgrade().is_some())
+            .unwrap_or(false);
+        if !invoking_alive {
+            return ReplacedIn::Done {
                 count: total,
                 open: replaced_open,
-                skipped: done.skipped,
-                not_replaced: done.not_replaced,
-            })
-        })
-        .ok()
-        .flatten()
-        .unwrap_or(unseen)
+                skipped,
+                not_replaced,
+            };
+        }
+        let mut seen_identities = HashSet::new();
+        let mut seen_editors = HashSet::new();
+        let mut seen_buffers = HashSet::new();
+        for (path, file) in hits {
+            if !seen_identities.insert(file) {
+                continue;
+            }
+            let candidate = open
+                .iter()
+                .filter(|entry| entry.identity == file)
+                .find_map(|entry| {
+                    let live = cx
+                        .update(|_, cx| {
+                            let ws = entry.workspace.upgrade()?;
+                            let ed = entry.editor.upgrade()?;
+                            let in_pane = ws
+                                .read(cx)
+                                .items_of_type::<Editor>(cx)
+                                .any(|item| item.entity_id() == ed.entity_id());
+                            if !in_pane {
+                                return None;
+                            }
+                            let buf = ed.read(cx).buffer().read(cx).as_singleton()?;
+                            Some((ws, ed, buf))
+                        })
+                        .ok()
+                        .flatten()?;
+                    Some((entry.window, live))
+                });
+            let Some((target_window, (ws, editor, buffer))) = candidate else {
+                continue;
+            };
+            if !seen_editors.insert(editor.entity_id()) || !seen_buffers.insert(buffer.entity_id())
+            {
+                continue;
+            }
+            let step = match target_window {
+                Some(handle) if handle.window_id() != invoking_window => {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        replace_and_save_open(
+                            &ws,
+                            &editor,
+                            &buffer,
+                            &query,
+                            &replacement,
+                            &whole,
+                            window,
+                            cx,
+                        )
+                    })
+                }
+                _ => cx.update(|window, cx| {
+                    replace_and_save_open(
+                        &ws,
+                        &editor,
+                        &buffer,
+                        &query,
+                        &replacement,
+                        &whole,
+                        window,
+                        cx,
+                    )
+                }),
+            };
+            match step {
+                Ok(OpenReplaceStep::Saved { count, save }) => match save.await {
+                    Ok(()) => {
+                        total += count;
+                        replaced_open.push(path);
+                    }
+                    Err(error) => {
+                        log::error!("Replace in Files: saving an open document: {error:#}");
+                        not_replaced.push((path, format!("{error:#}")));
+                    }
+                },
+                Ok(OpenReplaceStep::Failed(error)) => return ReplacedIn::Failed(error),
+                Ok(OpenReplaceStep::Unchanged) | Err(_) => {}
+            }
+        }
+        ReplacedIn::Done {
+            count: total,
+            open: replaced_open,
+            skipped,
+            not_replaced,
+        }
     }))
+}
+
+enum OpenReplaceStep {
+    Saved {
+        count: usize,
+        save: Task<anyhow::Result<()>>,
+    },
+    Unchanged,
+    Failed(Error),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replace_and_save_open(
+    workspace: &Entity<Workspace>,
+    editor: &Entity<Editor>,
+    buffer: &Entity<language::Buffer>,
+    query: &str,
+    replacement: &str,
+    options: &Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> OpenReplaceStep {
+    match crate::find::replace_all(editor, query, replacement, options, window, cx) {
+        Some(Replaced::Done(count, None)) if count > 0 => {
+            let project = workspace.read(cx).project().clone();
+            let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+            OpenReplaceStep::Saved { count, save }
+        }
+        Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
+            OpenReplaceStep::Failed(error)
+        }
+        _ => OpenReplaceStep::Unchanged,
+    }
 }
 
 /// What Replace in Files replaces, file after file.
@@ -1478,5 +1629,149 @@ mod tests {
             .each(&mut |_, _| {}, &mut |listed, _| found.push(listed.path));
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
         assert_eq!(found, [root.join("a/x.txt"), root.join("c/x.txt")]);
+    }
+
+    /// Hardlinked/duplicated paths to the same open file must only be replaced once.
+    #[gpui::test]
+    async fn replace_in_files_deduplicates_hardlinked_open_document(cx: &mut TestAppContext) {
+        let (window, _workspace, editor, folder) = open(b"ab\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        std::fs::hard_link(root.join("a.txt"), root.join("b.txt")).expect("hardlink");
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        type_query("ab", cx);
+        type_files_fields("abab", "*.txt", &root.to_string_lossy(), cx);
+        in_find_window(ReplaceInFiles, cx);
+        cx.simulate_prompt_answer("OK");
+        let state = state(cx);
+        wait(cx, |cx| cx.read(|cx| state.read(cx).status.is_some()));
+        let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "abab\n", "open buffer must not be double-replaced");
+        let status = cx.read(|cx| state.read(cx).status.clone().expect("status").text);
+        assert!(
+            status.starts_with("Replace in Files: 1 occurrence was replaced."),
+            "{status}"
+        );
+    }
+
+    /// Closing a tab mid-walk must prevent `replace_in_files` from mutating or saving it.
+    #[gpui::test]
+    async fn replace_in_files_does_not_mutate_tab_closed_mid_walk(cx: &mut TestAppContext) {
+        let (window, workspace, editor, folder) = open(b"ab\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        let path = root.join("a.txt");
+        let files = super::Files::of(walk_scope(&root)).expect("scope");
+        let task = window
+            .update(cx, |_, window, cx| {
+                super::replace_in_files(
+                    &workspace,
+                    files,
+                    "ab".into(),
+                    "zz".into(),
+                    npp_core::search::Options::default(),
+                    window,
+                    cx,
+                )
+            })
+            .expect("window")
+            .expect("replace task");
+        // Immediately close the open tab before the walk completes and returns to the UI thread.
+        window
+            .update(cx, |_, window, cx| {
+                let item_id = editor.entity_id();
+                let pane = workspace.read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    pane.remove_item(item_id, false, false, window, cx)
+                });
+            })
+            .expect("close tab");
+        wait(cx, |_| task.is_ready());
+        let _done = task.await;
+        assert_eq!(
+            std::fs::read(&path).expect("disk"),
+            b"ab\n",
+            "closed tab's file must not be overwritten"
+        );
+        assert_eq!(
+            editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "ab\n",
+            "closed editor must not be mutated"
+        );
+    }
+
+    /// Open documents in other workspaces are included in Find in Files (unsaved buffer text wins).
+    #[gpui::test]
+    async fn find_in_files_finds_unsaved_open_document_in_another_workspace(
+        cx: &mut TestAppContext,
+    ) {
+        let (window1, workspace1, _editor1, folder) = open(b"first\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        let second = root.join("b.txt");
+        std::fs::write(&second, b"old\n").expect("write");
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(|cx| crate::open_in_new_window(vec![second.clone()], app_state, cx))
+            .await
+            .expect("second window");
+        let window2 = cx
+            .update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<workspace::MultiWorkspace>())
+                    .find(|w| w.window_id() != window1.window_id())
+            })
+            .expect("second workspace window");
+        let workspace2 = window2
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("workspace2");
+        let mut editor2 = None;
+        for _ in 0..200 {
+            cx.run_until_parked();
+            editor2 = workspace2.read_with(cx, |w, cx| w.active_item_as::<editor::Editor>(cx));
+            if editor2.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let editor2 = editor2.expect("second editor");
+        window2
+            .update(cx, |_, window, cx| {
+                editor2.update(cx, |e, cx| e.set_text("needle\n", window, cx))
+            })
+            .expect("edit second buffer");
+        send(window1, command("IDM_SEARCH_FINDINFILES"), cx);
+        type_query("needle", cx);
+        type_files_fields("", "*.txt", &root.to_string_lossy(), cx);
+        in_find_window(FindInFiles, cx);
+        wait(cx, |cx| panel_text(&workspace1, cx).starts_with("Search"));
+        let text = panel_text(&workspace1, cx);
+        assert!(
+            text.starts_with("Search \"needle\" (1 hit in 1 file of 2 searched)"),
+            "expected unsaved buffer in second workspace to be searched: {text}"
+        );
+    }
+
+    /// Regex Find in Files searches matched open buffers from background snapshots.
+    #[gpui::test]
+    async fn find_in_files_regex_searches_open_document_snapshot(cx: &mut TestAppContext) {
+        let (window, workspace, editor, folder) = open(b"old\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |e, cx| e.set_text("item42 item99\n", window, cx))
+            })
+            .expect("edit");
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        let dialog = state(cx);
+        dialog.update(cx, |d, _| {
+            d.dialog.set_mode(npp_core::search::Mode::Regex);
+        });
+        type_query(r"item\d+", cx);
+        type_files_fields("", "*.txt", &root.to_string_lossy(), cx);
+        in_find_window(FindInFiles, cx);
+        wait(cx, |cx| panel_text(&workspace, cx).starts_with("Search"));
+        let text = panel_text(&workspace, cx);
+        assert!(
+            text.starts_with(r#"Search "item\d+" (2 hits in 1 file of 1 searched) [RegEx]"#),
+            "{text}"
+        );
     }
 }

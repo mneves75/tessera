@@ -78,9 +78,13 @@ pub fn finder_block(summary: &Summary, files: &[FileHits], one_entry_per_line: b
     let mut body = String::new();
     let (mut count, mut found_files) = (0, 0);
     for file in files.iter().filter(|file| !file.hits.is_empty()) {
+        let file_name: String = file
+            .name
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
         body.push_str(&format!(
-            "  {} {}\r\n",
-            file.name,
+            "  {file_name} {}\r\n",
             hits_string(file.hits.len())
         ));
         lines.push(Line::header(Kind::File));
@@ -518,5 +522,41 @@ impl Block {
             at += end;
         }
         runs
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn newline_in_filename_is_sanitized_so_lines_stay_aligned() {
+        let options = Options::default();
+        let summary = Summary {
+            query: "hit",
+            options: &options,
+            selection: false,
+            line_filter: false,
+            searched: 1,
+            grouping: "",
+        };
+        let file = FileHits {
+            name: "/tmp/bad\nname\r.txt",
+            view: "first hit\nsecond hit\n",
+            hits: &[6..9, 17..20],
+        };
+        let block = finder_block(&summary, &[file], true);
+        let text_lines: Vec<&str> = block.text.split_inclusive('\n').collect();
+        assert_eq!(
+            text_lines.len(),
+            block.lines.len(),
+            "text lines and metadata lines must match 1:1: {:?}",
+            block.text
+        );
+        assert_eq!(block.lines[1].kind, Kind::File);
+        assert_eq!(block.lines[2].kind, Kind::Hit(1));
+        assert_eq!(block.lines[3].kind, Kind::Hit(2));
+        let styles = block.styles();
+        assert_eq!(styles.last().map(|(r, _)| r.end), Some(block.text.len()));
     }
 }

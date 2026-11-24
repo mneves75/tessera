@@ -328,10 +328,24 @@ fn cracks(url: &[u16], scheme_len: usize) -> bool {
         Some(at) => &authority[at + 1..],
         None => authority,
     };
-    let Some(colon) = host.iter().position(|&c| c == u16::from(b':')) else {
-        return true;
+    let port = if host.first() == Some(&u16::from(b'[')) {
+        let Some(close) = host.iter().position(|&c| c == u16::from(b']')) else {
+            return false;
+        };
+        let after = &host[close + 1..];
+        if after.is_empty() {
+            return true;
+        }
+        let Some(port) = after.strip_prefix(&[u16::from(b':')]) else {
+            return false;
+        };
+        port
+    } else {
+        let Some(colon) = host.iter().position(|&c| c == u16::from(b':')) else {
+            return true;
+        };
+        &host[colon + 1..]
     };
-    let port = &host[colon + 1..];
     port.iter()
         .all(|&c| u8::try_from(c).is_ok_and(|b| b.is_ascii_digit()))
         && String::from_utf16_lossy(port)
@@ -450,5 +464,21 @@ mod tests {
         assert_eq!(urls("ftp://host:abc/x"), Vec::<&str>::new());
         assert_eq!(urls("ftp://host:21/x"), ["ftp://host:21/x"]);
         assert_eq!(find("myscheme:x", "myscheme:"), vec![0..10]);
+    }
+
+    #[test]
+    fn accepts_ipv6_bracketed_hosts_with_or_without_port() {
+        assert_eq!(urls("see http://[::1]/ now"), ["http://[::1]/"]);
+        assert_eq!(
+            urls("see http://[::1]:8080/a?b=1 now"),
+            ["http://[::1]:8080/a?b=1"]
+        );
+        assert_eq!(
+            urls("https://[2001:db8::1]:443/"),
+            ["https://[2001:db8::1]:443/"]
+        );
+        assert_eq!(urls("http://[::1]:abc/"), Vec::<&str>::new());
+        assert_eq!(urls("http://[::1]:99999/"), Vec::<&str>::new());
+        assert_eq!(urls("http://[::1/"), Vec::<&str>::new());
     }
 }

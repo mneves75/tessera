@@ -355,7 +355,7 @@ impl SearchDocument {
         to: isize,
         flags: FindFlags,
     ) -> Result<Option<Range<usize>>, Error> {
-        let len = self.text().len();
+        let len = self.parts().len();
         if from > len as isize || to > len as isize {
             return Err(Error::OutOfBounds);
         }
@@ -499,5 +499,20 @@ impl Drop for SearchDocument {
     fn drop(&mut self) {
         // SAFETY: the handle came from `npp_regex_new` and is freed exactly once, here.
         unsafe { npp_regex_free(self.handle) }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn backward_regex_find_preserves_match_for_format_all() {
+        let mut doc = SearchDocument::new("foo1 foo2");
+        let found = doc
+            .find(r"foo(\d)", 9, 0, FindFlags::default())
+            .expect("backward search");
+        assert_eq!(found, Some(5..9));
+        assert_eq!(doc.format_all("$1").as_deref(), Ok("2"));
     }
 }

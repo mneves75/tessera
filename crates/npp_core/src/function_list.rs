@@ -470,10 +470,10 @@ impl Search<'_> {
                     begin
                 }
             };
-            next = self.find(&either, end, len);
             if depth == 0 {
                 return end;
             }
+            next = self.find(&either, end, len);
         }
     }
 
@@ -536,7 +536,7 @@ fn invert_zones(zones: &Zones, begin: usize, end: usize) -> Zones {
     }
     for pair in zones.windows(2) {
         let new_begin = pair[0].1 + 1;
-        let new_end = pair[1].0.wrapping_sub(1);
+        let new_end = pair[1].0.saturating_sub(1);
         if new_begin < new_end {
             out.push((new_begin, new_end));
         }
@@ -742,11 +742,24 @@ mod xml {
 
     use quick_xml::events::Event;
 
+    /// Matches `formats::xml::MAX_DEPTH` and `Limits::FORMATS.nodes`.
+    const MAX_DEPTH: usize = 64;
+    const MAX_NODES: usize = 1_000_000;
+
     #[derive(Debug, Default)]
     pub struct Element {
         name: String,
         attrs: Vec<(String, String)>,
         children: Vec<Element>,
+    }
+
+    impl Drop for Element {
+        fn drop(&mut self) {
+            let mut stack = std::mem::take(&mut self.children);
+            while let Some(mut node) = stack.pop() {
+                stack.append(&mut node.children);
+            }
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -780,16 +793,27 @@ mod xml {
         }
     }
 
-    /// `None` when the text is not well-formed XML.
+    /// `None` when the text is not well-formed XML or exceeds depth/node limits.
     pub fn parse(text: &str) -> Option<Document> {
         // parse_eol: CR LF and lone CR become LF everywhere, attributes included.
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut reader = quick_xml::Reader::from_str(&text);
         let mut stack = vec![Element::default()];
+        let mut nodes = 0usize;
         loop {
             match reader.read_event().ok()? {
-                Event::Start(start) => stack.push(element(&start)?),
+                Event::Start(start) => {
+                    if stack.len() > MAX_DEPTH || nodes >= MAX_NODES {
+                        return None;
+                    }
+                    nodes += 1;
+                    stack.push(element(&start)?);
+                }
                 Event::Empty(start) => {
+                    if stack.len() > MAX_DEPTH || nodes >= MAX_NODES {
+                        return None;
+                    }
+                    nodes += 1;
                     let element = element(&start)?;
                     stack.last_mut()?.children.push(element);
                 }
@@ -1141,5 +1165,42 @@ mod tests {
         let mut search = search(&text, text.len() as u64);
         assert_eq!(search.find("def", 0, text.len()), Some(100..103));
         assert_eq!(search.bytes_left, (text.len() - 103) as u64);
+    }
+
+    #[test]
+    fn xml_enforces_depth_limit_without_stack_overflow() {
+        let depth = 128;
+        let mut deeply_nested = String::new();
+        for _ in 0..depth {
+            deeply_nested.push_str("<a>");
+        }
+        for _ in 0..depth {
+            deeply_nested.push_str("</a>");
+        }
+        assert!(
+            xml::parse(&deeply_nested).is_none(),
+            "depth {depth} must be rejected"
+        );
+    }
+
+    #[test]
+    fn body_close_stops_without_extra_search_at_depth_zero() {
+        // Class body closes at offset 1, followed by 100 bytes of trailing text.
+        // body_close should only consume the search up to '}' (2 bytes), not scan the 100-byte tail.
+        let text = format!("{{}}{}", " ".repeat(100));
+        let mut s = search(&text, 200);
+        let close = s.body_close(1, r"\{", r"\}", &Vec::new());
+        assert_eq!(close, 2);
+        assert!(
+            s.bytes_left >= 190,
+            "body_close wasted budget scanning after depth 0: bytes_left={}",
+            s.bytes_left
+        );
+    }
+
+    #[test]
+    fn invert_zones_does_not_wrap_on_zero_start() {
+        let inverted = invert_zones(&vec![(0, 2), (0, 5)], 0, 10);
+        assert_eq!(inverted, vec![(6, 10)]);
     }
 }

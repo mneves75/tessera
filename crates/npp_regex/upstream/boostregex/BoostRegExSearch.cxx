@@ -424,10 +424,12 @@ BoostRegexSearch::Match BoostRegexSearch::EncodingDependent<CharT, CharacterIter
 		}
 		search._startPosition = search.nextCharacter(position);
 	}
-	if (bestPosition >= 0)
+	if (bestPosition >= 0) {
+		_match = bestMatch;
 		return Match(search._document, bestPosition, bestEnd);
-	else
+	} else {
 		return Match();
+	}
 }
 
 template <class CharT, class CharacterIterator>

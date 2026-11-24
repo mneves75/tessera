@@ -121,7 +121,10 @@ fn perform(name: &str, editor: &gpui::Entity<Editor>, window: &mut Window, cx: &
 /// between the two being on the `\n`.
 pub(super) fn lf_offset(view: &str, at: usize) -> usize {
     let bytes = view.as_bytes();
-    let at = at.min(bytes.len());
+    let mut at = at.min(bytes.len());
+    while at < bytes.len() && !view.is_char_boundary(at) {
+        at += 1;
+    }
     let pairs = (0..at)
         .filter(|&i| bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n'))
         .count();
@@ -191,5 +194,33 @@ mod tests {
         assert_eq!(text(&editor, cx), "x <!-- hi --> y\n");
         send("IDM_EDIT_STREAM_UNCOMMENT", &workspace, cx);
         assert_eq!(text(&editor, cx), "x hi y\n");
+    }
+
+    #[test]
+    fn lf_offset_snaps_mid_utf8_offset_to_char_boundary() {
+        let view = "a\né";
+        let snapped = super::lf_offset(view, 3);
+        assert!(view.is_char_boundary(snapped), "offset {snapped} mid-char");
+        assert_eq!(snapped, 4);
+    }
+
+    #[gpui::test]
+    async fn toggle_overlapping_html_comment_and_uncomment_multibyte_do_not_panic(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, path) = file("a.html", "é\n<!-->");
+        let (window, workspace, editor) = window_with(path, cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let end = text(&editor, cx).len();
+        select(&editor, end..end, cx);
+        send("IDM_EDIT_BLOCK_COMMENT", &workspace, cx);
+        assert_eq!(text(&editor, cx), "é\n<!-- <!--> -->");
+
+        let (_folder2, path2) = file("b.c", "a\n//é");
+        let (window2, workspace2, editor2) = window_with(path2, cx).await;
+        let cx2 = &mut VisualTestContext::from_window(window2.into(), cx);
+        select(&editor2, 0..3, cx2);
+        send("IDM_EDIT_BLOCK_UNCOMMENT", &workspace2, cx2);
+        assert_eq!(text(&editor2, cx2), "a\né");
     }
 }

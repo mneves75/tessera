@@ -132,6 +132,8 @@ pub(crate) struct FindDialog {
     /// The workspace window the dialog acts on.
     owner: Option<AnyWindowHandle>,
     pub(crate) window: Option<WindowHandle<FindWindow>>,
+    /// Guards against overlapping Replace in Files prompts/operations.
+    replacing_in_files: bool,
 }
 
 struct Global_(Entity<FindDialog>);
@@ -184,6 +186,7 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
         status: None,
         owner: None,
         window: None,
+        replacing_in_files: false,
     });
     cx.set_global(Global_(state.clone()));
     state
@@ -729,6 +732,8 @@ pub(crate) struct FindWindow {
     menu_actions: Vec<Box<dyn Action>>,
     /// The opacity last given to the window (SRCH-MAC-1 transparency).
     pub(crate) alpha: f64,
+    /// Active Find in Files task; starting a new one cancels any previous in-flight search.
+    find_in_files_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -818,6 +823,7 @@ impl FindWindow {
             focus: cx.focus_handle(),
             menu_actions,
             alpha: 1.0,
+            find_in_files_task: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1209,7 +1215,9 @@ impl FindWindow {
     /// that does not exist focuses the Directory field.
     fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.state.read(cx).dialog.tab;
-        if !matches!(tab, Tab::FindInFiles | Tab::FindInProjects) {
+        if !matches!(tab, Tab::FindInFiles | Tab::FindInProjects)
+            || self.state.read(cx).replacing_in_files
+        {
             return;
         }
         self.state.update(cx, |state, _| state.status = None);
@@ -1239,7 +1247,7 @@ impl FindWindow {
         let Some(task) = task else {
             return;
         };
-        cx.spawn_in(window, async move |this, cx| {
+        self.find_in_files_task = Some(cx.spawn_in(window, async move |this, cx| {
             let done = task.await;
             this.update_in(cx, |this, window, cx| match done {
                 Some(FindAll {
@@ -1262,8 +1270,7 @@ impl FindWindow {
                 _ => {}
             })
             .log_err();
-        })
-        .detach();
+        }));
     }
 
     /// Replace in Files (`IDD_FINDINFILES_REPLACEINFILES`, `:2437-2476`): asked first
@@ -1273,11 +1280,18 @@ impl FindWindow {
         if !matches!(
             self.state.read(cx).dialog.tab,
             Tab::FindInFiles | Tab::FindInProjects
-        ) {
+        ) || self.state.read(cx).replacing_in_files
+        {
             return;
         }
-        self.state.update(cx, |state, _| state.status = None);
+        self.find_in_files_task = None;
+        self.state.update(cx, |state, _| {
+            state.status = None;
+            state.replacing_in_files = true;
+        });
         let Some(place) = self.files_where(window, cx) else {
+            self.state
+                .update(cx, |state, _| state.replacing_in_files = false);
             return;
         };
         let message = match &place {
@@ -1301,8 +1315,16 @@ impl FindWindow {
             &["OK", "Cancel"],
             cx,
         );
+        let state = self.state.clone();
+        let app = cx.to_async();
         cx.spawn_in(window, async move |this, cx| {
+            let clear = || {
+                app.update(|cx| {
+                    state.update(cx, |state, _| state.replacing_in_files = false);
+                });
+            };
             if answer.await != Ok(0) {
+                clear();
                 return;
             }
             let task = this
@@ -1336,9 +1358,11 @@ impl FindWindow {
                 .ok()
                 .flatten();
             let Some(task) = task else {
+                clear();
                 return;
             };
             let done = task.await;
+            clear();
             this.update(cx, |this, cx| {
                 let line = replaced_line("Replace in Files", done);
                 set_status(&this.state, Some(line), cx);
@@ -3784,5 +3808,26 @@ pub(crate) mod tests {
         assert_eq!(selection(&editor, cx), 0..3);
         send(window, command("IDM_SEARCH_GOPREVMARKER_DEF"), cx);
         assert_eq!(selection(&editor, cx), 17..20, "wrapped to the last run");
+    }
+
+    /// Overlapping Replace in Files invocations are ignored while one is already in flight.
+    #[gpui::test]
+    async fn replace_in_files_guards_against_overlapping_invocations(cx: &mut TestAppContext) {
+        let (window, _editor, folder) = setup(b"ab\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        type_query("ab", cx);
+        type_files_fields("zz", "*.txt", &root.to_string_lossy(), cx);
+        in_find_window(super::ReplaceInFiles, cx);
+        assert!(cx.read(|cx| state(cx).read(cx).replacing_in_files));
+        // Second click while prompt is pending must be ignored (no second prompt queued).
+        in_find_window(super::ReplaceInFiles, cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| state(cx).read(cx).replacing_in_files));
+        assert!(
+            !cx.has_pending_prompt(),
+            "second ReplaceInFiles click must not queue a second prompt"
+        );
     }
 }

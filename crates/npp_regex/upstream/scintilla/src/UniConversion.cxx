@@ -121,7 +121,8 @@ void UTF8FromUTF16(std::wstring_view wsv, char *putf, size_t len) noexcept {
 		if (IsSurrogate(wsv[i])) {
 			// Half a surrogate pair
 			i++;
-			uch = SUPPLEMENTAL_PLANE_FIRST + ((uch & maskSurrogate) << shiftSurrogate) + (wsv[i] & maskSurrogate);
+			const unsigned int trail = (i < wsv.length()) ? (wsv[i] & maskSurrogate) : 0;
+			uch = SUPPLEMENTAL_PLANE_FIRST + ((uch & maskSurrogate) << shiftSurrogate) + trail;
 		}
 		UTF8AppendCharacter(uch, putf, k);
 		i++;

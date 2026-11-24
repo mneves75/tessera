@@ -159,6 +159,7 @@ impl FunctionListPanel {
             key,
             name,
             lang,
+            udl,
             snapshot,
             ..
         } = document(&editor, cx);
@@ -181,7 +182,7 @@ impl FunctionListPanel {
             let parsed = cx
                 .background_spawn(async move {
                     let text = snapshot.text();
-                    parse_document(root.as_ref(), lang, &name, &text, &cancel)
+                    parse_document(root.as_ref(), lang, udl.as_deref(), &name, &text, &cancel)
                 })
                 .await;
             panel
@@ -411,6 +412,7 @@ struct Document {
     /// Its file on disk, if it has one.
     path: Option<std::path::PathBuf>,
     lang: Option<usize>,
+    udl: Option<String>,
     snapshot: editor::MultiBufferSnapshot,
 }
 
@@ -434,8 +436,18 @@ fn document(editor: &Entity<Editor>, cx: &App) -> Document {
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let lang =
-        fl::lang_from_extension(&ext).or_else(|| zed_language.as_deref().and_then(lang_from_zed));
+    let doc_lang = buffer
+        .as_ref()
+        .and_then(|buffer| crate::highlight::document_language(buffer.entity_id(), cx));
+    let (lang, udl) = match doc_lang {
+        Some((LangType::User, udl)) => (Some(fl::L_USER), (!udl.is_empty()).then_some(udl)),
+        Some((lang_type, _)) => (LangType::ALL.iter().position(|&l| l == lang_type), None),
+        None => (
+            fl::lang_from_extension(&ext)
+                .or_else(|| zed_language.as_deref().and_then(lang_from_zed)),
+            None,
+        ),
+    };
     Document {
         key: path
             .as_ref()
@@ -443,6 +455,7 @@ fn document(editor: &Entity<Editor>, cx: &App) -> Document {
         name,
         path,
         lang,
+        udl,
         snapshot: multi.snapshot(cx),
     }
 }
@@ -455,9 +468,9 @@ fn rules_root(cx: &App) -> Option<Root> {
 }
 
 /// The rules for `lang`: `overrideMap.xml`'s file for it (functionParser.cpp:334-338).
-fn rules(root: Option<&Root>, lang: usize) -> Option<fl::Rules> {
+fn rules(root: Option<&Root>, lang: usize, udl: Option<&str>) -> Option<fl::Rules> {
     let map = load(root, "overrideMap.xml", fl::parse_override_map).unwrap_or_default();
-    load(root, &map.rule_file(lang, None)?, fl::parse_rules)
+    load(root, &map.rule_file(lang, udl)?, fl::parse_rules)
 }
 
 /// `-export=functionList` for `editor`'s document (`NPPM_INTERNAL_EXPORTFUNCLISTANDQUIT`,
@@ -477,7 +490,7 @@ pub(crate) fn export(
         let text = document.snapshot.text();
         let found = document
             .lang
-            .and_then(|lang| rules(root.as_ref(), lang))
+            .and_then(|lang| rules(root.as_ref(), lang, document.udl.as_deref()))
             .and_then(|rules| fl::parse(&rules, &text, &fl::Budget::default()).ok())
             .unwrap_or_default();
         fl::export_json(&document.name, &found)
@@ -512,6 +525,7 @@ fn load<T>(root: Option<&Root>, name: &str, parse: impl Fn(&str) -> Option<T>) -
 fn parse_document(
     root: Option<&Root>,
     lang: Option<usize>,
+    udl: Option<&str>,
     name: &str,
     text: &str,
     cancel: &AtomicBool,
@@ -519,7 +533,7 @@ fn parse_document(
     let line_starts = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
-    let rules = lang.and_then(|lang| rules(root, lang));
+    let rules = lang.and_then(|lang| rules(root, lang, udl));
     let Some(rules) = rules else {
         return Some(Parsed {
             line_starts,
@@ -1154,6 +1168,7 @@ mod tests {
         let parsed = parse_document(
             None,
             fl::lang_from_extension("txt"),
+            None,
             "a.txt",
             "def a():\n",
             &go,
@@ -1161,7 +1176,7 @@ mod tests {
         .expect("not cancelled");
         assert!(parsed.root.is_none());
         assert!(parsed.tree.is_empty());
-        let parsed = parse_document(None, None, "a", "x\n", &go).expect("not cancelled");
+        let parsed = parse_document(None, None, None, "a", "x\n", &go).expect("not cancelled");
         assert!(parsed.root.is_none());
     }
 
@@ -1198,5 +1213,100 @@ mod tests {
             Some("<NotepadPlus/>"),
             "a plain file is read"
         );
+    }
+
+    /// Selecting Language > C++ on a `.txt` buffer overrides the file extension for Function List.
+    #[gpui::test]
+    async fn language_menu_override_on_txt_file_loads_cpp_function_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temp");
+        let path = folder.path().join("notes.txt");
+        std::fs::write(&path, "int greet() {\n    return 1;\n}\n").expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![path.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("workspace");
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if workspace
+                .read_with(cx, |w, cx| w.active_item_as::<Editor>(cx))
+                .is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let cpp = command("IDM_LANG_CPP");
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id: cpp }), cx)
+        });
+        cx.run_until_parked();
+        let fl_cmd = command("IDM_VIEW_FUNC_LIST");
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id: fl_cmd }), cx)
+        });
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FunctionListPanel>(cx))
+            .expect("panel");
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if panel.read_with(cx, |p, _| !p.parsed.tree.is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let labels: Vec<String> = panel.read_with(cx, |p, cx| {
+            p.shown(cx).into_iter().map(|i| i.label).collect()
+        });
+        assert!(
+            labels.iter().any(|l| l.contains("greet")),
+            "expected C++ Function List to find greet() after Language > C++ override: {labels:?}"
+        );
+    }
+
+    /// UDL Function List rules are resolved through `overrideMap.xml` using the UDL name.
+    #[test]
+    fn udl_rule_file_is_resolved_for_user_defined_language() {
+        let folder = tempfile::tempdir().expect("temp");
+        let settings = folder.path().canonicalize().expect("real");
+        let dir = settings.join("functionList");
+        std::fs::create_dir(&dir).expect("functionList");
+        std::fs::write(
+            dir.join("overrideMap.xml"),
+            r#"<NotepadPlus><functionList><associationMap>
+                <association id="mylang.xml" userDefinedLangName="MyLang"/>
+            </associationMap></functionList></NotepadPlus>"#,
+        )
+        .expect("overrideMap.xml");
+        std::fs::write(
+            dir.join("mylang.xml"),
+            r#"<NotepadPlus><functionList><parser id="mylang" displayName="MyLang">
+                <function mainExpr="fn\s+[a-z_]+">
+                    <functionName><nameExpr expr="[a-z_]+$"/></functionName>
+                </function>
+            </parser></functionList></NotepadPlus>"#,
+        )
+        .expect("mylang.xml");
+        let root = safe_save::settings::Root::open(&settings).expect("door");
+        let go = AtomicBool::new(false);
+        let parsed = parse_document(
+            Some(&root),
+            Some(fl::L_USER),
+            Some("MyLang"),
+            "sample.ml",
+            "fn hello\nfn world\n",
+            &go,
+        )
+        .expect("parsed");
+        let labels: Vec<&str> = parsed.tree.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["hello", "world"]);
     }
 }
