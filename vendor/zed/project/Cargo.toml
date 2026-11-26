@@ -111,3 +111,6 @@ ztracing = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 
 [package.metadata.cargo-shear]
 ignored = ["tracing"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rust_analyzer)'] }

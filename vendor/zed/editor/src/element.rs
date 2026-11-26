@@ -1267,7 +1267,7 @@ impl EditorElement {
                         }
                         cell_width = span.end - span.start;
                     }
-                    if cell_width == Pixels::ZERO {
+                    if cell_width <= Pixels::ZERO {
                         cell_width = em_advance;
                     }
 
@@ -7857,21 +7857,32 @@ impl LineWithInvisibles {
                                 .get(row)
                                 .map(Vec::as_slice)
                                 .unwrap_or_default();
-                            let (runs, sizes) = Self::split_runs_with_sizes(
-                                &styles,
-                                &font_sizes,
-                                segments,
-                                min_contrast,
-                                0,
-                            );
-                            let native_line = window.text_system().shape_directional_line(
-                                line.as_str().into(),
-                                font_size,
-                                &runs,
-                                &sizes,
-                                &fixed_advances,
-                                direction,
-                            );
+                            let native_line = if segments.is_empty() {
+                                window.text_system().shape_directional_line(
+                                    line.as_str().into(),
+                                    font_size,
+                                    &styles,
+                                    &font_sizes,
+                                    &fixed_advances,
+                                    direction,
+                                )
+                            } else {
+                                let (runs, sizes) = Self::split_runs_with_sizes(
+                                    &styles,
+                                    &font_sizes,
+                                    segments,
+                                    min_contrast,
+                                    0,
+                                );
+                                window.text_system().shape_directional_line(
+                                    line.as_str().into(),
+                                    font_size,
+                                    &runs,
+                                    &sizes,
+                                    &fixed_advances,
+                                    direction,
+                                )
+                            };
                             let shaped_line = if let Some(shaped_line) = native_line {
                                 let geometry = shaped_line.directional_layout().unwrap();
                                 directional_fragment_xs.push(Pixels::ZERO);

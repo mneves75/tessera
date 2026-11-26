@@ -1,4 +1,5 @@
 diff --git a/src/dock.rs b/src/dock.rs
+index 41b3df0..51c48a8 100644
 --- a/src/dock.rs
 +++ b/src/dock.rs
 @@ -823,28 +823,15 @@ impl Dock {
@@ -37,6 +38,7 @@ diff --git a/src/dock.rs b/src/dock.rs
  
      fn replay_pending_serialized_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 diff --git a/src/pane.rs b/src/pane.rs
+index 509a8e8..c05695b 100644
 --- a/src/pane.rs
 +++ b/src/pane.rs
 @@ -408,6 +408,7 @@ pub struct Pane {
@@ -786,6 +788,7 @@ diff --git a/src/pane.rs b/src/pane.rs
      maybe!({
          let indicator_color = match (item.has_conflict(cx), item.is_dirty(cx)) {
 diff --git a/src/workspace.rs b/src/workspace.rs
+index a6961f5..bb889ec 100644
 --- a/src/workspace.rs
 +++ b/src/workspace.rs
 @@ -95,6 +95,7 @@ pub use persistence::{
@@ -1296,7 +1299,28 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          let is_edited = self.is_window_edited(cx);
          if is_edited != self.window_edited {
              self.window_edited = is_edited;
-@@ -21014,3 +21161,9 @@ mod tests {
+@@ -7743,7 +7890,19 @@ impl Workspace {
+             return Task::ready(());
+         };
+ 
+-        let window_bounds = window.inner_window_bounds();
++        // Tessera: titled macOS windows without FullSizeContentView open via `initWithContentRect:`
++        // (content size), while `bounds()` returns the outer frame including the title bar. Store
++        // the content size so subsequent windows do not grow by the title bar height each time.
++        let window_bounds = match window.inner_window_bounds() {
++            WindowBounds::Windowed(mut frame) => {
++                let viewport = window.viewport_size();
++                if frame.size.height > viewport.height && viewport.height > px(0.) {
++                    frame.size = viewport;
++                }
++                WindowBounds::Windowed(frame)
++            }
++            other => other,
++        };
+         let database_id = self.database_id;
+         let has_paths = !self.root_paths(cx).is_empty();
+         let db = WorkspaceDb::global(cx);
+@@ -21014,3 +21173,9 @@ mod tests {
          }
      }
  }

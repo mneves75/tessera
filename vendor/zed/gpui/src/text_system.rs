@@ -1029,7 +1029,7 @@ impl WindowTextSystem {
     ) -> Arc<LineLayout> {
         self.with_font_runs(runs, sizes, |runs, sizes| {
             self.line_layout_cache.layout_line_at_sizes(
-                &SharedString::new(text),
+                text,
                 font_size,
                 runs,
                 sizes,

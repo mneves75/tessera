@@ -77,3 +77,6 @@ thiserror = "2.0.12"
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies]
 cbindgen = { version = "0.28.0", default-features = false }
 
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rust_analyzer)'] }

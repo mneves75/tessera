@@ -40,8 +40,6 @@ pub(crate) fn init(cx: &mut App) {
         tint(item.item_id(), active, focused, cx)
     })));
     crate::title::init(cx);
-    cx.set_global(workspace::TabPeek(std::rc::Rc::new(peek)));
-    cx.set_global(workspace::TabHoverTracking);
     cx.set_global(editor::MinimapPreview(minimap_preview));
     apply_look(cx);
     cx.observe_global::<crate::preferences::Preferences>(apply_look)
@@ -57,13 +55,19 @@ pub(crate) fn look(cx: &App) -> Look {
         )
 }
 
+fn misc_bool(cx: &App, attr: &str) -> bool {
+    cx.try_global::<crate::preferences::Preferences>()
+        .is_some_and(|preferences| preferences.config.value("MISC", Some(attr)) == Some("yes"))
+}
+
 /// Gives the panes the tab bar's behavior; `reduce` off draws the taller tabs.
 fn apply_look(cx: &mut App) {
     let look = look(cx);
-    if cx
-        .try_global::<Applied>()
-        .is_some_and(|applied| applied.0 == look)
-    {
+    let peek_on_tab = misc_bool(cx, "docPeekOnTab");
+    let peek_on_map = misc_bool(cx, "docPeekOnMap");
+    if cx.try_global::<Applied>().is_some_and(|applied| {
+        applied.0 == look && applied.1 == peek_on_tab && applied.2 == peek_on_map
+    }) {
         return;
     }
     let len = look.compact_label_len;
@@ -95,7 +99,17 @@ fn apply_look(cx: &mut App) {
     } else {
         cx.set_global(ui::LargeTabs);
     }
-    cx.set_global(Applied(look));
+    if peek_on_tab {
+        cx.set_global(workspace::TabPeek(std::rc::Rc::new(peek)));
+    } else if cx.has_global::<workspace::TabPeek>() {
+        cx.remove_global::<workspace::TabPeek>();
+    }
+    if peek_on_map {
+        cx.set_global(workspace::TabHoverTracking);
+    } else if cx.has_global::<workspace::TabHoverTracking>() {
+        cx.remove_global::<workspace::TabHoverTracking>();
+    }
+    cx.set_global(Applied(look, peek_on_tab, peek_on_map));
     cx.refresh_windows();
 }
 
@@ -226,7 +240,7 @@ impl gpui::Render for Peek {
 }
 
 /// The look last given to the panes.
-struct Applied(Look);
+struct Applied(Look, bool, bool);
 
 impl Global for Applied {}
 

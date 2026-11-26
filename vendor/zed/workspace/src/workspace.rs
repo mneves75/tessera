@@ -7890,7 +7890,19 @@ impl Workspace {
             return Task::ready(());
         };
 
-        let window_bounds = window.inner_window_bounds();
+        // Tessera: titled macOS windows without FullSizeContentView open via `initWithContentRect:`
+        // (content size), while `bounds()` returns the outer frame including the title bar. Store
+        // the content size so subsequent windows do not grow by the title bar height each time.
+        let window_bounds = match window.inner_window_bounds() {
+            WindowBounds::Windowed(mut frame) => {
+                let viewport = window.viewport_size();
+                if frame.size.height > viewport.height && viewport.height > px(0.) {
+                    frame.size = viewport;
+                }
+                WindowBounds::Windowed(frame)
+            }
+            other => other,
+        };
         let database_id = self.database_id;
         let has_paths = !self.root_paths(cx).is_empty();
         let db = WorkspaceDb::global(cx);
