@@ -540,6 +540,7 @@ fn never_empty(cx: &mut gpui::App) {
             let workspace::pane::Event::RemovedItem { item } = event else {
                 return;
             };
+            crate::lifecycle::tab_closed(cx);
             if !workspace
                 .panes()
                 .iter()

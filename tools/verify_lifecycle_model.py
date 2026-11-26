@@ -72,6 +72,9 @@ class ModelConfig:
     # Guard 4 (close.rs:540-543, rescue.rs:284-295): roll back written rescue files
     # when Batch::check_current fails.
     rollback_rescue_on_error: bool = True
+    # Audit 0.5.1 (lifecycle.rs take_snapshot, tab_closed): a payload whose document no tab
+    # shows any more retires as Retired::Clean at the next snapshot moment.
+    retire_closed_payloads: bool = True
 
 
 VARIANTS: dict[str, ModelConfig] = {
@@ -87,6 +90,7 @@ VARIANTS: dict[str, ModelConfig] = {
         single_flight_quit=False,
         per_window_closing_guard=False,
         refcounted_closing_on_quit=False,
+        retire_closed_payloads=False,
     ),
     "baseline_post_prompt_edit": ModelConfig(
         name="baseline_post_prompt_edit",
@@ -1107,6 +1111,13 @@ def _run_bfs_scenario(
                     deleted = False
                     for d in docs:
                         if not d[4]:
+                            # A closed document's payload retires like a clean one's
+                            # (lifecycle.rs take_snapshot, audit 0.5.1).
+                            closed = new_pmap.get(d[0])
+                            if cfg.retire_closed_payloads and closed is not None:
+                                new_pmap.pop(d[0])
+                                new_retired.append(("Clean", closed[1]))
+                                deleted = True
                             continue
                         doc_id, _name, _unt, _w, _op, ver, fmt, _sv, _sf, *_ = d
                         known = new_pmap.get(doc_id)
