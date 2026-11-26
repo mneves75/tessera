@@ -131,11 +131,14 @@ void UTF8DocumentIterator::readCharacter()
 		int mask = 0x40;
 		int nBytes = 1;
 
+		// Tessera: stop at 6, the last entry of m_firstByteMask. A trail byte (10xxxxxx) or an FE/FF
+		// lead ran nBytes to 7 or 8 and read past the array; Tessera's bridge never starts the
+		// iterator on one, so this only bounds the read.
 		do
 		{
 			mask >>= 1;
 			++nBytes;
-		} while (currentChar & mask);
+		} while ((currentChar & mask) && nBytes < 6);
 
 		int result = currentChar & m_firstByteMask[nBytes];
 		Sci::Position pos = m_pos;

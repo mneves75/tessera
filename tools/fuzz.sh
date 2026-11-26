@@ -99,6 +99,8 @@ printf '\x01\x00\x05a(b+)c\x02\\1abbbc abc\n' >"$seeds/regex/group"
 printf '\x05\x01\x09^\\s*\\w+$\x04[$0]line one\nline\n' >"$seeds/regex/anchors"
 printf '\x14\x02\x08(?<=a)b*\x01xab\r\nabbb' >"$seeds/regex/lookbehind"
 printf '\x00\x00\x0c[[:alpha:]]{2,}\x00\xc3\xa9t\xc3\xa9 caf\xc3\xa9' >"$seeds/regex/utf8"
+# Noncharacters, which UTF8Classify calls invalid (ADR 0013): U+FFFF, U+FDD0, U+10FFFF.
+printf '\x00\x00\x01.\x00a\xef\xbf\xbfb\xef\xb7\x90\xf4\x8f\xbf\xbf' >"$seeds/regex/noncharacters"
 printf '\xEF\xBB\xBFutf-8 bom\n' >"$seeds/uchardet/bom-utf8"
 printf 'caf\xe9 cr\xe8me br\xfbl\xe9e\n' >"$seeds/uchardet/latin1"
 printf '\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd' >"$seeds/uchardet/shift-jis"
