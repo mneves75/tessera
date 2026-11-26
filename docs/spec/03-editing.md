@@ -1210,12 +1210,13 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   the port, punycode for an internationalized name; a backslash ends a special scheme's host),
   ASCII-encoded. A link the parser refuses gets neither line but "This link could not be
   parsed." When something was encoded, a line says the link contains hidden characters. The refusal below shows the link the same way. A `file://` link whose target, after resolving symbolic links, is a
-  folder, lies in a `.app` bundle, has an execute bit, or is (or lies in) a file of a type macOS
+  folder, lies in a `.app` bundle, has an execute bit or effective execute permission (`access(X_OK)`), or is (or lies in) a file of a type macOS
   launches or follows when it is opened is refused with a message and never opened
-  (`links::refused`). Those types are `.command`, `.tool`, `.terminal`, `.webloc`, `.inetloc`,
+  (`links::checked_file_target`). Those types are `.command`, `.tool`, `.terminal`, `.webloc`, `.inetloc`,
   `.fileloc`, `.app`, `.pkg`, `.mpkg`, `.scpt`, `.scptd`, `.applescript`, `.workflow`, `.action`,
   `.prefPane` and `.jar`, matched in any case on the resolved path. A path that cannot be resolved is asked about. The check reads the
-  file's metadata on the UI thread when the link is double clicked.
+  file's metadata on the UI thread when the link is double clicked. After Open, Tessera checks
+  again off the UI thread and opens only the verified canonical file URL.
 - Deviations: the hover style (`INDIC_EXPLORERLINK`, or `INDIC_FULLBOX` for 3 and 4, `:3704`) is
   not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the UNC network-path warning (`:399-424`) has no macOS counterpart.
 - Tests: `a_link_notepad_plus_plus_rejects_opens_on_no_click`, `a_double_click_opens_an_accepted_link`,

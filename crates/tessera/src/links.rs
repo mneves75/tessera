@@ -5,7 +5,7 @@
 //! and Open URL take no link; only a plain double click opens one, and only a web, file transfer
 //! or mail link opens without a question (CFG-DEV-8).
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use editor::display_map::{DisplayRow, HighlightKey};
 use editor::hover_links::{DoubleClickHook, NoUrlFinder};
@@ -143,16 +143,8 @@ fn double_click(
     // is asked about under Tessera's own title, the link shown in printable ASCII.
     if url::opens_on_click(&link) {
         cx.open_url(&link);
-    } else if let Some(what) = refused(&link) {
-        let detail = format!("{}\n\nThe link leads to {what}.", shown(&link).text);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Tessera does not open this link.",
-            Some(&detail),
-            &["OK"],
-            cx,
-        );
-        cx.background_executor().spawn(answer).detach();
+    } else if let Err(what) = checked_file_target(&link) {
+        show_refusal(&link, what, window, cx);
     } else {
         let shown = shown(&link);
         let mut detail = shown.text;
@@ -178,14 +170,44 @@ fn double_click(
             &["Open", "Cancel"],
             cx,
         );
-        cx.spawn(async move |_, cx| {
-            if answer.await == Ok(0) {
-                cx.update(|cx| cx.open_url(&link));
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if answer.await != Ok(0) {
+                return;
             }
+            let checked = if is_file_link(&link) {
+                let candidate = link.clone();
+                executor
+                    .spawn(async move {
+                        checked_file_target(&candidate)?
+                            .and_then(|path| ::url::Url::from_file_path(path).ok())
+                            .map(String::from)
+                            .ok_or("a file whose location could not be verified")
+                    })
+                    .await
+            } else {
+                Ok(link.clone())
+            };
+            let _ = cx.update(|window, cx| match checked {
+                Ok(target) => cx.open_url(&target),
+                Err(what) => show_refusal(&link, what, window, cx),
+            });
         })
         .detach();
     }
     true
+}
+
+fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
+    let detail = format!("{}\n\nThe link leads to {what}.", shown(link).text);
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        "Tessera does not open this link.",
+        Some(&detail),
+        &["OK"],
+        cx,
+    );
+    cx.background_executor().spawn(answer).detach();
 }
 
 /// The longest link or path a question shows whole; a longer one shows its first [`SHOWN_HEAD`]
@@ -295,17 +317,21 @@ const LAUNCHING: &[&str] = &[
 /// application bundle, a file of a [`LAUNCHING`] type (the path or a folder above it ends with
 /// one, in any case) or an executable file. A path that cannot be resolved is not refused here;
 /// it is asked about like any other link.
-fn refused(link: &str) -> Option<&'static str> {
-    let rest = link
-        .get(..7)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("file://"))
-        .map(|_| &link[7..])?;
-    // `file:///path` or `file://host/path`; the query and fragment are not part of the path.
-    let path = &rest[rest.find('/')?..];
-    let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
-    let path = urlencoding::decode(path).ok()?;
-    let real = std::fs::canonicalize(&*path).ok()?;
-    let metadata = std::fs::metadata(&real).ok()?;
+fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
+    if !is_file_link(link) {
+        return Ok(None);
+    }
+    let resolved = ::url::Url::parse(link)
+        .ok()
+        .and_then(|url| url.to_file_path().ok())
+        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| {
+            let metadata = path.metadata().ok()?;
+            Some((path, metadata))
+        });
+    let Some((real, metadata)) = resolved else {
+        return Ok(None);
+    };
     let typed = |types: &[&str]| {
         real.ancestors().any(|folder| {
             folder
@@ -315,16 +341,31 @@ fn refused(link: &str) -> Option<&'static str> {
     };
     use std::os::unix::fs::PermissionsExt as _;
     if typed(&["app"]) {
-        Some("an application")
+        Err("an application")
     } else if typed(LAUNCHING) {
-        Some("a file macOS runs or follows when it is opened")
+        Err("a file macOS runs or follows when it is opened")
     } else if metadata.is_dir() {
-        Some("a folder")
-    } else if metadata.permissions().mode() & 0o111 != 0 {
-        Some("a program")
+        Err("a folder")
+    } else if metadata.permissions().mode() & 0o111 != 0 || effective_executable(&real) {
+        Err("a program")
     } else {
-        None
+        Ok(Some(real))
     }
+}
+
+/// Whether the current user has effective execute permission on `path` (including macOS ACLs).
+fn effective_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `c_path` is a valid NUL-terminated path for the duration of `access`.
+    unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
+}
+
+fn is_file_link(link: &str) -> bool {
+    link.split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
 }
 
 #[cfg(test)]
@@ -336,6 +377,10 @@ mod tests {
     };
 
     use super::URL_KEY;
+
+    fn refused(link: &str) -> Option<&'static str> {
+        super::checked_file_target(link).err()
+    }
 
     struct Opened {
         _folder: tempfile::TempDir,
@@ -577,25 +622,21 @@ mod tests {
                 urlencoding::encode(&path.to_string_lossy()).replace("%2F", "/")
             )
         };
-        assert_eq!(super::refused(&url(&root)), Some("a folder"));
-        assert_eq!(super::refused(&url(&app)), Some("an application"));
+        assert_eq!(refused(&url(&root)), Some("a folder"));
+        assert_eq!(refused(&url(&app)), Some("an application"));
         assert_eq!(
-            super::refused(&url(&app.join("Contents/Info.plist"))),
+            refused(&url(&app.join("Contents/Info.plist"))),
             Some("an application")
         );
-        assert_eq!(super::refused(&url(&program)), Some("a program"));
+        assert_eq!(refused(&url(&program)), Some("a program"));
+        assert_eq!(refused(&url(&link)), Some("a program"), "through a link");
         assert_eq!(
-            super::refused(&url(&link)),
-            Some("a program"),
-            "through a link"
-        );
-        assert_eq!(
-            super::refused(&format!("FILE://localhost{}?x#y", program.display())),
+            refused(&format!("FILE://localhost{}?x#y", program.display())),
             Some("a program")
         );
-        assert_eq!(super::refused(&url(&text)), None);
-        assert_eq!(super::refused(&url(&root.join("gone"))), None);
-        assert_eq!(super::refused("svn://example.com/x"), None);
+        assert_eq!(refused(&url(&text)), None);
+        assert_eq!(refused(&url(&root.join("gone"))), None);
+        assert_eq!(refused("svn://example.com/x"), None);
     }
 
     /// CFG-DEV-8: macOS file types that launch or redirect when opened are refused whatever their
@@ -635,20 +676,20 @@ mod tests {
             ] {
                 let file = root.join(&name);
                 std::fs::write(&file, "").expect("seed");
-                assert!(super::refused(&url(&file)).is_some(), "{name}");
+                assert!(refused(&url(&file)).is_some(), "{name}");
             }
         }
         let bundle = root.join("Do.workflow").join("Contents");
         std::fs::create_dir_all(&bundle).expect("bundle");
         std::fs::write(bundle.join("document.wflow"), "").expect("seed");
-        assert!(super::refused(&url(&bundle.join("document.wflow"))).is_some());
+        assert!(refused(&url(&bundle.join("document.wflow"))).is_some());
         let link = root.join("notes.txt");
         std::os::unix::fs::symlink(root.join("x.command"), &link).expect("symlink");
-        assert!(super::refused(&url(&link)).is_some(), "through a link");
+        assert!(refused(&url(&link)).is_some(), "through a link");
         let named = root.join("plain.command.txt");
         std::fs::write(root.join("plain.txt"), "").expect("seed");
         std::os::unix::fs::symlink(root.join("plain.txt"), &named).expect("symlink");
-        assert_eq!(super::refused(&url(&named)), None, "the target decides");
+        assert_eq!(refused(&url(&named)), None, "the target decides");
     }
 
     /// CFG-DEV-8: the question's title is Tessera's own; the link is detail, with a bidi override
@@ -790,6 +831,33 @@ mod tests {
         cx.simulate_prompt_answer("OK");
         cx.run_until_parked();
         assert_eq!(cx.opened_url(), None);
+    }
+
+    #[gpui::test]
+    async fn a_file_link_is_checked_again_after_confirmation(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let deep = folder.path().join("d".repeat(180));
+        std::fs::create_dir(&deep).expect("folder");
+        let path = deep.join("notes.txt");
+        std::fs::write(&path, "notes").expect("seed");
+        let url = ::url::Url::from_file_path(&path).expect("file URL");
+        let mut opened = line_document(url.as_str(), "2", cx).await;
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        double_click(cx, on_link);
+        assert_eq!(
+            cx.pending_prompt().expect("confirmation").0,
+            "Open this link?"
+        );
+        std::fs::remove_file(&path).expect("remove file");
+        std::fs::create_dir(&path).expect("replace with folder");
+        cx.simulate_prompt_answer("Open");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().expect("refusal").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_prompt_answer("OK");
     }
 
     /// CFG-DEV-8: a link of a scheme other than http, https, ftp, ftps, sftp and mailto (here

@@ -1,6 +1,6 @@
 # Links: re-check a file link after the question
 
-Status: open
+Status: resolved
 Type: security fix
 Owner: executor
 
@@ -16,3 +16,11 @@ nothing. Otherwise, for a `file://` link, open the canonical path that check res
 question's text unchanged. Update CFG-DEV-8 in its spec chapter with one sentence. A test in the
 existing links test module: a link whose target becomes a folder (or a `.app`) between the
 question and the answer is refused and nothing opens.
+
+## Answer
+
+Rechecks confirmed `file://` links on the background executor after the user answers Open and opens only the verified canonical `file://` URL (or shows the refusal prompt if newly refused or unresolved). Also checks ACL-aware effective execute permission (`libc::access(..., X_OK)`) alongside POSIX mode bits. Updated `docs/spec/03-editing.md` (CFG-DEV-8).
+
+Verified on host:
+- `cargo test --locked --offline -p tessera -- links::` (all passed, including `a_file_link_is_checked_again_after_confirmation`)
+- `cargo clippy --locked --offline -p tessera --all-targets -- -D warnings` passed
