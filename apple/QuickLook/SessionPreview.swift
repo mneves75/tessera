@@ -152,48 +152,54 @@ private func makeSAXHandler() -> xmlSAXHandler {
     return handler
 }
 
-/// Decodes standard XML predefined entities and numeric character references in SAX2 attribute
-/// spans (libxml2 SAX2 delivers raw attribute spans between `valueStart` and `valueEnd`).
+/// SAX2 with entity substitution disabled can deliver the ampersand as a reference.
 private func decodeXmlEntities(_ raw: String) -> String {
-    guard raw.contains("&") else { return raw }
-    var out = ""
-    out.reserveCapacity(raw.count)
-    var i = raw.startIndex
-    while i < raw.endIndex {
-        if raw[i] == "&", let semi = raw[i...].firstIndex(of: ";") {
-            let entity = raw[raw.index(after: i)..<semi]
-            let decoded: String?
-            switch entity {
-            case "amp": decoded = "&"
-            case "lt": decoded = "<"
-            case "gt": decoded = ">"
-            case "quot": decoded = "\""
-            case "apos": decoded = "'"
-            default:
-                if entity.hasPrefix("#x") || entity.hasPrefix("#X"),
-                    let code = UInt32(entity.dropFirst(2), radix: 16),
-                    let scalar = UnicodeScalar(code)
-                {
-                    decoded = String(scalar)
-                } else if entity.hasPrefix("#"),
-                    let code = UInt32(entity.dropFirst(1), radix: 10),
-                    let scalar = UnicodeScalar(code)
-                {
-                    decoded = String(scalar)
-                } else {
-                    decoded = nil
-                }
-            }
-            if let decoded {
-                out.append(decoded)
-                i = raw.index(after: semi)
-                continue
-            }
+    let bytes = raw.utf8
+    guard var amp = bytes.firstIndex(of: 0x26) else { return raw }
+
+    var out = String(decoding: bytes[..<amp], as: UTF8.self)
+    out.reserveCapacity(bytes.count)
+    while amp < bytes.endIndex {
+        let start = bytes.index(after: amp)
+        guard let delimiter = bytes[start...].firstIndex(where: { $0 == 0x26 || $0 == 0x3B }) else {
+            out += String(decoding: bytes[amp...], as: UTF8.self)
+            break
         }
-        out.append(raw[i])
-        i = raw.index(after: i)
+        if bytes[delimiter] == 0x26 {
+            out += String(decoding: bytes[amp..<delimiter], as: UTF8.self)
+            amp = delimiter
+            continue
+        }
+
+        let end = bytes.index(after: delimiter)
+        let reference = String(decoding: bytes[start..<delimiter], as: UTF8.self)
+        if let decoded = xmlEntity(reference) {
+            out += decoded
+        } else {
+            out += String(decoding: bytes[amp..<end], as: UTF8.self)
+        }
+        amp = bytes[end...].firstIndex(of: 0x26) ?? bytes.endIndex
+        out += String(decoding: bytes[end..<amp], as: UTF8.self)
     }
     return out
+}
+
+private func xmlEntity(_ reference: String) -> String? {
+    switch reference {
+    case "amp": return "&"
+    case "lt": return "<"
+    case "gt": return ">"
+    case "quot": return "\""
+    case "apos": return "'"
+    default:
+        guard reference.hasPrefix("#") else { return nil }
+        let hex = reference.hasPrefix("#x") || reference.hasPrefix("#X")
+        let digits = reference.dropFirst(hex ? 2 : 1)
+        guard let code = UInt32(digits, radix: hex ? 16 : 10),
+            let scalar = UnicodeScalar(code)
+        else { return nil }
+        return String(scalar)
+    }
 }
 
 private func parseSessionStream(

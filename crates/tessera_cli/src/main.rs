@@ -1,10 +1,11 @@
 //! `tessera-cli`, installed as `tessera`: hands requests to the running app (ADR 0021).
 
+use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
-use tessera_cli::{Launch, Parsed, Request, USAGE};
+use tessera_cli::{Launch, Parsed, Request, USAGE, escape_list_name, escape_terminal_text};
 
 /// How long a start of the app may take before its socket answers.
 const START_LIMIT: Duration = Duration::from_secs(60);
@@ -15,7 +16,10 @@ fn main() -> ExitCode {
         match arg.into_string() {
             Ok(s) => args.push(s),
             Err(bad) => {
-                eprintln!("tessera: non-UTF-8 argument: {}", bad.to_string_lossy());
+                eprintln!(
+                    "tessera: non-UTF-8 argument: {}",
+                    escape_list_name(&bad.to_string_lossy())
+                );
                 return ExitCode::from(2);
             }
         }
@@ -26,7 +30,7 @@ fn main() -> ExitCode {
         Ok(Parsed::Stdin) => match tessera_cli::read_stdin(std::io::stdin().lock()) {
             Ok(bytes) => (Request::Untitled { bytes }, Launch::default()),
             Err(error) => {
-                eprintln!("tessera: {error}");
+                eprintln!("tessera: {}", escape_list_name(&error.to_string()));
                 return ExitCode::FAILURE;
             }
         },
@@ -42,7 +46,7 @@ fn main() -> ExitCode {
                     Launch::default(),
                 ),
                 Err(error) => {
-                    eprintln!("tessera: {error}");
+                    eprintln!("tessera: {}", escape_list_name(&error.to_string()));
                     return ExitCode::FAILURE;
                 }
             }
@@ -52,7 +56,7 @@ fn main() -> ExitCode {
                 Ok(0) => return ExitCode::FAILURE,
                 Ok(_) => return ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("tessera: {error}");
+                    eprintln!("tessera: {}", escape_list_name(&error.to_string()));
                     return ExitCode::from(2);
                 }
             }
@@ -62,7 +66,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            eprintln!("tessera: {error}\n{USAGE}");
+            eprintln!("tessera: {}\n{USAGE}", escape_list_name(&error.to_string()));
             return ExitCode::from(2);
         }
     };
@@ -78,20 +82,27 @@ fn main() -> ExitCode {
     match result {
         Ok(reply) => {
             if let Some(error) = reply.error {
-                eprintln!("tessera: {error}");
+                eprintln!("tessera: {}", escape_list_name(&error.to_string()));
                 return ExitCode::FAILURE;
             }
             for document in reply.documents {
                 let mark = if document.dirty { "*" } else { "" };
-                println!("{}{mark}", tessera_cli::escape_list_name(&document.name));
+                println!("{}{mark}", escape_list_name(&document.name));
             }
             if let (Request::Text { .. }, Some(text)) = (&request, reply.text) {
-                print!("{text}");
+                if std::io::stdout().is_terminal() {
+                    print!("{}", escape_terminal_text(&text));
+                } else {
+                    print!("{text}");
+                }
             }
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("tessera: could not reach Tessera: {error}");
+            eprintln!(
+                "tessera: could not reach Tessera: {}",
+                escape_list_name(&error.to_string())
+            );
             ExitCode::FAILURE
         }
     }

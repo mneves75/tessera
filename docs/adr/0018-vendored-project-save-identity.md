@@ -294,7 +294,8 @@ paths, and user folders stay refused.
    (`within.rs` `rooted`). A program that replaces the root folder itself with a link
    between Tessera's boundary check and the walk redirects that one raw mutation to the
    link's target. The roots' parents are the user's own Library and temp folders.
-9. Raw copy (`within.rs` `copy_into`) opens an existing destination with `O_TRUNC`.
+9. Raw copy reads its source through the bounded reader with a no-follow final component.
+   `within.rs` `copy_into` opens an existing destination with `O_TRUNC`.
    `O_NOFOLLOW` stops a symbolic link but not a hard link, so a hard link placed inside
    a root to a file outside it is truncated and rewritten in place.
 10. The claim check resolves links before applying `..`, while the walk drops `..`

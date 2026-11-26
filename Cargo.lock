@@ -9993,6 +9993,7 @@ dependencies = [
  "session",
  "settings",
  "smol",
+ "subtle",
  "tempfile",
  "tessera_cli",
  "text",

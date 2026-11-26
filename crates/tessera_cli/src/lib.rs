@@ -295,6 +295,22 @@ pub fn escape_list_name(name: &str) -> String {
     out
 }
 
+/// Escapes terminal control and format characters in document text printed to an interactive
+/// terminal, preserving line breaks (`\n`) and tabs (`\t`) so readable text stays readable.
+pub fn escape_terminal_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !matches!(c, '\n' | '\t') && is_control_or_format(c) {
+            for escaped in c.escape_default() {
+                out.push(escaped);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn is_control_or_format(c: char) -> bool {
     c.is_control()
         || matches!(
