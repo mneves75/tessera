@@ -637,6 +637,18 @@ mod tests {
         assert_eq!(refused(&url(&text)), None);
         assert_eq!(refused(&url(&root.join("gone"))), None);
         assert_eq!(refused("svn://example.com/x"), None);
+        // Mode 0600 with a macOS ACL granting execute permission is also refused as a program.
+        let acl_exec = root.join("acl_exec");
+        std::fs::write(&acl_exec, "#!/bin/sh\n").expect("seed");
+        std::fs::set_permissions(&acl_exec, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        if std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow execute"])
+            .arg(&acl_exec)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            assert_eq!(refused(&url(&acl_exec)), Some("a program"), "ACL execute");
+        }
     }
 
     /// CFG-DEV-8: macOS file types that launch or redirect when opened are refused whatever their

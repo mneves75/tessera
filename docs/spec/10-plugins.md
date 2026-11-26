@@ -189,8 +189,10 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   to 64 allowed characters, only as detail): *Allow once* (this open; the run gets the document
   it reaches, even one another run opened), *Allow for this session* (this path, this run) or
   *Deny*. While its prompt is open, pending requests from the same run are refused before
-  any path lookup. Deny is first for Return, and Cancel gives the same refusal for Escape
-  (Zed v1.28.1, `crates/gpui_macos/src/window.rs:1733–1779`). An answer given after the asking
+  any path lookup. Buttons are ordered `["Cancel", "Allow once", "Allow for this session", "Deny"]`
+  so Return triggers no granting button, Escape triggers Cancel (refusal), and initial keyboard
+  focus (Spacebar) rests on Deny (Zed v1.28.1, `crates/gpui_macos/src/window.rs:1740–1784`). An
+  answer given after the asking
   run stopped opens nothing. The resolved path is
   shown as the link prompt shows a link (CFG-DEV-8, `links::shown`): printable ASCII as it is,
   every other character percent-encoded byte by byte, a line saying the path holds hidden

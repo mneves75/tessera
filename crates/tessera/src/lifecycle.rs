@@ -250,7 +250,10 @@ pub fn moment(cx: &mut App) -> Task<Result<()>> {
 /// a document with a snapshot payload, a snapshot moment now retires the payload instead of the
 /// next timer. A moment already writing, or quit, leaves it to the next one.
 pub fn tab_closed(cx: &mut App) {
-    let Some(lifecycle) = cx.try_global::<GlobalLifecycle>().map(|global| global.0.clone()) else {
+    let Some(lifecycle) = cx
+        .try_global::<GlobalLifecycle>()
+        .map(|global| global.0.clone())
+    else {
         return;
     };
     let open: HashSet<EntityId> = open_buffers(cx).iter().map(Entity::entity_id).collect();
@@ -949,8 +952,15 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
     let open: HashSet<EntityId> = buffers.iter().map(Entity::entity_id).collect();
     let closed: Vec<String> = {
         let mut payloads = lock(&lifecycle.payloads);
-        let ids: Vec<EntityId> = payloads.keys().filter(|id| !open.contains(id)).copied().collect();
-        ids.iter().filter_map(|id| payloads.remove(id)).map(|payload| payload.name).collect()
+        let ids: Vec<EntityId> = payloads
+            .keys()
+            .filter(|id| !open.contains(id))
+            .copied()
+            .collect();
+        ids.iter()
+            .filter_map(|id| payloads.remove(id))
+            .map(|payload| payload.name)
+            .collect()
     };
     if !closed.is_empty() {
         lock(&lifecycle.retired).extend(closed.into_iter().map(Retired::Clean));
@@ -2378,7 +2388,8 @@ mod tests {
         rig.relaunch(cx).await;
         let text = rig.text_of(&rig.paths[0], cx);
         assert!(
-            text.as_ref().is_none_or(|(text, dirty)| text == "one\n" && !dirty),
+            text.as_ref()
+                .is_none_or(|(text, dirty)| text == "one\n" && !dirty),
             "{text:?}"
         );
     }

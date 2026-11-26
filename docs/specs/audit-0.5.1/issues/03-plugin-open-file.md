@@ -20,7 +20,7 @@ Two defects in the plugin host's `openFile` request (`crates/tessera/src/plugins
 
 ## Answer
 
-Moved the per-run single-prompt check before any filesystem lookup in `crates/tessera/src/plugins.rs::open_file`. Reordered prompt buttons to `["Deny", "Allow once", "Allow for this session", "Cancel"]` so Return selects Deny (index 0) and Escape selects Cancel (also refusing; cited `gpui_macos/src/window.rs:1733-1779` in `docs/spec/10-plugins.md`). Added `an_open_prompt_blocks_other_path_requests_before_lookup` (fixed re-entrant window borrow from Codex draft).
+Moved the per-run single-prompt check before any filesystem lookup in `crates/tessera/src/plugins.rs::open_file`. Reordered prompt buttons to `["Cancel", "Allow once", "Allow for this session", "Deny"]` so Return triggers no granting button, Escape selects Cancel (refusal), and macOS initial keyboard focus (Spacebar) rests on Deny (`gpui_macos/src/window.rs:1740-1784`, cited in `docs/spec/10-plugins.md`). Added `an_open_prompt_blocks_other_path_requests_before_lookup`.
 
 Verified on host:
 - `cargo test --locked --offline -p tessera -- plugins::` (all plugin tests passed, including `an_open_prompt_blocks_other_path_requests_before_lookup`)

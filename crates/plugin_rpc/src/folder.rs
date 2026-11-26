@@ -935,6 +935,61 @@ mod tests {
         assert!(!reloaded.lists("p"));
     }
 
+    /// Audit 0.5.1: inheritable extended ACLs on an ancestor of the plugin store are cleared from
+    /// both the store directory and every copied directory/file.
+    #[test]
+    fn enabling_clears_inherited_acls() {
+        use std::os::fd::AsRawFd as _;
+        unsafe extern "C" {
+            fn acl_get_fd_np(descriptor: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+            fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+        }
+        const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+
+        let root = tempfile::tempdir().expect("tmp");
+        let base = fs::canonicalize(root.path()).expect("real");
+        let parent = base.join("acl-parent");
+        fs::create_dir(&parent).expect("parent");
+        let applied = std::process::Command::new("/bin/chmod")
+            .args([
+                "+a",
+                "everyone allow list,search,add_file,add_subdirectory,read,write,file_inherit,directory_inherit",
+            ])
+            .arg(&parent)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !applied {
+            return;
+        }
+        let dir = plugin(&base, "p", GOOD);
+        fs::create_dir(dir.join("lib")).expect("lib");
+        fs::write(dir.join("lib").join("helper.sh"), "echo hi\n").expect("helper");
+        let installed = read_plugin(&dir).expect("valid");
+        let store = parent.join("store");
+        approve(&installed, &store, &[Path::new("/bin")]).expect("approve");
+
+        for target in [
+            store.clone(),
+            store.join("p"),
+            store.join("p/lib"),
+            store.join("p/run"),
+            store.join("p/lib/helper.sh"),
+        ] {
+            let f = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&target)
+                .expect("open target");
+            // SAFETY: `f.as_raw_fd()` is a valid open descriptor; returned ACL (if any) is freed.
+            let acl = unsafe { acl_get_fd_np(f.as_raw_fd(), ACL_TYPE_EXTENDED) };
+            if !acl.is_null() {
+                // SAFETY: `acl` was returned by `acl_get_fd_np` above.
+                unsafe { acl_free(acl) };
+                panic!("expected no inherited ACL on {}", target.display());
+            }
+        }
+    }
+
     /// Red team P2 and decision 5: a script's interpreter is the real absolute path of a file in a
     /// system root, never `env`, and a link inside the plugin's folder is not copied.
     #[test]

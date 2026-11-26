@@ -1448,7 +1448,7 @@ fn open_file(
                 shown_name(folder, NAME_MAX)
             ),
             Some(&detail),
-            &["Deny", "Allow once", "Allow for this session", "Cancel"],
+            &["Cancel", "Allow once", "Allow for this session", "Deny"],
             cx,
         );
         let hold = plugin.hold();

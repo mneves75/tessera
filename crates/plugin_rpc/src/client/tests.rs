@@ -210,6 +210,68 @@ while read l; do :; done
     assert!(rig.home.join("written").exists());
 }
 
+/// Audit 0.5.1 (confirmed finding `plugin_rpc:client:profile-unfiltered-sysctl-read`): the
+/// narrowed Seatbelt `sysctl-read` allowlist refuses `KERN_PROC_ALL` host process-table
+/// enumeration with `EPERM`, while the same binary succeeds unsandboxed (positive control).
+#[test]
+fn the_sandbox_denies_kern_proc_all_enumeration() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let real = std::fs::canonicalize(dir.path()).expect("real");
+    let src = real.join("probe.c");
+    let exe = real.join("probe");
+    std::fs::write(
+        &src,
+        r#"
+#include <errno.h>
+#include <stdio.h>
+#include <sys/sysctl.h>
+int main(void) {
+    int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL };
+    size_t len = 0;
+    if (sysctl(mib, 3, NULL, &len, NULL, 0) == 0) {
+        printf("ALLOWED\n");
+        return 0;
+    }
+    printf("DENIED %d\n", errno);
+    return 1;
+}
+"#,
+    )
+    .expect("write probe");
+    let compiled = Command::new("/usr/bin/cc")
+        .args(["-O2", "-o"])
+        .arg(&exe)
+        .arg(&src)
+        .status()
+        .expect("cc");
+    assert!(compiled.success(), "compile probe");
+
+    let control = Command::new(&exe).output().expect("control");
+    assert!(
+        control.status.success() && String::from_utf8_lossy(&control.stdout).contains("ALLOWED"),
+        "unsandboxed positive control failed: {:?}",
+        control
+    );
+
+    let sandboxed = Command::new(SANDBOX_EXEC)
+        .arg("-D")
+        .arg(format!("PLUGIN_DIR={}", real.display()))
+        .arg("-D")
+        .arg(format!("CONFIG_DIR={}", real.display()))
+        .arg("-p")
+        .arg(super::profile())
+        .arg(&exe)
+        .output()
+        .expect("sandbox-exec");
+    let out = String::from_utf8_lossy(&sandboxed.stdout);
+    assert!(
+        !sandboxed.status.success() && out.contains(&format!("DENIED {}", libc::EPERM)),
+        "expected EPERM under plugin Seatbelt profile, got status={:?} stdout={out:?} stderr={:?}",
+        sandboxed.status,
+        String::from_utf8_lossy(&sandboxed.stderr),
+    );
+}
+
 /// Red team P2 (resources): a plugin that never reads its input is stopped once Tessera's queue
 /// to it is full, instead of the queue growing without limit. (Calls it makes are bounded by
 /// the cap of 64 unanswered, `a_call_past_the_cap_stops_the_plugin`; notifications fill the

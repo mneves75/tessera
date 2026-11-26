@@ -63,7 +63,7 @@ impl Files {
     /// the command line opens these (`doOpen`, `NppIO.cpp:513-531`; CLI-APP-1).
     pub(crate) fn paths(self) -> Vec<PathBuf> {
         let mut found = Vec::new();
-        self.each(false, &mut |_, _| {}, &mut |listed, _| {
+        self.each(VisitMode::Identity, &mut |_, _| {}, &mut |listed, _| {
             found.push(listed.path)
         });
         found
@@ -83,7 +83,7 @@ impl Files {
     /// out.
     fn each(
         self,
-        visit_once: bool,
+        visit: VisitMode,
         at: &mut dyn FnMut(&Path, Moment),
         file: &mut dyn FnMut(Listed, &mut Hook<'_>),
     ) {
@@ -93,7 +93,8 @@ impl Files {
                     shown: root.path().to_path_buf(),
                     folder: &scope.folder,
                     folders: HashMap::from([(String::new(), root)]),
-                    visited: visit_once.then(HashSet::new),
+                    visit,
+                    visited: HashSet::new(),
                     at,
                     file,
                 };
@@ -123,6 +124,15 @@ impl Files {
     }
 }
 
+#[derive(Clone, Copy)]
+enum VisitMode {
+    /// Visit each folder `(dev, ino)` once, even if reached via a symlink.
+    Identity,
+    /// Visit each `(dev, ino, linked)` pair once so symlink diamonds cannot blow up while a real
+    /// folder is still visited even if a symlink to it sorted earlier alphabetically.
+    IdentityAndLink,
+}
+
 /// A Find in Files walk in progress: the folders from the searched one down to the one it is in.
 struct Walker<'a> {
     /// The searched folder as its one open named it, for the test hook.
@@ -130,7 +140,8 @@ struct Walker<'a> {
     /// The searched folder as the user gave it, for the names the results show.
     folder: &'a Path,
     folders: HashMap<String, Arc<Folder>>,
-    visited: Option<HashSet<NodeIdentity>>,
+    visit: VisitMode,
+    visited: HashSet<(NodeIdentity, bool)>,
     at: &'a mut dyn FnMut(&Path, Moment),
     file: &'a mut dyn FnMut(Listed, &mut Hook<'_>),
 }
@@ -143,11 +154,11 @@ impl filters::Visitor for Walker<'_> {
         (self.at)(&path, Moment::Listing);
         let entries = match opened(&mut self.folders, relative) {
             Some(folder) => {
-                if self
-                    .visited
-                    .as_mut()
-                    .is_some_and(|visited| !visited.insert(folder.identity()))
-                {
+                let key = match self.visit {
+                    VisitMode::Identity => (folder.identity(), false),
+                    VisitMode::IdentityAndLink => (folder.identity(), folder.linked()),
+                };
+                if !self.visited.insert(key) {
                     return Vec::new();
                 }
                 list(&self.folders, relative, &folder).map_err(|error| error.to_string())
@@ -417,7 +428,7 @@ pub(crate) fn find_in_files(
             let mut in_buffers = HashMap::new();
             let mut searched = 0;
             let mut found: Vec<(PathBuf, Source)> = Vec::new();
-            files.each(true, &mut |_, _| {}, &mut |listed, _| {
+            files.each(VisitMode::Identity, &mut |_, _| {}, &mut |listed, _| {
                 searched += 1;
                 if let Some(file) = listed.file() {
                     if is_regex && regex_open_ids.contains(&file) {
@@ -1011,7 +1022,7 @@ fn replace_on_disk(
     let mut done = OnDisk::default();
     let mut hits = Vec::new();
     let mut failed = None;
-    files.each(false, at, &mut |listed, at| {
+    files.each(VisitMode::IdentityAndLink, at, &mut |listed, at| {
         if failed.is_some() {
             return;
         }
@@ -1048,7 +1059,10 @@ fn replace_one(
         return Ok(());
     }
     at(&path, Moment::Listed);
-    let (bytes, binding) = match listed.folder.read(&listed.name) {
+    let (bytes, binding) = match listed
+        .folder
+        .read_at_most(&listed.name, crate::fs::HUGE_UNAPPROVED_LIMIT)
+    {
         Ok(read) => read,
         Err(safe_save::SaveError::ThroughLink { .. }) => {
             done.skipped.push(path);
@@ -1840,14 +1854,18 @@ mod tests {
         let mut seen: Vec<std::sync::Weak<safe_save::Folder>> = Vec::new();
         super::Files::of(walk_scope(&root))
             .expect("the folder opens")
-            .each(true, &mut |_, _| {}, &mut |listed, _| {
-                assert!(
-                    seen.iter().all(|folder| folder.upgrade().is_none()),
-                    "a folder before {:?} is still open",
-                    listed.path
-                );
-                seen.push(std::sync::Arc::downgrade(&listed.folder));
-            });
+            .each(
+                super::VisitMode::Identity,
+                &mut |_, _| {},
+                &mut |listed, _| {
+                    assert!(
+                        seen.iter().all(|folder| folder.upgrade().is_none()),
+                        "a folder before {:?} is still open",
+                        listed.path
+                    );
+                    seen.push(std::sync::Arc::downgrade(&listed.folder));
+                },
+            );
         assert_eq!(seen.len(), 300);
         assert!(seen.iter().all(|folder| folder.upgrade().is_none()));
     }
@@ -1866,9 +1884,11 @@ mod tests {
         let mut found = Vec::new();
         super::Files::of(walk_scope(&root))
             .expect("the folder opens")
-            .each(true, &mut |_, _| {}, &mut |listed, _| {
-                found.push(listed.path)
-            });
+            .each(
+                super::VisitMode::Identity,
+                &mut |_, _| {},
+                &mut |listed, _| found.push(listed.path),
+            );
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
         assert_eq!(found, [root.join("a/x.txt"), root.join("c/x.txt")]);
     }

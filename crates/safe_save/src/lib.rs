@@ -538,7 +538,16 @@ impl Folder {
     /// Reads the regular file `name` here, never following a link at it
     /// ([`SaveError::ThroughLink`]), and binds the bytes to this folder and that file.
     pub fn read(&self, name: &OsStr) -> Result<(Vec<u8>, FileBinding), SaveError> {
-        self.read_with(name, libc::O_NOFOLLOW, u64::MAX)
+        self.read_at_most(name, u64::MAX)
+    }
+
+    /// [`Folder::read`], capped before and during the read.
+    pub fn read_at_most(
+        &self,
+        name: &OsStr,
+        limit: u64,
+    ) -> Result<(Vec<u8>, FileBinding), SaveError> {
+        self.read_with(name, libc::O_NOFOLLOW, limit)
     }
 
     /// [`Folder::read`], a link at `name` followed: for a search, which never writes. A write
