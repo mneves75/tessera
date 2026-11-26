@@ -1,6 +1,6 @@
 # Highlight Patterns: one budget per repaint
 
-Status: open
+Status: resolved
 Type: security fix
 Owner: executor
 
@@ -16,3 +16,11 @@ highlights found so far. If the engine used here can backtrack (check whether it
 Boost, or Rust `regex`), also stop at a wall-clock deadline of 8 ms per repaint, checked between
 matches. Test: a pattern that matches empty everywhere and several patterns together stay within
 the budget (the scan contains a regex, so a test is required).
+
+## Answer
+
+Added a shared 4096-match and 8 ms wall-clock budget per repaint in `crates/tessera/src/tessera_tools.rs::highlight_matches`, counting empty matches, advancing by one UTF-8 character with explicit UTF-8 boundary and forward-progress guards, and keeping highlights already found. Updated `docs/specs/bbedit-features/spec.md`.
+
+Verified on host:
+- `cargo test --locked --offline -p tessera -- tessera_tools::` (passed, including `highlight_rules_share_a_budget_and_count_empty_unicode_matches`)
+- `cargo clippy --locked --offline -p tessera --all-targets -- -D warnings` passed

@@ -49,6 +49,8 @@ use crate::tessera_defaults::{
 
 /// Maximum document byte size scanned by live Highlight Patterns and Spell Checking (`T1` DoS cap).
 const LIVE_SCAN_LIMIT: usize = 1 << 20;
+const HIGHLIGHT_MATCH_LIMIT: usize = 4096;
+const HIGHLIGHT_TIME_LIMIT: Duration = Duration::from_millis(8);
 /// Maximum stdout bytes accepted from a Unix Text Filter (`MAC-FILTER-1`).
 const FILTER_STDOUT_CAP: usize = 16 << 20;
 /// Maximum runtime for a Unix Text Filter (`MAC-FILTER-1`).
@@ -627,7 +629,12 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
     let text = buffer.read(cx).text();
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let mut painted_max = 0usize;
+    let mut remaining = HIGHLIGHT_MATCH_LIMIT;
+    let deadline = Instant::now() + HIGHLIGHT_TIME_LIMIT;
     for (idx, rule) in rules.iter().enumerate() {
+        if remaining == 0 || Instant::now() >= deadline {
+            break;
+        }
         if !rule.enabled || rule.pattern.is_empty() {
             continue;
         }
@@ -641,30 +648,14 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
             wrap: false,
             ..Options::default()
         };
-        let mut searcher = Searcher::new(&text);
-        let mut anchors = Vec::new();
-        let mut pos = 0usize;
-        while pos < text.len() && anchors.len() < 4096 {
-            let Ok(Some(r)) = searcher.find(
-                &rule.pattern,
-                pos as isize,
-                text.len() as isize,
-                &opts,
-                npp_core::search::Operation::FindNext,
-            ) else {
-                break;
-            };
-            if !r.is_empty() && r.end <= text.len() {
-                anchors.push(
+        let anchors: Vec<_> =
+            highlight_matches(&text, &rule.pattern, &opts, &mut remaining, deadline)
+                .into_iter()
+                .map(|r| {
                     snapshot.anchor_after(MultiBufferOffset(r.start))
-                        ..snapshot.anchor_before(MultiBufferOffset(r.end)),
-                );
-                pos = r.end;
-            } else {
-                let step = text[pos..].chars().next().map_or(1, char::len_utf8);
-                pos = pos.saturating_add(step);
-            }
-        }
+                        ..snapshot.anchor_before(MultiBufferOffset(r.end))
+                })
+                .collect();
         if !anchors.is_empty() {
             painted_max = idx + 1;
             let color: Hsla = gpui::rgba(rule.rgba).into();
@@ -700,6 +691,47 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
             );
         }
     }
+}
+
+fn highlight_matches(
+    text: &str,
+    pattern: &str,
+    options: &Options,
+    remaining: &mut usize,
+    deadline: Instant,
+) -> Vec<Range<usize>> {
+    let mut searcher = Searcher::new(text);
+    let mut matches = Vec::new();
+    let mut pos = 0;
+    while pos < text.len() && *remaining != 0 && Instant::now() < deadline {
+        let Ok(Some(found)) = searcher.find(
+            pattern,
+            pos as isize,
+            text.len() as isize,
+            options,
+            npp_core::search::Operation::FindNext,
+        ) else {
+            break;
+        };
+        *remaining -= 1;
+        if found.end > text.len()
+            || !text.is_char_boundary(found.start)
+            || !text.is_char_boundary(found.end)
+        {
+            break;
+        }
+        if found.is_empty() || found.end <= pos {
+            pos = found.end.max(pos);
+            let Some(next) = text[pos..].chars().next() else {
+                break;
+            };
+            pos += next.len_utf8();
+        } else {
+            pos = found.end;
+            matches.push(found);
+        }
+    }
+    matches
 }
 
 /// Scans `text` for misspelled words using macOS `NSSpellChecker` (offline, automatic system
@@ -2197,7 +2229,26 @@ pub(crate) fn active_workspace(
 
 #[cfg(test)]
 mod tests {
-    use super::run_unix_filter_command_with_path;
+    use super::*;
+
+    #[test]
+    fn highlight_rules_share_a_budget_and_count_empty_unicode_matches() {
+        let options = Options {
+            mode: Mode::Regex,
+            wrap: false,
+            ..Options::default()
+        };
+        let text = "é".repeat(HIGHLIGHT_MATCH_LIMIT + 1);
+        let mut remaining = HIGHLIGHT_MATCH_LIMIT;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        assert!(highlight_matches("é😀é", "(?=.)", &options, &mut remaining, deadline).is_empty());
+        assert_eq!(remaining, HIGHLIGHT_MATCH_LIMIT - 3);
+        let hits = highlight_matches(&text, "é", &options, &mut remaining, deadline);
+        assert_eq!(hits.len(), HIGHLIGHT_MATCH_LIMIT - 3);
+        assert_eq!(remaining, 0);
+        assert!(highlight_matches(&text, "é", &options, &mut remaining, deadline).is_empty());
+        assert!(highlight_matches(&text, "é", &options, &mut 1, Instant::now()).is_empty());
+    }
 
     #[test]
     fn unix_filter_pipes_stdin_and_rejects_errors() {
