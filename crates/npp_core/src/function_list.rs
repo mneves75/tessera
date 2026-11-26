@@ -68,7 +68,15 @@ impl OverrideMap {
 /// Parses `overrideMap.xml`. `None` when the file is not `NotepadPlus/functionList` (fp:264-270),
 /// in which case Notepad++ tries the installed folder and then has no map.
 pub fn parse_override_map(xml: &str) -> Option<OverrideMap> {
-    let doc = xml::parse(xml)?;
+    parse_override_map_with_cancel(xml, None)
+}
+
+/// Parses the override map, abandoning a superseded request between XML events.
+pub fn parse_override_map_with_cancel(
+    xml: &str,
+    cancel: Option<&AtomicBool>,
+) -> Option<OverrideMap> {
+    let doc = xml::parse(xml, cancel)?;
     let root = doc.child("NotepadPlus")?.child("functionList")?;
     let mut map = OverrideMap::default();
     let Some(assoc) = root.child("associationMap") else {
@@ -155,7 +163,12 @@ pub struct Rules {
 /// Parses a rule file. `None` where Notepad++'s loader fails (fp:191-208): not XML, no
 /// `NotepadPlus/functionList/parser`, or no `id`.
 pub fn parse_rules(xml: &str) -> Option<Rules> {
-    let doc = xml::parse(xml)?;
+    parse_rules_with_cancel(xml, None)
+}
+
+/// Parses the rule file, abandoning a superseded request between XML events.
+pub fn parse_rules_with_cancel(xml: &str, cancel: Option<&AtomicBool>) -> Option<Rules> {
+    let doc = xml::parse(xml, cancel)?;
     let parser = doc
         .child("NotepadPlus")?
         .child("functionList")?
@@ -740,6 +753,7 @@ mod xml {
     //! `parse_escapes | parse_eol` and without `parse_wconv_attribute` (`NppXml.h:89-91`), so an
     //! attribute keeps its line breaks and tabs.
 
+    use super::{AtomicBool, Ordering};
     use quick_xml::events::Event;
 
     /// Matches `formats::xml::MAX_DEPTH` and `Limits::FORMATS.nodes`.
@@ -794,13 +808,21 @@ mod xml {
     }
 
     /// `None` when the text is not well-formed XML or exceeds depth/node limits.
-    pub fn parse(text: &str) -> Option<Document> {
+    pub fn parse(text: &str, cancel: Option<&AtomicBool>) -> Option<Document> {
+        let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+        if cancelled() {
+            return None;
+        }
+        crate::formats::xml::check_bounds(text, MAX_DEPTH).ok()?;
         // parse_eol: CR LF and lone CR become LF everywhere, attributes included.
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut reader = quick_xml::Reader::from_str(&text);
         let mut stack = vec![Element::default()];
         let mut nodes = 0usize;
         loop {
+            if cancelled() {
+                return None;
+            }
             match reader.read_event().ok()? {
                 Event::Start(start) => {
                     if stack.len() > MAX_DEPTH || nodes >= MAX_NODES {
@@ -1178,7 +1200,7 @@ mod tests {
             deeply_nested.push_str("</a>");
         }
         assert!(
-            xml::parse(&deeply_nested).is_none(),
+            xml::parse(&deeply_nested, None).is_none(),
             "depth {depth} must be rejected"
         );
     }

@@ -108,10 +108,11 @@ pub fn parse(bytes: &[u8]) -> Option<Api> {
         return None;
     }
     let text = decode(bytes);
-    // roxmltree recurses with the nesting, so the depth is checked before it parses.
+    // roxmltree recurses with the nesting, so the depth and attribute bounds are checked first.
     if nesting(&text)? > MAX_DEPTH {
         return None;
     }
+    crate::formats::xml::check_bounds(&text, MAX_DEPTH).ok()?;
     let doc = roxmltree::Document::parse(&text).ok()?;
     let auto = child(child(doc.root(), "NotepadPlus")?, "AutoComplete")?;
     child(auto, "KeyWord")?;

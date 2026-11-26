@@ -7,6 +7,9 @@ Owner of the format in Notepad++ v8.9.9: `ProjectPanel` (`pp:` is
 panels that use it are [07-panels.md](../07-panels.md). No Windows oracle has checked these rules
 yet: every row is unverified against the reference build.
 
+Tessera applies its shared attribute and namespace bounds before parsing workspace XML, with
+the workspace depth limit from PRJ-FMT-5.
+
 ## Shape
 
 ```xml
