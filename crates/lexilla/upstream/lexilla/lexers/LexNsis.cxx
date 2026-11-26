@@ -193,7 +193,10 @@ static int classifyWordNsis(Sci_PositionU start, Sci_PositionU end, WordList *ke
 	WordList &Lables = *keywordLists[2];
 	WordList &UserDefined = *keywordLists[3];
 
-	for (Sci_PositionU i = 0; i < end - start + 1 && i < 99; i++)
+	// Tessera: the copy stops at the end of the document. `end - start + 1` wraps when the
+	// segment starts past `end`, and the accessor has nothing past the end (portability ledger).
+	const Sci_PositionU length = static_cast<Sci_PositionU>(styler.Length());
+	for (Sci_PositionU i = 0; i < end - start + 1 && i < 99 && start + i < length; i++)
 	{
     if( bIgnoreCase )
       s[i] = static_cast<char>( tolower(styler[ start + i ] ) );
