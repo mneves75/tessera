@@ -29,7 +29,8 @@ reads Notepad++'s user keyword lists. Zed is pinned and is not patched without a
   Tessera 0.4.1 checks BASIC and Hollywood classifications, Caml numeric prefixes and Erlang
   numeric accumulators before using them. The existing lexer suite exposed invalid accesses and overflow
   under UndefinedBehaviorSanitizer. Tessera 0.5.1 stops NSIS word classification at the end of
-  the document. `tools/native_sanitizers.sh` runs these crates' tests under AddressSanitizer and
+  the document and makes LexAccessor indexing outside the document return NUL.
+  `tools/native_sanitizers.sh` runs these crates' tests under AddressSanitizer and
   UndefinedBehaviorSanitizer in every `init.sh`. The [portability ledger](../spec/portability-ledger.csv) records the source exceptions.
 - **Seam, no Zed patch.** Each style id is one `HighlightKey::ConsoleAnsiHighlight(style_id)`
   (`editor/src/display_map.rs:164`), set with `Editor::highlight_text_key`

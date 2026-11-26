@@ -76,6 +76,10 @@ public:
 	}
 	char operator[](Sci_Position position) {
 		if (position < startPos || position >= endPos) {
+			// Tessera: Fill clamps its window, so an out-of-document index cannot be used.
+			if (position < 0 || position >= lenDoc) {
+				return '\0';
+			}
 			Fill(position);
 		}
 		return buf[position - startPos];
