@@ -1,6 +1,6 @@
 # Plugins: openFile asks before it looks; Deny is the default
 
-Status: open
+Status: resolved
 Type: security fix
 Owner: executor
 
@@ -17,3 +17,11 @@ Two defects in the plugin host's `openFile` request (`crates/tessera/src/plugins
    which Escape picks, and cite the line in the plugin spec chapter (`docs/spec/` plugin chapter
    or `docs/specs/m8-plugins/spec.md`). Tests: update the existing plugin tests; add one that a
    path request while a prompt is open gets the same reply for an existing and a missing path.
+
+## Answer
+
+Moved the per-run single-prompt check before any filesystem lookup in `crates/tessera/src/plugins.rs::open_file`. Reordered prompt buttons to `["Deny", "Allow once", "Allow for this session", "Cancel"]` so Return selects Deny (index 0) and Escape selects Cancel (also refusing; cited `gpui_macos/src/window.rs:1733-1779` in `docs/spec/10-plugins.md`). Added `an_open_prompt_blocks_other_path_requests_before_lookup` (fixed re-entrant window borrow from Codex draft).
+
+Verified on host:
+- `cargo test --locked --offline -p tessera -- plugins::` (all plugin tests passed, including `an_open_prompt_blocks_other_path_requests_before_lookup`)
+- `cargo clippy --locked --offline -p tessera --all-targets -- -D warnings` passed

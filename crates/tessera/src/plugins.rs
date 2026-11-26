@@ -1364,6 +1364,18 @@ fn open_file(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let Some(plugins) = cx.try_global::<Plugins>() else {
+        plugin.respond(id, Err("the plugin is not installed".into()));
+        return;
+    };
+    let Some(instance) = plugins.instance(folder) else {
+        plugin.respond(id, Err("the plugin is not installed".into()));
+        return;
+    };
+    if plugins.prompting.contains(&instance) {
+        plugin.respond(id, Err("this plugin already has a prompt open".into()));
+        return;
+    }
     let path = PathBuf::from(path);
     if !path.is_absolute() {
         plugin.respond(id, Err("openFile needs an absolute path".into()));
@@ -1374,13 +1386,7 @@ fn open_file(
         plugin.respond(id, Err(NOT_ALLOWED.into()));
         return;
     };
-    let Some((instance, stamp)) = cx
-        .try_global::<Plugins>()
-        .and_then(|plugins| Some((plugins.instance(folder)?, plugins.ended_at(&path))))
-    else {
-        plugin.respond(id, Err("the plugin is not installed".into()));
-        return;
-    };
+    let stamp = plugins.ended_at(&path);
     // The file the user allows, or allowed for this session: what the open must reach. A session
     // approval of a file no longer at the path (a save wrote a new one) is dropped and asked again.
     let seen = consent_identity(&path);
@@ -1415,10 +1421,6 @@ fn open_file(
         },
     };
     let allowed = allowed.is_some();
-    if !allowed && cx.global::<Plugins>().prompting.contains(&instance) {
-        plugin.respond(id, Err("this plugin already has a prompt open".into()));
-        return;
-    }
     // The plugin waits on this prompt: once it is shown, the deadline of the request the plugin
     // is serving pauses until the user answers, for at most `prompt_max`; then the call fails
     // with no answer and a later answer does nothing (main session decision 6, 2026-11-19).
@@ -1446,7 +1448,7 @@ fn open_file(
                 shown_name(folder, NAME_MAX)
             ),
             Some(&detail),
-            &["Allow once", "Allow for this session", "Deny"],
+            &["Deny", "Allow once", "Allow for this session", "Cancel"],
             cx,
         );
         let hold = plugin.hold();
@@ -1476,8 +1478,8 @@ fn open_file(
                     return;
                 };
                 match answer {
-                    Ok(0) => false,
-                    Ok(1) => true,
+                    Ok(1) => false,
+                    Ok(2) => true,
                     _ => {
                         audit::record(&instance, c"open-not-approved", 1);
                         let refusal = format!("the user did not allow opening {}", path.display());

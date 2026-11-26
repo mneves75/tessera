@@ -1236,6 +1236,42 @@ async fn open_file_refuses_what_is_not_a_regular_file_before_asking(cx: &mut Tes
     }
 }
 
+#[gpui::test]
+async fn an_open_prompt_blocks_other_path_requests_before_lookup(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let existing = booted.home.join("existing.txt");
+    std::fs::write(&existing, "notes").expect("seed");
+    let missing = booted.home.join("missing.txt");
+    let cx = &mut booted.cx;
+    let plugin = running(cx, "upper").expect("running");
+    // Open the first prompt at the host so the sample plugin can relay the other requests.
+    booted
+        .window
+        .update(cx, |multi, window, cx| {
+            multi.workspace().update(cx, |_, cx| {
+                open_file(
+                    "upper",
+                    "Upper",
+                    existing.to_string_lossy().into_owned(),
+                    plugin,
+                    json!("first-open"),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .expect("window");
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    for path in [existing, missing] {
+        assert_eq!(
+            call(cx, "upper", "openFile", json!({"path": path})),
+            json!({"error": "this plugin already has a prompt open"})
+        );
+    }
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+}
+
 /// Whether any pane of `window` holds an editor on `path`.
 fn tab_on(
     window: gpui::WindowHandle<MultiWorkspace>,
