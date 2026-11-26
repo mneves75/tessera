@@ -2014,7 +2014,7 @@ mod tests {
         fn home(&self) -> PathBuf {
             PathBuf::new()
         }
-        fn open(&self, target: &str, _: &App) {
+        fn open(&self, target: &str, _: bool, _: &App) {
             self.opened.borrow_mut().push(target.into());
         }
         fn spawn(&self, _: crate::commands::run::Child, _: &App) {

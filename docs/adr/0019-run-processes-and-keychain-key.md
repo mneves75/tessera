@@ -19,6 +19,7 @@ secret, and splicing a file name into shell text is an injection on a Unix shell
 **Child processes.** A Run command is split as `extractArgs` does (`RunDlg.cpp:46`) and then:
 
 - a URL (`scheme:` …) or an existing document path is opened with `NSWorkspace`, never executed;
+  the launch classification selects the URL or file API and only file paths are looked up;
 - anything else runs with no shell: `$(NAME)` and `%NAME%` are expanded as text in Notepad++'s
   order, the program is started directly, and the arguments are its argv, split by the Microsoft
   C runtime's rules a Windows program applies to what `ShellExecute` hands it. No shell parses

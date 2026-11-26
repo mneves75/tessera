@@ -1,6 +1,6 @@
 # Run: a URL target is never a document-folder path
 
-Status: open
+Status: resolved
 Type: security fix
 Owner: executor
 
@@ -18,3 +18,12 @@ URL) from the caller; delete the `exists()` probe. Update ADR 0019 and the Run c
 `docs/spec/` in one sentence each. Existing `launch` tests change to the new variant; add a
 `run_line` test that a URL target with a matching planted path in the document folder opens the
 URL (the fake `Host` already records opens).
+
+## Answer
+
+Separated `Launch::Url` from document paths in `crates/npp_core/src/run.rs` and passed `is_file: bool` through `Host::open` in `crates/tessera/src/commands/run.rs`, removing the `Path::new(target).exists()` probe. Updated ADR 0019 and `docs/spec/09-macros-run-tools.md`.
+
+Verified on host:
+- `cargo test --locked --offline -p npp_core` (448/448 passed, including `launch_opens_urls_and_paths_and_refuses_windows_programs`)
+- `cargo test --locked --offline -p tessera -- commands::run::` (`url_opens_not_executes` passed with planted document-folder path)
+- `cargo clippy --locked --offline -p npp_core -p tessera --all-targets -- -D warnings` passed

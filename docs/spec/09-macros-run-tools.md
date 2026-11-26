@@ -435,6 +435,7 @@ Tessera (ADR 0019):
   looked for from the child's working folder, is opened; anything else runs, an existing program
   included. Opening uses `NSWorkspace` (`open`), never runs, and passes no arguments. Tests
   `url_opens_not_executes`, `system_documents_are_not_programs`.
+  URLs go directly to the URL API without a filesystem lookup.
 - Anything else runs with no shell, as `ShellExecute` does (238): the program and arguments are
   expanded as text in Notepad++'s order (steps 1-3), the program, its syntax quotes removed, is started
   directly (`std::process::Command`, a bare name looked up in `PATH`), and the arguments become

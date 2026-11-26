@@ -423,7 +423,7 @@ pub(crate) trait Host {
     fn app_path(&self) -> String;
     fn home(&self) -> PathBuf;
     /// Opens a URL or a path, never runs it.
-    fn open(&self, target: &str, cx: &App);
+    fn open(&self, target: &str, is_file: bool, cx: &App);
     fn spawn(&self, child: Child, cx: &App);
     /// Opens Terminal at `dir`.
     fn terminal(&self, dir: &Path, cx: &App);
@@ -558,14 +558,13 @@ pub(crate) fn run_line(
         .filter(|dir| dir.is_absolute())
         .map_or_else(|| host.home(), Path::to_path_buf);
     match rules::launch(&program, |path| host.document(&cwd.join(path))) {
+        Launch::Url(target) => {
+            host.open(&target, false, cx);
+            Outcome::Opened(target)
+        }
         Launch::Open(target) => {
-            let path = cwd.join(&target);
-            let target = if host.document(&path) {
-                path.to_string_lossy().into_owned()
-            } else {
-                target
-            };
-            host.open(&target, cx);
+            let target = cwd.join(target).to_string_lossy().into_owned();
+            host.open(&target, true, cx);
             Outcome::Opened(target)
         }
         Launch::WindowsOnly(program) => {
@@ -671,8 +670,8 @@ impl Host for System {
         paths::home_dir().clone()
     }
 
-    fn open(&self, target: &str, cx: &App) {
-        if Path::new(target).exists() {
+    fn open(&self, target: &str, is_file: bool, cx: &App) {
+        if is_file {
             let target = target.to_owned();
             cx.background_executor()
                 .spawn(async move { open_target(&target, true) })
@@ -824,7 +823,7 @@ mod tests {
     use super::*;
 
     struct Recorder {
-        opened: RefCell<Vec<String>>,
+        opened: RefCell<Vec<(String, bool)>>,
         spawned: RefCell<Vec<Child>>,
         terminals: RefCell<Vec<PathBuf>>,
         viewed: RefCell<Vec<(PathBuf, PathBuf)>>,
@@ -848,7 +847,13 @@ mod tests {
             (name == "HOME").then(|| "/Users/me".into())
         }
         fn document(&self, path: &Path) -> bool {
-            path == Path::new("/Applications/Tessera.app") || path == Path::new("/root/notes.txt")
+            [
+                "/Applications/Tessera.app",
+                "/root/notes.txt",
+                "/root/https:/www.php.net/word",
+            ]
+            .iter()
+            .any(|document| path == Path::new(document))
         }
         fn app_path(&self) -> String {
             "/Applications/Tessera.app".into()
@@ -856,8 +861,8 @@ mod tests {
         fn home(&self) -> PathBuf {
             "/Users/me".into()
         }
-        fn open(&self, target: &str, _: &App) {
-            self.opened.borrow_mut().push(target.into());
+        fn open(&self, target: &str, is_file: bool, _: &App) {
+            self.opened.borrow_mut().push((target.into(), is_file));
         }
         fn spawn(&self, child: Child, _: &App) {
             self.spawned.borrow_mut().push(child);
@@ -1024,9 +1029,9 @@ mod tests {
         assert_eq!(
             *host.opened.borrow(),
             [
-                "https://www.php.net/word",
-                "/Applications/Tessera.app",
-                "/root/notes.txt"
+                ("https://www.php.net/word".into(), false),
+                ("/Applications/Tessera.app".into(), true),
+                ("/root/notes.txt".into(), true)
             ]
         );
         let child = host.spawned.borrow()[0].clone();
