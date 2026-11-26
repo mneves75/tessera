@@ -95,8 +95,13 @@ plugin. A run is one start, with an id never reused.
 
 ### Residual risks
 
-- A plugin reads the system roots and `/private/etc` (world-readable system files), and the
-  names in the root folder, which dyld needs.
+- A plugin reads the system roots and `/private/etc` (world-readable system files), the
+  names in the root folder, which dyld needs, and an explicit allowlist of non-process `sysctl`
+  keys (`hw.*`, `vm.*`, `machdep.cpu.*`, `security.mac.sandbox*`, `sysctl.proc_translated`, and
+  named `kern.*` host metadata, excluding `kern.proc*` so `KERN_PROC_ALL` fails with `EPERM`).
+  On macOS (Darwin 27.3.0), `KERN_PROCARGS2` argv reads for known same-UID PIDs are not gated
+  by Seatbelt `sysctl-read` (environment variables are not returned); same-UID argv visibility
+  is accepted as a residual alongside the no-network/no-write sandbox boundary.
 - A plugin learns when the active document changes, and when the user saves or opens one of
   its documents, but not the path of any other document (2026-11-20, security review).
 - A plugin may use all the CPU and memory it can, and fork without a per-plugin limit (below).

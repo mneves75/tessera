@@ -353,13 +353,15 @@ impl Budget {
 }
 
 /// Copies `from` into the new folder `to`: folders 0700, files 0700 when executable and 0600
-/// otherwise; no link is followed or copied.
+/// otherwise, with inherited extended ACLs cleared; no link is followed or copied.
 fn copy_tree(from: &Path, to: &Path, budget: &mut Budget) -> Result<(), FolderError> {
+    use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     fs::DirBuilder::new()
         .mode(0o700)
         .create(to)
         .map_err(io_error(to))?;
+    clear_dir_acl(to)?;
     for (name, is_dir) in tree_entries(from)? {
         let (source, target) = (from.join(&name), to.join(&name));
         if is_dir {
@@ -382,6 +384,7 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut Budget) -> Result<(), FolderEr
             .custom_flags(libc::O_NOFOLLOW)
             .open(&target)
             .map_err(io_error(&target))?;
+        clear_fd_acl(out.as_raw_fd()).map_err(io_error(&target))?;
         let copied =
             io::copy(&mut file.take(meta.len() + 1), &mut out).map_err(io_error(&target))?;
         if copied != meta.len() {
@@ -540,7 +543,44 @@ fn store_dir(store: &Path) -> Result<(), FolderError> {
     if meta.permissions().mode() & 0o077 != 0 {
         fs::set_permissions(store, fs::Permissions::from_mode(0o700)).map_err(io_error(store))?;
     }
+    clear_dir_acl(store)?;
     Ok(())
+}
+
+/// Clears any inherited extended ACL on a real directory without following symlinks.
+fn clear_dir_acl(dir: &Path) -> Result<(), FolderError> {
+    use std::os::fd::AsRawFd as _;
+    let handle = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(io_error(dir))?;
+    clear_fd_acl(handle.as_raw_fd()).map_err(io_error(dir))
+}
+
+/// Installs an empty extended ACL on `fd` (`chmod -N` equivalent), dropping any inherited ACEs.
+/// A volume that does not support ACLs (`ENOTSUP`) has none to drop.
+fn clear_fd_acl(fd: libc::c_int) -> io::Result<()> {
+    unsafe extern "C" {
+        fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+        fn acl_set_fd(descriptor: libc::c_int, acl: *mut libc::c_void) -> libc::c_int;
+        fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+    }
+    // SAFETY: `acl_init(0)` takes no pointers and returns an owned empty ACL or NULL.
+    let empty = unsafe { acl_init(0) };
+    if empty.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a valid open descriptor borrowed from the caller and `empty` is non-null.
+    let rc = unsafe { acl_set_fd(fd, empty) };
+    let err = io::Error::last_os_error();
+    // SAFETY: `empty` was allocated by `acl_init` and is freed once here.
+    unsafe { acl_free(empty) };
+    if rc == 0 || err.raw_os_error() == Some(libc::ENOTSUP) {
+        Ok(())
+    } else {
+        Err(err)
+    }
 }
 
 /// The interpreter a script's `#!` line names, recorded with its identity (main session decision

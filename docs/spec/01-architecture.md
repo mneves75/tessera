@@ -146,7 +146,7 @@ calls run under the tests instead:
 | Save writer | `safe_save/src/lib.rs`, `sys.rs`: descriptors, stage, swap, ACLs, flags, creation date, volume capacity | `safe_save` `tests.rs` (`k2_*`, `k7_*`, `k9_*`, `k10_*`, `enc_save_1_*`) |
 | Bound walks | `safe_save/src/within.rs`: `mkdirat`, `symlinkat`, `renameat`, `unlinkat`, listings | `within.rs` `walks_never_follow_links_and_stay_in_their_roots`, `safe_save` tests |
 | Settings door | `safe_save/src/settings.rs`, `settings_checker.rs` | `settings_checker.rs` tests |
-| Plugin processes | `plugin_rpc/src/spawn.rs`, `client.rs`: `posix_spawn`, `waitpid`, `kill`; `tessera/src/plugins/audit.rs` + `audit.c` | `plugin_rpc` `client/tests.rs` (`a_plugin_inherits_only_its_three_pipes`) |
+| Plugin processes | `plugin_rpc/src/spawn.rs`, `client.rs`, `folder.rs`: `posix_spawn`, `waitpid`, `kill`, `acl_set_fd`; `tessera/src/plugins/audit.rs` + `audit.c` | `plugin_rpc` `client/tests.rs` (`a_plugin_inherits_only_its_three_pipes`), `folder::tests::*` |
 | pi | `pi_rpc/src/lib.rs`: extension folder by descriptor, `kill` | `pi_rpc` tests, `tests/isolation.rs` |
 | CLI socket | `tessera_cli/src/lib.rs`: `confstr`, `getpeereid`, `fstatat`, `unlinkat`, `umask` | `tessera_cli` tests (`a_request_round_trips_over_a_0600_socket`, `a_socket_folder_others_can_enter_or_a_linked_one_is_refused`, `a_folder_swapped_in_after_the_check_keeps_its_entry`) |
 | App Intents FFI | `shortcuts_text/src/lib.rs` (C ABI buffers), `tessera/src/shortcuts_host.rs` (callback bridge) | `build.sh` release link, `tools/apple_tests.sh` (`Containing.swift`, `SessionPreview.swift`); `shortcuts_text` FFI has no standalone Rust unit tests yet |

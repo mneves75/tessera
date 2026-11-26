@@ -33,11 +33,19 @@ behaviour a spec chapter cites from Notepad++ v8.9.9, except where a ticket says
   (5 columns) and an updated `SHA256SUMS` line; the crate's `tests/vendored.rs` must pass.
 - The owning spec chapter or ADR gets the new rule in one or two sentences.
 
-## Deferred until validation
+## Resolved from Deferred after Phase 3–5 validation
 
-- Refusing a file link whose target or an ancestor another user owns or can write; refusing by
-  ACL execute bits or a per-file Open With binding (link candidate b).
+- Narrowed `plugin_rpc` Seatbelt `sysctl-read` from unfiltered to an explicit non-process allowlist
+  (closing the sole confirmed finding `plugin_rpc:client:profile-unfiltered-sysctl-read`; same-UID
+  `KERN_PROCARGS2` argv visibility recorded as residual in ADR 0020).
+- Cleared inherited extended ACLs on the plugin private store and copied entries in
+  `plugin_rpc::folder` (`store_dir` and `copy_tree`).
+- Added ACL-aware `access(X_OK)` execute checking to `links::checked_file_target` alongside mode bits.
+
+## Remaining Deferred / Accepted
+
+- Refusing a file link by shared-folder ownership or per-file Open With binding (would change
+  documented link behavior for files the user intentionally opens under O3).
 - Restricting the Run dialog's bare-name lookup in the document folder (ADR 0019 behaviour).
-- Filtering the plugin profile's `sysctl-read` (the environment-leak half is refuted locally;
-  process enumeration remains) and plugin-store ACL rechecks.
-- build.sh refusing a shared or `noowners` build root (the owner builds on such a volume).
+- build.sh refusing a shared or `noowners` build root (the owner intentionally builds with
+  `CARGO_TARGET_DIR` on an external `noowners` volume).

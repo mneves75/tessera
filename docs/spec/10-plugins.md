@@ -74,7 +74,8 @@ Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_p
   `/private/etc`, `/dev/null`, `/dev/random`, `/dev/urandom`, the root folder itself (dyld),
   `/private/var/select/sh` (`/bin/sh`), the plugin's private copy and `plugins/Config` (a
   `Config` that is a link is refused); programs start only from the system roots and the copy,
-  and inherit the profile; writes only to `/dev/null`; no network; no Mach services. Without
+  and inherit the profile; writes only to `/dev/null`; `sysctl-read` is restricted to an explicit
+  non-process allowlist (excluding `kern.proc*`); no network; no Mach services. Without
   `sandbox-exec` nothing starts.
 - Started with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`: its three pipes are its only
   descriptors; default signal handling, empty signal mask.
@@ -187,7 +188,10 @@ unless the user approves that one action. ADR 0020's authority table is normativ
 - `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
   to 64 allowed characters, only as detail): *Allow once* (this open; the run gets the document
   it reaches, even one another run opened), *Allow for this session* (this path, this run) or
-  *Deny*. An answer given after the asking run stopped opens nothing. The resolved path is
+  *Deny*. While its prompt is open, pending requests from the same run are refused before
+  any path lookup. Deny is first for Return, and Cancel gives the same refusal for Escape
+  (Zed v1.28.1, `crates/gpui_macos/src/window.rs:1733–1779`). An answer given after the asking
+  run stopped opens nothing. The resolved path is
   shown as the link prompt shows a link (CFG-DEV-8, `links::shown`): printable ASCII as it is,
   every other character percent-encoded byte by byte, a line saying the path holds hidden
   characters when any was encoded, and past 300 characters its first 200 and last 80 with the
