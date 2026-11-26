@@ -1,6 +1,6 @@
 # AI proposals show hidden characters
 
-Status: open
+Status: resolved
 Type: security fix
 Owner: executor
 
@@ -17,3 +17,12 @@ The text applied is unchanged (the real proposal), and only display changes. Giv
 stable id assigned when it arrives; Apply and Reject carry the id and do nothing when no proposal
 has it. Tests: the display helper (it scans characters by category, so measure it with cccc) and
 one Apply-after-removal test if the panel has a test harness.
+
+## Answer
+
+Added `proposal_snippet` in `crates/tessera/src/ai_panel.rs` to display Unicode `Cf`, line/paragraph separators, and control characters (other than `
+`/`	`) as `<U+XXXX>` with a warning banner while preserving the real proposal bytes for Apply. Replaced list-index proposal actions with monotonic proposal IDs. Updated ADR 0021.
+
+Verified on host:
+- `cargo test --locked --offline -p tessera -- ai_panel::` (passed, including `proposal_snippets_expose_hidden_characters_without_splitting_tokens` and `a_stale_proposal_action_cannot_apply_the_next_proposal`)
+- `cargo clippy --locked --offline -p tessera --all-targets -- -D warnings` passed
