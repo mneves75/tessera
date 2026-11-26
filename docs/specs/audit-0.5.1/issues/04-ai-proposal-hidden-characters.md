@@ -20,8 +20,7 @@ one Apply-after-removal test if the panel has a test harness.
 
 ## Answer
 
-Added `proposal_snippet` in `crates/tessera/src/ai_panel.rs` to display Unicode `Cf`, line/paragraph separators, and control characters (other than `
-`/`	`) as `<U+XXXX>` with a warning banner while preserving the real proposal bytes for Apply. Replaced list-index proposal actions with monotonic proposal IDs. Updated ADR 0021.
+Added `proposal_snippet` in `crates/tessera/src/ai_panel.rs` to display Unicode `Cf`, line/paragraph separators, and control characters (other than `\n`/`\t`) as `<U+XXXX>` with a warning banner while preserving the real proposal bytes for Apply. Replaced list-index proposal actions with monotonic proposal IDs. Updated ADR 0021.
 
 Verified on host:
 - `cargo test --locked --offline -p tessera -- ai_panel::` (passed, including `proposal_snippets_expose_hidden_characters_without_splitting_tokens` and `a_stale_proposal_action_cannot_apply_the_next_proposal`)

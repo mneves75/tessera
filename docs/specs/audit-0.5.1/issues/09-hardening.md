@@ -22,8 +22,7 @@ small and say why.
 
 ## Answer
 
-1. Escaped CLI diagnostics and list names via `escape_list_name` and interactive terminal `text` output via `escape_terminal_text` (preserving `
-`/`	` while escaping C0/DEL/C1/bidi/format controls) in `crates/tessera_cli/src/{lib,main}.rs`; added `crates/tessera_cli/tests/terminal_output.rs`.
+1. Escaped CLI diagnostics and list names via `escape_list_name` and interactive terminal `text` output via `escape_terminal_text` (preserving `\n`/`\t` while escaping C0/DEL/C1/bidi/format controls) in `crates/tessera_cli/src/{lib,main}.rs`; added `crates/tessera_cli/tests/terminal_output.rs`.
 2. Switched `crates/tessera/src/user_shortcuts.rs` HMAC comparison to constant-time `subtle::ConstantTimeEq::ct_eq`.
 3. Routed `crates/tessera/src/fs.rs::copy_file` source reads through `read_bound_at_most(&source, FILE_SIZE_MAX)`.
 4. Replaced quadratic entity replacement in `apple/QuickLook/SessionPreview.swift::decodeXmlEntities` with a single-pass UTF-8 byte scan (no double-decoding).
