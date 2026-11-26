@@ -670,8 +670,13 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   enters every entry with `FILE_ATTRIBUTE_DIRECTORY`, junctions and folder links included
   (`Notepad_plus.cpp:1957-1972`), except a link to a folder already being walked (the chosen
   folder or one between it and the link), which Notepad++ would walk until the path is too
-  long (an exception). A link to a file is read, so Find in Files searches its target. The
-  chosen folder is opened once (`safe_save::Folder::open`, `O_DIRECTORY`, links in the path the
+  long (an exception). A link to a file is read, so Find in Files searches its target.
+  Find in Files (`FindReplaceDlg.cpp:2386–2414, 3975–3990`; `Notepad_plus.cpp:2266–2273`)
+  visits each folder identity (device and inode) once, including aliases.
+  Unlike 64-bit Notepad++ (which streams search input and applies the 2 GiB size check only to
+  32-bit builds, `ScintillaComponent/Buffer.cpp:2376–2412`), Tessera skips files above its
+  unapproved document-open limit and counts them with the other unreadable files in the total.
+  The chosen folder is opened once (`safe_save::Folder::open`, `O_DIRECTORY`, links in the path the
   user gave followed and the path canonicalized by that one open), and the walk goes down from
   that descriptor, one `openat(O_DIRECTORY|O_NOFOLLOW)` per folder; a link to a folder is
   opened through and marked linked. Each file is read from its folder's descriptor

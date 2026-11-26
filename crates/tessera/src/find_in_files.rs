@@ -63,7 +63,9 @@ impl Files {
     /// the command line opens these (`doOpen`, `NppIO.cpp:513-531`; CLI-APP-1).
     pub(crate) fn paths(self) -> Vec<PathBuf> {
         let mut found = Vec::new();
-        self.each(&mut |_, _| {}, &mut |listed, _| found.push(listed.path));
+        self.each(false, &mut |_, _| {}, &mut |listed, _| {
+            found.push(listed.path)
+        });
         found
     }
 
@@ -79,13 +81,19 @@ impl Files {
     /// A list's file is read from its folder, opened by its path (links in it followed, as the
     /// Find in Files folder is), by its name there; a file whose folder does not open is left
     /// out.
-    fn each(self, at: &mut dyn FnMut(&Path, Moment), file: &mut dyn FnMut(Listed, &mut Hook<'_>)) {
+    fn each(
+        self,
+        visit_once: bool,
+        at: &mut dyn FnMut(&Path, Moment),
+        file: &mut dyn FnMut(Listed, &mut Hook<'_>),
+    ) {
         match self {
             Files::Walk { root, scope } => {
                 let mut walker = Walker {
                     shown: root.path().to_path_buf(),
                     folder: &scope.folder,
                     folders: HashMap::from([(String::new(), root)]),
+                    visited: visit_once.then(HashSet::new),
                     at,
                     file,
                 };
@@ -122,6 +130,7 @@ struct Walker<'a> {
     /// The searched folder as the user gave it, for the names the results show.
     folder: &'a Path,
     folders: HashMap<String, Arc<Folder>>,
+    visited: Option<HashSet<NodeIdentity>>,
     at: &'a mut dyn FnMut(&Path, Moment),
     file: &'a mut dyn FnMut(Listed, &mut Hook<'_>),
 }
@@ -134,6 +143,13 @@ impl filters::Visitor for Walker<'_> {
         (self.at)(&path, Moment::Listing);
         let entries = match opened(&mut self.folders, relative) {
             Some(folder) => {
+                if self
+                    .visited
+                    .as_mut()
+                    .is_some_and(|visited| !visited.insert(folder.identity()))
+                {
+                    return Vec::new();
+                }
                 list(&self.folders, relative, &folder).map_err(|error| error.to_string())
             }
             None => Err("it does not open".to_owned()),
@@ -401,7 +417,7 @@ pub(crate) fn find_in_files(
             let mut in_buffers = HashMap::new();
             let mut searched = 0;
             let mut found: Vec<(PathBuf, Source)> = Vec::new();
-            files.each(&mut |_, _| {}, &mut |listed, _| {
+            files.each(true, &mut |_, _| {}, &mut |listed, _| {
                 searched += 1;
                 if let Some(file) = listed.file() {
                     if is_regex && regex_open_ids.contains(&file) {
@@ -425,7 +441,7 @@ pub(crate) fn find_in_files(
                 // here writes.
                 let result = listed
                     .folder
-                    .read_followed(&listed.name)
+                    .read_followed_at_most(&listed.name, crate::fs::HUGE_UNAPPROVED_LIMIT)
                     .ok()
                     .and_then(|(bytes, _)| files::search(&bytes, &load, &query, &options));
                 if let Some(result) = result {
@@ -482,7 +498,12 @@ pub(crate) fn find_in_files(
                             } else {
                                 // Editor was rebound (e.g. Save As) or closed during traversal:
                                 // fall back to searching the walked file on disk.
-                                match safe_save::read_bound(&path).ok().and_then(|(bytes, _)| {
+                                match safe_save::read_bound_at_most(
+                                    &path,
+                                    crate::fs::HUGE_UNAPPROVED_LIMIT,
+                                )
+                                .ok()
+                                .and_then(|(bytes, _)| {
                                     files::search(&bytes, &load, &query, &options)
                                 }) {
                                     Some(Ok(found)) => {
@@ -990,7 +1011,7 @@ fn replace_on_disk(
     let mut done = OnDisk::default();
     let mut hits = Vec::new();
     let mut failed = None;
-    files.each(at, &mut |listed, at| {
+    files.each(false, at, &mut |listed, at| {
         if failed.is_some() {
             return;
         }
@@ -1494,6 +1515,8 @@ mod tests {
             |root| {
                 std::os::unix::fs::symlink(&outside_root, root.join("out")).expect("link");
                 std::os::unix::fs::symlink(root, root.join("same")).expect("link");
+                std::os::unix::fs::symlink(&outside_root, root.join("second-branch"))
+                    .expect("link");
                 std::os::unix::fs::symlink(outside_root.join("c.txt"), root.join("l.txt"))
                     .expect("link");
             },
@@ -1817,7 +1840,7 @@ mod tests {
         let mut seen: Vec<std::sync::Weak<safe_save::Folder>> = Vec::new();
         super::Files::of(walk_scope(&root))
             .expect("the folder opens")
-            .each(&mut |_, _| {}, &mut |listed, _| {
+            .each(true, &mut |_, _| {}, &mut |listed, _| {
                 assert!(
                     seen.iter().all(|folder| folder.upgrade().is_none()),
                     "a folder before {:?} is still open",
@@ -1843,7 +1866,9 @@ mod tests {
         let mut found = Vec::new();
         super::Files::of(walk_scope(&root))
             .expect("the folder opens")
-            .each(&mut |_, _| {}, &mut |listed, _| found.push(listed.path));
+            .each(true, &mut |_, _| {}, &mut |listed, _| {
+                found.push(listed.path)
+            });
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
         assert_eq!(found, [root.join("a/x.txt"), root.join("c/x.txt")]);
     }

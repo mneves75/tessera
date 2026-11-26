@@ -538,19 +538,29 @@ impl Folder {
     /// Reads the regular file `name` here, never following a link at it
     /// ([`SaveError::ThroughLink`]), and binds the bytes to this folder and that file.
     pub fn read(&self, name: &OsStr) -> Result<(Vec<u8>, FileBinding), SaveError> {
-        self.read_with(name, libc::O_NOFOLLOW)
+        self.read_with(name, libc::O_NOFOLLOW, u64::MAX)
     }
 
     /// [`Folder::read`], a link at `name` followed: for a search, which never writes. A write
     /// through its binding meets the link and is refused.
     pub fn read_followed(&self, name: &OsStr) -> Result<(Vec<u8>, FileBinding), SaveError> {
-        self.read_with(name, 0)
+        self.read_followed_at_most(name, u64::MAX)
+    }
+
+    /// A followed search read, capped before and during the read.
+    pub fn read_followed_at_most(
+        &self,
+        name: &OsStr,
+        limit: u64,
+    ) -> Result<(Vec<u8>, FileBinding), SaveError> {
+        self.read_with(name, 0, limit)
     }
 
     fn read_with(
         &self,
         name: &OsStr,
         nofollow: c_int,
+        limit: u64,
     ) -> Result<(Vec<u8>, FileBinding), SaveError> {
         let path = self.path.join(name);
         let failure = |code| {
@@ -568,7 +578,7 @@ impl Folder {
             &path,
             folder,
             nofollow,
-            u64::MAX,
+            limit,
             failure,
             &mut Seams::default(),
         )

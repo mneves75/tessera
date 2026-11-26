@@ -54,7 +54,7 @@ fn in_save_stage(path: &Path) -> bool {
 /// Zed's `LocalWorktree::load_file` limit (`worktree.rs:1715-1728`).
 const FILE_SIZE_MAX: u64 = 6 * 1024 * 1024 * 1024;
 /// Largest file that does not require Notepad++'s 2 GB confirmation (`Buffer.cpp:2044-2049`).
-const HUGE_UNAPPROVED_LIMIT: u64 = i32::MAX as u64 - (1 << 20);
+pub(crate) const HUGE_UNAPPROVED_LIMIT: u64 = i32::MAX as u64 - (1 << 20);
 /// Maximum bytes copied by FILE-BACKUP-1 before Save.
 const BACKUP_READ_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -1611,7 +1611,8 @@ impl Fs for TesseraFs {
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
         let (source, target) = (source.to_path_buf(), target.to_path_buf());
         self.raw_change(vec![target.clone()], move |roots| {
-            let bytes = std::fs::read(&source)?;
+            let (bytes, _) =
+                read_bound_at_most(&source, FILE_SIZE_MAX).map_err(std::io::Error::other)?;
             safe_save::within::copy_into(
                 roots,
                 &target,

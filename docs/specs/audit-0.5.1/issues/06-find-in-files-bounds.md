@@ -1,6 +1,6 @@
 # Find in Files: visit each folder once, bound each read
 
-Status: open
+Status: resolved
 Type: security fix
 Owner: executor
 
@@ -19,3 +19,12 @@ Notepad++ does with linked folders and large files in Find in Files (`FindReplac
 `.scratch/upstream/npp` in the main checkout) in the search chapter, and say where Tessera
 differs. Tests: the walk (complexity above 5): a symlink loop and a diamond visit each folder
 once.
+
+## Answer
+
+Deduplicated Find in Files folder traversal by opened folder `(dev, ino)` identity (`NodeIdentity`) and bounded followed disk reads and the closed-editor fallback to `HUGE_UNAPPROVED_LIMIT` via `Folder::read_followed_at_most` and `safe_save::read_bound_at_most`. Updated `docs/spec/04-search.md` with Notepad++ v8.9.9 citations.
+
+Verified on host:
+- `cargo test --locked --offline -p safe_save` (all passed)
+- `cargo test --locked --offline -p tessera -- find_in_files::` (all passed, including symlink loop and diamond test)
+- `cargo clippy --locked --offline -p safe_save -p tessera --all-targets -- -D warnings` passed
