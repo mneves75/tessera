@@ -964,6 +964,18 @@ mod tests {
         let dir = plugin(&base, "p", GOOD);
         fs::create_dir(dir.join("lib")).expect("lib");
         fs::write(dir.join("lib").join("helper.sh"), "echo hi\n").expect("helper");
+        // Positive control: verify the parent actually carries the extended ACL.
+        let parent_f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&parent)
+            .expect("open parent");
+        // SAFETY: `parent_f.as_raw_fd()` is a valid open descriptor; returned ACL is freed.
+        let parent_acl = unsafe { acl_get_fd_np(parent_f.as_raw_fd(), ACL_TYPE_EXTENDED) };
+        assert!(!parent_acl.is_null(), "parent should carry the test ACL");
+        // SAFETY: `parent_acl` is non-null and owned by this test.
+        unsafe { acl_free(parent_acl) };
+
         let installed = read_plugin(&dir).expect("valid");
         let store = parent.join("store");
         approve(&installed, &store, &[Path::new("/bin")]).expect("approve");
@@ -982,11 +994,18 @@ mod tests {
                 .expect("open target");
             // SAFETY: `f.as_raw_fd()` is a valid open descriptor; returned ACL (if any) is freed.
             let acl = unsafe { acl_get_fd_np(f.as_raw_fd(), ACL_TYPE_EXTENDED) };
+            let err = io::Error::last_os_error().raw_os_error();
             if !acl.is_null() {
                 // SAFETY: `acl` was returned by `acl_get_fd_np` above.
                 unsafe { acl_free(acl) };
                 panic!("expected no inherited ACL on {}", target.display());
             }
+            assert_eq!(
+                err,
+                Some(libc::ENOENT),
+                "expected ENOENT (no ACL) on {}",
+                target.display()
+            );
         }
     }
 

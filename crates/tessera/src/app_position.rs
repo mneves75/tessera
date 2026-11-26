@@ -140,6 +140,9 @@ fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
 }
 
 fn record(window: &Window, cx: &mut App) {
+    if crate::commands::launch_flags::hidden(cx) {
+        return;
+    }
     let (previous, previous_display) = cx
         .try_global::<Placement>()
         .map_or((None, None), |placement| {
@@ -222,7 +225,7 @@ fn pick_screen_index(position: AppPosition, screens: &[[i32; 4]]) -> Option<usiz
             let area = w * h;
             (area > 0).then_some((index, area))
         })
-        .max_by_key(|&(_, area)| area)
+        .max_by_key(|&(index, area)| (area, std::cmp::Reverse(index)))
         .map(|(index, _)| index)
 }
 

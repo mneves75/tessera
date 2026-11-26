@@ -502,7 +502,12 @@ mod tests {
                     .nth(ix)
                     .expect("a tab")
                     .boxed_clone();
-                let hook = cx.global::<workspace::TabPeek>().0.clone();
+                let Some(hook) = cx
+                    .try_global::<workspace::TabPeek>()
+                    .map(|peek| peek.0.clone())
+                else {
+                    return false;
+                };
                 hook(&*item, window, cx).is_some()
             })
         };
@@ -510,6 +515,8 @@ mod tests {
         prefer("MISC", "docPeekOnTab", "yes", cx);
         assert!(peeked(0, cx), "the inactive tab peeks");
         assert!(!peeked(1, cx), "the active one does not");
+        prefer("MISC", "docPeekOnTab", "no", cx);
+        assert!(!peeked(0, cx), "off again");
     }
 
     /// A live tab hover previews its dirty document in the map without activating it.

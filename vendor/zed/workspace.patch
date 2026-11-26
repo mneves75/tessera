@@ -38,7 +38,7 @@ index 41b3df0..51c48a8 100644
  
      fn replay_pending_serialized_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 diff --git a/src/pane.rs b/src/pane.rs
-index 509a8e8..c05695b 100644
+index 509a8e8..cd8102a 100644
 --- a/src/pane.rs
 +++ b/src/pane.rs
 @@ -408,6 +408,7 @@ pub struct Pane {
@@ -696,7 +696,7 @@ index 509a8e8..c05695b 100644
  
          let should_display_tab_bar = self.should_display_tab_bar.clone();
          let display_tab_bar = should_display_tab_bar(window, cx);
-+        if !display_tab_bar {
++        if !display_tab_bar || !cx.has_global::<TabHoverTracking>() {
 +            self.hovered_tab_id = None;
 +        }
          let Some(project) = self.project.upgrade() else {

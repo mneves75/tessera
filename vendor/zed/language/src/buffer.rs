@@ -1705,6 +1705,7 @@ impl Buffer {
         let prev_version = self.text.version();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
+            let mut cleared = false;
             let result: Result<()> = async {
                 let Some((new_mtime, load_bytes_task, current_encoding)) =
                     this.update(cx, |this, cx| {
@@ -1788,14 +1789,19 @@ impl Buffer {
 
                         this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
                     }
+
+                    this.reload_task.take();
+                    cleared = true;
                 })
             }
             .await;
-            // Tessera: always clear reload_task (including on I/O or binary-file errors) so
-            // `is_reloading()` does not stay stuck true and leak reload claims.
-            let _ = this.update(cx, |this, _| {
-                this.reload_task.take();
-            });
+            // Tessera: also clear reload_task on early-return or error paths (I/O or binary file)
+            // without disturbing a newer reload started during `did_reload`'s event flush.
+            if !cleared {
+                let _ = this.update(cx, |this, _| {
+                    this.reload_task.take();
+                });
+            }
             result
         }));
         rx
