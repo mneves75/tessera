@@ -14,7 +14,9 @@
 //! content rect (`initWithContentRect:`): Tessera opens it [`title_bar`] shorter and writes its
 //! content with the title bar back, so a round trip keeps the numbers.
 
-use gpui::{App, Bounds, Global, Pixels, Window, WindowBounds};
+use std::time::Duration;
+
+use gpui::{App, Bounds, Global, Pixels, Task, Window, WindowBounds};
 use npp_core::app_position::AppPosition;
 use workspace::Workspace;
 
@@ -23,10 +25,19 @@ use crate::preferences::Preferences;
 /// Zed's key for the bounds a window without its own opens at (`workspace::persistence`).
 const DEFAULT_WINDOW_BOUNDS_KEY: &str = "default_window_bounds";
 
-/// The front window's placement as it last stood: its normal frame and whether it was
-/// maximized, kept after the window closes, as `GetWindowPlacement` reads the hidden window's.
+/// How long after the last move or resize Tessera flushes `AppPosition` to `config.xml`, so a
+/// crash or force-quit does not lose the window's location and dimensions.
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// The front window's placement as it last stood: its normal frame, whether it was maximized,
+/// and the display UUID it stood on, kept after the window closes as `GetWindowPlacement` reads
+/// the hidden window's.
 #[derive(Default)]
-struct Placement(Option<AppPosition>);
+struct Placement {
+    position: Option<AppPosition>,
+    display: Option<uuid::Uuid>,
+    save_task: Option<Task<()>>,
+}
 
 impl Global for Placement {}
 
@@ -73,21 +84,43 @@ fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
         })
         .collect();
     let saved = AppPosition::read(&preferences.config);
+    let saved_display = point
+        .is_none()
+        .then(|| crate::tessera_defaults::window_display_uuid(cx))
+        .flatten()
+        .and_then(|uuid| {
+            displays
+                .iter()
+                .position(|display| display.uuid().ok() == Some(uuid))
+        });
     // Notepad_plus_Window.cpp:129-131, 198-199: `-x` and `-y` beat AppPosition: the window at
     // that point with AppPosition's size (`::MoveWindow`), shown normal, never maximized.
-    let position = match point {
-        Some((x, y)) => AppPosition {
-            x,
-            y,
-            maximized: false,
-            ..saved
+    let (position, display) = match (point, saved_display) {
+        (Some((x, y)), _) => {
+            let pos = AppPosition {
+                x,
+                y,
+                maximized: false,
+                ..saved
+            }
+            .fitted(&screens);
+            let display = pick_screen_index(pos, &screens)
+                .and_then(|index| displays.get(index).cloned())
+                .or_else(|| cx.primary_display());
+            (pos, display)
         }
-        .fitted(&screens),
-        None => saved.on_screen(&screens),
+        (None, Some(index)) => (
+            saved.on_screen(&[screens[index]]),
+            displays.get(index).cloned(),
+        ),
+        (None, None) => {
+            let pos = saved.on_screen(&screens);
+            let display = pick_screen_index(pos, &screens)
+                .and_then(|index| displays.get(index).cloned())
+                .or_else(|| cx.primary_display());
+            (pos, display)
+        }
     };
-    let display = pick_screen_index(position, &screens)
-        .and_then(|index| displays.get(index).cloned())
-        .or_else(|| cx.primary_display());
     let uuid = display
         .and_then(|display| display.uuid().ok())
         .unwrap_or_default();
@@ -107,9 +140,11 @@ fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
 }
 
 fn record(window: &Window, cx: &mut App) {
-    let previous = cx
+    let (previous, previous_display) = cx
         .try_global::<Placement>()
-        .and_then(|placement| placement.0);
+        .map_or((None, None), |placement| {
+            (placement.position, placement.display)
+        });
     let (frame, maximized) = match window.window_bounds() {
         WindowBounds::Fullscreen(frame) | WindowBounds::Maximized(frame) => (frame, true),
         WindowBounds::Windowed(frame) if window.is_maximized() => (
@@ -125,13 +160,44 @@ fn record(window: &Window, cx: &mut App) {
             (Bounds::new(frame.origin, outer), false)
         }
     };
-    cx.set_global(Placement(Some(AppPosition {
+    let position = AppPosition {
         x: points(frame.origin.x),
         y: points(frame.origin.y),
         width: points(frame.size.width),
         height: points(frame.size.height),
         maximized,
-    })));
+    };
+    let display = window.display(cx).and_then(|screen| screen.uuid().ok());
+    if display != previous_display
+        && let Some(uuid) = display
+    {
+        crate::tessera_defaults::set_window_display_uuid(uuid, cx);
+    }
+    let changed = previous != Some(position);
+    let save_task = if changed
+        && cx
+            .try_global::<crate::themes::Themes>()
+            .and_then(|t| t.root.as_ref())
+            .is_some()
+    {
+        Some(cx.spawn(async move |cx| {
+            cx.background_executor().timer(SAVE_DEBOUNCE).await;
+            cx.update(|cx| {
+                if flush_to_preferences(cx) {
+                    crate::preferences::save(cx);
+                }
+            });
+        }))
+    } else if cx.has_global::<Placement>() {
+        cx.global_mut::<Placement>().save_task.take()
+    } else {
+        None
+    };
+    cx.set_global(Placement {
+        position: Some(position),
+        display,
+        save_task,
+    });
 }
 
 /// A GPUI length as config.xml's whole points: the fraction dropped, a length past the `int`
@@ -210,20 +276,36 @@ fn bounds_of(position: AppPosition) -> Bounds<Pixels> {
     )
 }
 
-/// Before the exit write (`NppBigSwitch.cpp:3019-3021`, `saveGUIParams`): the front window's
-/// placement, when a window stood this run.
-pub(crate) fn before_quit(cx: &mut App) {
+fn flush_to_preferences(cx: &mut App) -> bool {
     let Some(position) = cx
         .try_global::<Placement>()
-        .and_then(|placement| placement.0)
+        .and_then(|placement| placement.position)
     else {
-        return;
+        return false;
     };
     if let Some(preferences) = cx.try_global::<Preferences>()
         && AppPosition::read(&preferences.config) != position
     {
         position.write(&mut cx.global_mut::<Preferences>().config);
+        return true;
     }
+    false
+}
+
+/// Before the exit write (`NppBigSwitch.cpp:3019-3021`, `saveGUIParams`): the front window's
+/// placement, when a window stood this run.
+pub(crate) fn before_quit(cx: &mut App) {
+    let display = if cx.has_global::<Placement>() {
+        let placement = cx.global_mut::<Placement>();
+        placement.save_task.take();
+        placement.display
+    } else {
+        None
+    };
+    if let Some(uuid) = display {
+        crate::tessera_defaults::set_window_display_uuid(uuid, cx);
+    }
+    flush_to_preferences(cx);
 }
 
 #[cfg(test)]
@@ -353,5 +435,44 @@ mod tests {
                 maximized: false,
             }
         );
+    }
+
+    /// Moving or resizing a window persists `AppPosition` to `config.xml` after the debounce
+    /// window without waiting for quit, and `window_options` targets the saved display UUID.
+    #[gpui::test]
+    async fn resize_persists_app_position_after_debounce_and_resolves_display(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        own_store(cx);
+        let settings = tempfile::tempdir().expect("settings");
+        let settings_dir = settings.path().canonicalize().expect("real settings");
+        let root = safe_save::settings::Root::open(&settings_dir).expect("root");
+        let display_uuid = cx.update(|cx| {
+            cx.global_mut::<crate::themes::Themes>().root = Some(root);
+            super::init(None, cx);
+            cx.primary_display().and_then(|d| d.uuid().ok())
+        });
+        if let Some(uuid) = display_uuid {
+            let resolved = cx.update(|cx| crate::window_options(Some(uuid), cx).display_id);
+            assert!(resolved.is_some(), "saved display UUID must resolve");
+        }
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("window");
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        cx.simulate_window_resize(window.into(), size(px(720.), px(540.)));
+        cx.executor()
+            .advance_clock(super::SAVE_DEBOUNCE + std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+
+        let bytes = std::fs::read(settings.path().join("config.xml")).expect("config.xml written");
+        let parsed = npp_core::formats::config::Config::parse(&bytes).expect("valid config.xml");
+        let persisted = AppPosition::read(&parsed);
+        assert_eq!(persisted.width, 720);
+        assert_eq!(persisted.height, 540 + super::title_bar());
     }
 }

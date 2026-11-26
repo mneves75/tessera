@@ -99,6 +99,7 @@ pub(crate) const RESCUED_DOCUMENTS_DAYS: RetentionSetting = RetentionSetting {
 struct TestDefaults {
     flags: std::collections::HashMap<&'static str, bool>,
     durations: std::collections::HashMap<&'static str, u32>,
+    window_display: Option<uuid::Uuid>,
 }
 
 #[cfg(test)]
@@ -189,4 +190,45 @@ impl RetentionSetting {
                 .insert(self.key, days);
         }
     }
+}
+
+#[cfg(not(test))]
+const WINDOW_DISPLAY_UUID_KEY: &str = "windowDisplayUuid";
+
+/// The UUID of the display the front window last stood on (VIEW-POS-1 macOS multi-monitor support;
+/// kept in `UserDefaults` so Notepad++'s `config.xml` schema stays unchanged).
+#[cfg(not(test))]
+pub(crate) fn window_display_uuid(_: &App) -> Option<uuid::Uuid> {
+    use objc2_foundation::{NSString, NSUserDefaults};
+
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let value = defaults.stringForKey(&NSString::from_str(WINDOW_DISPLAY_UUID_KEY))?;
+    uuid::Uuid::parse_str(&value.to_string()).ok()
+}
+
+#[cfg(test)]
+pub(crate) fn window_display_uuid(cx: &App) -> Option<uuid::Uuid> {
+    cx.try_global::<TestDefaults>()
+        .and_then(|defaults| defaults.window_display)
+}
+
+#[cfg(not(test))]
+pub(crate) fn set_window_display_uuid(uuid: uuid::Uuid, _: &mut App) {
+    use objc2_foundation::{NSString, NSUserDefaults};
+
+    // SAFETY: `NSUserDefaults::setObject_forKey` accepts any property-list `NSString`.
+    unsafe {
+        NSUserDefaults::standardUserDefaults().setObject_forKey(
+            Some(&*NSString::from_str(&uuid.to_string())),
+            &NSString::from_str(WINDOW_DISPLAY_UUID_KEY),
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_window_display_uuid(uuid: uuid::Uuid, cx: &mut App) {
+    if !cx.has_global::<TestDefaults>() {
+        cx.set_global(TestDefaults::default());
+    }
+    cx.global_mut::<TestDefaults>().window_display = Some(uuid);
 }
