@@ -2,13 +2,13 @@
 //! `bwrap` argv on Linux. Design and the per-agent tables come from spike S2
 //! (`docs/specs/agentnotes/spikes/S2.md`, "Findings that change the design").
 //!
-//! The agent runs on the user's real config folder, because that is how it is
-//! authenticated. The top of that folder is read-only; writes reach only the agent's
-//! state paths, and a fixed list of names stays denied even inside those.
+//! The agent never runs on the user's own config folder: host sessions load files
+//! from it (shell snapshots, memory) outside any sandbox. Each agent gets an
+//! [`AgentHome`] that the app owns, with its own sign-in. Before every run the home is
+//! locked and wiped down to the login and plain session transcripts.
 //!
-//! All paths in a [`SandboxSpec`] must be absolute and canonical (no symlinked
-//! components): macOS matches rules against resolved paths, so a non-canonical path
-//! only fails closed, but it will not grant what the caller meant.
+//! All paths in a [`SandboxSpec`] must be absolute and canonical; [`SandboxSpec::validate`]
+//! refuses anything else.
 
 use std::ffi::OsString;
 use std::fs;
@@ -23,10 +23,10 @@ pub enum AgentId {
     Pi,
 }
 
-/// A write grant inside the agent's config folder, relative to it.
+/// A path inside the agent's config folder, relative to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatePath {
-    /// A directory, writable with everything below it.
+    /// A directory, with everything below it.
     Dir(&'static str),
     /// One file (state or credential).
     File(&'static str),
@@ -34,19 +34,38 @@ pub enum StatePath {
     Glob(&'static str),
 }
 
+/// How the app runs an agent's own sign-in, outside the sandbox: a browser login
+/// needs LaunchServices, which the profile denies.
+#[derive(Debug)]
+pub struct Login {
+    pub sign_in: &'static [&'static str],
+    pub status: &'static [&'static str],
+}
+
 /// What an agent may touch in its config folder.
 #[derive(Debug)]
 pub struct AgentConfig {
     pub agent: AgentId,
-    /// The folder's default name under home. Used to refuse links into another
-    /// agent's config (also its `<name>-*` variants).
-    pub default_dir: &'static str,
+    /// The home's folder name under the agents root.
+    pub name: &'static str,
+    /// The variable that points the agent at its home.
+    pub config_env: &'static str,
+    /// The config folder below the home; empty when the variable names it directly.
+    pub config_subdir: &'static str,
+    /// Writable during a run.
     pub state_writes: &'static [StatePath],
-    /// Fixed top-level names whose link targets may be granted read. The folder
-    /// is never listed for links.
-    pub link_names: &'static [&'static str],
+    /// Kept between runs; everything else in the config folder is wiped first.
+    pub persist: &'static [StatePath],
     /// Reads `~/Library/Keychains` on macOS: Claude keeps its login in the Keychain.
     pub keychain_read: bool,
+    /// Variables set to the run's temp folder: Claude ignores `TMPDIR` for its own
+    /// `/tmp/claude-<uid>` folder unless `CLAUDE_CODE_TMPDIR` names one.
+    pub tmp_env: &'static [&'static str],
+    /// Admin policy the agent must still read on macOS (outside `/private/etc`, which
+    /// is readable already); a run that cannot read it runs without the policy.
+    pub policy_reads: &'static [&'static str],
+    /// `None` until a non-interactive sign-in is known; such an agent stays parked.
+    pub login: Option<Login>,
 }
 
 use StatePath::{Dir, File, Glob};
@@ -55,7 +74,9 @@ use StatePath::{Dir, File, Glob};
 pub static AGENT_CONFIGS: [AgentConfig; 4] = [
     AgentConfig {
         agent: AgentId::Claude,
-        default_dir: ".claude",
+        name: "claude",
+        config_env: "CLAUDE_CONFIG_DIR",
+        config_subdir: "",
         state_writes: &[
             Dir("projects"),
             Dir("sessions"),
@@ -67,12 +88,21 @@ pub static AGENT_CONFIGS: [AgentConfig; 4] = [
             Dir("statsig"),
             File(".credentials.json"),
         ],
-        link_names: &["settings.json"],
+        // `.claude.json` is written by the sign-in and denied during runs.
+        persist: &[File(".credentials.json"), File(".claude.json")],
         keychain_read: true,
+        tmp_env: &["TMPDIR", "CLAUDE_CODE_TMPDIR"],
+        policy_reads: &["/Library/Application Support/ClaudeCode"],
+        login: Some(Login {
+            sign_in: &["auth", "login"],
+            status: &["auth", "status"],
+        }),
     },
     AgentConfig {
         agent: AgentId::Codex,
-        default_dir: ".codex",
+        name: "codex",
+        config_env: "CODEX_HOME",
+        config_subdir: "",
         state_writes: &[
             Dir("sessions"),
             Dir("log"),
@@ -86,12 +116,21 @@ pub static AGENT_CONFIGS: [AgentConfig; 4] = [
             Glob("state_*.sqlite*"),
             File("auth.json"),
         ],
-        link_names: &["config.toml", "agents"],
+        persist: &[File("auth.json"), File("installation_id"), Dir("sessions")],
         keychain_read: false,
+        tmp_env: &["TMPDIR"],
+        policy_reads: &[],
+        login: Some(Login {
+            sign_in: &["login"],
+            status: &["login", "status"],
+        }),
     },
     AgentConfig {
         agent: AgentId::Gemini,
-        default_dir: ".gemini",
+        name: "gemini",
+        // Gemini has no config-folder variable; it reads `~/.gemini`.
+        config_env: "HOME",
+        config_subdir: ".gemini",
         state_writes: &[
             File("installation_id"),
             File("projects.json"),
@@ -99,20 +138,29 @@ pub static AGENT_CONFIGS: [AgentConfig; 4] = [
             Dir("history"),
             File("oauth_creds.json"),
         ],
-        link_names: &[],
+        persist: &[File("oauth_creds.json"), File("installation_id")],
         keychain_read: false,
+        tmp_env: &["TMPDIR"],
+        policy_reads: &[],
+        login: None,
     },
     AgentConfig {
         agent: AgentId::Pi,
-        default_dir: ".pi",
+        name: "pi",
+        config_env: "PI_CODING_AGENT_DIR",
+        config_subdir: "",
         state_writes: &[Dir("sessions"), File("auth.json")],
-        link_names: &[],
+        persist: &[File("auth.json"), Dir("sessions")],
         keychain_read: false,
+        tmp_env: &["TMPDIR"],
+        policy_reads: &[],
+        login: None,
     },
 ];
 
 /// Names always denied for writing anywhere under the config folder, even inside a
-/// state path (`*` globs; a match also covers everything below it).
+/// state path (`*` globs; a match also covers everything below it). A run must not
+/// give itself hooks, plugins or MCP servers.
 pub const DENY_WRITES: &[&str] = &[
     "settings*.json",
     "hooks*",
@@ -126,28 +174,150 @@ pub const DENY_WRITES: &[&str] = &[
     ".claude.json",
 ];
 
-/// Names masked from reading: the user's standing instructions must not ride along.
-pub const MASKED_READS: &[&str] = &["AGENTS.md", "CLAUDE.md"];
-
-/// Home folders a link target may never point into.
-const SENSITIVE_HOME_DIRS: &[&str] = &[
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".config",
-    "Library",
-    "Documents",
-    "Desktop",
-];
-
 impl AgentId {
     pub fn config(self) -> &'static AgentConfig {
         &AGENT_CONFIGS[self as usize]
     }
 }
 
+/// Where the app keeps its agent homes: Application Support on macOS, the XDG data
+/// folder on Linux. A relative `XDG_DATA_HOME` is ignored, as the spec says.
+pub fn agents_root(home: &Path, xdg_data_home: Option<&Path>, app: &str) -> PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        xdg_data_home
+            .filter(|p| p.is_absolute())
+            .map_or_else(|| home.join(".local/share"), Path::to_path_buf)
+    };
+    base.join(app).join("agents")
+}
+
+/// One agent's home, owned by the app: `<agents root>/<name>/home`, plus a lock
+/// file beside it. The path must stay fixed, because Claude keys its Keychain login
+/// to its config folder's path.
+#[derive(Debug, Clone)]
+pub struct AgentHome {
+    pub agent: AgentId,
+    root: PathBuf,
+}
+
+/// Held for the whole run; a second run of the same agent waits for it.
+#[derive(Debug)]
+pub struct HomeLock {
+    _file: fs::File,
+}
+
+impl AgentHome {
+    pub fn new(agents_root: &Path, agent: AgentId) -> Self {
+        Self {
+            agent,
+            root: agents_root.join(agent.config().name),
+        }
+    }
+
+    /// The folder the agent's variable points at.
+    pub fn env_dir(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    pub fn config_dir(&self) -> PathBuf {
+        let sub = self.agent.config().config_subdir;
+        if sub.is_empty() {
+            self.env_dir()
+        } else {
+            self.env_dir().join(sub)
+        }
+    }
+
+    /// The variable and value to add to the agent's environment, for runs and for
+    /// the sign-in alike.
+    pub fn env(&self) -> (&'static str, PathBuf) {
+        (self.agent.config().config_env, self.env_dir())
+    }
+
+    /// The variables a run adds to the agent's environment: its home, and its temp
+    /// folder set to `run_tmp`.
+    pub fn run_env(&self, run_tmp: &Path) -> Vec<(&'static str, PathBuf)> {
+        let mut env = vec![self.env()];
+        env.extend(
+            self.agent
+                .config()
+                .tmp_env
+                .iter()
+                .map(|&var| (var, run_tmp.to_path_buf())),
+        );
+        env
+    }
+
+    /// Locks the home, then wipes the config folder down to the agent's `persist`
+    /// entries and creates its state directories. A persisted name holding the wrong
+    /// kind of entry (a link, a folder for a file) is removed too. Fails with
+    /// [`SandboxError::Busy`] while another run holds the lock.
+    pub fn prepare(&self) -> Result<HomeLock, SandboxError> {
+        let config_dir = self.config_dir();
+        fs::create_dir_all(&config_dir).map_err(io_err(&config_dir))?;
+        let lock_path = self.root.join("lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(io_err(&lock_path))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(SandboxError::Busy { agent: self.agent });
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(io_err(&lock_path)(e)),
+        }
+        let real_dir = fs::symlink_metadata(&config_dir)
+            .map_err(io_err(&config_dir))?
+            .file_type()
+            .is_dir();
+        if !real_dir {
+            return Err(SandboxError::Io {
+                path: config_dir,
+                source: io::Error::other("not a real directory"),
+            });
+        }
+        let config = self.agent.config();
+        for entry in fs::read_dir(&config_dir).map_err(io_err(&config_dir))? {
+            let entry = entry.map_err(io_err(&config_dir))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(io_err(&path))?;
+            let keep = entry.file_name().to_str().is_some_and(|name| {
+                config.persist.iter().any(|p| match *p {
+                    File(n) => n == name && kind.is_file(),
+                    Dir(n) => n == name && kind.is_dir(),
+                    Glob(g) => glob_match(g, name) && kind.is_file(),
+                })
+            });
+            if keep {
+                continue;
+            }
+            let removed = if kind.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            removed.map_err(io_err(&path))?;
+        }
+        for state in config.state_writes {
+            if let Dir(name) = state {
+                let path = config_dir.join(name);
+                if !is_real(&path, true) {
+                    fs::create_dir(&path).map_err(io_err(&path))?;
+                }
+            }
+        }
+        Ok(HomeLock { _file: file })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SandboxSpec {
+    /// The user's real home: masked on Linux, and the base of the Keychain path.
     pub home: PathBuf,
     pub snapshot: PathBuf,
     /// Read-write in Editar, read-only in Perguntar.
@@ -156,9 +326,8 @@ pub struct SandboxSpec {
     pub agent_dir: PathBuf,
     pub node_dir: PathBuf,
     pub agent: AgentId,
+    /// [`AgentHome::config_dir`], prepared for this run.
     pub config_dir: PathBuf,
-    /// The only roots a config link target may resolve under. Home is not implied.
-    pub link_allow_roots: Vec<PathBuf>,
     pub extra_read: Vec<PathBuf>,
 }
 
@@ -168,16 +337,17 @@ pub enum SandboxError {
     NotAbsolute { field: &'static str, path: PathBuf },
     #[error("{field} is not UTF-8 or contains a quote, backslash or control character: {path:?}")]
     UnsafeChar { field: &'static str, path: PathBuf },
+    #[error("{field} is not canonical (a link, `..` or another spelling): {path:?}")]
+    NotCanonical { field: &'static str, path: PathBuf },
     #[error("{field} equals or contains the home folder")]
     ContainsHome { field: &'static str },
-    #[error("a link allow root equals or contains the home folder: {path:?}")]
-    AllowRootContainsHome { path: PathBuf },
-    #[error("{field} overlaps the agent config folder")]
-    OverlapsConfig { field: &'static str },
-    #[error("config link {name} points outside every allowed root: {target:?}")]
-    LinkOutsideRoots { name: &'static str, target: PathBuf },
-    #[error("config link {name} points into a protected folder: {target:?}")]
-    LinkSensitive { name: &'static str, target: PathBuf },
+    #[error("{writable} overlaps {other}")]
+    Overlap {
+        writable: &'static str,
+        other: &'static str,
+    },
+    #[error("another {agent:?} run holds its home")]
+    Busy { agent: AgentId },
     #[error("{path:?}: {source}")]
     Io { path: PathBuf, source: io::Error },
 }
@@ -204,35 +374,16 @@ fn check_chars(field: &'static str, path: &Path) -> Result<(), SandboxError> {
     }
 }
 
-/// Path components as compared on this OS: APFS (the macOS default) is
-/// case-insensitive, so `~/.SSH` is `~/.ssh`.
-fn keys(path: &Path) -> Vec<String> {
-    path.components()
-        .map(|c| {
-            let s = c.as_os_str().to_string_lossy();
-            if cfg!(target_os = "macos") {
-                s.to_lowercase()
-            } else {
-                s.into_owned()
-            }
-        })
-        .collect()
-}
-
-/// `child` equals `root` or lies below it.
+/// `child` equals `root` or lies below it. Both are canonical, so their components
+/// carry the on-disk spelling and compare exactly.
 fn is_within(child: &Path, root: &Path) -> bool {
-    keys(child).starts_with(&keys(root))
-}
-
-fn strictly_under(child: &Path, root: &Path) -> bool {
-    let (c, r) = (keys(child), keys(root));
-    c.len() > r.len() && c.starts_with(&r)
+    child.starts_with(root)
 }
 
 impl SandboxSpec {
     /// Checks every path once; the builders call it before anything else.
     pub fn validate(&self) -> Result<(), SandboxError> {
-        let named = [
+        let mut named: Vec<(&'static str, &PathBuf)> = vec![
             ("home", &self.home),
             ("snapshot", &self.snapshot),
             ("run_tmp", &self.run_tmp),
@@ -240,12 +391,8 @@ impl SandboxSpec {
             ("node_dir", &self.node_dir),
             ("config_dir", &self.config_dir),
         ];
-        let lists = self
-            .link_allow_roots
-            .iter()
-            .map(|p| ("link_allow_roots", p))
-            .chain(self.extra_read.iter().map(|p| ("extra_read", p)));
-        for (field, path) in named.into_iter().chain(lists) {
+        named.extend(self.extra_read.iter().map(|p| ("extra_read", p)));
+        for &(field, path) in &named {
             if !path.is_absolute() {
                 return Err(SandboxError::NotAbsolute {
                     field,
@@ -253,123 +400,41 @@ impl SandboxSpec {
                 });
             }
             check_chars(field, path)?;
+            if fs::canonicalize(path).map_err(io_err(path))? != *path {
+                return Err(SandboxError::NotCanonical {
+                    field,
+                    path: path.clone(),
+                });
+            }
         }
-        for (field, path) in [
-            ("snapshot", &self.snapshot),
-            ("run_tmp", &self.run_tmp),
-            ("config_dir", &self.config_dir),
-        ] {
+        let roots = &named[1..];
+        for &(field, path) in roots {
             if is_within(&self.home, path) {
                 return Err(SandboxError::ContainsHome { field });
             }
         }
-        // An allow root as wide as home would let a planted link reach any folder the
-        // sensitive-folder list forgets.
-        if let Some(root) = self
-            .link_allow_roots
-            .iter()
-            .find(|r| is_within(&self.home, r))
-        {
-            return Err(SandboxError::AllowRootContainsHome { path: root.clone() });
-        }
-        // A writable snapshot or temp folder over the config folder would undo the
-        // config write rules.
-        for (field, path) in [("snapshot", &self.snapshot), ("run_tmp", &self.run_tmp)] {
-            if is_within(path, &self.config_dir) || is_within(&self.config_dir, path) {
-                return Err(SandboxError::OverlapsConfig { field });
+        // A writable root that meets any other root would grant writes there, or
+        // let the agent swap what that root shows.
+        let writable = |field: &str| {
+            field == "run_tmp"
+                || field == "config_dir"
+                || (field == "snapshot" && self.snapshot_writable)
+        };
+        for (i, &(wf, w)) in roots.iter().enumerate() {
+            if !writable(wf) {
+                continue;
+            }
+            for (j, &(of, o)) in roots.iter().enumerate() {
+                if i != j && (is_within(w, o) || is_within(o, w)) {
+                    return Err(SandboxError::Overlap {
+                        writable: wf,
+                        other: of,
+                    });
+                }
             }
         }
         Ok(())
     }
-}
-
-/// Resolves the agent's fixed link names in its config folder to the targets that
-/// may be granted read. Absent names, non-links and dangling links are skipped. A
-/// target that is not strictly under a `link_allow_roots` entry, or that lies in a
-/// protected home folder or another agent's config, is an error.
-pub fn resolve_links(spec: &SandboxSpec) -> Result<Vec<PathBuf>, SandboxError> {
-    spec.validate()?;
-    resolve_links_checked(spec)
-}
-
-pub(crate) fn resolve_links_checked(spec: &SandboxSpec) -> Result<Vec<PathBuf>, SandboxError> {
-    let config = spec.agent.config();
-    if config.link_names.is_empty() {
-        return Ok(Vec::new());
-    }
-    let home = fs::canonicalize(&spec.home).unwrap_or_else(|_| spec.home.clone());
-    let mut roots = Vec::new();
-    for root in &spec.link_allow_roots {
-        match fs::canonicalize(root) {
-            Ok(r) => roots.push(r),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(root)(e)),
-        }
-    }
-    let mut targets: Vec<PathBuf> = Vec::new();
-    for &name in config.link_names {
-        let link = spec.config_dir.join(name);
-        match fs::symlink_metadata(&link) {
-            Ok(m) if m.file_type().is_symlink() => {}
-            Ok(_) => continue,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(io_err(&link)(e)),
-        }
-        let target = match fs::canonicalize(&link) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(io_err(&link)(e)),
-        };
-        check_chars("link target", &target)?;
-        if !roots.iter().any(|r| strictly_under(&target, r)) {
-            return Err(SandboxError::LinkOutsideRoots { name, target });
-        }
-        if is_sensitive(&target, &home, spec.agent) {
-            return Err(SandboxError::LinkSensitive { name, target });
-        }
-        if !targets.contains(&target) {
-            targets.push(target);
-        }
-    }
-    Ok(targets)
-}
-
-fn is_sensitive(target: &Path, home: &Path, agent: AgentId) -> bool {
-    if SENSITIVE_HOME_DIRS
-        .iter()
-        .any(|d| is_within(target, &home.join(d)))
-    {
-        return true;
-    }
-    if !strictly_under(target, home) {
-        return false;
-    }
-    let first = &keys(target)[keys(home).len()];
-    AGENT_CONFIGS.iter().filter(|c| c.agent != agent).any(|c| {
-        let dir = keys(Path::new(c.default_dir)).concat();
-        *first == dir || first.starts_with(&format!("{dir}-"))
-    })
-}
-
-/// Creates the agent's missing state directories (only directories, never files),
-/// because bwrap needs an existing source to bind. Call before [`linux_argv`].
-/// Returns the directories it created.
-pub fn ensure_state_dirs(spec: &SandboxSpec) -> Result<Vec<PathBuf>, SandboxError> {
-    spec.validate()?;
-    let mut created = Vec::new();
-    for state in spec.agent.config().state_writes {
-        let Dir(name) = state else { continue };
-        let path = spec.config_dir.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&path).map_err(io_err(&path))?;
-                created.push(path);
-            }
-            Err(e) => return Err(io_err(&path)(e)),
-        }
-    }
-    Ok(created)
 }
 
 // ---- macOS ----
@@ -469,7 +534,6 @@ const MAC_TAIL: &str = "(allow file-ioctl (subpath \"/dev\"))
 /// comes first and every deny last: in SBPL the later rule wins.
 pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
     spec.validate()?;
-    let links = resolve_links_checked(spec)?;
     let cfg = &spec.config_dir;
     let mut p = String::from("(version 1)\n(deny default)\n(allow process-fork)\n");
     p += &format!(
@@ -499,13 +563,8 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
             ),
         );
     }
-    for target in &links {
-        let rule = if target.is_dir() {
-            subpath(target)
-        } else {
-            literal(target)
-        };
-        p += &format!("(allow file-read* {rule})\n");
+    for path in spec.agent.config().policy_reads {
+        p += &format!("(allow file-read* {})\n", subpath(Path::new(path)));
     }
     for path in &spec.extra_read {
         p += &format!("(allow file-read* {})\n", subpath(path));
@@ -522,17 +581,12 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
     }
     p += MAC_TAIL;
     // Denies after every allow.
-    // A hard link reaches a denied file under an allowed name; programs started through
-    // LaunchServices or launchd run outside the sandbox.
+    // The write rules already refuse a hard link whose source the run cannot write
+    // (enforced test: a link to `.claude.json`); this denies links between writable
+    // files too. Programs started through LaunchServices or launchd run outside the
+    // sandbox.
     p += "(deny file-link)\n";
     p += "(deny process-exec (literal \"/usr/bin/open\") (literal \"/bin/launchctl\") (literal \"/usr/bin/osascript\"))\n";
-    let mask_bases = std::iter::once(cfg.as_path())
-        .chain(links.iter().filter(|t| t.is_dir()).map(PathBuf::as_path));
-    for base in mask_bases {
-        for name in MASKED_READS {
-            p += &format!("(deny file-read* {})\n", name_rule(base, name));
-        }
-    }
     for name in DENY_WRITES {
         p += &format!("(deny file-write* {})\n", name_rule(cfg, name));
     }
@@ -570,15 +624,15 @@ fn is_real(path: &Path, want_dir: bool) -> bool {
 /// caller appends the agent command.
 ///
 /// bwrap needs an existing source for every bind, so only state paths present on
-/// disk are bound, and never through a symlink: call [`ensure_state_dirs`] first.
-/// State files (credentials, globbed sqlite files) are bound only when they already
-/// exist; the config top stays read-only, so new top-level files cannot be created.
-/// Unlike macOS, names in [`DENY_WRITES`] are not enforced inside a bound state
-/// directory; only [`MASKED_READS`] at the top of the config folder and of linked
-/// folders are masked.
+/// disk are bound, and never through a symlink: build the argv while holding the
+/// [`HomeLock`] from [`AgentHome::prepare`], so nothing changes the home between the
+/// checks here and bwrap's mounts. State files (credentials, globbed sqlite files)
+/// are bound only when they already exist; the config top stays read-only, so new
+/// top-level files cannot be created. Unlike macOS, names in [`DENY_WRITES`] are not
+/// enforced inside a bound state directory; the next `prepare` wipes what a run left
+/// there, except in persisted folders.
 pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
     spec.validate()?;
-    let links = resolve_links_checked(spec)?;
     let cfg = &spec.config_dir;
     let mut a: Vec<OsString> = Vec::new();
     let mut push = |args: &[&dyn AsRef<std::ffi::OsStr>]| {
@@ -664,41 +718,8 @@ pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
             push(&[&"--bind", &path, &path]);
         }
     }
-    for target in &links {
-        push(&[&"--ro-bind", target, target]);
-    }
     for path in &spec.extra_read {
         push(&[&"--ro-bind", path, path]);
-    }
-    // Masks go after the binds they cover. A masked name that is itself a link is
-    // masked at its target when that target is visible in the sandbox.
-    let visible: Vec<&Path> = std::iter::once(cfg.as_path())
-        .chain(links.iter().map(PathBuf::as_path))
-        .chain(spec.extra_read.iter().map(PathBuf::as_path))
-        .collect();
-    let mut masked: Vec<PathBuf> = Vec::new();
-    for base in std::iter::once(cfg.as_path())
-        .chain(links.iter().filter(|t| t.is_dir()).map(PathBuf::as_path))
-    {
-        for name in MASKED_READS {
-            let path = base.join(name);
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            let real = if meta.file_type().is_symlink() {
-                match fs::canonicalize(&path) {
-                    Ok(t) if visible.iter().any(|v| is_within(&t, v)) => t,
-                    _ => continue,
-                }
-            } else {
-                path
-            };
-            if real.is_file() && !masked.contains(&real) {
-                check_chars("masked path", &real)?;
-                push(&[&"--ro-bind", &"/dev/null", &real]);
-                masked.push(real);
-            }
-        }
     }
     push(&[&"--bind", &spec.run_tmp, &spec.run_tmp]);
     let snap_bind = if spec.snapshot_writable {

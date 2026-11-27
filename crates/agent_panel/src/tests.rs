@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::policy::{Decision, Mode, OptionKind, PermOption, ToolKind, decide, pick_option};
 use crate::sandbox::{
-    AGENT_CONFIGS, AgentId, DENY_WRITES, SandboxError, SandboxSpec, ensure_state_dirs, linux_argv,
-    macos_profile, resolve_links, resolve_links_checked,
+    AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
+    agents_root, linux_argv, macos_profile,
 };
 
 // ---- policy ----
@@ -83,7 +83,9 @@ fn deny_prefers_reject_once_then_reject_always_then_none() {
 
 struct Fixture {
     _tmp: tempfile::TempDir,
+    _lock: HomeLock,
     root: PathBuf,
+    agent_home: AgentHome,
     spec: SandboxSpec,
 }
 
@@ -91,7 +93,8 @@ fn fixture(agent: AgentId, snapshot_writable: bool) -> Fixture {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = fs::canonicalize(tmp.path()).expect("canonical tempdir");
     let home = root.join("home");
-    let config_dir = home.join(agent.config().default_dir);
+    let agent_home = AgentHome::new(&home.join("data/agentnotes/agents"), agent);
+    let lock = agent_home.prepare().expect("prepare home");
     let spec = SandboxSpec {
         snapshot: root.join("run/snapshot"),
         snapshot_writable,
@@ -99,8 +102,7 @@ fn fixture(agent: AgentId, snapshot_writable: bool) -> Fixture {
         agent_dir: root.join("agent"),
         node_dir: root.join("node"),
         agent,
-        config_dir,
-        link_allow_roots: vec![home.join("shared")],
+        config_dir: agent_home.config_dir(),
         extra_read: Vec::new(),
         home,
     };
@@ -109,14 +111,14 @@ fn fixture(agent: AgentId, snapshot_writable: bool) -> Fixture {
         &spec.run_tmp,
         &spec.agent_dir,
         &spec.node_dir,
-        &spec.config_dir,
-        &spec.home.join("shared"),
     ] {
         fs::create_dir_all(dir).expect("create fixture dir");
     }
     Fixture {
         _tmp: tmp,
+        _lock: lock,
         root,
+        agent_home,
         spec,
     }
 }
@@ -170,40 +172,116 @@ fn relative_path_is_refused() {
             ..
         })
     ));
+}
+
+#[test]
+fn any_root_containing_home_is_refused() {
+    for field in ["snapshot", "run_tmp", "agent_dir", "node_dir", "extra_read"] {
+        let mut f = fixture(AgentId::Claude, false);
+        let up = f.root.clone();
+        match field {
+            "snapshot" => f.spec.snapshot = f.spec.home.clone(),
+            "run_tmp" => f.spec.run_tmp = up,
+            "agent_dir" => f.spec.agent_dir = up,
+            "node_dir" => f.spec.node_dir = up,
+            _ => f.spec.extra_read = vec![up],
+        }
+        assert!(
+            matches!(f.spec.validate(), Err(SandboxError::ContainsHome { field: got }) if got == field),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn path_through_a_link_is_refused() {
     let mut f = fixture(AgentId::Claude, false);
-    f.spec.link_allow_roots = vec![PathBuf::from("shared")];
+    let alias = f.root.join("alias");
+    symlink(f.root.join("agent"), &alias).expect("symlink");
+    f.spec.agent_dir = alias;
     assert!(matches!(
         f.spec.validate(),
-        Err(SandboxError::NotAbsolute {
-            field: "link_allow_roots",
+        Err(SandboxError::NotCanonical {
+            field: "agent_dir",
+            ..
+        })
+    ));
+    let mut f = fixture(AgentId::Claude, false);
+    f.spec.node_dir = f.root.join("agent/../node");
+    assert!(matches!(
+        f.spec.validate(),
+        Err(SandboxError::NotCanonical {
+            field: "node_dir",
+            ..
+        })
+    ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn case_variant_spelling_is_refused_on_macos() {
+    let mut f = fixture(AgentId::Claude, false);
+    f.spec.node_dir = f.root.join("NODE");
+    assert!(matches!(
+        f.spec.validate(),
+        Err(SandboxError::NotCanonical {
+            field: "node_dir",
             ..
         })
     ));
 }
 
 #[test]
-fn snapshot_or_run_tmp_containing_home_is_refused() {
+fn missing_path_is_refused() {
     let mut f = fixture(AgentId::Claude, false);
-    f.spec.snapshot = f.spec.home.clone();
-    assert!(matches!(
-        f.spec.validate(),
-        Err(SandboxError::ContainsHome { field: "snapshot" })
-    ));
-    let mut f = fixture(AgentId::Claude, false);
-    f.spec.run_tmp = f.root.clone();
-    assert!(matches!(
-        f.spec.validate(),
-        Err(SandboxError::ContainsHome { field: "run_tmp" })
-    ));
+    f.spec.extra_read = vec![f.root.join("missing")];
+    assert!(matches!(f.spec.validate(), Err(SandboxError::Io { .. })));
 }
 
 #[test]
-fn snapshot_inside_config_dir_is_refused() {
+fn writable_root_overlapping_another_root_is_refused() {
     let mut f = fixture(AgentId::Claude, true);
     f.spec.snapshot = f.spec.config_dir.join("projects");
     assert!(matches!(
         f.spec.validate(),
-        Err(SandboxError::OverlapsConfig { field: "snapshot" })
+        Err(SandboxError::Overlap {
+            writable: "snapshot",
+            other: "config_dir"
+        })
+    ));
+    let mut f = fixture(AgentId::Claude, false);
+    f.spec.run_tmp = f.spec.snapshot.join("tmp");
+    fs::create_dir_all(&f.spec.run_tmp).expect("mkdir");
+    assert!(matches!(
+        f.spec.validate(),
+        Err(SandboxError::Overlap {
+            writable: "run_tmp",
+            other: "snapshot"
+        })
+    ));
+    let mut f = fixture(AgentId::Claude, false);
+    f.spec.extra_read = vec![f.spec.config_dir.clone()];
+    assert!(matches!(
+        f.spec.validate(),
+        Err(SandboxError::Overlap {
+            writable: "config_dir",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn read_only_snapshot_inside_a_read_root_is_allowed() {
+    let mut f = fixture(AgentId::Claude, false);
+    f.spec.extra_read = vec![f.spec.snapshot.clone()];
+    f.spec.validate().expect("read roots may nest");
+    f.spec.snapshot_writable = true;
+    assert!(matches!(
+        f.spec.validate(),
+        Err(SandboxError::Overlap {
+            writable: "snapshot",
+            other: "extra_read"
+        })
     ));
 }
 
@@ -215,147 +293,198 @@ fn valid_fixture_passes() {
         .expect("valid spec");
 }
 
-// ---- links ----
+// ---- agent home ----
 
 #[test]
-fn planted_link_not_in_link_names_is_ignored() {
-    let f = fixture(AgentId::Claude, false);
-    let target = f.spec.home.join("shared/anything");
-    write(&target);
-    symlink(&target, f.spec.config_dir.join("evil")).expect("symlink");
-    symlink(
-        f.spec.home.join("Documents"),
-        f.spec.config_dir.join("docs"),
-    )
-    .expect("symlink");
+fn home_paths_and_env_per_agent() {
+    let root = Path::new("/data/agents");
+    let claude = AgentHome::new(root, AgentId::Claude);
     assert_eq!(
-        resolve_links(&f.spec).expect("resolve"),
-        Vec::<PathBuf>::new()
+        claude.env(),
+        ("CLAUDE_CONFIG_DIR", root.join("claude/home"))
     );
+    assert_eq!(claude.config_dir(), root.join("claude/home"));
+    let codex = AgentHome::new(root, AgentId::Codex);
+    assert_eq!(codex.env(), ("CODEX_HOME", root.join("codex/home")));
+    let gemini = AgentHome::new(root, AgentId::Gemini);
+    assert_eq!(gemini.env(), ("HOME", root.join("gemini/home")));
+    assert_eq!(gemini.config_dir(), root.join("gemini/home/.gemini"));
+    let pi = AgentHome::new(root, AgentId::Pi);
+    assert_eq!(pi.env(), ("PI_CODING_AGENT_DIR", root.join("pi/home")));
 }
 
 #[test]
-fn link_name_under_allow_root_is_granted() {
-    let f = fixture(AgentId::Codex, false);
-    let toml = f.spec.home.join("shared/codex/config.toml");
-    let agents = f.spec.home.join("shared/codex/agents");
-    write(&toml);
-    fs::create_dir_all(&agents).expect("mkdir");
-    symlink(&toml, f.spec.config_dir.join("config.toml")).expect("symlink");
-    symlink(&agents, f.spec.config_dir.join("agents")).expect("symlink");
-    assert_eq!(resolve_links(&f.spec).expect("resolve"), vec![toml, agents]);
-}
-
-#[test]
-fn absent_non_link_and_dangling_names_are_skipped() {
-    let f = fixture(AgentId::Codex, false);
-    write(&f.spec.config_dir.join("config.toml"));
-    symlink(
-        f.spec.home.join("shared/missing"),
-        f.spec.config_dir.join("agents"),
-    )
-    .expect("symlink");
-    assert_eq!(
-        resolve_links(&f.spec).expect("resolve"),
-        Vec::<PathBuf>::new()
-    );
-}
-
-#[test]
-fn link_name_pointing_outside_home_is_refused() {
-    let f = fixture(AgentId::Claude, false);
-    let target = f.root.join("outside/settings.json");
-    write(&target);
-    symlink(&target, f.spec.config_dir.join("settings.json")).expect("symlink");
-    assert!(matches!(
-        resolve_links(&f.spec),
-        Err(SandboxError::LinkOutsideRoots {
-            name: "settings.json",
-            ..
-        })
-    ));
-}
-
-#[test]
-fn link_under_home_but_outside_every_allow_root_is_refused() {
-    let f = fixture(AgentId::Claude, false);
-    let target = f.spec.home.join("notes/settings.json");
-    write(&target);
-    symlink(&target, f.spec.config_dir.join("settings.json")).expect("symlink");
-    assert!(matches!(
-        resolve_links(&f.spec),
-        Err(SandboxError::LinkOutsideRoots { .. })
-    ));
-}
-
-#[test]
-fn link_to_allow_root_itself_is_refused() {
-    let f = fixture(AgentId::Codex, false);
-    symlink(f.spec.home.join("shared"), f.spec.config_dir.join("agents")).expect("symlink");
-    assert!(matches!(
-        resolve_links(&f.spec),
-        Err(SandboxError::LinkOutsideRoots { .. })
-    ));
-}
-
-fn assert_sensitive(rel: &str, agent: AgentId, link_name: &str) {
-    let mut f = fixture(agent, false);
-    // Validation refuses home as a root; past it, the sensitive-folder check still holds.
-    f.spec.link_allow_roots = vec![f.spec.home.clone()];
-    let target = f.spec.home.join(rel);
-    write(&target);
-    symlink(&target, f.spec.config_dir.join(link_name)).expect("symlink");
-    assert!(
-        matches!(
-            resolve_links_checked(&f.spec),
-            Err(SandboxError::LinkSensitive { .. })
-        ),
-        "{rel}"
-    );
-}
-
-#[test]
-fn link_into_ssh_is_refused() {
-    assert_sensitive(".ssh/x", AgentId::Claude, "settings.json");
-}
-
-#[test]
-fn link_into_other_protected_home_dirs_is_refused() {
-    for rel in [
-        ".gnupg/x",
-        ".aws/x",
-        ".config/x",
-        "Library/x",
-        "Documents/x",
-        "Desktop/x",
-    ] {
-        assert_sensitive(rel, AgentId::Claude, "settings.json");
+fn agents_root_is_per_platform() {
+    let home = Path::new("/u");
+    let got = agents_root(home, Some(Path::new("/xdg")), "agentnotes");
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            got,
+            home.join("Library/Application Support/agentnotes/agents")
+        );
+    } else {
+        assert_eq!(got, Path::new("/xdg/agentnotes/agents"));
+        assert_eq!(
+            agents_root(home, Some(Path::new("rel")), "agentnotes"),
+            home.join(".local/share/agentnotes/agents")
+        );
     }
 }
 
 #[test]
-fn link_into_another_agents_config_is_refused() {
-    assert_sensitive(".claude/settings.json", AgentId::Codex, "config.toml");
-    assert_sensitive(".claude-work/settings.json", AgentId::Codex, "config.toml");
-    assert_sensitive(".codex/config.toml", AgentId::Claude, "settings.json");
+fn prepare_keeps_only_the_login_and_transcripts() {
+    let f = fixture(AgentId::Codex, false);
+    let cfg = &f.spec.config_dir;
+    for name in [
+        "auth.json",
+        "installation_id",
+        "sessions/2026/rollout.jsonl",
+        "config.toml",
+        "AGENTS.md",
+        "hooks.json",
+        "memories_1.sqlite",
+        "shell-snapshots/s.sh",
+        "log/codex.log",
+    ] {
+        write(&cfg.join(name));
+    }
+    drop(f._lock);
+    let _lock = f.agent_home.prepare().expect("prepare");
+    let mut left: Vec<String> = fs::read_dir(cfg)
+        .expect("list")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "auth.json",
+            "cache",
+            "installation_id",
+            "log",
+            "mcp-oauth-locks",
+            "sessions"
+        ]
+    );
+    assert!(cfg.join("sessions/2026/rollout.jsonl").is_file());
+    assert_eq!(fs::read_dir(cfg.join("log")).expect("log").count(), 0);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn link_into_ssh_case_variant_is_refused_on_macos() {
-    assert_sensitive(".SSH/x", AgentId::Claude, "settings.json");
-    assert_sensitive("documents/x", AgentId::Claude, "settings.json");
+fn prepare_wipes_claude_memory_and_shell_snapshots() {
+    let f = fixture(AgentId::Claude, false);
+    let cfg = &f.spec.config_dir;
+    write(&cfg.join(".credentials.json"));
+    write(&cfg.join(".claude.json"));
+    write(&cfg.join("projects/-notes/memory/MEMORY.md"));
+    write(&cfg.join("shell-snapshots/snapshot-zsh.sh"));
+    write(&cfg.join("plugins/p/hooks.json"));
+    write(&cfg.join("settings.json"));
+    drop(f._lock);
+    let _lock = f.agent_home.prepare().expect("prepare");
+    assert!(cfg.join(".credentials.json").is_file());
+    assert!(cfg.join(".claude.json").is_file());
+    assert!(!cfg.join("projects/-notes").exists());
+    assert_eq!(
+        fs::read_dir(cfg.join("shell-snapshots"))
+            .expect("dir")
+            .count(),
+        0
+    );
+    assert!(!cfg.join("plugins").exists());
+    assert!(!cfg.join("settings.json").exists());
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn allow_root_matches_case_insensitively_on_macos() {
-    let mut f = fixture(AgentId::Claude, false);
-    f.spec.link_allow_roots = vec![f.spec.home.join("SHARED")];
-    let target = f.spec.home.join("shared/s.json");
-    write(&target);
-    symlink(&target, f.spec.config_dir.join("settings.json")).expect("symlink");
-    assert_eq!(resolve_links(&f.spec).expect("resolve").len(), 1);
+fn prepare_removes_links_and_wrong_kinds_without_following_them() {
+    let f = fixture(AgentId::Codex, false);
+    let cfg = &f.spec.config_dir;
+    let outside = f.root.join("outside");
+    write(&outside.join("keep.txt"));
+    symlink(&outside, cfg.join("sessions-link")).expect("symlink");
+    fs::remove_dir_all(cfg.join("sessions")).expect("rm");
+    symlink(&outside, cfg.join("sessions")).expect("symlink");
+    symlink(outside.join("keep.txt"), cfg.join("auth.json")).expect("symlink");
+    fs::create_dir(cfg.join("installation_id")).expect("mkdir");
+    drop(f._lock);
+    let _lock = f.agent_home.prepare().expect("prepare");
+    assert!(outside.join("keep.txt").is_file(), "link target untouched");
+    for name in ["sessions-link", "auth.json", "installation_id"] {
+        assert!(
+            fs::symlink_metadata(cfg.join(name)).is_err(),
+            "{name} removed"
+        );
+    }
+    let sessions = fs::symlink_metadata(cfg.join("sessions")).expect("sessions");
+    assert!(sessions.file_type().is_dir(), "recreated as a real folder");
+}
+
+#[test]
+fn prepare_refuses_a_linked_config_folder() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = fs::canonicalize(tmp.path()).expect("canonical");
+    let home = AgentHome::new(&root.join("agents"), AgentId::Pi);
+    let elsewhere = root.join("elsewhere");
+    write(&elsewhere.join("keep.txt"));
+    fs::create_dir_all(root.join("agents/pi")).expect("mkdir");
+    symlink(&elsewhere, root.join("agents/pi/home")).expect("symlink");
+    assert!(matches!(home.prepare(), Err(SandboxError::Io { .. })));
+    assert!(elsewhere.join("keep.txt").is_file());
+}
+
+#[test]
+fn second_run_of_the_same_agent_is_busy() {
+    let f = fixture(AgentId::Pi, false);
+    assert!(matches!(
+        f.agent_home.prepare(),
+        Err(SandboxError::Busy { agent: AgentId::Pi })
+    ));
+    drop(f._lock);
+    f.agent_home
+        .prepare()
+        .expect("free after the first run ends");
+}
+
+#[test]
+fn run_env_points_every_agent_at_its_home_and_run_tmp() {
+    for config in &AGENT_CONFIGS {
+        let f = fixture(config.agent, false);
+        let env = f.agent_home.run_env(&f.spec.run_tmp);
+        assert_eq!(env[0], f.agent_home.env(), "{:?}", config.agent);
+        assert!(
+            env.contains(&("TMPDIR", f.spec.run_tmp.clone())),
+            "{:?}",
+            config.agent
+        );
+    }
+    let f = fixture(AgentId::Claude, false);
+    let env = f.agent_home.run_env(&f.spec.run_tmp);
+    assert!(env.contains(&("CLAUDE_CODE_TMPDIR", f.spec.run_tmp.clone())));
+}
+
+#[test]
+fn only_claude_reads_its_managed_settings() {
+    let claude = macos_profile(&fixture(AgentId::Claude, false).spec).expect("profile");
+    assert!(
+        claude.contains("(allow file-read* (subpath \"/Library/Application Support/ClaudeCode\"))")
+    );
+    let codex = macos_profile(&fixture(AgentId::Codex, false).spec).expect("profile");
+    assert!(!codex.contains("ClaudeCode"));
+}
+
+#[test]
+fn only_claude_and_codex_have_a_sign_in() {
+    for config in &AGENT_CONFIGS {
+        let ready = matches!(config.agent, AgentId::Claude | AgentId::Codex);
+        assert_eq!(config.login.is_some(), ready, "{:?}", config.agent);
+        for p in config.persist {
+            assert!(
+                config.state_writes.contains(p) || *p == StatePath::File(".claude.json"),
+                "{:?} persists {p:?} that a run cannot write",
+                config.agent
+            );
+        }
+    }
 }
 
 // ---- macOS profile text ----
@@ -369,21 +498,17 @@ fn profile_puts_every_deny_after_every_allow() {
     let f = fixture(AgentId::Claude, true);
     let profile = macos_profile(&f.spec).expect("profile");
     let last_allow = profile.rfind("(allow ").expect("an allow");
-    for name in DENY_WRITES {
-        let rule = format!(
-            "(deny file-write* {})",
-            crate::sandbox::name_rule(&f.spec.config_dir, name)
-        );
-        let at = profile
-            .find(&rule)
-            .unwrap_or_else(|| panic!("missing {rule}"));
-        assert!(at > last_allow, "{rule} comes before an allow");
-    }
-    for name in ["AGENTS.md", "CLAUDE.md"] {
-        let rule = format!(
-            "(deny file-read* {})",
-            crate::sandbox::name_rule(&f.spec.config_dir, name)
-        );
+    let mut rules: Vec<String> = DENY_WRITES
+        .iter()
+        .map(|name| {
+            format!(
+                "(deny file-write* {})",
+                crate::sandbox::name_rule(&f.spec.config_dir, name)
+            )
+        })
+        .collect();
+    rules.push("(deny file-link)".to_owned());
+    for rule in rules {
         let at = profile
             .find(&rule)
             .unwrap_or_else(|| panic!("missing {rule}"));
@@ -426,23 +551,31 @@ fn profile_never_grants_write_on_config_top() {
 }
 
 #[test]
-fn profile_grants_resolved_links_read() {
-    let f = fixture(AgentId::Claude, false);
-    let target = f.spec.home.join("shared/settings.json");
-    write(&target);
-    symlink(&target, f.spec.config_dir.join("settings.json")).expect("symlink");
-    let profile = macos_profile(&f.spec).expect("profile");
-    assert!(profile.contains(&format!("(allow file-read* (literal {}))", lit(&target))));
-}
-
-#[test]
-fn profile_build_fails_on_refused_link() {
-    let f = fixture(AgentId::Claude, false);
-    let target = f.root.join("outside/s.json");
-    write(&target);
-    symlink(&target, f.spec.config_dir.join("settings.json")).expect("symlink");
-    assert!(macos_profile(&f.spec).is_err());
-    assert!(linux_argv(&f.spec).is_err());
+fn profile_reads_nothing_of_home_but_the_keychain() {
+    for agent in [AgentId::Claude, AgentId::Codex] {
+        let f = fixture(agent, false);
+        let profile = macos_profile(&f.spec).expect("profile");
+        let home = f.spec.home.display().to_string();
+        let mut under_home: Vec<&str> = profile
+            .match_indices(&home)
+            .map(|(i, _)| profile[i..].split('"').next().expect("path"))
+            .filter(|p| !p.starts_with(&f.spec.config_dir.display().to_string()))
+            .collect();
+        under_home.sort_unstable();
+        under_home.dedup();
+        let keychain = [
+            format!("{home}/Library/Keychains"),
+            format!("{home}/Library/Preferences/com.apple.security.plist"),
+        ];
+        if agent == AgentId::Claude {
+            assert_eq!(
+                under_home,
+                keychain.iter().map(String::as_str).collect::<Vec<_>>()
+            );
+        } else {
+            assert!(under_home.is_empty(), "{under_home:?}");
+        }
+    }
 }
 
 #[test]
@@ -493,7 +626,6 @@ fn linux_editar_snapshot_is_writable() {
 #[test]
 fn linux_argv_never_binds_config_dir_writable() {
     let f = fixture(AgentId::Codex, true);
-    ensure_state_dirs(&f.spec).expect("state dirs");
     write(&f.spec.config_dir.join("auth.json"));
     write(&f.spec.config_dir.join("state_5.sqlite"));
     write(&f.spec.config_dir.join("state_5.sqlite-wal"));
@@ -544,49 +676,16 @@ fn linux_argv_starts_with_the_namespace_flags() {
 }
 
 #[test]
-fn linux_masks_instruction_files_and_skips_symlinked_state() {
+fn linux_skips_symlinked_state() {
     let f = fixture(AgentId::Claude, false);
-    write(&f.spec.config_dir.join("AGENTS.md"));
-    write(&f.spec.config_dir.join("CLAUDE.md"));
     let elsewhere = f.root.join("elsewhere");
     fs::create_dir_all(&elsewhere).expect("mkdir");
+    fs::remove_dir(f.spec.config_dir.join("projects")).expect("rm");
     symlink(&elsewhere, f.spec.config_dir.join("projects")).expect("symlink");
     let argv = linux_argv(&f.spec).expect("argv");
-    let ro = binds(&argv, "--ro-bind");
-    for name in ["AGENTS.md", "CLAUDE.md"] {
-        let p = os(&f.spec.config_dir.join(name));
-        assert!(
-            ro.contains(&(OsString::from("/dev/null"), p)),
-            "{name} masked"
-        );
-    }
     let projects = os(&f.spec.config_dir.join("projects"));
     assert!(binds(&argv, "--bind").iter().all(|(s, _)| *s != projects));
-}
-
-#[test]
-fn ensure_state_dirs_creates_only_missing_directories() {
-    let f = fixture(AgentId::Claude, false);
-    fs::create_dir(f.spec.config_dir.join("projects")).expect("mkdir");
-    symlink(f.root.join("elsewhere"), f.spec.config_dir.join("cache")).expect("symlink");
-    let created = ensure_state_dirs(&f.spec).expect("ensure");
-    let names: Vec<_> = created
-        .iter()
-        .map(|p| p.file_name().expect("name").to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "sessions",
-            "session-env",
-            "shell-snapshots",
-            "backups",
-            "todos",
-            "statsig"
-        ]
-    );
-    assert!(!f.spec.config_dir.join(".credentials.json").exists());
-    assert!(!f.root.join("elsewhere").exists(), "never follows a link");
+    assert!(argv.iter().all(|a| *a != os(&elsewhere)));
 }
 
 #[test]
@@ -611,19 +710,4 @@ fn agent_table_is_indexed_by_id() {
         assert_eq!(id.config().agent, id);
     }
     assert_eq!(AGENT_CONFIGS.len(), 4);
-}
-
-#[test]
-fn home_as_link_allow_root_is_refused() {
-    let mut f = fixture(AgentId::Codex, false);
-    f.spec.link_allow_roots = vec![f.spec.home.clone()];
-    assert!(matches!(
-        f.spec.validate(),
-        Err(SandboxError::AllowRootContainsHome { .. })
-    ));
-    f.spec.link_allow_roots = vec![f.root.clone()];
-    assert!(matches!(
-        f.spec.validate(),
-        Err(SandboxError::AllowRootContainsHome { .. })
-    ));
 }

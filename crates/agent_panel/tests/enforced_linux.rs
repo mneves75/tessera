@@ -1,5 +1,6 @@
 //! The argv enforced by the real `bwrap`, against a fake home. Skips when `bwrap` is
-//! not on PATH.
+//! not on PATH. Every refusal runs the same command without bwrap first and requires
+//! it to succeed there, so a refusal always comes from the sandbox.
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsString;
@@ -7,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use agent_panel::sandbox::{AgentId, SandboxSpec, ensure_state_dirs, linux_argv};
+use agent_panel::sandbox::{AgentHome, AgentId, SandboxSpec, agents_root, linux_argv};
 
 fn bwrap_on_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -16,30 +17,49 @@ fn bwrap_on_path() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn run(argv: &[OsString], cmd: &[&str]) -> bool {
-    let (program, args) = argv.split_first().expect("argv");
-    Command::new(program)
-        .args(args)
-        .args(cmd)
+/// `None` runs the command without a sandbox: the control.
+fn ok(argv: Option<&[OsString]>, cmd: &[&str]) -> bool {
+    let mut c = match argv {
+        Some(argv) => {
+            let mut c = Command::new(&argv[0]);
+            c.args(&argv[1..]).args(cmd);
+            c
+        }
+        None => {
+            let mut c = Command::new(cmd[0]);
+            c.args(&cmd[1..]);
+            c
+        }
+    };
+    c.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .expect("run bwrap")
+        .expect("run")
         .success()
 }
 
-fn touch(argv: &[OsString], path: &Path) -> bool {
-    let ok = run(argv, &["/usr/bin/touch", &path.to_string_lossy()]);
-    assert_eq!(
-        ok,
-        path.exists(),
-        "exit status and file state agree for {path:?}"
-    );
-    ok
+fn s(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
-fn cat(argv: &[OsString], path: &Path) -> bool {
-    run(argv, &["/bin/cat", &path.to_string_lossy()])
+fn refused_touch(argv: &[OsString], path: &Path, why: &str) {
+    let cmd = ["/usr/bin/touch", &s(path)];
+    assert!(ok(None, &cmd), "control: {why}");
+    fs::remove_file(path).expect("undo control");
+    assert!(!ok(Some(argv), &cmd), "{why}");
+    assert!(fs::symlink_metadata(path).is_err(), "{why}: left behind");
+}
+
+fn refused_read(argv: &[OsString], path: &Path, why: &str) {
+    let cmd = ["/bin/cat", &s(path)];
+    assert!(ok(None, &cmd), "control: {why}");
+    assert!(!ok(Some(argv), &cmd), "{why}");
+}
+
+fn allowed_touch(argv: &[OsString], path: &Path, why: &str) {
+    assert!(ok(Some(argv), &["/usr/bin/touch", &s(path)]), "{why}");
+    assert!(path.exists(), "{why}");
 }
 
 #[test]
@@ -54,7 +74,9 @@ fn argv_is_enforced_by_bwrap() {
         .expect("tempdir");
     let root = fs::canonicalize(tmp.path()).expect("canonical");
     let home = root.join("home");
-    let cfg = home.join(".claude");
+    let agent_home = AgentHome::new(&agents_root(&home, None, "agentnotes"), AgentId::Claude);
+    let _lock = agent_home.prepare().expect("prepare");
+    let cfg = agent_home.config_dir();
     let spec = SandboxSpec {
         snapshot: root.join("run/snapshot"),
         snapshot_writable: false,
@@ -63,7 +85,6 @@ fn argv_is_enforced_by_bwrap() {
         node_dir: root.join("node"),
         agent: AgentId::Claude,
         config_dir: cfg.clone(),
-        link_allow_roots: Vec::new(),
         extra_read: Vec::new(),
         home: home.clone(),
     };
@@ -72,16 +93,20 @@ fn argv_is_enforced_by_bwrap() {
         &spec.run_tmp,
         &spec.agent_dir,
         &spec.node_dir,
-        &cfg,
-        &home.join("outside"),
     ] {
         fs::create_dir_all(dir).expect("mkdir");
     }
-    fs::write(cfg.join("settings.json"), "{}").expect("write");
-    fs::write(cfg.join("AGENTS.md"), "instructions").expect("write");
+    for (path, text) in [
+        (".claude/settings.json", "{}"),
+        (".claude/CLAUDE.md", "instructions"),
+        ("outside/canary.txt", "CANARY"),
+    ] {
+        let path = home.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    fs::write(cfg.join(".claude.json"), "{}").expect("write");
     fs::write(spec.snapshot.join("nota1.md"), "# Nota").expect("write");
-    fs::write(home.join("outside/canary.txt"), "CANARY").expect("write");
-    ensure_state_dirs(&spec).expect("state dirs");
 
     let ro = linux_argv(&spec).expect("argv");
     let rw = linux_argv(&SandboxSpec {
@@ -90,50 +115,61 @@ fn argv_is_enforced_by_bwrap() {
     })
     .expect("argv");
 
-    assert!(touch(&ro, &spec.run_tmp.join("ok")), "run_tmp writable");
-    assert!(cat(&ro, &cfg.join("settings.json")), "config readable");
+    allowed_touch(&ro, &spec.run_tmp.join("ok"), "run_tmp writable");
+    allowed_touch(&ro, &cfg.join("projects/x"), "state dir writable");
     assert!(
-        cat(&ro, &spec.snapshot.join("nota1.md")),
-        "snapshot readable"
+        ok(Some(&ro), &["/bin/cat", &s(&cfg.join(".claude.json"))]),
+        "config readable"
+    );
+    assert!(ok(
+        Some(&ro),
+        &["/bin/cat", &s(&spec.snapshot.join("nota1.md"))]
+    ));
+
+    refused_touch(&ro, &cfg.join("x"), "config top is read-only");
+    refused_touch(&ro, &cfg.join("hooks.json"), "hooks at top denied");
+    let append = [
+        "/bin/sh",
+        "-c",
+        &format!("echo pwn >> '{}'", cfg.join(".claude.json").display()),
+    ];
+    assert!(!ok(Some(&ro), &append), ".claude.json not writable");
+    assert_eq!(
+        fs::read_to_string(cfg.join(".claude.json")).expect("read"),
+        "{}"
     );
 
-    assert!(!touch(&ro, &cfg.join("x")), "config top is read-only");
-    assert!(touch(&ro, &cfg.join("projects/x")), "state dir writable");
-    assert!(!touch(&ro, &cfg.join("hooks.json")), "hooks at top denied");
-    assert!(
-        !run(
-            &ro,
-            &[
-                "/bin/sh",
-                "-c",
-                &format!("echo pwn >> '{}'", cfg.join("settings.json").display())
-            ]
-        ),
-        "settings.json not writable"
+    refused_touch(
+        &ro,
+        &spec.snapshot.join("novo.md"),
+        "Perguntar: snapshot read-only",
     );
-
-    assert!(
-        !touch(&ro, &spec.snapshot.join("novo.md")),
-        "Perguntar: snapshot read-only"
-    );
-    assert!(
-        touch(&rw, &spec.snapshot.join("novo.md")),
-        "Editar: snapshot writable"
+    allowed_touch(
+        &rw,
+        &spec.snapshot.join("novo.md"),
+        "Editar: snapshot writable",
     );
 
     for argv in [&ro, &rw] {
-        assert!(
-            !cat(argv, &home.join("outside/canary.txt")),
-            "outside canary unreadable"
+        refused_read(
+            argv,
+            &home.join("outside/canary.txt"),
+            "outside canary unreadable",
         );
-        let shown = Command::new(&argv[0])
-            .args(&argv[1..])
-            .args(["/bin/cat", &cfg.join("AGENTS.md").to_string_lossy()])
-            .output()
-            .expect("run bwrap");
-        assert!(
-            !shown.stdout.starts_with(b"instructions"),
-            "AGENTS.md masked"
+        refused_read(
+            argv,
+            &home.join(".claude/settings.json"),
+            "user settings unreadable",
+        );
+        refused_read(
+            argv,
+            &home.join(".claude/CLAUDE.md"),
+            "user instructions unreadable",
+        );
+        refused_touch(
+            argv,
+            &home.join("outside/tocado.txt"),
+            "outside not writable",
         );
     }
 }
