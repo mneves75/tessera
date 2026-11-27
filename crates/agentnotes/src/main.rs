@@ -73,6 +73,13 @@ fn main() -> anyhow::Result<()> {
             theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
 
             let languages = Arc::new(LanguageRegistry::new(cx.background_executor().clone()));
+            // Markdown's grammar for notes and their preview; language servers stay off.
+            languages::init(
+                languages.clone(),
+                fs.clone(),
+                NodeRuntime::unavailable(),
+                cx,
+            );
             let client = Client::production(cx);
             let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
             let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));

@@ -36,6 +36,7 @@ pub const SETTINGS: &str = r#"{
 pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     editor::init(cx);
     workspace::init(app_state, cx);
+    markdown_preview::init(cx);
     crate::conflict::init(cx);
     bind_keys(cx);
     cx.on_action(|_: &Sair, cx| cx.quit());
@@ -249,6 +250,12 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|cx| {
             let test = AppState::test(cx);
+            languages::init(
+                test.languages.clone(),
+                test.fs.clone(),
+                test.node_runtime.clone(),
+                cx,
+            );
             cx.update_global::<settings::SettingsStore, _>(|store, cx| {
                 let result = store.set_global_settings(SETTINGS, cx);
                 assert!(result.parse_error().is_none(), "the settings parse");
@@ -627,6 +634,35 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// A note opens as Markdown, and its preview opens beside it, bound to its editor.
+    #[gpui::test]
+    async fn a_note_previews_beside_its_editor(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Título\n\n- item\n").await;
+        let editor = opened.editor.clone();
+        assert!(wait_until(&mut opened.cx, |cx| cx.read(|cx| {
+            markdown_preview::markdown_preview_view::MarkdownPreviewView::is_markdown_file(
+                &editor, cx,
+            )
+        })));
+        opened
+            .cx
+            .dispatch_action(markdown_preview::OpenPreviewToTheSide);
+        let workspace = opened.workspace.clone();
+        assert!(wait_until(&mut opened.cx, |cx| {
+            workspace.read_with(cx, |w, cx| {
+            w.panes().len() == 2
+                && w.panes().iter().any(|pane| {
+                    pane.read(cx)
+                        .items_of_type::<markdown_preview::markdown_preview_view::MarkdownPreviewView>()
+                        .any(|preview| {
+                            workspace::Item::tab_content_text(preview.read(cx), 0, cx)
+                                == "Preview Primeira.md"
+                        })
+                })
+        })
+        }));
     }
 
     /// Typing saves by itself about a second later, through `safe_save` (R2).
