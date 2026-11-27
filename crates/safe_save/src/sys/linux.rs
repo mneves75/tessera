@@ -267,19 +267,23 @@ pub(crate) fn set_acl_fd(descriptor: c_int, _empty: Acl) -> c_int {
     0
 }
 
-/// Puts `original`'s access ACL on `staged`. A POSIX ACL carries the owner, group-class and other
-/// bits with it, so the staged file's own mode is put back at once: it stays as private as it was
+/// Puts `original`'s access ACL on `staged` and returns the permission bits it carries. A POSIX
+/// ACL holds the owner, group-class (its mask) and other bits, so the published file takes those
+/// of this one read, never an earlier stat's: a change between the two cannot add up to access
+/// neither allowed. The staged file's own mode is put back at once: it stays as private as it was
 /// until its permissions are set. "No ACL" (ENODATA) and "no ACLs here" (ENOTSUP) leave it as it
-/// is.
-pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<(), c_int> {
+/// is and carry nothing.
+pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<Option<libc::mode_t>, c_int> {
     let acl = match get_xattr(original, ACL_ACCESS) {
-        Err(libc::ENODATA | libc::ENOTSUP) => return Ok(()),
+        Err(libc::ENODATA | libc::ENOTSUP) => return Ok(None),
         acl => acl?,
     };
-    let mode = fstat(staged)?.st_mode & 0o7777;
+    let private = fstat(staged)?.st_mode & 0o7777;
     set_xattr(staged, ACL_ACCESS, &acl)?;
+    let carried = fstat(staged)?.st_mode & 0o777;
     // SAFETY: `fchmod` takes no pointer; `staged` is the caller's open descriptor.
-    check(unsafe { libc::fchmod(staged, mode) })
+    check(unsafe { libc::fchmod(staged, private) })?;
+    Ok(Some(carried))
 }
 
 /// Drops every ACL entry `descriptor` inherited or was given, through `set_acl` (the real one is

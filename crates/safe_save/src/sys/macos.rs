@@ -341,15 +341,16 @@ pub(crate) fn set_acl_fd(descriptor: c_int, acl: Acl) -> c_int {
     }
 }
 
-/// Puts `original`'s extended ACL on `staged`. "No ACL" (ENOENT) and "no ACLs here" (ENOTSUP)
-/// leave the staged file's, already empty, as it is.
-pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<(), c_int> {
+/// Puts `original`'s extended ACL on `staged`. An extended ACL sits beside the mode and carries
+/// no permission bits, so none come back. "No ACL" (ENOENT) and "no ACLs here" (ENOTSUP) leave
+/// the staged file's, already empty, as it is.
+pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<Option<libc::mode_t>, c_int> {
     // SAFETY: `acl_get_fd_np` takes any descriptor and returns an owned ACL or NULL.
     let acl = unsafe { acl_get_fd_np(original, ACL_TYPE_EXTENDED) };
     if acl.is_null() {
         let code = errno();
         return if code == libc::ENOENT || code == libc::ENOTSUP {
-            Ok(())
+            Ok(None)
         } else {
             Err(code)
         };
@@ -359,7 +360,7 @@ pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<(), c_int> {
     let code = errno();
     // SAFETY: `acl` was allocated by `acl_get_fd_np` and is freed once.
     unsafe { acl_free(acl) };
-    if result == 0 { Ok(()) } else { Err(code) }
+    if result == 0 { Ok(None) } else { Err(code) }
 }
 
 /// An empty ACL put on `descriptor` through `set_acl` (the real one is [`set_acl_fd`]), which

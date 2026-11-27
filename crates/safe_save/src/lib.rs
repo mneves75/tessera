@@ -1550,9 +1550,10 @@ fn stage_write<'f>(
     clear_inherited_acl(staged.raw(), path, &sys::set_acl_fd)?;
     // The copied file's ACL, else the original's, goes on before any byte (hardening K10, N4): on
     // a volume that ignores ownership it is all that keeps another user out of the staged file.
-    if let Some(from) = like.or(original.as_ref().map(|(original, _)| original)) {
-        sys::copy_acl(from.raw(), staged.raw()).map_err(failure)?;
-    }
+    let carried = match like.or(original.as_ref().map(|(original, _)| original)) {
+        Some(from) => sys::copy_acl(from.raw(), staged.raw()).map_err(failure)?,
+        None => None,
+    };
     write_all(staged.raw(), bytes, path)?;
     match seams.at(Step::Syncing) {
         Err(code) => return Err(failure(code)),
@@ -1568,9 +1569,15 @@ fn stage_write<'f>(
     seams.at(Step::Staged).map_err(failure)?;
     if let Some(like) = like {
         let info = sys::fstat(like.raw()).map_err(failure)?;
-        keep_permissions(&FilePermissions::of(&info), staged.raw(), path, seams)?;
+        keep_permissions(
+            &FilePermissions::of(&info),
+            carried,
+            staged.raw(),
+            path,
+            seams,
+        )?;
     } else if let Some((original, info)) = &original {
-        copy_metadata(original.raw(), info, staged.raw(), path, seams)?;
+        copy_metadata(original.raw(), info, carried, staged.raw(), path, seams)?;
     } else if let Some(previous) = previous {
         // SAFETY: `staged` is open and owned until it drops at the end of this function;
         // `fchmod` takes no pointer.
@@ -2556,11 +2563,17 @@ fn make_staging_directory<'f>(
         keep: false,
     };
     clear_inherited_acl(stage.fd.raw(), &path, &sys::set_acl_fd)?;
-    // `mkdirat` masks the mode with the umask; the directory must be exactly 0700.
-    // SAFETY: `stage.fd` is the stage folder's descriptor, owned by `stage`, which this
-    // function holds; `fchmod` takes no pointer.
-    check(unsafe { libc::fchmod(stage.fd.raw(), 0o700) })
-        .map_err(|code| write_failed(&path, code))?;
+    // `mkdirat` masks the mode with the umask; the directory must be owner-only. A folder that
+    // hands its group down (setgid, Linux) hands the bit to the directory too, and it stays, so a
+    // new file takes that group as a plain create would. The mode is set only when it is not
+    // already right: `fchmod` drops the bit for a user outside the folder's group.
+    let private = 0o700 | (info.st_mode & libc::S_ISGID);
+    if info.st_mode & 0o7777 != private {
+        // SAFETY: `stage.fd` is the stage folder's descriptor, owned by `stage`, which this
+        // function holds; `fchmod` takes no pointer.
+        check(unsafe { libc::fchmod(stage.fd.raw(), private) })
+            .map_err(|code| write_failed(&path, code))?;
+    }
     Ok(stage)
 }
 
@@ -2629,24 +2642,26 @@ fn write_all(descriptor: c_int, bytes: &[u8], path: &Path) -> Result<(), SaveErr
 /// The original's extended attributes, group, permission bits, hidden and no-dump flags, and
 /// creation date, onto the staged file, as far as the system keeps each (`sys`). Not the
 /// original's modification time. A volume without extended attributes has none to keep, and the
-/// creation date is kept where the volume takes one.
+/// creation date is kept where the volume takes one. `carried` is what the copied ACL says the
+/// permission bits are, where it says (`sys::copy_acl`).
 fn copy_metadata(
     original: c_int,
     info: &libc::stat,
+    carried: Option<mode_t>,
     staged: c_int,
     path: &Path,
     seams: &mut Seams<'_>,
 ) -> Result<(), SaveError> {
     let failure = |code| write_failed(path, code);
     sys::copy_xattrs(original, staged).map_err(failure)?;
-    keep_permissions(&FilePermissions::of(info), staged, path, seams)?;
+    keep_permissions(&FilePermissions::of(info), carried, staged, path, seams)?;
     sys::copy_file_flags(info, staged).map_err(failure)?;
     sys::copy_creation_date(info, staged);
     Ok(())
 }
 
 /// The group and permission bits of the file the save replaces onto the staged file, by `fchmod`
-/// so the umask does not narrow them.
+/// so the umask does not narrow them. The bits are the copied ACL's when it `carried` them.
 ///
 /// The group is kept where the user belongs to it. Where it cannot be (EPERM: the user is not in
 /// it; ENOTSUP: the volume has no owners) the staged file keeps the folder's group, which must not
@@ -2654,13 +2669,14 @@ fn copy_metadata(
 /// through "other": only the owner's bits stay (K7.2, N2).
 fn keep_permissions(
     permissions: &FilePermissions,
+    carried: Option<mode_t>,
     staged: c_int,
     path: &Path,
     seams: &mut Seams<'_>,
 ) -> Result<(), SaveError> {
     let failure = |code| write_failed(path, code);
     let staged_info = sys::fstat(staged).map_err(failure)?;
-    let mut mode = permissions.mode;
+    let mut mode = carried.unwrap_or(permissions.mode);
     if staged_info.st_gid != permissions.gid {
         let result = match seams.at(Step::Group) {
             Err(code) => Err(code),

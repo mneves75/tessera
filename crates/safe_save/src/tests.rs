@@ -289,7 +289,7 @@ mod posix_acl {
     const OTHER: u16 = 0x20;
     const NOBODY: u32 = 65534;
     const UNDEFINED_ID: u32 = u32::MAX;
-    const R: u16 = 4;
+    pub(super) const R: u16 = 4;
     const RX: u16 = 5;
     const RW: u16 = 6;
     const RWX: u16 = 7;
@@ -315,17 +315,35 @@ mod posix_acl {
         ])
     }
 
-    /// The named (user and group) entries in the ACL `name` of `path`; none when it has none.
-    pub(super) fn named_entries(path: &Path, name: &CStr) -> usize {
+    /// The named (user and group) entries in the ACL `name` of `path`, as `(tag, perm, id)`; none
+    /// when it has none.
+    pub(super) fn named(path: &Path, name: &CStr) -> Vec<(u16, u16, u32)> {
         let value = match get_xattr(path, name) {
-            Err(libc::ENODATA) => return 0,
+            Err(libc::ENODATA) => return Vec::new(),
             value => value.unwrap_or_else(|code| panic!("getxattr: {}", strerror(code))),
         };
         let (entries, _) = value[4..].as_chunks::<8>();
         entries
             .iter()
-            .filter(|entry| matches!(u16::from_le_bytes([entry[0], entry[1]]), USER | GROUP))
-            .count()
+            .map(|entry| {
+                (
+                    u16::from_le_bytes([entry[0], entry[1]]),
+                    u16::from_le_bytes([entry[2], entry[3]]),
+                    u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]),
+                )
+            })
+            .filter(|(tag, _, _)| matches!(*tag, USER | GROUP))
+            .collect()
+    }
+
+    /// The `nobody` entry granting `perm`.
+    pub(super) fn nobody(perm: u16) -> (u16, u16, u32) {
+        (USER, perm, NOBODY)
+    }
+
+    /// `nobody` may read, but the mask grants nothing beyond the owner.
+    pub(super) fn masked_read() -> Vec<u8> {
+        with_nobody(RW, R, 0)
     }
 
     pub(super) fn inherited_read() -> Vec<u8> {
@@ -344,8 +362,8 @@ mod posix_acl {
 /// The named entries in an item's ACLs, its access ACL and a folder's default one.
 #[cfg(target_os = "linux")]
 fn acl_entry_count(path: &Path) -> usize {
-    posix_acl::named_entries(path, posix_acl::ACCESS)
-        + posix_acl::named_entries(path, posix_acl::DEFAULT)
+    posix_acl::named(path, posix_acl::ACCESS).len()
+        + posix_acl::named(path, posix_acl::DEFAULT).len()
 }
 
 /// Gives `folder` a default ACL granting `nobody` read, which every item created in it inherits.
@@ -1416,7 +1434,14 @@ fn k10_the_originals_acl_is_on_the_staged_file_before_its_bytes() {
     save_hooked(&document, "private + edit\n", &binding, &mut |step| {
         if step == Step::Staged {
             for name in own_entries(directory.path()) {
-                staged_entries.push(acl_entry_count(&directory.path().join(name).join("doc")));
+                let staged = directory.path().join(name).join("doc");
+                staged_entries.push(acl_entry_count(&staged));
+                // The entry itself, not only how many: a deny turned into a grant counts the same.
+                #[cfg(target_os = "linux")]
+                assert_eq!(
+                    posix_acl::named(&staged, posix_acl::ACCESS),
+                    [posix_acl::nobody(0)]
+                );
             }
         }
         Ok(())
@@ -1425,7 +1450,78 @@ fn k10_the_originals_acl_is_on_the_staged_file_before_its_bytes() {
 
     assert_eq!(staged_entries, [1]);
     assert_eq!(acl_entry_count(&document), 1);
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        posix_acl::named(&document, posix_acl::ACCESS),
+        [posix_acl::nobody(0)]
+    );
     assert_eq!(read(&document), "private + edit\n");
+}
+
+/// An ACL put on the original while the save stages (Sol, U5 F1): the ACL's own mask decides the
+/// published mode, not the mode read before it, so the `nobody` entry it masks out stays masked
+/// out.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_acl_put_on_the_original_while_staging_keeps_its_own_mask() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "private\n");
+    chmod(&document, 0o640);
+    let binding = load(&document);
+    let mut supported = true;
+
+    save_hooked(&document, "private + edit\n", &binding, &mut |step| {
+        if step == Step::StagedFileCreated {
+            match set_xattr(&document, posix_acl::ACCESS, &posix_acl::masked_read()) {
+                Ok(()) => {}
+                Err(libc::ENOTSUP) => supported = false,
+                Err(code) => panic!("setxattr: {}", strerror(code)),
+            }
+        }
+        Ok(())
+    })
+    .expect("save");
+    if !supported {
+        eprintln!("Skipped: the volume has no ACLs (ENOTSUP)");
+        return;
+    }
+
+    assert_eq!(mode_of(&document), 0o600);
+    assert_eq!(
+        posix_acl::named(&document, posix_acl::ACCESS),
+        [posix_acl::nobody(posix_acl::R)]
+    );
+    assert_eq!(read(&document), "private + edit\n");
+}
+
+/// A new file in a folder that hands its group down (setgid) takes that group, as a plain create
+/// would, not the user's primary group (Sol, U5 F5). Needs a group the user is in besides the
+/// primary one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_file_in_a_setgid_folder_takes_the_folders_group() {
+    // SAFETY: `getegid` takes no arguments and cannot fail.
+    let primary = unsafe { libc::getegid() };
+    let mut groups = [0; 64];
+    // SAFETY: `groups` is writable for the 64 entries passed.
+    let count = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+    let listed = groups
+        .get(..usize::try_from(count).unwrap_or(0))
+        .unwrap_or(&[]);
+    let Some(&team) = listed.iter().find(|group| **group != primary) else {
+        eprintln!("Skipped: the user is in no group besides the primary one");
+        return;
+    };
+    let directory = temp();
+    std::os::unix::fs::chown(directory.path(), None, Some(team)).expect("chown");
+    chmod(directory.path(), 0o2775);
+    let document = directory.path().join("new.txt");
+    let binding = FileBinding::destination(&document).expect("a destination");
+
+    save(&document, "new\n", &binding).expect("save");
+
+    assert_eq!(fs::metadata(&document).expect("stat").gid(), team);
+    assert_eq!(read(&document), "new\n");
 }
 
 /// FILE-BACKUP-1: a copy carries its source's ACL with its mode, so a file a deny entry protects
