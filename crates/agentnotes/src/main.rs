@@ -5,6 +5,7 @@
 //! written through `safe_save` ([`fs::NotesFs`]).
 
 mod app;
+mod conflict;
 mod fs;
 
 use std::{

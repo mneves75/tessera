@@ -38,6 +38,7 @@ pub const SETTINGS: &str = r#"{
 pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     editor::init(cx);
     workspace::init(app_state, cx);
+    crate::conflict::init(cx);
     bind_keys(cx);
     cx.on_action(|_: &Sair, cx| cx.quit());
     cx.on_action(|_: &AbrirPasta, cx| pick_vault(cx));
@@ -360,6 +361,55 @@ mod tests {
 
     /// The tracer: a vault opens as one window, with the library in the left dock and the note
     /// as an editor item; an edit saves through `NotesFs` to the note's bytes on disk.
+    /// AE1: given note X with unsaved edits, when another program replaces X, then both versions
+    /// survive (the outside one in X, the edits in a conflict copy) and the window says so.
+    #[gpui::test]
+    async fn an_outside_change_to_an_edited_note_keeps_both_versions(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "original\n").await;
+        opened
+            .editor
+            .update_in(&mut opened.cx, |editor, window, cx| {
+                editor.insert("minha edição ", window, cx);
+            });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let other = opened.note.with_file_name("outro.tmp");
+        std::fs::write(&other, "de fora\n").expect("other");
+        std::fs::rename(&other, &opened.note).expect("replace");
+        let copy = opened.note.with_file_name("Primeira (conflito).md");
+        for _ in 0..500 {
+            // The worktree's scanner waits on the test executor's clock between batches.
+            opened
+                .cx
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            opened.cx.run_until_parked();
+            let reloaded = opened
+                .editor
+                .read_with(&opened.cx, |editor, cx| editor.text(cx) == "de fora\n");
+            if copy.exists() && reloaded {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&copy).expect("the edits are kept"),
+            "minha edição original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("note"),
+            "de fora\n"
+        );
+        let (text, dirty) = opened.editor.read_with(&opened.cx, |editor, cx| {
+            (editor.text(cx), editor.buffer().read(cx).is_dirty(cx))
+        });
+        assert_eq!(text, "de fora\n", "the outside version is open");
+        assert!(!dirty, "nothing is left to save over it");
+        let notices = opened
+            .workspace
+            .read_with(&opened.cx, |workspace, _| workspace.notification_ids());
+        assert_eq!(notices.len(), 1, "the window says so");
+    }
+
     /// A tool that rewrites the note in place keeps its identity; the bound revision still
     /// catches it, and the save is refused.
     #[gpui::test]

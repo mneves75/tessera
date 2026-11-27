@@ -55,6 +55,8 @@ pub struct NotesFs {
     roots: Arc<[PathBuf]>,
     /// The file each read bound, by its absolute path, until the next save replaces it.
     bindings: Arc<Mutex<HashMap<PathBuf, FileBinding>>>,
+    /// The notes being saved now: what the watcher reports for them is the save's own write.
+    saving: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
 }
 
 impl gpui::Global for NotesFs {}
@@ -69,6 +71,7 @@ impl NotesFs {
             inner,
             roots,
             bindings: Arc::default(),
+            saving: Arc::default(),
         }
     }
 
@@ -96,6 +99,34 @@ impl NotesFs {
                 this.write_note(buffer, worktree, path, save_as, cx)
             },
         )));
+    }
+
+    /// Whether the file at `path` is the one the last read or save bound, or a save of it is
+    /// under way: then a change Zed reports is Agent Notes' own. Blocking; call off the main thread.
+    pub fn holds_bound_file(&self, path: &Path) -> bool {
+        if self
+            .saving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(path)
+        {
+            return true;
+        }
+        let (Some(bound), Ok(found)) = (self.binding_of(path), FileBinding::destination(path))
+        else {
+            return false;
+        };
+        match (bound, found) {
+            (
+                FileBinding::File { file, revision, .. },
+                FileBinding::File {
+                    file: found_file,
+                    revision: found_revision,
+                    ..
+                },
+            ) => file == found_file && revision == found_revision,
+            _ => false,
+        }
     }
 
     fn binding_of(&self, path: &Path) -> Option<FileBinding> {
@@ -197,6 +228,11 @@ impl NotesFs {
         let worktree = worktree.downgrade();
         cx.spawn(async move |cx| {
             let target = abs_path.clone();
+            let saving = this.saving.clone();
+            saving
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(abs_path.clone());
             let written = smol::unblock(move || {
                 let binding = match bound {
                     Some(binding) => binding,
@@ -206,8 +242,12 @@ impl NotesFs {
                 let revision = binding.revision();
                 safe_save::write_atomically_checking_revision(&target, &bytes, &binding, revision)
             })
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
+            .await;
+            saving
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&abs_path);
+            let written = written.map_err(|error| anyhow::anyhow!("{error}"))?;
             this.bind(abs_path.clone(), written);
             let file = refreshed_file(worktree, path, abs_path, is_private, fs, cx).await?;
             Ok((file, Box::new(()) as Box<dyn std::any::Any>))
@@ -215,7 +255,7 @@ impl NotesFs {
     }
 }
 
-fn note_bytes(text: &Rope, line_ending: LineEnding, bom: bool) -> Vec<u8> {
+pub(crate) fn note_bytes(text: &Rope, line_ending: LineEnding, bom: bool) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(text.len() + 3);
     if bom {
         bytes.extend_from_slice(b"\xEF\xBB\xBF");
@@ -482,5 +522,43 @@ impl Fs for NotesFs {
         Err(TrashRestoreError::Unknown {
             description: "o Agent Notes não pôs isso no Lixo".to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The conflict guard's test of "is this change our own": the bound file, unchanged, or a
+    /// save under way is ours; a replacement or a rewrite in place is another program's.
+    #[gpui::test]
+    fn only_the_bound_file_or_a_save_under_way_is_ours(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().expect("dir");
+        let note = dir.path().canonicalize().expect("real").join("Nota.md");
+        std::fs::write(&note, "um\n").expect("note");
+        let fs = NotesFs::new(::fs::RealFs::new(None, cx.executor()), []);
+        assert!(!fs.holds_bound_file(&note), "nothing was read yet");
+
+        fs.bind(note.clone(), FileBinding::destination(&note).expect("bind"));
+        assert!(fs.holds_bound_file(&note));
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&note, "dois\n").expect("rewrite in place");
+        assert!(
+            !fs.holds_bound_file(&note),
+            "a rewrite in place is not ours"
+        );
+
+        fs.bind(note.clone(), FileBinding::destination(&note).expect("bind"));
+        let other = note.with_file_name("outro.tmp");
+        std::fs::write(&other, "três\n").expect("other");
+        std::fs::rename(&other, &note).expect("replace");
+        assert!(!fs.holds_bound_file(&note), "a replacement is not ours");
+
+        fs.saving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(note.clone());
+        assert!(fs.holds_bound_file(&note), "a save under way is ours");
     }
 }
