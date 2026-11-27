@@ -1,0 +1,466 @@
+//! The one door every byte of a note goes through (KTD11, ADR 0018).
+//!
+//! [`NotesFs`] wraps Zed's `RealFs`. A read binds the file it read (`safe_save::read_bound_at_most`),
+//! and the save hook Zed's vendored `project` calls ([`NotesFs::install`], `BufferWriter`) writes
+//! the note with `safe_save::write_atomically` against that binding, so a file another program
+//! replaced since the read is refused instead of overwritten. Zed's raw changes (create, rename,
+//! remove, write) act only inside the app's data folder and the temporary folder, relative to
+//! descriptors (`safe_save::within`); on a note they are refused. Notes are created, renamed and
+//! trashed by Agent Notes itself, through `safe_save`.
+
+use std::{
+    collections::HashMap,
+    io::Cursor,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use anyhow::{Context as _, Result};
+use async_tar::Archive;
+use fs::{
+    CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, Metadata, PathEvent, ReadSeek,
+    RemoveOptions, RenameOptions, TrashId, TrashRestoreError, Watcher,
+};
+use futures::{AsyncRead, AsyncReadExt as _, Stream, StreamExt as _};
+use git::repository::GitRepository;
+use gpui::{App, Entity, Task};
+use language::{Buffer, DiskState};
+use project::{File, Worktree, buffer_store::BufferWriter};
+use rope::Rope;
+use safe_save::FileBinding;
+use text::LineEnding;
+use util::rel_path::RelPath;
+
+/// What `BufferWriter` hands back: the saved file, and a value Zed drops after the save.
+type Saved = (Arc<File>, Box<dyn std::any::Any>);
+
+/// A note larger than this is refused instead of read into memory.
+pub const MAX_NOTE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// `safe_save` stages a write in a `.tessera-<uuid>` folder next to the file; Zed never sees it.
+fn in_save_stage(path: &Path) -> bool {
+    path.iter().any(|component| {
+        component
+            .to_str()
+            .is_some_and(|name| name.starts_with(".tessera-"))
+    })
+}
+
+#[derive(Clone)]
+pub struct NotesFs {
+    inner: Arc<dyn Fs>,
+    /// Where Zed may change files itself: the data folder and the temporary folder, real paths.
+    roots: Arc<[PathBuf]>,
+    /// The file each read bound, by its absolute path, until the next save replaces it.
+    bindings: Arc<Mutex<HashMap<PathBuf, FileBinding>>>,
+}
+
+impl NotesFs {
+    pub fn new(inner: Arc<dyn Fs>, roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        let roots = roots
+            .into_iter()
+            .map(|root| root.canonicalize().unwrap_or(root))
+            .collect();
+        Self {
+            inner,
+            roots,
+            bindings: Arc::default(),
+        }
+    }
+
+    /// Sets the save hook: every buffer Zed saves comes to [`NotesFs::write_note`].
+    pub fn install(&self, cx: &mut App) {
+        let this = self.clone();
+        cx.set_global(BufferWriter(Arc::new(
+            move |buffer, worktree, path, save_as, cx| {
+                this.write_note(buffer, worktree, path, save_as, cx)
+            },
+        )));
+    }
+
+    fn binding_of(&self, path: &Path) -> Option<FileBinding> {
+        self.bindings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(path)
+            .cloned()
+    }
+
+    fn bind(&self, path: PathBuf, binding: FileBinding) {
+        self.bindings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path, binding);
+    }
+
+    async fn read_bound(&self, path: &Path) -> Result<Vec<u8>> {
+        let target = path.to_path_buf();
+        let (bytes, binding) =
+            smol::unblock(move || safe_save::read_bound_at_most(&target, MAX_NOTE_BYTES))
+                .await
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        self.bind(path.to_path_buf(), binding);
+        Ok(bytes)
+    }
+
+    fn check_raw(&self, path: &Path) -> Result<()> {
+        let roots: Vec<&Path> = self.roots.iter().map(PathBuf::as_path).collect();
+        anyhow::ensure!(
+            safe_save::within::is_inside(&roots, path),
+            "{}: o Agent Notes não deixa o Zed mudar notas",
+            path.display()
+        );
+        Ok(())
+    }
+
+    async fn raw_change<T: Send + 'static>(
+        &self,
+        paths: Vec<PathBuf>,
+        change: impl FnOnce(&[&Path]) -> std::io::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        for path in &paths {
+            self.check_raw(path)?;
+        }
+        let roots = self.roots.clone();
+        smol::unblock(move || {
+            let roots: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+            change(&roots)
+        })
+        .await
+        .map_err(Into::into)
+    }
+
+    /// A raw write: only inside the roots, relative to the walked folder.
+    async fn write_raw(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
+        let target = path.to_path_buf();
+        self.raw_change(vec![target.clone()], move |roots| {
+            let within = safe_save::within::within(roots, &target, true)?;
+            let binding = within.binding().map_err(std::io::Error::other)?;
+            within
+                .write(&bytes, &binding)
+                .map(drop)
+                .map_err(std::io::Error::other)
+        })
+        .await
+    }
+
+    /// Zed's save of one note, in place of `Worktree::write_file` (ADR 0018). The text is taken in
+    /// this turn, the turn Zed takes the version it marks saved.
+    fn write_note(
+        &self,
+        buffer: &Entity<Buffer>,
+        worktree: &Entity<Worktree>,
+        path: Arc<RelPath>,
+        save_as: bool,
+        cx: &mut App,
+    ) -> Task<Result<Saved>> {
+        let Some(local) = worktree.read(cx).as_local() else {
+            return Task::ready(Err(anyhow::anyhow!("a nota não é local")));
+        };
+        let abs_path = local.absolutize(&path);
+        let is_private = local.is_path_private(&path);
+        let fs = local.fs().clone();
+        let buffer = buffer.read(cx);
+        if buffer.encoding().name() != "UTF-8" {
+            return Task::ready(Err(anyhow::anyhow!(
+                "{}: o Agent Notes só salva notas em UTF-8",
+                abs_path.display()
+            )));
+        }
+        let bytes = note_bytes(buffer.as_rope(), buffer.line_ending(), buffer.has_bom());
+        let bound = if save_as {
+            None
+        } else {
+            self.binding_of(&abs_path)
+        };
+        let this = self.clone();
+        let worktree = worktree.downgrade();
+        cx.spawn(async move |cx| {
+            let target = abs_path.clone();
+            let written = smol::unblock(move || {
+                let binding = match bound {
+                    Some(binding) => binding,
+                    None => FileBinding::destination(&target)?,
+                };
+                safe_save::write_atomically(&target, &bytes, &binding)
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+            this.bind(abs_path.clone(), written);
+            let file = refreshed_file(worktree, path, abs_path, is_private, fs, cx).await?;
+            Ok((file, Box::new(()) as Box<dyn std::any::Any>))
+        })
+    }
+}
+
+fn note_bytes(text: &Rope, line_ending: LineEnding, bom: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() + 3);
+    if bom {
+        bytes.extend_from_slice(b"\xEF\xBB\xBF");
+    }
+    for chunk in text::chunks_with_line_ending(text, line_ending) {
+        bytes.extend_from_slice(chunk.as_bytes());
+    }
+    bytes
+}
+
+/// `Worktree::write_file`'s tail (`worktree.rs:1885-1917`), once the bytes landed.
+async fn refreshed_file(
+    worktree: gpui::WeakEntity<Worktree>,
+    path: Arc<RelPath>,
+    abs_path: PathBuf,
+    is_private: bool,
+    fs: Arc<dyn Fs>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Arc<File>> {
+    let refresh = worktree
+        .update(cx, |worktree, cx| {
+            worktree
+                .as_local_mut()
+                .map(|local| local.refresh_entry(path.clone(), None, cx))
+        })?
+        .context("not a local worktree")?;
+    let entry = refresh.await?;
+    let worktree = worktree.upgrade().context("worktree dropped")?;
+    if let Some(entry) = entry {
+        return Ok(File::for_entry(entry, worktree));
+    }
+    let metadata = fs
+        .metadata(&abs_path)
+        .await?
+        .with_context(|| format!("{abs_path:?} sumiu depois de salvo"))?;
+    Ok(Arc::new(File {
+        worktree,
+        path,
+        disk_state: DiskState::Present {
+            mtime: metadata.mtime,
+            size: metadata.len,
+        },
+        entry_id: None,
+        is_local: true,
+        is_private,
+    }))
+}
+
+#[async_trait::async_trait]
+impl Fs for NotesFs {
+    async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
+        Ok(Box::new(Cursor::new(self.read_bound(path).await?)))
+    }
+    async fn load_bytes(&self, path: &Path) -> Result<Vec<u8>> {
+        self.read_bound(path).await
+    }
+    async fn load(&self, path: &Path) -> Result<String> {
+        Ok(String::from_utf8(self.read_bound(path).await?)?)
+    }
+    async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
+        self.write_raw(path, note_bytes(text, line_ending, false))
+            .await
+    }
+    async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
+        self.write_raw(path, content.to_vec()).await
+    }
+    async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
+        self.write_raw(&path, text.into_bytes()).await
+    }
+    async fn create_dir(&self, path: &Path) -> Result<()> {
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |roots| {
+            safe_save::within::create_dir_all(roots, &path)
+        })
+        .await
+    }
+    async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |roots| {
+            safe_save::within::create_symlink(roots, &path, &target)
+        })
+        .await
+    }
+    async fn create_file(&self, path: &Path, options: CreateOptions) -> Result<()> {
+        if options.overwrite {
+            return self.write_raw(path, Vec::new()).await;
+        }
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |roots| {
+            safe_save::within::create_file(roots, &path, options.ignore_if_exists)
+        })
+        .await
+    }
+    async fn create_file_with(
+        &self,
+        path: &Path,
+        mut content: Pin<&mut (dyn AsyncRead + Send)>,
+    ) -> Result<()> {
+        self.check_raw(path)?;
+        let mut bytes = Vec::new();
+        content.read_to_end(&mut bytes).await?;
+        self.write_raw(path, bytes).await
+    }
+    async fn extract_tar_file(
+        &self,
+        path: &Path,
+        _content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
+    ) -> Result<()> {
+        anyhow::bail!("{}: o Agent Notes não descompacta arquivos", path.display())
+    }
+    async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
+        let (source, target) = (source.to_path_buf(), target.to_path_buf());
+        self.raw_change(vec![source.clone(), target.clone()], move |roots| {
+            let bytes = std::fs::read(&source)?;
+            safe_save::within::copy_into(
+                roots,
+                &target,
+                &bytes,
+                options.overwrite,
+                options.ignore_if_exists,
+            )
+        })
+        .await
+    }
+    async fn rename(&self, source: &Path, target: &Path, options: RenameOptions) -> Result<()> {
+        let (source, target) = (source.to_path_buf(), target.to_path_buf());
+        self.raw_change(vec![source.clone(), target.clone()], move |roots| {
+            safe_save::within::rename(
+                roots,
+                &source,
+                &target,
+                options.overwrite,
+                options.ignore_if_exists,
+                options.create_parents,
+            )
+        })
+        .await
+    }
+    async fn remove_dir(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        let folder = path.to_path_buf();
+        self.raw_change(
+            vec![folder.clone()],
+            move |roots| match safe_save::within::remove_dir(roots, &folder, options.recursive) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && options.ignore_if_not_exists =>
+                {
+                    Ok(())
+                }
+                other => other,
+            },
+        )
+        .await
+    }
+    async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        let file = path.to_path_buf();
+        self.raw_change(
+            vec![file.clone()],
+            move |roots| match safe_save::within::remove_file(roots, &file) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && options.ignore_if_not_exists =>
+                {
+                    Ok(())
+                }
+                other => other,
+            },
+        )
+        .await
+    }
+    /// Refused: the system's Trash takes a path. Agent Notes trashes notes itself.
+    async fn trash(&self, path: &Path, _options: RemoveOptions) -> Result<TrashId> {
+        anyhow::bail!(
+            "{}: o Agent Notes não deixa o Zed usar o Lixo",
+            path.display()
+        )
+    }
+    async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
+        self.inner.open_handle(path).await
+    }
+    async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
+        self.inner.canonicalize(path).await
+    }
+    async fn is_file(&self, path: &Path) -> bool {
+        self.inner.is_file(path).await
+    }
+    async fn is_dir(&self, path: &Path) -> bool {
+        self.inner.is_dir(path).await
+    }
+    async fn metadata(&self, path: &Path) -> Result<Option<Metadata>> {
+        self.inner.metadata(path).await
+    }
+    async fn read_link(&self, path: &Path) -> Result<PathBuf> {
+        self.inner.read_link(path).await
+    }
+    async fn read_dir(
+        &self,
+        path: &Path,
+    ) -> Result<Pin<Box<dyn Send + Stream<Item = Result<PathBuf>>>>> {
+        let entries = self.inner.read_dir(path).await?;
+        Ok(Box::pin(entries.filter(|entry| {
+            std::future::ready(!entry.as_ref().is_ok_and(|path| in_save_stage(path)))
+        })))
+    }
+    fn start_native_watcher(&self) -> Result<()> {
+        self.inner.start_native_watcher()
+    }
+    fn record_watcher_diagnostics(&self) -> Option<fs::fs_watcher::WatchRecording> {
+        self.inner.record_watcher_diagnostics()
+    }
+    fn path_exists(&self, path: &Path) -> bool {
+        self.inner.path_exists(path)
+    }
+    fn is_path_case_sensitive(&self, path: &Path) -> bool {
+        self.inner.is_path_case_sensitive(path)
+    }
+    fn requires_poll_watcher(&self, path: &Path) -> bool {
+        self.inner.requires_poll_watcher(path)
+    }
+    async fn watch(
+        &self,
+        path: &Path,
+        latency: Duration,
+    ) -> (
+        Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>,
+        Arc<dyn Watcher>,
+    ) {
+        let (events, watcher) = self.inner.watch(path, latency).await;
+        let events = events.filter_map(|mut batch| {
+            batch.retain(|event| !in_save_stage(&event.path));
+            std::future::ready((!batch.is_empty()).then_some(batch))
+        });
+        (Box::pin(events), watcher)
+    }
+    fn open_repo(
+        &self,
+        abs_dot_git: &Path,
+        system_git_binary_path: Option<&Path>,
+    ) -> Result<Arc<dyn GitRepository>> {
+        self.inner.open_repo(abs_dot_git, system_git_binary_path)
+    }
+    async fn git_init(&self, path: &Path, _fallback_branch_name: String) -> Result<()> {
+        anyhow::bail!("{}: o Agent Notes não roda git", path.display())
+    }
+    async fn git_clone(&self, path: &Path, _repo_url: &str) -> Result<()> {
+        anyhow::bail!("{}: o Agent Notes não roda git", path.display())
+    }
+    async fn git_config(&self, path: &Path, _args: Vec<String>) -> Result<String> {
+        anyhow::bail!("{}: o Agent Notes não roda git", path.display())
+    }
+    fn is_fake(&self) -> bool {
+        self.inner.is_fake()
+    }
+    async fn is_case_sensitive(&self) -> bool {
+        self.inner.is_case_sensitive().await
+    }
+    fn subscribe_to_jobs(&self) -> JobEventReceiver {
+        self.inner.subscribe_to_jobs()
+    }
+    fn original_path_for_trash_id(&self, _trash_id: TrashId) -> Option<PathBuf> {
+        None
+    }
+    async fn restore(&self, _trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
+        Err(TrashRestoreError::Unknown {
+            description: "o Agent Notes não pôs isso no Lixo".to_owned(),
+        })
+    }
+}

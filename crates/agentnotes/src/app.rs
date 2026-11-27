@@ -1,0 +1,385 @@
+//! The window: Zed's workspace over one vault, the library panel in the left dock, notes as
+//! editor items (plan U12).
+
+use std::{path::PathBuf, sync::Arc};
+
+use gpui::{
+    Action, App, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, PathPromptOptions,
+    Pixels, Window, actions, px,
+};
+use settings::KeymapFile;
+use theme::ActiveTheme as _;
+use ui::{Button, IconName, Label, prelude::*};
+use workspace::{
+    AppState, OpenOptions, Workspace,
+    dock::{DockPosition, Panel, PanelEvent},
+};
+
+actions!(agentnotes, [AbrirPasta, AlternarBiblioteca, Sair]);
+
+/// Defaults on top of Zed's: nothing reaches the network, and no language server, formatter, git
+/// or AI feature starts. `safe_save`'s staging folders never enter the worktree.
+pub const SETTINGS: &str = r#"{
+  "telemetry": { "diagnostics": false, "metrics": false },
+  "auto_update": false,
+  "disable_ai": true,
+  "enable_language_server": false,
+  "show_edit_predictions": false,
+  "edit_predictions": { "provider": "none" },
+  "git": { "disable_git": true },
+  "load_direnv": "disabled",
+  "prettier": { "allowed": false },
+  "format_on_save": "off",
+  "soft_wrap": "editor_width",
+  "file_scan_exclusions": ["**/.git", "**/.DS_Store", "**/.tessera-*"]
+}"#;
+
+/// What every window needs once `AppState` is set: Zed's editor and workspace, and the panel.
+pub fn init(app_state: Arc<AppState>, cx: &mut App) {
+    editor::init(cx);
+    workspace::init(app_state, cx);
+    bind_keys(cx);
+    cx.on_action(|_: &Sair, cx| cx.quit());
+    cx.on_action(|_: &AbrirPasta, cx| pick_vault(cx));
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        let Some(window) = window else { return };
+        // A window opens on its notes, never on Zed's welcome page.
+        workspace
+            .active_pane()
+            .update(cx, |pane, _| pane.set_should_display_welcome_page(false));
+        let library = cx.new(|cx| Library::new(workspace, cx));
+        workspace.add_panel(library, window, cx);
+        workspace.register_action(|workspace, _: &AlternarBiblioteca, window, cx| {
+            workspace.toggle_panel_focus::<Library>(window, cx);
+        });
+    })
+    .detach();
+}
+
+fn bind_keys(cx: &mut App) {
+    // Bindings for actions this binary does not link are skipped.
+    match KeymapFile::load_asset_allow_partial_failure(settings::DEFAULT_KEYMAP_PATH, cx) {
+        Ok(bindings) => cx.bind_keys(bindings),
+        Err(error) => log::error!("keymap: {error:#}"),
+    }
+    let [pasta, biblioteca, sair] = if cfg!(target_os = "macos") {
+        ["cmd-shift-o", "cmd-1", "cmd-q"]
+    } else {
+        ["ctrl-shift-o", "ctrl-1", "ctrl-q"]
+    };
+    cx.bind_keys([
+        KeyBinding::new(pasta, AbrirPasta, None),
+        KeyBinding::new(biblioteca, AlternarBiblioteca, None),
+        KeyBinding::new(sair, Sair, None),
+    ]);
+}
+
+/// Opens `vault` as the window's one folder, and `notes` in it as editor items.
+pub fn open_vault(
+    vault: PathBuf,
+    notes: Vec<PathBuf>,
+    app_state: Arc<AppState>,
+    cx: &mut App,
+) -> gpui::Task<anyhow::Result<workspace::OpenResult>> {
+    let mut paths = vec![vault];
+    paths.extend(notes);
+    workspace::open_paths(&paths, app_state, OpenOptions::default(), cx)
+}
+
+/// An empty window, for a start with no vault: the library offers to open one.
+pub fn open_empty(app_state: Arc<AppState>, cx: &mut App) -> gpui::Task<anyhow::Result<()>> {
+    workspace::open_new(OpenOptions::default(), app_state, cx, |_, _, _| {})
+}
+
+/// Asks the platform's picker (an open panel on macOS, xdg-desktop-portal on Linux) for a vault.
+fn pick_vault(cx: &mut App) {
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Abrir".into()),
+    });
+    cx.spawn(async move |cx| {
+        let vault = match picked.await {
+            Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+            Ok(Ok(_)) | Err(_) => return,
+            Ok(Err(error)) => {
+                log::error!("o seletor de pastas falhou: {error:#}");
+                return;
+            }
+        };
+        let opening = cx.update(|cx| {
+            AppState::try_global(cx).map(|app_state| open_vault(vault, Vec::new(), app_state, cx))
+        });
+        if let Some(opening) = opening
+            && let Err(error) = opening.await
+        {
+            log::error!("abrindo a pasta: {error:#}");
+        }
+    })
+    .detach();
+}
+
+/// The library: the vault's folders and notes (filled in by the next steps of U12).
+pub struct Library {
+    focus: FocusHandle,
+    position: DockPosition,
+    vault: Option<PathBuf>,
+}
+
+impl Library {
+    fn new(workspace: &Workspace, cx: &mut Context<Self>) -> Self {
+        let vault = workspace
+            .project()
+            .read(cx)
+            .visible_worktrees(cx)
+            .next()
+            .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+        Self {
+            focus: cx.focus_handle(),
+            position: DockPosition::Left,
+            vault,
+        }
+    }
+
+    pub fn vault(&self) -> Option<&std::path::Path> {
+        self.vault.as_deref()
+    }
+}
+
+impl EventEmitter<PanelEvent> for Library {}
+
+impl Focusable for Library {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Library {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let body = match &self.vault {
+            Some(vault) => {
+                let name = vault
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| vault.display().to_string());
+                div().child(Label::new(name).truncate()).into_any_element()
+            }
+            None => Button::new("abrir-pasta", "Abrir pasta…")
+                .on_click(|_, window, cx| window.dispatch_action(AbrirPasta.boxed_clone(), cx))
+                .into_any_element(),
+        };
+        v_flex()
+            .key_context("Biblioteca")
+            .track_focus(&self.focus)
+            .size_full()
+            .p_2()
+            .bg(colors.panel_background)
+            .child(body)
+    }
+}
+
+impl Panel for Library {
+    fn persistent_name() -> &'static str {
+        "Biblioteca"
+    }
+
+    fn panel_key() -> &'static str {
+        "Biblioteca"
+    }
+
+    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
+        self.position
+    }
+
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        matches!(position, DockPosition::Left | DockPosition::Right)
+    }
+
+    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
+        self.position = position;
+        cx.notify();
+    }
+
+    fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
+        px(260.)
+    }
+
+    fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
+        Some(IconName::FileTree)
+    }
+
+    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("Biblioteca")
+    }
+
+    fn toggle_action(&self) -> Box<dyn Action> {
+        Box::new(AlternarBiblioteca)
+    }
+
+    fn activation_priority(&self) -> u32 {
+        1
+    }
+
+    fn starts_open(&self, _window: &Window, _cx: &App) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::NotesFs;
+    use editor::Editor;
+    use gpui::{Entity, TestAppContext};
+    use std::path::Path;
+
+    /// The app state `main` builds, on `NotesFs` over the real file system.
+    fn app_state(cx: &mut TestAppContext, data: &Path) -> Arc<AppState> {
+        // Zed's folders, once per process: never the user's own (the paths guard panics first).
+        static ZED_FOLDERS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let zed = ZED_FOLDERS.get_or_init(|| {
+            let folder = tempfile::tempdir().expect("temporary folder").keep();
+            paths::set_custom_data_dir(&folder.to_string_lossy());
+            folder
+        });
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let test = AppState::test(cx);
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                let result = store.set_global_settings(SETTINGS, cx);
+                assert!(result.parse_error().is_none(), "the settings parse");
+            });
+            let real = ::fs::RealFs::new(None, cx.background_executor().clone());
+            let notes_fs = NotesFs::new(real, [data.to_path_buf(), zed.clone()]);
+            notes_fs.install(cx);
+            let app_state = Arc::new(AppState {
+                fs: Arc::new(notes_fs),
+                languages: test.languages.clone(),
+                client: test.client.clone(),
+                user_store: test.user_store.clone(),
+                workspace_store: test.workspace_store.clone(),
+                build_window_options: test.build_window_options,
+                node_runtime: test.node_runtime.clone(),
+                session: test.session.clone(),
+            });
+            AppState::set_global(app_state.clone(), cx);
+            project::trusted_worktrees::init(Default::default(), cx);
+            cx.set_global(project::git_store::NoRepositories);
+            init(app_state.clone(), cx);
+            app_state
+        })
+    }
+
+    struct Opened {
+        _scratch: tempfile::TempDir,
+        note: PathBuf,
+        workspace: Entity<Workspace>,
+        editor: Entity<Editor>,
+        cx: gpui::VisualTestContext,
+    }
+
+    /// A synthetic vault with one note, opened as `main` opens a vault given on the command line.
+    async fn open_one_note(cx: &mut TestAppContext, text: &str) -> Opened {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(&vault).expect("vault");
+        let note = vault.join("Primeira.md");
+        std::fs::write(&note, text).expect("note");
+        let app_state = app_state(cx, &data);
+        let opened = cx
+            .update(|cx| open_vault(vault.clone(), vec![note.clone()], app_state, cx))
+            .await
+            .expect("the vault opens");
+        let workspace = opened.workspace.clone();
+        let mut editor = None;
+        for _ in 0..200 {
+            cx.run_until_parked();
+            editor = workspace.read_with(cx, |w, cx| w.active_item_as::<Editor>(cx));
+            if editor.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let editor = editor.expect("the note is open");
+        let cx = gpui::VisualTestContext::from_window(opened.window.into(), cx);
+        Opened {
+            _scratch: scratch,
+            note,
+            workspace,
+            editor,
+            cx,
+        }
+    }
+
+    async fn save(opened: &mut Opened) -> anyhow::Result<()> {
+        let saving = opened
+            .workspace
+            .update_in(&mut opened.cx, |workspace, window, cx| {
+                workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+            });
+        let result = saving.await;
+        opened.cx.run_until_parked();
+        result
+    }
+
+    /// The tracer: a vault opens as one window, with the library in the left dock and the note
+    /// as an editor item; an edit saves through `NotesFs` to the note's bytes on disk.
+    #[gpui::test]
+    async fn a_vault_opens_with_its_library_and_saves_a_note(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Primeira\n\nolá\n").await;
+        let vault = opened.note.parent().expect("vault").to_path_buf();
+        let library = opened
+            .workspace
+            .read_with(&opened.cx, |w, cx| w.panel::<Library>(cx))
+            .expect("the library is docked");
+        library.read_with(&opened.cx, |library, _| {
+            assert_eq!(library.vault(), Some(vault.as_path()));
+        });
+        let open_left = opened
+            .workspace
+            .read_with(&opened.cx, |w, cx| w.left_dock().read(cx).is_open());
+        assert!(open_left, "the library starts open");
+
+        opened
+            .editor
+            .update_in(&mut opened.cx, |editor, window, cx| {
+                editor.move_to_end(&Default::default(), window, cx);
+                editor.insert("ação ✓\n", window, cx);
+            });
+        save(&mut opened).await.expect("the save succeeds");
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("read back"),
+            "# Primeira\n\nolá\nação ✓\n"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&vault)
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(leftovers, ["Primeira.md"], "no staging folder is left");
+    }
+
+    /// The save binds to the file the open read: a note another program replaced since is
+    /// refused, and the replacement survives.
+    #[gpui::test]
+    async fn a_note_replaced_on_disk_is_not_overwritten(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "original\n").await;
+        let other = opened.note.with_file_name("outro.tmp");
+        std::fs::write(&other, "de outro programa\n").expect("other");
+        std::fs::rename(&other, &opened.note).expect("replace");
+        opened
+            .editor
+            .update_in(&mut opened.cx, |editor, window, cx| {
+                editor.insert("x", window, cx);
+            });
+        // Zed may first ask whether to overwrite; any outcome but a write over the file is fine.
+        let _ = save(&mut opened).await;
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("read back"),
+            "de outro programa\n"
+        );
+    }
+}
