@@ -22,10 +22,12 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 # Tessera's own crates
+notes_core = { path = "crates/notes_core" }
 npp_core = { path = "crates/npp_core" }
 lexilla = { path = "crates/lexilla" }
 pi_rpc = { path = "crates/pi_rpc" }
 plugin_rpc = { path = "crates/plugin_rpc" }
+run_workspace = { path = "crates/run_workspace" }
 safe_save = { path = "crates/safe_save" }
 tessera_cli = { path = "crates/tessera_cli" }
 
