@@ -147,23 +147,30 @@ mode, owner, group and ACL the staged file took (`sys::still_holds`), or the sav
 - omarchy: `cargo test --locked -p safe_save -- --test-threads=1`, 112 passed; clippy
   `--all-targets -D warnings` clean. With `still_holds` forced to `Ok(true)`, the 3 tests fail.
 - Mac: not run. Cargo hung reading its target folder on MARCUS_S7: `stat` answers, but a 60-byte
-  read timed out at 25 s with no I/O on the external disks. The run was stopped. The new
-  `macos.rs` has not been compiled.
+  read timed out at 25 s with no I/O on the external disks. The run was stopped; the Mac result
+  is below.
 
-**Sol's third pass** (on aa840bc6)
+**Sol's third pass** (on aa840bc6, by reading the code; Sol ran no tests, and no red test exists)
 
 - High, F1 again: `still_holds` reads the mode (`fstat`) and then the ACL (`getxattr`), in two
-  calls. A source that goes from A (`0640`, no extended ACL) to B (`0600`, a named reader, mask
-  `---`) between them matches both: the mode is A's, the ACL is B's. The staged file takes B's
-  ACL, and `fchmod(0640)` opens B's mask, so the named reader can read the new file. Neither A
-  nor B let it. 30b3d822 kept B's mask in this order. No test puts the change between the two
-  reads.
-- Medium: macOS clippy rejects `sys::CopiedAcl::default()` on a unit struct
-  (`default_constructed_unit_structs`). Found by Sol's probe; it waits with F1.
+  calls. Take A (`0640`, no extended ACL) and B (`0600`, a named reader, mask `---`); neither
+  lets the reader in. If the staged file took A's mode and B's ACL, and the verifier then sees A
+  and then B, both checks pass. The staged file keeps B's ACL, and `fchmod(0640)` opens B's mask,
+  so the named reader can read the new file. 30b3d822 kept B's mask in this order. It takes, in
+  `stage_write` (`lib.rs:1553-1599`):
+  - on the save path, where the mode comes from validation: three source changes (A to B before
+    `copy_acl`, back to A before the verifier's `fstat`, to B before its ACL read);
+  - on the copy and backup path, where `fstat(like)` follows `copy_acl`: two (B to A before that
+    `fstat`, to B before the verifier's ACL read).
+
+  Each change needs the file's owner or root, who could grant that access outright.
+- Medium: macOS clippy rejected `sys::CopiedAcl::default()` on a unit struct
+  (`default_constructed_unit_structs`). Fixed in the next commit with `Default::default()`; the
+  old line fails clippy on the Mac.
 - Low: copy and backup name the destination in the refusal (`FileModifiedOnDisk { path }`), not
   the source that changed.
-- Low: `cargo fmt --all --check` fails on `safe_save/src/lib.rs` and `sys/macos.rs` (and on
-  `agentnotes/src/main.rs`, from U2).
+- Low: `cargo fmt --all --check` failed on `safe_save/src/lib.rs`, `sys/macos.rs` and
+  `agentnotes/src/main.rs` (from U2). Fixed in the next commit.
 - Older than U5, recorded and not fixed:
   - macOS has the same mode and ACL race; its `still_holds` always returns `Ok(true)`.
   - A stage owned by another user keeps the group and mode, so the same bits admit different
@@ -171,24 +178,30 @@ mode, owner, group and ACL the staged file took (`sys::still_holds`), or the sav
   - On macOS, a settings write keeps an inherited ACE when the original has no ACL.
   - A save with backup publishes the mode it read even if the source narrowed after staging.
 
+**Mac, with the lint and format fixes:** `cargo test --locked -p safe_save`, 116 passed; clippy
+`--all-targets -D warnings` clean. This is the first macOS compile of the new `macos.rs`. It was
+built in a `safe_save`-only target on the internal disk (81 MB, removed afterwards), because
+MARCUS_S7 is not answering reads.
+
 **Stopped.** Owner rule (Bug fixes, 1): the same bug survived two fixes.
 
 1. 30b3d822 published the bits the copied ACL carries. It failed on pass 2, findings 1 and 2.
 2. aa840bc6 refuses unless the source still holds what was used. It failed on pass 3, High.
 
-The branch keeps aa840bc6. Its window is two back-to-back syscalls; 30b3d822's spanned the byte
-write. Options for a third attempt are with Marcus:
+The branch keeps aa840bc6. Options for a third attempt are with Marcus:
 
 - (a) A ctime fence. Keep the source's `st_ctime` from the read that supplies the mode, and after
   the ACL read require it unchanged. `chmod`, `chown` and every xattr write set ctime, and no
-  unprivileged call sets it back, so this closes the class on both systems, not one order of
-  reads. Unverified:
-  - whether Linux's multigrain timestamps give a change right after a query a new ctime on
-    btrfs;
-  - whether macOS daemons write xattrs on open files during a save, which would refuse that save.
-- (b) A mask check. `still_holds` also requires the ACL's owner, mask and other entries to equal
-  the used mode's bits. It closes this order with no new refusals, and leaves other two-read
-  orders open.
-- (c) Accept it as a residual. Only the file's owner, or root, can change its permissions, and
-  only in the gap between two syscalls during a save. Record it in `docs/SECURITY.md` and move
-  on to U7.
+  unprivileged call sets it back, so this would close the class, not one order of reads, on both
+  systems. Two things are unmeasured:
+  - whether a change right after a query always gets a new ctime on btrfs (multigrain
+    timestamps);
+  - how often something else writes the file's metadata during a save (a sync client, macOS
+    xattrs). Every such write would turn an autosave into `FileModifiedOnDisk`.
+- (b) A mask check, Linux only. `still_holds` also requires the ACL's owner, mask and other
+  entries to equal the used mode's bits. On a stable source the kernel keeps them equal, so it
+  should add no refusals (to check on btrfs). The published bits are then those of one moment
+  the source had, which removes the access neither state granted. The macOS analogue stays a
+  residual.
+- (c) Accept it as a residual, given the source changes above. Record it in `docs/SECURITY.md`
+  and move on to U7. The macOS analogue stays a residual.
