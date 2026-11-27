@@ -318,7 +318,7 @@ impl UdlDialog {
             return;
         };
         let settings = theme_settings::ThemeSettings::get_global(cx);
-        let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+        let installed = crate::themes::installed_families(cx);
         let normalized = npp_core::theme::normalize_font_name(&style.font_name);
         let resolved = if normalized.is_empty() {
             crate::themes::resolve_font(Some(settings.buffer_font.family.as_ref()), &installed)
@@ -468,7 +468,7 @@ impl UdlDialog {
             if normalized.is_empty() {
                 "Default font".to_owned()
             } else {
-                let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+                let installed = crate::themes::installed_families(cx);
                 let resolved = crate::themes::resolve_font(Some(normalized), &installed);
                 if resolved.matched {
                     resolved.display_name

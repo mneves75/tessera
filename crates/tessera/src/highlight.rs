@@ -1316,7 +1316,6 @@ fn anchored_styles(
     cx: &mut App,
 ) -> HashMap<u8, editor::display_map::LexerWrapStyle> {
     let mut keys = HashMap::new();
-    let mut installed = None;
     for Run {
         range,
         style,
@@ -1335,10 +1334,10 @@ fn anchored_styles(
         keys.entry(style)
             .or_insert_with(|| {
                 let family = face.as_deref().map(|face| {
-                    let installed = installed.get_or_insert_with(|| {
-                        theme::FontFamilyCache::global(cx).list_font_families(cx)
-                    });
-                    let resolved = crate::themes::resolve_font(Some(face), installed);
+                    let resolved = crate::themes::resolve_font(
+                        Some(face),
+                        &crate::themes::installed_families(cx),
+                    );
                     if !bold {
                         highlight.font_weight =
                             Some(FontWeight(f32::from(resolved.weight.unwrap_or(400))));
@@ -1405,7 +1404,7 @@ fn mixed_lexer_fonts(
             (family, style.size, style.bold, style.italic)
         })
         .collect();
-    let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+    let installed = crate::themes::installed_families(cx);
     variants
         .into_iter()
         .map(|(face, points, bold, italic)| {

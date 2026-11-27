@@ -45,6 +45,10 @@ the baseline's range.
 
 The binary is 167.3 MiB. No scenario opened an internet socket. Disk writes were 4 KiB per launch.
 
+Pass A ran on a busy machine: its empty launches climbed from 3.3 s to 7.3 s across the series.
+Comparisons below are interleaved instead (`interleave`: one launch of each binary per round, 10
+rounds, each binary on its own seeded data folder), so drift hits every binary alike.
+
 ## Findings
 
 1. **Launch blocks on the font catalog.** `themes::apply` resolves Default Style's `fontName`
@@ -61,10 +65,29 @@ The binary is 167.3 MiB. No scenario opened an internet socket. Disk writes were
    - The Function List is Notepad++'s own.
    - Only `MaintainIndent="2"` (advanced) reaches the grammars, through Zed's `SyntaxAware`
      auto-indent, and only for the 12 languages that have a grammar. The default is `1`.
-3. **The binary carries about 43 MiB of symbol table** (`__LINKEDIT`); `__TEXT` is 127.7 MiB.
+3. **After P1, launch still lists every font family through Zed's `FontFamilyCache`.** GPUI's
+   `all_font_names` reads the family of each of the 1,263 face descriptors and sorts them
+   (`CompareLocalizedDescriptorsByTraitsAndPrecedence`): about 0.9 s of `themes::apply` in an
+   Instruments Time Profiler trace. `CTFontManagerCopyAvailableFontFamilyNames` returns the same
+   266 families in 25-60 ms.
+4. **The binary carries about 43 MiB of symbol table** (`__LINKEDIT`); `__TEXT` is 127.7 MiB.
 
 ## Changes
 
 | # | Change | Status |
 | --- | --- | --- |
-| P1 | `npp_core::theme::resolve_font` takes the catalog lazily; a family match never builds it | in progress |
+| P1 | `npp_core::theme::resolve_font` takes the catalog lazily; a family match never builds it | kept |
+| P1b | `themes::installed_families`: CoreText's family list plus Zed's embedded fonts, once per process, for every Tessera family lookup | kept |
+
+Interleaved, 10 rounds, median [min-max]:
+
+| Scenario | Metric | a83411f2 | P1 | P1b |
+| --- | --- | --- | --- | --- |
+| empty | window ms | 1720 (1280-3403) | 1056 (933-2098) | 643 (421-1662) |
+| empty | CPU to idle ms | 832 (684-975) | 546 (497-660) | 329 (270-397) |
+| empty | peak footprint MB | 159.8 | 154.9 | 149.9 |
+| source | window ms | 1930 (1102-3429) | 1159 (828-1626) | 598 (382-804) |
+| source | CPU to idle ms | 981 (710-1147) | 709 (587-791) | 460 (382-545) |
+| source | peak footprint MB | 177.0 | 171.8 | 166.2 |
+
+Idle CPU (1.1 ms/s) and wakeups (3-3.5/s) did not move.
