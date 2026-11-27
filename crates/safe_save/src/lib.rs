@@ -315,13 +315,13 @@ pub(crate) enum Step {
 }
 
 /// What a test may supply in place of the system: a hook at each step, the volume's free space,
-/// its `statfs` flags, the owner the staging directory must have (a test cannot give a
+/// its facts ([`sys::Volume`]), the owner the staging directory must have (a test cannot give a
 /// directory away), and a folder standing in for the Trash. `Default` is the real system.
 #[derive(Default)]
 pub(crate) struct Seams<'a> {
     pub(crate) step: Option<&'a mut dyn FnMut(Step) -> Result<(), c_int>>,
     pub(crate) free_space: Option<FreeSpace>,
-    pub(crate) volume_flags: Option<u32>,
+    pub(crate) volume: Option<sys::Volume>,
     pub(crate) staging_owner: Option<uid_t>,
     pub(crate) trash: Option<PathBuf>,
 }
@@ -473,7 +473,7 @@ impl Folder {
                     name,
                     folder,
                     link,
-                    flags: info.st_flags,
+                    flags: sys::file_flags(&info),
                 })
             })
             .collect())
@@ -864,7 +864,7 @@ fn read_open_regular(
 
 /// Opens or creates a child directory `name` inside `parent` with `0700`, refusing symlinks.
 fn open_or_create_dir_nofollow(parent: &Fd, name: &OsStr, path: &Path) -> Result<Fd, SaveError> {
-    let flags = libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = sys::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let c_name = sys::c_bytes(name.as_bytes()).map_err(|code| write_failed(path, code))?;
     match Fd::open_at(parent.raw(), &c_name, flags, 0) {
         Ok(fd) => Ok(fd),
@@ -910,7 +910,7 @@ fn open_backup_folder(
             let fd = Fd::open_at(
                 source_folder.fd.raw(),
                 c".",
-                libc::O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                sys::O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC,
                 0,
             )
             .map_err(|code| write_failed(&target_path, code))?;
@@ -951,7 +951,7 @@ fn open_backup_folder(
             }
             let mut fd = Fd::open(
                 c"/",
-                libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+                sys::O_SEARCH | libc::O_DIRECTORY | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
             )
             .map_err(|code| write_failed(&target_path, code))?;
             let mut walked = PathBuf::from("/");
@@ -1010,7 +1010,7 @@ impl BackupCommit<'_> {
                     c"doc",
                     self.folder.fd.raw(),
                     &self.name,
-                    libc::RENAME_SWAP,
+                    sys::RENAME_SWAP,
                 )
             };
             match swap_code {
@@ -1514,15 +1514,15 @@ fn stage_write<'f>(
         Err(libc::ENOTSUP) => true,
         Err(code) => return Err(failure(code)),
         Ok(()) => {
-            let flags = match seams.volume_flags {
-                Some(flags) => flags,
-                None => sys::fstatfs(folder.fd.raw()).map_err(failure)?.f_flags,
+            let volume = match seams.volume {
+                Some(volume) => volume,
+                None => sys::volume(folder.fd.raw()).map_err(failure)?,
             };
-            flags & libc::MNT_IGNORE_OWNERSHIP as u32 != 0
+            sys::ignores_ownership(volume)
         }
     };
 
-    let stage_name = format!(".tessera-{}", sys::random_uuid());
+    let stage_name = format!(".tessera-{}", sys::random_uuid().map_err(failure)?);
     let mut stage = make_staging_directory(&folder.fd, &stage_name, path, seams)?;
 
     // A kept deletion comes back owner-only: the owner's bits of the mode its file last had, the
@@ -1660,7 +1660,7 @@ fn swap_staged<'f>(
     let mut swapped_old = None;
     let mut used_fallback_rename = false;
     if let Some(expected) = expected {
-        match rename(libc::RENAME_SWAP, seams) {
+        match rename(sys::RENAME_SWAP, seams) {
             0 => {
                 let replaced = sys::lstat_at(stage_fd, doc).ok();
                 let problem = match replaced {
@@ -1674,7 +1674,7 @@ fn swap_staged<'f>(
                     // proves that the undo exchanged the expected entries (K7.1, F3).
                     seams.at(Step::Undoing).map_err(failure)?;
                     let undone =
-                        sys::renameatx(stage_fd, doc, folder.fd.raw(), &name, libc::RENAME_SWAP)
+                        sys::renameatx(stage_fd, doc, folder.fd.raw(), &name, sys::RENAME_SWAP)
                             == 0;
                     if undone && identity_at(stage_fd, doc) == Some(written) {
                         return Err(problem);
@@ -1749,7 +1749,7 @@ fn swap_staged<'f>(
             code => return Err(failure(code)),
         }
     } else {
-        match rename(libc::RENAME_EXCL, seams) {
+        match rename(sys::RENAME_EXCL, seams) {
             0 => {}
             libc::EEXIST => return Err(changed()),
             libc::ENOTSUP => {
@@ -1820,13 +1820,13 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
         let parent = real(parent).ok()?;
         let parent_fd = Fd::open(
             &sys::c_path(&parent).ok()?,
-            libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            sys::O_SEARCH | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
         )
         .ok()?;
         let fd = Fd::open_at(
             parent_fd.raw(),
             &sys::c_bytes(name.as_bytes()).ok()?,
-            libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            sys::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             0,
         )
         .ok()?;
@@ -1847,11 +1847,11 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
     let trashes = Path::new(std::ffi::OsStr::from_bytes(mount.to_bytes())).join(".Trashes");
     let trashes_fd = Fd::open(
         &sys::c_path(&trashes).map_err(|_| NO_TRASH)?,
-        libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        sys::O_SEARCH | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
     )
     .map_err(|_| NO_TRASH)?;
     let name = sys::c_bytes(uid.to_string().as_bytes()).map_err(|_| NO_TRASH)?;
-    let flags = libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = sys::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let fd = match Fd::open_at(trashes_fd.raw(), &name, flags, 0) {
         Err(libc::ENOENT) => {
             // SAFETY: `trashes_fd` is open and owned until it drops at the end of this function,
@@ -1905,7 +1905,7 @@ fn rename_exclusive(
     injected: Option<c_int>,
 ) -> Result<(), c_int> {
     let code = injected.unwrap_or_else(|| {
-        sys::renameatx(from_directory, from, to_directory, to, libc::RENAME_EXCL)
+        sys::renameatx(from_directory, from, to_directory, to, sys::RENAME_EXCL)
     });
     if code == 0 { Ok(()) } else { Err(code) }
 }
@@ -2218,7 +2218,7 @@ pub fn restore_trashed(trashed: &Trashed, to: &Path) -> Result<(), c_int> {
     let open = |folder: &Path| {
         Fd::open(
             &sys::c_path(&real(folder)?)?,
-            libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            sys::O_SEARCH | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
         )
     };
     let trash_fd = open(trash_folder)?;
@@ -2352,30 +2352,25 @@ pub fn identity_path(path: &Path) -> Option<PathBuf> {
     Some(place)
 }
 
-/// Normalize Unicode to NFC, and fold case only on a volume that ignores it. Probe the
-/// closest existing ancestor so deleting a parent cannot change the comparison rule.
+/// The path as the volume compares names: Unicode in NFC where the system ignores normalization
+/// ([`sys::NAMES_IGNORE_NORMALIZATION`]), and case folded only on a volume that ignores case.
+/// Probe the closest existing ancestor so deleting a parent cannot change the comparison rule.
 fn folded(place: PathBuf) -> PathBuf {
     use unicode_normalization::UnicodeNormalization as _;
     let ignores_case = place
         .ancestors()
-        .find_map(|folder| {
-            let folder = sys::c_path(folder).ok()?;
-            // SAFETY: `folder` is NUL-terminated; pathconf only queries its volume.
-            let sensitive = unsafe { libc::pathconf(folder.as_ptr(), libc::_PC_CASE_SENSITIVE) };
-            (sensitive >= 0).then_some(sensitive == 0)
-        })
+        .find_map(|folder| sys::ignores_case(&sys::c_path(folder).ok()?))
         .unwrap_or(false);
     let Some(text) = place.to_str() else {
         return place;
     };
-    let normalized: String = text.nfc().collect();
+    let normal = |text: String| match sys::NAMES_IGNORE_NORMALIZATION {
+        true => text.nfc().collect(),
+        false => text,
+    };
+    let normalized = normal(text.to_owned());
     if ignores_case {
-        PathBuf::from(
-            unicase::UniCase::new(normalized)
-                .to_folded_case()
-                .nfc()
-                .collect::<String>(),
-        )
+        PathBuf::from(normal(unicase::UniCase::new(normalized).to_folded_case()))
     } else {
         PathBuf::from(normalized)
     }
@@ -2409,7 +2404,7 @@ fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<Op
     seams.at(Step::FolderResolved)?;
     let fd = Fd::open(
         &sys::c_path(&folder_path)?,
-        libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        sys::O_SEARCH | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
     )?;
     let identity = NodeIdentity::of(&sys::fstat(fd.raw())?);
     Ok(OpenedFolder {
@@ -2599,10 +2594,10 @@ fn write_all(descriptor: c_int, bytes: &[u8], path: &Path) -> Result<(), SaveErr
     Ok(())
 }
 
-/// The original's extended attributes (`fcopyfile`), group, permission bits, hidden and no-dump
-/// flags, and creation date, onto the staged file. Not `COPYFILE_STAT`, which would also give the
-/// new file the original's modification time. A volume without extended attributes answers
-/// ENOTSUP and has nothing to keep; the creation date is kept where the volume takes it.
+/// The original's extended attributes, group, permission bits, hidden and no-dump flags, and
+/// creation date, onto the staged file, as far as the system keeps each (`sys`). Not the
+/// original's modification time. A volume without extended attributes has none to keep, and the
+/// creation date is kept where the volume takes one.
 fn copy_metadata(
     original: c_int,
     info: &libc::stat,
@@ -2611,48 +2606,10 @@ fn copy_metadata(
     seams: &mut Seams<'_>,
 ) -> Result<(), SaveError> {
     let failure = |code| write_failed(path, code);
-    // SAFETY: `original` and `staged` are descriptors the caller holds open for this call; a
-    // NULL `copyfile_state_t` is allowed and nothing else is a pointer.
-    let copied =
-        unsafe { libc::fcopyfile(original, staged, std::ptr::null_mut(), libc::COPYFILE_XATTR) };
-    if copied != 0 {
-        let code = errno();
-        if code != libc::ENOTSUP {
-            return Err(failure(code));
-        }
-    }
+    sys::copy_xattrs(original, staged).map_err(failure)?;
     keep_permissions(&FilePermissions::of(info), staged, path, seams)?;
-    let flags = info.st_flags & (libc::UF_NODUMP | libc::UF_HIDDEN);
-    if flags != 0 {
-        // SAFETY: `staged` is a descriptor the caller holds open for this call; `fchflags` takes
-        // no pointer.
-        check(unsafe { libc::fchflags(staged, flags) }).map_err(failure)?;
-    }
-    let mut list = libc::attrlist {
-        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
-        reserved: 0,
-        commonattr: libc::ATTR_CMN_CRTIME,
-        volattr: 0,
-        dirattr: 0,
-        fileattr: 0,
-        forkattr: 0,
-    };
-    let mut created = libc::timespec {
-        tv_sec: info.st_birthtime,
-        tv_nsec: info.st_birthtime_nsec,
-    };
-    // SAFETY: `list` asks for exactly one attribute, the creation time, and `created` is the
-    // `timespec` buffer of that size. The result is ignored on purpose: a volume that does not take
-    // a creation date has nothing to keep.
-    unsafe {
-        libc::fsetattrlist(
-            staged,
-            (&raw mut list).cast(),
-            (&raw mut created).cast(),
-            std::mem::size_of::<libc::timespec>(),
-            0,
-        )
-    };
+    sys::copy_file_flags(info, staged).map_err(failure)?;
+    sys::copy_creation_date(info, staged);
     Ok(())
 }
 
@@ -2709,7 +2666,7 @@ pub fn trash_entry(
     let open = |path: &Path, flags: c_int| -> std::io::Result<Fd> {
         Fd::open(
             &sys::c_path(path).map_err(error)?,
-            flags | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            flags | libc::O_DIRECTORY | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
         )
         .map_err(error)
     };
@@ -2733,11 +2690,11 @@ pub fn trash_entry(
         )));
     }
     // The Trash folder refuses a reading open without Full Disk Access; a search open is enough.
-    let into = open(trash, libc::O_SEARCH)?;
+    let into = open(trash, sys::O_SEARCH)?;
     for n in 1..=10_000 {
         let target = trash_folder_name(name, n);
         let target_c = sys::c_bytes(target.as_bytes()).map_err(error)?;
-        match sys::renameatx(from, &name_c, into.raw(), &target_c, libc::RENAME_EXCL) {
+        match sys::renameatx(from, &name_c, into.raw(), &target_c, sys::RENAME_EXCL) {
             0 => return Ok(trash.join(target)),
             libc::EEXIST => continue,
             code => return Err(error(code)),

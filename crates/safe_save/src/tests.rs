@@ -1075,6 +1075,13 @@ fn k7_2_n4_a_volume_that_ignores_ownership_saves_through_the_checked_rename() {
 /// K7.2 N4, read from the volume's flags: `MNT_IGNORE_OWNERSHIP` in the `statfs` flags takes the
 /// checked rename; without it the same race takes the swap and its undo. The flags are supplied,
 /// because no test can mount such a volume.
+/// A volume that treats every user as the owner, and one that keeps ownership, as `sys::volume`
+/// reports each.
+#[cfg(target_os = "macos")]
+const OWNERLESS_VOLUME: sys::Volume = libc::MNT_IGNORE_OWNERSHIP as u32;
+#[cfg(target_os = "macos")]
+const OWNED_VOLUME: sys::Volume = 0;
+
 #[test]
 fn k7_2_n4_the_volume_flags_decide_whether_the_save_swaps() {
     for ignores_ownership in [true, false] {
@@ -1098,10 +1105,10 @@ fn k7_2_n4_the_volume_flags_decide_whether_the_save_swaps() {
                     }
                     Ok(())
                 }),
-                volume_flags: Some(if ignores_ownership {
-                    libc::MNT_IGNORE_OWNERSHIP as u32
+                volume: Some(if ignores_ownership {
+                    OWNERLESS_VOLUME
                 } else {
-                    0
+                    OWNED_VOLUME
                 }),
                 ..Seams::default()
             },

@@ -78,7 +78,7 @@ pub fn is_inside(roots: &[&Path], path: &Path) -> bool {
     rooted(roots, path).is_some()
 }
 
-const WALK: libc::c_int = libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+const WALK: libc::c_int = sys::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
 fn c_name(name: &OsStr) -> io::Result<CString> {
     sys::c_bytes(name.as_bytes()).map_err(os)
@@ -95,7 +95,7 @@ pub fn within(roots: &[&Path], path: &Path, make: bool) -> io::Result<Within> {
     }
     let mut fd = Fd::open(
         &sys::c_path(&root).map_err(os)?,
-        libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        sys::O_SEARCH | libc::O_DIRECTORY | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
     )
     .map_err(os)?;
     let mut folder = root;
@@ -203,7 +203,7 @@ impl FolderMaker {
     pub fn open(path: &Path, identity: NodeIdentity) -> io::Result<FolderMaker> {
         let fd = Fd::open(
             &sys::c_path(path).map_err(os)?,
-            libc::O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            sys::O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC,
         )
         .map_err(os)?;
         if NodeIdentity::of(&sys::fstat(fd.raw()).map_err(os)?) != identity {
@@ -323,13 +323,7 @@ pub fn rename(
         })
         .map_err(os);
     }
-    match sys::renameatx(
-        from.raw(),
-        &from_name,
-        to.raw(),
-        &to_name,
-        libc::RENAME_EXCL,
-    ) {
+    match sys::renameatx(from.raw(), &from_name, to.raw(), &to_name, sys::RENAME_EXCL) {
         0 => Ok(()),
         libc::EEXIST if ignore_if_exists => Ok(()),
         code => Err(os(code)),

@@ -1,137 +1,33 @@
-//! The system calls the writer makes, as small safe wrappers. Every failure is the errno the call
-//! set, read at once.
-//!
-//! The `libc` crate lacks the ACL calls (`sys/acl.h`) and Core Foundation's volume capacity; both
-//! are declared here from the macOS SDK headers.
+//! macOS's side of [`super`]. The `libc` crate lacks the ACL calls (`sys/acl.h`) and Core
+//! Foundation's volume capacity; both are declared here from the macOS SDK headers.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-/// The errno the last failing call set.
-pub(crate) fn errno() -> c_int {
-    std::io::Error::last_os_error()
-        .raw_os_error()
-        .unwrap_or(libc::EIO)
+use super::{Fd, c_bytes, check, errno, fstat};
+
+/// A folder opened to look names up in, not to list.
+pub(crate) const O_SEARCH: c_int = libc::O_SEARCH;
+/// No link anywhere in the path, the last name included, is followed: one there is ELOOP.
+pub(crate) const O_NOFOLLOW_ANY: c_int = libc::O_NOFOLLOW_ANY;
+/// [`renameatx`]'s exchange of the two entries.
+pub(crate) const RENAME_SWAP: libc::c_uint = libc::RENAME_SWAP;
+/// [`renameatx`]'s rename that fails with EEXIST where the destination exists.
+pub(crate) const RENAME_EXCL: libc::c_uint = libc::RENAME_EXCL;
+
+/// `openat`, with `mode` for an `O_CREAT`; the descriptor, or -1 with errno set.
+pub(super) fn openat(directory: c_int, name: &CStr, flags: c_int, mode: libc::mode_t) -> c_int {
+    // SAFETY: `name` is a valid NUL-terminated string; the variadic mode is promoted to `c_uint`
+    // as C's default argument promotion requires.
+    unsafe { libc::openat(directory, name.as_ptr(), flags, libc::c_uint::from(mode)) }
 }
 
-/// `strerror`'s text for `code`, as the archived writer reported it (no "(os error N)" suffix).
-pub(crate) fn strerror(code: c_int) -> String {
-    let mut buffer = [0 as c_char; 256];
-    // SAFETY: `buffer` is writable for its whole length, which is what `strerror_r` is told; it
-    // NUL-terminates what it writes, and the last byte stays 0 in every case.
-    unsafe { libc::strerror_r(code, buffer.as_mut_ptr(), buffer.len() - 1) };
-    // SAFETY: the buffer is NUL-terminated (see above) and lives for the call.
-    let text = unsafe { CStr::from_ptr(buffer.as_ptr()) };
-    if text.is_empty() {
-        return format!("Unknown error: {code}");
-    }
-    text.to_string_lossy().into_owned()
-}
-
-/// A path or name as the C string the calls take; a NUL inside is EINVAL.
-pub(crate) fn c_path(path: &Path) -> Result<CString, c_int> {
-    c_bytes(path.as_os_str().as_bytes())
-}
-
-pub(crate) fn c_bytes(bytes: &[u8]) -> Result<CString, c_int> {
-    CString::new(bytes).map_err(|_| libc::EINVAL)
-}
-
-/// An open descriptor, closed when dropped.
-#[derive(Debug)]
-pub(crate) struct Fd(c_int);
-
-impl Fd {
-    pub(crate) fn raw(&self) -> c_int {
-        self.0
-    }
-
-    /// `open` (no `O_CREAT`).
-    pub(crate) fn open(path: &CStr, flags: c_int) -> Result<Fd, c_int> {
-        // SAFETY: `path` is a valid NUL-terminated string; no mode is passed because the flags
-        // never create.
-        let descriptor = unsafe { libc::open(path.as_ptr(), flags) };
-        if descriptor < 0 {
-            Err(errno())
-        } else {
-            Ok(Fd(descriptor))
-        }
-    }
-
-    /// `openat`, with `mode` for an `O_CREAT`.
-    pub(crate) fn open_at(
-        directory: c_int,
-        name: &CStr,
-        flags: c_int,
-        mode: libc::mode_t,
-    ) -> Result<Fd, c_int> {
-        // SAFETY: `name` is a valid NUL-terminated string; the variadic mode is promoted to
-        // `c_uint` as C's default argument promotion requires.
-        let descriptor =
-            unsafe { libc::openat(directory, name.as_ptr(), flags, libc::c_uint::from(mode)) };
-        if descriptor < 0 {
-            Err(errno())
-        } else {
-            Ok(Fd(descriptor))
-        }
-    }
-}
-
-impl Fd {
-    /// The descriptor as a `File`, which owns and closes it from now on.
-    pub(crate) fn into_file(self) -> std::fs::File {
-        use std::os::fd::FromRawFd as _;
-        let descriptor = self.0;
-        std::mem::forget(self);
-        // SAFETY: the descriptor is open and owned by this value, which gives it up here.
-        unsafe { std::fs::File::from_raw_fd(descriptor) }
-    }
-}
-
-impl Drop for Fd {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor is owned by this value and closed exactly once.
-        unsafe { libc::close(self.0) };
-    }
-}
-
-/// Maps a `0`/`-1` result to `Ok`/the errno.
-pub(crate) fn check(result: c_int) -> Result<(), c_int> {
-    if result == 0 { Ok(()) } else { Err(errno()) }
-}
-
-pub(crate) fn fstat(descriptor: c_int) -> Result<libc::stat, c_int> {
-    // SAFETY: `stat` is plain old data; all zeroes is a valid value.
-    let mut info: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `info` is a valid, writable `stat`.
-    check(unsafe { libc::fstat(descriptor, &mut info) })?;
-    Ok(info)
-}
-
-/// `fstatat` with `AT_SYMLINK_NOFOLLOW`: the entry itself, never what a link leads to.
-pub(crate) fn lstat_at(directory: c_int, name: &CStr) -> Result<libc::stat, c_int> {
-    // SAFETY: `stat` is plain old data; all zeroes is a valid value.
-    let mut info: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `name` is NUL-terminated and `info` is a valid, writable `stat`.
-    check(unsafe {
-        libc::fstatat(
-            directory,
-            name.as_ptr(),
-            &mut info,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    })?;
-    Ok(info)
-}
-
-/// `fstatat` following a link at `name`, with its errno.
-pub(crate) fn stat_at(directory: c_int, name: &CStr) -> Result<libc::stat, c_int> {
-    // SAFETY: `stat` is plain old data; `fstatat` fills it on success.
-    let mut info: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `name` is NUL-terminated and `info` is a valid, writable `stat`.
-    check(unsafe { libc::fstatat(directory, name.as_ptr(), &mut info, 0) })?;
-    Ok(info)
+/// Fills `bytes` from the system's random source, which cannot fail.
+pub(super) fn random_bytes(bytes: &mut [u8]) -> Result<(), c_int> {
+    // SAFETY: `bytes` is writable for its whole length, the length passed.
+    unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast::<c_void>(), bytes.len()) };
+    Ok(())
 }
 
 pub(crate) fn fstatfs(descriptor: c_int) -> Result<libc::statfs, c_int> {
@@ -142,7 +38,37 @@ pub(crate) fn fstatfs(descriptor: c_int) -> Result<libc::statfs, c_int> {
     Ok(info)
 }
 
-/// `renameatx_np`; `flags` is `RENAME_SWAP` or `RENAME_EXCL`. Returns 0 or the errno.
+/// What a volume says about itself that decides how a save publishes: its `statfs` flags.
+pub(crate) type Volume = u32;
+
+/// The facts of the volume holding `descriptor`.
+pub(crate) fn volume(descriptor: c_int) -> Result<Volume, c_int> {
+    Ok(fstatfs(descriptor)?.f_flags)
+}
+
+/// Whether the volume treats every user as the owner of every file (`MNT_IGNORE_OWNERSHIP`,
+/// `noowners`).
+pub(crate) fn ignores_ownership(volume: Volume) -> bool {
+    volume & MNT_IGNORE_OWNERSHIP != 0
+}
+
+/// Whether the volume holding `path` looks names up regardless of case (`_PC_CASE_SENSITIVE`);
+/// `None` when it does not say.
+pub(crate) fn ignores_case(path: &CStr) -> Option<bool> {
+    // SAFETY: `path` is NUL-terminated; pathconf only queries its volume.
+    let sensitive = unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) };
+    (sensitive >= 0).then_some(sensitive == 0)
+}
+
+/// APFS and HFS+ look a name up regardless of its Unicode normalization.
+pub(crate) const NAMES_IGNORE_NORMALIZATION: bool = true;
+
+/// An entry's `st_flags` (`UF_HIDDEN` and the rest).
+pub(crate) fn file_flags(info: &libc::stat) -> u32 {
+    info.st_flags
+}
+
+/// `renameatx_np`; `flags` is [`RENAME_SWAP`] or [`RENAME_EXCL`]. Returns 0 or the errno.
 pub(crate) fn renameatx(
     from_directory: c_int,
     from: &CStr,
@@ -173,97 +99,62 @@ pub(crate) fn descriptor_path(descriptor: c_int) -> Result<std::path::PathBuf, c
     Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
 }
 
-/// The names in `directory` besides `.` and `..`, listed through a descriptor of its own so the
-/// caller's keeps its offset.
-pub(crate) fn names_in(directory: c_int) -> Result<Vec<std::ffi::OsString>, c_int> {
-    let listing = Fd::open_at(
-        directory,
-        c".",
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        0,
-    )?;
-    // SAFETY: `listing` is an open directory descriptor; on success the stream owns it.
-    let stream = unsafe { libc::fdopendir(listing.raw()) };
-    if stream.is_null() {
-        return Err(errno());
-    }
-    // The stream owns the descriptor now and `closedir` closes it.
-    std::mem::forget(listing);
-    let mut names = Vec::new();
-    loop {
-        // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
-        let entry = unsafe { libc::readdir(stream) };
-        if entry.is_null() {
-            break;
-        }
-        // SAFETY: `entry` is non-null: `stream`'s current entry, valid until the next `readdir`;
-        // `d_name` is NUL-terminated, and the name is used before that call.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name != c"." && name != c".." {
-            names.push(std::ffi::OsStr::from_bytes(name.to_bytes()).to_os_string());
+// MARK: Metadata a save keeps
+
+/// The original's extended attributes onto the staged file (`fcopyfile`, `COPYFILE_XATTR`). A
+/// volume without extended attributes answers ENOTSUP and has none to keep.
+pub(crate) fn copy_xattrs(original: c_int, staged: c_int) -> Result<(), c_int> {
+    // SAFETY: `original` and `staged` are descriptors the caller holds open for this call; a
+    // NULL `copyfile_state_t` is allowed and nothing else is a pointer.
+    let copied =
+        unsafe { libc::fcopyfile(original, staged, std::ptr::null_mut(), libc::COPYFILE_XATTR) };
+    if copied != 0 {
+        let code = errno();
+        if code != libc::ENOTSUP {
+            return Err(code);
         }
     }
-    // SAFETY: `stream` is the open stream from `fdopendir`, closed once here; that also
-    // closes the descriptor it took over from `listing`.
-    unsafe { libc::closedir(stream) };
-    Ok(names)
+    Ok(())
 }
 
-/// Whether `directory` holds no entry besides `.` and `..`, listed through a descriptor of its own
-/// so the caller's keeps its offset.
-pub(crate) fn is_empty_directory(directory: c_int) -> bool {
-    let Ok(listing) = Fd::open_at(
-        directory,
-        c".",
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        0,
-    ) else {
-        return false;
+/// The original's hidden and no-dump flags onto the staged file.
+pub(crate) fn copy_file_flags(info: &libc::stat, staged: c_int) -> Result<(), c_int> {
+    let flags = info.st_flags & (libc::UF_NODUMP | libc::UF_HIDDEN);
+    if flags != 0 {
+        // SAFETY: `staged` is a descriptor the caller holds open for this call; `fchflags` takes
+        // no pointer.
+        check(unsafe { libc::fchflags(staged, flags) })?;
+    }
+    Ok(())
+}
+
+/// The original's creation date onto the staged file, where the volume takes one.
+pub(crate) fn copy_creation_date(info: &libc::stat, staged: c_int) {
+    let mut list = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_CRTIME,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
     };
-    // SAFETY: `listing` is an open directory descriptor; on success the stream owns it.
-    let stream = unsafe { libc::fdopendir(listing.raw()) };
-    if stream.is_null() {
-        return false;
-    }
-    // The stream owns the descriptor now and `closedir` closes it.
-    std::mem::forget(listing);
-    let mut empty = true;
-    loop {
-        // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
-        let entry = unsafe { libc::readdir(stream) };
-        if entry.is_null() {
-            break;
-        }
-        // SAFETY: `entry` is non-null: `stream`'s current entry, valid until the next `readdir`;
-        // `d_name` is NUL-terminated, and the name is used before that call.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name != c"." && name != c".." {
-            empty = false;
-            break;
-        }
-    }
-    // SAFETY: `stream` is the open stream from `fdopendir`, closed once here; that also
-    // closes the descriptor it took over from `listing`.
-    unsafe { libc::closedir(stream) };
-    empty
-}
-
-/// A random name part in the shape of a version 4 UUID, uppercase, as Foundation prints one.
-pub(crate) fn random_uuid() -> String {
-    let mut bytes = [0u8; 16];
-    // SAFETY: `bytes` is writable for 16 bytes, the length passed.
-    unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast::<c_void>(), bytes.len()) };
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    let mut created = libc::timespec {
+        tv_sec: info.st_birthtime,
+        tv_nsec: info.st_birthtime_nsec,
+    };
+    // SAFETY: `list` asks for exactly one attribute, the creation time, and `created` is the
+    // `timespec` buffer of that size. The result is ignored on purpose: a volume that does not take
+    // a creation date has nothing to keep.
+    unsafe {
+        libc::fsetattrlist(
+            staged,
+            (&raw mut list).cast(),
+            (&raw mut created).cast(),
+            std::mem::size_of::<libc::timespec>(),
+            0,
+        )
+    };
 }
 
 // MARK: ACLs (sys/acl.h)
@@ -406,8 +297,7 @@ pub(crate) fn verify_locked_dir_chain(
     require_leaf_0700: bool,
 ) -> Result<Fd, c_int> {
     use std::path::Component;
-    const DIR_FLAGS: c_int =
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC;
+    const DIR_FLAGS: c_int = libc::O_RDONLY | libc::O_DIRECTORY | O_NOFOLLOW_ANY | libc::O_CLOEXEC;
     let mut parts = canonical.components();
     if parts.next() != Some(Component::RootDir) {
         return Err(libc::EINVAL);
@@ -496,15 +386,6 @@ pub(crate) fn clear_acl(
     }
 }
 
-/// `fchmod` of `descriptor` to `mode`, then [`clear_acl`]: only the owner reads it, whatever the
-/// umask or an inheritable ACL above.
-pub(crate) fn make_private(descriptor: c_int, mode: libc::mode_t) -> Result<(), c_int> {
-    // SAFETY: `fchmod` takes no pointer; `descriptor` is the caller's open descriptor, borrowed
-    // for the call, and a stale one fails with EBADF, which `check` returns.
-    check(unsafe { libc::fchmod(descriptor, mode) })?;
-    clear_acl(descriptor, &set_acl_fd)
-}
-
 // MARK: Volume capacity (CoreFoundation, CFURL.h)
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -580,40 +461,4 @@ fn number_property(url: *const c_void, key: *const c_void) -> Option<i64> {
     // SAFETY: `value` was returned with a +1 reference and is released once.
     unsafe { CFRelease(value) };
     read.then_some(number)
-}
-
-/// The names in `directory` besides `.` and `..`, listed through a descriptor of its own so the
-/// caller's keeps its offset.
-pub(crate) fn names(directory: c_int) -> Result<Vec<Vec<u8>>, c_int> {
-    let listing = Fd::open_at(
-        directory,
-        c".",
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        0,
-    )?;
-    // SAFETY: `listing` is an open directory descriptor; on success the stream owns it.
-    let stream = unsafe { libc::fdopendir(listing.raw()) };
-    if stream.is_null() {
-        return Err(errno());
-    }
-    // The stream owns the descriptor now and `closedir` closes it.
-    std::mem::forget(listing);
-    let mut names = Vec::new();
-    loop {
-        // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
-        let entry = unsafe { libc::readdir(stream) };
-        if entry.is_null() {
-            break;
-        }
-        // SAFETY: `entry` is non-null: `stream`'s current entry, valid until the next `readdir`;
-        // `d_name` is NUL-terminated, and the name is used before that call.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name != c"." && name != c".." {
-            names.push(name.to_bytes().to_vec());
-        }
-    }
-    // SAFETY: `stream` is the open stream from `fdopendir`, closed once here; that also
-    // closes the descriptor it took over from `listing`.
-    unsafe { libc::closedir(stream) };
-    Ok(names)
 }

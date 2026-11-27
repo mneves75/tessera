@@ -24,7 +24,7 @@ use crate::sys::{self, Fd};
 const REPLACED: c_int = -1;
 
 /// How the door opens a folder: never through a link, anywhere on the way.
-const FOLDER: c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC;
+const FOLDER: c_int = libc::O_RDONLY | libc::O_DIRECTORY | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC;
 
 /// Why a settings operation was refused. Every one leaves the settings folder as it was.
 #[derive(thiserror::Error, Debug)]
@@ -289,7 +289,7 @@ impl Root {
             let Ok(fd) = Fd::open_at(
                 folder.raw(),
                 &c_name,
-                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+                libc::O_RDONLY | libc::O_NONBLOCK | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
                 0,
             ) else {
                 continue;
@@ -335,7 +335,7 @@ impl Root {
         let fd = Fd::open_at(
             folder.raw(),
             &c_name,
-            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NONBLOCK | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
             0,
         )
         .map_err(|code| Error::code(&file_path, code))?;
@@ -435,7 +435,7 @@ impl Root {
                     let original = Fd::open_at(
                         folder.raw(),
                         &name,
-                        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+                        libc::O_RDONLY | libc::O_NONBLOCK | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
                         0,
                     )
                     .map_err(refused)?;
@@ -485,7 +485,7 @@ impl Root {
                 .map_err(|code| Error::code(&path, code))?;
         }
         at(Step::Rename, rel);
-        match staged.rename(&name, libc::RENAME_EXCL) {
+        match staged.rename(&name, sys::RENAME_EXCL) {
             Ok(()) => Ok(Seeded::Written),
             Err(libc::EEXIST) => Ok(Seeded::Kept),
             Err(code) => Err(Error::code(&path, code)),
@@ -679,7 +679,7 @@ fn make_private_dir(folder: &Fd, name: &CStr, rel: &Path) -> std::result::Result
     let made = Fd::open_at(room.fd.raw(), name, FOLDER, 0)
         .and_then(|made| sys::make_private(made.raw(), 0o700))
         .and_then(|()| {
-            match sys::renameatx(room.fd.raw(), name, folder.raw(), name, libc::RENAME_EXCL) {
+            match sys::renameatx(room.fd.raw(), name, folder.raw(), name, sys::RENAME_EXCL) {
                 0 | libc::EEXIST => Ok(()),
                 code => Err(code),
             }
@@ -701,11 +701,11 @@ fn make_dir(folder: &Fd, name: &CStr) -> std::result::Result<(), c_int> {
 /// empty probe file made and removed there: `umask` itself can only be read by setting it, which
 /// races every other thread's creates.
 fn create_mode(folder: &Fd) -> std::result::Result<libc::mode_t, c_int> {
-    let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())?;
+    let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()?).as_bytes())?;
     let probe = Fd::open_at(
         folder.raw(),
         &name,
-        libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
         0o666,
     )?;
     let mode = sys::fstat(probe.raw()).map(|info| info.st_mode & 0o777);
@@ -740,7 +740,7 @@ struct Room<'f> {
 
 impl<'f> Room<'f> {
     fn new(folder: &'f Fd) -> std::result::Result<Room<'f>, c_int> {
-        let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())?;
+        let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()?).as_bytes())?;
         // SAFETY: `folder` is an open descriptor borrowed for the call, and `name` is a
         // NUL-terminated `CString` that outlives it; `mkdirat` only reads it.
         sys::check(unsafe { libc::mkdirat(folder.raw(), name.as_ptr(), 0o700) })?;
@@ -790,8 +790,8 @@ impl<'f> Staged<'f> {
         private: bool,
     ) -> Result<Staged<'f>> {
         let refused = |code| Error::code(path, code);
-        let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())
-            .map_err(refused)?;
+        let unique = sys::random_uuid().map_err(refused)?;
+        let name = sys::c_bytes(format!(".tessera-{unique}.tmp").as_bytes()).map_err(refused)?;
         let room = match private {
             true => Some(Room::new(folder).map_err(refused)?),
             false => None,
@@ -799,7 +799,7 @@ impl<'f> Staged<'f> {
         let fd = Fd::open_at(
             room.as_ref().map_or(folder.raw(), |room| room.fd.raw()),
             &name,
-            libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
             // Owner-only while it holds the bytes; the caller gives it its mode before the rename.
             0o600,
         )
@@ -898,7 +898,7 @@ fn read_regular(
     let fd = Fd::open_at(
         directory,
         name,
-        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        libc::O_RDONLY | libc::O_NONBLOCK | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
         0,
     )
     .map_err(|code| Error::code(path, code))?;
