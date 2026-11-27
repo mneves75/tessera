@@ -3,17 +3,11 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{
-    Action, App, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, PathPromptOptions,
-    Pixels, Window, actions, px,
-};
+use gpui::{App, AppContext as _, Context, KeyBinding, PathPromptOptions, actions};
 use settings::KeymapFile;
-use theme::ActiveTheme as _;
-use ui::{Button, IconName, Label, prelude::*};
-use workspace::{
-    AppState, OpenOptions, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
-};
+use workspace::{AppState, OpenOptions, Workspace};
+
+use crate::library::Library;
 
 actions!(agentnotes, [AbrirPasta, AlternarBiblioteca, Sair]);
 
@@ -68,7 +62,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
             }
         })
         .detach();
-        let library = cx.new(|cx| Library::new(workspace, cx));
+        let library = cx.new(|cx| Library::new(workspace, window, cx));
         workspace.add_panel(library, window, cx);
         workspace.register_action(|workspace, _: &AlternarBiblioteca, window, cx| {
             workspace.toggle_panel_focus::<Library>(window, cx);
@@ -153,118 +147,12 @@ fn pick_vault(cx: &mut App) {
     .detach();
 }
 
-/// The library: the vault's folders and notes (filled in by the next steps of U12).
-pub struct Library {
-    focus: FocusHandle,
-    position: DockPosition,
-    vault: Option<PathBuf>,
-}
-
-impl Library {
-    fn new(workspace: &Workspace, cx: &mut Context<Self>) -> Self {
-        let vault = workspace
-            .project()
-            .read(cx)
-            .visible_worktrees(cx)
-            .next()
-            .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
-        Self {
-            focus: cx.focus_handle(),
-            position: DockPosition::Left,
-            vault,
-        }
-    }
-
-    pub fn vault(&self) -> Option<&std::path::Path> {
-        self.vault.as_deref()
-    }
-}
-
-impl EventEmitter<PanelEvent> for Library {}
-
-impl Focusable for Library {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for Library {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let body = match &self.vault {
-            Some(vault) => {
-                let name = vault
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| vault.display().to_string());
-                div().child(Label::new(name).truncate()).into_any_element()
-            }
-            None => Button::new("abrir-pasta", "Abrir pasta…")
-                .on_click(|_, window, cx| window.dispatch_action(AbrirPasta.boxed_clone(), cx))
-                .into_any_element(),
-        };
-        v_flex()
-            .key_context("Biblioteca")
-            .track_focus(&self.focus)
-            .size_full()
-            .p_2()
-            .bg(colors.panel_background)
-            .child(body)
-    }
-}
-
-impl Panel for Library {
-    fn persistent_name() -> &'static str {
-        "Biblioteca"
-    }
-
-    fn panel_key() -> &'static str {
-        "Biblioteca"
-    }
-
-    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
-        self.position
-    }
-
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        matches!(position, DockPosition::Left | DockPosition::Right)
-    }
-
-    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
-        self.position = position;
-        cx.notify();
-    }
-
-    fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
-        px(260.)
-    }
-
-    fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
-        Some(IconName::FileTree)
-    }
-
-    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Biblioteca")
-    }
-
-    fn toggle_action(&self) -> Box<dyn Action> {
-        Box::new(AlternarBiblioteca)
-    }
-
-    fn activation_priority(&self) -> u32 {
-        1
-    }
-
-    fn starts_open(&self, _window: &Window, _cx: &App) -> bool {
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fs::NotesFs;
     use editor::Editor;
+    use gpui::BorrowAppContext as _;
     use gpui::{Entity, TestAppContext};
     use std::path::Path;
 
@@ -408,6 +296,91 @@ mod tests {
             .workspace
             .read_with(&opened.cx, |workspace, _| workspace.notification_ids());
         assert_eq!(notices.len(), 1, "the window says so");
+    }
+
+    /// Runs the window until `done`, advancing the clock the worktree's scanner waits on.
+    fn wait_until(
+        cx: &mut gpui::VisualTestContext,
+        mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+    ) -> bool {
+        for _ in 0..500 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            if done(cx) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The library lists the vault's notes, the most recently changed first; the search ignores
+    /// case and accents; a click opens the note; a note another program adds shows up.
+    #[gpui::test]
+    async fn the_library_lists_searches_and_opens_notes(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(vault.join("Receitas")).expect("vault");
+        for (path, text) in [
+            ("Primeira.md", "# Primeira\n\nolá\n"),
+            ("Receitas/Bolo.md", "farinha\n"),
+            ("Ideias.md", "Café com leite\n"),
+        ] {
+            std::fs::write(vault.join(path), text).expect("note");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let app_state = app_state(cx, &data);
+        let opened = cx
+            .update(|cx| open_vault(vault.clone(), Vec::new(), app_state, cx))
+            .await
+            .expect("the vault opens");
+        let workspace = opened.workspace.clone();
+        let mut cx = gpui::VisualTestContext::from_window(opened.window.into(), cx);
+        let library = workspace
+            .read_with(&cx, |w, cx| w.panel::<Library>(cx))
+            .expect("the library is docked");
+        let titles = |cx: &mut gpui::VisualTestContext| {
+            library.read_with(cx, |library, _| {
+                library
+                    .titles()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert!(wait_until(&mut cx, |cx| library
+            .read_with(cx, |library, _| library.is_loaded())));
+        assert_eq!(titles(&mut cx), ["Ideias", "Bolo", "Primeira"]);
+
+        library.update_in(&mut cx, |library, window, cx| {
+            library.set_query("CAFE", window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(titles(&mut cx), ["Ideias"]);
+
+        library.update_in(&mut cx, |library, window, cx| {
+            library.open_row(0, window, cx)
+        });
+        assert!(wait_until(&mut cx, |cx| workspace.read_with(
+            cx,
+            |w, cx| {
+                w.active_item_as::<Editor>(cx)
+                    .is_some_and(|editor| editor.read(cx).text(cx) == "Café com leite\n")
+            }
+        )));
+
+        library.update_in(&mut cx, |library, window, cx| {
+            library.set_query("", window, cx)
+        });
+        std::fs::write(vault.join("Nova.md"), "de fora\n").expect("outside note");
+        assert!(wait_until(&mut cx, |cx| titles(cx)
+            .first()
+            .map(String::as_str)
+            == Some("Nova")));
+        assert_eq!(titles(&mut cx).len(), 4);
     }
 
     /// A tool that rewrites the note in place keeps its identity; the bound revision still

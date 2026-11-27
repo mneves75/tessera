@@ -324,6 +324,7 @@ dependencies = [
  "language",
  "log",
  "node_runtime",
+ "notes_core",
  "paths",
  "project",
  "release_channel",

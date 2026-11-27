@@ -16,6 +16,7 @@ async-trait.workspace = true
 env_logger.workspace = true
 futures.workspace = true
 log.workspace = true
+notes_core.workspace = true
 safe_save.workspace = true
 smol.workspace = true
 uuid.workspace = true
