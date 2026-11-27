@@ -404,19 +404,12 @@ impl AcpV2Connection {
                 log::debug!("ACP startup drain observer was released");
             }
         }
-        let supports_terminal_auth = agent_server_store.upgrade().is_some_and(|store| {
-            store.update(cx, |store, _| store.get_external_agent(&id).is_some())
-        });
-        let mut capabilities = acp::ClientCapabilities::new().elicitation(
+        // Agent Notes and Tessera: no terminal auth, as in v1's capabilities.
+        let capabilities = acp::ClientCapabilities::new().elicitation(
             acp::ElicitationCapabilities::new()
                 .form(acp::ElicitationFormCapabilities::new())
                 .url(acp::ElicitationUrlCapabilities::new()),
         );
-        if supports_terminal_auth {
-            capabilities = capabilities.auth(
-                acp::ClientAuthCapabilities::new().terminal(acp::TerminalAuthCapabilities::new()),
-            );
-        }
         let initialize_request =
             acp::InitializeRequest::new(ProtocolVersion::V2, info).capabilities(capabilities);
         let initialize_response = match connection
@@ -7841,14 +7834,8 @@ done
                     async move |request: acp::InitializeRequest,
                                 responder: Responder<acp::InitializeResponse>,
                                 _| {
-                        assert!(
-                            request
-                                .capabilities
-                                .auth
-                                .as_ref()
-                                .and_then(|auth| auth.terminal.as_ref())
-                                .is_some()
-                        );
+                        // Agent Notes and Tessera advertise no terminal auth.
+                        assert!(request.capabilities.auth.is_none());
                         responder.respond(
                             acp::InitializeResponse::new(
                                 ProtocolVersion::V2,

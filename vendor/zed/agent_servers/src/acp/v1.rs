@@ -494,7 +494,10 @@ fn client_capabilities_for_agent(
 ) -> acp::ClientCapabilities {
     let mut meta = acp::Meta::from_iter([
         ("terminal_output".into(), true.into()),
-        ("terminal-auth".into(), true.into()),
+        // Agent Notes and Tessera: no terminal auth. Its command, args and env come
+        // from the agent and would run outside the agent's OS sandbox; sign-in runs
+        // the agent's own fixed login command instead.
+        ("terminal-auth".into(), false.into()),
     ]);
 
     if agent_id.as_ref() == CURSOR_ID {
@@ -517,7 +520,7 @@ fn client_capabilities_for_agent(
             .read_text_file(false)
             .write_text_file(false))
         .terminal(false)
-        .auth(acp::AuthCapabilities::new().terminal(true))
+        .auth(acp::AuthCapabilities::new().terminal(false))
         .session(session_capabilities)
         .elicitation(
             acp::ElicitationCapabilities::new()
@@ -5666,7 +5669,7 @@ mod tests {
             Some(&serde_json::json!(true))
         );
         assert_eq!(meta.get("terminal_output"), Some(&serde_json::json!(true)));
-        assert_eq!(meta.get("terminal-auth"), Some(&serde_json::json!(true)));
+        assert_eq!(meta.get("terminal-auth"), Some(&serde_json::json!(false)));
     }
 
     #[test]

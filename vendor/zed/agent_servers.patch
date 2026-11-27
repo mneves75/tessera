@@ -1,8 +1,20 @@
 diff --git a/src/acp/v1.rs b/src/acp/v1.rs
-index 2e19fad..b9f3738 100644
+index 2e19fad..f765f18 100644
 --- a/src/acp/v1.rs
 +++ b/src/acp/v1.rs
-@@ -510,10 +510,13 @@ fn client_capabilities_for_agent(
+@@ -494,7 +494,10 @@ fn client_capabilities_for_agent(
+ ) -> acp::ClientCapabilities {
+     let mut meta = acp::Meta::from_iter([
+         ("terminal_output".into(), true.into()),
+-        ("terminal-auth".into(), true.into()),
++        // Agent Notes and Tessera: no terminal auth. Its command, args and env come
++        // from the agent and would run outside the agent's OS sandbox; sign-in runs
++        // the agent's own fixed login command instead.
++        ("terminal-auth".into(), false.into()),
+     ]);
+ 
+     if agent_id.as_ref() == CURSOR_ID {
+@@ -510,11 +513,14 @@ fn client_capabilities_for_agent(
          .notices(acp::NoticeCapabilities::new());
  
      acp::ClientCapabilities::new()
@@ -13,13 +25,24 @@ index 2e19fad..b9f3738 100644
 -            .read_text_file(true)
 -            .write_text_file(true))
 -        .terminal(true)
+-        .auth(acp::AuthCapabilities::new().terminal(true))
 +            .read_text_file(false)
 +            .write_text_file(false))
 +        .terminal(false)
-         .auth(acp::AuthCapabilities::new().terminal(true))
++        .auth(acp::AuthCapabilities::new().terminal(false))
          .session(session_capabilities)
          .elicitation(
-@@ -10191,12 +10194,19 @@ fn handle_complete_elicitation(
+             acp::ElicitationCapabilities::new()
+@@ -5663,7 +5669,7 @@ mod tests {
+             Some(&serde_json::json!(true))
+         );
+         assert_eq!(meta.get("terminal_output"), Some(&serde_json::json!(true)));
+-        assert_eq!(meta.get("terminal-auth"), Some(&serde_json::json!(true)));
++        assert_eq!(meta.get("terminal-auth"), Some(&serde_json::json!(false)));
+     }
+ 
+     #[test]
+@@ -10191,12 +10197,19 @@ fn handle_complete_elicitation(
      );
  }
  
@@ -39,7 +62,7 @@ index 2e19fad..b9f3738 100644
      let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
          Ok(t) => t,
          Err(e) => return respond_err(responder, e),
-@@ -10232,6 +10242,9 @@ fn handle_read_text_file(
+@@ -10232,6 +10245,9 @@ fn handle_read_text_file(
      cx: &mut AsyncApp,
      ctx: &ClientContext,
  ) {
@@ -49,7 +72,7 @@ index 2e19fad..b9f3738 100644
      let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
          Ok(t) => t,
          Err(e) => return respond_err(responder, e),
-@@ -10477,6 +10490,9 @@ fn handle_create_terminal(
+@@ -10477,6 +10493,9 @@ fn handle_create_terminal(
      cx: &mut AsyncApp,
      ctx: &ClientContext,
  ) {
@@ -59,3 +82,46 @@ index 2e19fad..b9f3738 100644
      let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
          Ok(t) => t,
          Err(e) => return respond_err(responder, e),
+diff --git a/src/acp/v2.rs b/src/acp/v2.rs
+index 9622b04..d93780f 100644
+--- a/src/acp/v2.rs
++++ b/src/acp/v2.rs
+@@ -404,19 +404,12 @@ impl AcpV2Connection {
+                 log::debug!("ACP startup drain observer was released");
+             }
+         }
+-        let supports_terminal_auth = agent_server_store.upgrade().is_some_and(|store| {
+-            store.update(cx, |store, _| store.get_external_agent(&id).is_some())
+-        });
+-        let mut capabilities = acp::ClientCapabilities::new().elicitation(
++        // Agent Notes and Tessera: no terminal auth, as in v1's capabilities.
++        let capabilities = acp::ClientCapabilities::new().elicitation(
+             acp::ElicitationCapabilities::new()
+                 .form(acp::ElicitationFormCapabilities::new())
+                 .url(acp::ElicitationUrlCapabilities::new()),
+         );
+-        if supports_terminal_auth {
+-            capabilities = capabilities.auth(
+-                acp::ClientAuthCapabilities::new().terminal(acp::TerminalAuthCapabilities::new()),
+-            );
+-        }
+         let initialize_request =
+             acp::InitializeRequest::new(ProtocolVersion::V2, info).capabilities(capabilities);
+         let initialize_response = match connection
+@@ -7841,14 +7834,8 @@ done
+                     async move |request: acp::InitializeRequest,
+                                 responder: Responder<acp::InitializeResponse>,
+                                 _| {
+-                        assert!(
+-                            request
+-                                .capabilities
+-                                .auth
+-                                .as_ref()
+-                                .and_then(|auth| auth.terminal.as_ref())
+-                                .is_some()
+-                        );
++                        // Agent Notes and Tessera advertise no terminal auth.
++                        assert!(request.capabilities.auth.is_none());
+                         responder.respond(
+                             acp::InitializeResponse::new(
+                                 ProtocolVersion::V2,
