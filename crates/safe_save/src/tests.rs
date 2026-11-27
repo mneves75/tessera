@@ -3582,6 +3582,74 @@ fn trash_entry_moves_only_a_listed_folder() {
 }
 
 #[test]
+fn folder_read_at_most_stops_at_the_limit_when_the_file_grows_after_the_size_check() {
+    let directory = temp();
+    let root = directory.path().canonicalize().expect("canonical");
+    let file = write(&root, "grows.txt", "12345");
+    let folder = Folder::open(&root).expect("the root opens");
+    let mut sized = 0;
+    let mut hook = |step: Step| {
+        if step == Step::Sized {
+            sized += 1;
+            fs::write(&file, vec![b'x'; 3 << 20]).expect("grow");
+        }
+        Ok(())
+    };
+    let result = folder.read_at_most_with(
+        OsStr::new("grows.txt"),
+        5,
+        &mut Seams {
+            step: Some(&mut hook),
+            ..Seams::default()
+        },
+    );
+    assert_eq!(sized, 1, "the file grew after its size was checked");
+    assert_eq!(
+        result,
+        Err(SaveError::NotReadable {
+            path: root.join("grows.txt"),
+            reason: "it is larger than 5 bytes".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn no_follow_listing_and_open_never_look_through_a_link() {
+    let directory = temp();
+    let root = directory.path().canonicalize().expect("canonical");
+    let outside = temp();
+    fs::create_dir(root.join("sub")).expect("mkdir");
+    symlink(outside.path(), root.join("folder-link")).expect("ln -s");
+    let top = Folder::open(&root).expect("the root opens");
+
+    let mut entries = top.entries_no_follow().expect("entries");
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let seen: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.folder.is_some(), entry.link))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("folder-link".into(), false, true),
+            ("sub".into(), true, false)
+        ],
+        "a link's target is never stat'ed"
+    );
+    assert!(
+        top.real_sub_folder(OsStr::new("folder-link"))
+            .expect("no error")
+            .is_none(),
+        "a link is never opened"
+    );
+    let sub = top
+        .real_sub_folder(OsStr::new("sub"))
+        .expect("no error")
+        .expect("a real folder opens");
+    assert!(!sub.linked());
+}
+
+#[test]
 fn folder_read_at_most_refuses_over_the_limit_and_never_follows_a_link() {
     let directory = temp();
     let root = directory.path().canonicalize().expect("canonical");

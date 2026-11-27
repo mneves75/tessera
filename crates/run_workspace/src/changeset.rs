@@ -124,14 +124,14 @@ impl RunWorkspace {
 
     /// The snapshot folder, opened from the run folder; a link in its place is refused.
     fn open_snapshot(&self) -> Result<Arc<Folder>, Error> {
-        let snapshot = Folder::open(&self.dir)?.sub_folder(OsStr::new("snapshot"))?;
-        if snapshot.linked() {
-            return Err(SaveError::ThroughLink {
-                path: self.snapshot_dir(),
-            }
-            .into());
-        }
-        Ok(snapshot)
+        Folder::open(&self.dir)?
+            .real_sub_folder(OsStr::new("snapshot"))?
+            .ok_or_else(|| {
+                SaveError::ThroughLink {
+                    path: self.snapshot_dir(),
+                }
+                .into()
+            })
     }
 
     fn baseline_len(&self, file: &RelPath) -> Result<u64, Error> {
@@ -273,7 +273,7 @@ impl RunWorkspace {
     fn prune(&self, folder: &Arc<Folder>, prefix: &str) -> Result<(), Error> {
         let roots = self.run_root();
         let place = self.snapshot_dir().join(prefix);
-        for entry in folder.entries()? {
+        for entry in folder.entries_no_follow()? {
             let path = place.join(&entry.name);
             let relative = entry.name.to_str().map(|name| {
                 if prefix.is_empty() {
@@ -292,12 +292,10 @@ impl RunWorkspace {
                 });
                 if let (true, Some(relative)) = (holds_baseline, relative) {
                     race(Race::Prune, &path);
-                    let sub = folder.sub_folder(&entry.name)?;
-                    if sub.linked() {
+                    match folder.real_sub_folder(&entry.name)? {
+                        Some(sub) => self.prune(&sub, &relative)?,
                         // Swapped for a link since the listing: the link goes, never followed.
-                        within::remove_file(&roots, &path).map_err(io_error(&path))?;
-                    } else {
-                        self.prune(&sub, &relative)?;
+                        None => within::remove_file(&roots, &path).map_err(io_error(&path))?,
                     }
                 } else {
                     within::remove_dir(&roots, &path, true).map_err(io_error(&path))?;
@@ -380,10 +378,7 @@ impl RunWorkspace {
         let mut names: Vec<&str> = file.as_str().split('/').collect();
         let name = names.pop()?;
         for step in names {
-            folder = folder.sub_folder(OsStr::new(step)).ok()?;
-            if folder.linked() {
-                return None;
-            }
+            folder = folder.real_sub_folder(OsStr::new(step)).ok()??;
         }
         match read_at_most(&folder, OsStr::new(name), MAX_CHANGED_BYTES).ok()? {
             Read::Bytes(bytes) => Some(hash(&bytes)),
@@ -405,7 +400,7 @@ fn walk(
     found: &mut Vec<Found>,
     invalid: &mut Vec<String>,
 ) -> Result<(), Error> {
-    for entry in folder.entries()? {
+    for entry in folder.entries_no_follow()? {
         if entry.link {
             continue;
         }
@@ -425,8 +420,8 @@ fn walk(
         }
         let relative = shown(name);
         if entry.folder.is_some() {
-            let sub = folder.sub_folder(&entry.name)?;
-            if !sub.linked() {
+            // `None`: swapped for a link since the listing, left out unfollowed.
+            if let Some(sub) = folder.real_sub_folder(&entry.name)? {
                 walk(&sub, &relative, found, invalid)?;
             }
             continue;

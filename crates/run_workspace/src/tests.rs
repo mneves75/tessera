@@ -666,6 +666,40 @@ fn discard_never_follows_a_subfolder_swapped_for_a_link() {
 }
 
 #[test]
+fn discard_never_opens_a_subfolder_swapped_for_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(&[("pasta/a.md", "A")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "pasta/a.md", "A2");
+    // A folder that refuses to be opened: following the link would fail the discard.
+    let outside = temp();
+    let locked = outside.path().join("locked");
+    fs::create_dir(&locked).unwrap_or_else(|error| panic!("{error}"));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let held = temp();
+    let (target, keep) = (locked.clone(), held.path().join("pasta"));
+    on_race(move |point, path| {
+        if point == Race::Prune && path.ends_with("pasta") {
+            swap_for_link(path, &keep, &target);
+        }
+    });
+    let result = run.discard();
+    no_race();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|error| panic!("{error}"));
+    ok(result);
+    let pasta = fs::symlink_metadata(run.snapshot_dir().join("pasta"));
+    assert!(
+        pasta
+            .map(|found| !found.file_type().is_symlink())
+            .unwrap_or(true),
+        "the link is gone"
+    );
+    assert!(locked.is_dir(), "the link's target is untouched");
+}
+
+#[test]
 fn undo_never_writes_into_a_subfolder_swapped_for_a_link() {
     let fixture = Fixture::new(&[("pasta/a.md", "A")]);
     let mut run = fixture.run();

@@ -282,6 +282,8 @@ fn write_failed_because(path: &Path, reason: &str) -> SaveError {
 /// hook returns stands in, at the steps that say so, for that step's system call failing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
+    /// A load passed the size check and is about to read the bytes.
+    Sized,
     /// A load read the bytes and took their binding.
     Read,
     /// A save is about to resolve the path.
@@ -455,6 +457,16 @@ impl Folder {
 
     /// The entries, in the order the file system lists them.
     pub fn entries(&self) -> Result<Vec<FolderEntry>, SaveError> {
+        self.list(true)
+    }
+
+    /// [`Folder::entries`] without looking through links: a link's `folder` is always `None`,
+    /// so nothing outside is ever stat'ed.
+    pub fn entries_no_follow(&self) -> Result<Vec<FolderEntry>, SaveError> {
+        self.list(false)
+    }
+
+    fn list(&self, follow: bool) -> Result<Vec<FolderEntry>, SaveError> {
         let failure = |code| SaveError::NotReadable {
             path: self.path.clone(),
             reason: strerror(code),
@@ -466,7 +478,9 @@ impl Folder {
                 let c_name = sys::c_bytes(name.as_bytes()).ok()?;
                 let info = sys::lstat_at(self.fd.raw(), &c_name).ok()?;
                 let link = info.st_mode & libc::S_IFMT == libc::S_IFLNK;
-                let target = if link {
+                let target = if link && !follow {
+                    None
+                } else if link {
                     sys::stat_at(self.fd.raw(), &c_name).ok()
                 } else {
                     Some(info)
@@ -487,32 +501,58 @@ impl Folder {
     /// The folder `name` in this one, opened from this descriptor. A link there is followed, and
     /// the folder it leads to is [`Folder::linked`].
     pub fn sub_folder(self: &Arc<Self>, name: &OsStr) -> Result<Arc<Folder>, SaveError> {
+        self.open_sub(name, true)
+            .map(|found| found.expect("a followed link is opened"))
+    }
+
+    /// The folder `name` in this one, opened with `O_NOFOLLOW`; `None` when a link is there,
+    /// including one swapped in after a listing. A link is never followed.
+    pub fn real_sub_folder(
+        self: &Arc<Self>,
+        name: &OsStr,
+    ) -> Result<Option<Arc<Folder>>, SaveError> {
+        self.open_sub(name, false)
+    }
+
+    fn open_sub(
+        self: &Arc<Self>,
+        name: &OsStr,
+        follow: bool,
+    ) -> Result<Option<Arc<Folder>>, SaveError> {
         let path = self.path.join(name);
         let failure = |code| SaveError::NotReadable {
             path: path.clone(),
             reason: strerror(code),
         };
         let c_name = sys::c_bytes(name.as_bytes()).map_err(failure)?;
-        let link = sys::lstat_at(self.fd.raw(), &c_name)
-            .map_err(failure)?
-            .st_mode
-            & libc::S_IFMT
-            == libc::S_IFLNK;
+        let is_link = || {
+            sys::lstat_at(self.fd.raw(), &c_name)
+                .map(|info| info.st_mode & libc::S_IFMT == libc::S_IFLNK)
+        };
+        let link = is_link().map_err(failure)?;
+        if link && !follow {
+            return Ok(None);
+        }
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
         let flags = if link {
             flags
         } else {
             flags | libc::O_NOFOLLOW
         };
-        let fd = Fd::open_at(self.fd.raw(), &c_name, flags, 0).map_err(failure)?;
+        let fd = match Fd::open_at(self.fd.raw(), &c_name, flags, 0) {
+            Ok(fd) => fd,
+            // Swapped for a link since the lstat: O_NOFOLLOW refused it.
+            Err(_) if !follow && is_link().unwrap_or(false) => return Ok(None),
+            Err(code) => return Err(failure(code)),
+        };
         let identity = NodeIdentity::of(&sys::fstat(fd.raw()).map_err(failure)?);
-        Ok(Arc::new(Folder {
+        Ok(Some(Arc::new(Folder {
             fd,
             identity,
             path,
             place: Some((Arc::clone(self), name.to_os_string())),
             linked: self.linked || link,
-        }))
+        })))
     }
 
     /// The file `name` here leads to, a link there followed: what an open document is matched by.
@@ -543,7 +583,7 @@ impl Folder {
     /// Reads the regular file `name` here, never following a link at it
     /// ([`SaveError::ThroughLink`]), and binds the bytes to this folder and that file.
     pub fn read(&self, name: &OsStr) -> Result<(Vec<u8>, FileBinding), SaveError> {
-        self.read_with(name, libc::O_NOFOLLOW, u64::MAX)
+        self.read_with(name, libc::O_NOFOLLOW, u64::MAX, &mut Seams::default())
     }
 
     /// [`Folder::read`], refusing a file larger than `limit` bytes before reading it, or once
@@ -553,13 +593,23 @@ impl Folder {
         name: &OsStr,
         limit: u64,
     ) -> Result<(Vec<u8>, FileBinding), SaveError> {
-        self.read_with(name, libc::O_NOFOLLOW, limit)
+        self.read_with(name, libc::O_NOFOLLOW, limit, &mut Seams::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_at_most_with(
+        &self,
+        name: &OsStr,
+        limit: u64,
+        seams: &mut Seams<'_>,
+    ) -> Result<(Vec<u8>, FileBinding), SaveError> {
+        self.read_with(name, libc::O_NOFOLLOW, limit, seams)
     }
 
     /// [`Folder::read`], a link at `name` followed: for a search, which never writes. A write
     /// through its binding meets the link and is refused.
     pub fn read_followed(&self, name: &OsStr) -> Result<(Vec<u8>, FileBinding), SaveError> {
-        self.read_with(name, 0, u64::MAX)
+        self.read_with(name, 0, u64::MAX, &mut Seams::default())
     }
 
     fn read_with(
@@ -567,6 +617,7 @@ impl Folder {
         name: &OsStr,
         nofollow: c_int,
         limit: u64,
+        seams: &mut Seams<'_>,
     ) -> Result<(Vec<u8>, FileBinding), SaveError> {
         let path = self.path.join(name);
         let failure = |code| {
@@ -580,15 +631,8 @@ impl Folder {
             }
         };
         let folder = self.opened(name).map_err(failure)?;
-        read_in(
-            &path,
-            folder,
-            nofollow,
-            limit,
-            failure,
-            &mut Seams::default(),
-        )
-        .map(|(bytes, binding, _)| (bytes, binding))
+        read_in(&path, folder, nofollow, limit, failure, seams)
+            .map(|(bytes, binding, _)| (bytes, binding))
     }
 
     /// [`write_atomically`] of `name` here, through this descriptor. Refused with
@@ -708,6 +752,7 @@ fn read_in(
     if u64::try_from(info.st_size).unwrap_or(0) > limit {
         return Err(too_large());
     }
+    seams.at(Step::Sized).map_err(&failure)?;
     const MAX_INITIAL_CAPACITY: usize = 64 << 20;
     let initial = usize::try_from(info.st_size)
         .unwrap_or(MAX_INITIAL_CAPACITY)
