@@ -1,0 +1,410 @@
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::fixtures::{SYNTHETIC_NOTES, write_synthetic_vault};
+use crate::*;
+
+fn vault_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Vault) {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    for (path, text) in files {
+        write(dir.path(), path, text);
+    }
+    let vault = Vault::open(dir.path()).expect("the vault opens");
+    (dir, vault)
+}
+
+fn write(root: &Path, path: &str, text: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().expect("a folder")).expect("the folder is made");
+    fs::write(path, text).expect("the fixture is written");
+}
+
+fn touch(root: &Path, path: &str, seconds: u64) {
+    fs::File::options()
+        .write(true)
+        .open(root.join(path))
+        .expect("the fixture opens")
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+        .expect("the time is set");
+}
+
+fn paths(notes: &[&Note]) -> Vec<String> {
+    notes.iter().map(|note| note.path.clone()).collect()
+}
+
+/// A synthetic key body, generated so no key-shaped literal sits in the source.
+fn fake(len: usize, upper: bool) -> String {
+    let alphabet = if upper {
+        "QWERTYUIOP0123456789ASDFGHJKL"
+    } else {
+        "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0z"
+    };
+    alphabet.chars().cycle().take(len).collect()
+}
+
+#[test]
+fn search_ignores_case_and_diacritics() {
+    let (dir, vault) = vault_with(&[
+        ("Plano de ação.md", "Próximos passos"),
+        ("Outra.md", "Uma REUNIÃO longa"),
+        ("Nada.md", "acaso"),
+    ]);
+    let index = Index::build(&vault).expect("the index builds");
+    let pins = PathList::pins(dir.path());
+    assert_eq!(
+        paths(&index.search("acao", None, &pins)),
+        ["Plano de ação.md"]
+    );
+    assert_eq!(paths(&index.search("reuniao", None, &pins)), ["Outra.md"]);
+    assert_eq!(
+        paths(&index.search("PROXIMOS ação", None, &pins)),
+        ["Plano de ação.md"]
+    );
+    assert_eq!(index.search("", None, &pins).len(), 3);
+}
+
+#[test]
+fn folder_scope_takes_subfolders_only() {
+    let (dir, vault) = vault_with(&[
+        ("A/x.md", "nota"),
+        ("A/B/y.md", "nota"),
+        ("AB/z.md", "nota"),
+        ("w.md", "nota"),
+    ]);
+    let index = Index::build(&vault).expect("the index builds");
+    let pins = PathList::pins(dir.path());
+    let mut found = paths(&index.search("nota", Some("A"), &pins));
+    found.sort();
+    assert_eq!(found, ["A/B/y.md", "A/x.md"]);
+    assert_eq!(paths(&index.search("", Some("A/B/"), &pins)), ["A/B/y.md"]);
+    assert_eq!(index.search("", Some(""), &pins).len(), 4);
+}
+
+#[test]
+fn pinned_notes_come_first_then_newest() {
+    let (dir, vault) = vault_with(&[("old.md", "x"), ("mid.md", "x"), ("new.md", "x")]);
+    touch(dir.path(), "old.md", 1_000);
+    touch(dir.path(), "mid.md", 2_000);
+    touch(dir.path(), "new.md", 3_000);
+    let index = Index::build(&vault).expect("the index builds");
+    let mut pins = PathList::pins(dir.path());
+    assert_eq!(
+        paths(&index.search("", None, &pins)),
+        ["new.md", "mid.md", "old.md"]
+    );
+    assert!(pins.set("old.md", true));
+    pins.save(dir.path()).expect("the pins save");
+    let pins = PathList::pins(dir.path());
+    assert_eq!(
+        paths(&index.search("", None, &pins)),
+        ["old.md", "new.md", "mid.md"]
+    );
+}
+
+#[test]
+fn corrupt_or_missing_lists_are_empty() {
+    let (dir, _vault) = vault_with(&[(".agentnotes/pins.json", "{ not json")]);
+    assert_eq!(PathList::pins(dir.path()).paths().count(), 0);
+    assert_eq!(PathList::agent_exclude(dir.path()).paths().count(), 0);
+    write(
+        dir.path(),
+        ".agentnotes/agent-exclude.json",
+        r#"["a.md", "../fora.md", "/abs.md", 3]"#,
+    );
+    assert_eq!(PathList::agent_exclude(dir.path()).paths().count(), 0);
+    write(
+        dir.path(),
+        ".agentnotes/agent-exclude.json",
+        r#"["a.md", "../fora.md", "b/c.md"]"#,
+    );
+    let mut excluded = PathList::agent_exclude(dir.path());
+    assert_eq!(excluded.paths().collect::<Vec<_>>(), ["a.md", "b/c.md"]);
+    assert!(excluded.rename("a.md", "d.md"));
+    excluded
+        .save(dir.path())
+        .expect("the list saves over the old file");
+    assert_eq!(
+        PathList::agent_exclude(dir.path())
+            .paths()
+            .collect::<Vec<_>>(),
+        ["b/c.md", "d.md"]
+    );
+}
+
+#[test]
+fn wikilink_forms_parse() {
+    let links =
+        parse_wikilinks("[[Alvo]] e [[ Outro #Seção | apelido ]] e [[]] e [[x\ny]] [[Fim|f]]");
+    let summary: Vec<_> = links
+        .iter()
+        .map(|link| {
+            (
+                link.target.as_str(),
+                link.heading.as_deref(),
+                link.alias.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("Alvo", None, None),
+            ("Outro", Some("Seção"), Some("apelido")),
+            ("Fim", None, Some("f")),
+        ]
+    );
+    assert_eq!(
+        rewrite_links("[[old]] [[Old#h|x]] [[Older]]", "Old", "Novo").as_deref(),
+        Some("[[Novo]] [[Novo#h|x]] [[Older]]")
+    );
+    assert_eq!(rewrite_links("[[Outra]]", "Old", "Novo"), None);
+}
+
+#[test]
+fn backlinks_follow_a_rename() {
+    let (dir, vault) = vault_with(&[
+        ("Old.md", "alvo [[Old]]"),
+        ("A.md", "veja [[old]]"),
+        ("pasta/B.md", "veja [[Old#Topo|ali]]"),
+        ("C.md", "veja [[Outra]]"),
+    ]);
+    let mut index = Index::build(&vault).expect("the index builds");
+    assert_eq!(
+        paths(&index.backlinks("Old.md")),
+        ["A.md", "Old.md", "pasta/B.md"]
+    );
+    assert_eq!(
+        index.resolve("OLD").map(|note| note.path.as_str()),
+        Some("Old.md")
+    );
+
+    fs::rename(dir.path().join("Old.md"), dir.path().join("New.md")).expect("the rename");
+    let mut linkers = index
+        .rename(&vault, "Old.md", "New.md")
+        .expect("the index follows");
+    linkers.sort();
+    assert_eq!(linkers, ["A.md", "New.md", "pasta/B.md"]);
+    assert!(index.note("Old.md").is_none());
+    for path in &linkers {
+        let body = fs::read_to_string(dir.path().join(path)).expect("the note reads");
+        let rewritten = rewrite_links(&body, "Old", "New").expect("a link changes");
+        write(dir.path(), path, &rewritten);
+        assert_eq!(
+            index.refresh(&vault, path).expect("refresh"),
+            Refresh::Updated
+        );
+    }
+    assert_eq!(
+        paths(&index.backlinks("New.md")),
+        ["A.md", "New.md", "pasta/B.md"]
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("pasta/B.md")).expect("reads"),
+        "veja [[New#Topo|ali]]"
+    );
+}
+
+#[test]
+fn refresh_adds_updates_and_removes() {
+    let (dir, vault) = vault_with(&[("a.md", "um")]);
+    let mut index = Index::build(&vault).expect("the index builds");
+    let pins = PathList::pins(dir.path());
+    write(dir.path(), "b.md", "dois");
+    assert_eq!(index.refresh(&vault, "b.md").expect("add"), Refresh::Added);
+    write(dir.path(), "a.md", "três");
+    assert_eq!(
+        index.refresh(&vault, "a.md").expect("update"),
+        Refresh::Updated
+    );
+    assert_eq!(paths(&index.search("tres", None, &pins)), ["a.md"]);
+    fs::remove_file(dir.path().join("b.md")).expect("remove");
+    assert_eq!(
+        index.refresh(&vault, "b.md").expect("remove"),
+        Refresh::Removed
+    );
+    assert_eq!(
+        index.refresh(&vault, "Trash/x.md").expect("trash"),
+        Refresh::Unchanged
+    );
+    assert_eq!(
+        index.refresh(&vault, "../fora.md"),
+        Err(VaultError::NotInVault("../fora.md".to_owned()))
+    );
+}
+
+#[test]
+fn names_over_255_bytes_are_refused() {
+    let name = format!("{}.md", "ç".repeat(127));
+    assert_eq!(name.len(), 257);
+    assert!(matches!(
+        check_name(&name),
+        Err(VaultError::Refused {
+            reason: SkipReason::NameTooLong,
+            ..
+        })
+    ));
+    assert!(check_name(&"a".repeat(MAX_NAME_BYTES)).is_ok());
+    let (_dir, vault) = vault_with(&[]);
+    let mut index = Index::build(&vault).expect("the index builds");
+    assert!(matches!(
+        index.refresh(&vault, &format!("pasta/{name}")),
+        Err(VaultError::Refused {
+            reason: SkipReason::NameTooLong,
+            ..
+        })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_loop_ends_and_links_are_not_followed() {
+    let (dir, vault) = vault_with(&[("a/nota.md", "x"), ("fora/alvo.md", "x")]);
+    std::os::unix::fs::symlink("..", dir.path().join("a/volta")).expect("a loop");
+    std::os::unix::fs::symlink(dir.path().join("a"), dir.path().join("a/a2")).expect("a loop");
+    std::os::unix::fs::symlink("../fora/alvo.md", dir.path().join("a/ligada.md")).expect("link");
+    let mut index = Index::build(&vault).expect("the index builds");
+    let mut found: Vec<_> = index.notes().map(|note| note.path.clone()).collect();
+    found.sort();
+    assert_eq!(found, ["a/nota.md", "fora/alvo.md"]);
+    assert_eq!(
+        index.refresh(&vault, "a/ligada.md").expect("link"),
+        Refresh::Unchanged
+    );
+    assert_eq!(
+        index.refresh(&vault, "a/volta/a/nota.md").expect("loop"),
+        Refresh::Unchanged
+    );
+}
+
+#[test]
+fn hidden_trash_and_asset_entries_are_not_notes() {
+    let (_dir, vault) = vault_with(&[
+        ("nota.md", "x"),
+        ("Leia.MARKDOWN", "x"),
+        ("lista.txt", "x"),
+        (".oculta.md", "x"),
+        (".oculta/x.md", "x"),
+        ("Trash/apagada.md", "x"),
+        ("i/legenda.md", "x"),
+        ("pasta/files/anexo.txt", "x"),
+        ("pasta/Trash/fica.md", "x"),
+        ("dados.json", "{}"),
+    ]);
+    fs::write(vault.root().join("binaria.md"), [0xff, 0xfe, 0x00]).expect("bytes");
+    let index = Index::build(&vault).expect("the index builds");
+    let mut found: Vec<_> = index.notes().map(|note| note.path.clone()).collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "Leia.MARKDOWN",
+            "lista.txt",
+            "nota.md",
+            "pasta/Trash/fica.md"
+        ]
+    );
+    assert_eq!(
+        index.skipped(),
+        [Skipped {
+            path: "binaria.md".to_owned(),
+            reason: SkipReason::NotUtf8
+        }]
+    );
+    let note = index.note("pasta/Trash/fica.md").expect("indexed");
+    assert_eq!(
+        (note.title.as_str(), note.folder.as_str(), note.size),
+        ("fica", "pasta/Trash", 1)
+    );
+}
+
+#[test]
+fn secret_scanner_flags_key_shapes() {
+    let text = [
+        format!("chave sk-ant-{}", fake(30, false)),
+        format!("openai=\"sk-proj-{}\"", fake(24, false)),
+        format!("AKIA{}", fake(16, true)),
+        format!("veja ghp_{} aqui", fake(36, false)),
+        format!("github_pat_{}", fake(30, false)),
+        ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"].concat(),
+        format!(
+            "eyJ{}.eyJ{}.{}",
+            fake(16, false),
+            fake(20, false),
+            fake(24, false)
+        ),
+        format!("**Senha:** {}", fake(10, false)),
+        format!("password = {}", fake(8, false)),
+    ]
+    .join("\n");
+    let kinds: Vec<_> = scan_secrets(&text)
+        .into_iter()
+        .map(|found| (found.line, found.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (1, SecretKind::ApiKey),
+            (2, SecretKind::ApiKey),
+            (3, SecretKind::AwsAccessKey),
+            (4, SecretKind::GitHubToken),
+            (5, SecretKind::GitHubToken),
+            (6, SecretKind::PrivateKey),
+            (7, SecretKind::Jwt),
+            (8, SecretKind::Credential),
+            (9, SecretKind::Credential),
+        ]
+    );
+}
+
+#[test]
+fn secret_scanner_leaves_prose_alone() {
+    for prose in [
+        "token de ônibus",
+        "token de ônibus: R$ 4,40",
+        "Comprei um token de ônibus na estação.",
+        "a senha do wi-fi está no papel",
+        "Senha: está no papel da cozinha",
+        "task-management e sk-short",
+        "password_hint: lembrar",
+        "A secretaria: Maria",
+    ] {
+        assert_eq!(scan_secrets(prose), [], "{prose}");
+    }
+}
+
+/// R14 on the synthetic 2,300-note vault: the index builds in under 1.5 s and a warm search
+/// returns in under 100 ms.
+#[test]
+fn synthetic_vault_meets_the_budgets() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    write_synthetic_vault(dir.path(), SYNTHETIC_NOTES).expect("the fixture is written");
+    let vault = Vault::open(dir.path()).expect("the vault opens");
+
+    let started = Instant::now();
+    let index = Index::build(&vault).expect("the index builds");
+    let build = started.elapsed();
+    assert_eq!(index.notes().count(), SYNTHETIC_NOTES);
+    assert!(index.skipped().is_empty());
+
+    let pins = PathList::pins(dir.path());
+    assert!(!index.search("acao", None, &pins).is_empty());
+    let mut slowest = Duration::ZERO;
+    for query in ["acao", "coracao onibus", "nota 1234", "zzz nada", ""] {
+        let started = Instant::now();
+        let found = index.search(query, None, &pins).len();
+        slowest = slowest.max(started.elapsed());
+        assert_eq!(found > 0, query != "zzz nada", "{query}");
+    }
+    assert!(!index.search("acao", Some("Trabalho"), &pins).is_empty());
+    let linked = index
+        .resolve("nota 0001 REUNIÃO")
+        .expect("the link resolves");
+    assert!(!index.backlinks(&linked.path).is_empty());
+    eprintln!("notes_core budgets: build {build:?}, slowest warm search {slowest:?}");
+    assert!(build < Duration::from_millis(1_500), "build took {build:?}");
+    assert!(
+        slowest < Duration::from_millis(100),
+        "a search took {slowest:?}"
+    );
+}
