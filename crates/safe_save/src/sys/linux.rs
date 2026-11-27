@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use super::{c_bytes, c_path, check, errno, fstat};
 
 /// A folder opened to look names up in. Linux has no `O_SEARCH`; a reading open is the nearest,
-/// so a folder this user may search but not list cannot be opened.
-pub(crate) const O_SEARCH: c_int = libc::O_RDONLY;
+/// so a folder this user may search but not list cannot be opened. macOS's is `O_EXEC |
+/// O_DIRECTORY`, so this one refuses a file (ENOTDIR) too, with the same errno for a link.
+pub(crate) const O_SEARCH: c_int = libc::O_RDONLY | libc::O_DIRECTORY;
 /// No link anywhere in the path, the last name included, is followed: one there is ELOOP. No Linux
 /// open flag uses this bit; [`openat`] takes it out and asks `openat2` for `RESOLVE_NO_SYMLINKS`.
 pub(crate) const O_NOFOLLOW_ANY: c_int = 0x2000_0000;
