@@ -23,6 +23,7 @@ TAG, REV = vendor_zed.pinned_zed()
 CHECKOUT = vendor_zed.checkout(REV)
 # One committed source file of each vendored crate, for the tests that change one.
 SOURCES = {
+    "agent_servers": "src/acp/v1.rs",
     "editor": "src/hover_links.rs",
     "gpui": "src/text_system.rs",
     "gpui_apple": "src/text_system.rs",

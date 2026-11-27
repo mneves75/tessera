@@ -1,0 +1,61 @@
+diff --git a/src/acp/v1.rs b/src/acp/v1.rs
+index 2e19fad..b9f3738 100644
+--- a/src/acp/v1.rs
++++ b/src/acp/v1.rs
+@@ -510,10 +510,13 @@ fn client_capabilities_for_agent(
+         .notices(acp::NoticeCapabilities::new());
+ 
+     acp::ClientCapabilities::new()
++        // Agent Notes and Tessera: the agent's own sandboxed tools do all file and shell
++        // work. The client serves these requests in its own process, outside the agent's
++        // OS sandbox.
+         .fs(acp::FileSystemCapabilities::new()
+-            .read_text_file(true)
+-            .write_text_file(true))
+-        .terminal(true)
++            .read_text_file(false)
++            .write_text_file(false))
++        .terminal(false)
+         .auth(acp::AuthCapabilities::new().terminal(true))
+         .session(session_capabilities)
+         .elicitation(
+@@ -10191,12 +10194,19 @@ fn handle_complete_elicitation(
+     );
+ }
+ 
++/// Agent Notes refuses the fs and terminal requests it does not advertise: they run
++/// outside the agent's OS sandbox.
++const REFUSE_CLIENT_FS_AND_TERMINAL: bool = true;
++
+ fn handle_write_text_file(
+     args: acp::WriteTextFileRequest,
+     responder: Responder<acp::WriteTextFileResponse>,
+     cx: &mut AsyncApp,
+     ctx: &ClientContext,
+ ) {
++    if REFUSE_CLIENT_FS_AND_TERMINAL {
++        return respond_err(responder, agent_client_protocol::Error::method_not_found());
++    }
+     let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
+         Ok(t) => t,
+         Err(e) => return respond_err(responder, e),
+@@ -10232,6 +10242,9 @@ fn handle_read_text_file(
+     cx: &mut AsyncApp,
+     ctx: &ClientContext,
+ ) {
++    if REFUSE_CLIENT_FS_AND_TERMINAL {
++        return respond_err(responder, agent_client_protocol::Error::method_not_found());
++    }
+     let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
+         Ok(t) => t,
+         Err(e) => return respond_err(responder, e),
+@@ -10477,6 +10490,9 @@ fn handle_create_terminal(
+     cx: &mut AsyncApp,
+     ctx: &ClientContext,
+ ) {
++    if REFUSE_CLIENT_FS_AND_TERMINAL {
++        return respond_err(responder, agent_client_protocol::Error::method_not_found());
++    }
+     let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
+         Ok(t) => t,
+         Err(e) => return respond_err(responder, e),
