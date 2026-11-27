@@ -10,13 +10,16 @@
 use super::*;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::CString;
+#[cfg(target_os = "macos")]
+use std::ffi::{c_char, c_void};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::time::{Duration, SystemTime};
 
 // MARK: - Helpers
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn acl_get_link_np(path: *const c_char, kind: c_int) -> sys::Acl;
     fn acl_get_entry(acl: sys::Acl, entry_id: c_int, entry: *mut *mut c_void) -> c_int;
@@ -118,6 +121,66 @@ fn real_path(path: &Path) -> PathBuf {
     real(path).expect("realpath")
 }
 
+/// Sets the extended attribute `name` on `path`, a link followed; the errno when refused.
+fn set_xattr(path: &Path, name: &CStr, value: &[u8]) -> Result<(), c_int> {
+    let path = c(path);
+    // SAFETY: the path and name are NUL-terminated and `value` is readable for its length.
+    #[cfg(target_os = "macos")]
+    let result = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    // SAFETY: as above.
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if result == 0 { Ok(()) } else { Err(errno()) }
+}
+
+/// The extended attribute `name` of `path`, a link followed, up to 4 KiB; the errno when it has
+/// none (ENOATTR on macOS, ENODATA on Linux).
+fn get_xattr(path: &Path, name: &CStr) -> Result<Vec<u8>, c_int> {
+    let path = c(path);
+    let mut value = vec![0u8; 4096];
+    // SAFETY: the path and name are NUL-terminated and `value` is writable for its length.
+    #[cfg(target_os = "macos")]
+    let size = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    // SAFETY: as above.
+    #[cfg(target_os = "linux")]
+    let size = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    value.truncate(usize::try_from(size).map_err(|_| errno())?);
+    Ok(value)
+}
+
 /// A group of this user's that is not `folder`'s, which a new file there would take instead.
 fn another_group(folder: &Path) -> gid_t {
     let folder_group = fs::metadata(folder).expect("stat").gid();
@@ -136,6 +199,7 @@ fn chgrp(path: &Path, group: gid_t) {
 }
 
 /// The number of entries in an item's extended ACL; macOS reports an item with none as ENOENT.
+#[cfg(target_os = "macos")]
 fn acl_entry_count(path: &Path) -> usize {
     let path = c(path);
     // SAFETY: `path` is NUL-terminated; the result is an owned ACL or NULL.
@@ -159,6 +223,7 @@ fn acl_entry_count(path: &Path) -> usize {
 }
 
 /// Adds an ACL entry with `chmod +a`, the way a user or an administrator would.
+#[cfg(target_os = "macos")]
 fn add_acl(entry: &str, path: &Path) {
     let status = std::process::Command::new("/bin/chmod")
         .arg("+a")
@@ -169,8 +234,24 @@ fn add_acl(entry: &str, path: &Path) {
     assert!(status.success(), "chmod +a {entry}");
 }
 
+/// Gives `folder` an ACL entry granting read that every item created in it inherits.
+#[cfg(target_os = "macos")]
+fn give_inherited_read(folder: &Path) {
+    add_acl(
+        "everyone allow read,list,search,readattr,readextattr,file_inherit,directory_inherit",
+        folder,
+    );
+}
+
+/// Gives `file` an ACL entry granting read.
+#[cfg(target_os = "macos")]
+fn give_read(file: &Path) {
+    add_acl("everyone allow read", file);
+}
+
 /// Gives `path` an ACL denying the built-in `nobody` user reading; false where the volume has no
 /// ACLs (ENOTSUP), which skips the test as the archive did.
+#[cfg(target_os = "macos")]
 fn deny_nobody_reading(path: &Path) -> bool {
     let text = c"!#acl 1\nuser:FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE:nobody:-2:deny:read\n";
     // SAFETY: `text` is NUL-terminated; the result is an owned ACL or NULL.
@@ -188,6 +269,108 @@ fn deny_nobody_reading(path: &Path) -> bool {
         return false;
     }
     true
+}
+
+/// POSIX ACLs as Linux stores them in `system.posix_acl_access` and `system.posix_acl_default`
+/// (`include/uapi/linux/posix_acl_xattr.h`): a version 2 header, then `tag, perm, id` entries in
+/// tag order, all little-endian. The test's stand-in for macOS's "everyone" or deny entry is a
+/// named entry for `nobody`: a user the mode alone would not single out.
+#[cfg(target_os = "linux")]
+mod posix_acl {
+    use super::*;
+
+    pub(super) const ACCESS: &CStr = c"system.posix_acl_access";
+    pub(super) const DEFAULT: &CStr = c"system.posix_acl_default";
+    const USER_OBJ: u16 = 0x01;
+    const USER: u16 = 0x02;
+    const GROUP_OBJ: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+    const NOBODY: u32 = 65534;
+    const UNDEFINED_ID: u32 = u32::MAX;
+    const R: u16 = 4;
+    const RX: u16 = 5;
+    const RW: u16 = 6;
+    const RWX: u16 = 7;
+
+    fn encoded(entries: &[(u16, u16, u32)]) -> Vec<u8> {
+        let mut bytes = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in entries {
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend(perm.to_le_bytes());
+            bytes.extend(id.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Owner `owner`, `nobody` `named`, group, mask and others `rest`.
+    fn with_nobody(owner: u16, named: u16, rest: u16) -> Vec<u8> {
+        encoded(&[
+            (USER_OBJ, owner, UNDEFINED_ID),
+            (USER, named, NOBODY),
+            (GROUP_OBJ, rest, UNDEFINED_ID),
+            (MASK, rest, UNDEFINED_ID),
+            (OTHER, rest, UNDEFINED_ID),
+        ])
+    }
+
+    /// The named (user and group) entries in the ACL `name` of `path`; none when it has none.
+    pub(super) fn named_entries(path: &Path, name: &CStr) -> usize {
+        let value = match get_xattr(path, name) {
+            Err(libc::ENODATA) => return 0,
+            value => value.unwrap_or_else(|code| panic!("getxattr: {}", strerror(code))),
+        };
+        value[4..]
+            .chunks_exact(8)
+            .filter(|entry| matches!(u16::from_le_bytes([entry[0], entry[1]]), USER | GROUP))
+            .count()
+    }
+
+    pub(super) fn inherited_read() -> Vec<u8> {
+        with_nobody(RWX, RX, RX)
+    }
+
+    pub(super) fn read() -> Vec<u8> {
+        with_nobody(RW, R, R)
+    }
+
+    pub(super) fn nobody_denied() -> Vec<u8> {
+        with_nobody(RW, 0, R)
+    }
+}
+
+/// The named entries in an item's ACLs, its access ACL and a folder's default one.
+#[cfg(target_os = "linux")]
+fn acl_entry_count(path: &Path) -> usize {
+    posix_acl::named_entries(path, posix_acl::ACCESS)
+        + posix_acl::named_entries(path, posix_acl::DEFAULT)
+}
+
+/// Gives `folder` a default ACL granting `nobody` read, which every item created in it inherits.
+#[cfg(target_os = "linux")]
+fn give_inherited_read(folder: &Path) {
+    set_xattr(folder, posix_acl::DEFAULT, &posix_acl::inherited_read()).expect("a default ACL");
+}
+
+/// Gives `file` an ACL granting `nobody` read.
+#[cfg(target_os = "linux")]
+fn give_read(file: &Path) {
+    set_xattr(file, posix_acl::ACCESS, &posix_acl::read()).expect("an access ACL");
+}
+
+/// Gives `path` an ACL whose `nobody` entry grants nothing, though others may read; false where
+/// the volume has no ACLs (ENOTSUP), which skips the test as the archive did.
+#[cfg(target_os = "linux")]
+fn deny_nobody_reading(path: &Path) -> bool {
+    match set_xattr(path, posix_acl::ACCESS, &posix_acl::nobody_denied()) {
+        Ok(()) => true,
+        Err(libc::ENOTSUP) => {
+            eprintln!("Skipped: the volume has no ACLs (ENOTSUP)");
+            false
+        }
+        Err(code) => panic!("setxattr: {}", strerror(code)),
+    }
 }
 
 /// Makes a folder writable again before its `TempDir` removes it, even when a test fails.
@@ -509,10 +692,7 @@ fn k7_f2_the_staged_bytes_cannot_be_substituted_by_name() {
 #[test]
 fn k7_f3_a_reader_the_folder_acl_would_admit_cannot_reach_the_staged_bytes() {
     let directory = temp();
-    add_acl(
-        "everyone allow read,list,search,readattr,readextattr,file_inherit,directory_inherit",
-        directory.path(),
-    );
+    give_inherited_read(directory.path());
     // The positive control: an item created here the ordinary way does inherit the entry.
     let document = write(directory.path(), "doc.txt", "opened\n");
     assert_eq!(acl_entry_count(&document), 1);
@@ -1081,6 +1261,10 @@ fn k7_2_n4_a_volume_that_ignores_ownership_saves_through_the_checked_rename() {
 const OWNERLESS_VOLUME: sys::Volume = libc::MNT_IGNORE_OWNERSHIP as u32;
 #[cfg(target_os = "macos")]
 const OWNED_VOLUME: sys::Volume = 0;
+#[cfg(target_os = "linux")]
+const OWNERLESS_VOLUME: sys::Volume = libc::MSDOS_SUPER_MAGIC;
+#[cfg(target_os = "linux")]
+const OWNED_VOLUME: sys::Volume = libc::BTRFS_SUPER_MAGIC;
 
 #[test]
 fn k7_2_n4_the_volume_flags_decide_whether_the_save_swaps() {
@@ -1664,51 +1848,43 @@ fn k7_3g_a_sync_that_fails_refuses_the_save_and_keeps_the_original() {
 
 // MARK: - ENC-SAVE-1 / ENC-EX-3: the atomic save (EncodingTests)
 
-/// ENC-SAVE-1 step 4: the original's permission bits, group, extended attributes and creation date
-/// stay; the modification time is the save's own (no `COPYFILE_STAT`).
+/// ENC-SAVE-1 step 4: the original's permission bits, group, extended attributes and, on macOS,
+/// creation date stay; the modification time is the save's own (no `COPYFILE_STAT`). Linux cannot
+/// set a creation date.
 #[test]
 fn enc_save_1_4_keeps_permissions_group_xattrs_and_creation_date() {
     let directory = temp();
     let document = write(directory.path(), "notes.txt", "old\n");
     chmod(&document, 0o640);
-    let path = c(&document);
-    let (name, value) = (c"com.tessera.test", b"keep me");
-    // SAFETY: the path and name are NUL-terminated and `value` is readable for its length.
-    let attached = unsafe {
-        libc::setxattr(
-            path.as_ptr(),
-            name.as_ptr(),
-            value.as_ptr().cast(),
-            value.len(),
-            0,
-            0,
-        )
-    };
-    assert_eq!(attached, 0, "setxattr");
-    let mut list = libc::attrlist {
-        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
-        reserved: 0,
-        commonattr: libc::ATTR_CMN_CRTIME,
-        volattr: 0,
-        dirattr: 0,
-        fileattr: 0,
-        forkattr: 0,
-    };
-    let mut created = libc::timespec {
-        tv_sec: 1_000_000_000,
-        tv_nsec: 0,
-    };
-    // SAFETY: `list` asks for the creation time alone, and `created` is its `timespec` buffer.
-    let set = unsafe {
-        libc::setattrlist(
-            path.as_ptr(),
-            (&raw mut list).cast(),
-            (&raw mut created).cast(),
-            std::mem::size_of::<libc::timespec>(),
-            0,
-        )
-    };
-    assert_eq!(set, 0, "setattrlist");
+    let (name, value) = (c"user.tessera.test", b"keep me");
+    set_xattr(&document, name, value).expect("setxattr");
+    #[cfg(target_os = "macos")]
+    {
+        let mut list = libc::attrlist {
+            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: libc::ATTR_CMN_CRTIME,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: 0,
+            forkattr: 0,
+        };
+        let mut created = libc::timespec {
+            tv_sec: 1_000_000_000,
+            tv_nsec: 0,
+        };
+        // SAFETY: `list` asks for the creation time alone, and `created` is its `timespec` buffer.
+        let set = unsafe {
+            libc::setattrlist(
+                c(&document).as_ptr(),
+                (&raw mut list).cast(),
+                (&raw mut created).cast(),
+                std::mem::size_of::<libc::timespec>(),
+                0,
+            )
+        };
+        assert_eq!(set, 0, "setattrlist");
+    }
     let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_100_000_000);
     fs::File::options()
         .write(true)
@@ -1725,25 +1901,13 @@ fn enc_save_1_4_keeps_permissions_group_xattrs_and_creation_date() {
     let info = fs::metadata(&document).expect("stat");
     assert_eq!(info.mode() & 0o777, 0o640);
     assert_eq!(info.gid(), group);
+    #[cfg(target_os = "macos")]
     assert_eq!(
         info.created().expect("a creation date"),
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
     );
     assert!(info.modified().expect("a modification time") > modified);
-    let mut read_back = [0u8; 7];
-    // SAFETY: the path and name are NUL-terminated and `read_back` is writable for its length.
-    let size = unsafe {
-        libc::getxattr(
-            path.as_ptr(),
-            name.as_ptr(),
-            read_back.as_mut_ptr().cast(),
-            read_back.len(),
-            0,
-            0,
-        )
-    };
-    assert_eq!(size, 7);
-    assert_eq!(&read_back, value);
+    assert_eq!(get_xattr(&document, name).expect("getxattr"), value);
 }
 
 /// ENC-SAVE-1 step 1: saving through a symbolic link replaces its target; the link survives.
@@ -1815,10 +1979,7 @@ fn k2_clearing_the_acl_is_skipped_only_where_acls_are_not_supported() {
 fn k2_the_staged_file_carries_no_inherited_acl() {
     let directory = temp();
     let original = write(directory.path(), "doc.txt", "old\n");
-    add_acl(
-        "everyone allow read,search,file_inherit,directory_inherit",
-        directory.path(),
-    );
+    give_inherited_read(directory.path());
     // The positive control: a file created here the ordinary way does inherit the entry.
     let probe = write(directory.path(), "probe.txt", "probe\n");
     assert_eq!(acl_entry_count(&probe), 1);
@@ -1859,7 +2020,7 @@ fn k2_the_staged_file_clears_its_own_acl() {
         match step {
             Step::StagedFileCreated => {
                 for file in &staged {
-                    add_acl("everyone allow read", file);
+                    give_read(file);
                     given = acl_entry_count(file) == 1;
                 }
             }
@@ -1955,7 +2116,8 @@ fn enc_save_1_6_a_save_leaves_no_temporary_file_behind() {
     assert_eq!(read(&document), "saved\n");
 }
 
-/// ENC-SAVE-1 step 4: the hidden and no-dump flags stay on the saved file.
+/// ENC-SAVE-1 step 4: the hidden and no-dump flags stay on the saved file. Linux has no such flags.
+#[cfg(target_os = "macos")]
 #[test]
 fn enc_save_1_4_keeps_the_hidden_and_no_dump_flags() {
     let directory = temp();
@@ -2168,16 +2330,20 @@ fn enc_save_1_2_the_free_space_answer_prefers_a_positive_important_usage_value()
 // MARK: - New in the port
 
 /// ENC-SAVE-1 step 2: the real volume query answers for a local folder (the Core Foundation
-/// declarations are right), with a positive capacity.
+/// declarations are right), with a positive capacity. Linux has only the plain figure.
 #[test]
 fn enc_save_1_2_the_volume_reports_its_free_space() {
     let directory = temp();
     let folder = real_path(directory.path());
     let (important, plain) = sys::volume_capacity(&folder);
-    assert!(
-        important.is_some_and(|value| value > 0),
-        "important usage: {important:?}"
-    );
+    if cfg!(target_os = "macos") {
+        assert!(
+            important.is_some_and(|value| value > 0),
+            "important usage: {important:?}"
+        );
+    } else {
+        assert_eq!(important, None);
+    }
     assert!(plain.is_some_and(|value| value > 0), "plain: {plain:?}");
     match volume_free_space(&folder) {
         FreeSpace::Reported(available) => assert!(available > 0),
@@ -2353,16 +2519,17 @@ fn file_ids_compare_files_not_spellings() {
     }
     // Unicode normalization (05-encodings.md, ENC-SAVEAS-1): an existing file's NFD name reaches
     // its NFC file where the volume ignores normalization (APFS). A deleted file keeps that
-    // identity through NFC comparison too (m1i).
+    // identity through NFC comparison too (m1i), only there: Linux's volumes keep both names.
     let (nfc, nfd) = (sub.join("caf\u{e9}.txt"), sub.join("cafe\u{301}.txt"));
     std::fs::write(&nfc, b"c").expect("write");
     if std::fs::metadata(&nfd).is_ok() {
         assert!(id(&nfc).is(&id(&nfd)), "one file under both normalizations");
     }
     std::fs::remove_file(&nfc).expect("remove");
-    assert!(
+    assert_eq!(
         id(&nfc).is(&id(&nfd)),
-        "deleted names keep their NFC identity"
+        sys::NAMES_IGNORE_NORMALIZATION,
+        "deleted names keep their NFC identity where the volume ignores normalization"
     );
 }
 
@@ -2377,10 +2544,11 @@ fn deleted_unicode_names_and_parents_keep_file_identity() {
     std::fs::write(&nfc, b"a").expect("seed");
     let insensitive = std::fs::metadata(parent.join("CAFÉ.TXT")).is_ok();
     std::fs::remove_file(&nfc).expect("delete");
-    assert!(
+    assert_eq!(
         FileId::of(&nfc)
             .expect("NFC")
-            .is(&FileId::of(&nfd).expect("NFD"))
+            .is(&FileId::of(&nfd).expect("NFD")),
+        sys::NAMES_IGNORE_NORMALIZATION
     );
     std::fs::remove_dir(&parent).expect("delete parent");
     let other = if insensitive {
@@ -2388,10 +2556,11 @@ fn deleted_unicode_names_and_parents_keep_file_identity() {
     } else {
         nfd
     };
-    assert!(
+    assert_eq!(
         FileId::of(&nfc)
             .expect("deleted parent")
-            .is(&FileId::of(&other).expect("alias"))
+            .is(&FileId::of(&other).expect("alias")),
+        insensitive || sys::NAMES_IGNORE_NORMALIZATION
     );
 }
 
@@ -3106,11 +3275,13 @@ fn trash_entry_moves_only_a_listed_folder() {
     fs::create_dir_all(folder.join("p")).expect("p");
     fs::write(folder.join("p").join("f"), "x").expect("f");
     fs::create_dir_all(trash.join("p")).expect("taken");
+    // Through the writer's own open, so the no-link flag means the same on each system.
     let open_folder = |path: &Path| {
-        fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
-            .open(path)
+        Fd::open(
+            &c(path),
+            libc::O_RDONLY | libc::O_DIRECTORY | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        )
+        .map(Fd::into_file)
     };
     let opened = open_folder(&folder).expect("the folder");
     let moving = |name: &str| trash_entry(opened.as_fd(), &folder, name, &trash);

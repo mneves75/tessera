@@ -9,6 +9,10 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::*;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -222,15 +226,6 @@ pub(crate) fn random_uuid() -> Result<String, c_int> {
         &hex[16..20],
         &hex[20..32]
     ))
-}
-
-/// `fchmod` of `descriptor` to `mode`, then [`clear_acl`]: only the owner reads it, whatever the
-/// umask or an inheritable ACL above.
-pub(crate) fn make_private(descriptor: c_int, mode: libc::mode_t) -> Result<(), c_int> {
-    // SAFETY: `fchmod` takes no pointer; `descriptor` is the caller's open descriptor, borrowed
-    // for the call, and a stale one fails with EBADF, which `check` returns.
-    check(unsafe { libc::fchmod(descriptor, mode) })?;
-    clear_acl(descriptor, &set_acl_fd)
 }
 
 /// The names in `directory` besides `.` and `..`, listed through a descriptor of its own so the

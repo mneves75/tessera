@@ -386,6 +386,15 @@ pub(crate) fn clear_acl(
     }
 }
 
+/// `fchmod` of `descriptor` to `mode`, then [`clear_acl`]: only the owner reads it, whatever the
+/// umask or an inheritable ACL above.
+pub(crate) fn make_private(descriptor: c_int, mode: libc::mode_t) -> Result<(), c_int> {
+    // SAFETY: `fchmod` takes no pointer; `descriptor` is the caller's open descriptor, borrowed
+    // for the call, and a stale one fails with EBADF, which `check` returns.
+    check(unsafe { libc::fchmod(descriptor, mode) })?;
+    clear_acl(descriptor, &set_acl_fd)
+}
+
 // MARK: Volume capacity (CoreFoundation, CFURL.h)
 
 #[link(name = "CoreFoundation", kind = "framework")]

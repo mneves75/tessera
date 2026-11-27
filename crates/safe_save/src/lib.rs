@@ -8,8 +8,9 @@
 //!
 //! The writer receives the final bytes; encoding conversion happens before it.
 
+#[cfg(target_os = "macos")]
 pub mod settings;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod settings_checker;
 mod sys;
 #[cfg(test)]
@@ -44,12 +45,12 @@ impl NodeIdentity {
     }
 
     /// Every device number goes through here. `dev_t` is a signed 32-bit number on macOS: its low
-    /// 32 bits are the identity, whether the caller widened it with its sign or without.
+    /// 32 bits are the identity, whether the caller widened it with its sign or without. Linux's
+    /// is an unsigned 64-bit number, kept whole.
     pub(crate) fn from_raw(dev: u64, ino: u64) -> NodeIdentity {
-        NodeIdentity {
-            dev: u64::from(dev as u32),
-            ino,
-        }
+        #[cfg(target_os = "macos")]
+        let dev = u64::from(dev as u32);
+        NodeIdentity { dev, ino }
     }
 }
 
@@ -1783,10 +1784,11 @@ struct OpenedFolder {
 
 // MARK: - Move to the Trash
 
-/// The Trash folder of a file's volume, opened by descriptor with every link refused: `~/.Trash` on
-/// the home folder's volume, `<mount point>/.Trashes/<uid>` on any other (created 0700 if
-/// missing), always a folder this user owns on the file's own volume. `seams.trash` stands in for
-/// it in tests. There is no fallback to a path-based Trash.
+/// The Trash folder of a file's volume, opened by descriptor with every link refused: on macOS
+/// `~/.Trash` on the home folder's volume, `<mount point>/.Trashes/<uid>` on any other (created
+/// 0700 if missing), always a folder this user owns on the file's own volume. `seams.trash` stands
+/// in for it in tests and for [`trash_bound_into`]'s folder. There is no fallback to a path-based
+/// Trash.
 struct OpenedTrash {
     fd: Fd,
     path: PathBuf,
@@ -1835,6 +1837,30 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
     if let Some(stand_in) = &seams.trash {
         return open(stand_in).ok_or(NO_TRASH);
     }
+    system_trash(folder, uid, &open, &owned)
+}
+
+/// Linux has no Trash this writer moves into: the freedesktop one wants an info file beside each
+/// entry. A caller names its own folder ([`trash_bound_into`]).
+#[cfg(not(target_os = "macos"))]
+fn system_trash(
+    _folder: &Fd,
+    _uid: uid_t,
+    _open: &dyn Fn(&Path) -> Option<OpenedTrash>,
+    _owned: &dyn Fn(Fd, PathBuf) -> Option<OpenedTrash>,
+) -> Result<OpenedTrash, &'static str> {
+    Err(NO_TRASH)
+}
+
+/// `~/.Trash` when it is on the file's volume, else `<mount point>/.Trashes/<uid>`; `open` and
+/// `owned` are [`open_trash`]'s checks.
+#[cfg(target_os = "macos")]
+fn system_trash(
+    folder: &Fd,
+    uid: uid_t,
+    open: &dyn Fn(&Path) -> Option<OpenedTrash>,
+    owned: &dyn Fn(Fd, PathBuf) -> Option<OpenedTrash>,
+) -> Result<OpenedTrash, &'static str> {
     if let Some(home) = std::env::home_dir()
         && let Some(trash) = open(&home.join(".Trash"))
     {
@@ -2043,7 +2069,9 @@ pub fn rename_bound(
 /// without following against the entry checked: a file another program swapped in meanwhile is
 /// renamed back to the name (`RENAME_EXCL`) and the move is refused (`FileChangedOnDisk`), or,
 /// when the name was taken by then, left in the Trash and named (`NotPutBack`). A crash at any
-/// point leaves the entry at its name or in the Trash.
+/// point leaves the entry at its name or in the Trash. macOS only; elsewhere a caller names its
+/// Trash folder ([`trash_bound_into`]).
+#[cfg(target_os = "macos")]
 pub fn trash_bound(path: &Path, binding: &FileBinding) -> Result<Trashed, SaveError> {
     trash_bound_with(path, binding, &mut Seams::default())
 }
