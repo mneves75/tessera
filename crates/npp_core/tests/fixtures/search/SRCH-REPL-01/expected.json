@@ -1,0 +1,60 @@
+{
+  "id": "SRCH-REPL-01",
+  "rule": "SRCH-REPL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3185-3317 (processReplace), :2972-3179 (processFindNext, FirstIncremental :3036-3061, flags :3063-3077); FindReplaceDlg.h:61-62",
+  "why": "The first click only selects: the selection is not the match, so the match is selected and nothing replaced; the next click replaces it and selects the next match",
+  "checks": [
+    {
+      "kind": "replace",
+      "text": "a b a",
+      "query": "a",
+      "replacement": "xy",
+      "options": {
+        "wrap": true
+      },
+      "selection": [
+        2,
+        2
+      ],
+      "steps": [
+        {
+          "outcome": "selected",
+          "result": "a b a",
+          "selection": [
+            4,
+            5
+          ]
+        },
+        {
+          "outcome": "replaced",
+          "result": "a b xy",
+          "selection": [
+            0,
+            1
+          ],
+          "caret": 6,
+          "next": "end_reached"
+        },
+        {
+          "outcome": "replaced",
+          "result": "xy b xy",
+          "selection": [
+            2,
+            2
+          ],
+          "caret": 2,
+          "next": "not_found"
+        },
+        {
+          "outcome": "not_found",
+          "result": "xy b xy",
+          "selection": [
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  ]
+}

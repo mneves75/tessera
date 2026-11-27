@@ -1,0 +1,12 @@
+class Shape {
+public:
+    int area() {
+        return 0;
+    }
+};
+int Shape::perimeter() {
+    return 1;
+}
+int main() {
+    return 0;
+}

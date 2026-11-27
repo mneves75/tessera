@@ -1,0 +1,90 @@
+[package]
+name = "tessera"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-tar.workspace = true
+async-trait.workspace = true
+# Locked through Zed; the localized compare of Sort Lines in Locale Order (EDIT-SORT-1).
+core-foundation = "0.10.0"
+core-foundation-sys = "0.8.7"
+encoding_rs.workspace = true
+futures.workspace = true
+libc.workspace = true
+smol.workspace = true
+subtle = "2.6.1"
+url.workspace = true
+urlencoding.workspace = true
+env_logger.workspace = true
+log.workspace = true
+npp_core.workspace = true
+lexilla.workspace = true
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSColorPanel", "NSColorSpace", "NSControl", "NSFont", "NSFontManager", "NSFontPanel", "NSLayoutConstraint", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSSpellChecker", "NSStackView", "NSTextField", "NSUserInterfaceLayout", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL", "NSUserDefaults"] }
+pi_rpc.workspace = true
+plugin_rpc.workspace = true
+raw-window-handle.workspace = true
+safe_save.workspace = true
+serde.workspace = true
+tessera_cli.workspace = true
+serde_json.workspace = true
+unicode-general-category.workspace = true
+unicode-segmentation.workspace = true
+uuid.workspace = true
+
+assets.workspace = true
+client.workspace = true
+command_palette.workspace = true
+db.workspace = true
+editor.workspace = true
+fs.workspace = true
+git.workspace = true
+go_to_line.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+http_client.workspace = true
+language.workspace = true
+languages.workspace = true
+menu.workspace = true
+node_runtime.workspace = true
+paths.workspace = true
+project.workspace = true
+project_panel.workspace = true
+release_channel.workspace = true
+rope.workspace = true
+session.workspace = true
+settings.workspace = true
+text.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+ui.workspace = true
+util.workspace = true
+workspace.workspace = true
+zed_actions.workspace = true
+
+[build-dependencies]
+cc = "1.4.3"
+
+[dev-dependencies]
+tempfile.workspace = true
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+# HeadlessAppContext with Metal, for the paint-order probe (src/seams.rs).
+gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_apple.workspace = true
+language = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+# Tests turn on `remote/test-support`, whose `Mock` connection project_panel's remote_connection must match.
+remote_connection = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

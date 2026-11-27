@@ -1,0 +1,95 @@
+{
+  "id": "SRCH-WORD-02",
+  "rule": "flags table",
+  "provenance": "source-derived",
+  "citation": "scintilla/src/Document.cxx:2049-2110, :2229-2290; scintilla/src/CharClassify.cxx:22-34; PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:507-517; scintilla/src/CharacterCategoryMap.cxx:4193-4204",
+  "why": "é is a word character (Ll); a run of punctuation is a whole word between characters of other classes",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "café é-x éa",
+      "query": "é",
+      "options": {
+        "whole_word": true,
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            6,
+            8
+          ],
+          "selection": [
+            6,
+            8
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            6,
+            8
+          ],
+          "selection": [
+            6,
+            8
+          ],
+          "status": "end_reached"
+        }
+      ]
+    },
+    {
+      "kind": "find_next",
+      "text": "a--b --",
+      "query": "--",
+      "options": {
+        "whole_word": true,
+        "wrap": true,
+        "match_case": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            1,
+            3
+          ],
+          "selection": [
+            1,
+            3
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            5,
+            7
+          ],
+          "selection": [
+            5,
+            7
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            1,
+            3
+          ],
+          "selection": [
+            1,
+            3
+          ],
+          "status": "end_reached"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "id": "SRCH-SMP-03",
+  "rule": "regex semantics",
+  "provenance": "source-derived",
+  "citation": "boostregex/UTF8DocumentIterator.cxx:155-165; boostregex/UTF8DocumentIterator.h:45-48; docs/adr/0013-search-engine.md (behavior table)",
+  "why": "a lookbehind of one . does not reach past a surrogate pair",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "a😀x",
+      "query": "(?<=a.)x",
+      "options": {
+        "mode": "regex"
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        null
+      ]
+    }
+  ]
+}

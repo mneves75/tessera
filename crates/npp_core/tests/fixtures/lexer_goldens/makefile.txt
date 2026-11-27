@@ -1,0 +1,106 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== makefile makefile
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 0
+CREATELEXER makefile
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=800000	back=C0C0C0	bold=1	italic=0	underline=0
+STYLE 3	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 5	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 9	fore=000000	back=FFFFFF	bold=0	italic=2	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 2 0
+[dark]
+== makefile makefile
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 0
+CREATELEXER makefile
+STYLE 0	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 1	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 2	fore=AFCFFF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 3	fore=7DC4DF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 4	fore=6D9D9F	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 5	fore=99DFCE	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 9	fore=9191C8	back=3F3F3F	bold=0	italic=2	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 2 0
+[own]
+== makefile makefile
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 0
+CREATELEXER makefile
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=800000	back=C0C0C0	bold=1	italic=0	underline=0
+STYLE 3	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 5	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 9	fore=000000	back=FFFFFF	bold=0	italic=2	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 2 0

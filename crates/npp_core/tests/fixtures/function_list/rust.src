@@ -1,0 +1,6 @@
+fn main() {
+}
+// fn hidden() {}
+async unsafe fn fetch(url: &str) {
+}
+const fn size() -> usize { 0 }

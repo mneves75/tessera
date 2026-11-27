@@ -1,0 +1,5 @@
+function Get-Thing {
+}
+<# function Hidden { } #>
+filter global:Select-It ($x) {
+}

@@ -1,0 +1,2 @@
+%macro report :1
+function area :5

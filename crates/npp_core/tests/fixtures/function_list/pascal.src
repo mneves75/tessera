@@ -1,0 +1,9 @@
+program Demo;
+procedure Hello;
+begin
+end;
+procedure TFoo.Bar(x: Integer);
+begin
+end;
+begin
+end.

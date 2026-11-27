@@ -1,0 +1,155 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "examples/plugins/*"]
+# Vendored Zed crates build as Zed wrote them, outside our lints.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[workspace.dependencies]
+# Tessera's own crates
+npp_core = { path = "crates/npp_core" }
+lexilla = { path = "crates/lexilla" }
+pi_rpc = { path = "crates/pi_rpc" }
+plugin_rpc = { path = "crates/plugin_rpc" }
+safe_save = { path = "crates/safe_save" }
+tessera_cli = { path = "crates/tessera_cli" }
+
+# Third-party crates, at the versions Zed v1.28.1's lock already resolves
+anyhow = "1.0"
+async-tar = { git = "https://github.com/zed-industries/async-tar", rev = "bd3ad6f89df9a9da7a8535958756d6bf465936a0" }
+async-trait = "0.1"
+bzip2 = "0.6.1"
+encoding_rs = "0.8"
+env_logger = "0.11"
+flate2 = "1.1.8"
+futures = "0.3"
+hex = "0.4"
+imara-diff = "0.2.0"
+libc = "0.2"
+log = "0.4"
+md-5 = "0.10"
+roxmltree = "0.21.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha1 = "0.10"
+sha2 = "0.10"
+smol = "2.0"
+tempfile = "3"
+thiserror = "2"
+toml = "0.9"
+unicode-general-category = "1.1"
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
+unicase = "2.8.1"
+unicode-normalization = "0.1.25"
+url = "2.5.9"
+urlencoding = "2"
+raw-window-handle = "0.6"
+uuid = { version = "1", features = ["v4"] }
+
+# Zed v1.28.1 (commit e8bc16a), the editor and workspace Tessera is built on (ADR 0011).
+# Bump every line together; never point one crate at another tag.
+assets = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+client = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+command_palette = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+db = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+editor = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+fs = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+git = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+go_to_line = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1", features = ["font-kit"] }
+gpui_apple = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+http_client = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+language = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+languages = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+menu = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+node_runtime = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+paths = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+project = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+project_panel = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+remote_connection = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+release_channel = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+rope = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+session = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+settings = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+text = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+theme = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+theme_settings = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+ui = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+# Zed's debug builds read assets from the nearest `.git` ancestor at run time
+# (util::dev_repo_root); `debug-embed` embeds them, as release builds do.
+util = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1", features = ["debug-embed"] }
+workspace = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+zed_actions = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+
+# Copied from Zed v1.28.1's root Cargo.toml: a git dependency does not inherit its [patch] table.
+# Left out: windows-capture, livekit, libwebrtc, webrtc-sys, khronos-egl and scratch (Windows,
+# calls and Linux EGL; none is in this graph). Bump together with the tag above.
+[patch.crates-io]
+tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "803c6ebaac27d69e1808b45058482e868d073ceb" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+notify = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
+notify-types = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
+
+# Zed's dev profile: without the build-override half, ~400 crates compile twice.
+[profile.dev]
+split-debuginfo = "unpacked"
+incremental = true
+codegen-units = 16
+debug = "limited"
+
+[profile.dev.build-override]
+codegen-units = 16
+split-debuginfo = "unpacked"
+debug = "limited"
+
+[profile.dev.package]
+gpui_macros = { opt-level = 3 }
+derive_refineable = { opt-level = 3 }
+settings_macros = { opt-level = 3 }
+sqlez_macros = { opt-level = 3, codegen-units = 1 }
+ui_macros = { opt-level = 3 }
+quote = { opt-level = 3 }
+syn = { opt-level = 3 }
+proc-macro2 = { opt-level = 3 }
+tree-sitter = { opt-level = 3 }
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+
+# Zed crates Tessera patches, each with a row in docs/spec/portability-ledger.csv.
+[patch."https://github.com/zed-industries/zed"]
+editor = { path = "vendor/zed/editor" }
+gpui = { path = "vendor/zed/gpui" }
+gpui_apple = { path = "vendor/zed/gpui_apple" }
+language = { path = "vendor/zed/language" }
+paths = { path = "vendor/zed/paths" }
+project = { path = "vendor/zed/project" }
+project_panel = { path = "vendor/zed/project_panel" }
+ui = { path = "vendor/zed/ui" }
+workspace = { path = "vendor/zed/workspace" }
+
+[profile.release]
+debug = "limited"
+split-debuginfo = "packed"
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

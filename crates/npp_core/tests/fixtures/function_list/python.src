@@ -1,0 +1,6 @@
+class Point:
+    def move(self, dx):
+        pass
+
+def main():
+    pass

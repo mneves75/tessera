@@ -1,0 +1,165 @@
+#!/bin/zsh
+# Runs the repository's checks and records each result in a JSON file.
+#
+#   ./init.sh               format, lints, tests, the vendored C and C++ under ASan and UBSan,
+#                           release build, menu and shortcut tables, vendored Zed, sign args,
+#                           diff check
+#   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
+#   ./init.sh --archive     also the archived Swift build's own checks (archive/swift/init.sh)
+#   ./init.sh --advisories  also cargo-audit on Cargo.lock, cached database only (tools/check-advisories.sh)
+#   ./init.sh --json PATH   writes the results to PATH instead of the default
+#   ./init.sh --print-plan  prints the commands it would run and runs nothing
+#
+# TESSERA_BUILD_ROOT names the folder for build products and temporary files; it defaults to
+# ~/Library/Developer/Tessera. When it is set, the results default to $TESSERA_BUILD_ROOT/tests.json.
+# Cargo, rustc, clippy and rustfmt are the pinned toolchain's (rust-toolchain.toml,
+# tools/pinned_toolchain.zsh); Homebrew's ignore the pin.
+#
+# Exit status: 0 when every check passed, 1 otherwise, 2 for a usage error.
+set -u
+
+repo="${0:A:h}"
+usage="usage: $0 [--app] [--archive] [--advisories] [--json path] [--print-plan]"
+with_app=0
+with_archive=0
+with_advisories=0
+json=""
+print_plan=0
+while (( $# )); do
+	case "$1" in
+		--app) with_app=1 ;;
+		--archive) with_archive=1 ;;
+		--advisories) with_advisories=1 ;;
+		# Made absolute before the script moves into the repository.
+		--json)
+			if (( $# < 2 )) || [[ -z "$2" ]]; then
+				print -u2 "$usage"
+				exit 2
+			fi
+			json="${2:a}"
+			shift
+			;;
+		--print-plan) print_plan=1 ;;
+		*) print -u2 "$usage"; exit 2 ;;
+	esac
+	shift
+done
+
+if [[ -n "${TESSERA_BUILD_ROOT:-}" ]]; then
+	root="${TESSERA_BUILD_ROOT:a}"
+	json="${json:-$root/tests.json}"
+else
+	root="$HOME/Library/Developer/Tessera"
+	json="${json:-$repo/tests.json}"
+fi
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
+# Notepad++'s own test oracles (FunctionList, UrlDetection, xmlValidator, the model files) run
+# when the reference clone is in the main checkout; a worktree shares it from there.
+main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+if [[ -z "${TESSERA_NPP_ORACLE:-}" && -n "$main_checkout" && -d "${main_checkout:h}/.scratch/upstream/npp" ]]; then
+	export TESSERA_NPP_ORACLE="${main_checkout:h}/.scratch/upstream/npp"
+fi
+source "$repo/tools/pinned_toolchain.zsh" || exit 1
+cargo=(rustup run "$toolchain" cargo)
+cd "$repo" || exit 1
+
+results=()
+failed=0
+# check <name> <command…>: records the outcome and keeps the log on failure. Under --print-plan
+# it prints the command instead, so the plan is the run's own list.
+check() {
+	local name="$1"; shift
+	if (( print_plan )); then
+		printf '%-16s %s\n' "$name" "${*}"
+		return
+	fi
+	local log; log="$(mktemp "$root/init-log.XXXXXX")"
+	local started=$SECONDS
+	if "$@" >"$log" 2>&1; then outcome=pass; else outcome=fail; failed=1; fi
+	local last; last="$(grep -v '^[[:space:]]*$' "$log" | tail -1 | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | cut -c1-200)"
+	last="${last//\\/\\\\}"
+	last="${last//\"/\\\"}"
+	last="${last//$'\t'/\\t}"
+	last="${last//$'\r'/\\r}"
+	printf '%-16s %s  %s\n' "$name" "$outcome" "$last"
+	results+=("{\"name\":\"$name\",\"status\":\"$outcome\",\"seconds\":$(( SECONDS - started )),\"last\":\"$last\"}")
+	if [[ "$outcome" == pass ]]; then
+		rm -f "$log"
+	else
+		print -u2 "  $name log saved at $log"
+	fi
+}
+
+# The menu, shortcut, character-category and search tables, and the expected UDL model, are
+# generated from Notepad++'s sources, read from the reference clone.
+# generated_table <tools script> <message>
+generated_table() {
+	# The same clone the tests use: the main checkout's, shared by every worktree (above).
+	local npp="${TESSERA_NPP_ORACLE:-$repo/.scratch/upstream/npp}"
+	if [[ "$(git -C "$npp" describe --tags 2>/dev/null)" != "v8.9.9" ]]; then
+		print "needs the Notepad++ reference clone at v8.9.9 in .scratch/upstream/npp"
+		return 1
+	fi
+	python3 -I "tools/$1" --check --npp "$npp" && print "$2"
+}
+
+if (( print_plan )); then
+	print "results $json"
+	print "env CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
+	print "env TESSERA_NPP_ORACLE=${TESSERA_NPP_ORACLE:-}"
+else
+	mkdir -p "$root" || exit 1
+	commit="$(git rev-parse HEAD)"
+	dirty="$( [[ -n "$(git status --porcelain --untracked-files=no)" ]] && print true || print false )"
+fi
+
+check fmt            "${cargo[@]}" fmt --all --check
+check clippy         "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
+# The real-filesystem ordering checks enforce a time budget. Run them without other Rust tests.
+save_orderings="documents::one_rule_checker::"
+check save-orderings "${cargo[@]}" test --locked --workspace "$save_orderings" -- --test-threads=1
+check test           "${cargo[@]}" test --locked --workspace -- --skip "$save_orderings"
+# The crates that compile vendored C and C++ (Lexilla, Boost regex, uchardet), again with that
+# code under AddressSanitizer and UndefinedBehaviorSanitizer, in its own target folder.
+check sanitizers     tools/native_sanitizers.sh
+check release-build  "${cargo[@]}" build --locked --release -p tessera
+check menu-table     generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
+check shortcut-table generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
+check char-category  generated_table gen_char_category.py "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"
+check udl-expected   generated_table gen_udl_expected.py "expected Markdown UDL model matches the shipped fixture"
+check search-tables  generated_table gen_search_tables.py "search tables match Scintilla v8.9.9"
+check vendor-zed     python3 -I tools/vendor_zed.py --check
+check vendor-zed-test python3 -I tools/vendor_zed_test.py
+check sign-args      ./build.sh --print-sign-args
+check scripts        python3 -I tests/scripts_test.py
+check apple-tests    tools/apple_tests.sh
+check diff-check     git diff --check
+if (( with_app )); then
+	check app        ./build.sh
+fi
+if (( with_archive )); then
+	check archive    archive/swift/init.sh --json "$root/archive-tests.json"
+fi
+# Opt-in, and never a fetch: a plain ./init.sh needs no network and no extra tool.
+if (( with_advisories )); then
+	check advisories tools/check-advisories.sh --no-fetch
+fi
+
+(( print_plan )) && exit 0
+{
+	print "{"
+	print "  \"commit\": \"$commit\","
+	print "  \"dirtyTree\": $dirty,"
+	print "  \"ranAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
+	print "  \"checks\": ["
+	for (( i = 1; i <= ${#results}; i++ )); do
+		if (( i < ${#results} )); then
+			print -r -- "    ${results[i]},"
+		else
+			print -r -- "    ${results[i]}"
+		fi
+	done
+	print "  ]"
+	print "}"
+} > "$json" || { print -u2 "init.sh: cannot write $json"; exit 1 }
+exit $failed

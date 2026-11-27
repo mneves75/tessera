@@ -1,0 +1,35 @@
+{
+  "id": "SRCH-REPL-03",
+  "rule": "SRCH-REPL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3185-3317 (processReplace), :2972-3179 (processFindNext, FirstIncremental :3036-3061, flags :3063-3077); FindReplaceDlg.h:61-62",
+  "why": "replaceStopsWithoutFindingNext: the match is replaced and nothing is searched after it",
+  "checks": [
+    {
+      "kind": "replace",
+      "text": "a a",
+      "query": "a",
+      "replacement": "b",
+      "options": {
+        "wrap": true
+      },
+      "selection": [
+        0,
+        1
+      ],
+      "steps": [
+        {
+          "outcome": "replaced",
+          "result": "b a",
+          "selection": [
+            1,
+            1
+          ],
+          "caret": 1,
+          "next": "stopped"
+        }
+      ],
+      "stop": true
+    }
+  ]
+}

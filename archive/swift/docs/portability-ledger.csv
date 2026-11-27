@@ -1,0 +1,92 @@
+upstream_path,tessera_path,class,reason,milestone
+scintilla/src/*,Sources/NppEngine/scintilla/src/*,unchanged,compiled as-is,M0
+scintilla/include/*,Sources/NppEngine/scintilla/include/*,unchanged,compiled as-is,M0
+"scintilla/cocoa/{ScintillaCocoa,ScintillaView,PlatCocoa,InfoBar}.mm",Sources/NppEngine/scintilla/cocoa/,unchanged,official Cocoa layer,M0
+lexilla/lexlib/*,Sources/NppEngine/lexilla/lexlib/*,unchanged,compiled as-is,M0
+lexilla/lexers/*,Sources/NppEngine/lexilla/lexers/*,unchanged,compiled as-is,M0
+lexilla/lexers/LexUser.cxx,Sources/NppEngine/lexilla/lexers/LexUser.cxx,compat-shim,includes <windows.h>; satisfied by Sources/NppEngine/compat/windows.h without editing the file,M0
+lexilla/src/Lexilla.cxx,Sources/NppEngine/lexilla/src/Lexilla.cxx,unchanged,static catalogue incl. lmUserDefine and lmSearchResult,M0
+boostregex/BoostRegExSearch.cxx,Sources/NppEngine/boostregex/BoostRegExSearch.cxx,unchanged,SCI_OWNREGEX + BOOST_REGEX_STANDALONE,M0
+boostregex/UTF8DocumentIterator.cxx,Sources/NppEngine/boostregex/UTF8DocumentIterator.cxx,unchanged,emits UTF-16 units incl. surrogates,M0
+boostregex/boost/*,Sources/NppEngine/boostregex/boost/*,unchanged,header-only Boost 1.92 subset,M0
+PowerEditor/src/Utf8_16.cpp,Sources/NppCore/upstream/Utf8_16.cpp,unchanged,compiled as-is,M1
+PowerEditor/src/Utf8_16.h,Sources/NppCore/upstream/Utf8_16.h,unchanged,compiled as-is,M1
+PowerEditor/src/EncodingMapper.cpp,Sources/NppCore/upstream/EncodingMapper.cpp,unchanged,compiled as-is; _stricmp mapped to strcasecmp by a target define (same semantics),M1
+PowerEditor/src/EncodingMapper.h,Sources/NppCore/upstream/EncodingMapper.h,unchanged,compiled as-is,M1
+PowerEditor/src/Utf8.h,Sources/NppCore/upstream/Utf8.h,unchanged,split-character test used by the converter shim,M1
+PowerEditor/src/MISC/Common/NppConstants.h,Sources/NppCore/upstream/MISC/Common/NppConstants.h,unchanged,UniMode and EolType definitions,M1
+PowerEditor/src/uchardet/*,Sources/NppCore/upstream/uchardet/*,unchanged,compiled as-is; *.tab and README.TXT excluded from the build,M1
+PowerEditor/src/Parameters.h,Sources/NppCore/compat/Parameters.h,compat-shim,forwards to the vendored NppConstants.h; upstream pulls in Win32,M1
+PowerEditor/src/MISC/Common/FileInterface.h,Sources/NppCore/compat/FileInterface.h,compat-shim,POSIX Win32_IO_File with the members Utf8_16 uses,M1
+PowerEditor/src/MISC/Common/Common.h,Sources/NppCore/compat/Common.h,compat-shim,WcharMbcsConvertor declared exactly as upstream (signatures and StringBuffer verbatim),M1
+PowerEditor/src/MISC/Common/Common.cpp,Sources/NppCore/compat/Common.cpp,extracted,WcharMbcsConvertor bodies copied unchanged from Common.cpp:396-602 (LF line endings); the Win32 calls they make are in compat/Win32CodePages.cpp,M1
+wine-10.0/dlls/ntdll/rtlstr.c,Sources/NppCore/compat/IsTextUnicode.cpp,extracted,RtlIsTextUnicode statistics test (LGPL-2.1-or-later) on 16-bit units because macOS wchar_t is 32-bit,M1
+,Sources/NppCore/compat/windows.h,compat-shim,"types and macros the vendored files name (no BOOL, to avoid clashing with Objective-C), plus the code page API declarations and error/flag constants",M1
+,Sources/NppCore/compat/Win32CodePages.cpp,rewritten,MultiByteToWideChar/WideCharToMultiByte/IsDBCSLeadByteEx over the ENC-CP-1 tables with Windows flags errors and defaults; CP_UTF8 and surrogate handling follow Windows Vista+ (assumption until the oracle runs),M1
+tools/codepages/sources/*,Sources/NppCore/compat/codepages/CodePageTables.{h;cpp},generated,by tools/gen-codepages.swift from the pinned Microsoft and unicode.org tables (hashes in tools/codepages/SOURCES.md); never edited by hand,M1
+PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp,Sources/NppCore/search/,extracted,"planned, not in the tree until M3a: Searching, processFindNext, processReplace, markAll, processAll, processRange (without the ProcessFindAll/ProcessFindInFinder cases until M3b), clearMarks and the status helpers copied as written; UI calls go to an injected host (ADR 0008)",M3
+PowerEditor/src/ScintillaComponent/FindReplaceDlg.h,Sources/NppCore/search/,extracted,"FindOption, FindReplaceInfo, MatchPosition, the search enums and Searching declarations copied as written",M3
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp,Sources/NppCore/editview/,extracted,"only the ADR 0008 member list (search and replace targets, selection text, word range, marked text to clipboard), copied as written; execute sends an Objective-C message to the view and str2Clipboard is a host call",M3
+PowerEditor/src/ScintillaComponent/Buffer.cpp,Sources/NppCore/bridge/NPCEncoding.mm,rewritten,"load, save, detection and EOL logic of copyFileContentToScintilla, saveBuffer, detectCodepage and getEOLFormatForm re-implemented over the vendored Utf8_16, uchardet and EncodingMapper (05-encodings.md cites each rule); upstream is interleaved with Buffer and Scintilla view state",M1
+PowerEditor/src/NppXml.h,Sources/NppCore/upstream/NppXml.h,unchanged,byte-identical XML wrapper hashed in upstream.lock (ADR 0007),M2b
+PowerEditor/src/pugixml/*,Sources/NppCore/upstream/pugixml/*,unchanged,byte-identical pinned parser and MIT licence hashed in upstream.lock (ADR 0007),M2b
+PowerEditor/src/Parameters.h:86-171,Sources/NppCore/session/NppSessionTypes.h,extracted,session types and defaults; FILETIME two-DWORD layout declared locally instead of windows.h,M2b
+PowerEditor/src/Parameters.cpp:3416-3755,Sources/NppCore/session/NppSession.cpp,extracted,session reader; HWND/HINSTANCE and shutdown-dependent dialog eligibility delegated to host callback (3443-3470),M2b
+PowerEditor/src/Parameters.cpp:3477-3509;3543-3575,Sources/NppCore/session/NppSession.cpp,extracted,network whitelist dialog replaced by injected callback; default allow as ADR 0007 specifies,M2b
+PowerEditor/src/Parameters.cpp:3541,Sources/NppCore/session/NppSession.cpp,extracted,backup path conversion uses caller-owned string2wstring instead of the process-wide mutable WcharMbcsConvertor buffer,M2b
+PowerEditor/src/Parameters.cpp:3577-3621,Sources/NppCore/session/NppSession.cpp,extracted,Win32 path normalization and confinement replaced by POSIX lexical helpers recognizing both separator forms,M2b
+PowerEditor/src/Parameters.cpp:3689-3717,Sources/NppCore/session/NppSession.cpp,extracted,file-browser path handling uses the same injected host question and string/path compat helpers,M2b
+PowerEditor/src/Parameters.cpp:3746-3751,Sources/NppCore/session/NppSession.cpp,extracted,reader returns needsFileUpdate instead of directly rewriting the session file,M2b
+PowerEditor/src/Parameters.cpp:4830-4958,Sources/NppCore/session/NppSession.cpp,extracted,writer builds upstream schema and attribute order; serializes to bytes for caller-owned backup/verification and atomic file replacement,M2b
+PowerEditor/src/Parameters.cpp:4917-4922,Sources/NppCore/session/NppSession.cpp,extracted,mark set serialized in sorted line order for deterministic output instead of unordered_set iteration,M2b
+PowerEditor/src/Parameters.cpp:4830-4958,Sources/NppCore/session/NppSession.cpp,rewritten,unknown XML merge extension required by session spec; file and Mark/Fold metadata matched by identity rather than position,M2b
+PowerEditor/src/MISC/Common/Common.cpp:605-630;816-821,Sources/NppCore/session/NppSession.cpp,extracted,caller-owned UTF conversion helpers and code-unit lowercase replace Windows locale dependency; no shared conversion storage,M2b
+PowerEditor/src/Parameters.cpp:4833-4997,Sources/EditorKit/Session.swift,rewritten,SES-WRITE-1 file procedure with atomic replacement and SES-EX-2 preservation of last readable recovery copy,M2b
+PowerEditor/src/ScintillaComponent/Buffer.cpp:1287-1434,Sources/EditorKit/Session.swift,rewritten,snapshot lifecycle over existing document/encoding APIs; SES-EX-1 exclusively reserves colliding payload filenames,M2b
+PowerEditor/src/langs.model.xml,Sources/NppCore/upstream/models/langs.model.xml,unchanged,byte-identical model hashed in upstream.lock; test fixture and default languages file (ADR 0009),M4a
+PowerEditor/src/stylers.model.xml,Sources/NppCore/upstream/models/stylers.model.xml,unchanged,byte-identical light theme hashed in upstream.lock (ADR 0009),M4a
+PowerEditor/installer/themes/DarkModeDefault.xml,Sources/NppCore/upstream/models/DarkModeDefault.xml,unchanged,byte-identical dark theme hashed in upstream.lock (ADR 0009),M4a
+PowerEditor/src/MISC/PluginsManager/Notepad_plus_msgs.h:27-44,Sources/NppCore/editview/LangType.h,extracted,LangType enum copied as written,M4a
+PowerEditor/src/ScintillaComponent/colors.h:19-59,Sources/NppCore/editview/colors.h,extracted,colour constants copied as written,M4a
+PowerEditor/src/Parameters.h:334-493;903-969;971-1028,Sources/NppCore/editview/NppStyleTypes.h,extracted,Style/LexerStyler/StyleArray/ScintillaViewParams/Lang copied as written,M4a
+PowerEditor/src/Parameters.h:718-900,Sources/NppCore/editview/NppStyleTypes.h,compat-shim,NppGUI reduced to the five fields the extracted functions read with upstream defaults,M4a
+PowerEditor/src/Parameters.h:1417-1533,Sources/NppCore/editview/NppParameters.h,compat-shim,NppParameters holds only the language and style state; getInstance returns the thread's current instance set by a scoped guard instead of the process singleton,M4a
+PowerEditor/src/Parameters.cpp:658-700;716-730;4457-4481;5276-5323;5437-5530;5764-5787;5982-6034,Sources/NppCore/editview/NppParameters.cpp,extracted,langs.xml and stylers.xml readers and extension lookup copied as written,M4a
+PowerEditor/src/Parameters.cpp:664,Sources/NppCore/editview/NppParameters.cpp,extracted,strtol result clamped to the 32-bit range Windows' long has before narrowing,M4a
+PowerEditor/src/Parameters.cpp:5292-5297,Sources/NppCore/editview/NppParameters.cpp,extracted,excluded-external-lexer branch left out (no plugins),M4a
+PowerEditor/src/Parameters.cpp:5484-5487,Sources/NppCore/editview/NppParameters.cpp,extracted,UDL globalMappper style name replaced by the converted name attribute (no UDL in M4a),M4a
+PowerEditor/src/Parameters.cpp:2144-2155,Sources/NppCore/editview/NppParameters.cpp,compat-shim,isInFontList asks the host's installed-face question instead of the Win32 font list; Courier New always maps to the substitute (STYLE-FONT-1),M4a
+PowerEditor/src/Parameters.cpp:2058-2066,Sources/NppCore/editview/NppParameters.cpp,compat-shim,getExternalLangIndexFromName returns -1 (no external lexers),M4a
+PowerEditor/src/ScintillaComponent/Buffer.cpp:311-344;1947-2039,Sources/NppCore/editview/BufferLanguage.cpp,extracted,file-name language rules and detectLanguageFromTextBeginning copied as written,M4a
+PowerEditor/src/ScintillaComponent/Buffer.cpp:292;313,Sources/NppCore/editview/BufferLanguage.cpp,compat-shim,PathFindFileName and PathFindExtension reimplemented with Wine's semantics on both separators,M4a
+PowerEditor/src/ScintillaComponent/Buffer.cpp:318-329,Sources/NppCore/editview/BufferLanguage.cpp,extracted,user-defined-language extension lookup left out (M4),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.h:70-82;231-239;376-381;470-473;563-580;645;662-677;696;698;705;728-748;751-1106;1118-1141;1156-1157,Sources/NppCore/editview/ScintillaEditView.h,extracted,declarations and inline styling wrappers copied as written,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.h:242-283;709-711,Sources/NppCore/editview/ScintillaEditView.h,compat-shim,the view wraps a ScintillaHost instead of deriving from Window and calling the Scintilla direct function; execute keeps upstream's exception guard and -1,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:70-329;861-1094;1242-1603;1656-2187;2331-2339;3041-3061;3173-3381;3581-3621;4436-4451;4645-4661,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,lexer setup / setStyle / makeStyle / defineDocType / performGlobalStyles / updateLineNumberWidth / setTabSettings copied as written,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:861,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,DEFAULT_FONT_NAME is Menlo (STYLE-FONT-1),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:893,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,font size scaled by 96/72 and rounded (STYLE-FONT-2),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:1096-1240;1880-1886;2146-2149,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,setUserLexer / setExternalLexer and their calls left out (M4 and no plugins),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:1701;1746,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,Win32 redraw left out; the host redraws,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:1816-1827,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,isCJK code-page switch left out,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:1925-1930,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,.nfo code-page reload left out; the nfo style part is kept,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:2337,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,SCI_SETILEXER with CreateLexer becomes the host's createLexer,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:3050-3057,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,DPI scaling of margin widths left out (Cocoa margins are points),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:3243,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,NPPM_INTERNAL_EDGEMULTISETSIZE message to the main window left out,M4a
+PowerEditor/src/MISC/Common/Common.h:47-49;194,Sources/NppCore/compat/Common.h,compat-shim,declarations of string2wstring / wstring2string / isInList / nbDigitsFromNbLines added,M4a
+PowerEditor/src/MISC/Common/Common.cpp:324-359;605-631;1549-1570,Sources/NppCore/compat/Common.cpp,extracted,isInList / string conversions / nbDigitsFromNbLines copied as written,M4a
+,Sources/NppCore/compat/windows.h,compat-shim,WPARAM / LPARAM / LRESULT for the extracted view,M4a
+,Package.swift,compat-shim,_wcsicmp mapped to wcscasecmp by a target define (same semantics on one code unit per element),M4a
+PowerEditor/src/Parameters.cpp:2157-2192,Sources/NppCore/editview/NppLanguageStyles.cpp,rewritten,loads caller bytes with NppXml's flags and calls feedKeyWordsParameters and feedStylerArray; updateFromModelXml and addDefaultStyles left out (M4),M4a
+,Sources/NppCore/bridge/NPCStyles.mm,rewritten,Objective-C bridge: NSError for malformed XML / missing lexer / C++ exceptions,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.h:671-673;681-684;729;749-750;1107-1116,Sources/NppCore/editview/ScintillaEditView.h,extracted,word-character functions / isCJK / restyleBuffer / setUserLexer / setExternalLexer / setSearchResultLexer declarations left out with their bodies,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.h:382,Sources/NppCore/editview/ScintillaEditView.h,extracted,showChangeHistoryMargin declaration not copied (no extracted caller),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp;ScintillaEditView.h;PowerEditor/src/Parameters.h,Sources/NppCore/editview/ScintillaEditView.cpp;ScintillaEditView.h;NppStyleTypes.h,extracted,copied lines are LF with trailing blanks stripped so git diff --check passes; the one re-indented line is marked at ScintillaEditView.cpp:2146-2149,M4a
+PowerEditor/src/Notepad_plus.rc;PowerEditor/src/menuCmdID.h,Sources/NppCore/upstream/Notepad_plus.rc;menuCmdID.h,unchanged,vendored byte-identical (CR LF kept; upstream.lock); the .rc is the input of tools/gen-language-menu.swift and is not compiled; menuCmdID.h is included as-is for the IDM_LANG_* numbers,M4a
+PowerEditor/src/Notepad_plus.rc:998-1100;1102-1264,Sources/NppCore/editview/LanguageMenuStrings.h,generated,by tools/gen-language-menu.swift from the vendored Notepad_plus.rc (hash checked against upstream.lock; --check mode); the English text of every IDM_LANG_* menu item; never edited by hand,M4a
+PowerEditor/src/Parameters.h:1680;PowerEditor/src/Parameters.cpp:8548-8805,Sources/NppCore/editview/NppParameters.h;NppParameters.cpp,extracted,langTypeToCommandID copied as written (LF; trailing blanks stripped),M4a
+PowerEditor/src/Notepad_plus.cpp:4153-4357;7360-7385,Sources/NppCore/editview/LanguageMenu.cpp,extracted,menuID2LangType and getLangFromMenuName copied as written as static members of LanguageMenu instead of Notepad_plus (LF; trailing blanks stripped),M4a
+PowerEditor/src/Notepad_plus.cpp:7366;7376;7397,Sources/NppCore/editview/LanguageMenu.cpp,compat-shim,GetMenuString(MF_BYCOMMAND) answers from the generated English menu; no translated menu before M7,M4a
+PowerEditor/src/Notepad_plus.cpp:7367;7377,Sources/NppCore/editview/LanguageMenu.cpp,compat-shim,lstrcmp is an exact wcscmp instead of the locale comparison; the menu texts are ASCII,M4a
+PowerEditor/src/Notepad_plus.cpp:7387-7404,Sources/NppCore/editview/LanguageMenu.cpp,extracted,getLangFromMenu takes the LangType instead of the Buffer; the user-defined-language branch is left out (M4),M4a
+PowerEditor/src/WinControls/shortcut/shortcut.h:26,Sources/NppCore/editview/LanguageMenu.cpp,extracted,menuItemStrLenMax copied as written,M4a
+PowerEditor/src/NppIO.cpp:2573-2590,Sources/NppCore/editview/NppLanguageStyles.cpp,rewritten,the main view's read of a stored lang; the hidden-language list (config.xml; M7) and the external-lexer adjustment are left out,M4a

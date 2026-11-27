@@ -1,0 +1,24 @@
+[package]
+name = "tessera_cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "tessera-cli"
+path = "src/main.rs"
+
+[dependencies]
+hex.workspace = true
+libc.workspace = true
+npp_core = { path = "../npp_core" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

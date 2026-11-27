@@ -1,0 +1,7 @@
+class Dog
+  def bark
+  end
+end
+
+def helper
+end
