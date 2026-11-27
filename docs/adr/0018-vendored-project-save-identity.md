@@ -293,6 +293,16 @@ Accepted by the owner on 2026-11-18 (Codex review of d82a7e1..97c9b96):
    folder is a FUSE or SMB mount (rclone, sshfs, a NAS share), where this becomes every save's
    path (issue 05, Sol U5 F3).
 
+- **O1, O2:** on Linux, a save or copy reads the source's mode and its access ACL in separate
+  calls, and checks them again in separate calls (`sys::still_holds`). The file's owner or root
+  can change its permissions two or three times during one save, so that the staged file gets a
+  mode from one state and the ACL, or no ACL, from another. The new file can then grant a
+  reader access that no single state of the source gave. `sys::agrees` refuses a copied ACL whose
+  bits differ from the mode used (ac9e3bec). A race that copies no ACL still passes. Accepted by
+  Marcus, 2026-11-27, after three fixes (issue 05, F1). The strongest alternative, not taken: a
+  ctime fence across the reads, whose cost in refused autosaves is unmeasured. macOS has the same
+  shape and is accepted with it.
+
 Recorded under the owner's 2026-11-19 rule, "one more Codex pass, then any further P1 in
 these classes is a limit" (Codex review of de75af6..75d5330). Raw mutations reach only the
 Tessera data folder and the system temp folder; no enabled Tessera action reaches these

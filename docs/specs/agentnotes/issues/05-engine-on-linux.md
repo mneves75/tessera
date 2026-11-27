@@ -228,3 +228,7 @@ was not explained and is unverified.
 interleaved. Only a fence that a metadata change always moves, option (a)'s ctime, closes it;
 otherwise accept it as a residual, (c). The branch keeps ac9e3bec, which closes the original pair
 and refused no stable source in the tests.
+
+**Closed as a residual.** Marcus chose (c), 2026-11-27. The threat model puts the trigger out of
+scope: it needs the file's owner (O1) or root (O2). It is recorded in ADR 0018 with the other
+Linux save residuals. The branch keeps ac9e3bec.
