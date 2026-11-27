@@ -201,7 +201,8 @@ impl NoteWindow {
                 Ok(Ok(_)) | Err(_) => return,
                 Ok(Err(error)) => {
                     let message = format!("O seletor de arquivos falhou: {error:#}");
-                    this.update(cx, |this, cx| this.show_problem(message, cx)).ok();
+                    this.update(cx, |this, cx| this.show_problem(message, cx))
+                        .ok();
                     return;
                 }
             };
@@ -294,16 +295,14 @@ impl Render for NoteWindow {
                     .py_1()
                     .border_b_1()
                     .border_color(colors.border)
-                    .child(
-                        Button::new("abrir-nota", "Abrir nota…").on_click(cx.listener(
-                            |this, _, window, cx| this.abrir_nota(&AbrirNota, window, cx),
-                        )),
-                    )
-                    .child(
-                        Button::new("abrir-pasta", "Abrir pasta…").on_click(cx.listener(
-                            |this, _, window, cx| this.abrir_pasta(&AbrirPasta, window, cx),
-                        )),
-                    )
+                    .child(Button::new("abrir-nota", "Abrir nota…").on_click(
+                        cx.listener(|this, _, window, cx| this.abrir_nota(&AbrirNota, window, cx)),
+                    ))
+                    .child(Button::new("abrir-pasta", "Abrir pasta…").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.abrir_pasta(&AbrirPasta, window, cx)
+                        }),
+                    ))
                     .child(div().min_w_0().child(caption)),
             )
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
@@ -325,6 +324,9 @@ fn read_note(path: &Path) -> anyhow::Result<String> {
     std::fs::File::open(path)?
         .take(MAX_NOTE_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    anyhow::ensure!(bytes.len() as u64 <= MAX_NOTE_BYTES, "a nota passa de 16 MB");
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_NOTE_BYTES,
+        "a nota passa de 16 MB"
+    );
     String::from_utf8(bytes).context("a nota não é UTF-8 válido")
 }
