@@ -4,7 +4,7 @@
 //! and the save hook Zed's vendored `project` calls ([`NotesFs::install`], `BufferWriter`) writes
 //! the note with `safe_save::write_atomically` against that binding, so a file another program
 //! replaced since the read is refused instead of overwritten. Zed's raw changes (create, rename,
-//! remove, write) act only inside the app's data folder and the temporary folder, relative to
+//! remove, write) act only inside the app's data folder, which no vault may overlap, relative to
 //! descriptors (`safe_save::within`); on a note they are refused. Notes are created, renamed and
 //! trashed by Agent Notes itself, through `safe_save`.
 
@@ -51,11 +51,13 @@ fn in_save_stage(path: &Path) -> bool {
 #[derive(Clone)]
 pub struct NotesFs {
     inner: Arc<dyn Fs>,
-    /// Where Zed may change files itself: the data folder and the temporary folder, real paths.
+    /// Where Zed may change files itself: the data folder, as a real path.
     roots: Arc<[PathBuf]>,
     /// The file each read bound, by its absolute path, until the next save replaces it.
     bindings: Arc<Mutex<HashMap<PathBuf, FileBinding>>>,
 }
+
+impl gpui::Global for NotesFs {}
 
 impl NotesFs {
     pub fn new(inner: Arc<dyn Fs>, roots: impl IntoIterator<Item = PathBuf>) -> Self {
@@ -70,8 +72,24 @@ impl NotesFs {
         }
     }
 
+    /// Refuses a vault that holds a raw root or sits inside one: there Zed could change notes
+    /// without `safe_save`.
+    pub fn check_vault(&self, vault: &Path) -> Result<()> {
+        let vault = vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf());
+        for root in self.roots.iter() {
+            anyhow::ensure!(
+                !vault.starts_with(root) && !root.starts_with(&vault),
+                "{}: o cofre não pode conter a pasta de dados do Agent Notes ({}) nem estar nela",
+                vault.display(),
+                root.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Sets the save hook: every buffer Zed saves comes to [`NotesFs::write_note`].
     pub fn install(&self, cx: &mut App) {
+        cx.set_global(self.clone());
         let this = self.clone();
         cx.set_global(BufferWriter(Arc::new(
             move |buffer, worktree, path, save_as, cx| {

@@ -81,6 +81,12 @@ pub fn open_vault(
     app_state: Arc<AppState>,
     cx: &mut App,
 ) -> gpui::Task<anyhow::Result<workspace::OpenResult>> {
+    if let Some(Err(error)) = cx
+        .try_global::<crate::fs::NotesFs>()
+        .map(|fs| fs.check_vault(&vault))
+    {
+        return gpui::Task::ready(Err(error));
+    }
     let mut paths = vec![vault];
     paths.extend(notes);
     workspace::open_paths(&paths, app_state, OpenOptions::default(), cx)
@@ -328,6 +334,24 @@ mod tests {
 
     /// The tracer: a vault opens as one window, with the library in the left dock and the note
     /// as an editor item; an edit saves through `NotesFs` to the note's bytes on disk.
+    /// A vault that holds the data folder, or sits inside it, would let Zed change notes
+    /// without `safe_save`: it is refused before any window opens.
+    #[gpui::test]
+    async fn a_vault_overlapping_the_data_folder_is_refused(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let data = root.join("data");
+        std::fs::create_dir_all(data.join("inner")).expect("data");
+        let app_state = app_state(cx, &data);
+        for vault in [root.clone(), data.clone(), data.join("inner")] {
+            let opening =
+                cx.update(|cx| open_vault(vault.clone(), Vec::new(), app_state.clone(), cx));
+            let error = opening.await.err().expect("the vault is refused");
+            assert!(error.to_string().contains("pasta de dados"), "{error:#}");
+        }
+        assert!(cx.windows().is_empty(), "no window opened");
+    }
+
     #[gpui::test]
     async fn a_vault_opens_with_its_library_and_saves_a_note(cx: &mut TestAppContext) {
         let mut opened = open_one_note(cx, "# Primeira\n\nolá\n").await;
