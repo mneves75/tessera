@@ -202,7 +202,9 @@ impl NotesFs {
                     Some(binding) => binding,
                     None => FileBinding::destination(&target)?,
                 };
-                safe_save::write_atomically(&target, &bytes, &binding)
+                // The revision catches a rewrite in place, which keeps the file's identity.
+                let revision = binding.revision();
+                safe_save::write_atomically_checking_revision(&target, &bytes, &binding, revision)
             })
             .await
             .map_err(|error| anyhow::anyhow!("{error}"))?;

@@ -47,6 +47,26 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
         workspace
             .active_pane()
             .update(cx, |pane, _| pane.set_should_display_welcome_page(false));
+        // Every folder the window takes in, from any door, is checked like the vault.
+        let project = workspace.project().clone();
+        cx.subscribe_in(&project, window, |workspace, project, event, _, cx| {
+            let project::Event::WorktreeAdded(id) = event else {
+                return;
+            };
+            let Some(worktree) = project.read(cx).worktree_for_id(*id, cx) else {
+                return;
+            };
+            let path = worktree.read(cx).abs_path().to_path_buf();
+            let refused = cx
+                .try_global::<crate::fs::NotesFs>()
+                .and_then(|fs| fs.check_vault(&path).err());
+            if let Some(error) = refused {
+                let id = *id;
+                project.update(cx, |project, cx| project.remove_worktree(id, cx));
+                show_notice(workspace, error.to_string(), cx);
+            }
+        })
+        .detach();
         let library = cx.new(|cx| Library::new(workspace, cx));
         workspace.add_panel(library, window, cx);
         workspace.register_action(|workspace, _: &AlternarBiblioteca, window, cx| {
@@ -54,6 +74,12 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// A notice in the window's corner, in pt-BR, until dismissed.
+pub fn show_notice(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+    let id = workspace::notifications::NotificationId::named("agentnotes-aviso".into());
+    workspace.show_toast(workspace::Toast::new(id, message), cx);
 }
 
 fn bind_keys(cx: &mut App) {
@@ -334,6 +360,27 @@ mod tests {
 
     /// The tracer: a vault opens as one window, with the library in the left dock and the note
     /// as an editor item; an edit saves through `NotesFs` to the note's bytes on disk.
+    /// A tool that rewrites the note in place keeps its identity; the bound revision still
+    /// catches it, and the save is refused.
+    #[gpui::test]
+    async fn a_note_rewritten_in_place_is_not_overwritten(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "original\n").await;
+        // A later modification time than the read's, as any real edit would have.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&opened.note, "de fora\n").expect("rewrite in place");
+        opened
+            .editor
+            .update_in(&mut opened.cx, |editor, window, cx| {
+                editor.insert("minha ", window, cx);
+            });
+        let saved = save(&mut opened).await;
+        assert!(saved.is_err(), "the save is refused");
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("note"),
+            "de fora\n"
+        );
+    }
+
     /// A vault that holds the data folder, or sits inside it, would let Zed change notes
     /// without `safe_save`: it is refused before any window opens.
     #[gpui::test]
