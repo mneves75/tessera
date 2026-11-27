@@ -1552,7 +1552,7 @@ fn stage_write<'f>(
     // a volume that ignores ownership it is all that keeps another user out of the staged file.
     let copied = match like.or(original.as_ref().map(|(original, _)| original)) {
         Some(from) => sys::copy_acl(from.raw(), staged.raw()).map_err(failure)?,
-        None => sys::CopiedAcl::default(),
+        None => Default::default(),
     };
     write_all(staged.raw(), bytes, path)?;
     match seams.at(Step::Syncing) {
@@ -1578,8 +1578,7 @@ fn stage_write<'f>(
         if let Some(previous) = previous {
             // SAFETY: `staged` is open and owned until it drops at the end of this function;
             // `fchmod` takes no pointer.
-            check(unsafe { libc::fchmod(staged.raw(), previous.mode & 0o700) })
-                .map_err(failure)?;
+            check(unsafe { libc::fchmod(staged.raw(), previous.mode & 0o700) }).map_err(failure)?;
         }
         None
     };

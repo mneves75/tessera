@@ -363,7 +363,11 @@ pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<CopiedAcl, c_in
     let code = errno();
     // SAFETY: `acl` was allocated by `acl_get_fd_np` and is freed once.
     unsafe { acl_free(acl) };
-    if result == 0 { Ok(CopiedAcl) } else { Err(code) }
+    if result == 0 {
+        Ok(CopiedAcl)
+    } else {
+        Err(code)
+    }
 }
 
 /// Always true. An extended ACL sits beside the mode and shares no bits with it, but the two are
