@@ -108,6 +108,8 @@ pub static AGENT_CONFIGS: [AgentConfig; 4] = [
             Dir("log"),
             Dir("cache"),
             Dir("mcp-oauth-locks"),
+            // `tmp/arg0-<os>/`: the PATH aliases behind its `apply_patch` tool.
+            Dir("tmp"),
             File("installation_id"),
             File("models_cache.json"),
             Glob("goals_*.sqlite*"),

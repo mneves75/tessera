@@ -363,7 +363,8 @@ fn prepare_keeps_only_the_login_and_transcripts() {
             "installation_id",
             "log",
             "mcp-oauth-locks",
-            "sessions"
+            "sessions",
+            "tmp"
         ]
     );
     assert!(cfg.join("sessions/2026/rollout.jsonl").is_file());

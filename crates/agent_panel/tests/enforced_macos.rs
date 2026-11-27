@@ -269,6 +269,7 @@ fn codex_profile_reads_no_keychain() {
     let cfg = &h.spec.config_dir;
     allowed_touch(&ro, &cfg.join("sessions/r.jsonl"), "sessions writable");
     allowed_touch(&ro, &cfg.join("state_5.sqlite"), "state glob writable");
+    allowed_touch(&ro, &cfg.join("tmp/arg0"), "PATH alias folder writable");
     refused_touch(&h, &ro, &cfg.join("config.toml"), "config.toml denied");
     refused_touch(&h, &ro, &cfg.join("sessions/AGENTS.md"), "AGENTS.md denied");
     let keychain = h.spec.home.join("Library/Keychains/login.keychain-db");
