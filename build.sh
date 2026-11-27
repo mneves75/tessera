@@ -128,6 +128,10 @@ python3 -I "$repo/tools/check_bundle.py" "$staging"
 rm -rf -- "$built"
 mv "$staging" "$built"
 print "built $built"
+# The release binary ships stripped; its debug symbols stay in the build folder, matched by UUID.
+if [[ -d "$binary.dSYM" ]]; then
+	print "symbols $binary.dSYM ($(dwarfdump --uuid "$binary.dSYM" | awk '{print $2}'))"
+fi
 app="$built"
 
 if (( install )); then

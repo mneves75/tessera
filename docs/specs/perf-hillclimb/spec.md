@@ -78,6 +78,8 @@ rounds, each binary on its own seeded data folder), so drift hits every binary a
 | --- | --- | --- |
 | P1 | `npp_core::theme::resolve_font` takes the catalog lazily; a family match never builds it | kept |
 | P1b | `themes::installed_families`: CoreText's family list plus Zed's embedded fonts, once per process, for every Tessera family lookup | kept |
+| P2 | Zed's grammars out (`languages` without `load-grammars`); Notepad++'s `maintainIndentation` ported natively (`issues/01-native-maintain-indent.md`) | open |
+| P3 | Release binary stripped (`strip = "symbols"`), symbols kept in a packed dSYM beside it in the build folder | kept |
 
 Interleaved, 10 rounds, median [min-max]:
 
@@ -91,3 +93,22 @@ Interleaved, 10 rounds, median [min-max]:
 | source | peak footprint MB | 177.0 | 171.8 | 166.2 |
 
 Idle CPU (1.1 ms/s) and wakeups (3-3.5/s) did not move.
+
+P2 and P3 measured together (grammars off, stripped) against P1b, interleaved, median [min-max]:
+
+| Scenario | Metric | P1b | P2+P3 |
+| --- | --- | --- | --- |
+| large (50 MiB C) | CPU to idle ms | 8759 (8715-8825) | 835 (811-870) |
+| large | idle ms | 8694 | 719 |
+| large | peak footprint MB | 2443 | 576 |
+| source | CPU to idle ms | 406 (357-508) | 323 (304-375) |
+| source | peak footprint MB | 166.5 | 153.6 |
+| source | window ms | 493 (374-584) | 505 (427-673), unchanged |
+
+3 rounds for large, 5 for source. The binary is 167.2 MiB at P1b, 128.2 MiB stripped, 117.2 MiB
+stripped without grammars (gzip 55.4, 49.7 and 48.4 MiB). The dSYM's UUID matches the binary and
+`atos` symbolicates through it.
+
+At large, P1b idles at 0.4 ms/s and 1.7 wakeups/s against 1.1 ms/s and 3.3/s everywhere else: some
+state halves idle cost, a lead for idle work. The harness measures open and idle only; editing and
+scrolling latency on a large file is not measured yet.

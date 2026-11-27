@@ -149,5 +149,7 @@ workspace = { path = "vendor/zed/workspace" }
 
 [profile.release]
 debug = "limited"
+split-debuginfo = "packed"
+strip = "symbols"
 lto = "thin"
 codegen-units = 1
