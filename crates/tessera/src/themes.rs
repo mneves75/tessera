@@ -849,7 +849,7 @@ pub(crate) fn postscript_for_family_weight(
 /// STYLE-FONT-1: resolve a `fontName` attribute across installed families and CoreText faces.
 pub(crate) fn resolve_font(face: Option<&str>, installed: &[SharedString]) -> ResolvedFont {
     let families: Vec<&str> = installed.iter().map(SharedString::as_ref).collect();
-    resolve_catalog_font(face, &families, core_text_faces())
+    resolve_catalog_font(face, &families, core_text_faces)
 }
 
 /// STYLE-FONT-2: convert Windows points to macOS points at the same 1x pixel size.

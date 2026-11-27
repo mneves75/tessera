@@ -316,7 +316,10 @@ fn resolve_font_matches_families_postscript_display_and_style_names() {
         },
     ];
 
-    let exact = resolve_font(Some("geist mono"), &installed, &faces);
+    // A family match never builds the host catalog, which costs seconds at launch.
+    let exact = resolve_font(Some("geist mono"), &installed, || -> &[FontFace] {
+        panic!("a family match built the catalog")
+    });
     assert_eq!(exact.family, "Geist Mono");
     assert_eq!(exact.weight, None);
     assert_eq!(exact.italic, None);
@@ -328,7 +331,7 @@ fn resolve_font_matches_families_postscript_display_and_style_names() {
         "GeistMono-SemiBold",
         "\"GEIST MONO SEMIBOLD\"",
     ] {
-        let resolved = resolve_font(Some(raw), &installed, &faces);
+        let resolved = resolve_font(Some(raw), &installed, || &faces);
         assert_eq!(resolved.family, "Geist Mono", "raw={raw}");
         assert_eq!(resolved.weight, Some(600), "raw={raw}");
         assert_eq!(resolved.italic, Some(false), "raw={raw}");
@@ -341,23 +344,23 @@ fn resolve_font_matches_families_postscript_display_and_style_names() {
         assert!(resolved.matched);
     }
 
-    let italic = resolve_font(Some("GeistMono-SemiBoldItalic"), &installed, &faces);
+    let italic = resolve_font(Some("GeistMono-SemiBoldItalic"), &installed, || &faces);
     assert_eq!(italic.weight, Some(600));
     assert_eq!(italic.italic, Some(true));
 
     // Bundled font not in CoreText catalog still resolves with style suffix.
-    let bundled = resolve_font(Some("Lilex SemiBold"), &installed, &faces);
+    let bundled = resolve_font(Some("Lilex SemiBold"), &installed, || &faces);
     assert_eq!(bundled.family, "Lilex");
     assert_eq!(bundled.weight, Some(600));
     assert!(bundled.matched);
 
-    let bundled_italic = resolve_font(Some("Lilex SemiBold Italic"), &installed, &faces);
+    let bundled_italic = resolve_font(Some("Lilex SemiBold Italic"), &installed, || &faces);
     assert_eq!(bundled_italic.family, "Lilex");
     assert_eq!(bundled_italic.weight, Some(600));
     assert_eq!(bundled_italic.italic, Some(true));
     assert!(bundled_italic.matched);
 
-    let missing = resolve_font(Some("NoSuchFont"), &installed, &faces);
+    let missing = resolve_font(Some("NoSuchFont"), &installed, || &faces);
     assert_eq!(missing.family, "Menlo");
     assert!(!missing.matched);
 
