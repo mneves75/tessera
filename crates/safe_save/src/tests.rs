@@ -1473,8 +1473,9 @@ fn a_copy_carries_its_sources_acl() {
 // MARK: - K8
 
 /// K8 N5: the bound name is compared as bytes. The file is renamed to a canonically equivalent
-/// spelling with other bytes (precomposed é to e + combining acute); APFS keeps the new bytes, so
-/// the save sees another name: nothing is written.
+/// spelling with other bytes (precomposed é to e + combining acute); APFS and Linux's volumes keep
+/// the new bytes, so the save sees another name: nothing is written. (APFS still finds the file
+/// under the old spelling; Linux does not.)
 #[test]
 fn k8_n5_a_name_respelled_with_equivalent_but_different_bytes_is_a_change() {
     let directory = temp();
@@ -1488,7 +1489,8 @@ fn k8_n5_a_name_respelled_with_equivalent_but_different_bytes_is_a_change() {
     assert_eq!(entries(directory.path()), [decomposed]);
 
     assert_eq!(save(&document, "mine\n", &binding), Err(changed(&document)));
-    assert_eq!(read(&document), "opened\n");
+    assert_eq!(entries(directory.path()), [decomposed]);
+    assert_eq!(read(&directory.path().join(decomposed)), "opened\n");
 }
 
 /// K7.1 F4: only "no such file" at the final name reads as absent. A name longer than NAME_MAX
@@ -2667,6 +2669,7 @@ fn same_file_is_identity_only() {
 /// Codex on d99e3c9, P2: `dev_t` is a signed 32-bit number on macOS. `MetadataExt::dev` widens it
 /// with its sign, `fstat`'s caller without; both must give one identity, or a volume whose device
 /// number has the high bit set never matches its own folders.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_negative_dev_t_is_one_identity() {
     let raw: i32 = -2;
@@ -2676,6 +2679,19 @@ fn a_negative_dev_t_is_one_identity() {
     assert_eq!(
         NodeIdentity::from_raw(sign_extended, 9),
         NodeIdentity::from_raw(zero_extended, 9)
+    );
+}
+
+/// Linux's `dev_t` is 64 bits, and a major number above 4095 lives in its high half: two devices
+/// that differ only there are two identities.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_device_number_is_kept_whole_on_linux() {
+    let low = 5u64;
+    let high = (1u64 << 32) | low;
+    assert_ne!(
+        NodeIdentity::from_raw(high, 9),
+        NodeIdentity::from_raw(low, 9)
     );
 }
 
