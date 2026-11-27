@@ -76,7 +76,7 @@ Fixes are in 30b3d822.
   it, so a masked-out `nobody` entry became effective. `sys::copy_acl` now returns the bits the
   ACL itself carries (Linux), and `keep_permissions` uses them. Test
   `an_acl_put_on_the_original_while_staging_keeps_its_own_mask`: before the fix, mode 0o640 where
-  0o600 was expected.
+  0o600 was expected. Superseded by aa840bc6, and still open: see "F1 stopped after two fixes".
 - F5 (Medium): a new file in a setgid folder took the user's primary group, because the staging
   directory's `fchmod(0o700)` dropped the inherited setgid bit. The directory now keeps the bit,
   and is chmodded only when its mode is wrong. Test
@@ -120,3 +120,75 @@ Fixes are in 30b3d822.
 F2, F3 and F4 all sit on the checked-rename path. That path becomes every save's path if the
 vault's sync folder is a FUSE or SMB mount (rclone, sshfs, a NAS share); on btrfs, ext4 and APFS
 it is not reached. The choice of sync provider decides whether they need work.
+
+### 2026-11-27: F1 stopped after two fixes (Claude main session)
+
+**Sol's second pass** (on ee0d965f..30b3d822, 6 findings)
+
+- 1 (Medium): an ACL removed after the first `fstat` left its stale mask in the mode, and the
+  save published it as owning-group access. Closed by aa840bc6.
+- 2 (Medium): a backup applied an ACL read before a group change to the new group. Closed by
+  aa840bc6.
+- 3 (Medium), not fixed: in a setgid folder whose group the writer is not in, with umask `0227`,
+  the staging directory starts at `02500`, and its repair `fchmod(02700)` drops setgid.
+- 4 (Low), not fixed: K10 checks at `Step::Staged`, after the bytes are written, so an ACL copied
+  after the write would still pass. Pinning the order needs a seam between `copy_acl` and the
+  write.
+- 5 (Low), not fixed: macOS K10 still compares entry counts. It waits on a Mac build.
+- 6 (Low): the setgid test sized `getgroups` at 64 and skipped silently with 65 groups. Fixed in
+  aa840bc6: it sizes the list first.
+
+**aa840bc6: refuse in place of carrying bits.** After staging, the source must still hold the
+mode, owner, group and ACL the staged file took (`sys::still_holds`), or the save fails with
+`FileModifiedOnDisk`. Tests `an_acl_put_on_the_original_while_staging_refuses_the_save`,
+`an_acl_removed_from_the_original_while_staging_refuses_the_save` and
+`a_copy_whose_source_is_narrowed_while_staging_is_refused` replace the carried-bits test.
+
+- omarchy: `cargo test --locked -p safe_save -- --test-threads=1`, 112 passed; clippy
+  `--all-targets -D warnings` clean. With `still_holds` forced to `Ok(true)`, the 3 tests fail.
+- Mac: not run. Cargo hung reading its target folder on MARCUS_S7: `stat` answers, but a 60-byte
+  read timed out at 25 s with no I/O on the external disks. The run was stopped. The new
+  `macos.rs` has not been compiled.
+
+**Sol's third pass** (on aa840bc6)
+
+- High, F1 again: `still_holds` reads the mode (`fstat`) and then the ACL (`getxattr`), in two
+  calls. A source that goes from A (`0640`, no extended ACL) to B (`0600`, a named reader, mask
+  `---`) between them matches both: the mode is A's, the ACL is B's. The staged file takes B's
+  ACL, and `fchmod(0640)` opens B's mask, so the named reader can read the new file. Neither A
+  nor B let it. 30b3d822 kept B's mask in this order. No test puts the change between the two
+  reads.
+- Medium: macOS clippy rejects `sys::CopiedAcl::default()` on a unit struct
+  (`default_constructed_unit_structs`). Found by Sol's probe; it waits with F1.
+- Low: copy and backup name the destination in the refusal (`FileModifiedOnDisk { path }`), not
+  the source that changed.
+- Low: `cargo fmt --all --check` fails on `safe_save/src/lib.rs` and `sys/macos.rs` (and on
+  `agentnotes/src/main.rs`, from U2).
+- Older than U5, recorded and not fixed:
+  - macOS has the same mode and ACL race; its `still_holds` always returns `Ok(true)`.
+  - A stage owned by another user keeps the group and mode, so the same bits admit different
+    people.
+  - On macOS, a settings write keeps an inherited ACE when the original has no ACL.
+  - A save with backup publishes the mode it read even if the source narrowed after staging.
+
+**Stopped.** Owner rule (Bug fixes, 1): the same bug survived two fixes.
+
+1. 30b3d822 published the bits the copied ACL carries. It failed on pass 2, findings 1 and 2.
+2. aa840bc6 refuses unless the source still holds what was used. It failed on pass 3, High.
+
+The branch keeps aa840bc6. Its window is two back-to-back syscalls; 30b3d822's spanned the byte
+write. Options for a third attempt are with Marcus:
+
+- (a) A ctime fence. Keep the source's `st_ctime` from the read that supplies the mode, and after
+  the ACL read require it unchanged. `chmod`, `chown` and every xattr write set ctime, and no
+  unprivileged call sets it back, so this closes the class on both systems, not one order of
+  reads. Unverified:
+  - whether Linux's multigrain timestamps give a change right after a query a new ctime on
+    btrfs;
+  - whether macOS daemons write xattrs on open files during a save, which would refuse that save.
+- (b) A mask check. `still_holds` also requires the ACL's owner, mask and other entries to equal
+  the used mode's bits. It closes this order with no new refusals, and leaves other two-read
+  orders open.
+- (c) Accept it as a residual. Only the file's owner, or root, can change its permissions, and
+  only in the gap between two syscalls during a save. Record it in `docs/SECURITY.md` and move
+  on to U7.
