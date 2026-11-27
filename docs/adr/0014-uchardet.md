@@ -20,18 +20,19 @@ C++ in its `.cpp` and `.h` files. ADR 0011 admits C++ from Notepad++ only where 
 stay in `npp_core`, which owns ENC-LOAD-1.
 
 - **Sources.** `crates/uchardet/upstream/` is `PowerEditor/src/uchardet` at v8.9.9, the archived
-  build's copy (`archive/swift/Sources/NppCore/upstream/uchardet`), with two corrections. Tessera
+  build's copy (`archive/swift/Sources/NppCore/upstream/uchardet`), with one correction: Tessera
   0.4.1 gives `nsSMState` the fixed underlying type `PRUint32`, because the state tables store
   intermediate states up to 15, and an enum without one holds only 0-3. UndefinedBehaviorSanitizer
-  exposed the invalid loads. `nsCharSetProber.cpp` includes `<cstdint>` for the `uintptr_t` it
-  uses, which libc++ and MSVC reach through other headers and GCC's libstdc++ does not (Agent
-  Notes builds this crate on Linux). The [portability ledger](../spec/portability-ledger.csv)
-  records both. `SHA256SUMS` lists every file. The test
+  exposed the invalid loads; the [portability ledger](../spec/portability-ledger.csv) records
+  the exception. `SHA256SUMS` lists every file. The test
   `vendored_sources_match_sha256sums` fails when a file changes, appears or disappears.
   `.gitattributes` keeps the CR LF files as they are.
 - **Build.** `build.rs` compiles every `upstream/*.cpp` with `cc` 1.4.3 as C++20, the archived
   build's `cxxLanguageStandard`. It adds no defines (the archived build's `_stricmp`, `_wcsicmp`
-  and `NDEBUG` served other files) and turns warnings off for the vendored code. The `*.tab` files
+  and `NDEBUG` served other files) and turns warnings off for the vendored code. It includes
+  `<cstdint>` ahead of every file (`-include cstdint`): `nsCharSetProber.cpp` uses `uintptr_t`,
+  which MSVC and libc++ reach through other headers and libstdc++ does not, and Agent Notes builds
+  this crate on Linux. The `*.tab` files
   and `README.TXT` are not build inputs, as in the archived `Package.swift`: the distribution
   tables are compiled in through `CharDistribution.h`.
 - **Dependencies.** Only `cc` (build-only). `cc` 1.4.3 was already in `Cargo.lock`

@@ -1,6 +1,6 @@
 //! Notepad++'s charset detector: the uchardet copy it vendors in `PowerEditor/src/uchardet`
-//! (v8.9.9), compiled from `upstream/` with the `nsSMState` and `<cstdint>` corrections the
-//! portability ledger records (ADR 0014).
+//! (v8.9.9), compiled from `upstream/` with the `nsSMState` correction the portability ledger
+//! records (ADR 0014).
 //!
 //! This crate answers only what uchardet answers. What Notepad++ does with the answer, ignoring
 //! TIS-620 and mapping the name to a code page through `EncodingMapper`

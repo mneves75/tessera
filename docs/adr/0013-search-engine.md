@@ -58,6 +58,9 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   with `cc` 1.4.3 as C++20. It defines `SCI_OWNREGEX` and `BOOST_REGEX_STANDALONE`
   (`boostregex/nppSpecifics.mak:18`) and `NDEBUG`, as Notepad++'s release builds do
   (`scintilla/win32/Scintilla.vcxproj:149`), so `PLATFORM_ASSERT` and Boost's asserts compile out.
+  It includes `<cstdint>` ahead of every file (`-include cstdint`): `ScintillaTypes.h` uses
+  `intptr_t` and `uintptr_t`, which MSVC and libc++ reach through other headers and libstdc++
+  does not, and Agent Notes builds this crate on Linux.
   It uses `-O2` in every profile: the complexity limit counts states, so the time an unoptimized
   build takes to reach it grows. The only dependency is `cc`, which was already in the lock.
 - **API.** `SearchDocument::new(&str)` makes one document. Keep one per buffer and one per Find in

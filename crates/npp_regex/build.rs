@@ -16,6 +16,11 @@ fn main() {
         .include("upstream/scintilla/include")
         .include("upstream/scintilla/src")
         .include("upstream/boostregex")
+        // `ScintillaTypes.h` uses `intptr_t` and `uintptr_t` without `<cstdint>`, which MSVC and
+        // libc++ reach through other headers and libstdc++ (Linux) does not: it comes first, and
+        // the vendored bytes stay Notepad++'s.
+        .flag("-include")
+        .flag("cstdint")
         // Notepad++'s defines for this code (boostregex/nppSpecifics.mak:18), and NDEBUG as its
         // release builds have it (scintilla/win32/Scintilla.vcxproj:149): PLATFORM_ASSERT and
         // Boost's asserts compile out instead of aborting.
