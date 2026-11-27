@@ -310,7 +310,9 @@ pub(crate) fn still_holds(
 }
 
 /// [`still_holds`]'s test, on what it read: `now` and `now_acl` from the source, `used` and
-/// `copied` from staging.
+/// `copied` from staging. The mode and the ACL come from two reads, so a source changed between
+/// them can match each one; the copied ACL must also carry `used`'s own bits, which the kernel
+/// keeps equal on any single state of the file (Sol, U5 third pass).
 pub(crate) fn agrees(
     now: &libc::stat,
     now_acl: Option<&[u8]>,
@@ -321,6 +323,34 @@ pub(crate) fn agrees(
         && now.st_uid == used.st_uid
         && now.st_gid == used.st_gid
         && now_acl == copied
+        && copied.is_none_or(|acl| mode_bits(acl) == Some(used.st_mode & 0o777))
+}
+
+/// The owner, group-class and other bits a stored access ACL (`posix_acl_xattr.h`: a version 2
+/// header, then 8-byte `tag, perm, id` entries) gives the mode. The group class is the mask, or the
+/// owning group where there is no mask. None for a value that is not such a list.
+fn mode_bits(acl: &[u8]) -> Option<u32> {
+    const USER_OBJ: u16 = 0x01;
+    const GROUP_OBJ: u16 = 0x04;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+    let (header, entries) = acl.split_first_chunk::<4>()?;
+    let (entries, rest) = entries.as_chunks::<8>();
+    if u32::from_le_bytes(*header) != 2 || !rest.is_empty() {
+        return None;
+    }
+    let (mut owner, mut group, mut mask, mut other) = (None, None, None, None);
+    for entry in entries {
+        let perm = Some(u32::from(u16::from_le_bytes([entry[2], entry[3]]) & 0o7));
+        match u16::from_le_bytes([entry[0], entry[1]]) {
+            USER_OBJ => owner = perm,
+            GROUP_OBJ => group = perm,
+            MASK => mask = perm,
+            OTHER => other = perm,
+            _ => {}
+        }
+    }
+    Some((owner? << 6) | (mask.or(group)? << 3) | other?)
 }
 
 /// Drops every ACL entry `descriptor` inherited or was given, through `set_acl` (the real one is
