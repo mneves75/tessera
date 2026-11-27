@@ -315,7 +315,8 @@ None of these blocks the work.
   - **What the sandbox lets the agent touch:**
     - its snapshot, read and write;
     - its own install and Node, read only;
-    - its own config folder, read and write, because its login and session files live there;
+    - its private home (S2 finding 1): a folder the app owns, never the user's own config folder. Before each run it is locked and wiped down to the login and session transcripts. Inside the run its top is read-only and only per-agent state paths are writable, minus `DENY_WRITES`;
+    - Claude also reads `~/Library/Keychains` (its login) and `/Library/Application Support/ClaudeCode` (managed settings);
     - a temporary folder for the run, read and write;
     - the system paths it needs, read only;
     - the network, because the agent needs its model API.
@@ -332,6 +333,8 @@ None of these blocks the work.
     - It checks AE4 and AE5, and that a `touch` of a path outside the snapshot never happens.
     - An agent version that fails is not offered on that machine.
     - Versions are pinned at install: `npm install --save-exact` for npm agents, and checksummed binaries for the others.
+  - **Sign-in** is an app action the user starts: it runs the agent's own login command on the private home, outside the sandbox, because a browser login needs LaunchServices. The client advertises no terminal auth, so an agent cannot choose what runs there.
+  - **Residual: network.** The sandbox allows the network, so an injected agent can send what it can read. An egress broker with an allowlist of model API hosts would close it; not in v1.
   - **Strongest alternative:** the policy alone, with no OS sandbox. It only holds if each model obeys, and Codex's own sandbox allows reads anywhere by default.
 - KTD7. **The user starts every install, and installs may reach only a few hosts.**
   - Fetching the registry and downloading an agent go through an `HttpClient` with two limits:
@@ -340,8 +343,10 @@ None of these blocks the work.
   - Every other request still hits `BlockedHttpClient` (`crates/tessera/src/main.rs:192`).
   - `AgentServerStore` gets a `NodeRuntime` on the login shell's Node in place of `NodeRuntime::unavailable()`. It never downloads Node.
   - ADR 0011's list of side effects gains installs, agent processes and the sandbox profiles.
-- KTD8. **The agent's environment is the login-shell environment Tessera already captures** (`--printenv`, `main.rs:120`), plus per-agent variables from settings.
-  - For example, `CLAUDE_CONFIG_DIR` is set only in `~/.zshrc` on this Mac, so a login-shell capture misses it.
+- KTD8. **The agent's environment is an allowlist taken from the login-shell environment Tessera already captures** (`--printenv`, `main.rs:120`), plus the private home's variables.
+  - Kept: `PATH`, `LANG`, `LC_*`, `TZ`, `TERM`, `SHELL`, `USER`, `LOGNAME`, and the proxy and CA variables (`HTTP(S)_PROXY`, `NO_PROXY`, `ALL_PROXY` in either case, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`). Everything else is dropped: a login shell exports tokens (`GITHUB_TOKEN`, API keys) the agent must not see.
+  - Set by the app: `HOME`, the agent's config variable (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, …) pointing at its private home, and `TMPDIR` (plus `CLAUDE_CODE_TMPDIR` for Claude) pointing at the run's temp folder (`AgentHome::run_env`). The user's own `CLAUDE_CONFIG_DIR` is never used.
+  - Rejected alternative: the whole captured environment. Simpler, but every exported secret rides into an agent that has the network.
   - Settings show the resolved command and config folder, and no other values.
   - The apps store no keys.
   - For Gemini, `agent_servers` asks Zed's credentials provider for a stored key (`custom.rs:298`). This is the keychain path ADR 0019 already covers. S2 checks that it finds nothing and writes nothing, and ADR 0022 records it.
