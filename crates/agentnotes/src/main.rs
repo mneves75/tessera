@@ -117,11 +117,15 @@ fn bind_keys(cx: &mut App) {
         Ok(bindings) => cx.bind_keys(bindings),
         Err(error) => log::error!("keymap: {error:#}"),
     }
-    let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    let [nota, pasta, sair] = if cfg!(target_os = "macos") {
+        ["cmd-o", "cmd-shift-o", "cmd-q"]
+    } else {
+        ["ctrl-o", "ctrl-shift-o", "ctrl-q"]
+    };
     cx.bind_keys([
-        KeyBinding::new(&format!("{modifier}-o"), AbrirNota, None),
-        KeyBinding::new(&format!("{modifier}-shift-o"), AbrirPasta, None),
-        KeyBinding::new(&format!("{modifier}-q"), Sair, None),
+        KeyBinding::new(nota, AbrirNota, None),
+        KeyBinding::new(pasta, AbrirPasta, None),
+        KeyBinding::new(sair, Sair, None),
     ]);
 }
 
