@@ -1,0 +1,380 @@
+//! Aplicar and Desfazer: a changeset written into the vault through `safe_save`, file by file,
+//! with conflicts kept beside the user's note, and the bytes each write replaced kept for undo.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use safe_save::{FileBinding, SaveError, Trashed, within};
+
+use crate::changeset::{ChangeKind, Changeset, FileChange};
+use crate::exclude::TRASH;
+use crate::{Error, RelPath, RunWorkspace, hash, io_error};
+
+/// Why a changed file was not written over the vault's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictCause {
+    /// The vault file no longer matches the baseline (edited, replaced, created or deleted).
+    ChangedInVault,
+    /// The caller reported unsaved edits to it.
+    UnsavedEdits,
+}
+
+/// A file left as the user has it. `agent_copy` is where the agent's version went (`X (agente).md`
+/// beside X); `None` for a deletion, which has no version to keep.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub path: RelPath,
+    pub cause: ConflictCause,
+    pub agent_copy: Option<RelPath>,
+}
+
+/// What Aplicar did. Files in `failed` were not touched and stay in the next changeset.
+#[derive(Debug)]
+pub struct ApplyReport {
+    pub applied: Vec<RelPath>,
+    pub conflicts: Vec<Conflict>,
+    pub failed: Vec<(RelPath, Error)>,
+    pub undo: Undo,
+}
+
+/// Desfazer for one apply: what each step replaced, checked against the vault before any of it
+/// is put back. Consumed by [`RunWorkspace::undo`].
+#[derive(Debug)]
+pub struct Undo {
+    vault: PathBuf,
+    steps: Vec<Step>,
+    baselines: Vec<Rebaseline>,
+}
+
+impl Undo {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+}
+
+#[derive(Debug)]
+enum Step {
+    /// `path` was written with bytes hashing to `written`, leaving `binding`; `previous` is what it
+    /// held (`None`: no file, as for an agent copy).
+    Wrote {
+        path: RelPath,
+        previous: Option<Vec<u8>>,
+        written: String,
+        binding: FileBinding,
+    },
+    /// The vault note at `path` went to the vault's `Trash/`.
+    Trashed { path: RelPath, trashed: Trashed },
+}
+
+#[derive(Debug)]
+struct Rebaseline {
+    path: RelPath,
+    before: Option<Vec<u8>>,
+    after: Option<String>,
+}
+
+enum Outcome {
+    Applied(Option<Step>),
+    Conflict(Conflict, Option<Step>),
+}
+
+/// A vault file as found now: the walk to it, its binding and its bytes.
+struct Found {
+    entry: within::Within,
+    binding: FileBinding,
+    bytes: Option<Vec<u8>>,
+}
+
+/// A failure that means another program changed the file between the check and the write.
+fn raced(error: &SaveError) -> bool {
+    matches!(
+        error,
+        SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. }
+    )
+}
+
+fn is_race(error: &Error) -> bool {
+    matches!(error, Error::Save(error) if raced(error))
+}
+
+fn find(vault: &Path, path: &RelPath, make: bool) -> Result<Found, Error> {
+    let target = vault.join(path.as_str());
+    let entry = within::within(&[vault], &target, make).map_err(io_error(&target))?;
+    let binding = entry.binding()?;
+    let bytes = match binding {
+        FileBinding::File { .. } => {
+            let (bytes, read) = safe_save::read_bound(&entry.path())?;
+            if read != binding {
+                return Err(Error::Save(SaveError::FileChangedOnDisk { path: target }));
+            }
+            Some(bytes)
+        }
+        _ => None,
+    };
+    Ok(Found {
+        entry,
+        binding,
+        bytes,
+    })
+}
+
+/// `dir/stem (agente).ext`, then `dir/stem (agente 2).ext`…
+fn agent_name(path: &RelPath, attempt: u32) -> Result<RelPath, Error> {
+    let text = path.as_str();
+    let name_at = text.rfind('/').map_or(0, |slash| slash + 1);
+    let split = match text[name_at..].rfind('.') {
+        Some(dot) if dot > 0 => name_at + dot,
+        _ => text.len(),
+    };
+    let label = if attempt == 1 {
+        " (agente)".to_owned()
+    } else {
+        format!(" (agente {attempt})")
+    };
+    let candidate = format!("{}{label}{}", &text[..split], &text[split..]);
+    RelPath::new(&candidate).map_err(|reason| Error::InvalidPath {
+        path: candidate,
+        reason,
+    })
+}
+
+fn write_agent_copy(vault: &Path, path: &RelPath, bytes: &[u8]) -> Result<(RelPath, Step), Error> {
+    for attempt in 1..=100 {
+        let copy = agent_name(path, attempt)?;
+        let found = find(vault, &copy, true)?;
+        if !matches!(found.binding, FileBinding::Absent { .. }) {
+            continue;
+        }
+        match found.entry.write(bytes, &found.binding) {
+            Ok(binding) => {
+                let step = Step::Wrote {
+                    path: copy.clone(),
+                    previous: None,
+                    written: hash(bytes),
+                    binding,
+                };
+                return Ok((copy, step));
+            }
+            Err(error) if raced(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(Error::Save(SaveError::NameTaken {
+        path: vault.join(path.as_str()),
+    }))
+}
+
+fn trash(vault: &Path, entry: &within::Within, binding: &FileBinding) -> Result<Trashed, Error> {
+    let folder = vault.join(TRASH);
+    within::create_dir_all(&[vault], &folder).map_err(io_error(&folder))?;
+    Ok(safe_save::trash_bound_into(
+        &entry.path(),
+        binding,
+        &folder,
+    )?)
+}
+
+fn apply_one(
+    vault: &Path,
+    change: &FileChange,
+    unsaved: &BTreeSet<RelPath>,
+) -> Result<Outcome, Error> {
+    let path = &change.path;
+    let expected = change.old.as_deref().map(hash);
+    let conflict = |cause, step: Option<(RelPath, Step)>| {
+        let (agent_copy, step) = step.map_or((None, None), |(copy, step)| (Some(copy), Some(step)));
+        Outcome::Conflict(
+            Conflict {
+                path: path.clone(),
+                cause,
+                agent_copy,
+            },
+            step,
+        )
+    };
+    let Some(new) = change.new.as_deref() else {
+        let found = match find(vault, path, false) {
+            Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                return Ok(Outcome::Applied(None));
+            }
+            Err(error) if is_race(&error) => {
+                return Ok(conflict(ConflictCause::ChangedInVault, None));
+            }
+            other => other?,
+        };
+        if found.bytes.is_none() {
+            return Ok(Outcome::Applied(None));
+        }
+        if unsaved.contains(path) {
+            return Ok(conflict(ConflictCause::UnsavedEdits, None));
+        }
+        if found.bytes.as_deref().map(hash) != expected {
+            return Ok(conflict(ConflictCause::ChangedInVault, None));
+        }
+        return match trash(vault, &found.entry, &found.binding) {
+            Ok(trashed) => Ok(Outcome::Applied(Some(Step::Trashed {
+                path: path.clone(),
+                trashed,
+            }))),
+            Err(error) if is_race(&error) => Ok(conflict(ConflictCause::ChangedInVault, None)),
+            Err(error) => Err(error),
+        };
+    };
+    let found = match find(vault, path, true) {
+        Err(error) if is_race(&error) => None,
+        Err(error) => return Err(error),
+        Ok(found) => Some(found),
+    };
+    let cause = match found {
+        Some(found) if !unsaved.contains(path) && found.bytes.as_deref().map(hash) == expected => {
+            match found.entry.write(new, &found.binding) {
+                Ok(binding) => {
+                    return Ok(Outcome::Applied(Some(Step::Wrote {
+                        path: path.clone(),
+                        previous: found.bytes,
+                        written: hash(new),
+                        binding,
+                    })));
+                }
+                Err(error) if raced(&error) => ConflictCause::ChangedInVault,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        _ if unsaved.contains(path) => ConflictCause::UnsavedEdits,
+        _ => ConflictCause::ChangedInVault,
+    };
+    let copy = write_agent_copy(vault, path, new)?;
+    Ok(conflict(cause, Some(copy)))
+}
+
+impl RunWorkspace {
+    /// Aplicar: writes each change into `vault` through `safe_save`. A file the vault changed
+    /// since the baseline, or one in `unsaved`, is a conflict: the user's file stays and the agent's
+    /// version goes beside it as `X (agente).md`. A deletion moves the note to `Trash/`. Every
+    /// file applied or kept as a conflict takes the agent's version as its new baseline.
+    pub fn apply(
+        &mut self,
+        changeset: &Changeset,
+        vault: &Path,
+        unsaved: &BTreeSet<RelPath>,
+    ) -> Result<ApplyReport, Error> {
+        for change in &changeset.changes {
+            let consistent = match change.kind {
+                ChangeKind::Added => change.old.is_none() && change.new.is_some(),
+                ChangeKind::Modified => change.old.is_some() && change.new.is_some(),
+                ChangeKind::Deleted => change.old.is_some() && change.new.is_none(),
+            };
+            let expected = change.old.as_deref().map(hash);
+            if !consistent || self.baseline_hash(&change.path) != expected.as_ref() {
+                return Err(Error::StaleChangeset(change.path.clone()));
+            }
+        }
+        let vault = std::fs::canonicalize(vault).map_err(io_error(vault))?;
+        let mut report = ApplyReport {
+            applied: Vec::new(),
+            conflicts: Vec::new(),
+            failed: Vec::new(),
+            undo: Undo {
+                vault: vault.clone(),
+                steps: Vec::new(),
+                baselines: Vec::new(),
+            },
+        };
+        for change in &changeset.changes {
+            let step = match apply_one(&vault, change, unsaved) {
+                Ok(Outcome::Applied(step)) => {
+                    report.applied.push(change.path.clone());
+                    step
+                }
+                Ok(Outcome::Conflict(conflict, step)) => {
+                    report.conflicts.push(conflict);
+                    step
+                }
+                Err(error) => {
+                    report.failed.push((change.path.clone(), error));
+                    continue;
+                }
+            };
+            report.undo.steps.extend(step);
+            report.undo.baselines.push(Rebaseline {
+                path: change.path.clone(),
+                before: change.old.clone(),
+                after: change.new.as_deref().map(hash),
+            });
+            self.set_baseline(&change.path, change.new.as_deref())?;
+        }
+        self.save_manifest()?;
+        Ok(report)
+    }
+
+    /// Desfazer: puts back what `undo`'s apply replaced, and that apply's baseline. Refused, with
+    /// nothing changed, when any file it wrote, trashed or created changed in the vault since.
+    pub fn undo(&mut self, undo: Undo) -> Result<(), Error> {
+        let vault = undo.vault.as_path();
+        let mut changed = Vec::new();
+        for step in &undo.steps {
+            let (path, intact) = match step {
+                Step::Wrote {
+                    path,
+                    written,
+                    binding,
+                    ..
+                } => (
+                    path,
+                    find(vault, path, false).is_ok_and(|found| {
+                        found.binding == *binding
+                            && found.bytes.as_deref().map(hash).as_ref() == Some(written)
+                    }),
+                ),
+                Step::Trashed { path, .. } => (
+                    path,
+                    match find(vault, path, false) {
+                        Ok(found) => matches!(found.binding, FileBinding::Absent { .. }),
+                        Err(Error::Io { source, .. }) => source.kind() == io::ErrorKind::NotFound,
+                        Err(_) => false,
+                    },
+                ),
+            };
+            if !intact {
+                changed.push(path.clone());
+            }
+        }
+        if !changed.is_empty() {
+            return Err(Error::UndoRefused(changed));
+        }
+        for step in undo.steps.into_iter().rev() {
+            match step {
+                Step::Wrote { path, previous, .. } => {
+                    let found = find(vault, &path, false)?;
+                    match previous {
+                        Some(bytes) => {
+                            found.entry.write(&bytes, &found.binding)?;
+                        }
+                        None => {
+                            trash(vault, &found.entry, &found.binding)?;
+                        }
+                    }
+                }
+                Step::Trashed { path, trashed } => {
+                    let target = vault.join(path.as_str());
+                    if let Some(parent) = target.parent().filter(|parent| *parent != vault) {
+                        within::create_dir_all(&[vault], parent).map_err(io_error(parent))?;
+                    }
+                    safe_save::restore_trashed(&trashed, &target)
+                        .map_err(|code| Error::NotRestored { path: target, code })?;
+                }
+            }
+        }
+        for rebaseline in undo.baselines {
+            if self.baseline_hash(&rebaseline.path) != rebaseline.after.as_ref() {
+                continue;
+            }
+            if self.snapshot_hash(&rebaseline.path) == rebaseline.after {
+                self.set_snapshot_file(&rebaseline.path, rebaseline.before.as_deref())?;
+            }
+            self.set_baseline(&rebaseline.path, rebaseline.before.as_deref())?;
+        }
+        self.save_manifest()
+    }
+}

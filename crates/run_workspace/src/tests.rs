@@ -1,0 +1,554 @@
+//! Run workspace scenarios (U7) on synthetic vaults in temporary folders.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use tempfile::TempDir;
+
+use super::*;
+
+fn rel(path: &str) -> RelPath {
+    RelPath::new(path).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+fn temp() -> TempDir {
+    tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"))
+}
+
+fn write(root: &Path, path: &str, text: &str) {
+    let target = root.join(path);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+    fs::write(&target, text).unwrap_or_else(|error| panic!("{path}: {error}"));
+}
+
+fn read(root: &Path, path: &str) -> String {
+    fs::read_to_string(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+fn ok<T>(result: Result<T, Error>) -> T {
+    result.unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Every regular file under `root`, by relative path, hidden ones and `Trash/` included.
+fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn visit(root: &Path, folder: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(folder).unwrap_or_else(|error| panic!("{error}")) {
+            let entry = entry.unwrap_or_else(|error| panic!("{error}"));
+            let kind = entry.file_type().unwrap_or_else(|error| panic!("{error}"));
+            let path = entry.path();
+            if kind.is_dir() {
+                visit(root, &path, out);
+            } else {
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned();
+                out.insert(name, fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    visit(root, root, &mut out);
+    out
+}
+
+struct Fixture {
+    data: TempDir,
+    vault: TempDir,
+}
+
+impl Fixture {
+    fn new(notes: &[(&str, &str)]) -> Fixture {
+        let fixture = Fixture {
+            data: temp(),
+            vault: temp(),
+        };
+        for (path, text) in notes {
+            write(fixture.vault.path(), path, text);
+        }
+        fixture
+    }
+
+    fn run(&self) -> RunWorkspace {
+        self.run_excluding(&ExcludeSet::default()).0
+    }
+
+    fn run_excluding(&self, exclude: &ExcludeSet) -> (RunWorkspace, SnapshotReport) {
+        ok(RunWorkspace::from_vault(
+            self.data.path(),
+            "r1",
+            self.vault.path(),
+            exclude,
+        ))
+    }
+
+    fn vault(&self) -> &Path {
+        self.vault.path()
+    }
+}
+
+fn no_unsaved() -> BTreeSet<RelPath> {
+    BTreeSet::new()
+}
+
+#[test]
+fn ae2_discard_leaves_vault_and_resets_snapshot() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B"), ("pasta/c.md", "C")]);
+    let mut run = fixture.run();
+    let before = tree(fixture.vault());
+    let snapshot = run.snapshot_dir();
+    write(&snapshot, "a.md", "A do agente");
+    fs::remove_file(snapshot.join("b.md")).unwrap_or_else(|error| panic!("{error}"));
+    write(&snapshot, "pasta/c.md", "C do agente");
+    write(&snapshot, "nova/d.md", "D");
+    write(&snapshot, ".cache/x", "oculto");
+    symlink("/etc/hosts", snapshot.join("link.md")).unwrap_or_else(|error| panic!("{error}"));
+
+    let changeset = ok(run.changeset());
+    let kinds: Vec<_> = changeset
+        .changes
+        .iter()
+        .map(|change| (change.path.as_str().to_owned(), change.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("a.md".to_owned(), ChangeKind::Modified),
+            ("b.md".to_owned(), ChangeKind::Deleted),
+            ("nova/d.md".to_owned(), ChangeKind::Added),
+            ("pasta/c.md".to_owned(), ChangeKind::Modified),
+        ]
+    );
+    let a = &changeset.changes[0];
+    assert_eq!(a.old.as_deref(), Some(&b"A"[..]));
+    assert_eq!(a.new.as_deref(), Some(&b"A do agente"[..]));
+
+    ok(run.discard());
+    assert_eq!(tree(fixture.vault()), before, "the vault is untouched");
+    assert!(ok(run.changeset()).is_empty());
+    assert_eq!(
+        tree(&snapshot),
+        tree(fixture.vault()),
+        "the snapshot is back at the baseline, hidden entries and links gone"
+    );
+    assert!(fs::symlink_metadata(snapshot.join("link.md")).is_err());
+    assert!(!snapshot.join("nova").exists());
+}
+
+#[test]
+fn ae3_conflict_when_the_vault_changed_on_disk() {
+    let fixture = Fixture::new(&[("X.md", "original"), ("Y.md", "y")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "X.md", "versão do agente");
+    write(&run.snapshot_dir(), "Y.md", "y do agente");
+    write(fixture.vault(), "X.md", "texto do usuário");
+
+    let changeset = ok(run.changeset());
+    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert_eq!(
+        report.conflicts,
+        vec![Conflict {
+            path: rel("X.md"),
+            cause: ConflictCause::ChangedInVault,
+            agent_copy: Some(rel("X (agente).md")),
+        }]
+    );
+    assert_eq!(report.applied, vec![rel("Y.md")]);
+    assert!(report.failed.is_empty());
+    assert_eq!(read(fixture.vault(), "X.md"), "texto do usuário");
+    assert_eq!(read(fixture.vault(), "X (agente).md"), "versão do agente");
+    assert_eq!(read(fixture.vault(), "Y.md"), "y do agente");
+}
+
+#[test]
+fn ae3_conflict_when_the_caller_reports_unsaved_edits() {
+    let fixture = Fixture::new(&[("pasta/X.md", "original")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "pasta/X.md", "versão do agente");
+    // A copy name already taken gets the next number.
+    write(fixture.vault(), "pasta/X (agente).md", "outra cópia");
+
+    let changeset = ok(run.changeset());
+    let unsaved = BTreeSet::from([rel("pasta/X.md")]);
+    let report = ok(run.apply(&changeset, fixture.vault(), &unsaved));
+    assert_eq!(
+        report.conflicts,
+        vec![Conflict {
+            path: rel("pasta/X.md"),
+            cause: ConflictCause::UnsavedEdits,
+            agent_copy: Some(rel("pasta/X (agente 2).md")),
+        }]
+    );
+    assert_eq!(read(fixture.vault(), "pasta/X.md"), "original");
+    assert_eq!(read(fixture.vault(), "pasta/X (agente).md"), "outra cópia");
+    assert_eq!(
+        read(fixture.vault(), "pasta/X (agente 2).md"),
+        "versão do agente"
+    );
+}
+
+#[test]
+fn ae5_excluded_note_and_its_only_attachment_stay_out() {
+    let fixture = Fixture::new(&[
+        ("S.md", "segredo ![](i/cofre.png) e ![](i/comum.png)"),
+        ("aberta.md", "pública ![](i/comum.png)"),
+        ("privado/T.md", "anexo: files/extrato.pdf"),
+    ]);
+    for attachment in [
+        "i/cofre.png",
+        "i/comum.png",
+        "files/extrato.pdf",
+        "i/solto.png",
+    ] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let exclude = ExcludeSet::new([rel("S.md"), rel("privado")]);
+    let (run, report) = fixture.run_excluding(&exclude);
+    let snapshot: Vec<String> = tree(&run.snapshot_dir()).into_keys().collect();
+    assert_eq!(snapshot, vec!["aberta.md", "i/comum.png", "i/solto.png"]);
+    assert_eq!(
+        report.excluded,
+        vec![
+            rel("S.md"),
+            rel("files/extrato.pdf"),
+            rel("i/cofre.png"),
+            rel("privado/T.md")
+        ]
+    );
+    assert_eq!(report.files, 3);
+}
+
+#[test]
+fn second_turn_after_apply_diffs_against_the_new_baseline() {
+    let fixture = Fixture::new(&[("a.md", "v0"), ("b.md", "b")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "v1");
+    let first = ok(run.changeset());
+    let report = ok(run.apply(&first, fixture.vault(), &no_unsaved()));
+    assert_eq!(report.applied, vec![rel("a.md")]);
+    assert_eq!(read(fixture.vault(), "a.md"), "v1");
+    assert!(
+        ok(run.changeset()).is_empty(),
+        "the applied state is the baseline"
+    );
+
+    write(&run.snapshot_dir(), "a.md", "v2");
+    let second = ok(run.changeset());
+    assert_eq!(second.changes.len(), 1);
+    assert_eq!(second.changes[0].old.as_deref(), Some(&b"v1"[..]));
+    assert_eq!(second.changes[0].new.as_deref(), Some(&b"v2"[..]));
+    ok(run.apply(&second, fixture.vault(), &no_unsaved()));
+    assert_eq!(read(fixture.vault(), "a.md"), "v2");
+
+    // The first changeset was made against an older baseline.
+    assert!(matches!(
+        run.apply(&first, fixture.vault(), &no_unsaved()),
+        Err(Error::StaleChangeset(path)) if path == rel("a.md")
+    ));
+    // The baseline survives a reopen.
+    let reopened = ok(RunWorkspace::open(fixture.data.path(), "r1"));
+    assert!(ok(reopened.changeset()).is_empty());
+}
+
+#[test]
+fn deletion_moves_the_note_to_trash() {
+    let fixture = Fixture::new(&[("pasta/b.md", "B"), ("Trash/b.md", "lixo antigo")]);
+    let mut run = fixture.run();
+    fs::remove_file(run.snapshot_dir().join("pasta/b.md"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let changeset = ok(run.changeset());
+    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert_eq!(report.applied, vec![rel("pasta/b.md")]);
+    assert!(!fixture.vault().join("pasta/b.md").exists());
+    assert_eq!(read(fixture.vault(), "Trash/b.md"), "lixo antigo");
+    assert_eq!(read(fixture.vault(), "Trash/b 2.md"), "B");
+}
+
+#[test]
+fn symlinks_are_never_followed_into_the_snapshot() {
+    let outside = temp();
+    write(outside.path(), "canary.md", "CANARY-7f3a");
+    write(outside.path(), "dir/inner.md", "CANARY-7f3a");
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    symlink(
+        outside.path().join("canary.md"),
+        fixture.vault().join("link.md"),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    symlink(outside.path().join("dir"), fixture.vault().join("pasta"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let run = fixture.run();
+    let snapshot = tree(&run.snapshot_dir());
+    assert_eq!(snapshot.keys().collect::<Vec<_>>(), vec!["a.md"]);
+    assert!(
+        snapshot
+            .values()
+            .all(|bytes| !String::from_utf8_lossy(bytes).contains("CANARY"))
+    );
+}
+
+#[test]
+fn hidden_entries_and_trash_stay_out_of_the_snapshot() {
+    let fixture = Fixture::new(&[
+        ("a.md", "A"),
+        (".obsidian/config", "x"),
+        ("pasta/.oculta.md", "x"),
+        ("Trash/velha.md", "x"),
+    ]);
+    let run = fixture.run();
+    assert_eq!(
+        tree(&run.snapshot_dir()).into_keys().collect::<Vec<_>>(),
+        vec!["a.md"]
+    );
+}
+
+#[test]
+fn agent_files_with_lookalike_names_are_refused() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let run = fixture.run();
+    write(&run.snapshot_dir(), "nota\u{202E}dm.exe", "x");
+    assert!(matches!(
+        run.changeset(),
+        Err(Error::InvalidPath {
+            reason: PathError::Disallowed(0x202E),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn undo_restores_the_vault_when_nothing_changed() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B"), ("X.md", "x")]);
+    let mut run = fixture.run();
+    let before = tree(fixture.vault());
+    let snapshot = run.snapshot_dir();
+    write(&snapshot, "a.md", "A2");
+    fs::remove_file(snapshot.join("b.md")).unwrap_or_else(|error| panic!("{error}"));
+    write(&snapshot, "novo/c.md", "C");
+    write(&snapshot, "X.md", "x do agente");
+    let changeset = ok(run.changeset());
+    let unsaved = BTreeSet::from([rel("X.md")]);
+    let report = ok(run.apply(&changeset, fixture.vault(), &unsaved));
+    assert_eq!(report.conflicts.len(), 1);
+    assert_eq!(read(fixture.vault(), "novo/c.md"), "C");
+
+    ok(run.undo(report.undo));
+    let mut after = tree(fixture.vault());
+    // Files the apply created go to the Trash, never unlinked.
+    let trashed: Vec<String> = after
+        .keys()
+        .filter(|name| name.starts_with("Trash/"))
+        .cloned()
+        .collect();
+    assert_eq!(trashed, vec!["Trash/X (agente).md", "Trash/c.md"]);
+    after.retain(|name, _| !name.starts_with("Trash/"));
+    assert_eq!(after, before);
+    // The baseline and the snapshot are back where they were before the apply.
+    assert!(ok(run.changeset()).is_empty());
+    assert_eq!(read(&snapshot, "a.md"), "A");
+    assert_eq!(read(&snapshot, "b.md"), "B");
+}
+
+#[test]
+fn undo_is_refused_once_a_file_changed_since_the_apply() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    fs::remove_file(run.snapshot_dir().join("b.md")).unwrap_or_else(|error| panic!("{error}"));
+    let changeset = ok(run.changeset());
+    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    write(fixture.vault(), "a.md", "editado depois");
+    write(fixture.vault(), "b.md", "recriado");
+
+    assert!(matches!(
+        run.undo(report.undo),
+        Err(Error::UndoRefused(paths)) if paths == vec![rel("a.md"), rel("b.md")]
+    ));
+    assert_eq!(read(fixture.vault(), "a.md"), "editado depois");
+    assert_eq!(read(fixture.vault(), "b.md"), "recriado");
+}
+
+#[test]
+fn plain_copy_fallback_matches_the_vault() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("pasta/b.md", "B"), ("i/c.png", "C")]);
+    let (run, report) = ok(RunWorkspace::from_vault_with(
+        fixture.data.path(),
+        "r1",
+        fixture.vault(),
+        &ExcludeSet::default(),
+        false,
+    ));
+    assert_eq!((report.cloned, report.copied), (0, 3));
+    assert_eq!(tree(&run.snapshot_dir()), tree(fixture.vault()));
+    assert_eq!(tree(&run.baseline_dir()), tree(fixture.vault()));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apfs_snapshots_are_cloned() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("pasta/b.md", "B")]);
+    let (run, report) = fixture.run_excluding(&ExcludeSet::default());
+    assert_eq!((report.cloned, report.copied), (2, 0));
+    assert_eq!(tree(&run.snapshot_dir()), tree(fixture.vault()));
+}
+
+#[test]
+fn changesets_over_the_caps_are_refused() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let run = fixture.run();
+    for index in 0..=MAX_CHANGED_FILES {
+        write(&run.snapshot_dir(), &format!("n/{index}.md"), "x");
+    }
+    assert!(matches!(
+        run.changeset(),
+        Err(Error::TooManyFiles { count }) if count == MAX_CHANGED_FILES + 1
+    ));
+
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let run = fixture.run();
+    let big = vec![b'x'; usize::try_from(MAX_CHANGED_BYTES).unwrap_or(usize::MAX)];
+    fs::write(run.snapshot_dir().join("grande.md"), &big).unwrap_or_else(|error| panic!("{error}"));
+    write(&run.snapshot_dir(), "a.md", "AB");
+    assert!(matches!(
+        run.changeset(),
+        Err(Error::TooLarge { bytes }) if bytes == MAX_CHANGED_BYTES + 3
+    ));
+}
+
+#[test]
+fn sweep_removes_only_old_marked_runs() {
+    let data = temp();
+    let vault = temp();
+    write(vault.path(), "a.md", "A");
+    let make = |id: &str| {
+        ok(RunWorkspace::from_vault(
+            data.path(),
+            id,
+            vault.path(),
+            &ExcludeSet::default(),
+        ))
+        .0
+    };
+    let mut old = make("velha");
+    old.manifest.created_at -= MAX_RUN_AGE.as_secs() + 60;
+    ok(old.save_manifest());
+    make("nova");
+    let foreign = data.path().join("runs/alheia");
+    write(&foreign, "x.md", "não é nossa");
+    write(&foreign, "run.json", "{\"marker\":\"outra\"}");
+
+    let removed = ok(sweep(data.path(), SystemTime::now()));
+    assert_eq!(removed, vec!["velha".to_owned()]);
+    assert!(!data.path().join("runs/velha").exists());
+    assert!(data.path().join("runs/nova").exists());
+    assert!(foreign.join("x.md").exists());
+
+    let later = SystemTime::now() + MAX_RUN_AGE + Duration::from_secs(60);
+    assert_eq!(ok(sweep(data.path(), later)), vec!["nova".to_owned()]);
+    assert!(foreign.exists());
+}
+
+#[test]
+fn tessera_documents_get_snapshot_names_and_a_map_back() {
+    let data = temp();
+    let folder = temp();
+    let saved = folder.path().join("notas.txt");
+    let other = folder.path().join("sub/notas.txt");
+    let documents = [
+        Document {
+            path: Some(saved.clone()),
+            title: "notas.txt".to_owned(),
+            text: "texto com edição não salva".to_owned(),
+        },
+        Document {
+            path: Some(other.clone()),
+            title: "notas.txt".to_owned(),
+            text: "outra".to_owned(),
+        },
+        Document {
+            path: None,
+            title: "new 1".to_owned(),
+            text: "rascunho".to_owned(),
+        },
+        Document {
+            path: None,
+            title: "../../etc".to_owned(),
+            text: "esperto".to_owned(),
+        },
+    ];
+    let run = ok(RunWorkspace::from_documents(data.path(), "t1", &documents));
+    let expected = BTreeMap::from([
+        (rel("notas.txt"), DocumentSource::File(saved.clone())),
+        (rel("notas 2.txt"), DocumentSource::File(other.clone())),
+        (
+            rel("untitled/_.._.._etc"),
+            DocumentSource::Untitled("../../etc".to_owned()),
+        ),
+        (
+            rel("untitled/new 1"),
+            DocumentSource::Untitled("new 1".to_owned()),
+        ),
+    ]);
+    assert_eq!(run.documents(), &expected);
+    for name in run.documents().keys() {
+        let snapshot_path = run.snapshot_dir().join(name.as_str());
+        assert_ne!(snapshot_path, saved);
+        assert_ne!(snapshot_path, other);
+    }
+    assert_eq!(
+        read(&run.snapshot_dir(), "notas.txt"),
+        "texto com edição não salva"
+    );
+    assert_eq!(read(&run.snapshot_dir(), "untitled/new 1"), "rascunho");
+    assert!(ok(run.changeset()).is_empty());
+    let reopened = ok(RunWorkspace::open(data.path(), "t1"));
+    assert_eq!(reopened.documents(), &expected);
+
+    let inside = Document {
+        path: Some(data.path().join("runs/t2/snapshot/x.txt")),
+        title: "x.txt".to_owned(),
+        text: String::new(),
+    };
+    assert!(matches!(
+        RunWorkspace::from_documents(data.path(), "t2", &[inside]),
+        Err(Error::RealPathInRun(_))
+    ));
+}
+
+#[test]
+fn run_ids_and_vault_overlap_are_checked() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    for id in ["", "../x", "a/b", ".x"] {
+        assert!(matches!(
+            RunWorkspace::from_vault(
+                fixture.data.path(),
+                id,
+                fixture.vault(),
+                &ExcludeSet::default()
+            ),
+            Err(Error::InvalidRunId(_))
+        ));
+    }
+    let inside = fixture.vault().join("dados");
+    fs::create_dir(&inside).unwrap_or_else(|error| panic!("{error}"));
+    assert!(matches!(
+        RunWorkspace::from_vault(&inside, "r1", fixture.vault(), &ExcludeSet::default()),
+        Err(Error::SnapshotInsideVault)
+    ));
+    fixture.run();
+    assert!(matches!(
+        RunWorkspace::from_vault(
+            fixture.data.path(),
+            "r1",
+            fixture.vault(),
+            &ExcludeSet::default()
+        ),
+        Err(Error::RunExists(_))
+    ));
+}
