@@ -8,6 +8,7 @@ mod app;
 mod conflict;
 mod fs;
 mod library;
+mod ops;
 
 use std::{
     path::{Path, PathBuf},

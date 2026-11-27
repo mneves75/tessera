@@ -1,0 +1,272 @@
+//! The library's file operations (plan U12): create, rename, move to the vault's Trash, and undo
+//! each one. Every operation goes through `safe_save` with the binding `NotesFs` holds for an open
+//! note, so a note another program changed or replaced is refused, never overwritten or moved.
+//! Blocking: run them off the main thread. Errors are the pt-BR text the library shows.
+
+use std::{
+    io::ErrorKind,
+    os::unix::fs::DirBuilderExt as _,
+    path::{Path, PathBuf},
+};
+
+use safe_save::{FileBinding, RenameTarget, SaveError, Trashed};
+
+use crate::fs::NotesFs;
+
+/// The title of a note created from an empty search.
+pub const UNTITLED: &str = "Sem título";
+/// The vault's own Trash folder, which `notes_core` never lists.
+const TRASH: &str = "Trash";
+const EXTENSION: &str = "md";
+
+/// What undoing the last operation takes.
+#[derive(Debug)]
+pub enum Undo {
+    Created(PathBuf),
+    Renamed { from: PathBuf, to: PathBuf },
+    Trashed { path: PathBuf, trashed: Trashed },
+}
+
+/// The file name for the title `input`: trimmed, checked as a whole name, `.md` added.
+pub fn file_name(input: &str) -> Result<String, String> {
+    let title = input.trim();
+    if title.is_empty() {
+        return Err("O nome não pode ficar vazio.".to_owned());
+    }
+    if title.starts_with('.') {
+        return Err("O nome não pode começar com ponto.".to_owned());
+    }
+    if title.contains(['/', '\\', ':']) {
+        return Err("O nome não pode ter “/”, “\\” nem “:”.".to_owned());
+    }
+    let name = format!("{title}.{EXTENSION}");
+    notes_core::check_name(&name).map_err(|_| "O nome é longo demais.".to_owned())?;
+    Ok(name)
+}
+
+/// Creates an empty note titled `title` in `folder`, refusing a taken name; an empty title takes
+/// the first free "Sem título[ N]".
+pub fn create(fs: &NotesFs, folder: &Path, title: &str) -> Result<PathBuf, String> {
+    if !title.trim().is_empty() {
+        let path = folder.join(file_name(title)?);
+        return write_new(fs, &path)?.ok_or_else(|| taken(&path));
+    }
+    for attempt in 1..=100 {
+        let title = match attempt {
+            1 => UNTITLED.to_owned(),
+            n => format!("{UNTITLED} {n}"),
+        };
+        if let Some(path) = write_new(fs, &folder.join(file_name(&title)?))? {
+            return Ok(path);
+        }
+    }
+    Err("Não há nome livre para uma nota nova.".to_owned())
+}
+
+/// `None` when the name is taken, now or by the time of the write.
+fn write_new(fs: &NotesFs, path: &Path) -> Result<Option<PathBuf>, String> {
+    let binding = FileBinding::destination(path).map_err(|error| message(&error))?;
+    if matches!(binding, FileBinding::File { .. }) || path.symlink_metadata().is_ok() {
+        return Ok(None);
+    }
+    match safe_save::write_atomically(path, b"", &binding) {
+        Ok(binding) => {
+            fs.rebind(None, path, binding);
+            Ok(Some(path.to_path_buf()))
+        }
+        Err(SaveError::FileChangedOnDisk { .. } | SaveError::NameTaken { .. }) => Ok(None),
+        Err(error) => Err(message(&error)),
+    }
+}
+
+/// Renames the note at `from` to the title `title` in the same folder, keeping its extension.
+pub fn rename(fs: &NotesFs, from: &Path, title: &str) -> Result<PathBuf, String> {
+    let mut name = file_name(title)?;
+    if let Some(extension) = from.extension() {
+        name = format!("{}.{}", title.trim(), extension.to_string_lossy());
+        notes_core::check_name(&name).map_err(|_| "O nome é longo demais.".to_owned())?;
+    }
+    let to = from.with_file_name(name);
+    if to == from {
+        return Ok(to);
+    }
+    move_note(fs, from, &to)?;
+    Ok(to)
+}
+
+fn move_note(fs: &NotesFs, from: &Path, to: &Path) -> Result<(), String> {
+    let binding = fs.binding_for(from).map_err(|error| message(&error))?;
+    let target = RenameTarget::open(to).map_err(|error| message(&error))?;
+    let moved = safe_save::rename_bound(from, &binding, &target).map_err(|error| match error {
+        SaveError::NameTaken { .. } => taken(to),
+        error => message(&error),
+    })?;
+    fs.rebind(Some(from), to, moved);
+    Ok(())
+}
+
+/// Moves the note at `path` into the vault's Trash folder.
+pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<Trashed, String> {
+    let folder = vault.join(TRASH);
+    match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("Não foi possível criar a pasta Trash ({error}).")),
+    }
+    let binding = fs.binding_for(path).map_err(|error| message(&error))?;
+    let trashed =
+        safe_save::trash_bound_into(path, &binding, &folder).map_err(|error| message(&error))?;
+    fs.rebind(Some(path), path, FileBinding::Unknown);
+    Ok(trashed)
+}
+
+/// Undoes `undo`, and returns the note to reopen, if any.
+pub fn undo(fs: &NotesFs, vault: &Path, undo: Undo) -> Result<Option<PathBuf>, String> {
+    match undo {
+        // The new note goes to the Trash, never away, in case something was written in it.
+        Undo::Created(path) => trash(fs, vault, &path).map(|_| None),
+        Undo::Renamed { from, to } => move_note(fs, &to, &from).map(|()| Some(from)),
+        Undo::Trashed { path, trashed } => match safe_save::restore_trashed(&trashed, &path) {
+            Ok(()) => Ok(Some(path)),
+            Err(libc::EEXIST) => Err(taken(&path)),
+            Err(libc::ESTALE) => Err(
+                "A nota no Lixo ou a pasta de onde ela saiu mudou; nada foi restaurado.".to_owned(),
+            ),
+            Err(code) => Err(format!(
+                "A nota não pôde ser restaurada ({}).",
+                std::io::Error::from_raw_os_error(code)
+            )),
+        },
+    }
+}
+
+fn taken(path: &Path) -> String {
+    format!("Já existe uma nota “{}”.", display_title(path))
+}
+
+fn display_title(path: &Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn message(error: &SaveError) -> String {
+    match error {
+        SaveError::FileChangedOnDisk { path } | SaveError::FileModifiedOnDisk { path } => format!(
+            "“{}” mudou fora do Agent Notes; nada foi feito.",
+            display_title(path)
+        ),
+        SaveError::NameTaken { path } => taken(path),
+        error => format!("A operação falhou: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fs(cx: &gpui::TestAppContext) -> NotesFs {
+        NotesFs::new(
+            ::fs::RealFs::new(None, cx.executor()),
+            Vec::<PathBuf>::new(),
+        )
+    }
+
+    #[test]
+    fn bad_names_are_refused_in_portuguese() {
+        assert!(file_name("").is_err());
+        assert!(file_name("   ").is_err());
+        assert_eq!(
+            file_name(".oculta"),
+            Err("O nome não pode começar com ponto.".to_owned())
+        );
+        assert!(file_name("a/b").is_err());
+        assert!(file_name(&"x".repeat(253)).is_err());
+        assert_eq!(file_name("  Ideias  "), Ok("Ideias.md".to_owned()));
+        assert_eq!(file_name(&"x".repeat(252)).map(|n| n.len()), Ok(255));
+    }
+
+    #[gpui::test]
+    fn a_new_note_never_takes_a_used_name(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().expect("dir");
+        let fs = fs(cx);
+        let first = create(&fs, dir.path(), "").expect("untitled");
+        let second = create(&fs, dir.path(), " ").expect("untitled 2");
+        assert_eq!(first.file_name(), Some("Sem título.md".as_ref()));
+        assert_eq!(second.file_name(), Some("Sem título 2.md".as_ref()));
+        std::fs::write(dir.path().join("Ideias.md"), "minha").expect("note");
+        assert_eq!(
+            create(&fs, dir.path(), "Ideias"),
+            Err("Já existe uma nota “Ideias”.".to_owned())
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Ideias.md")).expect("kept"),
+            "minha"
+        );
+    }
+
+    #[gpui::test]
+    fn rename_and_trash_undo_back_to_where_they_were(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real");
+        let fs = fs(cx);
+        let note = vault.join("Velha.txt");
+        std::fs::write(&note, "texto").expect("note");
+        std::fs::write(vault.join("Outra.txt"), "outra").expect("other");
+
+        assert_eq!(
+            rename(&fs, &note, "Outra"),
+            Err("Já existe uma nota “Outra”.".to_owned())
+        );
+        let renamed = rename(&fs, &note, "Nova").expect("rename");
+        assert_eq!(renamed, vault.join("Nova.txt"));
+        assert!(!note.exists());
+        let back = undo(
+            &fs,
+            &vault,
+            Undo::Renamed {
+                from: note.clone(),
+                to: renamed.clone(),
+            },
+        )
+        .expect("undo rename");
+        assert_eq!(back.as_deref(), Some(note.as_path()));
+        assert_eq!(std::fs::read_to_string(&note).expect("back"), "texto");
+
+        let trashed = trash(&fs, &vault, &note).expect("trash");
+        assert!(!note.exists());
+        assert!(trashed.at.starts_with(vault.join("Trash")));
+        let restored = undo(
+            &fs,
+            &vault,
+            Undo::Trashed {
+                path: note.clone(),
+                trashed,
+            },
+        )
+        .expect("undo trash");
+        assert_eq!(restored.as_deref(), Some(note.as_path()));
+        assert_eq!(std::fs::read_to_string(&note).expect("restored"), "texto");
+    }
+
+    #[gpui::test]
+    fn a_note_replaced_since_it_was_read_is_not_moved(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real");
+        let fs = fs(cx);
+        let note = vault.join("Lida.md");
+        std::fs::write(&note, "lida").expect("note");
+        fs.rebind(
+            None,
+            &note,
+            FileBinding::destination(&note).expect("binding"),
+        );
+        let outside = vault.join("fora.tmp");
+        std::fs::write(&outside, "de fora").expect("outside");
+        std::fs::rename(&outside, &note).expect("replace");
+
+        assert!(rename(&fs, &note, "Outro nome").is_err());
+        assert!(trash(&fs, &vault, &note).is_err());
+        assert_eq!(std::fs::read_to_string(&note).expect("kept"), "de fora");
+    }
+}

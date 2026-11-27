@@ -129,6 +129,24 @@ impl NotesFs {
         }
     }
 
+    /// The binding an operation on `path` must hold: the one the last read or save made, so a
+    /// note changed on disk since is refused; else the file there now. Blocking.
+    pub fn binding_for(&self, path: &Path) -> Result<FileBinding, safe_save::SaveError> {
+        match self.binding_of(path) {
+            Some(binding @ FileBinding::File { .. }) => Ok(binding),
+            _ => FileBinding::destination(path),
+        }
+    }
+
+    /// Records that the file bound at `from` (if any) is now `binding` at `to`.
+    pub fn rebind(&self, from: Option<&Path>, to: &Path, binding: FileBinding) {
+        let mut bindings = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(from) = from {
+            bindings.remove(from);
+        }
+        bindings.insert(to.to_path_buf(), binding);
+    }
+
     fn binding_of(&self, path: &Path) -> Option<FileBinding> {
         self.bindings
             .lock()

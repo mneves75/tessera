@@ -7,7 +7,7 @@ use gpui::{App, AppContext as _, Context, KeyBinding, PathPromptOptions, actions
 use settings::KeymapFile;
 use workspace::{AppState, OpenOptions, Workspace};
 
-use crate::library::Library;
+use crate::library::{DesfazerOperacao, Library, MoverParaLixo, NovaNota, RenomearNota};
 
 actions!(agentnotes, [AbrirPasta, AlternarBiblioteca, Sair]);
 
@@ -67,6 +67,11 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
         workspace.register_action(|workspace, _: &AlternarBiblioteca, window, cx| {
             workspace.toggle_panel_focus::<Library>(window, cx);
         });
+        workspace.register_action(|workspace, _: &NovaNota, window, cx| {
+            if let Some(library) = workspace.panel::<Library>(cx) {
+                library.update(cx, |library, cx| library.create_note(window, cx));
+            }
+        });
     })
     .detach();
 }
@@ -83,15 +88,35 @@ fn bind_keys(cx: &mut App) {
         Ok(bindings) => cx.bind_keys(bindings),
         Err(error) => log::error!("keymap: {error:#}"),
     }
-    let [pasta, biblioteca, sair] = if cfg!(target_os = "macos") {
-        ["cmd-shift-o", "cmd-1", "cmd-q"]
+    let [pasta, biblioteca, sair, nova, desfazer, lixo] = if cfg!(target_os = "macos") {
+        [
+            "cmd-shift-o",
+            "cmd-1",
+            "cmd-q",
+            "cmd-n",
+            "cmd-z",
+            "cmd-backspace",
+        ]
     } else {
-        ["ctrl-shift-o", "ctrl-1", "ctrl-q"]
+        [
+            "ctrl-shift-o",
+            "ctrl-1",
+            "ctrl-q",
+            "ctrl-n",
+            "ctrl-z",
+            "delete",
+        ]
     };
+    // In "Workspace", after Zed's keymap, so they win over Zed's bindings there (cmd-n is
+    // Zed's New File); the library's own keys hold only while it has focus.
     cx.bind_keys([
         KeyBinding::new(pasta, AbrirPasta, None),
         KeyBinding::new(biblioteca, AlternarBiblioteca, None),
         KeyBinding::new(sair, Sair, None),
+        KeyBinding::new(nova, NovaNota, Some("Workspace")),
+        KeyBinding::new("f2", RenomearNota, Some("Biblioteca")),
+        KeyBinding::new(desfazer, DesfazerOperacao, Some("Biblioteca")),
+        KeyBinding::new(lixo, MoverParaLixo, Some("Biblioteca")),
     ]);
 }
 
@@ -154,6 +179,7 @@ mod tests {
     use editor::Editor;
     use gpui::BorrowAppContext as _;
     use gpui::{Entity, TestAppContext};
+    use notes_core::PathList;
     use std::path::Path;
 
     /// The app state `main` builds, on `NotesFs` over the real file system.
@@ -381,6 +407,171 @@ mod tests {
             .map(String::as_str)
             == Some("Nova")));
         assert_eq!(titles(&mut cx).len(), 4);
+    }
+
+    /// The library's operations, each undone: a note made from the search, a dirty open note
+    /// moved to the Trash with its edits (its tab closes), a rename from the title field, a
+    /// refused name, and a pin.
+    #[gpui::test]
+    async fn the_library_creates_renames_pins_and_trashes_with_undo(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(&vault).expect("vault");
+        std::fs::write(vault.join("Ideias.md"), "texto\n").expect("note");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(vault.join("Antiga.md"), "antiga\n").expect("note");
+        let app_state = app_state(cx, &data);
+        let opened = cx
+            .update(|cx| open_vault(vault.clone(), Vec::new(), app_state, cx))
+            .await
+            .expect("the vault opens");
+        let workspace = opened.workspace.clone();
+        let mut cx = gpui::VisualTestContext::from_window(opened.window.into(), cx);
+        let library = workspace
+            .read_with(&cx, |w, cx| w.panel::<Library>(cx))
+            .expect("the library is docked");
+        let titles = |cx: &mut gpui::VisualTestContext| {
+            library.read_with(cx, |library, _| {
+                library
+                    .titles()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let active = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |w, cx| {
+                let editor = w.active_item_as::<Editor>(cx)?;
+                let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+                let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+                Some((path, editor.read(cx).text(cx)))
+            })
+        };
+        let open_on = |cx: &mut gpui::VisualTestContext, path: &Path| {
+            workspace.read_with(cx, |w, cx| {
+                w.panes()
+                    .iter()
+                    .flat_map(|pane| pane.read(cx).items_of_type::<Editor>().collect::<Vec<_>>())
+                    .filter(|editor| {
+                        editor
+                            .read(cx)
+                            .buffer()
+                            .read(cx)
+                            .as_singleton()
+                            .and_then(|buffer| buffer.read(cx).file().cloned())
+                            .and_then(|file| file.as_local().map(|file| file.abs_path(cx)))
+                            .is_some_and(|open| open.starts_with(path))
+                    })
+                    .count()
+            })
+        };
+        let select = |cx: &mut gpui::VisualTestContext, title: &str| {
+            let ix = titles(cx).iter().position(|t| t == title).expect("listed");
+            library.update_in(cx, |library, window, cx| library.open_row(ix, window, cx));
+        };
+        assert!(wait_until(&mut cx, |cx| library
+            .read_with(cx, |library, _| library.is_loaded())));
+
+        // A note named after the search, opened at once.
+        library.update_in(&mut cx, |library, window, cx| {
+            library.set_query("Compras", window, cx);
+            library.create_note(window, cx);
+        });
+        let compras = vault.join("Compras.md");
+        assert!(wait_until(&mut cx, |cx| active(cx)
+            .is_some_and(|(path, _)| path == compras)));
+        assert!(wait_until(&mut cx, |cx| titles(cx).contains(&"Compras".to_owned())));
+
+        // A dirty open note goes to the Trash with its edits, and its tab closes.
+        let ideias = vault.join("Ideias.md");
+        select(&mut cx, "Ideias");
+        assert!(wait_until(&mut cx, |cx| {
+            active(cx).is_some_and(|(path, text)| path == ideias && text == "texto\n")
+        }));
+        workspace.update_in(&mut cx, |w, window, cx| {
+            let editor = w.active_item_as::<Editor>(cx).expect("editor");
+            editor.update(cx, |editor, cx| editor.insert("minha ", window, cx));
+        });
+        library.update_in(&mut cx, |library, window, cx| {
+            library.trash_selected(window, cx)
+        });
+        let trash = vault.join("Trash");
+        assert!(wait_until(&mut cx, |cx| !ideias.exists()
+            && open_on(cx, &ideias) == 0
+            && open_on(cx, &trash) == 0
+            && !titles(cx).contains(&"Ideias".to_owned())));
+        let in_trash: Vec<String> = std::fs::read_dir(vault.join("Trash"))
+            .expect("the Trash folder")
+            .map(|entry| std::fs::read_to_string(entry.expect("entry").path()).expect("trashed"))
+            .collect();
+        assert_eq!(in_trash, ["minha texto\n"]);
+
+        // Undo puts it back, edits and all, and reopens it.
+        library.update_in(&mut cx, |library, window, cx| library.undo_last(window, cx));
+        assert!(wait_until(&mut cx, |cx| active(cx).is_some_and(
+            |(path, text)| path == ideias && text == "minha texto\n"
+        )));
+        assert!(wait_until(&mut cx, |cx| titles(cx).contains(&"Ideias".to_owned())));
+
+        // A name that starts with a dot is refused; the note stays.
+        library.update_in(&mut cx, |library, window, cx| {
+            library.start_rename(window, cx)
+        });
+        cx.simulate_input(".oculta");
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert!(ideias.exists());
+        assert!(!vault.join(".oculta.md").exists());
+
+        // Renamed from the title field; the open tab follows; undo renames it back.
+        library.update_in(&mut cx, |library, window, cx| {
+            library.start_rename(window, cx)
+        });
+        cx.simulate_input("Planos");
+        cx.dispatch_action(menu::Confirm);
+        let planos = vault.join("Planos.md");
+        assert!(wait_until(&mut cx, |cx| planos.exists()
+            && !ideias.exists()
+            && active(cx).is_some_and(|(path, _)| path == planos)
+            && open_on(cx, &ideias) == 0));
+        assert_eq!(
+            std::fs::read_to_string(&planos).expect("renamed"),
+            "minha texto\n"
+        );
+        library.update_in(&mut cx, |library, window, cx| library.undo_last(window, cx));
+        assert!(wait_until(&mut cx, |cx| ideias.exists()
+            && !planos.exists()
+            && active(cx).is_some_and(|(path, _)| path == ideias)));
+
+        // A pin lifts the oldest note to the top and is kept on disk; undo drops it.
+        select(&mut cx, "Antiga");
+        library.update(&mut cx, |library, cx| library.toggle_pin(cx));
+        assert!(wait_until(&mut cx, |cx| titles(cx)
+            .first()
+            .map(String::as_str)
+            == Some("Antiga")));
+        assert!(wait_until(&mut cx, |_| PathList::pins(&vault).contains("Antiga.md")));
+        library.update_in(&mut cx, |library, window, cx| library.undo_last(window, cx));
+        assert!(wait_until(&mut cx, |cx| titles(cx)
+            .first()
+            .map(String::as_str)
+            != Some("Antiga")));
+        assert!(wait_until(&mut cx, |_| !PathList::pins(&vault).contains("Antiga.md")));
+
+        // Undoing the first operation sends the new note to the Trash, never away.
+        library.update_in(&mut cx, |library, window, cx| library.undo_last(window, cx));
+        assert!(wait_until(&mut cx, |cx| !compras.exists()
+            && open_on(cx, &compras) == 0
+            && open_on(cx, &trash) == 0
+            && !titles(cx).contains(&"Compras".to_owned())));
+        assert_eq!(
+            std::fs::read_dir(vault.join("Trash"))
+                .expect("Trash")
+                .count(),
+            1
+        );
     }
 
     /// A tool that rewrites the note in place keeps its identity; the bound revision still

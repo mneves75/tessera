@@ -2,23 +2,43 @@
 //! changed, filtered as you type, and opened with a click. The index is `notes_core`'s, built off
 //! the main thread and kept current from the worktree's change events.
 
-use std::{ops::Range, path::PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use editor::{Editor, EditorEvent};
 use gpui::{
-    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString,
-    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
+    Action, App, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    Pixels, Point, SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+    actions, anchored, deferred, px, uniform_list,
 };
+use language::Buffer;
 use notes_core::{Index, PathList, Vault, VaultError};
 use project::Project;
 use theme::ActiveTheme as _;
-use ui::{Button, Icon, IconName, IconSize, Label, ListItem, prelude::*};
+use ui::{Button, ContextMenu, Icon, IconName, IconSize, Label, ListItem, prelude::*};
 use workspace::{
-    OpenOptions, Workspace,
+    OpenOptions, Pane, SaveIntent, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
 };
 
-use crate::app::{AbrirPasta, AlternarBiblioteca};
+use crate::{
+    app::{AbrirPasta, AlternarBiblioteca},
+    fs::NotesFs,
+    ops,
+};
+
+actions!(
+    agentnotes,
+    [
+        NovaNota,
+        RenomearNota,
+        FixarNota,
+        MoverParaLixo,
+        DesfazerOperacao
+    ]
+);
 
 /// More changed paths than this in one batch rebuild the index instead of reading each one.
 const REBUILD_ABOVE: usize = 64;
@@ -37,8 +57,33 @@ pub struct Library {
     selected: Option<String>,
     scroll: UniformListScrollHandle,
     loading: Option<Task<()>>,
+    /// The note being renamed and the field holding its new title.
+    renaming: Option<(String, Entity<Editor>)>,
+    menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
+    undo: Vec<Step>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// One operation the library can undo.
+enum Step {
+    File(ops::Undo),
+    Pin { path: String, was: bool },
+}
+
+/// What a file operation did, for the library to take in.
+#[derive(Default)]
+struct Done {
+    undo: Option<ops::Undo>,
+    /// Notes created, restored or removed (absolute).
+    changed: Vec<PathBuf>,
+    renamed: Option<(PathBuf, PathBuf)>,
+    open: Option<PathBuf>,
+    /// The subject's editors close: it moved or left.
+    close: bool,
+}
+
+/// An editor showing a note: its pane, its item and its buffer.
+type OpenNote = (Entity<Pane>, EntityId, Entity<Buffer>);
 
 struct Notes {
     vault: Vault,
@@ -60,7 +105,7 @@ impl Library {
             editor
         });
         let project = workspace.project().clone();
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(&search, |this, _, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
                     this.update_rows(cx);
@@ -81,6 +126,18 @@ impl Library {
                 _ => {}
             }),
         ];
+        if let Some(entity) = workspace.weak_handle().upgrade() {
+            // The note open in the window is the one the library's operations act on.
+            subscriptions.push(cx.subscribe(&entity, |this, workspace, event, cx| {
+                if matches!(event, workspace::Event::ActiveItemChanged)
+                    && let Some(path) = active_note(workspace.read(cx), cx)
+                    && let Some(rel) = this.relative(&path)
+                {
+                    this.selected = Some(rel);
+                    cx.notify();
+                }
+            }));
+        }
         let mut library = Self {
             focus: cx.focus_handle(),
             position: DockPosition::Left,
@@ -94,22 +151,28 @@ impl Library {
             selected: None,
             scroll: UniformListScrollHandle::new(),
             loading: None,
+            renaming: None,
+            menu: None,
+            undo: Vec::new(),
             _subscriptions: subscriptions,
         };
         library.load(cx);
         library
     }
 
+    #[cfg(test)]
     pub fn vault(&self) -> Option<&std::path::Path> {
         self.vault.as_deref()
     }
 
     /// The titles listed now, in order.
+    #[cfg(test)]
     pub fn titles(&self) -> Vec<&str> {
         self.rows.iter().map(|row| row.title.as_ref()).collect()
     }
 
     /// Whether the index is built (or failed), so the list is final.
+    #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         self.loading.is_none()
     }
@@ -133,6 +196,331 @@ impl Library {
                     .detach_and_log_err(cx);
             });
         }
+        cx.notify();
+    }
+
+    /// Whether the note at `path` is pinned.
+    pub fn is_pinned(&self, path: &str) -> bool {
+        self.notes
+            .as_ref()
+            .is_some_and(|notes| notes.pins.contains(path))
+    }
+
+    /// Creates a note titled after the search, or "Sem título", and opens it.
+    pub fn create_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.search.read(cx).text(cx);
+        self.set_query("", window, cx);
+        self.perform(None, window, cx, move |fs, vault| {
+            let path = ops::create(fs, vault, &title)?;
+            Ok(Done {
+                undo: Some(ops::Undo::Created(path.clone())),
+                changed: vec![path.clone()],
+                open: Some(path),
+                ..Done::default()
+            })
+        });
+    }
+
+    /// Opens the title field on the selected note.
+    pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        let title = Path::new(&path)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_text(title, window, cx);
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+        self.renaming = Some((path, editor));
+        cx.notify();
+    }
+
+    /// Renames the note in the title field to what it holds.
+    pub fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, editor)) = self.renaming.take() else {
+            return;
+        };
+        let title = editor.read(cx).text(cx);
+        window.focus(&self.focus, cx);
+        let Some(from) = self.absolute(&path) else {
+            return;
+        };
+        self.perform(Some(from.clone()), window, cx, move |fs, _| {
+            let to = ops::rename(fs, &from, &title)?;
+            if to == from {
+                return Ok(Done::default());
+            }
+            Ok(Done {
+                undo: Some(ops::Undo::Renamed {
+                    from: from.clone(),
+                    to: to.clone(),
+                }),
+                renamed: Some((from, to.clone())),
+                open: Some(to),
+                close: true,
+                ..Done::default()
+            })
+        });
+    }
+
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Pins the selected note to the top of the list, or unpins it.
+    pub fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        let was = self.is_pinned(&path);
+        self.set_pin(path.clone(), !was, cx);
+        self.undo.push(Step::Pin { path, was });
+    }
+
+    fn set_pin(&mut self, path: String, pinned: bool, cx: &mut Context<Self>) {
+        let (Some(notes), Some(root)) = (self.notes.as_mut(), self.vault.clone()) else {
+            return;
+        };
+        notes.pins.set(&path, pinned);
+        self.save_pins(root, cx);
+        self.update_rows(cx);
+    }
+
+    fn save_pins(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let Some(pins) = self.notes.as_ref().map(|notes| notes.pins.clone()) else {
+            return;
+        };
+        let saving = cx.background_spawn(async move { pins.save(&root) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = saving.await {
+                this.update(cx, |this, cx| this.notice(error.to_string(), cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Moves the selected note to the vault's Trash; its edits are saved first.
+    pub fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .selected
+            .as_deref()
+            .and_then(|path| self.absolute(path))
+        else {
+            return;
+        };
+        self.perform(Some(path.clone()), window, cx, move |fs, vault| {
+            let trashed = ops::trash(fs, vault, &path)?;
+            Ok(Done {
+                undo: Some(ops::Undo::Trashed {
+                    path: path.clone(),
+                    trashed,
+                }),
+                changed: vec![path],
+                close: true,
+                ..Done::default()
+            })
+        });
+    }
+
+    /// Undoes the last create, rename, pin or move to the Trash.
+    pub fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.undo.pop() {
+            None => {}
+            Some(Step::Pin { path, was }) => self.set_pin(path, was, cx),
+            Some(Step::File(undo)) => {
+                let (subject, done) = match &undo {
+                    ops::Undo::Created(path) => (
+                        Some(path.clone()),
+                        Done {
+                            changed: vec![path.clone()],
+                            close: true,
+                            ..Done::default()
+                        },
+                    ),
+                    ops::Undo::Renamed { from, to } => (
+                        Some(to.clone()),
+                        Done {
+                            renamed: Some((to.clone(), from.clone())),
+                            close: true,
+                            ..Done::default()
+                        },
+                    ),
+                    ops::Undo::Trashed { path, .. } => (
+                        None,
+                        Done {
+                            changed: vec![path.clone()],
+                            ..Done::default()
+                        },
+                    ),
+                };
+                self.perform(subject, window, cx, move |fs, vault| {
+                    let open = ops::undo(fs, vault, undo)?;
+                    Ok(Done { open, ..done })
+                });
+            }
+        }
+    }
+
+    /// Runs `op` off the main thread, after saving the edits of every editor on `subject`, then
+    /// takes in what it did.
+    fn perform(
+        &mut self,
+        subject: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        op: impl FnOnce(&NotesFs, &Path) -> Result<Done, String> + Send + 'static,
+    ) {
+        let (Some(vault), Some(workspace)) = (self.vault.clone(), self.workspace.upgrade()) else {
+            return;
+        };
+        let Some(fs) = cx.try_global::<NotesFs>().cloned() else {
+            return;
+        };
+        let open = subject
+            .as_deref()
+            .map(|path| open_notes(workspace.read(cx), path, cx))
+            .unwrap_or_default();
+        let project = workspace.read(cx).project().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            for (_, _, buffer) in &open {
+                if buffer.read_with(cx, |buffer, _| buffer.is_dirty()) {
+                    let saving =
+                        project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+                    if let Err(error) = saving.await {
+                        this.update(cx, |this, cx| {
+                            this.notice(format!("A nota não pôde ser salva antes: {error}"), cx);
+                        })
+                        .ok();
+                        return;
+                    }
+                }
+            }
+            let result = cx.background_spawn(async move { op(&fs, &vault) }).await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(done) => this.take_in(done, open, window, cx),
+                Err(message) => this.notice(message, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn take_in(
+        &mut self,
+        done: Done,
+        open: Vec<OpenNote>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if done.close {
+            for (pane, item, _) in open {
+                pane.update(cx, |pane, cx| {
+                    pane.close_item_by_id(item, SaveIntent::Skip, window, cx)
+                        .detach_and_log_err(cx);
+                });
+            }
+        }
+        if let Some(undo) = done.undo {
+            self.undo.push(Step::File(undo));
+        }
+        let vault = self.vault.clone();
+        if let (Some(notes), Some(root)) = (self.notes.as_mut(), vault.as_deref()) {
+            let relative = |path: &Path| {
+                path.strip_prefix(root)
+                    .ok()
+                    .map(|rel| rel.to_string_lossy().into_owned())
+            };
+            for rel in done.changed.iter().filter_map(|path| relative(path)) {
+                if let Err(error) = notes.index.refresh(&notes.vault, &rel) {
+                    log::warn!("{error}");
+                }
+            }
+            if let Some((from, to)) = &done.renamed
+                && let (Some(from), Some(to)) = (relative(from), relative(to))
+            {
+                if let Err(error) = notes.index.rename(&notes.vault, &from, &to) {
+                    log::warn!("{error}");
+                }
+                if notes.pins.rename(&from, &to) {
+                    self.save_pins(root.to_path_buf(), cx);
+                }
+                if self.selected.as_deref() == Some(from.as_str()) {
+                    self.selected = Some(to);
+                }
+            }
+        }
+        if let Some(path) = done.open {
+            self.selected = self.relative(&path);
+            if let Some(workspace) = self.workspace.upgrade() {
+                workspace.update(cx, |workspace, cx| {
+                    workspace
+                        .open_abs_path(path, OpenOptions::default(), window, cx)
+                        .detach_and_log_err(cx);
+                });
+            }
+        }
+        self.update_rows(cx);
+    }
+
+    fn notice(&self, message: String, cx: &mut App) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            workspace.update(cx, |workspace, cx| {
+                crate::app::show_notice(workspace, message, cx);
+            });
+        }
+    }
+
+    fn relative(&self, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(self.vault.as_ref()?).ok()?;
+        Some(rel.to_string_lossy().into_owned())
+    }
+
+    fn absolute(&self, path: &str) -> Option<PathBuf> {
+        Some(self.vault.as_ref()?.join(path))
+    }
+
+    fn deploy_menu(
+        &mut self,
+        ix: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.rows.get(ix) else {
+            return;
+        };
+        self.selected = Some(row.path.clone());
+        let pin = if row.pinned { "Desafixar" } else { "Fixar" };
+        let can_undo = !self.undo.is_empty();
+        let focus = self.focus.clone();
+        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            menu.context(focus)
+                .action("Nova nota", Box::new(NovaNota))
+                .action("Renomear", Box::new(RenomearNota))
+                .action(pin, Box::new(FixarNota))
+                .separator()
+                .action("Mover para o Lixo", Box::new(MoverParaLixo))
+                .when(can_undo, |menu| {
+                    menu.separator()
+                        .action("Desfazer", Box::new(DesfazerOperacao))
+                })
+        });
+        window.focus(&menu.focus_handle(cx), cx);
+        let dismissed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        self.menu = Some((menu, position, dismissed));
         cx.notify();
     }
 
@@ -210,6 +598,10 @@ impl Library {
         range
             .filter_map(|ix| {
                 let row = self.rows.get(ix)?;
+                let title = match &self.renaming {
+                    Some((path, editor)) if *path == row.path => editor.clone().into_any_element(),
+                    _ => Label::new(row.title.clone()).truncate().into_any_element(),
+                };
                 Some(
                     ListItem::new(ix)
                         .toggle_state(self.selected.as_deref() == Some(row.path.as_str()))
@@ -220,10 +612,16 @@ impl Library {
                                     .color(Color::Muted),
                             )
                         })
-                        .child(Label::new(row.title.clone()).truncate())
+                        .child(title)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_row(ix, window, cx);
-                        })),
+                        }))
+                        .on_secondary_mouse_down(cx.listener(
+                            move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.deploy_menu(ix, event.position, window, cx);
+                            },
+                        )),
                 )
             })
             .collect()
@@ -240,6 +638,38 @@ fn vault_of(project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
     allowed.then_some(path)
 }
 
+/// The note the window's active editor shows.
+fn active_note(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
+    let editor = workspace.active_item_as::<Editor>(cx)?;
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    let file = buffer.read(cx).file()?.as_local()?;
+    Some(file.abs_path(cx))
+}
+
+/// Every editor in the window showing the note at `path`.
+fn open_notes(workspace: &Workspace, path: &Path, cx: &App) -> Vec<OpenNote> {
+    let mut found = Vec::new();
+    for pane in workspace.panes() {
+        for item in pane.read(cx).items() {
+            let Some(editor) = item.downcast::<Editor>() else {
+                continue;
+            };
+            let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                continue;
+            };
+            let shows = buffer
+                .read(cx)
+                .file()
+                .and_then(|file| file.as_local())
+                .is_some_and(|file| file.abs_path(cx) == path);
+            if shows {
+                found.push((pane.clone(), item.item_id(), buffer));
+            }
+        }
+    }
+    found
+}
+
 impl EventEmitter<PanelEvent> for Library {}
 
 impl Focusable for Library {
@@ -254,6 +684,22 @@ impl Render for Library {
         let panel = v_flex()
             .key_context("Biblioteca")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                this.confirm_rename(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+                this.cancel_rename(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenomearNota, window, cx| {
+                this.start_rename(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FixarNota, _, cx| this.toggle_pin(cx)))
+            .on_action(cx.listener(|this, _: &MoverParaLixo, window, cx| {
+                this.trash_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DesfazerOperacao, window, cx| {
+                this.undo_last(window, cx);
+            }))
             .size_full()
             .gap_2()
             .p_2()
@@ -302,6 +748,9 @@ impl Render for Library {
                     .child(self.search.clone()),
             )
             .child(list)
+            .children(self.menu.as_ref().map(|(menu, position, _)| {
+                deferred(anchored().position(*position).child(menu.clone())).with_priority(3)
+            }))
     }
 }
 
