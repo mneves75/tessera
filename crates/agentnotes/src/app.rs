@@ -1,7 +1,10 @@
 //! The window: Zed's workspace over one vault, the library panel in the left dock, notes as
 //! editor items (plan U12).
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{App, AppContext as _, Context, KeyBinding, PathPromptOptions, actions};
 use settings::KeymapFile;
@@ -24,6 +27,7 @@ pub const SETTINGS: &str = r#"{
   "load_direnv": "disabled",
   "prettier": { "allowed": false },
   "format_on_save": "off",
+  "autosave": { "after_delay": { "milliseconds": 1000 } },
   "soft_wrap": "editor_width",
   "file_scan_exclusions": ["**/.git", "**/.DS_Store", "**/.tessera-*"]
 }"#;
@@ -133,9 +137,38 @@ pub fn open_vault(
     {
         return gpui::Task::ready(Err(error));
     }
-    let mut paths = vec![vault];
+    let mut paths = vec![vault.clone()];
     paths.extend(notes);
-    workspace::open_paths(&paths, app_state, OpenOptions::default(), cx)
+    let opening = workspace::open_paths(&paths, app_state, OpenOptions::default(), cx);
+    cx.spawn(async move |cx| {
+        let opened = opening.await?;
+        // Only a vault whose window opened is reopened at the next launch.
+        let data = paths::data_dir().clone();
+        cx.background_spawn(async move { remember_vault(&data, &vault) })
+            .await;
+        Ok(opened)
+    })
+}
+
+/// The file in the data folder naming the vault to reopen at launch.
+const LAST_VAULT: &str = "ultimo-cofre";
+
+/// The vault the last window opened, if it is still a folder.
+pub fn last_vault(data: &Path) -> Option<PathBuf> {
+    let (bytes, _) = safe_save::read_bound_at_most(&data.join(LAST_VAULT), 64 * 1024).ok()?;
+    let vault = PathBuf::from(String::from_utf8(bytes).ok()?.trim_end_matches('\n'));
+    (vault.is_absolute() && vault.is_dir()).then_some(vault)
+}
+
+fn remember_vault(data: &Path, vault: &Path) {
+    let file = data.join(LAST_VAULT);
+    let written = safe_save::FileBinding::destination(&file).and_then(|binding| {
+        let text = format!("{}\n", vault.display());
+        safe_save::write_atomically(&file, text.as_bytes(), &binding)
+    });
+    if let Err(error) = written {
+        log::warn!("o cofre aberto não pôde ser lembrado: {error}");
+    }
 }
 
 /// An empty window, for a start with no vault: the library offers to open one.
@@ -180,7 +213,29 @@ mod tests {
     use gpui::BorrowAppContext as _;
     use gpui::{Entity, TestAppContext};
     use notes_core::PathList;
-    use std::path::Path;
+
+    #[test]
+    fn the_last_vault_is_reopened_while_it_is_a_folder() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("Notas e ideias"));
+        std::fs::create_dir_all(&data).expect("data");
+        assert_eq!(last_vault(&data), None);
+        std::fs::create_dir_all(&vault).expect("vault");
+        remember_vault(&data, &vault);
+        assert_eq!(last_vault(&data), Some(vault.clone()));
+        remember_vault(&data, &root);
+        assert_eq!(last_vault(&data), Some(root.clone()));
+        std::fs::remove_dir(&vault).expect("vault gone");
+        remember_vault(&data, &vault);
+        assert_eq!(
+            last_vault(&data),
+            None,
+            "a vault moved away is not reopened"
+        );
+        std::fs::write(data.join(LAST_VAULT), "relativa/pasta\n").expect("hand-edited");
+        assert_eq!(last_vault(&data), None);
+    }
 
     /// The app state `main` builds, on `NotesFs` over the real file system.
     fn app_state(cx: &mut TestAppContext, data: &Path) -> Arc<AppState> {
@@ -572,6 +627,27 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Typing saves by itself about a second later, through `safe_save` (R2).
+    #[gpui::test]
+    async fn typing_autosaves_the_note(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "olá\n").await;
+        opened
+            .editor
+            .update_in(&mut opened.cx, |editor, window, cx| {
+                editor.insert("mundo ", window, cx);
+            });
+        opened.cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("note"),
+            "olá\n"
+        );
+        let note = opened.note.clone();
+        assert!(wait_until(&mut opened.cx, |_| std::fs::read_to_string(
+            &note
+        )
+        .is_ok_and(|text| text == "mundo olá\n")));
     }
 
     /// A tool that rewrites the note in place keeps its identity; the bound revision still

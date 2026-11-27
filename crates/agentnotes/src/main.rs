@@ -106,12 +106,23 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
 
-            let opening = match vault.clone() {
-                Some(vault) => {
+            let opening = match (vault.clone(), app::last_vault(&data)) {
+                (Some(vault), _) => {
                     let opening = app::open_vault(vault, notes.clone(), app_state, cx);
                     cx.spawn(async move |_| opening.await.map(drop))
                 }
-                None => app::open_empty(app_state, cx),
+                // The vault of the last launch (R1); if it no longer opens, an empty window.
+                (None, Some(last)) => {
+                    let opening = app::open_vault(last, Vec::new(), app_state.clone(), cx);
+                    cx.spawn(async move |cx| match opening.await {
+                        Ok(_) => Ok(()),
+                        Err(error) => {
+                            log::warn!("a última pasta não abriu: {error:#}");
+                            cx.update(|cx| app::open_empty(app_state, cx)).await
+                        }
+                    })
+                }
+                (None, None) => app::open_empty(app_state, cx),
             };
             cx.spawn(async move |_| {
                 if let Err(error) = opening.await {
