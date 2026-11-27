@@ -28,16 +28,15 @@ pub(super) fn openat(directory: c_int, name: &CStr, flags: c_int, mode: libc::mo
         return unsafe { libc::openat(directory, name.as_ptr(), flags, mode) };
     }
     let flags = flags & !O_NOFOLLOW_ANY;
-    let how = libc::open_how {
-        flags: u64::from(flags.cast_unsigned()),
-        // `openat2` refuses a mode without `O_CREAT`.
-        mode: if flags & libc::O_CREAT != 0 {
-            u64::from(mode)
-        } else {
-            0
-        },
-        resolve: libc::RESOLVE_NO_SYMLINKS,
-    };
+    // SAFETY: `open_how` is plain old data; all zeroes is a valid value (`libc` marks it
+    // non-exhaustive, so it is filled field by field).
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = u64::from(flags.cast_unsigned());
+    // `openat2` refuses a mode without `O_CREAT`.
+    if flags & libc::O_CREAT != 0 {
+        how.mode = u64::from(mode);
+    }
+    how.resolve = libc::RESOLVE_NO_SYMLINKS;
     // SAFETY: `name` is NUL-terminated and `how` is a valid `open_how` of the size passed, both
     // alive for the call.
     let result = unsafe {
