@@ -1546,7 +1546,10 @@ fn an_acl_agrees_with_the_mode_it_was_stored_with() {
         (posix_acl::inherited_read(), 0o755),
     ] {
         let stat = stat_with(mode);
-        assert!(sys::agrees(&stat, Some(&acl), &stat, Some(&acl)), "{mode:o}");
+        assert!(
+            sys::agrees(&stat, Some(&acl), &stat, Some(&acl)),
+            "{mode:o}"
+        );
     }
     let stat = stat_with(0o640);
     assert!(sys::agrees(&stat, None, &stat, None));
@@ -1562,7 +1565,10 @@ fn a_malformed_acl_does_not_agree() {
     let mut version = posix_acl::masked_read();
     version[0] = 3;
     for acl in [truncated, version, Vec::new()] {
-        assert!(!sys::agrees(&stat, Some(&acl), &stat, Some(&acl)), "{acl:?}");
+        assert!(
+            !sys::agrees(&stat, Some(&acl), &stat, Some(&acl)),
+            "{acl:?}"
+        );
     }
 }
 
