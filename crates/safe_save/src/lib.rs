@@ -34,6 +34,10 @@ pub struct NodeIdentity {
 }
 
 impl NodeIdentity {
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "`dev_t` is `i32` on macOS and already `u64` on Linux"
+    )]
     fn of(info: &libc::stat) -> NodeIdentity {
         NodeIdentity::from_raw(info.st_dev as u64, info.st_ino)
     }
