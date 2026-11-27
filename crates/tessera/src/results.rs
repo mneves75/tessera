@@ -1097,6 +1097,43 @@ mod tests {
         assert!(!text_changed(&panel, cx), "the panel stays read-only");
     }
 
+    /// Reviewer test: with MaintainIndent="2", Enter in the read-only panel still opens the hit.
+    #[gpui::test]
+    async fn enter_opens_hit_in_advanced_indent(cx: &mut TestAppContext) {
+        let (window, workspace, editor, _folder) =
+            find_all_of(b"ab\r\nx ab ab\r\n", "ab", cx).await;
+        cx.update(|cx| {
+            assert!(cx.global_mut::<crate::preferences::Preferences>().change(
+                "MaintainIndent",
+                None,
+                "2"
+            ));
+            crate::preferences::apply(cx);
+        });
+        select(window, &editor, 0..0, cx);
+        let panel = panel(&workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    let field = panel.editor.clone();
+                    window.focus(&field.focus_handle(cx), cx);
+                    field.update(cx, |field, cx| {
+                        field.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([Point::new(3, 15)..Point::new(3, 15)])
+                        })
+                    });
+                })
+            })
+            .expect("window");
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(Newline), cx)
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 8..10);
+    }
+
     /// A double-click on a found line opens its hit (`Finder::notify`'s `SCN_DOUBLECLICK`,
     /// `FindReplaceDlg.cpp:583-612`, `gotoFoundLine`): past the line's end, the last hit, whose
     /// segment ends there.
