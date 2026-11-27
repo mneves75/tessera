@@ -88,8 +88,11 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
             if let Err(error) = open_window(note.clone(), cx) {
+                // `cx.quit()` would be lost on Linux: GPUI calls this before its event loop
+                // starts, and calloop clears the stop signal when the loop starts. With no
+                // window, nothing is open to save.
                 log::error!("opening the window: {error:#}");
-                cx.quit();
+                std::process::exit(1);
             }
             cx.activate(true);
         });
