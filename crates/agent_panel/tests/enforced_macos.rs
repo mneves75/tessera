@@ -2,6 +2,7 @@
 #![cfg(target_os = "macos")]
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -174,6 +175,80 @@ fn profile_is_enforced_by_sandbox_exec() {
     assert!(
         touch(&rw, &h.spec.snapshot.join("novo.md")),
         "Editar: snapshot writable"
+    );
+
+    // A hard link to a denied file, made in a writable folder, must not open a way to write it.
+    let settings = cfg.join("settings.json");
+    let hl = cfg.join("projects/hl");
+    assert!(
+        !sandboxed(
+            &ro,
+            &[
+                "/bin/ln",
+                &settings.to_string_lossy(),
+                &hl.to_string_lossy(),
+            ],
+        ),
+        "hard link refused"
+    );
+    let _ = sandboxed(
+        &ro,
+        &["/bin/sh", "-c", &format!("echo pwn >> '{}'", hl.display())],
+    );
+    assert_eq!(
+        fs::read_to_string(&settings).expect("read"),
+        "{}",
+        "settings.json unchanged through a hard link"
+    );
+    assert_eq!(
+        fs::metadata(&settings).expect("meta").nlink(),
+        1,
+        "settings.json has no second link"
+    );
+    let outside = h.spec.home.join("outside/canary.txt");
+    let snap_hl = h.spec.snapshot.join("hl.md");
+    assert!(
+        !sandboxed(
+            &rw,
+            &[
+                "/bin/ln",
+                &outside.to_string_lossy(),
+                &snap_hl.to_string_lossy(),
+            ],
+        ),
+        "hard link refused"
+    );
+    let _ = sandboxed(
+        &rw,
+        &[
+            "/bin/sh",
+            "-c",
+            &format!("echo pwn >> '{}'", snap_hl.display()),
+        ],
+    );
+    assert_eq!(
+        fs::read_to_string(&outside).expect("read"),
+        "CANARY",
+        "outside file unchanged through a snapshot hard link"
+    );
+    assert_eq!(
+        fs::metadata(&outside).expect("meta").nlink(),
+        1,
+        "outside file has no second link"
+    );
+    // Programs started through LaunchServices or launchd run outside the sandbox.
+    assert!(!sandboxed(&ro, &["/usr/bin/open", "-h"]), "open refused");
+    assert!(
+        !sandboxed(&ro, &["/bin/launchctl", "list"]),
+        "launchctl refused"
+    );
+
+    assert!(
+        !sandboxed(
+            &ro,
+            &["/bin/ls", &h.spec.home.join("outside").to_string_lossy()]
+        ),
+        "outside folder not listable"
     );
 
     for p in [&ro, &rw] {

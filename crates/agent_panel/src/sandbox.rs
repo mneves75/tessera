@@ -45,6 +45,8 @@ pub struct AgentConfig {
     /// Fixed top-level names whose link targets may be granted read. The folder
     /// is never listed for links.
     pub link_names: &'static [&'static str],
+    /// Reads `~/Library/Keychains` on macOS: Claude keeps its login in the Keychain.
+    pub keychain_read: bool,
 }
 
 use StatePath::{Dir, File, Glob};
@@ -66,6 +68,7 @@ pub static AGENT_CONFIGS: [AgentConfig; 4] = [
             File(".credentials.json"),
         ],
         link_names: &["settings.json"],
+        keychain_read: true,
     },
     AgentConfig {
         agent: AgentId::Codex,
@@ -84,6 +87,7 @@ pub static AGENT_CONFIGS: [AgentConfig; 4] = [
             File("auth.json"),
         ],
         link_names: &["config.toml", "agents"],
+        keychain_read: false,
     },
     AgentConfig {
         agent: AgentId::Gemini,
@@ -96,12 +100,14 @@ pub static AGENT_CONFIGS: [AgentConfig; 4] = [
             File("oauth_creds.json"),
         ],
         link_names: &[],
+        keychain_read: false,
     },
     AgentConfig {
         agent: AgentId::Pi,
         default_dir: ".pi",
         state_writes: &[Dir("sessions"), File("auth.json")],
         link_names: &[],
+        keychain_read: false,
     },
 ];
 
@@ -450,7 +456,7 @@ const MAC_TAIL: &str = "(allow file-ioctl (subpath \"/dev\"))
   (global-name \"com.apple.dnssd.service\") (global-name \"com.apple.system.opendirectoryd.libinfo\")
   (global-name \"com.apple.system.notification_center\") (global-name \"com.apple.logd\")
   (global-name \"com.apple.cfprefsd.daemon\") (global-name \"com.apple.cfprefsd.agent\")
-  (global-name \"com.apple.coreservices.launchservicesd\") (global-name \"com.apple.FSEvents\")
+  (global-name \"com.apple.FSEvents\")
   (global-name \"com.apple.system.DirectoryService.libinfo_v1\"))
 (allow ipc-posix-shm*)
 (allow sysctl-read)
@@ -471,21 +477,28 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
         subpath(&spec.agent_dir),
         subpath(&spec.node_dir)
     );
+    // Node stats every folder on its module search path and fails on EPERM; metadata
+    // shows that a path exists and its size and times, never a listing or contents.
     p += "(allow file-read-metadata)\n";
     p += &format!(
-        "(allow file-read*\n  {MAC_SYSTEM_READS}\n  {} {} {} {} {}\n  {} {})\n",
+        "(allow file-read*\n  {MAC_SYSTEM_READS}\n  {} {} {} {} {})\n",
         subpath(&spec.agent_dir),
         subpath(&spec.node_dir),
         subpath(&spec.snapshot),
         subpath(cfg),
         subpath(&spec.run_tmp),
-        subpath(&spec.home.join("Library/Keychains")),
-        literal(
-            &spec
-                .home
-                .join("Library/Preferences/com.apple.security.plist")
-        ),
     );
+    if spec.agent.config().keychain_read {
+        p += &format!(
+            "(allow file-read* {} {})\n",
+            subpath(&spec.home.join("Library/Keychains")),
+            literal(
+                &spec
+                    .home
+                    .join("Library/Preferences/com.apple.security.plist")
+            ),
+        );
+    }
     for target in &links {
         let rule = if target.is_dir() {
             subpath(target)
@@ -509,6 +522,10 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
     }
     p += MAC_TAIL;
     // Denies after every allow.
+    // A hard link reaches a denied file under an allowed name; programs started through
+    // LaunchServices or launchd run outside the sandbox.
+    p += "(deny file-link)\n";
+    p += "(deny process-exec (literal \"/usr/bin/open\") (literal \"/bin/launchctl\") (literal \"/usr/bin/osascript\"))\n";
     let mask_bases = std::iter::once(cfg.as_path())
         .chain(links.iter().filter(|t| t.is_dir()).map(PathBuf::as_path));
     for base in mask_bases {
