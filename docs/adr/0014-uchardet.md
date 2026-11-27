@@ -20,11 +20,13 @@ C++ in its `.cpp` and `.h` files. ADR 0011 admits C++ from Notepad++ only where 
 stay in `npp_core`, which owns ENC-LOAD-1.
 
 - **Sources.** `crates/uchardet/upstream/` is `PowerEditor/src/uchardet` at v8.9.9, the archived
-  build's copy (`archive/swift/Sources/NppCore/upstream/uchardet`), with one correction: Tessera
+  build's copy (`archive/swift/Sources/NppCore/upstream/uchardet`), with two corrections. Tessera
   0.4.1 gives `nsSMState` the fixed underlying type `PRUint32`, because the state tables store
   intermediate states up to 15, and an enum without one holds only 0-3. UndefinedBehaviorSanitizer
-  exposed the invalid loads; the [portability ledger](../spec/portability-ledger.csv) records
-  the exception. `SHA256SUMS` lists every file. The test
+  exposed the invalid loads. `nsCharSetProber.cpp` includes `<cstdint>` for the `uintptr_t` it
+  uses, which libc++ and MSVC reach through other headers and GCC's libstdc++ does not (Agent
+  Notes builds this crate on Linux). The [portability ledger](../spec/portability-ledger.csv)
+  records both. `SHA256SUMS` lists every file. The test
   `vendored_sources_match_sha256sums` fails when a file changes, appears or disappears.
   `.gitattributes` keeps the CR LF files as they are.
 - **Build.** `build.rs` compiles every `upstream/*.cpp` with `cc` 1.4.3 as C++20, the archived

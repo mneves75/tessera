@@ -21,17 +21,19 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   (`BoostRegExSearch.cxx`, `UTF8DocumentIterator.{cxx,h}`, `AnsiDocumentIterator.h` and the
   Boost.Regex 1.92 headers they include), `scintilla/src/` (`UniConversion.{cxx,h}`, `Position.h`,
   `Debugging.h`, `SplitVector.h`), `scintilla/include/` (`ScintillaTypes.h`, `BoostRegexSearch.h`) and
-  `scintilla/License.txt`: 73 files, pinned by `SHA256SUMS`. Two targeted patches are carried and
+  `scintilla/License.txt`: 76 files, pinned by `SHA256SUMS`. Two targeted patches are carried and
   recorded in `docs/spec/portability-ledger.csv`: `BoostRegExSearch.cxx` restores `_match = bestMatch`
   before returning from `FindTextBackward` so `format_all` formats the winning backward match, and
   `UniConversion.cxx` bounds-checks `i < wsv.length()` in `UTF8FromUTF16` before reading a trailing
   lone surrogate's pair. The test `upstream_matches_sha256sums` fails when a file changes, appears or
   disappears. `.gitattributes` keeps the CR LF files and BOMs as they are.
-- **Pruning.** Notepad++ ships 180 Boost files. Only the 61 that `clang++ -M` lists for this
-  build are vendored. The closure was computed on macOS with Apple clang, so another compiler or
-  platform may need files that were left out. The 119 omitted files are whole files:
-  `config/compiler/*` except `clang.hpp` and `clang_version.hpp`, `config/platform/*` except
-  `macos.hpp`, `config/stdlib/*` except `libcpp.hpp`, `config/abi/*`, `config/no_tr1/*`, the
+- **Pruning.** Notepad++ ships 180 Boost files. Only the 64 that `-M` lists for this build are
+  vendored: the closure of Apple clang on macOS, plus GCC 16 and clang with libstdc++ on Linux
+  (Agent Notes), which add `compiler/gcc.hpp`, `platform/linux.hpp` and `stdlib/libstdcpp3.hpp`.
+  Another compiler or platform may need files that were left out. The 116 omitted files are whole
+  files: `config/compiler/*` except `clang.hpp`, `clang_version.hpp` and `gcc.hpp`,
+  `config/platform/*` except `macos.hpp` and `linux.hpp`, `config/stdlib/*` except `libcpp.hpp`
+  and `libstdcpp3.hpp`, `config/abi/*`, `config/no_tr1/*`, the
   `config/assert_cxx*.hpp` checks, `config/{abi_prefix, abi_suffix, auto_link, header_deprecated,
   pragma_message, requires_threads, warning_disable}.hpp`, `exception/*` except `exception.hpp`, `regex/icu.hpp`,
   `regex/mfc.hpp`, `regex/concepts.hpp`, `regex/pending/*`, and `regex/v5/{cregex, icu,

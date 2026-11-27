@@ -1,5 +1,5 @@
-//! `upstream/` is Notepad++'s `PowerEditor/src/uchardet` at v8.9.9 with the `nsSMState` correction
-//! recorded in docs/spec/portability-ledger.csv: every file is listed in `SHA256SUMS` and nothing
+//! `upstream/` is Notepad++'s `PowerEditor/src/uchardet` at v8.9.9 with the `nsSMState` and
+//! `<cstdint>` corrections recorded in docs/spec/portability-ledger.csv: every file is listed in `SHA256SUMS` and nothing
 //! else is there.
 
 use std::collections::BTreeMap;
