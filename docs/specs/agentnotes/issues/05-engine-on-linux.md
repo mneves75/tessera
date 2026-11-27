@@ -100,8 +100,9 @@ Fixes are in 30b3d822.
   with its window. This is shared code, also on macOS, pinned by K7.2/N4. The FUSE
   classification and its alternative are in ADR 0018, item 7.
 - F6 (Medium): the writable-folder check `faccessat(folder, name, W_OK, 0)` follows a link at
-  the name. It predates the Linux work and is the same on macOS; it decides only which refusal
-  message is shown, not where bytes go. Outside U5.
+  the name. It predates the Linux work and is the same on macOS. A link swapped in at the name
+  can make a read-only file pass that check (or a writable one fail it); the bytes still go
+  through the bound swap, which checks the opened file's identity. Outside U5.
 - F2: on SMB/CIFS the server applies its own inherited ACL to the renamed file; the original's
   is not kept.
 - F4: on SMB/CIFS the Linux client may unlink the destination and retry the rename. If the retry
