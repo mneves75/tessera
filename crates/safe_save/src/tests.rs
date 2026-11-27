@@ -321,8 +321,9 @@ mod posix_acl {
             Err(libc::ENODATA) => return 0,
             value => value.unwrap_or_else(|code| panic!("getxattr: {}", strerror(code))),
         };
-        value[4..]
-            .chunks_exact(8)
+        let (entries, _) = value[4..].as_chunks::<8>();
+        entries
+            .iter()
             .filter(|entry| matches!(u16::from_le_bytes([entry[0], entry[1]]), USER | GROUP))
             .count()
     }
