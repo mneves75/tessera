@@ -1510,6 +1510,62 @@ fn an_acl_put_on_the_original_while_staging_refuses_the_save() {
     assert_eq!(read(&document), "private\n");
 }
 
+/// A regular file's `stat` with `mode`'s permission bits, owned by this process.
+#[cfg(target_os = "linux")]
+fn stat_with(mode: u32) -> libc::stat {
+    // SAFETY: `libc::stat` is plain data; all-zero is a valid value.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    stat.st_mode = libc::S_IFREG | mode;
+    // SAFETY: neither call takes a pointer or can fail.
+    (stat.st_uid, stat.st_gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    stat
+}
+
+/// F1, Sol's U5 third pass: the mode is read while the source is `0640` with no ACL, the ACL while
+/// it is `0600` with `nobody` masked out. Publishing that pair runs `fchmod(0640)` over the mask
+/// and lets `nobody` read; the pair is refused because the ACL's bits are not the mode's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mode_and_acl_from_two_moments_do_not_agree() {
+    let acl = posix_acl::masked_read();
+    let mode = stat_with(0o640);
+
+    assert!(!sys::agrees(&mode, Some(&acl), &mode, Some(&acl)));
+}
+
+/// The same ACL with the mode the kernel keeps beside it still agrees: a stable source is never
+/// refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_acl_agrees_with_the_mode_it_was_stored_with() {
+    for (acl, mode) in [
+        (posix_acl::masked_read(), 0o600),
+        (posix_acl::group_kept_out(), 0o640),
+        (posix_acl::read(), 0o644),
+        (posix_acl::nobody_denied(), 0o644),
+        (posix_acl::inherited_read(), 0o755),
+    ] {
+        let stat = stat_with(mode);
+        assert!(sys::agrees(&stat, Some(&acl), &stat, Some(&acl)), "{mode:o}");
+    }
+    let stat = stat_with(0o640);
+    assert!(sys::agrees(&stat, None, &stat, None));
+}
+
+/// An ACL value that is not a version 2 list of whole entries is refused, not trusted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_malformed_acl_does_not_agree() {
+    let stat = stat_with(0o600);
+    let mut truncated = posix_acl::masked_read();
+    truncated.pop();
+    let mut version = posix_acl::masked_read();
+    version[0] = 3;
+    for acl in [truncated, version, Vec::new()] {
+        assert!(!sys::agrees(&stat, Some(&acl), &stat, Some(&acl)), "{acl:?}");
+    }
+}
+
 /// An ACL removed from the original while the save stages, its mode narrowed first (Sol, U5
 /// second pass, 1). The mode read before staging gives the owning group the read the ACL kept from
 /// it, so the save is refused rather than publish a pair the file never held.

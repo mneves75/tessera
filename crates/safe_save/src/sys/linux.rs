@@ -305,10 +305,22 @@ pub(crate) fn still_holds(
     copied: &CopiedAcl,
 ) -> Result<bool, c_int> {
     let now = fstat(source)?;
-    Ok((now.st_mode ^ used.st_mode) & 0o7777 == 0
+    let acl = access_acl(source)?;
+    Ok(agrees(&now, acl.as_deref(), used, copied.0.as_deref()))
+}
+
+/// [`still_holds`]'s test, on what it read: `now` and `now_acl` from the source, `used` and
+/// `copied` from staging.
+pub(crate) fn agrees(
+    now: &libc::stat,
+    now_acl: Option<&[u8]>,
+    used: &libc::stat,
+    copied: Option<&[u8]>,
+) -> bool {
+    (now.st_mode ^ used.st_mode) & 0o7777 == 0
         && now.st_uid == used.st_uid
         && now.st_gid == used.st_gid
-        && access_acl(source)? == copied.0)
+        && now_acl == copied
 }
 
 /// Drops every ACL entry `descriptor` inherited or was given, through `set_acl` (the real one is
