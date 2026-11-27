@@ -284,6 +284,14 @@ Accepted by the owner on 2026-11-18 (Codex review of d82a7e1..97c9b96):
    ownership) publishes with a checked `renameat`: an entry another program puts at
    the name between that check and the rename is replaced. The Trash, its rollback
    and restore have no such fallback: without `RENAME_EXCL` they refuse.
+   On Linux (Agent Notes, 2026-11-27), FAT, exFAT, NTFS, FUSE and SMB/CIFS volumes count as
+   ignoring ownership and take this path, so on them the exchange and `RENAME_EXCL` are never
+   tried. FUSE is in the list because its server, not the kernel, decides who may open a file,
+   unless the mount sets `default_permissions`. The strongest alternative, rejected for now: read
+   `default_permissions` and `allow_other` from `/proc/self/mountinfo` and treat a FUSE volume
+   with both as owned, or keep trying `RENAME_EXCL` on these volumes. Revisit if the vault's sync
+   folder is a FUSE or SMB mount (rclone, sshfs, a NAS share), where this becomes every save's
+   path (issue 05, Sol U5 F3).
 
 Recorded under the owner's 2026-11-19 rule, "one more Codex pass, then any further P1 in
 these classes is a limit" (Codex review of de75af6..75d5330). Raw mutations reach only the
