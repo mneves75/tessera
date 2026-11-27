@@ -4,6 +4,8 @@
 //! are `npp_core::api`'s; this puts them in Zed's completion menu and in a block below the
 //! caret's row (ADR 0017).
 
+mod indentation;
+
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use editor::{
@@ -253,13 +255,26 @@ pub fn init(cx: &mut App) {
         }
         editor.set_completion_provider(Some(Rc::new(Provider)));
         crate::edit_keys::guard(editor, cx.entity().downgrade());
+        let newline_editor = cx.entity().downgrade();
+        editor
+            .register_action(move |_: &editor::actions::Newline, window, cx| {
+                if let Some(editor) = newline_editor.upgrade()
+                    && editor.update(cx, |editor, cx| indentation::newline(editor, window, cx))
+                {
+                    return;
+                }
+                cx.propagate();
+            })
+            .detach();
         if let Some(window) = window {
-            // Auto-insert runs before the call tip, as `SCN_CHARADDED` orders them
-            // (`NppNotification.cpp:216-219`).
+            // SCN_CHARADDED indents before auto-insert and completion (NppNotification.cpp:202-221).
             cx.subscribe_in(&cx.entity(), window, |editor, _, event, window, cx| {
                 if let EditorEvent::InputHandled { text, .. } = event
                     && let Some(ch) = text.chars().last()
                 {
+                    if text.len() == 1 && matches!(ch, '{' | '}') {
+                        indentation::brace(editor, ch, window, cx);
+                    }
                     auto_insert(editor, ch, window, cx);
                 }
             })
@@ -594,7 +609,9 @@ fn list_key(editor: &WeakEntity<Editor>, enter: bool, window: &mut Window, cx: &
     editor.update(cx, |editor, cx| {
         editor.dismiss_menus_and_popups(false, window, cx);
         if enter {
-            editor.newline(&editor::actions::Newline, window, cx);
+            if !indentation::newline(editor, window, cx) {
+                editor.newline(&editor::actions::Newline, window, cx);
+            }
         } else {
             editor.tab(&editor::actions::Tab, window, cx);
         }

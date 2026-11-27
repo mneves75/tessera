@@ -1399,6 +1399,77 @@ config.xml's `insertDateTime customizedFormat` (default `yyyy-MM-dd HH:mm:ss`,
 - The names (months, days, AM/PM, era) are `NSDateFormatter`'s in the user's region format, the
   locale Windows' `LOCALE_NAME_USER_DEFAULT` stands for.
 
+## Maintain Indent (EDIT-INDENT-1)
+
+The source is Notepad++ v8.9.9, `PowerEditor/src/Notepad_plus.cpp:3782-4082`. Tessera uses
+Zed's `None` for `MaintainIndent="0"` and keeps `PreserveIndent` for `"1"`. With `"2"`,
+Zed's setting is `None` and Tessera performs the advanced rules after insertion, before matched
+pairs and completion. Macro recording and playback skip native indentation
+(`PowerEditor/src/NppNotification.cpp:202-221`).
+
+- **Enter** (`Notepad_plus.cpp:3837-3883,3893-3908,4024-4037,4061-4078`). LF ends
+  the notification sequence in LF and CRLF documents, and CR does so in CR documents.
+  Scintilla inserts all line ends before sending any `SCN_CHARADDED` notifications
+  (`scintilla/src/Editor.cxx:2565-2570,3326-3362`). Exactly one notification per inserted
+  line end triggers indentation (`NppNotification.cpp:202-210`). Tessera runs that pass once
+  per inserted LF in Zed's buffer. Each pass reads the current main caret, surrounding bytes
+  and previous-line indentation after the preceding pass's edits and caret moves
+  (`Notepad_plus.cpp:3840-3849,3895-3927`, `ScintillaEditView.cpp:3482-3580`).
+  A previous line with zero text bytes ends the operation before the backward search for the
+  previous nonempty line. Its line length excludes the EOL
+  (`ScintillaComponent/ScintillaEditView.h:553-555`), and whitespace counts as text.
+  For languages outside the C-like group and Python, including UDLs, or if the document
+  language is unavailable, copy the previous line's indentation when it is positive.
+  Tessera has no external lexers (`Notepad_plus.cpp:3851-3860`).
+- **C-like Enter** (`Notepad_plus.cpp:3888-3951`). The group is C, C++, Java, C#,
+  Objective-C, PHP, embedded JS, JavaScript, JSP, CSS, Perl, Rust, PowerShell, JSON, JSON5,
+  TypeScript, Go and Swift. Read the byte before the typed EOL and the byte at the caret,
+  with zero outside the document. After `{`, add a tab width. If `}` is next, insert
+  another EOL at the main caret. `SCI_INSERTTEXT` leaves just that caret before the inserted
+  EOL, so the two following indentation calls address the closing line first, then the inner
+  line by number (`Notepad_plus.cpp:3914-3927`, `scintilla/src/Editor.cxx:709-716,6709-6722`).
+  If `{` is next, copy the previous indent. Perl, Rust, PowerShell, JSON and JSON5 copy it in the remaining
+  cases. The other languages add a tab width after a condition line or subtract a tab width
+  when the line before the previous one is a condition and the previous indent is positive.
+  Otherwise they copy a positive indent. A condition is the first Boost match of
+  `((else[ \t]+)?if|for|while)[ \t]*[(].*[)][ \t]*|else[ \t]*` ending at the line end
+  (`Notepad_plus.cpp:3782-3803`).
+- **Typed C-like braces** (`Notepad_plus.cpp:3953-4015`). For `{`, scan from caret minus two
+  back to the line start, excluding document byte zero. A byte other than space or tab leaves
+  the line alone. Otherwise copy the previous nonempty line's indentation, or zero, adding a
+  tab width if its first `[ \t]*\{.*` match ends at the line end. For `}`, scan backward
+  byte-wise before the typed brace and balance nested braces without consulting style. Align
+  with the opener only if it is on a different line. Equal scan endpoints have no match
+  (`Notepad_plus.cpp:3805-3832`).
+- **Python Enter** (`Notepad_plus.cpp:4024-4060`). Add a tab width if the first
+  `:[ \t]*(#|$)` match begins at a byte with Lexilla style `SCE_P_OPERATOR`. Style through
+  that byte before reading it. Otherwise copy a positive indent. All three expressions use
+  Notepad++'s Boost search with `SCFIND_REGEXP | SCFIND_POSIX`.
+- **Columns and caret** (`Notepad_plus.cpp:3844,3925-3927,3944-3949,3991,4015,4051-4057`).
+  Tessera applies the rules at the main caret. Tabs advance to the next stop, indent size
+  equals tab width, and a negative result clamps to zero. Write tabs and remaining spaces or
+  only spaces according to the language's `langs.xml` tab settings or the global defaults.
+  Equal column counts retain their existing bytes. Selection endpoints at or past the old
+  indent boundary move by the byte delta. When indentation shrinks, endpoints inside the
+  removed portion clamp to the new boundary (`ScintillaEditView.cpp:3482-3578,4436-4451`,
+  `scintilla/src/Document.cxx:1786-1817`).
+- **Multiple selections** (`ScintillaEditView.cpp:3529-3578`). Each indentation call with
+  several selections uses the same computed column count. It ignores the requested line number
+  and visits selections in index order, reading each range after the preceding edits. It
+  indents the line containing the range's start, adjusts that range's saved endpoints, then
+  sets its start and end in that order. The other ranges move with the document edits
+  (`scintilla/src/Editor.cxx:2849-2855,6191-6197`,
+  `scintilla/src/Selection.cxx:54-82,135-143,181-206`).
+- **Undo** (`Notepad_plus.cpp:3924-3927,3991,4015,4053-4057`). Scintilla gives each changed
+  indentation its own undo group. For Enter at an empty single caret, a second EOL coalesces
+  with the typed EOL, so Undo removes the inner indent first, then any changed closing-line
+  indent, then the EOLs. For Enter replacing a selection or at multiple carets, one group
+  spans all line-end insertions and their notification passes, including both indentation
+  calls after a brace split. A multi-selection indentation call also groups all of its own
+  edits. Typed braces leave
+  their own insertion in the preceding undo step (`scintilla/src/Editor.cxx:2092-2177,3326-3365,6709-6722`,
+  `scintilla/src/Document.cxx:1806-1817`, `scintilla/src/UndoHistory.cxx:253-351`).
+
 ## Auto-completion and call tips (EDIT-AC-1, M4)
 
 `npp_core::api` reads `autoCompletion/<language>.xml` and builds the completion list and the call

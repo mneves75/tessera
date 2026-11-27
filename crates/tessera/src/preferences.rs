@@ -328,22 +328,33 @@ fn field<'a>(config: &'a Config, entry: &str, attr: Option<&str>) -> &'a str {
     config.value(entry, attr).unwrap_or_default()
 }
 
+pub(crate) fn tab_settings(config: &Config, tab: Option<TabSettings>) -> npp_core::indent::Tabs {
+    if let Some(tab) = tab
+        && let Some(width) = NonZeroU32::new(u32::from(tab.size))
+    {
+        return npp_core::indent::Tabs {
+            width,
+            hard: !tab.replace_by_spaces,
+        };
+    }
+    let width = field(config, "TabSetting", Some("size"))
+        .parse::<u32>()
+        .ok()
+        .and_then(NonZeroU32::new)
+        .unwrap_or(NonZeroU32::new(4).expect("4"));
+    let hard = field(config, "TabSetting", Some("replaceBySpace")) != "yes";
+    npp_core::indent::Tabs { width, hard }
+}
+
 /// CFG-APPLY-1, the mapping in `docs/spec/02-formats/config.md`: each honored field to the Zed
 /// setting with that knob. Every Zed language Tessera maps a Notepad++ language to gets the
 /// values too, so Zed's own per-language defaults (Go's hard tabs) never stand in for Notepad++'s
 /// global ones; a `langs.xml` `tabSettings` there wins, as `setTabSettings` does
 /// (`ScintillaEditView.cpp:4436-4451`).
 fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::SettingsContent) {
-    let size = field(config, "TabSetting", Some("size"))
-        .parse::<u32>()
-        .ok()
-        .and_then(NonZeroU32::new)
-        .unwrap_or(NonZeroU32::new(4).expect("4"));
-    let replace = field(config, "TabSetting", Some("replaceBySpace")) == "yes";
     // `Notepad_plus.cpp:3837-3886`: 0 none, 1 basic, 2 advanced.
     let indent = match field(config, "MaintainIndent", None) {
-        "0" => settings::AutoIndentMode::None,
-        "2" => settings::AutoIndentMode::SyntaxAware,
+        "0" | "2" => settings::AutoIndentMode::None,
         _ => settings::AutoIndentMode::PreserveIndent,
     };
     // `Notepad_plus.cpp:394-395`.
@@ -376,14 +387,9 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     let columns = edge_columns(config);
     let lines = !columns.is_empty() && !edge_background(config);
     let fill = |language: &mut settings::LanguageSettingsContent, tab: Option<TabSettings>| {
-        let (size, replace) = tab.map_or((size, replace), |tab| {
-            (
-                NonZeroU32::new(u32::from(tab.size)).unwrap_or(size),
-                tab.replace_by_spaces,
-            )
-        });
-        language.tab_size = Some(size);
-        language.hard_tabs = Some(!replace);
+        let tabs = tab_settings(config, tab);
+        language.tab_size = Some(tabs.width);
+        language.hard_tabs = Some(tabs.hard);
         language.auto_indent = Some(indent);
         language.soft_wrap = Some(wrap);
         language.soft_wrap_indent = Some(wrap_indent);
@@ -1036,10 +1042,7 @@ mod tests {
         let defaults = &content.project.all_languages.defaults;
         assert_eq!(defaults.tab_size, NonZeroU32::new(3));
         assert_eq!(defaults.hard_tabs, Some(false));
-        assert_eq!(
-            defaults.auto_indent,
-            Some(settings::AutoIndentMode::SyntaxAware)
-        );
+        assert_eq!(defaults.auto_indent, Some(settings::AutoIndentMode::None));
         assert_eq!(defaults.soft_wrap, Some(settings::SoftWrap::EditorWidth));
         assert_eq!(
             defaults.show_whitespaces,

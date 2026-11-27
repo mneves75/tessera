@@ -58,8 +58,8 @@ rounds, each binary on its own seeded data folder), so drift hits every binary a
    family and never needs the catalog. `sample` put about 63 % of `did_finish_launching` there.
 2. **Zed's tree-sitter parse dominates large files.** About 17 s of CPU and 2.3 GB of footprint for
    the 50 MiB C file come from the C grammar parsing the whole buffer (`ts_parser_parse`,
-   `ts_subtree_*`). ADR 0017 keeps Zed's grammars for "brackets, indentation and outline", but in
-   practice:
+   `ts_subtree_*`). The baseline kept Zed's grammars for
+   "brackets, indentation and outline" (ADR 0017). In that build:
    - Zed's bracket highlight is patched off, and Tessera's auto-insert replaces Zed's autoclose.
    - Zed folds by indentation, not by syntax (`display_map.rs` `crease_for_buffer_row`).
    - The Function List is Notepad++'s own.
@@ -78,8 +78,9 @@ rounds, each binary on its own seeded data folder), so drift hits every binary a
 | --- | --- | --- |
 | P1 | `npp_core::theme::resolve_font` takes the catalog lazily; a family match never builds it | kept |
 | P1b | `themes::installed_families`: CoreText's family list plus Zed's embedded fonts, once per process, for every Tessera family lookup | kept |
-| P2 | Zed's grammars out (`languages` without `load-grammars`); Notepad++'s `maintainIndentation` ported natively (`issues/01-native-maintain-indent.md`) | open |
+| P2 | Zed's grammars out (`languages` without `load-grammars`); Notepad++'s `maintainIndentation` ported natively (EDIT-INDENT-1, `docs/spec/03-editing.md`) | kept |
 | P3 | Release binary stripped (`strip = "symbols"`), symbols kept in a packed dSYM beside it in the build folder | kept |
+| P4 | Smart highlighting returns before building the whole-document search engine when the main selection is empty | kept |
 
 Interleaved, 10 rounds, median [min-max]:
 
@@ -106,9 +107,37 @@ P2 and P3 measured together (grammars off, stripped) against P1b, interleaved, m
 | source | window ms | 493 (374-584) | 505 (427-673), unchanged |
 
 3 rounds for large, 5 for source. The binary is 167.2 MiB at P1b, 128.2 MiB stripped, 117.2 MiB
-stripped without grammars (gzip 55.4, 49.7 and 48.4 MiB). The dSYM's UUID matches the binary and
-`atos` symbolicates through it.
+stripped without grammars (gzip 55.4, 49.7 and 48.4 MiB). In this measurement, disabling grammars
+reduced the stripped binary by 11.0 MiB (8.6%). The dSYM's UUID matches the binary and `atos`
+symbolicates through it.
 
-At large, P1b idles at 0.4 ms/s and 1.7 wakeups/s against 1.1 ms/s and 3.3/s everywhere else: some
-state halves idle cost, a lead for idle work. The harness measures open and idle only; editing and
-scrolling latency on a large file is not measured yet.
+The P2 release build with native indentation is 122,879,248 bytes (117.19 MiB), up 33,136 bytes
+from the existing grammars-off build in the same target directory.
+
+P2 (native indentation, smart-highlight guard) against P2+P3, interleaved, 5 rounds, median
+[min-max]. The machine was at load average 47 from other work, so the absolute figures are about
+five times the quiet figures above; both binaries saw the same load:
+
+| Scenario | Metric | P2+P3 | P2 |
+| --- | --- | --- | --- |
+| large (50 MiB C) | CPU to idle ms | 4087 (4029-4244) | 4027 (3954-4206) |
+| large | peak footprint MB | 617.6 | 609.5 |
+| large | footprint MB | 530.3 | 518.9 |
+| large.java (50 MiB) | CPU to idle ms | 4158 (4011-7046) | 4050 (3933-4300) |
+| large.java | peak footprint MB | 609.2 | 608.2 |
+| source | CPU to idle ms | 578.5 (508-797) | 577.0 (533-772) |
+| source | peak footprint MB | 184.4 | 186.2 |
+
+P2 is neutral within noise: the native indentation runs only on Enter and typed braces, and the
+guard saves about 10 MB of the 50 MiB file's steady footprint.
+
+## Conclusions on the remaining leads
+
+- **Large-file memory (about 520 MB for 50 MiB).** About 290 MB is live heap. Lexilla's document
+  (`highlight.rs` `Lexed::new`) holds the text and one style byte per character, plus line starts:
+  about 116 MB, which is Scintilla's own layout in Notepad++. Zed's rope holds the buffer once
+  more. The rest is freed blocks the system allocator retains. Kept: sharing one text store
+  between Zed and Lexilla means a C++ document over Zed's rope, a large change for one scenario.
+- **Idle cost (about 1.1 ms/s, 3 wakeups/s).** The wakeups are the caret blink redrawing the
+  window. The blink is Notepad++'s (`Caret blinkRate`, `preferences.rs`), so it stays.
+- **Not measured:** typing and scrolling latency on a large file.

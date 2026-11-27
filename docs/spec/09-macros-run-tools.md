@@ -22,7 +22,8 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   (`shortcut.cpp:925-1057`): the six text messages need type 1, the rest need type 0. Any other
   message, or the right message with the wrong type, is skipped at playback (1069-1070).
 - After a text-changing message, playback sends `SCN_CHARADDED` with the first byte of `sParam`
-  (1092-1106), so auto-indent and auto-completion react as when typing.
+  (`shortcut.cpp:1092-1106`). The Notepad++ notification handler skips its indentation and
+  completion work during recording and playback (`NppNotification.cpp:202-221`).
 - Scintilla reports 111 messages while recording (`scintilla/src/Editor.cxx:2997-3129`);
   `isMacroable` accepts 110. `SCI_LINEINDENT`, `SCI_LINEDEDENT`, `SCI_LINEREVERSE` and
   `SCI_CUTALLOWLINE` are recorded and skipped at playback; `SCI_SETCARETLINEBACKALPHA` and
@@ -285,7 +286,7 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
   - approx, with a fixture beside Notepad++'s expected result:
     - `SCI_REPLACESEL` plays as typed input, as Notepad++ follows a text step with `SCN_CHARADDED`
       (`shortcut.cpp:1092-1106`). Zed's bracket wrapping is off (EDIT-PAIR-1), so "(" over "x"
-      gives "(" as in Scintilla, and auto-insert waits while a macro plays
+      gives "(" as in Scintilla. Auto-insert and advanced indentation wait while a macro plays
       (`typed_text_matches_replacesel`, `auto_insert_follows_config_xml`).
 - **Tessera refuses some of its own recordings.** A recording holding a `none` message
   is refused whole. Tab, Backtab, the arrow and page keys and the wrap forms of Home and End

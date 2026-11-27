@@ -181,7 +181,7 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
 | `TabSetting size` | `tab_size` | `ScintillaEditView.cpp:4446-4449` |
 | `TabSetting replaceBySpace` | `hard_tabs`, its opposite | `ScintillaEditView.cpp:4448` |
 | langs.xml `tabSettings` | `languages.<Zed name>.tab_size` and `hard_tabs` | `ScintillaEditView.cpp:4438-4442` |
-| `MaintainIndent` | `auto_indent`: 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` | `Notepad_plus.cpp:3837-3886` |
+| `MaintainIndent` | `auto_indent`: 0 `none`, 1 `preserve_indent`, 2 `none` plus [Tessera advanced indentation](../03-editing.md#maintain-indent-edit-indent-1) | `Notepad_plus.cpp:3837-4082` |
 | `ScintillaPrimaryView Wrap` | `soft_wrap`: `editor_width` or `none` | `Notepad_plus.cpp:394-395` |
 | `ScintillaPrimaryView lineNumberMargin` | `gutter.line_numbers` | `Notepad_plus.cpp:354-355` |
 | `Caret width` | `cursor_shape`: 0–3 `bar`, 4 and 5 `block`; Zed's bar is 2 px at every width, 0 included, and its block is Block After's | `NppBigSwitch.cpp:1981-2000` |
@@ -260,7 +260,7 @@ field changes in Tessera.
 | Auto-detection | (text) | one of `yesOld` `autoOld` `Update2EndOld` `autoUpdate2EndOld` `yes` `auto` `Update2End` `autoUpdate2End`, else `no` | `yes` | `Parameters.cpp:6170` | `:7860` | applied: window and tab activation check the files it names and ask, reload or go to the end by its value (VIEW-EXT-1, `Parameters.cpp:6169-6196`; `every_auto_detection_value`, `documents::external_change::tests`) |
 | CheckHistoryFiles | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6349` | `:7866` | applied: `yes` drops a recent file that is gone at launch (FILE-RECENT-1, `Notepad_plus.cpp:684-691`) |
 | TrayIcon | (text) | one of `no` `0` `yes` `1` `2` `3`, else `0` | `0` | `Parameters.cpp:6200` | `:7872` | kept, no effect on macOS: no tray (windows-mapping) |
-| MaintainIndent | (text) | one of `yes` `no` `0` `1` `2`, else `1` | `1` | `Parameters.cpp:6242` | `:7880` | applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` (`Notepad_plus.cpp:3837-3886`) |
+| MaintainIndent | (text) | one of `yes` `no` `0` `1` `2`, else `1` | `1` | `Parameters.cpp:6242` | `:7880` | applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `none` plus [Tessera advanced indentation](../03-editing.md#maintain-indent-edit-indent-1) (`Notepad_plus.cpp:3837-4082`) |
 | TagsMatchHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | applied: the tag at the caret and its match light in XML, HTML, PHP, ASP and JSP, and with `TagAttrHighLight` its attributes (EDIT-TAG-1, `matching::tests::the_tag_at_the_caret_lights_with_its_match`) |
 | TagsMatchHighLight | `TagAttrHighLight` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | applied: the tag at the caret and its match light in XML, HTML, PHP, ASP and JSP, and with `TagAttrHighLight` its attributes (EDIT-TAG-1, `matching::tests::the_tag_at_the_caret_lights_with_its_match`) |
 | TagsMatchHighLight | `HighLightNonHtmlZone` | `yes`/`no`, else no | `no` | `Parameters.cpp:6290` | `:7886` | kept, no effect in Notepad++ either: 8.9.9 reads and writes it (`Parameters.cpp:6297`, `:7888`) and nothing uses it |

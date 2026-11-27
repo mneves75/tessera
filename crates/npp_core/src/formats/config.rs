@@ -1964,7 +1964,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "MaintainIndent",
-        "applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` (`Notepad_plus.cpp:3837-3886`)",
+        "applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `none` plus [Tessera advanced indentation](../03-editing.md#maintain-indent-edit-indent-1) (`Notepad_plus.cpp:3837-4082`)",
     ),
     (
         "TagsMatchHighLight",

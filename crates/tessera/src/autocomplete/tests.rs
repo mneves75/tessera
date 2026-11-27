@@ -685,3 +685,295 @@ async fn a_large_document_completes_nothing_while_typing(cx: &mut TestAppContext
 fn listed_in(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
     editor.read_with(cx, |editor, _| words(editor))
 }
+
+fn advanced_indent(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.bind_keys([
+            KeyBinding::new("enter", editor::actions::Newline, Some("Editor")),
+            KeyBinding::new("cmd-z", editor::actions::Undo, Some("Editor")),
+            KeyBinding::new("backspace", editor::actions::Backspace, Some("Editor")),
+        ]);
+        assert!(cx.global_mut::<crate::preferences::Preferences>().change(
+            "MaintainIndent",
+            None,
+            "2"
+        ));
+        crate::preferences::apply(cx);
+    });
+}
+
+#[gpui::test]
+async fn advanced_c_indent_edits_caret_and_undo(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "\t{\n      ", cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+    cx.simulate_input("}");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "\t{\n\t}|");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{\n      }|");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{\n      |");
+
+    cx.simulate_input("{");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "\t{\n\t\t{|");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{\n      {|");
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(2)..MultiBufferOffset(2)]);
+            });
+        });
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "\t{\n\t\t|\n      {");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{\n|\n      {");
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let first = MultiBufferOffset(2);
+            let newest = MultiBufferOffset(editor.text(cx).len());
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([first..first, newest..newest]);
+            });
+        });
+    });
+    cx.simulate_keystrokes("enter");
+    // The first notification adds four columns after the brace. The moved caret
+    // makes the second read indentation bytes, so it copies the six prior columns.
+    assert_eq!(with_caret(&editor, cx), "\t{\n\t  \n\n      {\n\t  |");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{\n\n      {|");
+}
+
+#[gpui::test]
+async fn advanced_c_multi_caret_indent_uses_main_line_and_undo_group(cx: &mut TestAppContext) {
+    let original = "    if (a)\nif (a)";
+    let (_folder, window, _, editor) = editing("x.c", original, cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                // Make the upper caret main. Its previous line has four extra columns.
+                s.select_ranges([17, 10].map(|at| MultiBufferOffset(at)..MultiBufferOffset(at)));
+            });
+        });
+    });
+    let state = |cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let carets = editor
+                .selections
+                .all::<MultiBufferOffset>(&display)
+                .into_iter()
+                .map(|selection| (selection.start.0, selection.end.0))
+                .collect::<Vec<_>>();
+            (editor.text(cx), carets, caret(editor, cx))
+        })
+    };
+
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        state(cx),
+        (
+            "    if (a)\n\t\t\nif (a)\n\t\t".into(),
+            vec![(13, 13), (23, 23)],
+            13
+        )
+    );
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), (original.into(), vec![(10, 10), (17, 17)], 10));
+}
+
+#[gpui::test]
+async fn advanced_python_indent_styles_before_paint_and_skips_macros(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.py", "if x", cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_input(":");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "if x:\n    |");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "if x:\n|");
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(5)..MultiBufferOffset(5)]);
+            });
+        });
+    });
+    // Both forms playback accepts: SCI_NEWLINE and the recorded SCI_REPLACESEL.
+    let playing = cx.update(|_, cx| super::PlayingMacro::start(cx));
+    for action in [
+        Box::new(editor::actions::Newline) as Box<dyn gpui::Action>,
+        Box::new(editor::actions::HandleInput("\n".into())),
+    ] {
+        cx.update(|window, cx| {
+            editor
+                .read(cx)
+                .focus_handle(cx)
+                .dispatch_action(action.as_ref(), window, cx);
+        });
+    }
+    assert_eq!(with_caret(&editor, cx), "if x:\n\n|\n");
+    drop(playing);
+}
+
+#[gpui::test]
+async fn advanced_c_brace_pair_undo_follows_selection_group(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "\t{x}", cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let select = |cx: &mut VisualTestContext, start, end| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(start)..MultiBufferOffset(end)]);
+                });
+            });
+        });
+    };
+
+    select(cx, 2, 3);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "\t{\n\t\t|\n\t}");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{x|}");
+
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(with_caret(&editor, cx), "\t{|}");
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.finalize_last_transaction(cx)));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "\t{\n\t\t|\n\t}");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{\n|\n\t}");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{\n|\n}");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{|}");
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([0, 2].map(|at| MultiBufferOffset(at)..MultiBufferOffset(at)));
+            });
+        });
+    });
+    cx.simulate_keystrokes("enter");
+    // After the split, the second notification sees one caret, past the inner
+    // indent. It copies the brace line's four columns into the inner line.
+    assert_eq!(with_caret(&editor, cx), "\n\t{\n\t|\n\t}");
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selections.count()),
+        1
+    );
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(with_caret(&editor, cx), "\t{|}");
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selections.count()),
+        2
+    );
+}
+
+fn select_carets(editor: &Entity<Editor>, at: &[usize], cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges(
+                    at.iter()
+                        .map(|&at| MultiBufferOffset(at)..MultiBufferOffset(at)),
+                );
+            });
+        });
+    });
+}
+
+#[gpui::test]
+async fn multi_caret_enter_after_brace_reruns_per_caret(cx: &mut TestAppContext) {
+    // The first pass adds a tab on both caret lines after reading '{'. The second
+    // reads an indent byte, so it copies the previous line's four columns.
+    let (_folder, window, _, editor) = editing("x.c", "\ta{\n\tb{", cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    select_carets(&editor, &[3, 7], cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.text(cx)),
+        "\ta{\n\t\n\tb{\n\t"
+    );
+}
+
+#[gpui::test]
+async fn multi_caret_enter_rereads_reindented_condition(cx: &mut TestAppContext) {
+    // Run 1: line 1 `if (b)` is a condition, 0 + 4 on both lines. Run 2: it now has 4, so 8.
+    let (_folder, window, _, editor) = editing("x.c", "xif (b)y", cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    select_carets(&editor, &[1, 7], cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.text(cx)),
+        "x\n\t\tif (b)\n\t\ty"
+    );
+}
+
+#[gpui::test]
+async fn plain_text_enter_copies_indent_in_advanced_mode(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.txt", "  a", cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "  a\n  |");
+}
+
+#[gpui::test]
+async fn enter_without_document_language_copies_indent_in_advanced_mode(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "  {", cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.update(|_, cx| {
+        let buffer = singleton(editor.read(cx), cx)
+            .expect("singleton")
+            .entity_id();
+        crate::documents::global(cx)
+            .expect("documents")
+            .trashed(buffer);
+        assert!(crate::highlight::document_language(buffer, cx).is_none());
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "  {\n  |");
+}
+
+#[gpui::test]
+async fn crlf_c_condition_enter(cx: &mut TestAppContext) {
+    let (_folder, path) = file("x.c", "\tif (a)\r\n\tb;");
+    let (window, _, editor) = window_with(path, cx).await;
+    cx.run_until_parked();
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    select_carets(&editor, &[7], cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "\tif (a)\n\t\t|\n\tb;");
+    // The line after the condition's body dedents (Notepad_plus.cpp:3944-3947).
+    cx.simulate_input("x;");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "\tif (a)\n\t\tx;\n\t|\n\tb;");
+}
+
+#[gpui::test]
+async fn read_only_enter_changes_nothing(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "\t{", cx).await;
+    advanced_indent(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    editor.update(cx, |editor, _| editor.set_read_only(true));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(with_caret(&editor, cx), "\t{|");
+}
