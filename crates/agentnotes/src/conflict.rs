@@ -115,6 +115,12 @@ fn write_copy(note: &Path, bytes: &[u8]) -> Result<PathBuf, SaveError> {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
         _ => (name.as_str(), String::new()),
     };
+    // The copy is never more readable than the note it comes from.
+    let permissions = match FileBinding::destination(note)? {
+        FileBinding::File { permissions, .. } => Some(permissions),
+        FileBinding::Absent { previous, .. } => previous,
+        FileBinding::Unknown => None,
+    };
     let mut last = None;
     for attempt in 1..=100 {
         let suffix = if attempt == 1 {
@@ -125,11 +131,24 @@ fn write_copy(note: &Path, bytes: &[u8]) -> Result<PathBuf, SaveError> {
         let copy = note.with_file_name(format!("{stem} (conflito{suffix}){extension}"));
         match FileBinding::destination(&copy)? {
             FileBinding::File { .. } => continue,
-            binding => match safe_save::write_atomically(&copy, bytes, &binding) {
-                Ok(_) => return Ok(copy),
-                Err(error @ SaveError::FileChangedOnDisk { .. }) => last = Some(error),
-                Err(error) => return Err(error),
-            },
+            FileBinding::Absent { folder, previous } => {
+                let binding = FileBinding::Absent {
+                    folder,
+                    previous: permissions.clone().or(previous),
+                };
+                match safe_save::write_atomically(&copy, bytes, &binding) {
+                    Ok(_) => return Ok(copy),
+                    Err(error @ SaveError::FileChangedOnDisk { .. }) => last = Some(error),
+                    Err(error) => return Err(error),
+                }
+            }
+            binding @ FileBinding::Unknown => {
+                match safe_save::write_atomically(&copy, bytes, &binding) {
+                    Ok(_) => return Ok(copy),
+                    Err(error @ SaveError::FileChangedOnDisk { .. }) => last = Some(error),
+                    Err(error) => return Err(error),
+                }
+            }
         }
     }
     Err(last.unwrap_or(SaveError::FileChangedOnDisk {
@@ -158,5 +177,17 @@ mod tests {
         assert_eq!(second.file_name(), Some("Ideias (conflito 2).md".as_ref()));
         assert_eq!(std::fs::read(&first).expect("first"), b"um");
         assert_eq!(std::fs::read(&second).expect("second"), b"dois");
+    }
+
+    #[test]
+    fn a_copy_is_no_more_readable_than_its_note() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let note = dir.path().join("Privada.md");
+        std::fs::write(&note, "x").expect("note");
+        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        let copy = write_copy(&note, b"edits").expect("copy");
+        let mode = std::fs::metadata(&copy).expect("copy").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }
