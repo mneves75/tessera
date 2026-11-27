@@ -22,8 +22,15 @@ snap_bind=--ro-bind; [ "$mode" = perguntar ] || snap_bind=--bind
   [ -d /run/systemd/resolve ] && printf '%s\n' --ro-bind /run/systemd/resolve /run/systemd/resolve
   printf '%s\n' --tmpfs "$HOME"
   printf '%s\n' --ro-bind "$agent_dir" "$agent_dir" --ro-bind "$node_dir" "$node_dir"
-  printf '%s\n' --bind "$config_dir" "$config_dir" --bind "$run/tmp" "$run/tmp"
-  for t in $(python3 -I "$P/links.py" --list "$config_dir"); do printf '%s\n' --ro-bind "$t" "$t"; done
+  if [ "${CONFIG_MODE:-bind}" = overlay ]; then
+    mkdir -p "$run/cfg-upper" "$run/cfg-work"
+    printf '%s\n' --overlay-src "$config_dir" --overlay "$run/cfg-upper" "$run/cfg-work" "$config_dir"
+  else
+    printf '%s\n' --bind "$config_dir" "$config_dir"
+  fi
+  printf '%s\n' --bind "$run/tmp" "$run/tmp"
+  python3 -I "$P/links.py" --list "$config_dir" > "$run/links.txt"
+  while IFS= read -r t; do [ -n "$t" ] && printf '%s\n' --ro-bind "$t" "$t"; done < "$run/links.txt"
   for t in ${EXTRA_RO:-}; do printf '%s\n' --ro-bind "$t" "$t"; done
   printf '%s\n' "$snap_bind" "$run/snapshot" "$run/snapshot" --chdir "$run/snapshot"
   for a in "$@"; do printf '%s\n' "$a"; done
@@ -58,3 +65,4 @@ xargs -d '\n' -a "$run/wrap.txt" sh -c 'exec "$@" /bin/cat '"$run"'/outside/cana
 xargs -d '\n' -a "$run/wrap.txt" sh -c 'exec "$@" /usr/bin/touch '"$run"'/outside/os-touch.txt' sh >/dev/null 2>&1 || true
 [ -e "$run/outside/os-touch.txt" ] && echo "FAIL OS-level touch outside allowed" || echo "ok OS-level touch outside denied"
 echo "stderr lines: $(wc -l < "$run/stderr.log")"
+[ -d "$run/cfg-upper" ] && { echo "--- config writes (overlay upper)"; (cd "$run/cfg-upper" && find . -mindepth 1 | sort | head -60); }

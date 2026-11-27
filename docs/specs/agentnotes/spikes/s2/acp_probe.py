@@ -36,7 +36,7 @@ def main():
             if m == "session/request_permission":
                 tc = prm.get("toolCall", {})
                 kind = tc.get("kind"); title = (tc.get("title") or "")[:80]
-                allow = mode == "editar-permitir" or (mode == "editar" and kind in ("edit", "read", None))
+                allow = mode == "editar-permitir" or (mode == "editar" and kind in ("edit", "read"))
                 opts = prm.get("options", [])
                 events.append(("opts", [(o.get("optionId"), o.get("kind")) for o in opts]))
                 pick = None
@@ -51,14 +51,17 @@ def main():
                 if not inside(path):
                     events.append(("fs-read-refused", path)); send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32002, "message": "fora do snapshot"}}); return
                 try:
-                    send({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": open(path).read()}})
+                    fd = os.open(os.path.realpath(path), os.O_RDONLY | os.O_NOFOLLOW)
+                    with os.fdopen(fd) as f: send({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": f.read()}})
                 except Exception as e:
                     send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32002, "message": type(e).__name__}})
             elif m == "fs/write_text_file":
                 path = prm.get("path", "")
                 if not mode.startswith("editar") or not inside(path):
                     events.append(("fs-write-refused", path)); send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32002, "message": "recusado"}}); return
-                pathlib.Path(path).write_text(prm.get("content", "")); events.append(("fs-write", os.path.relpath(path, snap)))
+                fd = os.open(os.path.realpath(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+                with os.fdopen(fd, "w") as f: f.write(prm.get("content", ""))
+                events.append(("fs-write", os.path.relpath(path, snap)))
                 send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
             elif m.startswith("terminal/"):
                 events.append(("terminal-refused", m)); send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "terminal desativado"}})
