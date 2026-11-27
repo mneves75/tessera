@@ -341,16 +341,19 @@ pub(crate) fn set_acl_fd(descriptor: c_int, acl: Acl) -> c_int {
     }
 }
 
-/// Puts `original`'s extended ACL on `staged`. An extended ACL sits beside the mode and carries
-/// no permission bits, so none come back. "No ACL" (ENOENT) and "no ACLs here" (ENOTSUP) leave
-/// the staged file's, already empty, as it is.
-pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<Option<libc::mode_t>, c_int> {
+/// What [`copy_acl`] copied; macOS does not compare it (see [`still_holds`]).
+#[derive(Default)]
+pub(crate) struct CopiedAcl;
+
+/// Puts `original`'s extended ACL on `staged`. "No ACL" (ENOENT) and "no ACLs here" (ENOTSUP)
+/// leave the staged file's, already empty, as it is.
+pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<CopiedAcl, c_int> {
     // SAFETY: `acl_get_fd_np` takes any descriptor and returns an owned ACL or NULL.
     let acl = unsafe { acl_get_fd_np(original, ACL_TYPE_EXTENDED) };
     if acl.is_null() {
         let code = errno();
         return if code == libc::ENOENT || code == libc::ENOTSUP {
-            Ok(None)
+            Ok(CopiedAcl)
         } else {
             Err(code)
         };
@@ -360,7 +363,18 @@ pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<Option<libc::mo
     let code = errno();
     // SAFETY: `acl` was allocated by `acl_get_fd_np` and is freed once.
     unsafe { acl_free(acl) };
-    if result == 0 { Ok(None) } else { Err(code) }
+    if result == 0 { Ok(CopiedAcl) } else { Err(code) }
+}
+
+/// Always true. An extended ACL sits beside the mode and shares no bits with it, but the two are
+/// still read at different times here, and a source changed between them is not caught (issue 05
+/// of the Agent Notes specs records it).
+pub(crate) fn still_holds(
+    _source: c_int,
+    _used: &libc::stat,
+    _copied: &CopiedAcl,
+) -> Result<bool, c_int> {
+    Ok(true)
 }
 
 /// An empty ACL put on `descriptor` through `set_acl` (the real one is [`set_acl_fd`]), which

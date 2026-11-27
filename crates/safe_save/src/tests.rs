@@ -346,6 +346,17 @@ mod posix_acl {
         with_nobody(RW, R, 0)
     }
 
+    /// `nobody` may read through the mask, and the owning group may not: mode 0640.
+    pub(super) fn group_kept_out() -> Vec<u8> {
+        encoded(&[
+            (USER_OBJ, RW, UNDEFINED_ID),
+            (USER, R, NOBODY),
+            (GROUP_OBJ, 0, UNDEFINED_ID),
+            (MASK, R, UNDEFINED_ID),
+            (OTHER, 0, UNDEFINED_ID),
+        ])
+    }
+
     pub(super) fn inherited_read() -> Vec<u8> {
         with_nobody(RWX, RX, RX)
     }
@@ -1458,19 +1469,19 @@ fn k10_the_originals_acl_is_on_the_staged_file_before_its_bytes() {
     assert_eq!(read(&document), "private + edit\n");
 }
 
-/// An ACL put on the original while the save stages (Sol, U5 F1): the ACL's own mask decides the
-/// published mode, not the mode read before it, so the `nobody` entry it masks out stays masked
-/// out.
+/// An ACL put on the original while the save stages (Sol, U5 F1): its mask narrows the group bits
+/// of the mode read before it, and that older mode would unmask the `nobody` entry. The save is
+/// refused, and the file stays as the change left it.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_acl_put_on_the_original_while_staging_keeps_its_own_mask() {
+fn an_acl_put_on_the_original_while_staging_refuses_the_save() {
     let directory = temp();
     let document = write(directory.path(), "doc.txt", "private\n");
     chmod(&document, 0o640);
     let binding = load(&document);
     let mut supported = true;
 
-    save_hooked(&document, "private + edit\n", &binding, &mut |step| {
+    let result = save_hooked(&document, "private + edit\n", &binding, &mut |step| {
         if step == Step::StagedFileCreated {
             match set_xattr(&document, posix_acl::ACCESS, &posix_acl::masked_read()) {
                 Ok(()) => {}
@@ -1479,19 +1490,65 @@ fn an_acl_put_on_the_original_while_staging_keeps_its_own_mask() {
             }
         }
         Ok(())
-    })
-    .expect("save");
+    });
     if !supported {
         eprintln!("Skipped: the volume has no ACLs (ENOTSUP)");
         return;
     }
 
+    assert_eq!(
+        result,
+        Err(SaveError::FileModifiedOnDisk {
+            path: document.clone(),
+        })
+    );
     assert_eq!(mode_of(&document), 0o600);
     assert_eq!(
         posix_acl::named(&document, posix_acl::ACCESS),
         [posix_acl::nobody(posix_acl::R)]
     );
-    assert_eq!(read(&document), "private + edit\n");
+    assert_eq!(read(&document), "private\n");
+}
+
+/// An ACL removed from the original while the save stages, its mode narrowed first (Sol, U5
+/// second pass, 1). The mode read before staging gives the owning group the read the ACL kept from
+/// it, so the save is refused rather than publish a pair the file never held.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_acl_removed_from_the_original_while_staging_refuses_the_save() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "private\n");
+    match set_xattr(&document, posix_acl::ACCESS, &posix_acl::group_kept_out()) {
+        Ok(()) => {}
+        Err(libc::ENOTSUP) => {
+            eprintln!("Skipped: the volume has no ACLs (ENOTSUP)");
+            return;
+        }
+        Err(code) => panic!("setxattr: {}", strerror(code)),
+    }
+    assert_eq!(mode_of(&document), 0o640, "the mask is the group bits");
+    let binding = load(&document);
+
+    let result = save_hooked(&document, "private + edit\n", &binding, &mut |step| {
+        if step == Step::StagedFileCreated {
+            chmod(&document, 0o600);
+            let path = c(&document);
+            // SAFETY: the path and the name are NUL-terminated.
+            let removed = unsafe { libc::removexattr(path.as_ptr(), posix_acl::ACCESS.as_ptr()) };
+            assert_eq!(removed, 0, "removexattr: {}", strerror(errno()));
+        }
+        Ok(())
+    });
+
+    assert_eq!(
+        result,
+        Err(SaveError::FileModifiedOnDisk {
+            path: document.clone(),
+        })
+    );
+    assert_eq!(mode_of(&document), 0o600);
+    assert!(posix_acl::named(&document, posix_acl::ACCESS).is_empty());
+    assert_eq!(read(&document), "private\n");
 }
 
 /// A new file in a folder that hands its group down (setgid) takes that group, as a plain create
@@ -1502,13 +1559,13 @@ fn an_acl_put_on_the_original_while_staging_keeps_its_own_mask() {
 fn a_new_file_in_a_setgid_folder_takes_the_folders_group() {
     // SAFETY: `getegid` takes no arguments and cannot fail.
     let primary = unsafe { libc::getegid() };
-    let mut groups = [0; 64];
-    // SAFETY: `groups` is writable for the 64 entries passed.
-    let count = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
-    let listed = groups
-        .get(..usize::try_from(count).unwrap_or(0))
-        .unwrap_or(&[]);
-    let Some(&team) = listed.iter().find(|group| **group != primary) else {
+    // SAFETY: a size of 0 asks for the count only; nothing is written through the null pointer.
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    let mut groups = vec![0; usize::try_from(count).expect("a group count")];
+    // SAFETY: `groups` is writable for the `count` entries passed.
+    let count = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+    groups.truncate(usize::try_from(count).expect("the groups"));
+    let Some(&team) = groups.iter().find(|group| **group != primary) else {
         eprintln!("Skipped: the user is in no group besides the primary one");
         return;
     };
@@ -1565,6 +1622,49 @@ fn a_copy_carries_its_sources_acl() {
     assert_eq!(read(&target), "private\n");
     assert_eq!(mode_of(&target) & 0o777, 0o644);
     assert_eq!(acl_entry_count(&target), 1, "the copy keeps the deny entry");
+}
+
+/// A copy's source narrowed while the copy stages (Sol, U5 second pass, 2): the ACL read before
+/// the change still lets `nobody` read, the source no longer does, and the copy is refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_whose_source_is_narrowed_while_staging_is_refused() {
+    let directory = temp();
+    let source = write(directory.path(), "doc.txt", "private\n");
+    match set_xattr(&source, posix_acl::ACCESS, &posix_acl::read()) {
+        Ok(()) => {}
+        Err(libc::ENOTSUP) => {
+            eprintln!("Skipped: the volume has no ACLs (ENOTSUP)");
+            return;
+        }
+        Err(code) => panic!("setxattr: {}", strerror(code)),
+    }
+    let target = directory.path().join("doc.txt.bak");
+    let binding = FileBinding::destination(&target).expect("a destination");
+
+    let result = copy_bound_with(
+        &source,
+        &target,
+        &binding,
+        &mut Seams {
+            step: Some(&mut |step| {
+                if step == Step::Staged {
+                    chmod(&source, 0o600);
+                }
+                Ok(())
+            }),
+            ..Seams::default()
+        },
+    );
+
+    assert_eq!(
+        result,
+        Err(SaveError::FileModifiedOnDisk {
+            path: target.clone(),
+        })
+    );
+    assert!(!target.exists(), "no copy is published");
+    assert!(own_entries(directory.path()).is_empty());
 }
 
 // MARK: - K8
