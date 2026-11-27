@@ -205,3 +205,26 @@ The branch keeps aa840bc6. Options for a third attempt are with Marcus:
   residual.
 - (c) Accept it as a residual, given the source changes above. Record it in `docs/SECURITY.md`
   and move on to U7. The macOS analogue stays a residual.
+
+**Third attempt, (b), chosen by Marcus.** e0cd09a9 adds the tests and moves the comparison into
+`sys::agrees`; on it, `a_mode_and_acl_from_two_moments_do_not_agree` and
+`a_malformed_acl_does_not_agree` fail on omarchy (113 passed, 2 failed). ac9e3bec adds the check:
+a copied ACL's owner, group-class and other bits must equal the used mode's. At a67cd213: omarchy
+115 passed, Mac 116 passed; clippy `-D warnings` and `cargo fmt --all --check` clean on both.
+
+**Sol's fourth pass** did not finish: OpenAI's cybersecurity filter cut it off. Before the cut it
+reported two mixed snapshots that still pass. The first one checks out by hand:
+
+- copy_acl reads the source at A (`0600`, no ACL), so nothing is copied;
+- the mode is taken at B (`0640`, owning group `---`, mask `r--`);
+- the verifier reads its mode at B and its ACL at A.
+
+The staged file is `0640` with no ACL, so the owning group can read it, and neither A nor B let
+it. As before, this takes two source changes on the copy path and three on the save path, each
+by the file's owner or root. The second snapshot (bits that match but are not tied to the group)
+was not explained and is unverified.
+
+**Stopped again.** The class survives three fixes. Any check made of separate reads can be
+interleaved. Only a fence that a metadata change always moves, option (a)'s ctime, closes it;
+otherwise accept it as a residual, (c). The branch keeps ac9e3bec, which closes the original pair
+and refused no stable source in the tests.
