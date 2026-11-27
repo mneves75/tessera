@@ -417,7 +417,7 @@ fn changesets_over_the_caps_are_refused() {
     write(&run.snapshot_dir(), "a.md", "AB");
     assert!(matches!(
         run.changeset(),
-        Err(Error::TooLarge { bytes }) if bytes == MAX_CHANGED_BYTES + 3
+        Err(Error::TooLarge { bytes }) if bytes == MAX_CHANGED_BYTES + 1
     ));
 }
 
@@ -551,4 +551,229 @@ fn run_ids_and_vault_overlap_are_checked() {
         ),
         Err(Error::RunExists(_))
     ));
+}
+
+// MARK: - The agent swaps entries in the snapshot while the app works on it.
+
+use crate::changeset::{RACE, Race};
+use safe_save::SaveError;
+
+/// Runs `hook` at each race point of the snapshot code on this test's thread.
+fn on_race(hook: impl FnMut(Race, &Path) + 'static) {
+    RACE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+fn no_race() {
+    RACE.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// Moves the real folder at `path` to `held` and leaves a link to `target` in its place.
+fn swap_for_link(path: &Path, held: &Path, target: &Path) {
+    fs::rename(path, held).unwrap_or_else(|error| panic!("mv: {error}"));
+    symlink(target, path).unwrap_or_else(|error| panic!("ln -s: {error}"));
+}
+
+#[test]
+fn changeset_never_reads_through_a_file_swapped_for_a_link_after_the_walk() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B")]);
+    let run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    write(&run.snapshot_dir(), "c.md", "C");
+    let outside = temp();
+    write(outside.path(), "canary.md", "CANARY");
+    let canary = outside.path().join("canary.md");
+    on_race(move |point, path| {
+        if point == Race::Read {
+            fs::remove_file(path).unwrap_or_else(|error| panic!("rm: {error}"));
+            symlink(&canary, path).unwrap_or_else(|error| panic!("ln -s: {error}"));
+        }
+    });
+    let changeset = run.changeset();
+    no_race();
+    let changeset = ok(changeset);
+    for change in &changeset.changes {
+        assert_ne!(
+            change.new.as_deref(),
+            Some(b"CANARY".as_slice()),
+            "{change:?}"
+        );
+    }
+    let kinds: Vec<(&str, ChangeKind)> = changeset
+        .changes
+        .iter()
+        .map(|change| (change.path.as_str(), change.kind))
+        .collect();
+    // A link is not a note: the baseline files read as deleted, the new one is not there.
+    assert_eq!(
+        kinds,
+        [("a.md", ChangeKind::Deleted), ("b.md", ChangeKind::Deleted)]
+    );
+}
+
+#[test]
+fn discard_never_follows_a_subfolder_swapped_for_a_link() {
+    let fixture = Fixture::new(&[("pasta/a.md", "A"), ("pasta/b.md", "B"), ("c.md", "C")]);
+    let mut run = fixture.run();
+    let snapshot = run.snapshot_dir();
+    write(&snapshot, "pasta/a.md", "A2");
+    write(&snapshot, "pasta/novo.md", "novo");
+    fs::remove_file(snapshot.join("pasta/b.md")).unwrap_or_else(|error| panic!("{error}"));
+    let outside = temp();
+    for name in ["a.md", "b.md", "novo.md", "x.md"] {
+        write(outside.path(), name, "fora");
+    }
+    let before = tree(outside.path());
+    let held = temp();
+
+    // While pruning: the kept folder becomes a link to a folder of matching names.
+    let (target, keep) = (outside.path().to_path_buf(), held.path().join("pasta"));
+    on_race(move |point, path| {
+        if point == Race::Prune && path.ends_with("pasta") {
+            swap_for_link(path, &keep, &target);
+        }
+    });
+    let result = run.discard();
+    no_race();
+    ok(result);
+    assert_eq!(
+        tree(outside.path()),
+        before,
+        "nothing outside deleted or written"
+    );
+    assert_eq!(tree(&snapshot), tree(fixture.vault()));
+
+    // While restoring: the folder a deleted file goes back into becomes a link.
+    fs::remove_file(snapshot.join("pasta/b.md")).unwrap_or_else(|error| panic!("{error}"));
+    let other = temp();
+    write(other.path(), "x.md", "fora");
+    let other_before = tree(other.path());
+    let (target, keep) = (other.path().to_path_buf(), held.path().join("pasta 2"));
+    let mut swapped = false;
+    on_race(move |point, path| {
+        if point == Race::Restore && path.ends_with("pasta/b.md") && !swapped {
+            swapped = true;
+            let folder = path.parent().unwrap_or_else(|| panic!("a parent"));
+            swap_for_link(folder, &keep, &target);
+        }
+    });
+    let result = run.discard();
+    no_race();
+    assert!(result.is_err(), "the write through the link is refused");
+    assert_eq!(tree(other.path()), other_before, "nothing written outside");
+    ok(run.discard());
+    assert_eq!(tree(other.path()), other_before);
+    assert_eq!(tree(&snapshot), tree(fixture.vault()));
+}
+
+#[test]
+fn undo_never_writes_into_a_subfolder_swapped_for_a_link() {
+    let fixture = Fixture::new(&[("pasta/a.md", "A")]);
+    let mut run = fixture.run();
+    let snapshot = run.snapshot_dir();
+    write(&snapshot, "pasta/a.md", "A2");
+    let changeset = ok(run.changeset());
+    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert_eq!(report.applied, [rel("pasta/a.md")]);
+    let outside = temp();
+    write(outside.path(), "x.md", "fora");
+    let before = tree(outside.path());
+    let held = temp();
+    let (target, keep) = (outside.path().to_path_buf(), held.path().join("pasta"));
+    on_race(move |point, path| {
+        if point == Race::Rewrite {
+            let folder = path.parent().unwrap_or_else(|| panic!("a parent"));
+            swap_for_link(folder, &keep, &target);
+        }
+    });
+    let result = run.undo(report.undo);
+    no_race();
+    assert!(result.is_err(), "the rewrite through the link is refused");
+    assert_eq!(tree(outside.path()), before, "nothing written outside");
+    ok(run.discard());
+    assert_eq!(tree(outside.path()), before);
+    assert_eq!(tree(&snapshot), tree(&run.baseline_dir()));
+}
+
+#[test]
+fn undo_never_writes_through_a_file_swapped_for_a_link() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    let changeset = ok(run.changeset());
+    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert_eq!(report.applied, [rel("a.md")]);
+    let outside = temp();
+    write(outside.path(), "canary.md", "CANARY");
+    let before = tree(outside.path());
+    let canary = outside.path().join("canary.md");
+    on_race(move |point, path| {
+        if point == Race::Rewrite {
+            symlink(&canary, path).unwrap_or_else(|error| panic!("ln -s: {error}"));
+        }
+    });
+    let result = run.undo(report.undo);
+    no_race();
+    assert!(result.is_err(), "the write at the planted link is refused");
+    assert_eq!(
+        tree(outside.path()),
+        before,
+        "the link's target is unchanged"
+    );
+    assert_eq!(
+        read(fixture.vault(), "a.md"),
+        "A",
+        "the vault itself is undone"
+    );
+}
+
+#[test]
+fn changeset_refuses_a_file_that_grows_past_the_cap_after_the_walk() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let run = fixture.run();
+    write(&run.snapshot_dir(), "grande.md", "x");
+    let cap = usize::try_from(MAX_CHANGED_BYTES).unwrap_or(usize::MAX);
+    on_race(move |point, path| {
+        if point == Race::Read && path.ends_with("grande.md") {
+            fs::write(path, vec![b'x'; cap + (4 << 20)]).unwrap_or_else(|error| panic!("{error}"));
+        }
+    });
+    let result = run.changeset();
+    no_race();
+    // The read stopped at the cap: one byte past it is all it counted.
+    assert!(
+        matches!(result, Err(Error::TooLarge { bytes }) if bytes == MAX_CHANGED_BYTES + 1),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_snapshot_root_swapped_for_a_link_fails_closed() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("pasta/b.md", "B")]);
+    let mut run = fixture.run();
+    let snapshot = run.snapshot_dir();
+    write(&snapshot, "a.md", "A2");
+    let changeset = ok(run.changeset());
+    let outside = temp();
+    for name in ["a.md", "pasta/b.md", "z.md"] {
+        write(outside.path(), name, "fora");
+    }
+    let before = tree(outside.path());
+    let held = temp();
+    swap_for_link(&snapshot, &held.path().join("snapshot"), outside.path());
+
+    let through = |result: Result<(), Error>| {
+        matches!(result, Err(Error::Save(SaveError::ThroughLink { .. })))
+    };
+    assert!(through(run.changeset().map(drop)), "changeset");
+    assert!(through(run.discard()), "discard");
+    // Apply and undo never touch the snapshot's files through the link.
+    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert_eq!(report.applied, [rel("a.md")]);
+    ok(run.undo(report.undo));
+    assert_eq!(read(fixture.vault(), "a.md"), "A");
+    assert_eq!(
+        tree(outside.path()),
+        before,
+        "nothing outside read into, deleted or written"
+    );
 }

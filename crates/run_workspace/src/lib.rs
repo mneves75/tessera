@@ -60,7 +60,10 @@ pub enum Error {
     RealPathInRun(PathBuf),
     #[error("the changeset touches {count} files; at most {MAX_CHANGED_FILES} are allowed")]
     TooManyFiles { count: usize },
-    #[error("the changeset carries {bytes} bytes; at most {MAX_CHANGED_BYTES} are allowed")]
+    /// `bytes` is a lower bound: reading stops once the cap is passed.
+    #[error(
+        "the changeset carries at least {bytes} bytes; at most {MAX_CHANGED_BYTES} are allowed"
+    )]
     TooLarge { bytes: u64 },
     #[error("the changeset no longer matches the baseline at {0}")]
     StaleChangeset(RelPath),

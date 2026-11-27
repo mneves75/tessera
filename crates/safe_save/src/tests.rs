@@ -3580,3 +3580,33 @@ fn trash_entry_moves_only_a_listed_folder() {
     );
     assert!(base.join("real").join("q").is_dir(), "nothing moved");
 }
+
+#[test]
+fn folder_read_at_most_refuses_over_the_limit_and_never_follows_a_link() {
+    let directory = temp();
+    let root = directory.path().canonicalize().expect("canonical");
+    let outside = temp();
+    write(&root, "at.txt", "12345");
+    write(&root, "over.txt", "123456");
+    let target = write(outside.path(), "secret.txt", "1");
+    symlink(&target, root.join("link.txt")).expect("ln -s");
+
+    let folder = Folder::open(&root).expect("the root opens");
+    let (bytes, _) = folder
+        .read_at_most(OsStr::new("at.txt"), 5)
+        .expect("a file at the limit reads");
+    assert_eq!(bytes, b"12345");
+    assert_eq!(
+        folder.read_at_most(OsStr::new("over.txt"), 5),
+        Err(SaveError::NotReadable {
+            path: root.join("over.txt"),
+            reason: "it is larger than 5 bytes".to_owned(),
+        })
+    );
+    assert_eq!(
+        folder.read_at_most(OsStr::new("link.txt"), 5),
+        Err(SaveError::ThroughLink {
+            path: root.join("link.txt")
+        })
+    );
+}
