@@ -7,9 +7,8 @@
 //! every extension on) finds link and image destinations, decoded; a raw scan of the text
 //! adds bare URLs and every tag, code included, since another app opening the vault might
 //! render them. HTML always starts with `<` and a letter, `/`, `!` or `?`, so the raw scan
-//! covers every HTML construct the parser would report, tag by tag. Each construct is
-//! counted, so a second copy of a kept link, or a kept tag with new attributes, still counts
-//! as added.
+//! sees every HTML construct the parser would report. Each construct is counted, so a second
+//! copy of a kept link, or a kept tag with new attributes, still counts as added.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,63 +38,6 @@ fn add(counts: &mut Counts, flag: Flag, source: Source, text: &str) {
     *counts
         .entry((flag, source, text.trim().to_owned()))
         .or_default() += 1;
-}
-
-/// Elements whose content the browser does not parse as Markdown or HTML; their content is
-/// part of the construct.
-const RAW_TEXT: [&str; 8] = [
-    "script",
-    "style",
-    "textarea",
-    "title",
-    "iframe",
-    "noscript",
-    "xmp",
-    "plaintext",
-];
-
-/// The byte just past the construct that opens at `at` in `lower` (ASCII-lowercased, so its
-/// indices are the original text's). A construct that never closes runs to the end.
-fn construct_end(lower: &str, at: usize) -> usize {
-    let rest = &lower[at..];
-    let until = |open: usize, close: &str| {
-        rest[open..]
-            .find(close)
-            .map_or(lower.len(), |n| at + open + n + close.len())
-    };
-    if rest.starts_with("<!--") {
-        return until(4, "-->");
-    }
-    if rest.starts_with("<![cdata[") {
-        return until(9, "]]>");
-    }
-    // A `>` inside a quoted attribute value does not end the tag.
-    let mut quote = None;
-    let mut end = lower.len();
-    for (i, c) in rest.char_indices().skip(1) {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c == '>' => {
-                end = at + i + 1;
-                break;
-            }
-            None => {}
-        }
-    }
-    let name: String = rest[1..]
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric())
-        .collect();
-    if RAW_TEXT.contains(&name.as_str()) {
-        let close = format!("</{name}");
-        end = lower[end..]
-            .find(&close)
-            .and_then(|n| lower[end + n..].find('>').map(|m| end + n + m + 1))
-            .unwrap_or(lower.len());
-    }
-    end
 }
 
 /// Every link and HTML construct in `text`.
@@ -137,20 +79,28 @@ fn constructs(text: &str) -> Counts {
             .map_or(lower.len(), |n| at + n);
         add(&mut counts, Flag::Url, Source::Raw, &text[at..end]);
     }
-    // Raw HTML anywhere, code included, compared by its whole text.
-    for (at, _) in lower.match_indices('<') {
-        let rest = &lower[at + 1..];
-        let name_len = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
-            .unwrap_or(rest.len());
-        // `<scheme:...>` is a Markdown autolink, which the URL count already has.
-        let autolink = name_len > 0 && rest[name_len..].starts_with(':');
-        let opens =
-            rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
-        if opens && !autolink {
-            let end = construct_end(&lower, at);
-            add(&mut counts, Flag::Html, Source::Raw, &text[at..end]);
-        }
+    // Raw HTML anywhere, code included. Finding where a tag ends means following the HTML
+    // tokenizer (quotes, comments, script bodies), and every shortcut there is a way to hide
+    // an attribute; so each tag is keyed with all the text up to the next one, and any edit
+    // after a tag flags the file.
+    let openers: Vec<usize> = lower
+        .match_indices('<')
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            let rest = &lower[at + 1..];
+            let name_len = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
+                .unwrap_or(rest.len());
+            // `<scheme:...>` is a Markdown autolink, which the URL count already has.
+            let autolink = name_len > 0 && rest[name_len..].starts_with(':');
+            let opens =
+                rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+            opens && !autolink
+        })
+        .collect();
+    for (i, &at) in openers.iter().enumerate() {
+        let end = openers.get(i + 1).copied().unwrap_or(text.len());
+        add(&mut counts, Flag::Html, Source::Raw, &text[at..end]);
     }
     counts
 }

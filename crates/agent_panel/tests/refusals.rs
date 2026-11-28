@@ -227,6 +227,21 @@ async fn client_refuses_fs_and_terminal_requests_from_a_sandboxed_agent(
             "{caps}"
         );
 
+        // session/new carries no MCP servers and turns Claude Code's settings files off.
+        let new_session: Value = log
+            .lines()
+            .filter_map(|l| l.strip_prefix("in "))
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|r| r["method"] == "session/new")
+            .unwrap_or_else(|| panic!("no session/new in log:\n{log}"));
+        let params = &new_session["params"];
+        assert_eq!(params["mcpServers"], serde_json::json!([]), "{params}");
+        assert_eq!(
+            params.pointer("/_meta/claudeCode/options/settingSources"),
+            Some(&serde_json::json!([])),
+            "{params}"
+        );
+
         for tag in ["read", "write", "terminal"] {
             assert_refused(&log, tag);
         }

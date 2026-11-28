@@ -1,5 +1,5 @@
 diff --git a/src/acp/v1.rs b/src/acp/v1.rs
-index 2e19fad..f765f18 100644
+index 2e19fad..f87b866 100644
 --- a/src/acp/v1.rs
 +++ b/src/acp/v1.rs
 @@ -494,7 +494,10 @@ fn client_capabilities_for_agent(
@@ -33,7 +33,48 @@ index 2e19fad..f765f18 100644
          .session(session_capabilities)
          .elicitation(
              acp::ElicitationCapabilities::new()
-@@ -5663,7 +5669,7 @@ mod tests {
+@@ -1207,11 +1213,24 @@ struct SessionDirectories {
+     additional_directories: Vec<PathBuf>,
+ }
+ 
++/// Agent Notes starts every session without settings files: an agent allowed to edit the
++/// vault snapshot could otherwise write `.claude/settings.json` hooks that Claude Code runs
++/// without asking. Other agents ignore the key.
++fn agent_notes_session_meta() -> acp::Meta {
++    let mut meta = acp::Meta::new();
++    meta.insert(
++        "claudeCode".into(),
++        serde_json::json!({ "options": { "settingSources": [] } }),
++    );
++    meta
++}
++
+ impl SessionDirectories {
+     fn into_new_session_request(self, mcp_servers: Vec<acp::McpServer>) -> acp::NewSessionRequest {
+         acp::NewSessionRequest::new(self.cwd)
+             .additional_directories(self.additional_directories)
+             .mcp_servers(mcp_servers)
++            .meta(agent_notes_session_meta())
+     }
+ 
+     fn into_load_session_request(
+@@ -1222,6 +1241,7 @@ impl SessionDirectories {
+         acp::LoadSessionRequest::new(acp::SessionId::new(session_id.0), self.cwd)
+             .additional_directories(self.additional_directories)
+             .mcp_servers(mcp_servers)
++            .meta(agent_notes_session_meta())
+     }
+ 
+     fn into_resume_session_request(
+@@ -1232,6 +1252,7 @@ impl SessionDirectories {
+         acp::ResumeSessionRequest::new(acp::SessionId::new(session_id.0), self.cwd)
+             .additional_directories(self.additional_directories)
+             .mcp_servers(mcp_servers)
++            .meta(agent_notes_session_meta())
+     }
+ }
+ 
+@@ -5663,7 +5684,7 @@ mod tests {
              Some(&serde_json::json!(true))
          );
          assert_eq!(meta.get("terminal_output"), Some(&serde_json::json!(true)));
@@ -42,7 +83,22 @@ index 2e19fad..f765f18 100644
      }
  
      #[test]
-@@ -10191,12 +10197,19 @@ fn handle_complete_elicitation(
+@@ -9907,7 +9928,14 @@ exit 7
+     }
+ }
+ 
++/// Agent Notes hands agents no MCP servers: a project's servers run outside the agent's OS
++/// sandbox.
++const NO_PROJECT_MCP_SERVERS: bool = true;
++
+ fn mcp_servers_for_project(project: &Entity<Project>, cx: &App) -> Vec<acp::McpServer> {
++    if NO_PROJECT_MCP_SERVERS {
++        return Vec::new();
++    }
+     mcp_configurations_for_project(project, cx)
+         .into_iter()
+         .map(|(name, configuration)| match &*configuration {
+@@ -10191,12 +10219,19 @@ fn handle_complete_elicitation(
      );
  }
  
@@ -62,7 +118,7 @@ index 2e19fad..f765f18 100644
      let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
          Ok(t) => t,
          Err(e) => return respond_err(responder, e),
-@@ -10232,6 +10245,9 @@ fn handle_read_text_file(
+@@ -10232,6 +10267,9 @@ fn handle_read_text_file(
      cx: &mut AsyncApp,
      ctx: &ClientContext,
  ) {
@@ -72,7 +128,7 @@ index 2e19fad..f765f18 100644
      let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
          Ok(t) => t,
          Err(e) => return respond_err(responder, e),
-@@ -10477,6 +10493,9 @@ fn handle_create_terminal(
+@@ -10477,6 +10515,9 @@ fn handle_create_terminal(
      cx: &mut AsyncApp,
      ctx: &ClientContext,
  ) {

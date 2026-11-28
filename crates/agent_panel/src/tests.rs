@@ -920,7 +920,9 @@ mod review_gate {
             assert_eq!(added("a\n", line), [Flag::Html], "{line}");
         }
         let img = "<img src=ok>\n";
-        assert_eq!(added(img, "texto"), []);
+        // Text before the first tag is free; text after one belongs to it.
+        assert_eq!(f(Some(img), Some(&format!("texto\n{img}"))), []);
+        assert_eq!(added(img, "texto"), [Flag::Html]);
         assert_eq!(added(img, "<img src=x onerror=y>"), [Flag::Html]);
         assert_eq!(f(Some(img), Some("<img src=ok onerror=y>\n")), [Flag::Html]);
         assert_eq!(added("<br>\n", "<br>"), [Flag::Html], "a second copy");
@@ -932,6 +934,23 @@ mod review_gate {
 
     #[test]
     fn a_changed_construct_is_flagged_where_a_naive_scan_would_miss_it() {
+        // A false end tag inside a script body, and a quote outside any attribute value.
+        let body = "<script>a</scriptx>b</script>\n";
+        assert_eq!(
+            f(Some(body), Some("<script>a</scriptx>evil</script>\n")),
+            [Flag::Html]
+        );
+        assert_eq!(
+            f(Some("<a b'c>t\n"), Some("<a b'c onerror=y>t\n")),
+            [Flag::Html]
+        );
+        assert_eq!(
+            f(
+                Some("<img alt=\"<b\">\n"),
+                Some("<img alt=\"<b\" onerror=x>\n")
+            ),
+            [Flag::Html]
+        );
         // A `>` in a quoted value does not end the tag.
         let alt = "<img alt=\">\">\n";
         assert_eq!(

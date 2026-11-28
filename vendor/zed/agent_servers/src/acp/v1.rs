@@ -1213,11 +1213,24 @@ struct SessionDirectories {
     additional_directories: Vec<PathBuf>,
 }
 
+/// Agent Notes starts every session without settings files: an agent allowed to edit the
+/// vault snapshot could otherwise write `.claude/settings.json` hooks that Claude Code runs
+/// without asking. Other agents ignore the key.
+fn agent_notes_session_meta() -> acp::Meta {
+    let mut meta = acp::Meta::new();
+    meta.insert(
+        "claudeCode".into(),
+        serde_json::json!({ "options": { "settingSources": [] } }),
+    );
+    meta
+}
+
 impl SessionDirectories {
     fn into_new_session_request(self, mcp_servers: Vec<acp::McpServer>) -> acp::NewSessionRequest {
         acp::NewSessionRequest::new(self.cwd)
             .additional_directories(self.additional_directories)
             .mcp_servers(mcp_servers)
+            .meta(agent_notes_session_meta())
     }
 
     fn into_load_session_request(
@@ -1228,6 +1241,7 @@ impl SessionDirectories {
         acp::LoadSessionRequest::new(acp::SessionId::new(session_id.0), self.cwd)
             .additional_directories(self.additional_directories)
             .mcp_servers(mcp_servers)
+            .meta(agent_notes_session_meta())
     }
 
     fn into_resume_session_request(
@@ -1238,6 +1252,7 @@ impl SessionDirectories {
         acp::ResumeSessionRequest::new(acp::SessionId::new(session_id.0), self.cwd)
             .additional_directories(self.additional_directories)
             .mcp_servers(mcp_servers)
+            .meta(agent_notes_session_meta())
     }
 }
 
@@ -9913,7 +9928,14 @@ exit 7
     }
 }
 
+/// Agent Notes hands agents no MCP servers: a project's servers run outside the agent's OS
+/// sandbox.
+const NO_PROJECT_MCP_SERVERS: bool = true;
+
 fn mcp_servers_for_project(project: &Entity<Project>, cx: &App) -> Vec<acp::McpServer> {
+    if NO_PROJECT_MCP_SERVERS {
+        return Vec::new();
+    }
     mcp_configurations_for_project(project, cx)
         .into_iter()
         .map(|(name, configuration)| match &*configuration {
