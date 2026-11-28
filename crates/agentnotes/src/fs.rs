@@ -252,6 +252,14 @@ impl NotesFs {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(abs_path.clone());
             let written = smol::unblock(move || {
+                // A note that is a link is never written through: in a vault from anyone, the
+                // link could name any file of the user's, reached from a link in a note.
+                if target
+                    .symlink_metadata()
+                    .is_ok_and(|found| found.is_symlink())
+                {
+                    return Err(safe_save::SaveError::ThroughLink { path: target });
+                }
                 let binding = match bound {
                     Some(binding) => binding,
                     None => FileBinding::destination(&target)?,

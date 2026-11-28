@@ -102,6 +102,38 @@ fn pinned_notes_come_first_then_newest() {
     );
 }
 
+/// A vault can come from anyone: a link at a list file, or at `.agentnotes`, is never read
+/// through nor written through, so pinning a note cannot overwrite a file outside the vault.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_list_files_is_never_followed() {
+    let (dir, _vault) = vault_with(&[("a.md", "a")]);
+    let outside = tempfile::tempdir().expect("an outside folder");
+    let target = outside.path().join("alvo");
+    fs::write(&target, "[\"b.md\"]").expect("the target is written");
+    fs::create_dir(dir.path().join(".agentnotes")).expect("the meta folder");
+    let link = dir.path().join(".agentnotes/pins.json");
+    std::os::unix::fs::symlink(&target, &link).expect("the link");
+
+    let mut pins = PathList::pins(dir.path());
+    assert_eq!(pins.paths().count(), 0, "the link is not read");
+    assert!(pins.set("a.md", true));
+    assert!(pins.save(dir.path()).is_err(), "the link is not written");
+    assert_eq!(fs::read_to_string(&target).expect("read"), "[\"b.md\"]");
+    assert!(link.symlink_metadata().expect("lstat").is_symlink());
+
+    // With the link gone the same save goes through, and a link at `.agentnotes` is refused.
+    fs::remove_file(&link).expect("unlink");
+    pins.save(dir.path()).expect("the pins save");
+    assert!(PathList::pins(dir.path()).contains("a.md"));
+    fs::remove_dir_all(dir.path().join(".agentnotes")).expect("rm meta");
+    std::os::unix::fs::symlink(outside.path(), dir.path().join(".agentnotes")).expect("link");
+    assert_eq!(PathList::pins(dir.path()).paths().count(), 0);
+    assert!(pins.save(dir.path()).is_err());
+    assert_eq!(fs::read_to_string(&target).expect("read"), "[\"b.md\"]");
+    assert!(!outside.path().join("pins.json").exists());
+}
+
 #[test]
 fn corrupt_or_missing_lists_are_empty() {
     let (dir, _vault) = vault_with(&[(".agentnotes/pins.json", "{ not json")]);

@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use safe_save::{FileBinding, SaveError};
+use safe_save::{FileBinding, Folder, SaveError};
 
 use crate::vault::is_relative;
 
@@ -32,12 +34,12 @@ impl PathList {
         PathList::load(root, AGENT_EXCLUDE)
     }
 
-    /// The list in `file`. A missing, unreadable or corrupt file is an empty list, and entries that
-    /// are not relative paths are dropped.
+    /// The list in `file`. A missing, unreadable or corrupt file is an empty list, and so is a link
+    /// at `.agentnotes` or at the file, which is never followed. Entries that are not relative
+    /// paths are dropped.
     pub(crate) fn load(root: &Path, file: &'static str) -> PathList {
-        let path = root.join(META_FOLDER).join(file);
-        let paths = safe_save::read_bound_at_most(&path, LIST_READ_LIMIT)
-            .ok()
+        let paths = meta_folder(root)
+            .and_then(|folder| folder.read_at_most(OsStr::new(file), LIST_READ_LIMIT).ok())
             .and_then(|(bytes, _)| serde_json::from_slice::<Vec<String>>(&bytes).ok())
             .unwrap_or_default()
             .into_iter()
@@ -73,7 +75,8 @@ impl PathList {
     }
 
     /// Writes the list through `safe_save`, creating `.agentnotes/` when needed. A link at
-    /// `.agentnotes` is refused.
+    /// `.agentnotes` or at the file is refused, never written through: a vault can come from
+    /// anyone, and a link there could name any file of the user's.
     pub fn save(&self, root: &Path) -> Result<(), MetaError> {
         let folder = root.join(META_FOLDER);
         let refused = |reason: String| MetaError::Folder {
@@ -88,12 +91,33 @@ impl PathList {
             }
             Err(error) => return Err(refused(error.to_string())),
         }
-        let path = folder.join(self.file);
         let mut bytes =
             serde_json::to_vec_pretty(&self.paths).map_err(|error| refused(error.to_string()))?;
         bytes.push(b'\n');
-        let binding = FileBinding::destination(&path)?;
-        safe_save::write_atomically(&path, &bytes, &binding)?;
+        let meta = meta_folder(root).ok_or_else(|| refused("não é uma pasta".to_owned()))?;
+        let name = OsStr::new(self.file);
+        let binding = match meta.read_at_most(name, LIST_READ_LIMIT) {
+            Ok((_, binding)) => binding,
+            Err(_) if is_missing(&meta.path().join(name)) => FileBinding::Absent {
+                folder: Some(meta.identity()),
+                previous: None,
+            },
+            Err(error) => return Err(error.into()),
+        };
+        meta.write(name, &bytes, &binding)?;
         Ok(())
     }
+}
+
+/// `.agentnotes` in the vault at `root`, opened without following a link there.
+fn meta_folder(root: &Path) -> Option<Arc<Folder>> {
+    Folder::open(root)
+        .ok()?
+        .real_sub_folder(OsStr::new(META_FOLDER))
+        .ok()
+        .flatten()
+}
+
+fn is_missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }

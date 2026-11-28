@@ -29,7 +29,7 @@ pub const SETTINGS: &str = r#"{
   "format_on_save": "off",
   "autosave": { "after_delay": { "milliseconds": 1000 } },
   "soft_wrap": "editor_width",
-  "file_scan_exclusions": ["**/.git", "**/.DS_Store", "**/.tessera-*"]
+  "file_scan_exclusions": ["**/.git", "**/.zed", "**/.DS_Store", "**/.tessera-*"]
 }"#;
 
 /// What every window needs once `AppState` is set: Zed's editor and workspace, and the panel.
@@ -291,6 +291,11 @@ mod tests {
 
     /// A synthetic vault with one note, opened as `main` opens a vault given on the command line.
     async fn open_one_note(cx: &mut TestAppContext, text: &str) -> Opened {
+        open_note_with(cx, text, &[]).await
+    }
+
+    /// [`open_one_note`], with `files` (vault-relative path, text) written in the vault first.
+    async fn open_note_with(cx: &mut TestAppContext, text: &str, files: &[(&str, &str)]) -> Opened {
         let scratch = tempfile::tempdir().expect("scratch");
         let root = scratch.path().canonicalize().expect("real path");
         let (data, vault) = (root.join("data"), root.join("vault"));
@@ -298,6 +303,11 @@ mod tests {
         std::fs::create_dir_all(&vault).expect("vault");
         let note = vault.join("Primeira.md");
         std::fs::write(&note, text).expect("note");
+        for (path, text) in files {
+            let path = vault.join(path);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+            std::fs::write(path, text).expect("file");
+        }
         let app_state = app_state(cx, &data);
         let opened = cx
             .update(|cx| open_vault(vault.clone(), vec![note.clone()], app_state, cx))
@@ -663,6 +673,87 @@ mod tests {
                 })
         })
         }));
+    }
+
+    /// A note that is a link, opened from a link in another note, is never saved through: the
+    /// file it names, outside the vault, keeps its text.
+    #[gpui::test]
+    async fn a_note_that_is_a_link_is_not_saved_through(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Primeira\n").await;
+        let outside = tempfile::tempdir().expect("an outside folder");
+        let target = outside.path().join("alvo.md");
+        std::fs::write(&target, "intacto\n").expect("the target");
+        let link = opened.note.with_file_name("Ligada.md");
+        std::os::unix::fs::symlink(&target, &link).expect("the link");
+        let opening = opened
+            .workspace
+            .update_in(&mut opened.cx, |workspace, window, cx| {
+                workspace.open_abs_path(link.clone(), OpenOptions::default(), window, cx)
+            });
+        let item = opening.await.expect("the linked note opens");
+        let editor = item.downcast::<Editor>().expect("an editor");
+        editor.update_in(&mut opened.cx, |editor, window, cx| {
+            editor.move_to_end(&Default::default(), window, cx);
+            editor.insert("mudado\n", window, cx);
+        });
+        assert!(save(&mut opened).await.is_err(), "the save is refused");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "intacto\n");
+        assert!(link.symlink_metadata().expect("lstat").is_symlink());
+    }
+
+    /// A vault can come from anyone: its own `.zed/` (settings that name a formatter, a language
+    /// server or a task) is never scanned, so none of it reaches Zed and no trust prompt is offered.
+    #[gpui::test]
+    async fn a_vaults_own_zed_settings_are_never_read(cx: &mut TestAppContext) {
+        let opened = open_note_with(
+            cx,
+            "# Primeira\n",
+            &[
+                (
+                    ".zed/settings.json",
+                    r#"{ "format_on_save": "on", "tab_size": 7 }"#,
+                ),
+                (".zed/tasks.json", "[]"),
+                ("Pasta/Segunda.md", "# Segunda\n"),
+            ],
+        )
+        .await;
+        let cx = opened.cx;
+        let worktree = opened
+            .workspace
+            .read_with(&cx, |w, cx| w.project().read(cx).worktrees(cx).next())
+            .expect("the vault's worktree");
+        let scanned = worktree.read_with(&cx, |worktree, _| {
+            worktree
+                .as_local()
+                .expect("a local worktree")
+                .scan_complete()
+        });
+        scanned.await;
+        cx.run_until_parked();
+        let paths: Vec<String> = worktree.read_with(&cx, |worktree, _| {
+            worktree
+                .entries(true, 0)
+                .map(|entry| entry.path.as_unix_str().to_owned())
+                .collect()
+        });
+        assert!(
+            paths.iter().any(|path| path == "Pasta/Segunda.md"),
+            "{paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|path| path.starts_with(".zed")),
+            "{paths:?}"
+        );
+        let tab_size = opened.editor.read_with(&cx, |editor, cx| {
+            editor
+                .buffer()
+                .read(cx)
+                .language_settings(cx)
+                .tab_size
+                .get()
+        });
+        assert_ne!(tab_size, 7);
     }
 
     /// R14 in the window, on the synthetic 2,300-note vault: the note list is up within 1.5 s
