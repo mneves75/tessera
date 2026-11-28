@@ -252,6 +252,29 @@ impl AgentHome {
         env
     }
 
+    /// The whole environment of a run (KTD8), for `Command::env_clear().envs(..)`: from the
+    /// login shell's `login` variables only the kept ones ([`is_kept_env`]), then `HOME` set to
+    /// `home` and [`AgentHome::run_env`]. A login shell exports tokens and API keys; none of them
+    /// reaches an agent, which has the network.
+    pub fn agent_env(
+        &self,
+        login: impl IntoIterator<Item = (OsString, OsString)>,
+        home: &Path,
+        run_tmp: &Path,
+    ) -> Vec<(OsString, OsString)> {
+        let mut env: Vec<(OsString, OsString)> = login
+            .into_iter()
+            .filter(|(name, _)| name.to_str().is_some_and(is_kept_env))
+            .collect();
+        env.push(("HOME".into(), home.into()));
+        env.extend(
+            self.run_env(run_tmp)
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into())),
+        );
+        env
+    }
+
     /// Locks the home, then wipes the config folder down to the agent's `persist`
     /// entries and creates its state directories. A persisted name holding the wrong
     /// kind of entry (a link, a folder for a file) is removed too. Fails with
@@ -315,6 +338,27 @@ impl AgentHome {
         }
         Ok(HomeLock { _file: file })
     }
+}
+
+/// Whether a login-shell variable rides into an agent's run (KTD8): the path, locale, time
+/// zone, terminal and user, and the proxy and CA settings a network behind a proxy needs.
+pub fn is_kept_env(name: &str) -> bool {
+    const KEPT: [&str; 10] = [
+        "PATH",
+        "LANG",
+        "TZ",
+        "TERM",
+        "SHELL",
+        "USER",
+        "LOGNAME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+    ];
+    const PROXY: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"];
+    KEPT.contains(&name)
+        || name.starts_with("LC_")
+        || PROXY.iter().any(|proxy| name.eq_ignore_ascii_case(proxy))
 }
 
 #[derive(Debug, Clone)]

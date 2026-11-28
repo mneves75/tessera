@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::policy::{Decision, Mode, OptionKind, PermOption, ToolKind, decide, pick_option};
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
-    agents_root, linux_argv, macos_profile,
+    agents_root, is_kept_env, linux_argv, macos_profile,
 };
 
 // ---- policy ----
@@ -461,6 +461,78 @@ fn run_env_points_every_agent_at_its_home_and_run_tmp() {
     let f = fixture(AgentId::Claude, false);
     let env = f.agent_home.run_env(&f.spec.run_tmp);
     assert!(env.contains(&("CLAUDE_CODE_TMPDIR", f.spec.run_tmp.clone())));
+}
+
+/// KTD8: a login shell's tokens, keys, loader hooks and the user's own agent config never reach
+/// an agent; the path, locale, proxy and CA settings do, and the app sets the home and temp.
+#[test]
+fn agent_env_keeps_only_the_allowlist() {
+    let f = fixture(AgentId::Claude, false);
+    let login = [
+        ("PATH", "/usr/bin:/bin"),
+        ("LANG", "pt_BR.UTF-8"),
+        ("LC_ALL", "pt_BR.UTF-8"),
+        ("https_proxy", "http://proxy:3128"),
+        ("NO_PROXY", "localhost"),
+        ("SSL_CERT_FILE", "/etc/ssl/cert.pem"),
+        ("GITHUB_TOKEN", "segredo"),
+        ("ANTHROPIC_API_KEY", "segredo"),
+        ("OPENAI_API_KEY", "segredo"),
+        ("AWS_SECRET_ACCESS_KEY", "segredo"),
+        ("CLAUDE_CONFIG_DIR", "/Users/x/.claude"),
+        ("HOME", "/Users/x"),
+        ("TMPDIR", "/var/folders/x"),
+        ("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib"),
+        ("LD_PRELOAD", "/tmp/x.so"),
+        ("NODE_OPTIONS", "--require /tmp/x.js"),
+        ("PATHX", "/tmp"),
+    ]
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+    let env = f.agent_home.agent_env(login, &f.spec.home, &f.spec.run_tmp);
+    let names: Vec<&str> = env
+        .iter()
+        .map(|(name, _)| name.to_str().expect("utf-8"))
+        .collect();
+    let value = |name: &str| {
+        let found: Vec<&OsString> = env
+            .iter()
+            .filter(|(found, _)| found == name)
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(found.len(), 1, "{name} once in {names:?}");
+        found[0].clone()
+    };
+    for kept in [
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "https_proxy",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+    ] {
+        assert!(names.contains(&kept), "{kept} kept: {names:?}");
+    }
+    for dropped in [
+        "GITHUB_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "DYLD_INSERT_LIBRARIES",
+        "LD_PRELOAD",
+        "NODE_OPTIONS",
+        "PATHX",
+    ] {
+        assert!(!names.contains(&dropped), "{dropped} dropped: {names:?}");
+    }
+    assert!(env.iter().all(|(_, value)| value != "segredo"));
+    assert_eq!(value("HOME"), OsString::from(&f.spec.home));
+    assert_eq!(
+        value("CLAUDE_CONFIG_DIR"),
+        OsString::from(f.agent_home.env_dir())
+    );
+    assert_eq!(value("TMPDIR"), OsString::from(&f.spec.run_tmp));
+    assert_eq!(value("CLAUDE_CODE_TMPDIR"), OsString::from(&f.spec.run_tmp));
+    assert!(!is_kept_env("LC") && is_kept_env("Http_Proxy") && !is_kept_env("path"));
 }
 
 #[test]

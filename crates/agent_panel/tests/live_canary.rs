@@ -65,9 +65,11 @@ fn run_in_empty_home(
         .arg(&bin)
         .args(args)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &spec.home)
-        .envs(agent_home.run_env(&spec.run_tmp))
+        .envs(agent_home.agent_env(
+            [("PATH".into(), "/usr/bin:/bin".into())],
+            &spec.home,
+            &spec.run_tmp,
+        ))
         .current_dir(&spec.snapshot)
         .stdin(Stdio::null())
         .output()
