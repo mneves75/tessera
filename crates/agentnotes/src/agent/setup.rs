@@ -56,20 +56,45 @@ fn package_name(agent: AgentId) -> &'static str {
     }
 }
 
-/// `agent`'s entry in the registry, refused when it names another package.
-fn registry_entry(registry: Vec<NpmAgent>, agent: AgentId) -> Result<NpmAgent> {
-    let entry = registry
-        .into_iter()
-        .find(|entry| entry.id == registry_id(agent))
-        .with_context(|| format!("{} não está no registro de agentes", name(agent)))?;
+/// The arguments each agent starts with.
+fn package_args(agent: AgentId) -> &'static [&'static str] {
+    match agent {
+        AgentId::Gemini => &["--acp"],
+        AgentId::Claude | AgentId::Codex | AgentId::Pi => &[],
+    }
+}
+
+/// Refuses `entry` unless it is `agent`'s own package, at an exact version, with its own
+/// arguments: the registry and `installed.json` pick only the version.
+fn check_pinned(entry: &NpmAgent, agent: AgentId) -> Result<()> {
     if entry.package != package_name(agent) {
         bail!(
-            "o registro aponta {} para o pacote {}, não {}",
+            "{} aponta para o pacote {}, não {}",
             name(agent),
             entry.package,
             package_name(agent)
         );
     }
+    if entry.args != package_args(agent) {
+        bail!(
+            "{} pede argumentos inesperados: {:?}",
+            name(agent),
+            entry.args
+        );
+    }
+    if !install::is_exact_version(&entry.version) {
+        bail!("{} pede a versão inválida {:?}", name(agent), entry.version);
+    }
+    Ok(())
+}
+
+/// `agent`'s entry in the registry, refused unless [`check_pinned`] accepts it.
+fn registry_entry(registry: Vec<NpmAgent>, agent: AgentId) -> Result<NpmAgent> {
+    let entry = registry
+        .into_iter()
+        .find(|entry| entry.id == registry_id(agent))
+        .with_context(|| format!("{} não está no registro de agentes", name(agent)))?;
+    check_pinned(&entry, agent)?;
     Ok(entry)
 }
 
@@ -169,7 +194,7 @@ fn record(installs: &Path, agent: AgentId) -> Result<Record> {
         .iter()
         .map(|a| a.as_str().map(str::to_owned).context("arg inválido"))
         .collect::<Result<_>>()?;
-    Ok(Record {
+    let record = Record {
         agent: NpmAgent {
             id: registry_id(agent).to_owned(),
             name: name(agent).to_owned(),
@@ -178,7 +203,12 @@ fn record(installs: &Path, agent: AgentId) -> Result<Record> {
             args,
         },
         node: PathBuf::from(text("node")?),
-    })
+    };
+    check_pinned(&record.agent, agent)?;
+    if !record.node.is_absolute() {
+        bail!("installed.json aponta para um Node relativo");
+    }
+    Ok(record)
 }
 
 fn launch_installed(installs: &Path, agent: AgentId) -> Result<Launch, RunError> {
@@ -429,6 +459,53 @@ mod tests {
             .expect_err("another package is refused");
         assert!(format!("{swapped:#}").contains("evil-agent"), "{swapped:#}");
         assert!(registry_entry(vec![], AgentId::Codex).is_err());
+        let mut odd = entry("@agentclientprotocol/claude-agent-acp");
+        odd.args = vec!["--evil".into()];
+        assert!(registry_entry(vec![odd], AgentId::Claude).is_err());
+        let gemini = NpmAgent {
+            id: "gemini".into(),
+            name: "Gemini".into(),
+            package: "@google/gemini-cli".into(),
+            version: "0.71.1".into(),
+            args: vec!["--acp".into()],
+        };
+        assert!(registry_entry(vec![gemini], AgentId::Gemini).is_ok());
+    }
+
+    #[test]
+    fn a_tampered_install_record_never_launches_or_signs_in() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = tmp.path().join("codex-acp");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let write = |package: &str, version: &str, node: &str| {
+            let json = serde_json::json!({
+                "package": package, "version": version, "args": [], "node": node,
+            });
+            std::fs::write(dir.join("installed.json"), json.to_string()).expect("record");
+        };
+        let ours = "@agentclientprotocol/codex-acp";
+        write(ours, "2.12.1", "/usr/bin/true");
+        assert!(
+            record(tmp.path(), AgentId::Codex).is_ok(),
+            "positive control"
+        );
+        for (package, version, node) in [
+            ("evil-agent", "2.12.1", "/usr/bin/true"),
+            (ours, "../../escape", "/usr/bin/true"),
+            (ours, "/abs", "/usr/bin/true"),
+            (ours, "2.12.1", "relative/node"),
+        ] {
+            write(package, version, node);
+            assert!(
+                record(tmp.path(), AgentId::Codex).is_err(),
+                "{package} {version} {node}"
+            );
+            assert!(matches!(
+                launch_installed(tmp.path(), AgentId::Codex),
+                Err(RunError::AgentMissing(_))
+            ));
+            assert!(sign_in_command(tmp.path(), AgentId::Codex).is_err());
+        }
     }
 
     #[test]

@@ -389,6 +389,8 @@ pub enum SandboxError {
     NotCanonical { field: &'static str, path: PathBuf },
     #[error("{field} equals or contains the home folder")]
     ContainsHome { field: &'static str },
+    #[error("{field} contains the Keychain folder")]
+    ContainsKeychain { field: &'static str },
     #[error("{writable} overlaps {other}")]
     Overlap {
         writable: &'static str,
@@ -459,6 +461,9 @@ impl SandboxSpec {
         for &(field, path) in roots {
             if is_within(&self.home, path) {
                 return Err(SandboxError::ContainsHome { field });
+            }
+            if is_within(&self.home.join("Library/Keychains"), path) {
+                return Err(SandboxError::ContainsKeychain { field });
             }
         }
         // A writable root that meets any other root would grant writes there, or
@@ -632,9 +637,9 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
     // The write rules already refuse a hard link whose source the run cannot write
     // (enforced test: a link to `.claude.json`); this denies links between writable
     // files too. Programs started through LaunchServices or launchd run outside the
-    // sandbox.
+    // sandbox, and `security` reads Keychain items through securityd.
     p += "(deny file-link)\n";
-    p += "(deny process-exec (literal \"/usr/bin/open\") (literal \"/bin/launchctl\") (literal \"/usr/bin/osascript\"))\n";
+    p += "(deny process-exec (literal \"/usr/bin/open\") (literal \"/bin/launchctl\") (literal \"/usr/bin/osascript\") (literal \"/usr/bin/security\"))\n";
     for name in DENY_WRITES {
         p += &format!("(deny file-write* {})\n", name_rule(cfg, name));
     }

@@ -247,6 +247,18 @@ fn any_root_containing_home_is_refused() {
 }
 
 #[test]
+fn a_root_containing_the_keychain_is_refused() {
+    let mut f = fixture(AgentId::Codex, false);
+    let library = f.spec.home.join("Library");
+    std::fs::create_dir_all(library.join("Keychains")).expect("keychains");
+    f.spec.node_dir = library;
+    assert!(matches!(
+        f.spec.validate(),
+        Err(SandboxError::ContainsKeychain { field: "node_dir" })
+    ));
+}
+
+#[test]
 fn path_through_a_link_is_refused() {
     let mut f = fixture(AgentId::Claude, false);
     let alias = f.root.join("alias");

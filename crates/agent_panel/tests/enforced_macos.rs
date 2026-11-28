@@ -218,6 +218,10 @@ fn claude_profile_is_enforced_by_sandbox_exec() {
     assert!(ok(&h.control, &ctl), "control: launchctl runs");
     let out = run(&ro, &ctl);
     assert_eq!(out.status.code(), Some(126), "launchctl exec refused");
+    let security = ["/bin/sh", "-c", "/usr/bin/security help"];
+    assert!(ok(&h.control, &security), "control: security runs");
+    let out = run(&ro, &security);
+    assert_eq!(out.status.code(), Some(126), "security exec refused");
     let open = ["/bin/sh", "-c", "/usr/bin/open -h"];
     let denied =
         |out: &Output| String::from_utf8_lossy(&out.stderr).contains("Operation not permitted");

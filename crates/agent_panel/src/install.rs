@@ -118,7 +118,7 @@ pub struct NpmAgent {
 }
 
 /// An exact semver version, `1.2.3` or `1.2.3-rc.1`: never a range or a tag.
-fn is_exact_version(v: &str) -> bool {
+pub fn is_exact_version(v: &str) -> bool {
     let (core, pre) = v.split_once('-').unwrap_or((v, ""));
     let parts: Vec<_> = core.split('.').collect();
     parts.len() == 3
