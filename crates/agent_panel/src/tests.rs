@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::policy::{Decision, Mode, OptionKind, PermOption, ToolKind, decide, pick_option};
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
-    agents_root, is_kept_env, linux_argv, macos_profile,
+    agents_root, is_kept_env, linux_argv, macos_profile, wrap,
 };
 
 // ---- policy ----
@@ -783,4 +783,157 @@ fn agent_table_is_indexed_by_id() {
         assert_eq!(id.config().agent, id);
     }
     assert_eq!(AGENT_CONFIGS.len(), 4);
+}
+
+// ---- wrap ----
+
+#[test]
+fn wrap_clears_the_environment_then_sandboxes_the_program() {
+    let f = fixture(AgentId::Claude, false);
+    let env = vec![
+        (OsString::from("HOME"), OsString::from("/h")),
+        (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+    ];
+    let (path, argv) = wrap(
+        &f.spec,
+        &env,
+        Path::new("/bin/sh"),
+        &["-c".into(), "true".into()],
+    )
+    .expect("wrap");
+    assert_eq!(path, Path::new("/usr/bin/env"));
+    assert_eq!(argv[0], "-i");
+    assert_eq!(argv[1], "HOME=/h");
+    assert_eq!(argv[2], "PATH=/usr/bin:/bin");
+    if cfg!(target_os = "macos") {
+        assert_eq!(argv[3], "/usr/bin/sandbox-exec");
+        assert_eq!(argv[4], "-p");
+        assert_eq!(
+            argv[5],
+            OsString::from(macos_profile(&f.spec).expect("profile"))
+        );
+        assert_eq!(&argv[6..], ["/bin/sh", "-c", "true"]);
+    } else {
+        assert_eq!(argv[3], "/usr/bin/bwrap");
+        let inner = linux_argv(&f.spec).expect("argv");
+        assert_eq!(&argv[4..4 + inner.len() - 1], &inner[1..]);
+        assert_eq!(&argv[argv.len() - 4..], ["--", "/bin/sh", "-c", "true"]);
+    }
+}
+
+#[test]
+fn wrap_refuses_a_program_or_name_env_would_misread() {
+    let f = fixture(AgentId::Claude, false);
+    for program in ["sh", "/opt/a=b/sh"] {
+        assert!(
+            wrap(&f.spec, &[], Path::new(program), &[]).is_err(),
+            "{program}"
+        );
+    }
+    for name in ["", "A=B"] {
+        let env = [(OsString::from(name), OsString::from("v"))];
+        assert!(matches!(
+            wrap(&f.spec, &env, Path::new("/bin/sh"), &[]),
+            Err(SandboxError::UnsafeChar {
+                field: "env name",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn wrap_refuses_an_invalid_spec() {
+    let f = fixture(AgentId::Claude, false);
+    let spec = SandboxSpec {
+        run_tmp: PathBuf::from("relative"),
+        ..f.spec.clone()
+    };
+    assert!(wrap(&spec, &[], Path::new("/bin/sh"), &[]).is_err());
+}
+
+// ---- review ----
+
+mod review_gate {
+    use crate::review::{Flag, ReviewGate, flags};
+
+    fn f(old: Option<&str>, new: Option<&str>) -> Vec<Flag> {
+        flags(old.map(str::as_bytes), new.map(str::as_bytes))
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn plain_edits_and_deletions_are_not_flagged() {
+        assert_eq!(f(Some("# a\n"), Some("# a\nmais texto\n")), []);
+        assert_eq!(f(Some("veja https://a.example\n"), None), []);
+        assert_eq!(f(None, Some("nota nova, 2 < 3\n")), []);
+    }
+
+    #[test]
+    fn an_added_link_is_flagged_but_a_kept_one_is_not() {
+        let old = "ver [doc](https://a.example/x)\n";
+        assert_eq!(f(Some(old), Some(&format!("{old}outra linha\n"))), []);
+        for new in [
+            "[clique](https://evil.example)",
+            "WWW.evil.example",
+            "[x](javascript:alert(1))",
+            "![](data:text/html;base64,AA)",
+            "<file:///etc/passwd>",
+            "mailto:a@b.example",
+        ] {
+            assert_eq!(
+                f(Some(old), Some(&format!("{old}{new}\n"))),
+                [Flag::Url],
+                "{new}"
+            );
+        }
+        // Same host, different target: still new.
+        assert_eq!(
+            f(Some(old), Some("ver [doc](https://a.example/y)\n")),
+            [Flag::Url]
+        );
+    }
+
+    #[test]
+    fn added_html_is_flagged_in_every_spelling() {
+        for new in [
+            "<script>x</script>",
+            "<IMG src=x onerror=y>",
+            "</div>",
+            "<!-- oculto -->",
+            "&lt;iframe&gt;",
+            "<details-x>",
+        ] {
+            assert_eq!(
+                f(Some("a\n"), Some(&format!("a\n{new}\n"))),
+                [Flag::Html],
+                "{new}"
+            );
+        }
+        assert_eq!(f(Some("<br>\n"), Some("<br>\n<br>\n")), []);
+        assert_eq!(
+            f(None, Some("<a href=\"https://x.example\">")),
+            [Flag::Url, Flag::Html]
+        );
+    }
+
+    #[test]
+    fn a_bad_byte_does_not_hide_a_tag() {
+        let new = b"a\xff<script>".as_slice();
+        assert!(flags(Some(b"a"), Some(new)).contains(&Flag::Html));
+    }
+
+    #[test]
+    fn aplicar_waits_for_every_flagged_file() {
+        let mut gate = ReviewGate::new(["a.md".to_string(), "b.md".to_string()]);
+        assert!(!gate.can_apply());
+        gate.open("c.md");
+        gate.open("a.md");
+        assert!(!gate.can_apply());
+        gate.open("b.md");
+        assert!(gate.can_apply());
+        assert!(ReviewGate::new([]).can_apply());
+        assert!(gate.is_flagged("a.md") && !gate.is_flagged("c.md"));
+    }
 }

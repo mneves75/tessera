@@ -3,6 +3,7 @@
 //! to its run snapshot. Pure std; no UI or Zed dependencies.
 
 pub mod policy;
+pub mod review;
 pub mod sandbox;
 
 #[cfg(test)]

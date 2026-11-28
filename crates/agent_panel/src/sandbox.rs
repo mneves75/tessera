@@ -677,6 +677,70 @@ fn is_real(path: &Path, want_dir: bool) -> bool {
 /// top-level files cannot be created. Unlike macOS, names in [`DENY_WRITES`] are not
 /// enforced inside a bound state directory; the next `prepare` wipes what a run left
 /// there, except in persisted folders.
+/// The sandbox program on this platform.
+#[cfg(target_os = "macos")]
+const SANDBOX_PROGRAM: &str = "/usr/bin/sandbox-exec";
+#[cfg(not(target_os = "macos"))]
+const SANDBOX_PROGRAM: &str = "/usr/bin/bwrap";
+
+/// The program and arguments that run `program args` inside this platform's sandbox, with
+/// exactly `env` (from [`AgentHome::agent_env`]) as its environment.
+///
+/// A spawner that adds variables on top of its own environment (agent_servers'
+/// `spawn_stdio` does) would hand every login-shell token to the agent, so the command
+/// starts with `/usr/bin/env -i`, which drops everything before it sets `env`.
+pub fn wrap(
+    spec: &SandboxSpec,
+    env: &[(OsString, OsString)],
+    program: &Path,
+    args: &[OsString],
+) -> Result<(PathBuf, Vec<OsString>), SandboxError> {
+    // `env` would read a program path holding `=` as one more variable.
+    if !program.is_absolute() {
+        return Err(SandboxError::NotAbsolute {
+            field: "program",
+            path: program.to_path_buf(),
+        });
+    }
+    if program.as_os_str().to_str().is_none_or(|p| p.contains('=')) {
+        return Err(SandboxError::UnsafeChar {
+            field: "program",
+            path: program.to_path_buf(),
+        });
+    }
+    let mut argv: Vec<OsString> = vec!["-i".into()];
+    for (name, value) in env {
+        let ok = name
+            .to_str()
+            .is_some_and(|n| !n.is_empty() && !n.contains('='));
+        if !ok {
+            return Err(SandboxError::UnsafeChar {
+                field: "env name",
+                path: PathBuf::from(name),
+            });
+        }
+        let mut pair = name.clone();
+        pair.push("=");
+        pair.push(value);
+        argv.push(pair);
+    }
+    argv.push(SANDBOX_PROGRAM.into());
+    #[cfg(target_os = "macos")]
+    {
+        argv.push("-p".into());
+        argv.push(macos_profile(spec)?.into());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // `linux_argv` starts with the bare name `bwrap`; the absolute path above replaces it.
+        argv.extend(linux_argv(spec)?.into_iter().skip(1));
+        argv.push("--".into());
+    }
+    argv.push(program.into());
+    argv.extend(args.iter().cloned());
+    Ok((PathBuf::from("/usr/bin/env"), argv))
+}
+
 pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
     spec.validate()?;
     let cfg = &spec.config_dir;
