@@ -204,7 +204,38 @@ fn references(text: &str, attachment: &RelPath) -> bool {
     })
 }
 
-/// Attachments outside `scope` that an in-scope note `exclude` keeps references.
+/// Whether `note`'s `text` links to `attachment` by its exact path, from the vault's root or
+/// from the note's folder (also with spaces as `%20`). A bare file name is not enough: it
+/// could name a file in any folder.
+fn links_to(text: &str, note: &RelPath, attachment: &RelPath) -> bool {
+    let mut folders: Vec<&str> = note.as_str().split('/').collect();
+    folders.pop();
+    let target: Vec<&str> = attachment.as_str().split('/').collect();
+    let shared = folders
+        .iter()
+        .zip(&target[..target.len() - 1])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let from_note = format!(
+        "{}{}",
+        "../".repeat(folders.len() - shared),
+        target[shared..].join("/")
+    );
+    [attachment.as_str().to_owned(), from_note]
+        .iter()
+        .flat_map(|path| [path.clone(), path.replace(' ', "%20")])
+        .any(|needle| {
+            text.match_indices(needle.as_str()).any(|(at, _)| {
+                let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+                let before = text[..at].chars().next_back();
+                let rest = text[at + needle.len()..].trim_start_matches('.');
+                !before.is_some_and(part) && !rest.chars().next().is_some_and(part)
+            })
+        })
+}
+
+/// Attachments outside `scope` that an in-scope note `exclude` keeps links to by path. Only
+/// files that are not notes come along.
 fn scoped_attachments(
     vault: &Path,
     files: &[RelPath],
@@ -216,7 +247,7 @@ fn scoped_attachments(
     }
     let candidates: Vec<&RelPath> = files
         .iter()
-        .filter(|file| is_attachment(file) && !scope.contains(file))
+        .filter(|file| is_attachment(file) && !is_note(file) && !scope.contains(file))
         .collect();
     let mut found = BTreeSet::new();
     for note in files
@@ -228,7 +259,7 @@ fn scoped_attachments(
         found.extend(
             candidates
                 .iter()
-                .filter(|attachment| references(&text, attachment))
+                .filter(|attachment| links_to(&text, note, attachment))
                 .map(|attachment| (*attachment).clone()),
         );
     }
@@ -573,6 +604,22 @@ mod tests {
         assert!(!references("veja data.png", &attachment));
         assert!(!references("veja a.pngx", &attachment));
         assert!(references("![](i/foto%201.png)", &rel("i/foto 1.png")));
+    }
+
+    #[test]
+    fn a_scoped_link_names_the_exact_path() {
+        let note = rel("proj/a.md");
+        let attachment = rel("i/foto 1.png");
+        assert!(links_to("![](i/foto%201.png)", &note, &attachment));
+        assert!(links_to("![](../i/foto 1.png).", &note, &attachment));
+        assert!(
+            !links_to("veja foto 1.png", &note, &attachment),
+            "a bare name"
+        );
+        assert!(!links_to("![](x/i/foto 1.png)", &note, &attachment));
+        assert!(!links_to("![](../../i/foto 1.png)", &note, &attachment));
+        assert!(!links_to("![](i/foto 1.png.bak)", &note, &attachment));
+        assert!(links_to("![](f.png)", &rel("o/a.md"), &rel("o/f.png")));
     }
 
     #[test]

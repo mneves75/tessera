@@ -883,6 +883,29 @@ fn folder_scope_takes_the_folder_and_the_attachments_its_notes_use() {
 }
 
 #[test]
+fn a_scope_carries_only_linked_attachments_that_are_not_notes() {
+    let fixture = Fixture::new(&[
+        (
+            "proj/a.md",
+            "a outro.png ![](i/notas.md) ![](../outro/i/ok.png)",
+        ),
+        ("outro/i/outro.png", "x"),
+        ("outro/i/ok.png", "x"),
+        ("i/notas.md", "segredo"),
+    ]);
+    let (snapshot, report) = scoped(
+        &fixture,
+        &Scope::Folder(rel("proj")),
+        &ExcludeSet::default(),
+    );
+    assert_eq!(snapshot, vec!["outro/i/ok.png", "proj/a.md"]);
+    assert_eq!(
+        report.out_of_scope,
+        vec![rel("i/notas.md"), rel("outro/i/outro.png")]
+    );
+}
+
+#[test]
 fn note_scope_takes_one_note_and_its_attachments() {
     let fixture = scoped_vault();
     let scope = Scope::Note(rel("outro/c.md"));
