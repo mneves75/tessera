@@ -85,3 +85,6 @@ harness = false
 
 [package.metadata.cargo-shear]
 ignored = ["tracing"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rust_analyzer)'] }

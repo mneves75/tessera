@@ -12,6 +12,8 @@
 //! misreads invalid bytes: a 0xFE or 0xFF lead indexes past `m_firstByteMask`
 //! (`UTF8DocumentIterator.cxx:130-139`), and stepping back skips a stray trail byte that stepping
 //! forward counted as a character (`:113-115`), which can end a match before its start.
+//! The noncharacters, which `UTF8Classify` also calls invalid, are whole characters in the
+//! bridge (ADR 0013), so every iterator start is a character boundary.
 //!
 //! This crate is the regex half of `Document::FindText` only. Normal and Extended searches, and
 //! the flags each Notepad++ operation adds (`FindReplaceDlg.cpp:3063-3087`, `:3540-3545`), belong

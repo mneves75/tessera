@@ -90,6 +90,9 @@ for Find.
 
 ### MAC-CLI-1 — Command-line tool (M9, landed; ADR 0021)
 
+CLI diagnostics and names escape terminal control characters. The `text` reply also escapes
+them when stdout is a terminal and preserves the document text when stdout is redirected.
+
 BBEdit ships a small tool separate from the app (`Contents/Helpers/bbedit_tool`, man page
 `Resources/bbedit.1`) that hands files to the running app and can wait until they close. Tessera's
 is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), linked as `tessera` by the menu command
@@ -320,6 +323,8 @@ proves it in Shortcuts.
   neither `lsregister` nor `pluginkit` (ADR 0011).
 
 ### MAC-QL-1 — Quick Look previews of Notepad++'s own files (M9)
+
+Session preview decodes SAX2 attribute references in a single pass with entity substitution off.
 
 Built on 2026-11-21 (macOS wave), after the 2026-11-19 deferral; the owner's release step
 proves it with `qlmanage -p`.

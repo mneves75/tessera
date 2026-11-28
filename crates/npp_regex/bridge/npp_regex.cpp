@@ -39,6 +39,17 @@ using namespace Scintilla::Internal;
 
 namespace {
 using CharBytes = std::array<unsigned char, UTF8MaxBytes>;
+
+// Tessera: the width of the character UTF8Classify measured, 0 for an invalid sequence.
+// UTF8Classify also flags U+FFFE, U+FFFF, U+FDD0..FDEF and each plane's last two code points as
+// invalid, with their full width (UniConversion.cxx:372-393); Scintilla then steps over them a
+// byte at a time. Tessera's text is always valid UTF-8 (a &str), so they are whole characters
+// here: read as isolated bytes, a step landed on a trail byte and UTF8DocumentIterator's
+// readCharacter indexed m_firstByteMask past its end (UTF8DocumentIterator.cxx:126-178).
+int CharacterWidth(int utf8status) noexcept {
+	const int width = utf8status & UTF8MaskWidth;
+	return (utf8status & UTF8MaskInvalid) && width < 3 ? 0 : width;
+}
 }
 
 namespace Scintilla::Internal {
@@ -59,7 +70,7 @@ char Document::CharAt(Sci::Position position) const noexcept {
 	return substance.ValueAt(position);
 }
 
-// Document.cxx:802-826.
+// Document.cxx:802-826, with CharacterWidth for the invalid test.
 bool Document::InGoodUTF8(Sci::Position pos, Sci::Position &start, Sci::Position &end) const noexcept {
 	Sci::Position trail = pos;
 	while ((trail>0) && (pos-trail < UTF8MaxBytes) && UTF8IsTrailByte(UCharAt(trail-1)))
@@ -80,7 +91,7 @@ bool Document::InGoodUTF8(Sci::Position pos, Sci::Position &start, Sci::Position
 	for (Sci::Position b=1; b<widthCharBytes && ((start+b) < Length()); b++)
 		charBytes[b] = CharAt(start+b);
 	const int utf8status = UTF8Classify(charBytes.data(), widthCharBytes);
-	if (utf8status & UTF8MaskInvalid)
+	if (CharacterWidth(utf8status) == 0)
 		return false;
 	end = start + widthCharBytes;
 	return true;
@@ -116,7 +127,7 @@ Sci::Position Document::MovePositionOutsideChar(Sci::Position pos, Sci::Position
 	return pos;
 }
 
-// Document.cxx:893-930, the UTF-8 branch.
+// Document.cxx:893-930, the UTF-8 branch, with CharacterWidth for the invalid test.
 Sci::Position Document::NextPosition(Sci::Position pos, int moveDir) const noexcept {
 	const int increment = (moveDir > 0) ? 1 : -1;
 	if (pos + increment <= 0)
@@ -136,11 +147,8 @@ Sci::Position Document::NextPosition(Sci::Position pos, int moveDir) const noexc
 			CharBytes charBytes { leadByte };
 			for (int b=1; b<widthCharBytes; b++)
 				charBytes[b] = CharAt(pos+b);
-			const int utf8status = UTF8Classify(charBytes.data(), widthCharBytes);
-			if (utf8status & UTF8MaskInvalid)
-				pos++;
-			else
-				pos += utf8status & UTF8MaskWidth;
+			const int width = CharacterWidth(UTF8Classify(charBytes.data(), widthCharBytes));
+			pos += width == 0 ? 1 : width;
 		}
 	} else {
 		// Examine byte before position

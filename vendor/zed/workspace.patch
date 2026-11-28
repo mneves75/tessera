@@ -1,4 +1,5 @@
 diff --git a/src/dock.rs b/src/dock.rs
+index 41b3df0..51c48a8 100644
 --- a/src/dock.rs
 +++ b/src/dock.rs
 @@ -823,28 +823,15 @@ impl Dock {
@@ -37,6 +38,7 @@ diff --git a/src/dock.rs b/src/dock.rs
  
      fn replay_pending_serialized_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 diff --git a/src/invalid_item_view.rs b/src/invalid_item_view.rs
+index 08242a1..70bf39f 100644
 --- a/src/invalid_item_view.rs
 +++ b/src/invalid_item_view.rs
 @@ -96,7 +96,7 @@ impl Render for InvalidItemView {
@@ -49,6 +51,7 @@ diff --git a/src/invalid_item_view.rs b/src/invalid_item_view.rs
                                  h_flex().justify_center().child(
                                      Button::new("open-with-system", "Open in Default App")
 diff --git a/src/pane.rs b/src/pane.rs
+index 509a8e8..cd8102a 100644
 --- a/src/pane.rs
 +++ b/src/pane.rs
 @@ -408,6 +408,7 @@ pub struct Pane {
@@ -706,7 +709,7 @@ diff --git a/src/pane.rs b/src/pane.rs
  
          let should_display_tab_bar = self.should_display_tab_bar.clone();
          let display_tab_bar = should_display_tab_bar(window, cx);
-+        if !display_tab_bar {
++        if !display_tab_bar || !cx.has_global::<TabHoverTracking>() {
 +            self.hovered_tab_id = None;
 +        }
          let Some(project) = self.project.upgrade() else {
@@ -798,6 +801,7 @@ diff --git a/src/pane.rs b/src/pane.rs
      maybe!({
          let indicator_color = match (item.has_conflict(cx), item.is_dirty(cx)) {
 diff --git a/src/workspace.rs b/src/workspace.rs
+index a6961f5..e779cbf 100644
 --- a/src/workspace.rs
 +++ b/src/workspace.rs
 @@ -95,6 +95,7 @@ pub use persistence::{
@@ -1308,7 +1312,28 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          let is_edited = self.is_window_edited(cx);
          if is_edited != self.window_edited {
              self.window_edited = is_edited;
-@@ -9272,6 +9419,9 @@ impl Workspace {
+@@ -7743,7 +7890,19 @@ impl Workspace {
+             return Task::ready(());
+         };
+ 
+-        let window_bounds = window.inner_window_bounds();
++        // Tessera: titled macOS windows without FullSizeContentView open via `initWithContentRect:`
++        // (content size), while `bounds()` returns the outer frame including the title bar. Store
++        // the content size so subsequent windows do not grow by the title bar height each time.
++        let window_bounds = match window.inner_window_bounds() {
++            WindowBounds::Windowed(mut frame) => {
++                let viewport = window.viewport_size();
++                if frame.size.height > viewport.height && viewport.height > px(0.) {
++                    frame.size = viewport;
++                }
++                WindowBounds::Windowed(frame)
++            }
++            other => other,
++        };
+         let database_id = self.database_id;
+         let has_paths = !self.root_paths(cx).is_empty();
+         let db = WorkspaceDb::global(cx);
+@@ -9272,6 +9431,9 @@ impl Workspace {
          window: &mut Window,
          cx: &mut Context<Self>,
      ) {
@@ -1318,7 +1343,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          if let Some(security_modal) = self.active_modal::<SecurityModal>(cx) {
              if toggle {
                  security_modal.update(cx, |security_modal, cx| {
-@@ -21014,3 +21164,15 @@ mod tests {
+@@ -21014,3 +21176,15 @@ mod tests {
          }
      }
  }

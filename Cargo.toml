@@ -85,7 +85,7 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1"
 gpui_apple = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 http_client = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 language = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
-languages = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1", features = ["load-grammars"] }
+languages = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 markdown_preview = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 menu = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 node_runtime = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
@@ -162,5 +162,7 @@ workspace = { path = "vendor/zed/workspace" }
 
 [profile.release]
 debug = "limited"
+split-debuginfo = "packed"
+strip = "symbols"
 lto = "thin"
 codegen-units = 1

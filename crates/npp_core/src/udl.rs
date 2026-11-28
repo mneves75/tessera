@@ -247,6 +247,7 @@ pub fn read(bytes: &[u8], loaded: usize) -> Option<UdlFile> {
     // (`pugixml.cpp:3535`); roxmltree wants one root, so the body after the declaration is read
     // inside a wrapper element.
     let (declaration, body) = declaration(&text);
+    crate::formats::xml::check_bounds(body, MAX_DEPTH).ok()?;
     let wrapped = format!("<w>{body}</w>");
     let doc = roxmltree::Document::parse(&wrapped).ok()?;
     let top = doc.root_element();
@@ -543,6 +544,7 @@ fn declaration(text: &str) -> (Option<Vec<(String, String)>>, &str) {
         }
         let end = rest.find("?>")?;
         let element = format!("<d{}/>", &rest[..end]);
+        crate::formats::xml::check_bounds(&element, MAX_DEPTH).ok()?;
         let doc = roxmltree::Document::parse(&element).ok()?;
         let attributes = doc
             .root_element()

@@ -353,7 +353,9 @@ pub fn split_args(arguments: &str) -> Vec<String> {
 /// (`RunDlg.cpp:238`; ADR 0019).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launch {
-    /// A URL or an existing document, opened and never executed; the arguments are not passed.
+    /// A URL, opened without a filesystem lookup.
+    Url(String),
+    /// An existing document, opened with its default application.
     Open(String),
     /// A program only Windows has: reported, not run.
     WindowsOnly(String),
@@ -373,7 +375,7 @@ pub fn launch(program: &str, document: impl Fn(&str) -> bool) -> Launch {
             && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
     if url {
-        return Launch::Open(target);
+        return Launch::Url(target);
     }
     let name = target
         .rsplit(['/', '\\'])
@@ -725,22 +727,23 @@ mod tests {
     fn launch_opens_urls_and_paths_and_refuses_windows_programs() {
         let exists = |path: &str| path == "/Applications/Tessera.app" || path == "/tmp/a b.txt";
         let open = |t: &str| Launch::Open(t.to_string());
+        let url = |t: &str| Launch::Url(t.to_string());
         let windows = |t: &str| Launch::WindowsOnly(t.to_string());
         // The shipped commands (NppConstants.h:447-449).
         assert_eq!(
             launch("https://www.php.net/hello", exists),
-            open("https://www.php.net/hello")
+            url("https://www.php.net/hello")
         );
         assert_eq!(
             launch("/Applications/Tessera.app", exists),
             open("/Applications/Tessera.app")
         );
-        assert_eq!(launch("mailto:a@b.c", exists), open("mailto:a@b.c"));
+        assert_eq!(launch("mailto:a@b.c", exists), url("mailto:a@b.c"));
         assert_eq!(launch("/tmp/a b.txt", exists), open("/tmp/a b.txt"));
         // A URL is opened even when it names an .exe.
         assert_eq!(
             launch("https://x.org/setup.exe", exists),
-            open("https://x.org/setup.exe")
+            url("https://x.org/setup.exe")
         );
         assert_eq!(launch("cmd", exists), windows("cmd"));
         assert_eq!(launch("PowerShell.EXE", exists), windows("PowerShell.EXE"));

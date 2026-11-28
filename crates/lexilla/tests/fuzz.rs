@@ -89,6 +89,22 @@ fn erlang_radix_prefixes_wrap_as_notepad_plus_plus_does() {
     assert_eq!(doc.styles(0..12).expect("styles"), [3; 12]);
 }
 
+/// LexNsis copies a word into a 100-byte buffer while `i < end - start + 1`; that bound is
+/// unsigned and wraps when the segment starts past `end`, so the copy ran up to 99 bytes past the
+/// end of the document and read `buf[4001]` of `char[4001]` (LexAccessor.h:81). The copy now
+/// stops at the end of the document (portability ledger). The input is the fuzzer's minimised
+/// form of Lexilla's `cmake/388_overread.cmake`. Only the sanitizer run sees that read.
+#[test]
+fn nsis_classifies_a_word_at_the_end_of_a_long_document() {
+    let text = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nsis-past-end.cmake"),
+    )
+    .expect("fixture");
+    let mut doc = Document::new("nsis", &text).expect("lexer");
+    doc.set_property("fold", "1").expect("property");
+    doc.colourise(0..doc.len()).expect("lex");
+}
+
 /// Folders read and write the line after the last one; the document answers those calls as
 /// Scintilla does (PerLine.cxx:255-274, 319-334).
 #[test]
@@ -165,8 +181,8 @@ fn deleting_the_end_restyles_the_line_before() {
 
 #[test]
 fn random_bytes_never_crash_any_lexer() {
-    // Every lexer offered. An out-of-bounds read that does not crash (LexMagik's, refused) stays
-    // invisible here: this build has no sanitizer.
+    // Every lexer offered. An out-of-bounds read that does not crash stays invisible in the plain
+    // build; tools/native_sanitizers.sh runs this test with the C++ under the sanitizers.
     let names = NOTEPAD_PLUS_PLUS_LEXERS;
     let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
     let mut errors = Vec::new();

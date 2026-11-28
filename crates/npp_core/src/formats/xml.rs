@@ -125,7 +125,7 @@ impl Tree {
             return Err(FormatError::TooLarge(bytes.len()));
         }
         let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
-        prescan(text.as_bytes(), limits.attributes)?;
+        prescan(text.as_bytes(), limits.attributes, MAX_DEPTH)?;
         let masked = mask(text);
         let options = roxmltree::ParsingOptions {
             allow_dtd: false,
@@ -605,13 +605,18 @@ fn c_str(mut value: String) -> String {
     value
 }
 
+/// Applies the shared XML prescan with the standard total attribute limit.
+pub(crate) fn check_bounds(text: &str, max_depth: usize) -> Result<(), FormatError> {
+    prescan(text.as_bytes(), Limits::FORMATS.attributes, max_depth)
+}
+
 /// The bounds roxmltree needs, checked in one pass with no recursion: nesting depth
 /// ([`MAX_DEPTH`]), attribute counts ([`MAX_ELEMENT_ATTRIBUTES`], `max_attributes`) and namespace
 /// declarations ([`MAX_NAMESPACE_DECLARATIONS`]). Each count
 /// is an upper bound on what roxmltree would build: every start tag it descends into and every
 /// quoted value it reads is counted here (comments, processing instructions, CDATA and
 /// declarations are skipped; a `>` inside a quoted attribute value does not end a tag).
-fn prescan(text: &[u8], max_attributes: usize) -> Result<(), FormatError> {
+fn prescan(text: &[u8], max_attributes: usize, max_depth: usize) -> Result<(), FormatError> {
     let mut total_attributes = 0usize;
     let mut namespaces = 0usize;
     let skip_to = |from: usize, end: &[u8]| {
@@ -678,7 +683,7 @@ fn prescan(text: &[u8], max_attributes: usize) -> Result<(), FormatError> {
             }
             if text[j - 1] != b'/' {
                 depth += 1;
-                if depth > MAX_DEPTH {
+                if depth > max_depth {
                     return Err(FormatError::TooDeep);
                 }
             }
@@ -1176,5 +1181,41 @@ mod tests {
         assert_eq!(pugi_ullong("0x1FFFFFFFFFFFFFFFF"), u64::MAX);
         assert_eq!(pugi_ullong("-1"), 0);
         assert_eq!(pugi_ullong(" +4294967296"), 1 << 32);
+    }
+}
+
+#[cfg(test)]
+mod shared_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn udl_function_list_and_projects_reject_excess_attributes() {
+        use std::fmt::Write as _;
+
+        let mut attrs = String::new();
+        for index in 0..MAX_ELEMENT_ATTRIBUTES {
+            write!(attrs, r#" a{index}="x""#).expect("write to String");
+        }
+        let udl = |attrs: &str| {
+            format!(r#"<NotepadPlus><UserLang name="Example"{attrs}/></NotepadPlus>"#)
+        };
+        let rule = |attrs: &str| {
+            format!(
+                r#"<NotepadPlus><functionList><parser id="x"{attrs}/></functionList></NotepadPlus>"#
+            )
+        };
+        let project =
+            |attrs: &str| format!(r#"<NotepadPlus><Project name="Example"{attrs}/></NotepadPlus>"#);
+
+        assert!(crate::udl::read(udl("").as_bytes(), 0).is_some());
+        assert!(crate::function_list::parse_rules(&rule("")).is_some());
+        assert!(crate::project::parse(&project(""), "/tmp/ex.workspace").is_some());
+        assert!(crate::udl::read(udl(&attrs).as_bytes(), 0).is_none());
+        assert!(crate::function_list::parse_rules(&rule(&attrs)).is_none());
+        assert!(crate::project::parse(&project(&attrs), "/tmp/ex.workspace").is_none());
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        assert!(
+            crate::function_list::parse_rules_with_cancel(&rule(""), Some(&cancelled)).is_none()
+        );
     }
 }

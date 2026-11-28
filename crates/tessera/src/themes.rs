@@ -659,6 +659,82 @@ impl Default for AppliedDefaultFont {
     }
 }
 
+/// Font family names the editor can draw with: CoreText's families plus Zed's embedded fonts, listed
+/// once. Zed's `FontFamilyCache` reads them from every face descriptor, which costs about a second
+/// on the main thread at launch; CoreText's own family list is the same set in tens of milliseconds.
+pub(crate) fn installed_families(cx: &App) -> std::borrow::Cow<'static, [SharedString]> {
+    // Tests draw with GPUI's test text system, which knows only the fonts they load.
+    if cfg!(test) {
+        let names = cx.text_system().all_font_names().into_iter();
+        return std::borrow::Cow::Owned(names.map(SharedString::from).collect());
+    }
+    static FAMILIES: LazyLock<Vec<SharedString>> = LazyLock::new(collect_installed_families);
+    std::borrow::Cow::Borrowed(&FAMILIES)
+}
+
+fn collect_installed_families() -> Vec<SharedString> {
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::{CFType, CFTypeRef, TCFType};
+    use core_foundation::data::{CFData, CFDataRef};
+    use core_foundation::string::{CFString, CFStringRef};
+    use gpui::AssetSource as _;
+
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        static kCTFontFamilyNameAttribute: CFStringRef;
+        fn CTFontManagerCopyAvailableFontFamilyNames() -> CFArrayRef;
+        fn CTFontManagerCreateFontDescriptorsFromData(data: CFDataRef) -> CFArrayRef;
+        fn CTFontDescriptorCopyAttribute(
+            descriptor: *const c_void,
+            attribute: CFStringRef,
+        ) -> CFTypeRef;
+    }
+
+    let mut families = std::collections::BTreeSet::new();
+    // SAFETY: a Copy function takes no arguments and returns an owned array or null.
+    let system = unsafe { CTFontManagerCopyAvailableFontFamilyNames() };
+    if !system.is_null() {
+        // SAFETY: the non-null array of CFStrings is owned (Create rule) and released once here.
+        let system: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(system) };
+        families.extend(system.iter().map(|name| name.to_string()));
+    }
+    // GPUI keeps Zed's embedded fonts (`Assets::load_fonts`) in its own memory source, which
+    // CoreText does not list.
+    let fonts = assets::Assets.list("fonts").unwrap_or_else(|error| {
+        log::error!("embedded fonts: {error:#}");
+        Vec::new()
+    });
+    for path in fonts.iter().filter(|path| path.ends_with(".ttf")) {
+        let Ok(Some(bytes)) = assets::Assets.load(path) else {
+            continue;
+        };
+        let data = CFData::from_buffer(&bytes);
+        // SAFETY: a Create function over a live CFData; the array is owned by the wrapper.
+        let descriptors =
+            unsafe { CTFontManagerCreateFontDescriptorsFromData(data.as_concrete_TypeRef()) };
+        if descriptors.is_null() {
+            continue;
+        }
+        // SAFETY: the non-null array is owned (Create rule) and released once here.
+        let descriptors: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(descriptors) };
+        for descriptor in descriptors.iter() {
+            // SAFETY: a Copy function over a descriptor the array keeps alive.
+            let name = unsafe {
+                CTFontDescriptorCopyAttribute(descriptor.as_CFTypeRef(), kCTFontFamilyNameAttribute)
+            };
+            if name.is_null() {
+                continue;
+            }
+            // SAFETY: the non-null attribute is owned (Copy rule) and released once here.
+            let name = unsafe { CFType::wrap_under_create_rule(name) };
+            if let Some(name) = name.downcast::<CFString>() {
+                families.insert(name.to_string());
+            }
+        }
+    }
+    families.into_iter().map(SharedString::from).collect()
+}
+
 /// CoreText face descriptors available on the host, cached once.
 pub(crate) fn core_text_faces() -> &'static [FontFace] {
     static FACES: LazyLock<Vec<FontFace>> = LazyLock::new(collect_core_text_faces);
@@ -849,7 +925,7 @@ pub(crate) fn postscript_for_family_weight(
 /// STYLE-FONT-1: resolve a `fontName` attribute across installed families and CoreText faces.
 pub(crate) fn resolve_font(face: Option<&str>, installed: &[SharedString]) -> ResolvedFont {
     let families: Vec<&str> = installed.iter().map(SharedString::as_ref).collect();
-    resolve_catalog_font(face, &families, core_text_faces())
+    resolve_catalog_font(face, &families, core_text_faces)
 }
 
 /// STYLE-FONT-2: convert Windows points to macOS points at the same 1x pixel size.
@@ -895,8 +971,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) -> AppliedDefaultFon
         defaults.params,
     );
     let default = view.style(STYLE_DEFAULT);
-    let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
-    let resolved = resolve_font(default.font.as_deref(), &installed);
+    let resolved = resolve_font(default.font.as_deref(), &installed_families(cx));
     let face_weight = resolved.weight.unwrap_or(400);
     let effective_weight = if default.bold {
         face_weight.max(700)
@@ -996,6 +1071,23 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("folder");
         let real = dir.path().canonicalize().expect("real");
         (dir, real)
+    }
+
+    #[test]
+    fn installed_families_are_every_face_family_and_the_embedded_fonts() {
+        let families = collect_installed_families();
+        let families: std::collections::BTreeSet<&str> =
+            families.iter().map(AsRef::as_ref).collect();
+        let faces: std::collections::BTreeSet<&str> = core_text_faces()
+            .iter()
+            .map(|face| face.family.as_str())
+            .collect();
+        let missing: Vec<_> = faces.difference(&families).collect();
+        assert!(
+            missing.is_empty(),
+            "families the descriptor walk finds: {missing:?}"
+        );
+        assert!(families.contains("Lilex") && families.contains("IBM Plex Sans"));
     }
 
     /// A settings folder made in a new temporary folder, and its door.

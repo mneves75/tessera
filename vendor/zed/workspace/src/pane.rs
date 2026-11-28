@@ -4847,7 +4847,7 @@ impl Render for Pane {
 
         let should_display_tab_bar = self.should_display_tab_bar.clone();
         let display_tab_bar = should_display_tab_bar(window, cx);
-        if !display_tab_bar {
+        if !display_tab_bar || !cx.has_global::<TabHoverTracking>() {
             self.hovered_tab_id = None;
         }
         let Some(project) = self.project.upgrade() else {

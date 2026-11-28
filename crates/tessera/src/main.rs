@@ -540,6 +540,7 @@ fn never_empty(cx: &mut gpui::App) {
             let workspace::pane::Event::RemovedItem { item } = event else {
                 return;
             };
+            crate::lifecycle::tab_closed(cx);
             if !workspace
                 .panes()
                 .iter()
@@ -809,11 +810,19 @@ fn open_in_new_window_with(
     (cx.spawn(async move |_| opening.await.map(drop)), files_rx)
 }
 
-/// The options of every window Tessera opens: Zed's defaults, not shown in a run that exports
-/// or prints (`ShowWindow(_hSelf, SW_HIDE)`, `Notepad_plus_Window.cpp:191-195`).
-fn window_options(_display: Option<uuid::Uuid>, cx: &mut gpui::App) -> gpui::WindowOptions {
+/// The options of every window Tessera opens: Zed's defaults, targeting the saved display when
+/// still connected, not shown in a run that exports or prints (`ShowWindow(_hSelf, SW_HIDE)`,
+/// `Notepad_plus_Window.cpp:191-195`).
+fn window_options(display: Option<uuid::Uuid>, cx: &mut gpui::App) -> gpui::WindowOptions {
+    let display_id = display.and_then(|uuid| {
+        cx.displays()
+            .into_iter()
+            .find(|screen| screen.uuid().ok() == Some(uuid))
+            .map(|screen| screen.id())
+    });
     gpui::WindowOptions {
         show: !commands::launch_flags::hidden(cx),
+        display_id,
         ..Default::default()
     }
 }

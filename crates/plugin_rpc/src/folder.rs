@@ -353,13 +353,15 @@ impl Budget {
 }
 
 /// Copies `from` into the new folder `to`: folders 0700, files 0700 when executable and 0600
-/// otherwise; no link is followed or copied.
+/// otherwise, with inherited extended ACLs cleared; no link is followed or copied.
 fn copy_tree(from: &Path, to: &Path, budget: &mut Budget) -> Result<(), FolderError> {
+    use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     fs::DirBuilder::new()
         .mode(0o700)
         .create(to)
         .map_err(io_error(to))?;
+    clear_dir_acl(to)?;
     for (name, is_dir) in tree_entries(from)? {
         let (source, target) = (from.join(&name), to.join(&name));
         if is_dir {
@@ -382,6 +384,7 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut Budget) -> Result<(), FolderEr
             .custom_flags(libc::O_NOFOLLOW)
             .open(&target)
             .map_err(io_error(&target))?;
+        clear_fd_acl(out.as_raw_fd()).map_err(io_error(&target))?;
         let copied =
             io::copy(&mut file.take(meta.len() + 1), &mut out).map_err(io_error(&target))?;
         if copied != meta.len() {
@@ -540,7 +543,44 @@ fn store_dir(store: &Path) -> Result<(), FolderError> {
     if meta.permissions().mode() & 0o077 != 0 {
         fs::set_permissions(store, fs::Permissions::from_mode(0o700)).map_err(io_error(store))?;
     }
+    clear_dir_acl(store)?;
     Ok(())
+}
+
+/// Clears any inherited extended ACL on a real directory without following symlinks.
+fn clear_dir_acl(dir: &Path) -> Result<(), FolderError> {
+    use std::os::fd::AsRawFd as _;
+    let handle = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(io_error(dir))?;
+    clear_fd_acl(handle.as_raw_fd()).map_err(io_error(dir))
+}
+
+/// Installs an empty extended ACL on `fd` (`chmod -N` equivalent), dropping any inherited ACEs.
+/// A volume that does not support ACLs (`ENOTSUP`) has none to drop.
+fn clear_fd_acl(fd: libc::c_int) -> io::Result<()> {
+    unsafe extern "C" {
+        fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+        fn acl_set_fd(descriptor: libc::c_int, acl: *mut libc::c_void) -> libc::c_int;
+        fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+    }
+    // SAFETY: `acl_init(0)` takes no pointers and returns an owned empty ACL or NULL.
+    let empty = unsafe { acl_init(0) };
+    if empty.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a valid open descriptor borrowed from the caller and `empty` is non-null.
+    let rc = unsafe { acl_set_fd(fd, empty) };
+    let err = io::Error::last_os_error();
+    // SAFETY: `empty` was allocated by `acl_init` and is freed once here.
+    unsafe { acl_free(empty) };
+    if rc == 0 || err.raw_os_error() == Some(libc::ENOTSUP) {
+        Ok(())
+    } else {
+        Err(err)
+    }
 }
 
 /// The interpreter a script's `#!` line names, recorded with its identity (main session decision
@@ -893,6 +933,80 @@ mod tests {
         let mut reloaded = reloaded;
         reloaded.disable("p");
         assert!(!reloaded.lists("p"));
+    }
+
+    /// Audit 0.5.1: inheritable extended ACLs on an ancestor of the plugin store are cleared from
+    /// both the store directory and every copied directory/file.
+    #[test]
+    fn enabling_clears_inherited_acls() {
+        use std::os::fd::AsRawFd as _;
+        unsafe extern "C" {
+            fn acl_get_fd_np(descriptor: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+            fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+        }
+        const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+
+        let root = tempfile::tempdir().expect("tmp");
+        let base = fs::canonicalize(root.path()).expect("real");
+        let parent = base.join("acl-parent");
+        fs::create_dir(&parent).expect("parent");
+        let applied = std::process::Command::new("/bin/chmod")
+            .args([
+                "+a",
+                "everyone allow list,search,add_file,add_subdirectory,read,write,file_inherit,directory_inherit",
+            ])
+            .arg(&parent)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !applied {
+            return;
+        }
+        let dir = plugin(&base, "p", GOOD);
+        fs::create_dir(dir.join("lib")).expect("lib");
+        fs::write(dir.join("lib").join("helper.sh"), "echo hi\n").expect("helper");
+        // Positive control: verify the parent actually carries the extended ACL.
+        let parent_f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&parent)
+            .expect("open parent");
+        // SAFETY: `parent_f.as_raw_fd()` is a valid open descriptor; returned ACL is freed.
+        let parent_acl = unsafe { acl_get_fd_np(parent_f.as_raw_fd(), ACL_TYPE_EXTENDED) };
+        assert!(!parent_acl.is_null(), "parent should carry the test ACL");
+        // SAFETY: `parent_acl` is non-null and owned by this test.
+        unsafe { acl_free(parent_acl) };
+
+        let installed = read_plugin(&dir).expect("valid");
+        let store = parent.join("store");
+        approve(&installed, &store, &[Path::new("/bin")]).expect("approve");
+
+        for target in [
+            store.clone(),
+            store.join("p"),
+            store.join("p/lib"),
+            store.join("p/run"),
+            store.join("p/lib/helper.sh"),
+        ] {
+            let f = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&target)
+                .expect("open target");
+            // SAFETY: `f.as_raw_fd()` is a valid open descriptor; returned ACL (if any) is freed.
+            let acl = unsafe { acl_get_fd_np(f.as_raw_fd(), ACL_TYPE_EXTENDED) };
+            let err = io::Error::last_os_error().raw_os_error();
+            if !acl.is_null() {
+                // SAFETY: `acl` was returned by `acl_get_fd_np` above.
+                unsafe { acl_free(acl) };
+                panic!("expected no inherited ACL on {}", target.display());
+            }
+            assert_eq!(
+                err,
+                Some(libc::ENOENT),
+                "expected ENOENT (no ACL) on {}",
+                target.display()
+            );
+        }
     }
 
     /// Red team P2 and decision 5: a script's interpreter is the real absolute path of a file in a

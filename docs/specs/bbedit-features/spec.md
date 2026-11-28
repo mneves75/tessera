@@ -93,6 +93,9 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
   RGBA color), stored `0600` in `<settings>/tessera-highlight-patterns.json`.
 - Painted live on every open non-large editor via `HighlightKey::HighlightsTreeView(100 + idx)` with
   a per-document character cap (1 MiB) to prevent typing stalls (`T1`).
+- Each repaint shares 4096 matches across all patterns, including empty matches which advance
+  one Unicode character. Scanning checks an 8 ms deadline between matches and retains the
+  highlights already found.
 - Managed via `Tools › Tessera › Highlight Patterns…` modal.
 
 ### 10. Native macOS Spell Checking (`MAC-SPELL-1`)

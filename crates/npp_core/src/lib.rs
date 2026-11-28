@@ -27,6 +27,7 @@ pub mod file_state;
 pub mod formats;
 pub mod function_list;
 pub mod hash;
+pub mod indent;
 pub mod inspect;
 pub mod keys;
 pub mod lang_menu;

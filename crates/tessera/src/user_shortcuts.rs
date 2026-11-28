@@ -353,8 +353,17 @@ fn trusted_now(key: Option<&anyhow::Result<Vec<u8>>>, cx: &App) -> Result<Shortc
     if stored.is_empty() {
         return Err(Trust::Missing);
     }
+    use subtle::ConstantTimeEq as _;
     match key {
-        Some(Ok(key)) if format::hmac(key, &bytes) == stored => parsed(),
+        Some(Ok(key))
+            if bool::from(
+                format::hmac(key, &bytes)
+                    .as_bytes()
+                    .ct_eq(stored.as_bytes()),
+            ) =>
+        {
+            parsed()
+        }
         _ => Err(Trust::Tampered),
     }
 }

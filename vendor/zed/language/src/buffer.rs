@@ -1705,89 +1705,104 @@ impl Buffer {
         let prev_version = self.text.version();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let Some((new_mtime, load_bytes_task, current_encoding)) =
-                this.update(cx, |this, cx| {
-                    let file = this.file.as_ref()?.as_local()?;
-                    // Tessera (ADR 0018): bind reload reads to this buffer's EntityId so twin
-                    // tabs on one path never cross reload authorizations out of schedule order.
-                    let load = if let Some(loader) = cx.try_global::<ReloadByteLoader>() {
-                        (loader.0)(cx.entity_id(), &file.abs_path(cx), cx)
-                    } else {
-                        file.load_bytes(cx)
-                    };
-                    Some((file.disk_state().mtime(), load, this.encoding))
-                })?
-            else {
-                return Ok(());
-            };
-
-            let target_encoding = force_encoding.unwrap_or(current_encoding);
-
-            let bytes = load_bytes_task.await?;
-
-            anyhow::ensure!(
-                decode_byte_header(&bytes).1 != ByteContent::Binary,
-                "Binary files are not supported"
-            );
-
-            let is_unicode = target_encoding == encoding_rs::UTF_8
-                || target_encoding == encoding_rs::UTF_16LE
-                || target_encoding == encoding_rs::UTF_16BE;
-
-            let (new_text, has_bom, encoding_used) = if force_encoding.is_some() && !is_unicode {
-                let (cow, _had_errors) = target_encoding.decode_without_bom_handling(&bytes);
-                (cow.into_owned(), false, target_encoding)
-            } else {
-                let (cow, used_enc, _had_errors) = target_encoding.decode(&bytes);
-
-                let actual_has_bom = if used_enc == encoding_rs::UTF_8 {
-                    bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-                } else if used_enc == encoding_rs::UTF_16LE {
-                    bytes.starts_with(&[0xFF, 0xFE])
-                } else if used_enc == encoding_rs::UTF_16BE {
-                    bytes.starts_with(&[0xFE, 0xFF])
-                } else {
-                    false
+            let mut cleared = false;
+            let result: Result<()> = async {
+                let Some((new_mtime, load_bytes_task, current_encoding)) =
+                    this.update(cx, |this, cx| {
+                        let file = this.file.as_ref()?.as_local()?;
+                        // Tessera (ADR 0018): bind reload reads to this buffer's EntityId so twin
+                        // tabs on one path never cross reload authorizations out of schedule order.
+                        let load = if let Some(loader) = cx.try_global::<ReloadByteLoader>() {
+                            (loader.0)(cx.entity_id(), &file.abs_path(cx), cx)
+                        } else {
+                            file.load_bytes(cx)
+                        };
+                        Some((file.disk_state().mtime(), load, this.encoding))
+                    })?
+                else {
+                    return Ok(());
                 };
-                (cow.into_owned(), actual_has_bom, used_enc)
-            };
 
-            let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
-            this.update(cx, |this, cx| {
-                // Tessera (ADR 0016): adopt the file only if nothing was typed since the reload
-                // began; `diff.base_version` misses edits made while the file was being read.
-                if this.version() == prev_version {
-                    this.finalize_last_transaction();
-                    let old_encoding = this.encoding;
-                    let old_has_bom = this.has_bom;
-                    this.apply_diff(diff, cx);
-                    this.encoding = encoding_used;
-                    this.has_bom = has_bom;
-                    let transaction = this.finalize_last_transaction().cloned();
-                    if let Some(ref txn) = transaction {
-                        if old_encoding != encoding_used || old_has_bom != has_bom {
-                            this.reload_with_encoding_txns
-                                .insert(txn.id, (old_encoding, old_has_bom));
+                let target_encoding = force_encoding.unwrap_or(current_encoding);
+
+                let bytes = load_bytes_task.await?;
+
+                anyhow::ensure!(
+                    decode_byte_header(&bytes).1 != ByteContent::Binary,
+                    "Binary files are not supported"
+                );
+
+                let is_unicode = target_encoding == encoding_rs::UTF_8
+                    || target_encoding == encoding_rs::UTF_16LE
+                    || target_encoding == encoding_rs::UTF_16BE;
+
+                let (new_text, has_bom, encoding_used) =
+                    if force_encoding.is_some() && !is_unicode {
+                        let (cow, _had_errors) =
+                            target_encoding.decode_without_bom_handling(&bytes);
+                        (cow.into_owned(), false, target_encoding)
+                    } else {
+                        let (cow, used_enc, _had_errors) = target_encoding.decode(&bytes);
+
+                        let actual_has_bom = if used_enc == encoding_rs::UTF_8 {
+                            bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+                        } else if used_enc == encoding_rs::UTF_16LE {
+                            bytes.starts_with(&[0xFF, 0xFE])
+                        } else if used_enc == encoding_rs::UTF_16BE {
+                            bytes.starts_with(&[0xFE, 0xFF])
+                        } else {
+                            false
+                        };
+                        (cow.into_owned(), actual_has_bom, used_enc)
+                    };
+
+                let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
+                this.update(cx, |this, cx| {
+                    // Tessera (ADR 0016): adopt the file only if nothing was typed since the reload
+                    // began; `diff.base_version` misses edits made while the file was being read.
+                    if this.version() == prev_version {
+                        this.finalize_last_transaction();
+                        let old_encoding = this.encoding;
+                        let old_has_bom = this.has_bom;
+                        this.apply_diff(diff, cx);
+                        this.encoding = encoding_used;
+                        this.has_bom = has_bom;
+                        let transaction = this.finalize_last_transaction().cloned();
+                        if let Some(ref txn) = transaction {
+                            if old_encoding != encoding_used || old_has_bom != has_bom {
+                                this.reload_with_encoding_txns
+                                    .insert(txn.id, (old_encoding, old_has_bom));
+                            }
                         }
-                    }
-                    tx.send(transaction).ok();
-                    this.has_conflict = false;
-                    this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
-                } else {
-                    if !diff.edits.is_empty()
-                        || this
-                            .edits_since::<usize>(&diff.base_version)
-                            .next()
-                            .is_some()
-                    {
-                        this.has_conflict = true;
+                        tx.send(transaction).ok();
+                        this.has_conflict = false;
+                        this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
+                    } else {
+                        if !diff.edits.is_empty()
+                            || this
+                                .edits_since::<usize>(&diff.base_version)
+                                .next()
+                                .is_some()
+                        {
+                            this.has_conflict = true;
+                        }
+
+                        this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
                     }
 
-                    this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
-                }
-
-                this.reload_task.take();
-            })
+                    this.reload_task.take();
+                    cleared = true;
+                })
+            }
+            .await;
+            // Tessera: also clear reload_task on early-return or error paths (I/O or binary file)
+            // without disturbing a newer reload started during `did_reload`'s event flush.
+            if !cleared {
+                let _ = this.update(cx, |this, _| {
+                    this.reload_task.take();
+                });
+            }
+            result
         }));
         rx
     }

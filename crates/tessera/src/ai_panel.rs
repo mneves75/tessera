@@ -5,6 +5,7 @@
 
 use std::{
     ffi::OsString,
+    fmt::Write as _,
     io::IsTerminal as _,
     ops::Range,
     path::{Path, PathBuf},
@@ -43,6 +44,7 @@ struct Target {
 }
 
 struct PendingProposal {
+    id: usize,
     proposal: crate::agent::Proposal,
     expanded: bool,
 }
@@ -73,6 +75,7 @@ pub struct AiPanel {
     /// The mode of the request pi is answering; tool calls are refused unless it is on.
     request_agent: bool,
     proposals: Vec<PendingProposal>,
+    next_proposal_id: usize,
     position: DockPosition,
     /// The first request's wait for the login shell; dropping it cancels that request.
     starting: Option<Task<()>>,
@@ -85,14 +88,32 @@ const MAX_PROPOSALS: usize = 64;
 /// Maximum characters rendered for each old/new diff snippet in the panel.
 const MAX_DIFF_PREVIEW_CHARS: usize = 512;
 
-fn preview_snippet(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
+fn proposal_snippet(text: &str, max_chars: usize) -> (String, bool) {
+    use unicode_general_category::{GeneralCategory, get_general_category};
+
+    let mut shown = String::new();
+    let mut hidden = false;
+    for (index, ch) in text.chars().enumerate() {
+        let invisible = matches!(
+            get_general_category(ch),
+            GeneralCategory::Format
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+        ) || (ch.is_control() && !matches!(ch, '\n' | '\t'));
+        hidden |= invisible;
+        if index == max_chars {
+            shown.push('…');
+        }
+        if index >= max_chars {
+            continue;
+        }
+        if invisible {
+            let _ = write!(shown, "<U+{:04X}>", u32::from(ch));
+        } else {
+            shown.push(ch);
+        }
     }
+    (shown, hidden)
 }
 
 impl AiPanel {
@@ -130,6 +151,7 @@ impl AiPanel {
             client_agent: false,
             request_agent: false,
             proposals: Vec::new(),
+            next_proposal_id: 0,
             position: DockPosition::Right,
             starting: None,
             _events: None,
@@ -418,6 +440,7 @@ impl AiPanel {
                 } else {
                     let buffer: &Entity<language::Buffer> = &buffers[edit.document];
                     self.proposals.push(PendingProposal {
+                        id: self.next_proposal_id,
                         proposal: crate::agent::Proposal {
                             name: documents[edit.document].name.clone(),
                             based_on: buffer.read(cx).snapshot(),
@@ -426,6 +449,7 @@ impl AiPanel {
                         },
                         expanded: false,
                     });
+                    self.next_proposal_id += 1;
                     "The proposal is shown to the user, who applies or rejects it.".into()
                 }
             }
@@ -438,10 +462,10 @@ impl AiPanel {
         cx.notify();
     }
 
-    fn apply_proposal(&mut self, at: usize, cx: &mut Context<Self>) {
-        if at >= self.proposals.len() {
+    fn apply_proposal(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(at) = self.proposals.iter().position(|item| item.id == id) else {
             return;
-        }
+        };
         let pending = self.proposals.remove(at);
         if let Err(error) = crate::agent::apply(&pending.proposal, cx) {
             self.status = Some(format!("The edit was not applied: {error}"));
@@ -666,20 +690,18 @@ impl Render for AiPanel {
                         .color(Color::Warning),
                 )
             })
-            .children(self.proposals.iter().enumerate().map(|(at, pending)| {
+            .children(self.proposals.iter().map(|pending| {
+                let id = pending.id;
                 let proposal = &pending.proposal;
                 let truncated = pending.is_truncated();
                 let show_full = !truncated || pending.expanded;
-                let old_text = if show_full {
-                    proposal.edit.old_text.clone()
+                let limit = if show_full {
+                    usize::MAX
                 } else {
-                    preview_snippet(&proposal.edit.old_text, MAX_DIFF_PREVIEW_CHARS)
+                    MAX_DIFF_PREVIEW_CHARS
                 };
-                let new_text = if show_full {
-                    proposal.edit.new_text.clone()
-                } else {
-                    preview_snippet(&proposal.edit.new_text, MAX_DIFF_PREVIEW_CHARS)
-                };
+                let (old_text, old_hidden) = proposal_snippet(&proposal.edit.old_text, limit);
+                let (new_text, new_hidden) = proposal_snippet(&proposal.edit.new_text, limit);
                 let diff_body = v_flex()
                     .gap_1()
                     .child(
@@ -694,7 +716,7 @@ impl Render for AiPanel {
                     );
                 let diff_view = if truncated && pending.expanded {
                     div()
-                        .id(("ai-proposal-diff", at))
+                        .id(("ai-proposal-diff", id))
                         .max_h(px(260.))
                         .overflow_y_scroll()
                         .child(diff_body)
@@ -709,13 +731,22 @@ impl Render for AiPanel {
                             .size(LabelSize::Small),
                     )
                     .child(diff_view)
+                    .when(old_hidden || new_hidden, |this| {
+                        this.child(
+                            Label::new(
+                                "This proposal contains hidden characters, shown as <U+XXXX>.",
+                            )
+                            .size(LabelSize::Small)
+                            .color(Color::Warning),
+                        )
+                    })
                     .child(
                         h_flex()
                             .gap_1()
                             .when(show_full, |this| {
-                                this.child(Button::new(("ai-apply", at), "Apply").on_click(
+                                this.child(Button::new(("ai-apply", id), "Apply").on_click(
                                     cx.listener(move |panel, _, _, cx| {
-                                        panel.apply_proposal(at, cx)
+                                        panel.apply_proposal(id, cx)
                                     }),
                                 ))
                             })
@@ -725,9 +756,11 @@ impl Render for AiPanel {
                                 } else {
                                     "Review full diff"
                                 };
-                                this.child(Button::new(("ai-expand", at), label).on_click(
+                                this.child(Button::new(("ai-expand", id), label).on_click(
                                     cx.listener(move |panel, _, _, cx| {
-                                        if let Some(item) = panel.proposals.get_mut(at) {
+                                        if let Some(item) =
+                                            panel.proposals.iter_mut().find(|item| item.id == id)
+                                        {
                                             item.expanded = !item.expanded;
                                         }
                                         cx.notify();
@@ -735,11 +768,9 @@ impl Render for AiPanel {
                                 ))
                             })
                             .child(
-                                Button::new(("ai-reject", at), "Reject").on_click(cx.listener(
+                                Button::new(("ai-reject", id), "Reject").on_click(cx.listener(
                                     move |panel, _, _, cx| {
-                                        if at < panel.proposals.len() {
-                                            panel.proposals.remove(at);
-                                        }
+                                        panel.proposals.retain(|item| item.id != id);
                                         cx.notify();
                                     },
                                 )),
@@ -843,6 +874,51 @@ impl Panel for AiPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposal_snippets_expose_hidden_characters_without_splitting_tokens() {
+        let text = "a\u{202E}é\u{200B}\u{2066}\u{2028}\u{2029}\u{FEFF}\u{FE0F}\n\t";
+        assert_eq!(
+            proposal_snippet(text, usize::MAX),
+            (
+                "a<U+202E>é<U+200B><U+2066><U+2028><U+2029><U+FEFF>\u{FE0F}\n\t".into(),
+                true
+            )
+        );
+        assert_eq!(proposal_snippet(text, 2), ("a<U+202E>…".into(), true));
+        assert_eq!(proposal_snippet(text, 1), ("a…".into(), true));
+        assert_eq!(proposal_snippet("hello", 5), ("hello".into(), false));
+    }
+
+    #[gpui::test]
+    async fn a_stale_proposal_action_cannot_apply_the_next_proposal(cx: &mut gpui::TestAppContext) {
+        let (_folder, _, window, buffer) =
+            crate::tests::one_document("doc.txt", b"text\n", cx).await;
+        let panel = window
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().downgrade();
+                cx.new(|cx| AiPanel::new(workspace, window, cx))
+            })
+            .expect("window");
+        panel.update(cx, |panel, cx| {
+            panel.request_agent = true;
+            for id in 1..=2 {
+                panel.tool_call(
+                    &serde_json::json!(id),
+                    "tessera_propose_edit",
+                    &serde_json::json!({"document": "1", "old_text": "text", "new_text": "a\u{200B}b"}),
+                    cx,
+                );
+            }
+            let removed = panel.proposals.remove(0).id;
+            let remaining = panel.proposals[0].id;
+            panel.apply_proposal(removed, cx);
+            assert_eq!(buffer.read(cx).text(), "text\n");
+            assert_eq!(panel.proposals.len(), 1);
+            panel.apply_proposal(remaining, cx);
+            assert_eq!(buffer.read(cx).text(), "a\u{200B}b\n");
+        });
+    }
 
     #[test]
     fn the_login_shells_folders_come_first_and_each_folder_once() {

@@ -210,6 +210,13 @@ def manifest(crate, upstream_text, zed_manifest, tag):
             else:
                 fail(f"workspace key in [{section}]: {line}")
         out.append(line)
+    out.extend(
+        [
+            "",
+            "[lints.rust]",
+            "unexpected_cfgs = { level = \"warn\", check-cfg = ['cfg(rust_analyzer)'] }",
+        ]
+    )
     text = "\n".join(out) + "\n"
     # A dependency may be named `workspace` (project_panel's); only an inherited key is refused.
     if '"workspace": true' in json.dumps(tomllib.loads(text)):

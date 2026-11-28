@@ -202,6 +202,8 @@ list together (deviation).
 
 ## Trust (SHORT-TRUST-1)
 
+Tessera compares the stored HMAC with the computed HMAC in constant time for equal-length values.
+
 Notepad++ keeps an HMAC-SHA256 of the file's bytes, keyed by the Windows `MachineGuid`, in
 `config.xml` as `<GUIConfig name="shortcutsXmlHMAC" value="…"/>` (lowercase hex;
 `MISC/hmac/hmac.h:11-58`, read `Parameters.cpp:6937-6944`, written 8189-8196). It is computed:

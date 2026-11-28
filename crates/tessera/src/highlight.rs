@@ -556,8 +556,7 @@ pub fn udl_names(cx: &App) -> Vec<String> {
         .collect()
 }
 
-/// Zed's built-in language for `lang`, kept for brackets, indentation and outline only
-/// (ADR 0017); Plain Text where Zed has no grammar.
+/// The Zed language name used for settings (ADR 0017), or Plain Text when unmapped.
 pub(crate) fn zed_language(lang: LangType) -> &'static str {
     match lang {
         LangType::Bash => "Shell Script",
@@ -584,8 +583,21 @@ pub(crate) fn langs(cx: &App) -> Langs {
     )
 }
 
+pub(crate) fn language_tabs(
+    lang: LangType,
+    cx: &App,
+) -> Option<npp_core::formats::langs::TabSettings> {
+    cx.try_global::<Highlighter>()?
+        .defaults
+        .langs
+        .languages
+        .iter()
+        .find(|language| language.lang == lang)?
+        .tab
+}
+
 /// A Language-menu pick on `buffer` (LANG-MENU-1): the document's language, repainted, marked as
-/// picked, and Zed's grammar mapped from it.
+/// picked, and Zed's language name mapped from it.
 pub fn pick(buffer: gpui::Entity<Buffer>, lang: LangType, cx: &mut App) {
     if !set_language(&buffer, lang, "", cx) {
         return;
@@ -900,6 +912,19 @@ pub(crate) fn styles(
     }
     mirror.lexed.document.style_to(range.end).ok()?;
     mirror.lexed.document.styles(range).ok()
+}
+
+/// Python's indent notification runs before painting has caught up to the new line.
+pub(crate) fn indent_style(buffer: &gpui::Entity<Buffer>, at: usize, cx: &mut App) -> Option<u8> {
+    let id = buffer.entity_id();
+    let lang = document_language(id, cx)?;
+    let snapshot = buffer.read(cx).text_snapshot();
+    let lexed = cx
+        .global_mut::<Highlighter>()
+        .sync_mirror(id, &lang, snapshot)
+        .ok()?;
+    lexed.document.style_to(at + 1).ok()?;
+    lexed.document.styles(at..at + 1).ok()?.first().copied()
 }
 
 /// Lexilla syntax style runs across `range` of `buffer`, for Copy as Styled HTML/RTF (`MAC-TEXT-2`).
@@ -1316,7 +1341,6 @@ fn anchored_styles(
     cx: &mut App,
 ) -> HashMap<u8, editor::display_map::LexerWrapStyle> {
     let mut keys = HashMap::new();
-    let mut installed = None;
     for Run {
         range,
         style,
@@ -1335,10 +1359,10 @@ fn anchored_styles(
         keys.entry(style)
             .or_insert_with(|| {
                 let family = face.as_deref().map(|face| {
-                    let installed = installed.get_or_insert_with(|| {
-                        theme::FontFamilyCache::global(cx).list_font_families(cx)
-                    });
-                    let resolved = crate::themes::resolve_font(Some(face), installed);
+                    let resolved = crate::themes::resolve_font(
+                        Some(face),
+                        &crate::themes::installed_families(cx),
+                    );
                     if !bold {
                         highlight.font_weight =
                             Some(FontWeight(f32::from(resolved.weight.unwrap_or(400))));
@@ -1405,7 +1429,7 @@ fn mixed_lexer_fonts(
             (family, style.size, style.bold, style.italic)
         })
         .collect();
-    let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+    let installed = crate::themes::installed_families(cx);
     variants
         .into_iter()
         .map(|(face, points, bold, italic)| {
@@ -1443,15 +1467,12 @@ fn mixed_lexer_fonts(
 }
 
 impl Highlighter {
-    /// The viewport's paint runs, and the complete geometry overlay if wrapping needs one.
-    fn runs(
+    fn sync_mirror(
         &mut self,
         id: EntityId,
         lang: &DocLang,
         snapshot: BufferSnapshot,
-        range: Range<usize>,
-        need_metrics: bool,
-    ) -> Result<PaintRuns, lexilla::Error> {
+    ) -> Result<&mut Lexed, lexilla::Error> {
         let dark = self.dark;
         let current = self
             .mirrors
@@ -1497,6 +1518,19 @@ impl Highlighter {
                 },
             );
         }
+        Ok(&mut self.mirrors.get_mut(&id).expect("set above").lexed)
+    }
+
+    /// The viewport's paint runs, and the complete geometry overlay if wrapping needs one.
+    fn runs(
+        &mut self,
+        id: EntityId,
+        lang: &DocLang,
+        snapshot: BufferSnapshot,
+        range: Range<usize>,
+        need_metrics: bool,
+    ) -> Result<PaintRuns, lexilla::Error> {
+        self.sync_mirror(id, lang, snapshot)?;
         let default_face_weight = self.default_font.face_weight;
         let default_face_italic = self.default_font.face_italic;
         let mirror = self.mirrors.get_mut(&id).expect("set above");

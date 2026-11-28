@@ -147,12 +147,9 @@ fn selected_word(
 ) -> Option<String> {
     let caret = editor.update(cx, |editor, cx| {
         let display = editor.display_snapshot(cx);
-        editor
-            .selections
-            .newest::<MultiBufferOffset>(&display)
-            .head()
-            .0
-    });
+        let main = editor.selections.newest::<MultiBufferOffset>(&display);
+        (!main.is_empty()).then(|| main.head().0)
+    })?;
     crate::find::with_view(editor, window, cx, |engine, selections| {
         let caret = engine.view.to_view(caret);
         let word = smart::word(engine.view.text(), selections.main(), caret, whole_word)

@@ -119,6 +119,14 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
     non-boundary ranges. On invalid bytes, upstream's iterator indexes past `m_firstByteMask` for
     a 0xFE or 0xFF lead (`UTF8DocumentIterator.cxx:130–139`). Stepping back it also skips a stray
     trail byte that stepping forward counted (`:113–115`), which can end a match before it starts.
+  - Valid UTF-8 is not enough on its own. `UTF8Classify` also flags the noncharacters (U+FFFE,
+    U+FFFF, U+FDD0–FDEF and each plane's last two code points) invalid, with their full width
+    (`UniConversion.cxx:372–393`), and Scintilla's `InGoodUTF8` and `NextPosition` then step over
+    them a byte at a time. A backward search stepped onto a trail byte and started the iterator
+    there, and `readCharacter` read past `m_firstByteMask` (AddressSanitizer, security audit
+    2026-11-26). The bridge treats such a result as a character of its width (Tessera's text
+    cannot hold the invalid sequences Scintilla guards against), and the vendored `readCharacter`
+    stops its length count at 6, so a later slip only misreads a character.
 - **Licence.** Boost Software License 1.0 for Boost, Scintilla's licence (`License.txt`) for
   Scintilla, GPL for Notepad++'s wrapper files. All are compatible with GPL-3.0-or-later.
 

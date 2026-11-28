@@ -109,7 +109,10 @@ same recovery files appear.
   file on disk.
 - A payload is deleted when its buffer is closed in snapshot mode (not when only a clone closes,
   `NppIO.cpp:1178–1183`), and at the buffer's next snapshot moment once it is clean again (saved),
-  `Buffer.cpp:1414–1426`.
+  `Buffer.cpp:1414–1426`. Tessera retires a closed buffer's payload in a snapshot moment that the
+  close itself starts (`lifecycle::tab_closed` on `pane::Event::RemovedItem`), so the next
+  `session.xml` stops naming it and a crash after No never restores the discarded draft; a moment
+  already writing, or quit, leaves it to the next one.
 
 ## SES-EX-1 — Snapshot names must not overwrite another buffer's payload
 

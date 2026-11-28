@@ -19,7 +19,7 @@ reads Notepad++'s user keyword lists. Zed is pinned and is not patched without a
 
 ## Decision
 
-**Lexilla colours every Notepad++ language; Zed grammars stay for structure only.**
+**Lexilla colours every Notepad++ language; Tessera registers Zed languages with their grammars disabled.**
 
 - **Lexer.** `crates/lexilla` compiles Lexilla 5.5.5 as Notepad++ ships it with `cc`, reduced to the
   81 lexers Notepad++ creates (`_langNameInfoArray`, `ScintillaEditView.cpp:99-204`); every other
@@ -28,8 +28,10 @@ reads Notepad++'s user keyword lists. Zed is pinned and is not patched without a
   lexer's styles are byte runs.
   Tessera 0.4.1 checks BASIC and Hollywood classifications, Caml numeric prefixes and Erlang
   numeric accumulators before using them. The existing lexer suite exposed invalid accesses and overflow
-  under UndefinedBehaviorSanitizer. The [portability ledger](../spec/portability-ledger.csv)
-  records the source exceptions.
+  under UndefinedBehaviorSanitizer. Tessera 0.5.1 stops NSIS word classification at the end of
+  the document and makes LexAccessor indexing outside the document return NUL.
+  `tools/native_sanitizers.sh` runs these crates' tests under AddressSanitizer and
+  UndefinedBehaviorSanitizer in every `init.sh`. The [portability ledger](../spec/portability-ledger.csv) records the source exceptions.
 - **Seam, no Zed patch.** Each style id is one `HighlightKey::ConsoleAnsiHighlight(style_id)`
   (`editor/src/display_map.rs:164`), set with `Editor::highlight_text_key`
   (`editor/src/editor.rs:9876`). Its only other writer, `debugger_ui`, is not linked. The overlay
@@ -37,8 +39,13 @@ reads Notepad++'s user keyword lists. Zed is pinned and is not patched without a
 - **Windowing.** Highlights are per editor and `DisplayMap::highlight_text` re-sorts its key on
   every call (`display_map.rs:1140`), so each editor holds the visible rows plus a margin,
   refreshed on edit, `EditorEvent::ScrollPositionChanged`, language change and theme change.
-- **Built-in grammars.** Zed's 13 keep brackets, indentation and outline. Tessera's theme has an
-  empty syntax table, so they add no colour.
+- **Built-in languages.** The `languages` crate keeps language names and matchers for settings.
+  With `load-grammars` off, `grammars::load_config_for_feature` also drops Zed's comment continuation
+  on Enter and its per-language word characters. This follows Notepad++'s Enter and word-movement
+  behavior ([EDIT-INDENT-1](../spec/03-editing.md#maintain-indent-edit-indent-1),
+  [EDIT-WORD-1](../spec/03-editing.md#word-characters-and-delimiter-selection-edit-word-1)).
+  Tessera handles brace matching and advanced indentation, and folding follows indentation.
+  The remaining `tree-sitter-json` dependency belongs to Zed's `settings_json` and `migrator` crates.
 - **Language identity** is Tessera state in the per-buffer registry, decided by `npp_core`
   (LANG-EXT-1..3, LANG-NAME-1, LANG-HEAD-1, LANG-USER-1). Zed's `Language` is only the mapped
   built-in or Plain Text. Zed re-detects a buffer when it is added, when its path changes and when
@@ -133,7 +140,7 @@ The goldens that check the Rust lexer-setup table come from `tools/gen_lexer_gol
 
 - No Zed source is patched for M4. A Zed bump re-runs the probes; a moved seam fails one.
 - Tessera owns the language decision, and Zed's detection is overridden rather than configured.
-- About 80 grammar-less languages have no bracket query: brace-matching commands do nothing there.
+- Brace matching uses Tessera’s Lexilla styles and matching rules.
 - The style table must be checked against goldens before any row is trusted (red-team item 2).
 
 ## Rejected options

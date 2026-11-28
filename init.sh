@@ -1,8 +1,9 @@
 #!/bin/zsh
 # Runs the repository's checks and records each result in a JSON file.
 #
-#   ./init.sh               format, lints, tests, release build, menu and shortcut tables,
-#                           vendored Zed, sign args, diff check
+#   ./init.sh               format, lints, tests, the vendored C and C++ under ASan and UBSan,
+#                           release build, menu and shortcut tables, vendored Zed, sign args,
+#                           diff check
 #   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
 #   ./init.sh --archive     also the archived Swift build's own checks (archive/swift/init.sh)
 #   ./init.sh --advisories  also cargo-audit on Cargo.lock, cached database only (tools/check-advisories.sh)
@@ -118,6 +119,9 @@ check clippy         "${cargo[@]}" clippy --locked --workspace --all-targets -- 
 save_orderings="documents::one_rule_checker::"
 check save-orderings "${cargo[@]}" test --locked --workspace "$save_orderings" -- --test-threads=1
 check test           "${cargo[@]}" test --locked --workspace -- --skip "$save_orderings"
+# The crates that compile vendored C and C++ (Lexilla, Boost regex, uchardet), again with that
+# code under AddressSanitizer and UndefinedBehaviorSanitizer, in its own target folder.
+check sanitizers     tools/native_sanitizers.sh
 check release-build  "${cargo[@]}" build --locked --release -p tessera
 check menu-table     generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
 check shortcut-table generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"

@@ -633,8 +633,13 @@ fn match_family_with_suffix(name: &str, installed: &[&str]) -> Option<ResolvedFo
 
 /// Resolves a `fontName` attribute against GPUI's installed families and CoreText's face catalog.
 /// Strips matching outer quotes, matches family names first, then PostScript/display/`family style`
-/// faces case-insensitively, falling back to `"Menlo"` only when nothing matches.
-pub fn resolve_font(raw: Option<&str>, installed: &[&str], faces: &[FontFace]) -> ResolvedFont {
+/// faces case-insensitively, falling back to `"Menlo"` only when nothing matches. `faces` is
+/// called only when no family matches: the host catalog costs seconds to build.
+pub fn resolve_font<'a>(
+    raw: Option<&str>,
+    installed: &[&str],
+    faces: impl FnOnce() -> &'a [FontFace],
+) -> ResolvedFont {
     let fallback = || ResolvedFont {
         family: "Menlo".to_owned(),
         weight: None,
@@ -656,7 +661,7 @@ pub fn resolve_font(raw: Option<&str>, installed: &[&str], faces: &[FontFace]) -
             matched: true,
         };
     }
-    match_catalog_face(name, installed, faces)
+    match_catalog_face(name, installed, faces())
         .or_else(|| match_family_with_suffix(name, installed))
         .unwrap_or_else(fallback)
 }

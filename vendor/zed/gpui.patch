@@ -49,7 +49,7 @@ diff --git a/src/app.rs b/src/app.rs
  
      /// Returns whether the user has configured scrollbars to auto-hide at the platform level.
 diff --git a/src/platform.rs b/src/platform.rs
-index 6ddbac4c..bcb9fe5c 100644
+index 6ddbac4..bcb9fe5 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
 @@ -38,12 +38,13 @@ pub(crate) type PlatformScreenCaptureFrame =
@@ -105,329 +105,7 @@ index 6ddbac4c..bcb9fe5c 100644
      /// Returns the recommended text rendering mode for the given font and size.
      fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
      -> TextRenderingMode;
-diff --git a/src/text_system.rs b/src/text_system.rs
-index 1eea420..139f321 100644
---- a/src/text_system.rs
-+++ b/src/text_system.rs
-@@ -1,9 +1,11 @@
-+mod directional_line;
- mod font_fallbacks;
- mod font_features;
- mod line;
- mod line_layout;
- mod line_wrapper;
- 
-+pub use directional_line::*;
- pub use font_fallbacks::*;
- pub use font_features::*;
- pub use line::*;
-@@ -428,6 +430,53 @@ impl TextSystem {
-             .width
-     }
- 
-+    /// Shapes one line for measurement without requiring a window.
-+    /// `sizes` contains one absolute pixel size per font run, or is empty to use `font_size`.
-+    pub fn measure_line_with_sizes(
-+        &self,
-+        text: &str,
-+        font_size: Pixels,
-+        runs: &[FontRun],
-+        sizes: &[Pixels],
-+    ) -> LineLayout {
-+        let (font_size, sizes) = self.resolve_line_sizes(font_size, runs.len(), sizes);
-+        if sizes.is_empty() {
-+            self.platform_text_system.layout_line(text, font_size, runs)
-+        } else {
-+            self.platform_text_system
-+                .layout_line_with_sizes(text, font_size, runs, sizes)
-+        }
-+    }
-+
-+    /// Measure the same native clusters as the window shaper without requiring a window.
-+    pub fn measure_directional_line(
-+        &self,
-+        text: &str,
-+        font_size: Pixels,
-+        runs: &[FontRun],
-+        sizes: &[Pixels],
-+        advances: &[FixedAdvance],
-+        direction: TextDirection,
-+    ) -> Option<DirectionalLineLayout> {
-+        let (font_size, sizes) = self.resolve_line_sizes(font_size, runs.len(), sizes);
-+        self.platform_text_system
-+            .layout_directional_line(text, font_size, runs, sizes, advances, direction)
-+    }
-+
-+    fn resolve_line_sizes<'a>(
-+        &self,
-+        font_size: Pixels,
-+        run_count: usize,
-+        sizes: &'a [Pixels],
-+    ) -> (Pixels, &'a [Pixels]) {
-+        assert!(sizes.is_empty() || run_count == sizes.len());
-+        match sizes.first() {
-+            Some(&size) if sizes.iter().all(|&other| other == size) => (size, &[]),
-+            Some(_) if self.platform_text_system.supports_mixed_font_sizes() => (font_size, sizes),
-+            _ => (font_size, &[]),
-+        }
-+    }
-+
-     /// Returns the width of an `em`.
-     ///
-     /// Uses the width of the `m` character in the given font and size.
-@@ -638,6 +687,29 @@ pub struct WindowTextSystem {
-     text_system: Arc<TextSystem>,
- }
- 
-+fn decoration_runs(runs: &[TextRun]) -> SmallVec<[DecorationRun; 32]> {
-+    let mut decorations = SmallVec::<[DecorationRun; 32]>::new();
-+    for run in runs {
-+        if let Some(last) = decorations.last_mut()
-+            && last.color == run.color
-+            && last.underline == run.underline
-+            && last.strikethrough == run.strikethrough
-+            && last.background_color == run.background_color
-+        {
-+            last.len += run.len as u32;
-+            continue;
-+        }
-+        decorations.push(DecorationRun {
-+            len: run.len as u32,
-+            color: run.color,
-+            background_color: run.background_color,
-+            underline: run.underline,
-+            strikethrough: run.strikethrough,
-+        });
-+    }
-+    decorations
-+}
-+
- impl WindowTextSystem {
-     /// Create a new WindowTextSystem with the given TextSystem.
-     pub fn new(text_system: Arc<TextSystem>) -> Self {
-@@ -675,38 +747,83 @@ impl WindowTextSystem {
-         font_size: Pixels,
-         runs: &[TextRun],
-         force_width: Option<Pixels>,
-+    ) -> ShapedLine {
-+        self.shape_line_at_sizes(text, font_size, runs, &[], force_width)
-+    }
-+
-+    /// Shape and decorate a line using one absolute size in pixels per text run.
-+    /// Empty sizes and backends without mixed-size shaping use the given base size.
-+    pub fn shape_line_with_sizes(
-+        &self,
-+        text: SharedString,
-+        font_size: Pixels,
-+        runs: &[TextRun],
-+        sizes: &[Pixels],
-+        force_width: Option<Pixels>,
-+    ) -> ShapedLine {
-+        let (font_size, sizes) = self
-+            .text_system
-+            .resolve_line_sizes(font_size, runs.len(), sizes);
-+        self.shape_line_at_sizes(text, font_size, runs, sizes, force_width)
-+    }
-+
-+    /// Shape one display row in an explicit direction. A backend without native directional
-+    /// geometry returns none. Use `ShapedLine::directional_layout` for caret affinity and visual
-+    /// ranges. Fixed advances must be sorted and disjoint. The layout reserves their widths
-+    /// without painting their text or adding caret edges inside them.
-+    pub fn shape_directional_line(
-+        &self,
-+        text: SharedString,
-+        font_size: Pixels,
-+        runs: &[TextRun],
-+        sizes: &[Pixels],
-+        fixed_advances: &[FixedAdvance],
-+        direction: TextDirection,
-+    ) -> Option<ShapedLine> {
-+        debug_assert!(!text.contains('\n'), "shape one display row at a time");
-+        let (font_size, sizes) = self
-+            .text_system
-+            .resolve_line_sizes(font_size, runs.len(), sizes);
-+        let layout = self.with_font_runs(runs, sizes, |runs, sizes| {
-+            self.line_layout_cache.layout_directional_line(
-+                &text,
-+                font_size,
-+                runs,
-+                sizes,
-+                fixed_advances,
-+                direction,
-+            )
-+        })?;
-+        Some(ShapedLine {
-+            layout: layout.line().clone(),
-+            text,
-+            decoration_runs: decoration_runs(runs),
-+            font_sizes: FontSizeSpans::new(runs, sizes),
-+            directional_layout: Some(layout),
-+        })
-+    }
-+
-+    fn shape_line_at_sizes(
-+        &self,
-+        text: SharedString,
-+        font_size: Pixels,
-+        runs: &[TextRun],
-+        sizes: &[Pixels],
-+        force_width: Option<Pixels>,
-     ) -> ShapedLine {
-         debug_assert!(
-             text.find('\n').is_none(),
-             "text argument should not contain newlines"
-         );
- 
--        let mut decoration_runs = SmallVec::<[DecorationRun; 32]>::new();
--        for run in runs {
--            if let Some(last_run) = decoration_runs.last_mut()
--                && last_run.color == run.color
--                && last_run.underline == run.underline
--                && last_run.strikethrough == run.strikethrough
--                && last_run.background_color == run.background_color
--            {
--                last_run.len += run.len as u32;
--                continue;
--            }
--            decoration_runs.push(DecorationRun {
--                len: run.len as u32,
--                color: run.color,
--                background_color: run.background_color,
--                underline: run.underline,
--                strikethrough: run.strikethrough,
--            });
--        }
--
--        let layout = self.layout_line(&text, font_size, runs, force_width);
-+        let layout = self.layout_line_at_sizes(&text, font_size, runs, sizes, force_width);
- 
-         ShapedLine {
-             layout,
-             text,
--            decoration_runs,
-+            decoration_runs: decoration_runs(runs),
-+            font_sizes: FontSizeSpans::new(runs, sizes),
-+            directional_layout: None,
-         }
-     }
- 
-@@ -856,11 +973,83 @@ impl WindowTextSystem {
-         runs: &[TextRun],
-         force_width: Option<Pixels>,
-     ) -> Arc<LineLayout> {
-+        self.layout_line_at_sizes(text, font_size, runs, &[], force_width)
-+    }
-+
-+    /// Measure a line using one absolute size in pixels per text run, or the base size if empty.
-+    /// For painting, use [`Self::shape_line_with_sizes`] to retain the glyph sizes.
-+    pub fn layout_line_with_sizes(
-+        &self,
-+        text: &str,
-+        font_size: Pixels,
-+        runs: &[TextRun],
-+        sizes: &[Pixels],
-+        force_width: Option<Pixels>,
-+    ) -> Arc<LineLayout> {
-+        let (font_size, sizes) = self
-+            .text_system
-+            .resolve_line_sizes(font_size, runs.len(), sizes);
-+        self.layout_line_at_sizes(text, font_size, runs, sizes, force_width)
-+    }
-+
-+    /// Lay out one display row in an explicit direction, retaining its visual caret edges.
-+    /// Fixed advances must be sorted and disjoint.
-+    pub fn layout_directional_line(
-+        &self,
-+        text: &str,
-+        font_size: Pixels,
-+        runs: &[TextRun],
-+        sizes: &[Pixels],
-+        fixed_advances: &[FixedAdvance],
-+        direction: TextDirection,
-+    ) -> Option<Arc<DirectionalLineLayout>> {
-+        debug_assert!(!text.contains('\n'), "lay out one display row at a time");
-+        let (font_size, sizes) = self
-+            .text_system
-+            .resolve_line_sizes(font_size, runs.len(), sizes);
-+        self.with_font_runs(runs, sizes, |runs, sizes| {
-+            self.line_layout_cache.layout_directional_line(
-+                text,
-+                font_size,
-+                runs,
-+                sizes,
-+                fixed_advances,
-+                direction,
-+            )
-+        })
-+    }
-+
-+    fn layout_line_at_sizes(
-+        &self,
-+        text: &str,
-+        font_size: Pixels,
-+        runs: &[TextRun],
-+        sizes: &[Pixels],
-+        force_width: Option<Pixels>,
-+    ) -> Arc<LineLayout> {
-+        self.with_font_runs(runs, sizes, |runs, sizes| {
-+            self.line_layout_cache.layout_line_at_sizes(
-+                &SharedString::new(text),
-+                font_size,
-+                runs,
-+                sizes,
-+                force_width,
-+            )
-+        })
-+    }
-+
-+    fn with_font_runs<R>(
-+        &self,
-+        runs: &[TextRun],
-+        sizes: &[Pixels],
-+        layout: impl FnOnce(&[FontRun], &[Pixels]) -> R,
-+    ) -> R {
-         let mut last_run = None::<&TextRun>;
-         let mut font_runs = self.font_runs_buffer.take();
-+        let mut font_run_sizes = SmallVec::<[Pixels; 16]>::new();
-         font_runs.clear();
- 
--        for run in runs.iter() {
-+        for (index, run) in runs.iter().enumerate() {
-             let decoration_changed = if let Some(last_run) = last_run
-                 && last_run.color == run.color
-                 && last_run.underline == run.underline
-@@ -878,6 +1067,7 @@ impl WindowTextSystem {
-             if let Some(font_run) = font_runs.last_mut()
-                 && font_id == font_run.font_id
-                 && !decoration_changed
-+                && sizes.get(index) == font_run_sizes.last()
-             {
-                 font_run.len += run.len;
-             } else {
-@@ -885,18 +1075,14 @@ impl WindowTextSystem {
-                     len: run.len,
-                     font_id,
-                 });
-+                if let Some(&size) = sizes.get(index) {
-+                    font_run_sizes.push(size);
-+                }
-             }
-         }
- 
--        let layout = self.line_layout_cache.layout_line(
--            &SharedString::new(text),
--            font_size,
--            &font_runs,
--            force_width,
--        );
--
-+        let layout = layout(&font_runs, &font_run_sizes);
-         self.font_runs_buffer.set(font_runs);
--
-         layout
-     }
- 
-diff --git a/src/text_system/directional_line.rs b/src/text_system/directional_line.rs
+diff --git b/src/text_system/directional_line.rs b/src/text_system/directional_line.rs
 new file mode 100644
 index 0000000..2b2e5e3
 --- /dev/null
@@ -665,7 +343,7 @@ index 0000000..2b2e5e3
 +    }
 +}
 diff --git a/src/text_system/line.rs b/src/text_system/line.rs
-index 56917821..ad3ad972 100644
+index 5691782..ad3ad97 100644
 --- a/src/text_system/line.rs
 +++ b/src/text_system/line.rs
 @@ -1,7 +1,8 @@
@@ -1156,7 +834,7 @@ index 56917821..ad3ad972 100644
          let mut cursor = line.cursor();
          let first = cursor.take_until(5);
 diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
-index bfccb8b7..65853079 100644
+index bfccb8b..6585307 100644
 --- a/src/text_system/line_layout.rs
 +++ b/src/text_system/line_layout.rs
 @@ -1,4 +1,7 @@
@@ -1436,7 +1114,7 @@ index bfccb8b7..65853079 100644
      }
  }
 diff --git a/src/text_system/line_wrapper.rs b/src/text_system/line_wrapper.rs
-index fea2c792..4e9d76f3 100644
+index fea2c79..4e9d76f 100644
 --- a/src/text_system/line_wrapper.rs
 +++ b/src/text_system/line_wrapper.rs
 @@ -79,6 +79,18 @@ impl LineWrapper {
@@ -1547,3 +1225,325 @@ index fea2c792..4e9d76f3 100644
          }
      }
  }
+diff --git a/src/text_system.rs b/src/text_system.rs
+index 1eea420..09ae49a 100644
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -1,9 +1,11 @@
++mod directional_line;
+ mod font_fallbacks;
+ mod font_features;
+ mod line;
+ mod line_layout;
+ mod line_wrapper;
+ 
++pub use directional_line::*;
+ pub use font_fallbacks::*;
+ pub use font_features::*;
+ pub use line::*;
+@@ -428,6 +430,53 @@ impl TextSystem {
+             .width
+     }
+ 
++    /// Shapes one line for measurement without requiring a window.
++    /// `sizes` contains one absolute pixel size per font run, or is empty to use `font_size`.
++    pub fn measure_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++    ) -> LineLayout {
++        let (font_size, sizes) = self.resolve_line_sizes(font_size, runs.len(), sizes);
++        if sizes.is_empty() {
++            self.platform_text_system.layout_line(text, font_size, runs)
++        } else {
++            self.platform_text_system
++                .layout_line_with_sizes(text, font_size, runs, sizes)
++        }
++    }
++
++    /// Measure the same native clusters as the window shaper without requiring a window.
++    pub fn measure_directional_line(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++        advances: &[FixedAdvance],
++        direction: TextDirection,
++    ) -> Option<DirectionalLineLayout> {
++        let (font_size, sizes) = self.resolve_line_sizes(font_size, runs.len(), sizes);
++        self.platform_text_system
++            .layout_directional_line(text, font_size, runs, sizes, advances, direction)
++    }
++
++    fn resolve_line_sizes<'a>(
++        &self,
++        font_size: Pixels,
++        run_count: usize,
++        sizes: &'a [Pixels],
++    ) -> (Pixels, &'a [Pixels]) {
++        assert!(sizes.is_empty() || run_count == sizes.len());
++        match sizes.first() {
++            Some(&size) if sizes.iter().all(|&other| other == size) => (size, &[]),
++            Some(_) if self.platform_text_system.supports_mixed_font_sizes() => (font_size, sizes),
++            _ => (font_size, &[]),
++        }
++    }
++
+     /// Returns the width of an `em`.
+     ///
+     /// Uses the width of the `m` character in the given font and size.
+@@ -638,6 +687,29 @@ pub struct WindowTextSystem {
+     text_system: Arc<TextSystem>,
+ }
+ 
++fn decoration_runs(runs: &[TextRun]) -> SmallVec<[DecorationRun; 32]> {
++    let mut decorations = SmallVec::<[DecorationRun; 32]>::new();
++    for run in runs {
++        if let Some(last) = decorations.last_mut()
++            && last.color == run.color
++            && last.underline == run.underline
++            && last.strikethrough == run.strikethrough
++            && last.background_color == run.background_color
++        {
++            last.len += run.len as u32;
++            continue;
++        }
++        decorations.push(DecorationRun {
++            len: run.len as u32,
++            color: run.color,
++            background_color: run.background_color,
++            underline: run.underline,
++            strikethrough: run.strikethrough,
++        });
++    }
++    decorations
++}
++
+ impl WindowTextSystem {
+     /// Create a new WindowTextSystem with the given TextSystem.
+     pub fn new(text_system: Arc<TextSystem>) -> Self {
+@@ -675,38 +747,83 @@ impl WindowTextSystem {
+         font_size: Pixels,
+         runs: &[TextRun],
+         force_width: Option<Pixels>,
++    ) -> ShapedLine {
++        self.shape_line_at_sizes(text, font_size, runs, &[], force_width)
++    }
++
++    /// Shape and decorate a line using one absolute size in pixels per text run.
++    /// Empty sizes and backends without mixed-size shaping use the given base size.
++    pub fn shape_line_with_sizes(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> ShapedLine {
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        self.shape_line_at_sizes(text, font_size, runs, sizes, force_width)
++    }
++
++    /// Shape one display row in an explicit direction. A backend without native directional
++    /// geometry returns none. Use `ShapedLine::directional_layout` for caret affinity and visual
++    /// ranges. Fixed advances must be sorted and disjoint. The layout reserves their widths
++    /// without painting their text or adding caret edges inside them.
++    pub fn shape_directional_line(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        fixed_advances: &[FixedAdvance],
++        direction: TextDirection,
++    ) -> Option<ShapedLine> {
++        debug_assert!(!text.contains('\n'), "shape one display row at a time");
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        let layout = self.with_font_runs(runs, sizes, |runs, sizes| {
++            self.line_layout_cache.layout_directional_line(
++                &text,
++                font_size,
++                runs,
++                sizes,
++                fixed_advances,
++                direction,
++            )
++        })?;
++        Some(ShapedLine {
++            layout: layout.line().clone(),
++            text,
++            decoration_runs: decoration_runs(runs),
++            font_sizes: FontSizeSpans::new(runs, sizes),
++            directional_layout: Some(layout),
++        })
++    }
++
++    fn shape_line_at_sizes(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
+     ) -> ShapedLine {
+         debug_assert!(
+             text.find('\n').is_none(),
+             "text argument should not contain newlines"
+         );
+ 
+-        let mut decoration_runs = SmallVec::<[DecorationRun; 32]>::new();
+-        for run in runs {
+-            if let Some(last_run) = decoration_runs.last_mut()
+-                && last_run.color == run.color
+-                && last_run.underline == run.underline
+-                && last_run.strikethrough == run.strikethrough
+-                && last_run.background_color == run.background_color
+-            {
+-                last_run.len += run.len as u32;
+-                continue;
+-            }
+-            decoration_runs.push(DecorationRun {
+-                len: run.len as u32,
+-                color: run.color,
+-                background_color: run.background_color,
+-                underline: run.underline,
+-                strikethrough: run.strikethrough,
+-            });
+-        }
+-
+-        let layout = self.layout_line(&text, font_size, runs, force_width);
++        let layout = self.layout_line_at_sizes(&text, font_size, runs, sizes, force_width);
+ 
+         ShapedLine {
+             layout,
+             text,
+-            decoration_runs,
++            decoration_runs: decoration_runs(runs),
++            font_sizes: FontSizeSpans::new(runs, sizes),
++            directional_layout: None,
+         }
+     }
+ 
+@@ -856,11 +973,83 @@ impl WindowTextSystem {
+         runs: &[TextRun],
+         force_width: Option<Pixels>,
+     ) -> Arc<LineLayout> {
++        self.layout_line_at_sizes(text, font_size, runs, &[], force_width)
++    }
++
++    /// Measure a line using one absolute size in pixels per text run, or the base size if empty.
++    /// For painting, use [`Self::shape_line_with_sizes`] to retain the glyph sizes.
++    pub fn layout_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> Arc<LineLayout> {
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        self.layout_line_at_sizes(text, font_size, runs, sizes, force_width)
++    }
++
++    /// Lay out one display row in an explicit direction, retaining its visual caret edges.
++    /// Fixed advances must be sorted and disjoint.
++    pub fn layout_directional_line(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        fixed_advances: &[FixedAdvance],
++        direction: TextDirection,
++    ) -> Option<Arc<DirectionalLineLayout>> {
++        debug_assert!(!text.contains('\n'), "lay out one display row at a time");
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        self.with_font_runs(runs, sizes, |runs, sizes| {
++            self.line_layout_cache.layout_directional_line(
++                text,
++                font_size,
++                runs,
++                sizes,
++                fixed_advances,
++                direction,
++            )
++        })
++    }
++
++    fn layout_line_at_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> Arc<LineLayout> {
++        self.with_font_runs(runs, sizes, |runs, sizes| {
++            self.line_layout_cache.layout_line_at_sizes(
++                text,
++                font_size,
++                runs,
++                sizes,
++                force_width,
++            )
++        })
++    }
++
++    fn with_font_runs<R>(
++        &self,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        layout: impl FnOnce(&[FontRun], &[Pixels]) -> R,
++    ) -> R {
+         let mut last_run = None::<&TextRun>;
+         let mut font_runs = self.font_runs_buffer.take();
++        let mut font_run_sizes = SmallVec::<[Pixels; 16]>::new();
+         font_runs.clear();
+ 
+-        for run in runs.iter() {
++        for (index, run) in runs.iter().enumerate() {
+             let decoration_changed = if let Some(last_run) = last_run
+                 && last_run.color == run.color
+                 && last_run.underline == run.underline
+@@ -878,6 +1067,7 @@ impl WindowTextSystem {
+             if let Some(font_run) = font_runs.last_mut()
+                 && font_id == font_run.font_id
+                 && !decoration_changed
++                && sizes.get(index) == font_run_sizes.last()
+             {
+                 font_run.len += run.len;
+             } else {
+@@ -885,18 +1075,14 @@ impl WindowTextSystem {
+                     len: run.len,
+                     font_id,
+                 });
++                if let Some(&size) = sizes.get(index) {
++                    font_run_sizes.push(size);
++                }
+             }
+         }
+ 
+-        let layout = self.line_layout_cache.layout_line(
+-            &SharedString::new(text),
+-            font_size,
+-            &font_runs,
+-            force_width,
+-        );
+-
++        let layout = layout(&font_runs, &font_run_sizes);
+         self.font_runs_buffer.set(font_runs);
+-
+         layout
+     }
+ 

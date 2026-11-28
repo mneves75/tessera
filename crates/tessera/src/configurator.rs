@@ -528,7 +528,7 @@ impl StyleConfigurator {
         let is_default =
             self.session.lexer == 0 && style.is_some_and(|style| style.name == "Default Style");
         let normalized = raw.map(npp_core::theme::normalize_font_name).unwrap_or("");
-        let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+        let installed = crate::themes::installed_families(cx);
         if is_default {
             if normalized.is_empty() {
                 let settings = theme_settings::ThemeSettings::get_global(cx);
@@ -559,7 +559,7 @@ impl StyleConfigurator {
         };
         let settings = theme_settings::ThemeSettings::get_global(cx);
         let default = self.session.lexer == 0 && style.name == "Default Style";
-        let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+        let installed = crate::themes::installed_families(cx);
         let normalized = npp_core::theme::normalize_font_name(family);
         let raw_face = if normalized.is_empty() {
             self.session
@@ -1304,7 +1304,7 @@ mod tests {
                     });
                     let style = dialog.session.styles().get(dialog.session.style);
                     let shown = dialog.displayed_font_name(style, cx);
-                    let installed = theme::FontFamilyCache::global(cx).list_font_families(cx);
+                    let installed = crate::themes::installed_families(cx);
                     let expected =
                         crate::themes::resolve_font(Some("'Lilex'"), &installed).display_name;
                     assert_eq!(shown, expected);

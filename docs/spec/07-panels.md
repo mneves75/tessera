@@ -9,6 +9,9 @@ exception is the parse itself, checked against Notepad++'s own expected results 
 
 ## Function List
 
+Tessera prescans Function List XML for shared depth, attribute and namespace limits before parsing.
+A superseded panel request also stops between XML events.
+
 | Id | Behavior | Source | Test |
 |---|---|---|---|
 | FL-LOAD-1 | `overrideMap.xml` maps a `langID` or a UDL name to a rule file; an entry needs an `id`; `langID` reads as pugixml's `as_int` with −1 when absent; a language without an entry reads its `_langName`.xml; each UDL takes the next slot after `L_EXTERNAL` (97), up to the table's `L_EXTERNAL + nbMaxUserDefined` (122) slots, so 24 UDLs fit | fp:151-180, fp:253-304, `functionParser.h:136`, `:161`, `Notepad_plus_msgs.h:27-44`, `ScintillaEditView.cpp:99-202` | `the_shipped_override_map_names_the_four_udl_parsers`, `an_association_overrides_the_lexer_named_file`, `the_parser_table_ends_after_structured_text_and_24_udls`, `the_parser_table_matches_notepad_plus_plus_headers` |

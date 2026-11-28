@@ -18,6 +18,20 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   - **Highlight Patterns & Native macOS Spell Checking** (`MAC-HL-1`, `MAC-SPELL-1`): persistent live Boost regex/literal highlight rules stored via the `0600` settings door (`tessera-highlight-patterns.json`), and offline `NSSpellChecker` highlighting + Find Next Misspelled Word (1 MiB cap, skipped in large-file mode).
   - **Power Text Transforms & Clipboard/Export** (`MAC-TEXT-2`): regex-keyed Sort (total numeric/lexical order) and Deduplicate, RFC 4180 multiline CSV/TSV Columns (Extract/Rearrange/Delete), Canonize batch lookup replace, Prefix/Suffix Lines, Hard Wrap, Copy/Cut & Append, Paste & Match Indentation (caret-inserting), and Copy as Styled HTML/RTF.
   - **Hex Dump, Transparent `.gz`/`.bz2` & Ergonomics** (`MAC-INSPECT-1`, `MAC-ERG-1`): canonical Hex Dump (4 MiB output cap), bounded read-only multi-member `.gz`/`.bz2` decompression (64 MiB cap), Open Counterpart (`.h`/`.cpp`, `.ts`/`.test.ts`, etc.), auto-soft-wrap for lines > 8,192 bytes, and opt-in indent-only `.editorconfig` support (four new toggles in Preferences › Tessera).
+- Closed the security audit (`docs/specs/audit-0.5.1/`):
+  - **Run and links:** `Launch::Url` is kept separate from document-folder paths. File links are re-checked after the prompt and need effective execute access.
+  - **Plugins:** `openFile` prompts before the path lookup and defaults to Deny. The Seatbelt profile denies `sysctl-read` for `KERN_PROC_ALL`, and the private plugin store drops inherited ACLs (ADR 0020).
+  - **AI proposals:** hidden and bidi characters are shown, and proposals are addressed by stable id.
+  - **Bounds:** Highlight Patterns share one match and time budget with UTF-8 bounds per repaint. Find in Files skips folders it has already visited and caps file reads. XML readers share attribute and namespace bounds. `LexAccessor::operator[]` is clamped to the document, the NSIS lexer stops copying at the document end, and `npp_regex` treats Unicode noncharacters as whole characters.
+  - **Hardening:** CLI control characters are escaped, the HMAC compare runs in constant time, and Quick Look decodes XML in one pass. Closing a tab with No retires its snapshot payload.
+  - **Fuzzing:** libFuzzer harnesses for Lexilla, `npp_regex` and uchardet run under ASan+UBSan, and `init.sh` runs the vendored C/C++ under the sanitizers.
+- **Window persistence:** `AppPosition` is flushed 500 ms after a move or resize ends. The display UUID is kept in `UserDefaults`, so `config.xml` stays Notepad++-compatible, and ties go to the primary monitor.
+- **Vendored Zed v1.28.1 patches:** fixed the reload-task leak on error paths, the +28 px growth on later windows, tab hover refresh, and allocation on `LineLayoutCache` hits.
+- **Performance** (`docs/specs/perf-hillclimb/spec.md`, interleaved medians):
+  - **Launch:** an empty launch reaches its first window in 643 ms instead of 1720 ms. The theme font resolves through CoreText's family list, and the face catalog is built only when no family matches.
+  - **Large files:** a 50 MiB C file needs 835 ms of CPU to idle instead of 8759 ms, and peaks at 576 MB instead of 2443 MB. Zed's tree-sitter grammars are gone, and Notepad++'s advanced auto-indent (`MaintainIndent="2"`) is ported natively (`npp_core::indent`, EDIT-INDENT-1).
+  - **Smart highlighting** no longer builds a search engine when nothing is selected.
+  - **Binary size:** the release binary ships stripped, at 117 MiB instead of 167 MiB, with its symbols kept in a packed dSYM.
 
 ## 0.4.2 — 2026-11-24
 

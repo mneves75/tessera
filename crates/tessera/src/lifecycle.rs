@@ -246,6 +246,29 @@ pub fn moment(cx: &mut App) -> Task<Result<()>> {
     }
 }
 
+/// A tab closed (`pane::Event::RemovedItem`, ADR 0015 decision 1): when that was the last tab of
+/// a document with a snapshot payload, a snapshot moment now retires the payload instead of the
+/// next timer. A moment already writing, or quit, leaves it to the next one.
+pub fn tab_closed(cx: &mut App) {
+    let Some(lifecycle) = cx
+        .try_global::<GlobalLifecycle>()
+        .map(|global| global.0.clone())
+    else {
+        return;
+    };
+    let open: HashSet<EntityId> = open_buffers(cx).iter().map(Entity::entity_id).collect();
+    if lock(&lifecycle.payloads).keys().all(|id| open.contains(id)) {
+        return;
+    }
+    let moment = moment(cx);
+    cx.spawn(async move |_| {
+        if let Err(error) = moment.await {
+            log::error!("snapshot: {error:#}");
+        }
+    })
+    .detach();
+}
+
 /// How many times quit snapshots again for edits that landed while it wrote, before it asks.
 const QUIT_ROUNDS: usize = 3;
 
@@ -922,7 +945,28 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
     let mut jobs = Vec::new();
     let mut deleted = false;
     let mut failed = None;
-    for buffer in open_buffers(cx) {
+    let buffers = open_buffers(cx);
+    // A payload whose document no tab shows any more was closed, saved or discarded with No
+    // (VIEW-CLOSE-1 rule 3): it retires like a clean document's, so the session written below
+    // never names it and the next launch never restores a draft the user discarded.
+    let open: HashSet<EntityId> = buffers.iter().map(Entity::entity_id).collect();
+    let closed: Vec<String> = {
+        let mut payloads = lock(&lifecycle.payloads);
+        let ids: Vec<EntityId> = payloads
+            .keys()
+            .filter(|id| !open.contains(id))
+            .copied()
+            .collect();
+        ids.iter()
+            .filter_map(|id| payloads.remove(id))
+            .map(|payload| payload.name)
+            .collect()
+    };
+    if !closed.is_empty() {
+        lock(&lifecycle.retired).extend(closed.into_iter().map(Retired::Clean));
+        deleted = true;
+    }
+    for buffer in buffers {
         let id = buffer.entity_id();
         let known = lock(&lifecycle.payloads).get(&id).map(|payload| {
             (
@@ -2302,6 +2346,52 @@ mod tests {
     async fn snap(cx: &mut TestAppContext) {
         let snapshot = cx.update(snapshot);
         snapshot.await.expect("snapshot");
+    }
+
+    /// VIEW-CLOSE-1 rule 3 in snapshot mode: No discards the draft, so its payload leaves
+    /// `backup/` and `session.xml` with the close (ADR 0015 decision 1), before any timer, and
+    /// the next launch does not bring the discarded text back.
+    #[gpui::test]
+    async fn closed_with_no_retires_its_payload(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        snapshots_on(cx);
+        append(&rig.buffer(0, cx), "draft\n", cx);
+        snap(cx).await;
+        assert_eq!(rig.payloads().len(), 1);
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("window");
+        let close = window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    crate::commands::close::close_active(workspace, window, cx)
+                })
+            })
+            .expect("window");
+        let (closed, asked) = answered(close, &["No"], cx);
+        closed.expect("closed");
+        assert_eq!(asked, [save_file(&rig.paths[0])]);
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if rig.payloads().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(10));
+        }
+        assert!(rig.payloads().is_empty(), "{:?}", rig.payloads());
+        let named = rig.session().main_view.files;
+        assert!(
+            named.iter().all(|entry| entry.backup_file_path.is_empty()),
+            "{named:?}"
+        );
+        rig.relaunch(cx).await;
+        let text = rig.text_of(&rig.paths[0], cx);
+        assert!(
+            text.as_ref()
+                .is_none_or(|(text, dirty)| text == "one\n" && !dirty),
+            "{text:?}"
+        );
     }
 
     #[gpui::test]

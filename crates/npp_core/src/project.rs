@@ -112,6 +112,7 @@ pub fn absolute_path(name: &str, workspace: &str) -> String {
 /// its elements close (PRJ-FMT-6), as pugixml's load does (`src/pugixml/pugixml.cpp:3586-3587`).
 #[must_use]
 pub fn parse(xml: &str, workspace: &str) -> Option<Vec<Folder>> {
+    crate::formats::xml::check_bounds(xml, MAX_DEPTH).ok()?;
     let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
     let mut reader = quick_xml::Reader::from_str(&xml);
     // The open elements: (tag, the folder it builds, or None for a skipped element).

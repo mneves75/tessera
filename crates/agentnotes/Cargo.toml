@@ -36,7 +36,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 http_client.workspace = true
 language.workspace = true
-languages.workspace = true
+# Tessera dropped Zed's grammars (CHANGELOG 0.5.0); notes still need Markdown highlighting.
+languages = { workspace = true, features = ["load-grammars"] }
 markdown_preview.workspace = true
 node_runtime.workspace = true
 paths.workspace = true

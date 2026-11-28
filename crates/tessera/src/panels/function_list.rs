@@ -468,9 +468,22 @@ fn rules_root(cx: &App) -> Option<Root> {
 }
 
 /// The rules for `lang`: `overrideMap.xml`'s file for it (functionParser.cpp:334-338).
-fn rules(root: Option<&Root>, lang: usize, udl: Option<&str>) -> Option<fl::Rules> {
-    let map = load(root, "overrideMap.xml", fl::parse_override_map).unwrap_or_default();
-    load(root, &map.rule_file(lang, udl)?, fl::parse_rules)
+fn rules(
+    root: Option<&Root>,
+    lang: usize,
+    udl: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> Option<fl::Rules> {
+    let map = load(root, "overrideMap.xml", |xml| {
+        fl::parse_override_map_with_cancel(xml, cancel)
+    })
+    .unwrap_or_default();
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return None;
+    }
+    load(root, &map.rule_file(lang, udl)?, |xml| {
+        fl::parse_rules_with_cancel(xml, cancel)
+    })
 }
 
 /// `-export=functionList` for `editor`'s document (`NPPM_INTERNAL_EXPORTFUNCLISTANDQUIT`,
@@ -490,7 +503,7 @@ pub(crate) fn export(
         let text = document.snapshot.text();
         let found = document
             .lang
-            .and_then(|lang| rules(root.as_ref(), lang, document.udl.as_deref()))
+            .and_then(|lang| rules(root.as_ref(), lang, document.udl.as_deref(), None))
             .and_then(|rules| fl::parse(&rules, &text, &fl::Budget::default()).ok())
             .unwrap_or_default();
         fl::export_json(&document.name, &found)
@@ -533,7 +546,10 @@ fn parse_document(
     let line_starts = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
-    let rules = lang.and_then(|lang| rules(root, lang, udl));
+    let rules = lang.and_then(|lang| rules(root, lang, udl, Some(cancel)));
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let Some(rules) = rules else {
         return Some(Parsed {
             line_starts,

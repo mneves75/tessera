@@ -505,3 +505,64 @@ fn negative_target_start() {
     assert_eq!(doc.find("", 1, 2, FIND_NEXT), Ok(Some(1..1)));
     assert_eq!(doc.find("a", 0, 3, FIND_NEXT), Err(Error::OutOfBounds));
 }
+
+#[test]
+fn noncharacters_are_whole_characters() {
+    // UTF8Classify flags U+FFFE, U+FFFF, U+FDD0..FDEF and each plane's last two code points as
+    // invalid with their full width (UniConversion.cxx:372-393). Read as isolated bytes, a step
+    // back landed on a trail byte, and UTF8DocumentIterator::readCharacter indexed
+    // m_firstByteMask past its end (UTF8DocumentIterator.cxx:126-178): AddressSanitizer reports it
+    // under tools/native_sanitizers.sh. Tessera's text is a &str, so they are characters. The
+    // class takes both UTF-16 units of the astral ones, where `.` takes one (row 6 above).
+    for nonchar in [
+        "\u{FFFF}",
+        "\u{FFFE}",
+        "\u{FDD0}",
+        "\u{10FFFF}",
+        "\u{1FFFE}",
+    ] {
+        let width = nonchar.len();
+        let mut doc = SearchDocument::new(nonchar);
+        assert_eq!(
+            doc.find("[^ab]+", 0, width as isize, FIND_NEXT),
+            Ok(Some(0..width)),
+            "{nonchar:?}"
+        );
+        assert_eq!(
+            doc.find("[^ab]+", width as isize, 0, FIND_NEXT),
+            Ok(Some(0..width)),
+            "{nonchar:?}"
+        );
+        // A target edge inside the character moves past it (MovePositionOutsideChar).
+        assert_eq!(
+            doc.find("[^ab]+", 1, width as isize, FIND_NEXT),
+            Ok(None),
+            "{nonchar:?}"
+        );
+
+        let text = format!("a{nonchar}b");
+        let mut doc = SearchDocument::new(&text);
+        let end = 1 + width;
+        assert_eq!(
+            doc.find("[^ab]+", text.len() as isize, 0, FIND_NEXT),
+            Ok(Some(1..end)),
+            "{nonchar:?}"
+        );
+        // Otherwise exactly as an ordinary character of the same width.
+        let ordinary = if width == 3 {
+            "a\u{FFFD}b"
+        } else {
+            "a\u{1F600}b"
+        };
+        for pattern in [".", "a.", "a[^ab]+b", "a..b", "(?<=a.)b"] {
+            let mut control = SearchDocument::new(ordinary);
+            for (from, to) in [(0, text.len() as isize), (text.len() as isize, 0)] {
+                assert_eq!(
+                    doc.find(pattern, from, to, FIND_NEXT),
+                    control.find(pattern, from, to, FIND_NEXT),
+                    "{nonchar:?} {pattern:?} {from}..{to}"
+                );
+            }
+        }
+    }
+}

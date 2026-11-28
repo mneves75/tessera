@@ -8,6 +8,8 @@ writer), and `NppXml::loadFileUDL` and `saveFileUDL` (`NppXml.h:101–125`). The
 tests are in `crates/npp_core/src/udl/tests.rs`. The app reads them (`tessera::udls`) and
 highlights with them (`setUserLexer`, LexUser) in `tessera::highlight`.
 
+Tessera applies its shared depth, attribute and namespace bounds before parsing UDL XML.
+
 ## Location
 
 `<settings>/userDefineLang.xml` is read first, then every `*.xml` in `<settings>/userDefineLangs/`
