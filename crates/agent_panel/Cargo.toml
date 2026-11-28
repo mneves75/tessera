@@ -11,10 +11,15 @@ workspace = true
 
 [dependencies]
 acp_thread.workspace = true
+agent-client-protocol.workspace = true
 agent_servers.workspace = true
+anyhow.workspace = true
+gpui.workspace = true
 linkify.workspace = true
+project.workspace = true
 pulldown-cmark.workspace = true
 thiserror.workspace = true
+util.workspace = true
 
 [dev-dependencies]
 acp_thread = { workspace = true, features = ["test-support"] }

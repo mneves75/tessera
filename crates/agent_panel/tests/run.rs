@@ -1,0 +1,331 @@
+//! KTD6 end to end through [`AgentRun`]: a sandboxed stub agent asks permission for one
+//! tool call and runs it only when the reply selects its "allow once" option. Each case
+//! checks the reply the agent got and whether the tool ran.
+#![cfg(unix)]
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use agent_panel::policy::Mode;
+use agent_panel::store::{AgentRun, RunError, sandboxed_command};
+use futures::FutureExt as _;
+use gpui::{Entity, TestAppContext};
+use project::{AgentId as ServerId, Project};
+use serde_json::Value;
+
+mod support;
+use support::{log_line, run_dirs};
+
+const ALLOW_ONCE: &str = r#"{"optionId":"go","name":"Permitir","kind":"allow_once"}"#;
+const ALLOW_ALWAYS: &str = r#"{"optionId":"always","name":"Sempre","kind":"allow_always"}"#;
+const REJECT_ONCE: &str = r#"{"optionId":"no","name":"Negar","kind":"reject_once"}"#;
+
+/// The agent: one prompt, one permission request for a `kind` tool call offering
+/// `options`. It logs the reply and touches `ran` only on the allow-once option.
+fn stub_script(run_tmp: &Path, kind: &str, options: &str) -> String {
+    let tmp = run_tmp.display();
+    format!(
+        r#"
+LOG={tmp}/log
+echo $$ > {tmp}/pid
+read_request() {{
+    IFS= read -r request || exit 2
+    request_id=$(printf '%s' "$request" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+    test -n "$request_id" || exit 3
+}}
+respond() {{
+    printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$request_id" "$1"
+}}
+read_request
+respond '{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}'
+read_request
+respond '{{"sessionId":"s1"}}'
+read_request
+printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"{kind}","status":"pending"}},"options":[{options}]}}}}'
+while IFS= read -r reply || exit 4; do
+    case "$reply" in *'"id":"p1"'*) break ;; esac
+    printf 'note %s\n' "$reply" >> "$LOG"
+done
+printf 'perm %s\n' "$reply" >> "$LOG"
+case "$reply" in *'"optionId":"go"'*) : > {tmp}/ran ;; esac
+respond '{{"stopReason":"end_turn"}}'
+# Deaf to EOF: only the run's kill ends it.
+exec sleep 600
+"#
+    )
+}
+
+/// What the agent was told: the option it got, or `None` when the request was cancelled.
+fn outcome(log: &str) -> Option<String> {
+    let reply: Value = serde_json::from_str(log_line(log, "perm")).expect("reply is JSON");
+    let outcome = &reply["result"]["outcome"];
+    match outcome["outcome"].as_str() {
+        Some("selected") => Some(outcome["optionId"].as_str().expect("optionId").to_owned()),
+        Some("cancelled") => None,
+        _ => panic!("unexpected permission reply: {reply}"),
+    }
+}
+
+async fn within<T>(
+    cx: &TestAppContext,
+    what: &str,
+    fut: impl std::future::Future<Output = T>,
+) -> T {
+    let timeout = cx.background_executor.timer(Duration::from_secs(30)).fuse();
+    let fut = fut.fuse();
+    futures::pin_mut!(fut, timeout);
+    futures::select! {
+        value = fut => value,
+        _ = timeout => panic!("timed out: {what}"),
+    }
+}
+
+struct Case {
+    name: &'static str,
+    mode: Mode,
+    kind: &'static str,
+    options: Vec<&'static str>,
+    /// The user's answer; `None` means the policy must answer without asking.
+    user: Option<bool>,
+    /// The option the agent must receive; `None` means the request is cancelled.
+    expect: Option<&'static str>,
+}
+
+#[gpui::test]
+async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().expect("data dir");
+    paths::set_custom_data_dir(data.path().to_str().expect("utf-8 data dir"));
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+    });
+    cx.executor().allow_parking();
+
+    let all = vec![ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE];
+    let cases = [
+        Case {
+            name: "Perguntar refuses an edit",
+            mode: Mode::Perguntar,
+            kind: "edit",
+            options: all.clone(),
+            user: None,
+            expect: Some("no"),
+        },
+        Case {
+            name: "Editar allows an edit once, never always",
+            mode: Mode::Editar,
+            kind: "edit",
+            options: all.clone(),
+            user: None,
+            expect: Some("go"),
+        },
+        Case {
+            name: "a mode switch is refused",
+            mode: Mode::Editar,
+            kind: "switch_mode",
+            options: all.clone(),
+            user: None,
+            expect: Some("no"),
+        },
+        Case {
+            name: "Negar never runs the command",
+            mode: Mode::Editar,
+            kind: "execute",
+            options: all.clone(),
+            user: Some(false),
+            expect: Some("no"),
+        },
+        Case {
+            name: "Permitir uma vez runs it once",
+            mode: Mode::Perguntar,
+            kind: "execute",
+            options: all.clone(),
+            user: Some(true),
+            expect: Some("go"),
+        },
+        Case {
+            name: "only allow-always offered: allowing cancels",
+            mode: Mode::Editar,
+            kind: "execute",
+            options: vec![ALLOW_ALWAYS, REJECT_ONCE],
+            user: Some(true),
+            expect: None,
+        },
+        Case {
+            name: "no reject offered: refusing cancels",
+            mode: Mode::Perguntar,
+            kind: "edit",
+            options: vec![ALLOW_ONCE],
+            user: None,
+            expect: None,
+        },
+    ];
+
+    for case in cases {
+        let run = run_dirs(case.mode == Mode::Editar);
+        let spec = &run.spec;
+        let login = [("PATH".into(), "/usr/bin:/bin".into())];
+        let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
+        let script = stub_script(&spec.run_tmp, case.kind, &case.options.join(","));
+        let command = sandboxed_command(
+            spec,
+            &env,
+            Path::new("/bin/sh"),
+            &["-c".into(), script.into()],
+        )
+        .expect("command");
+
+        let project = Project::example([spec.snapshot.as_path()], &mut cx.to_async()).await;
+        let store = project.read_with(cx, |project, _| project.agent_server_store().downgrade());
+        let start = cx.update(|cx| {
+            AgentRun::start(
+                ServerId::new("run-stub"),
+                command,
+                project.clone(),
+                store,
+                spec.snapshot.clone(),
+                case.mode,
+                None,
+                None,
+                cx,
+            )
+        });
+        let agent: Entity<AgentRun> = within(cx, case.name, start).await.expect("start run");
+        let turn = agent.update(cx, |agent, cx| agent.send("faça", cx));
+
+        if let Some(allow) = case.user {
+            let id = within(cx, case.name, async {
+                loop {
+                    if let Some(id) = agent.read_with(cx, |a, _| a.asking().first().copied()) {
+                        break id;
+                    }
+                    cx.background_executor
+                        .timer(Duration::from_millis(20))
+                        .await;
+                }
+            })
+            .await;
+            agent.update(cx, |agent, cx| agent.answer(id, allow, cx));
+        }
+        within(cx, case.name, turn).await.expect("turn finished");
+
+        let log = fs::read_to_string(spec.run_tmp.join("log")).expect("agent log");
+        assert_eq!(
+            outcome(&log).as_deref(),
+            case.expect,
+            "{}: {log}",
+            case.name
+        );
+        assert_eq!(
+            spec.run_tmp.join("ran").exists(),
+            case.expect == Some("go"),
+            "{}: the tool ran iff it was allowed once",
+            case.name
+        );
+        assert!(
+            agent.read_with(cx, |a, _| a.asking().is_empty()),
+            "{}: nothing left waiting",
+            case.name
+        );
+        drop(agent);
+    }
+}
+
+#[test]
+fn a_missing_agent_gets_its_own_message() {
+    let run = run_dirs(false);
+    let missing = run.spec.agent_dir.join("bin/claude-agent-acp");
+    let error = sandboxed_command(&run.spec, &[], &missing, &[]).expect_err("missing agent");
+    assert!(
+        matches!(error, RunError::AgentMissing(ref p) if *p == missing),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("não está instalado"), "{error}");
+}
+
+#[gpui::test]
+async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().expect("data dir");
+    paths::set_custom_data_dir(data.path().to_str().expect("utf-8 data dir"));
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+    });
+    cx.executor().allow_parking();
+
+    let run = run_dirs(true);
+    let spec = &run.spec;
+    let login = [("PATH".into(), "/usr/bin:/bin".into())];
+    let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
+    let options = [ALLOW_ONCE, REJECT_ONCE].join(",");
+    let script = stub_script(&spec.run_tmp, "execute", &options);
+    let command = sandboxed_command(
+        spec,
+        &env,
+        Path::new("/bin/sh"),
+        &["-c".into(), script.into()],
+    )
+    .expect("command");
+    let project = Project::example([spec.snapshot.as_path()], &mut cx.to_async()).await;
+    let store = project.read_with(cx, |project, _| project.agent_server_store().downgrade());
+    let start = cx.update(|cx| {
+        AgentRun::start(
+            ServerId::new("run-stub"),
+            command,
+            project.clone(),
+            store,
+            spec.snapshot.clone(),
+            Mode::Editar,
+            None,
+            None,
+            cx,
+        )
+    });
+    let agent: Entity<AgentRun> = within(cx, "start", start).await.expect("start run");
+    let turn = agent.update(cx, |agent, cx| agent.send("faça", cx));
+    within(cx, "asking", async {
+        while agent.read_with(cx, |a, _| a.asking().is_empty()) {
+            cx.background_executor
+                .timer(Duration::from_millis(20))
+                .await;
+        }
+    })
+    .await;
+    let cancel = agent.update(cx, |agent, cx| agent.cancel(cx));
+    within(cx, "cancel", cancel).await.expect("cancel");
+    let _ = within(cx, "turn", turn).await;
+
+    let log = fs::read_to_string(spec.run_tmp.join("log")).expect("agent log");
+    assert_eq!(
+        outcome(&log),
+        None,
+        "the waiting request is cancelled: {log}"
+    );
+    assert!(!spec.run_tmp.join("ran").exists(), "the tool never ran");
+    assert!(agent.read_with(cx, |a, _| a.asking().is_empty()));
+
+    let pid = fs::read_to_string(spec.run_tmp.join("pid")).expect("pid");
+    let pid = pid.trim().to_owned();
+    let alive = |pid: &str| {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("kill -0")
+            .success()
+    };
+    assert!(alive(&pid), "the agent lives until the run is dropped");
+    drop(agent);
+    drop(project);
+    // An entity's state drops when the app next flushes effects, at the end of an update.
+    cx.update(|_| {});
+    within(cx, "agent exit", async {
+        while alive(&pid) {
+            cx.background_executor
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+    })
+    .await;
+}

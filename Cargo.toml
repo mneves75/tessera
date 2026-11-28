@@ -69,6 +69,7 @@ uuid = { version = "1", features = ["v4"] }
 # Zed v1.28.1 (commit e8bc16a), the editor and workspace Tessera is built on (ADR 0011).
 # Bump every line together; never point one crate at another tag.
 acp_thread = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+agent-client-protocol = { version = "=5.0.0", features = ["unstable", "unstable_protocol_v2"] }
 agent_servers = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 assets = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 client = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }

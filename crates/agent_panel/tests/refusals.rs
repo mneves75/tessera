@@ -6,13 +6,12 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use acp_thread::AgentConnection;
-use agent_panel::sandbox::{AgentHome, AgentId, SandboxSpec, agents_root, wrap};
+use agent_panel::sandbox::wrap;
 use agent_servers::AcpConnection;
 use feature_flags::{AcpBetaFeatureFlag, FeatureFlagAppExt as _};
 use futures::FutureExt as _;
@@ -20,6 +19,9 @@ use project::agent_server_store::AgentServerCommand;
 use project::{AgentId as ServerId, Project};
 use serde_json::Value;
 use util::path_list::PathList;
+
+mod support;
+use support::{log_line, run_dirs};
 
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -61,62 +63,6 @@ respond '{{"stopReason":"end_turn"}}'
 exec cat > /dev/null
 "#
     )
-}
-
-struct Run {
-    _tmp: tempfile::TempDir,
-    _lock: agent_panel::sandbox::HomeLock,
-    spec: SandboxSpec,
-    canary: PathBuf,
-    agent_home: AgentHome,
-}
-
-fn run_dirs(writable: bool) -> Run {
-    let tmp = tempfile::Builder::new()
-        .prefix("agent_panel-refusals-")
-        .tempdir_in(std::env::temp_dir())
-        .expect("tempdir");
-    // sandbox-exec matches resolved paths (/var -> /private/var).
-    let root = fs::canonicalize(tmp.path()).expect("canonical");
-    let home = root.join("home");
-    let agent_home = AgentHome::new(&agents_root(&home, None, "agentnotes"), AgentId::Claude);
-    let lock = agent_home.prepare().expect("prepare");
-    let spec = SandboxSpec {
-        snapshot: root.join("run/snapshot"),
-        snapshot_writable: writable,
-        run_tmp: root.join("run/tmp"),
-        agent_dir: root.join("agent"),
-        node_dir: root.join("node"),
-        agent: AgentId::Claude,
-        config_dir: agent_home.config_dir(),
-        extra_read: Vec::new(),
-        home: home.clone(),
-    };
-    for dir in [
-        &spec.snapshot,
-        &spec.run_tmp,
-        &spec.agent_dir,
-        &spec.node_dir,
-    ] {
-        fs::create_dir_all(dir).expect("mkdir");
-    }
-    let canary = home.join("outside/canary.txt");
-    fs::create_dir_all(canary.parent().expect("parent")).expect("mkdir");
-    fs::write(&canary, "CANARY").expect("write canary");
-    symlink(&canary, spec.snapshot.join("x")).expect("plant link");
-    Run {
-        _tmp: tmp,
-        _lock: lock,
-        spec,
-        canary,
-        agent_home,
-    }
-}
-
-fn log_line<'a>(log: &'a str, tag: &str) -> &'a str {
-    log.lines()
-        .find_map(|l| l.strip_prefix(tag).and_then(|r| r.strip_prefix(' ')))
-        .unwrap_or_else(|| panic!("no {tag:?} line in log:\n{log}"))
 }
 
 fn assert_refused(log: &str, tag: &str) {

@@ -241,7 +241,9 @@ name = "agent_panel"
 version = "0.5.0"
 dependencies = [
  "acp_thread",
+ "agent-client-protocol",
  "agent_servers",
+ "anyhow",
  "feature_flags",
  "futures",
  "gpui",
