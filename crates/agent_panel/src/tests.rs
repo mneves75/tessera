@@ -868,18 +868,20 @@ mod review_gate {
     }
 
     #[test]
-    fn plain_edits_and_deletions_are_not_flagged() {
+    fn plain_edits_unchanged_files_and_deletions_are_not_flagged() {
         assert_eq!(f(Some("# a\n"), Some("# a\nmais texto\n")), []);
-        assert_eq!(f(Some("veja https://a.example\n"), None), []);
         assert_eq!(f(None, Some("nota nova, 2 < 3 e [[Outra nota]]\n")), []);
         // Entities render as text, never as a tag.
         assert_eq!(f(None, Some("&lt;script&gt;\n")), []);
+        let both = "<b>[x](https://a.example)</b>\n";
+        assert_eq!(f(Some(both), Some(both)), []);
+        assert_eq!(f(Some(both), None), []);
+        // Removing the last link and tag leaves nothing to look at.
+        assert_eq!(f(Some(both), Some("x\n")), []);
     }
 
     #[test]
-    fn an_added_link_is_flagged_whatever_its_spelling() {
-        let old = "ver [doc](https://a.example/x)\n";
-        assert_eq!(added(old, "outra linha"), []);
+    fn a_change_to_a_file_with_a_link_is_flagged_whatever_its_spelling() {
         for line in [
             "[clique](https://evil.example)",
             "WWW.evil.example",
@@ -888,133 +890,62 @@ mod review_gate {
             "[x](jav&#x61;script:alert(1))",
             "[x](relativo/evil)",
             "![](data:text/html;base64,AA)",
-            "<file:///etc/passwd>",
-            "<mailto:a@b.example>",
+            "![](imagem.png)",
+            "a@evil.example",
             "[[https://evil.example]]",
-            // The same link twice: the second copy is new.
-            "ver [doc](https://a.example/x)",
+            "[[javascript:alert(1)]]",
+            "`https://evil.example` em codigo",
+            "```\nwww.evil.example\n```",
         ] {
-            assert_eq!(added(old, line), [Flag::Url], "{line}");
+            assert!(added("a\n", line).contains(&Flag::Url), "{line}");
         }
         assert_eq!(
             added("[x]\n", "\n[x]: https://evil.example"),
             [Flag::Url],
             "reference definition"
         );
+        // A kept link with new anchor text, and an edit far from a kept link.
+        let old = "ver [doc](https://a.example/x)\n";
         assert_eq!(
-            f(Some(old), Some("ver [doc](https://a.example/y)\n")),
+            f(Some(old), Some("ver [pague aqui](https://a.example/x)\n")),
+            [Flag::Url]
+        );
+        assert_eq!(added(old, "outra linha"), [Flag::Url]);
+        // Removing the fence around a kept URL.
+        assert_eq!(
+            f(
+                Some("```\nhttps://evil.example\n```\n"),
+                Some("https://evil.example\n")
+            ),
             [Flag::Url]
         );
     }
 
     #[test]
-    fn added_html_is_flagged_by_its_whole_text() {
+    fn a_change_to_a_file_with_html_is_flagged() {
         for line in [
             "<script>x</script>",
             "<IMG src=x onerror=y>",
             "</div>",
             "<!-- oculto -->",
+            "<?php ?>",
             "<details-x>",
             "`<script>` em codigo",
         ] {
             assert_eq!(added("a\n", line), [Flag::Html], "{line}");
         }
         let img = "<img src=ok>\n";
-        // Text before or after a tag belongs to it.
         assert_eq!(f(Some(img), Some(&format!("texto\n{img}"))), [Flag::Html]);
-        assert_eq!(added(img, "texto"), [Flag::Html]);
-        // Deleting the wrapper that kept a tag inert makes it live.
+        assert_eq!(f(Some(img), Some("<img src=ok onerror=y>\n")), [Flag::Html]);
+        // Deleting what kept a tag inert, or a repeated stretch before it.
         let live = "<img src=x onerror=y>\n";
-        for wrapper in ["<!-- ", "<textarea>", "```\n", "    "] {
+        for wrapper in ["<!-- ", "<textarea>", "```\n", "    ", "<b><textarea>"] {
             let old = format!("{wrapper}{live}");
             assert_eq!(f(Some(&old), Some(live)), [Flag::Html], "{wrapper:?}");
         }
-        // Removing a repeated stretch keeps every local window of the text.
-        assert_eq!(
-            f(
-                Some("<b><textarea><b><img src=x onerror=y>\n"),
-                Some("<b><img src=x onerror=y>\n")
-            ),
-            [Flag::Html]
-        );
-        // Any change anywhere in a file with a tag, and none in an unchanged one.
-        assert_eq!(f(Some(img), Some(&img.replace('\n', " \n"))), [Flag::Html]);
-        assert_eq!(f(Some(img), Some(img)), []);
-        assert_eq!(f(Some("a <b> c\n"), Some("a c\n")), []);
-        assert_eq!(added(img, "<img src=x onerror=y>"), [Flag::Html]);
-        assert_eq!(f(Some(img), Some("<img src=ok onerror=y>\n")), [Flag::Html]);
-        assert_eq!(added("<br>\n", "<br>"), [Flag::Html], "a second copy");
         assert_eq!(
             f(None, Some("<a href=\"https://x.example\">")),
             [Flag::Url, Flag::Html]
-        );
-    }
-
-    #[test]
-    fn a_changed_construct_is_flagged_where_a_naive_scan_would_miss_it() {
-        // A false end tag inside a script body, and a quote outside any attribute value.
-        let body = "<script>a</scriptx>b</script>\n";
-        assert_eq!(
-            f(Some(body), Some("<script>a</scriptx>evil</script>\n")),
-            [Flag::Html]
-        );
-        assert_eq!(
-            f(Some("<a b'c>t\n"), Some("<a b'c onerror=y>t\n")),
-            [Flag::Html]
-        );
-        assert_eq!(
-            f(
-                Some("<img alt=\"<b\">\n"),
-                Some("<img alt=\"<b\" onerror=x>\n")
-            ),
-            [Flag::Html]
-        );
-        // A `>` in a quoted value does not end the tag.
-        let alt = "<img alt=\">\">\n";
-        assert_eq!(
-            f(Some(alt), Some("<img alt=\">\" onerror=x>\n")),
-            [Flag::Html]
-        );
-        // A kept script with new content.
-        let script = "<script>ok()</script>\n";
-        assert_eq!(f(Some(script), Some(script)), []);
-        assert_eq!(
-            f(Some(script), Some("<script>evil()</script>\n")),
-            [Flag::Html]
-        );
-        assert_eq!(
-            f(Some("<!-- a -->\n"), Some("<!-- a b -->\n")),
-            [Flag::Html]
-        );
-        // A path differing only in case is another link.
-        assert_eq!(
-            f(Some("https://a.example/x\n"), Some("https://a.example/X\n")),
-            [Flag::Url]
-        );
-        // Two inert copies become one clickable link: the raw count drops, the rendered grows.
-        assert_eq!(
-            f(
-                Some("`https://evil.example` `https://evil.example`\n"),
-                Some("[x](https://evil.example)\n")
-            ),
-            [Flag::Url]
-        );
-        // A bare URL or `www.` token whose code fence, indent or backticks are removed.
-        for (old, new) in [
-            ("```\nhttps://evil.example\n```\n", "https://evil.example\n"),
-            ("```\nwww.evil.example\n```\n", "www.evil.example\n"),
-            ("    https://evil.example\n", "https://evil.example\n"),
-            ("`www.evil.example`\n", "www.evil.example\n"),
-        ] {
-            assert_eq!(f(Some(old), Some(new)), [Flag::Url], "{old:?}");
-        }
-        // Inert text in code turned into a clickable link.
-        assert_eq!(
-            f(
-                Some("`https://evil.example`\n"),
-                Some("[x](https://evil.example)\n")
-            ),
-            [Flag::Url]
         );
     }
 
