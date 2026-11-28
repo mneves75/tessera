@@ -126,6 +126,31 @@ class ScriptReview(unittest.TestCase):
             self.assertEqual(len(asked), 1, asked)
             self.assertTrue(asked[0].endswith("tools/check-advisories.sh --no-fetch"), asked)
 
+    def test_build_refuses_a_build_folder_another_account_could_write(self):
+        # Audit run 2, v2-01: another account that can write the build root or the Cargo target
+        # folder could swap what gets signed. The refusal comes before any toolchain step, so the
+        # failing `rustup` stub only matters on unfixed code, where it stops the real build.
+        for folder in ("root", "target"):
+            with self.subTest(folder=folder), tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+                base = Path(directory)
+                stub(base / "bin" / "rustup", "exit 1")
+                root, target = base / "build-root", base / "target"
+                root.mkdir()
+                target.mkdir()
+                (root if folder == "root" else target).chmod(0o777)
+                env = dict(os.environ)
+                env["PATH"] = str(base / "bin") + os.pathsep + env["PATH"]
+                env["TESSERA_BUILD_ROOT"] = str(root)
+                env["CARGO_TARGET_DIR"] = str(target)
+                env.pop("TESSERA_SIGN_IDENTITY", None)
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "build.sh"), "--debug"],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("writable by others; refusing to build", result.stderr)
+                self.assertEqual(list((root / "app").glob(".Tessera.app.building.*")), [])
+
     def test_install_failure_restores_valid_app_with_existing_previous(self):
         # Execute the actual install block, changing only its destination to a fixture.
         source = (REPO / "build.sh").read_text()

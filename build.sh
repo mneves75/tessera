@@ -50,17 +50,39 @@ fi
 repo="${0:A:h}"
 root="${TESSERA_BUILD_ROOT:-$HOME/Library/Developer/Tessera}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
+# Another account that could write a folder this script builds or signs in could swap what gets
+# signed. Each one must be this user's, writable by nobody else, and grant no write through an
+# ACL. A volume mounted with ownership ignored (`noowners`) shows every file as the reader's, so
+# this cannot see other accounts there: an accepted residual (docs/specs/audit-0.6.0/spec.md).
+mkdir -p "$root/app" "$root/apple" "$CARGO_TARGET_DIR"
+for folder in "$root" "$root/app" "$root/apple" "$CARGO_TARGET_DIR"; do
+	read -r owner mode <<<"$(stat -f '%u %Lp' "$folder")"
+	if [[ "$owner" != "$UID" ]] || (( 8#$mode & 8#022 )) ||
+		ls -lde "$folder" | sed 1d | grep -Eq ' allow .*(write|add_file|add_subdirectory|delete_child)'; then
+		print -u2 "build.sh: $folder is owned by another user or writable by others; refusing to build"
+		exit 1
+	fi
+done
 source "$repo/tools/pinned_toolchain.zsh"
 cd "$repo"
 
 # Write the main app's metadata beside the bundle it will accompany. Link the matching Swift
 # object only for this bundle build, leaving ordinary Cargo builds and tests independent of it.
 built="$root/app/Tessera.app"
-staging="$root/app/.Tessera.app.building.$$"
-mkdir -p "$root/apple"
-main_intents_work="$(mktemp -d "$root/apple/main-intents.XXXXXX")"
-cleanup() { rm -rf -- "$staging" "$main_intents_work"; }
+staging="" main_intents_work="" apple_work=""
+cleanup() {
+	local folder
+	for folder in "$staging" "$main_intents_work" "$apple_work"; do
+		[[ -n "$folder" ]] && rm -rf -- "$folder"
+	done
+	return 0
+}
 trap cleanup EXIT INT TERM
+# Created fresh and exclusively, so no folder or file placed in advance can end up in the bundle.
+staging="$(mktemp -d "$root/app/.Tessera.app.building.XXXXXX")"
+chmod 755 "$staging"
+main_intents_work="$(mktemp -d "$root/apple/main-intents.XXXXXX")"
+apple_work="$(mktemp -d "$root/apple/extensions.XXXXXX")"
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
 "$repo/tools/build_front_document_intents.sh" "$main_intents_work" "$staging/Contents/Resources"
 (
@@ -119,7 +141,7 @@ xattr -cr "$staging"
 # The Quick Look preview and the App Intents extension (MAC-QL-1, MAC-INT-1/2), built with swiftc
 # and signed with their sandbox entitlements; nothing registers them here.
 TESSERA_SIGN_ARGS="${(F)sign_args}" "$repo/tools/build_apple.sh" "$staging/Contents" \
-	"$version" "$build_number" "$root/apple" "$CARGO_TARGET_DIR/$profile/libshortcuts_text.a"
+	"$version" "$build_number" "$apple_work" "$CARGO_TARGET_DIR/$profile/libshortcuts_text.a"
 # A nested executable is signed before the bundle that seals it.
 codesign "${sign_args[@]}" "$staging/Contents/MacOS/tessera-cli"
 codesign "${sign_args[@]}" "$staging"
