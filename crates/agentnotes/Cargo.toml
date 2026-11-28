@@ -24,6 +24,7 @@ run_workspace.workspace = true
 serde_json.workspace = true
 safe_save.workspace = true
 smol.workspace = true
+tessera_features.workspace = true
 uuid.workspace = true
 
 assets.workspace = true

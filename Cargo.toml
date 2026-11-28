@@ -31,6 +31,7 @@ plugin_rpc = { path = "crates/plugin_rpc" }
 run_workspace = { path = "crates/run_workspace" }
 safe_save = { path = "crates/safe_save" }
 tessera_cli = { path = "crates/tessera_cli" }
+tessera_features = { path = "crates/tessera_features" }
 
 # Third-party crates, at the versions Zed v1.28.1's lock already resolves
 anyhow = "1.0"

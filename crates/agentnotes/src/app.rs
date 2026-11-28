@@ -14,7 +14,7 @@ use crate::library::{DesfazerOperacao, Library, MoverParaLixo, NovaNota, Renomea
 
 actions!(
     agentnotes,
-    [AbrirPasta, AlternarBiblioteca, AlternarAgente, Sair]
+    [AbrirPasta, AlternarBiblioteca, AlternarAgente, AlternarMapa, Sair]
 );
 
 /// Defaults on top of Zed's: nothing reaches the network, and no language server, formatter, git
@@ -49,6 +49,8 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     agent_panel::panel::init(cx);
     cx.on_action(|_: &Sair, cx| cx.quit());
     cx.on_action(|_: &AbrirPasta, cx| pick_vault(cx));
+    // Tessera's Document Map: Zed's minimap on the open note.
+    cx.on_action(|_: &AlternarMapa, cx| tessera_features::document_map::toggle(cx));
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else { return };
         // A window opens on its notes, never on Zed's welcome page.
@@ -106,11 +108,12 @@ fn bind_keys(cx: &mut App) {
         Ok(bindings) => cx.bind_keys(bindings),
         Err(error) => log::error!("keymap: {error:#}"),
     }
-    let [pasta, biblioteca, agente, sair, nova, desfazer, lixo] = if cfg!(target_os = "macos") {
+    let [pasta, biblioteca, agente, mapa, sair, nova, desfazer, lixo] = if cfg!(target_os = "macos") {
         [
             "cmd-shift-o",
             "cmd-1",
             "cmd-2",
+            "cmd-3",
             "cmd-q",
             "cmd-n",
             "cmd-z",
@@ -121,6 +124,7 @@ fn bind_keys(cx: &mut App) {
             "ctrl-shift-o",
             "ctrl-1",
             "ctrl-2",
+            "ctrl-3",
             "ctrl-q",
             "ctrl-n",
             "ctrl-z",
@@ -133,6 +137,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(pasta, AbrirPasta, None),
         KeyBinding::new(biblioteca, AlternarBiblioteca, None),
         KeyBinding::new(agente, AlternarAgente, None),
+        KeyBinding::new(mapa, AlternarMapa, None),
         KeyBinding::new(sair, Sair, None),
         KeyBinding::new(nova, NovaNota, Some("Workspace")),
         KeyBinding::new("f2", RenomearNota, Some("Biblioteca")),
@@ -414,6 +419,41 @@ pub(crate) mod tests {
             .workspace
             .read_with(&opened.cx, |workspace, _| workspace.notification_ids());
         assert_eq!(notices.len(), 1, "the window says so");
+    }
+
+    /// The window's keys work from a note: the first shows the library, the second the agent,
+    /// the third Tessera's Document Map (Zed's minimap) on the note, and again hides it.
+    #[gpui::test]
+    async fn the_window_keys_reach_the_library_the_agent_and_the_map(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, &"linha\n".repeat(400)).await;
+        let key = |n: u8| format!("{}-{n}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" });
+        let focused_in = |opened: &mut Opened, panel: gpui::FocusHandle| {
+            opened.cx.update(|window, cx| panel.contains_focused(window, cx))
+        };
+        let (library, dock) = opened.workspace.read_with(&opened.cx, |w, cx| {
+            let library = w.panel::<Library>(cx).expect("library");
+            let dock = w.panel::<crate::agent::AgentDock>(cx).expect("agent");
+            (library.focus_handle(cx), dock.focus_handle(cx))
+        });
+        use gpui::Focusable as _;
+        let note = opened.editor.read_with(&opened.cx, |e, cx| e.focus_handle(cx));
+        opened.cx.update(|window, cx| window.focus(&note, cx));
+
+        opened.cx.simulate_keystrokes(&key(1));
+        assert!(focused_in(&mut opened, library.clone()), "the first key opens the library");
+        opened.cx.update(|window, cx| window.focus(&note, cx));
+        opened.cx.simulate_keystrokes(&key(2));
+        assert!(focused_in(&mut opened, dock), "the second key opens the agent");
+
+        opened.cx.update(|window, cx| window.focus(&note, cx));
+        assert!(!opened.cx.update(|_, cx| tessera_features::document_map::is_shown(cx)));
+        assert!(opened.editor.read_with(&opened.cx, |e, _| e.minimap().is_none()));
+        opened.cx.simulate_keystrokes(&key(3));
+        opened.cx.run_until_parked();
+        assert!(opened.editor.read_with(&opened.cx, |e, _| e.minimap().is_some()), "the map shows");
+        opened.cx.simulate_keystrokes(&key(3));
+        opened.cx.run_until_parked();
+        assert!(opened.editor.read_with(&opened.cx, |e, _| e.minimap().is_none()), "and hides");
     }
 
     /// A link in a note reaches the system only as an `http` or `https` address: another

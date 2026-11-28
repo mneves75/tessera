@@ -368,6 +368,7 @@ dependencies = [
  "settings",
  "smol",
  "tempfile",
+ "tessera_features",
  "text",
  "theme",
  "theme_settings",
@@ -10897,6 +10898,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tessera_cli",
+ "tessera_features",
  "text",
  "theme",
  "theme_settings",
@@ -10921,6 +10923,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "tessera_features"
+version = "0.5.0"
+dependencies = [
+ "editor",
+ "gpui",
+ "settings",
 ]
 
 [[package]]
