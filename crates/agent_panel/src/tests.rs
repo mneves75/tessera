@@ -920,9 +920,15 @@ mod review_gate {
             assert_eq!(added("a\n", line), [Flag::Html], "{line}");
         }
         let img = "<img src=ok>\n";
-        // Text before the first tag is free; text after one belongs to it.
-        assert_eq!(f(Some(img), Some(&format!("texto\n{img}"))), []);
+        // Text before or after a tag belongs to it.
+        assert_eq!(f(Some(img), Some(&format!("texto\n{img}"))), [Flag::Html]);
         assert_eq!(added(img, "texto"), [Flag::Html]);
+        // Deleting the wrapper that kept a tag inert makes it live.
+        let live = "<img src=x onerror=y>\n";
+        for wrapper in ["<!-- ", "<textarea>", "```\n", "    "] {
+            let old = format!("{wrapper}{live}");
+            assert_eq!(f(Some(&old), Some(live)), [Flag::Html], "{wrapper:?}");
+        }
         assert_eq!(added(img, "<img src=x onerror=y>"), [Flag::Html]);
         assert_eq!(f(Some(img), Some("<img src=ok onerror=y>\n")), [Flag::Html]);
         assert_eq!(added("<br>\n", "<br>"), [Flag::Html], "a second copy");

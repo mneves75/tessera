@@ -31,13 +31,12 @@ enum Source {
     Raw,
 }
 
-/// Keys keep the exact text: a path differing only in case is a different link.
+/// Keys keep the exact text, whitespace included: a path differing only in case is a
+/// different link, and four leading spaces make a tag inert code.
 type Counts = BTreeMap<(Flag, Source, String), usize>;
 
 fn add(counts: &mut Counts, flag: Flag, source: Source, text: &str) {
-    *counts
-        .entry((flag, source, text.trim().to_owned()))
-        .or_default() += 1;
+    *counts.entry((flag, source, text.to_owned())).or_default() += 1;
 }
 
 /// Every link and HTML construct in `text`.
@@ -82,7 +81,9 @@ fn constructs(text: &str) -> Counts {
     // Raw HTML anywhere, code included. Finding where a tag ends means following the HTML
     // tokenizer (quotes, comments, script bodies), and every shortcut there is a way to hide
     // an attribute; so each tag is keyed with all the text up to the next one, and any edit
-    // after a tag flags the file.
+    // after a tag flags the file. Whether a tag is live depends on what comes before it (a
+    // comment, a `<textarea>`, a code fence), so the key also starts at the previous tag, or
+    // at the top of the file: deleting a wrapper changes the key of the tag it held.
     let openers: Vec<usize> = lower
         .match_indices('<')
         .map(|(at, _)| at)
@@ -98,9 +99,10 @@ fn constructs(text: &str) -> Counts {
             opens && !autolink
         })
         .collect();
-    for (i, &at) in openers.iter().enumerate() {
+    for (i, _) in openers.iter().enumerate() {
+        let start = if i == 0 { 0 } else { openers[i - 1] };
         let end = openers.get(i + 1).copied().unwrap_or(text.len());
-        add(&mut counts, Flag::Html, Source::Raw, &text[at..end]);
+        add(&mut counts, Flag::Html, Source::Raw, &text[start..end]);
     }
     counts
 }
