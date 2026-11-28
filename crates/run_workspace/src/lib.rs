@@ -13,6 +13,7 @@
 mod apply;
 mod changeset;
 mod exclude;
+mod secrets;
 mod snapshot;
 
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ use sha2::{Digest, Sha256};
 pub use apply::{ApplyReport, Conflict, ConflictCause, Undo};
 pub use changeset::{ChangeKind, Changeset, FileChange, MAX_CHANGED_BYTES, MAX_CHANGED_FILES};
 pub use exclude::{ExcludeSet, PathError, RelPath};
+pub use secrets::{SecretFinding, SecretKind, scan_secrets};
 pub use snapshot::{Document, DocumentSource, SnapshotReport};
 
 /// Runs older than this are removed by [`sweep`].
