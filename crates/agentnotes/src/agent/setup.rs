@@ -46,6 +46,33 @@ fn registry_id(agent: AgentId) -> &'static str {
     }
 }
 
+/// The npm package each agent must come from: the registry picks the version, never the package.
+fn package_name(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::Claude => "@agentclientprotocol/claude-agent-acp",
+        AgentId::Codex => "@agentclientprotocol/codex-acp",
+        AgentId::Gemini => "@google/gemini-cli",
+        AgentId::Pi => "pi-acp",
+    }
+}
+
+/// `agent`'s entry in the registry, refused when it names another package.
+fn registry_entry(registry: Vec<NpmAgent>, agent: AgentId) -> Result<NpmAgent> {
+    let entry = registry
+        .into_iter()
+        .find(|entry| entry.id == registry_id(agent))
+        .with_context(|| format!("{} não está no registro de agentes", name(agent)))?;
+    if entry.package != package_name(agent) {
+        bail!(
+            "o registro aponta {} para o pacote {}, não {}",
+            name(agent),
+            entry.package,
+            package_name(agent)
+        );
+    }
+    Ok(entry)
+}
+
 /// How one agent starts: `program` with `args`, its files in `agent_dir`, Node's in `node_dir`.
 pub struct Launch {
     pub program: PathBuf,
@@ -189,10 +216,7 @@ pub async fn install_agent(
         .1,
     );
     let registry = install::fetch_registry(&http).await?;
-    let pinned = registry
-        .into_iter()
-        .find(|entry| entry.id == registry_id(agent))
-        .with_context(|| format!("{} não está no registro de agentes", name(agent)))?;
+    let pinned = registry_entry(registry, agent)?;
     let dir = data.join(INSTALLS).join(registry_id(agent));
     let (chosen, note) = match install::install(&runtime, &dir.join(&pinned.version), &pinned).await
     {
@@ -354,6 +378,27 @@ pub async fn sign_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_registry_cannot_swap_an_agents_package() {
+        let entry = |package: &str| NpmAgent {
+            id: "claude-acp".into(),
+            name: "Claude".into(),
+            package: package.into(),
+            version: "1.0.0".into(),
+            args: vec![],
+        };
+        let ok = registry_entry(
+            vec![entry("@agentclientprotocol/claude-agent-acp")],
+            AgentId::Claude,
+        )
+        .expect("the expected package");
+        assert_eq!(ok.version, "1.0.0");
+        let swapped = registry_entry(vec![entry("evil-agent")], AgentId::Claude)
+            .expect_err("another package is refused");
+        assert!(format!("{swapped:#}").contains("evil-agent"), "{swapped:#}");
+        assert!(registry_entry(vec![], AgentId::Codex).is_err());
+    }
 
     #[test]
     fn npm_times_read_as_seconds() {

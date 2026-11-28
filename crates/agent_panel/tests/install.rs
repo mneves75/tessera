@@ -22,6 +22,8 @@ fn registry() -> String {
         { "id": "tag", "name": "T", "distribution": { "npx": { "package": "x@latest" } } },
         { "id": "unpinned", "name": "U", "distribution": { "npx": { "package": "x" } } },
         { "id": "path", "name": "P", "distribution": { "npx": { "package": "../evil@1.0.0" } } },
+        { "id": "option", "name": "O", "distribution": { "npx": { "package": "-x@1.0.0" } } },
+        { "id": "scoped-option", "name": "S", "distribution": { "npx": { "package": "@-x/y@1.0.0" } } },
         { "id": "url", "name": "W", "distribution": { "npx": { "package": "git+https://e.com/x@1.0.0" } } },
         { "id": "badargs", "name": "B", "distribution": { "npx": { "package": "y@1.0.0", "args": [1] } } },
         { "id": "binary", "name": "Bin", "distribution": { "binary": { "darwin-aarch64": { "archive": "https://github.com/a/b" } } } }

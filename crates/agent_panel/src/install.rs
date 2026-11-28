@@ -149,7 +149,7 @@ fn is_package_name(name: &str) -> bool {
 
 fn valid_segment(s: &str) -> bool {
     !s.is_empty()
-        && !s.starts_with('.')
+        && !s.starts_with(['.', '-', '_'])
         && s.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'_')
         })

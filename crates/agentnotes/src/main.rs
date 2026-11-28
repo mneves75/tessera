@@ -46,7 +46,7 @@ fn main() -> anyhow::Result<()> {
         std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
         paths::home_dir(),
     );
-    std::fs::create_dir_all(&data)
+    create_private(&data)
         .with_context(|| format!("creating the data folder {}", data.display()))?;
     paths::set_custom_data_dir(&data.to_string_lossy());
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
@@ -198,6 +198,18 @@ fn window_options(_display: Option<uuid::Uuid>, _cx: &mut gpui::App) -> WindowOp
     }
 }
 
+/// `dir` and its parents, with `dir` itself readable by its owner alone: it holds snapshots of
+/// the vault and the agents' sign-ins.
+fn create_private(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// `AGENTNOTES_DATA_DIR` when it is absolute; else the platform's application-data folder.
 fn data_dir(custom: Option<PathBuf>, xdg_data: Option<PathBuf>, home: &Path) -> PathBuf {
     if let Some(dir) = custom.filter(|dir| dir.is_absolute()) {
@@ -210,5 +222,23 @@ fn data_dir(custom: Option<PathBuf>, xdg_data: Option<PathBuf>, home: &Path) -> 
             .filter(|dir| dir.is_absolute())
             .unwrap_or_else(|| home.join(".local/share"))
             .join("agentnotes")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = tmp.path().join("a/AgentNotes");
+        create_private(&dir).expect("created");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("loosen");
+        create_private(&dir).expect("again");
+        let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }
