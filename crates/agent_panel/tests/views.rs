@@ -343,7 +343,7 @@ async fn negar_refuses_the_waiting_request(cx: &mut TestAppContext) {
     let script = format!(
         r#"{}respond '{{"sessionId":"s1"}}'
 read_request
-printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending"}},"options":[{options}]}}}}'
+printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending","rawInput":{{"command":"ls","args":["-la","/"]}},"locations":[{{"path":"/etc/hosts"}}]}},"options":[{options}]}}}}'
 while IFS= read -r reply || exit 4; do
     case "$reply" in *'"id":"p1"'*) break ;; esac
 done
@@ -368,6 +368,12 @@ exec sleep 600
         .expect("prompt");
     assert_eq!(prompt.title.as_ref(), "ferramenta");
     assert_eq!(prompt.kind, "Comando");
+    // The title is the agent's; the prompt also shows what it would run and touch.
+    // A sibling argument never hides behind the bare command.
+    let input = prompt.input.as_deref().expect("input shown");
+    assert!(input.contains("\"ls\"") && input.contains("-la"), "{input}");
+    assert_eq!(prompt.locations, [("/etc/hosts".into(), true)]);
+    assert_eq!(prompt.more_locations, 0);
 
     permission.update(cx, |permission, cx| permission.deny(cx));
     wait_turn_end(cx, &panel).await;

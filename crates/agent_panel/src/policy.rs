@@ -65,23 +65,15 @@ pub fn inside(snapshot: &Path, paths: &[PathBuf]) -> bool {
             .all(|path| resolve(&snapshot.join(path)).is_some_and(|p| p.starts_with(&root)))
 }
 
-/// `path` with `..` removed lexically and its deepest existing ancestor's symlinks
-/// resolved; `None` if `..` climbs past the root or nothing resolves.
+/// `path` with its deepest existing ancestor's symlinks resolved; `None` if it has a `..`
+/// (the OS follows a link before climbing, so `..` is never resolved lexically) or nothing
+/// resolves.
 fn resolve(path: &Path) -> Option<PathBuf> {
-    let mut lexical = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                if !lexical.pop() {
-                    return None;
-                }
-            }
-            Component::CurDir => {}
-            other => lexical.push(other),
-        }
+    if path.components().any(|part| part == Component::ParentDir) {
+        return None;
     }
     let mut missing = Vec::new();
-    let mut existing = lexical.as_path();
+    let mut existing = path;
     loop {
         if let Ok(real) = std::fs::canonicalize(existing) {
             return Some(

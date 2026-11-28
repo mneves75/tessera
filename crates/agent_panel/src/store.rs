@@ -218,6 +218,11 @@ impl AgentRun {
         this
     }
 
+    /// The snapshot the run's agent works in.
+    pub fn snapshot(&self) -> &std::path::Path {
+        &self.snapshot
+    }
+
     pub fn thread(&self) -> &Entity<AcpThread> {
         &self.thread
     }

@@ -56,7 +56,18 @@ fn inside_means_every_named_path_resolves_into_the_snapshot() {
         inside(&snap, &[p("notas/a.md"), p("notas/nova.md")]),
         "relative and new"
     );
-    assert!(inside(&snap, &[snap.join("notas/../notas/a.md")]));
+    // `..` is never resolved lexically: the OS follows a link before climbing, so any
+    // `..` asks the user, even one that would land back inside.
+    assert!(
+        !inside(&snap, &[snap.join("notas/../notas/a.md")]),
+        "any .."
+    );
+    fs::create_dir_all(tmp.path().join("longe/x")).expect("fixture");
+    symlink(tmp.path().join("longe/x"), snap.join("salto")).expect("fixture");
+    assert!(
+        !inside(&snap, &[snap.join("salto/../segredo2")]),
+        "a link then .. climbs from the link's target"
+    );
     assert!(!inside(&snap, &[]), "no path named");
     assert!(!inside(&snap, &[tmp.path().join("segredo")]));
     assert!(!inside(&snap, &[p("../segredo")]));
@@ -1065,4 +1076,23 @@ mod review {
         review.open(&RelPath::new("a.md").expect("path"));
         assert!(review.can_apply());
     }
+}
+
+#[test]
+fn a_command_prompt_shows_every_argument_within_a_bound() {
+    use crate::permission::{MAX_INPUT, command_text};
+    use serde_json::json;
+    assert_eq!(
+        command_text(&json!({"command": "git status"})),
+        "git status"
+    );
+    let with_args = command_text(&json!({"command": "ls", "args": ["/"], "cwd": "/etc"}));
+    assert!(
+        with_args.contains("args") && with_args.contains("/etc"),
+        "{with_args}"
+    );
+    assert_eq!(command_text(&json!(["rm", "x"])), r#"["rm","x"]"#);
+    let long = command_text(&json!({"command": "é".repeat(MAX_INPUT * 2)}));
+    assert_eq!(long.chars().count(), MAX_INPUT + 1, "cut on a char, then …");
+    assert!(long.ends_with('…'));
 }
