@@ -96,7 +96,7 @@ impl Render for InvalidItemView {
                                 .justify_center()
                                 .child(Label::new(self.error.clone()).size(LabelSize::Small)),
                         )
-                        .when(self.is_local && !cx.has_global::<crate::WebLinksOnly>(), |contents| {
+                        .when(self.is_local && !cx.has_global::<gpui::WebLinksOnly>(), |contents| {
                             contents.child(
                                 h_flex().justify_center().child(
                                     Button::new("open-with-system", "Open in Default App")

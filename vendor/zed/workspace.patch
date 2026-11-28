@@ -44,7 +44,7 @@ diff --git a/src/invalid_item_view.rs b/src/invalid_item_view.rs
                                  .child(Label::new(self.error.clone()).size(LabelSize::Small)),
                          )
 -                        .when(self.is_local, |contents| {
-+                        .when(self.is_local && !cx.has_global::<crate::WebLinksOnly>(), |contents| {
++                        .when(self.is_local && !cx.has_global::<gpui::WebLinksOnly>(), |contents| {
                              contents.child(
                                  h_flex().justify_center().child(
                                      Button::new("open-with-system", "Open in Default App")
@@ -1031,7 +1031,8 @@ diff --git a/src/workspace.rs b/src/workspace.rs
 -        let fs = self.app_state.fs.clone();
 +        self.open_paths_with(abs_paths, options, pane, Self::load_path, window, cx)
 +    }
-+
+ 
+-        let caller_ordered_abs_paths = abs_paths.clone();
 +    /// Tessera (MAC-OPEN-1): text files opened by one panel may supply their own loader.
 +    pub fn open_paths_using<T: ProjectItem<Item = Buffer>>(
 +        &mut self,
@@ -1056,8 +1057,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
 +            cx,
 +        )
 +    }
- 
--        let caller_ordered_abs_paths = abs_paths.clone();
++
 +    fn open_paths_with(
 +        &mut self,
 +        abs_paths: Vec<PathBuf>,
@@ -1282,42 +1282,6 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          })
      }
  
-@@ -5301,7 +5436,7 @@ impl Workspace {
-             (**cx)
-                 .spawn(async move |cx| {
-                     if task.await.is_err() {
--                        cx.update(|cx| cx.open_url(&url_or_path));
-+                        cx.update(|cx| hand_to_os(&url_or_path, cx));
-                     }
-                 })
-                 .detach();
-@@ -5311,7 +5446,7 @@ impl Workspace {
-             match url.scheme() {
-                 "http" | "https" => cx.open_url(url_or_path),
-                 "file" => open_abs_path(self, PathBuf::from(url.path()), cx),
--                _ => cx.open_url(url_or_path),
-+                _ => hand_to_os(url_or_path, cx),
-             }
-             return;
-         }
-@@ -5357,7 +5492,7 @@ impl Workspace {
-             (**cx)
-                 .spawn(async move |cx| {
-                     if task.await.is_err() {
--                        cx.update(|cx| cx.open_url(&url_or_path));
-+                        cx.update(|cx| hand_to_os(&url_or_path, cx));
-                     }
-                 })
-                 .detach();
-@@ -5366,7 +5501,7 @@ impl Workspace {
- 
-         // Couldn't resolve as a file path - try opening as URL anyway
-         // (the OS might be able to handle it)
--        cx.open_url(url_or_path);
-+        hand_to_os(url_or_path, cx);
-     }
- 
-     pub fn split_path(
 @@ -6930,6 +7065,14 @@ impl Workspace {
              title = render_window_title_format(default_template, separator, &context);
          }
@@ -1344,25 +1308,26 @@ diff --git a/src/workspace.rs b/src/workspace.rs
          let is_edited = self.is_window_edited(cx);
          if is_edited != self.window_edited {
              self.window_edited = is_edited;
-@@ -21014,3 +21161,24 @@ mod tests {
+@@ -9272,6 +9419,9 @@ impl Workspace {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
++        if cx.has_global::<NoTrustPrompt>() {
++            return;
++        }
+         if let Some(security_modal) = self.active_modal::<SecurityModal>(cx) {
+             if toggle {
+                 security_modal.update(cx, |security_modal, cx| {
+@@ -21014,3 +21164,15 @@ mod tests {
          }
      }
  }
 +
-+/// Agent Notes: while set, a link reaches the OS only as an `http` or `https` URL. Any other
-+/// scheme, and a path that does not open in the app (a folder, an `.app` bundle), does nothing:
-+/// a link in a note from anyone must not reach the system's launcher. Unset, upstream's.
-+pub struct WebLinksOnly;
++/// Agent Notes: while set, the trust prompt is never offered; a restricted worktree stays
++/// restricted. Unset, upstream's.
++pub struct NoTrustPrompt;
 +
-+impl gpui::Global for WebLinksOnly {}
-+
-+/// Hands `url` to the system, unless [`WebLinksOnly`] is set and it is not a web URL.
-+fn hand_to_os(url: &str, cx: &mut App) {
-+    let web = Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
-+    if web || !cx.has_global::<WebLinksOnly>() {
-+        cx.open_url(url);
-+    }
-+}
++impl gpui::Global for NoTrustPrompt {}
 +
 +/// Tessera: the window's title from its workspace, in place of `window_title_format`'s; unset,
 +/// or `None`, the title is upstream's.

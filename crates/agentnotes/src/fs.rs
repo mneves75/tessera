@@ -121,7 +121,13 @@ impl NotesFs {
                     .spelled_roots
                     .iter()
                     .zip(self.roots.iter())
-                    .any(|(spelled, root)| parent.starts_with(spelled) && real.starts_with(root))
+                    .any(|(spelled, root)| {
+                        parent.strip_prefix(spelled).is_ok_and(|below| {
+                            below
+                                .components()
+                                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                        }) && real.starts_with(root)
+                    })
         });
         anyhow::ensure!(
             inside,

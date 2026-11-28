@@ -39,7 +39,9 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     markdown_preview::init(cx);
     crate::conflict::init(cx);
     // A link in a note from anyone reaches the system only as a web address.
-    cx.set_global(workspace::WebLinksOnly);
+    cx.set_global(gpui::WebLinksOnly);
+    // Nothing in a vault runs, so there is nothing to trust: no prompt.
+    cx.set_global(workspace::NoTrustPrompt);
     bind_keys(cx);
     cx.on_action(|_: &Sair, cx| cx.quit());
     cx.on_action(|_: &AbrirPasta, cx| pick_vault(cx));
@@ -426,6 +428,59 @@ mod tests {
         assert_eq!(
             opened.cx.opened_url().as_deref(),
             Some("https://example.com/")
+        );
+    }
+
+    /// The same from the note's own text: the link under the cursor, opened from the editor.
+    #[gpui::test]
+    async fn only_web_links_in_a_note_reach_the_system(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Primeira\n").await;
+        let open_link = |opened: &mut Opened, text: &str| {
+            opened
+                .editor
+                .update_in(&mut opened.cx, |editor, window, cx| {
+                    editor.set_text(text, window, cx);
+                    editor.move_to_beginning(&editor::actions::MoveToBeginning, window, cx);
+                    editor.open_url(&editor::actions::OpenUrl, window, cx);
+                });
+            opened.cx.run_until_parked();
+        };
+        open_link(&mut opened, "vscode://file/etc/hosts");
+        assert_eq!(
+            opened.cx.opened_url(),
+            None,
+            "a vscode link reached the system"
+        );
+        open_link(&mut opened, "https://example.com/nota");
+        assert_eq!(
+            opened.cx.opened_url().as_deref(),
+            Some("https://example.com/nota")
+        );
+    }
+
+    /// A save lands in the data folder only at a path spelled down from it: a `..` back out to
+    /// a vault folder that links into it is no way in.
+    #[gpui::test]
+    async fn a_data_folder_spelling_with_dots_is_refused(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(&vault).expect("vault");
+        std::os::unix::fs::symlink(&data, vault.join("Dados")).expect("the folder link");
+        let fs = NotesFs::new(::fs::RealFs::new(None, cx.executor()), [data.clone()]);
+        fs.admit_vault(&vault).expect("the vault");
+        assert!(fs.check_save_place(&data.join("nota.md")).is_ok());
+        assert!(fs.check_save_place(&vault.join("nota.md")).is_ok());
+        assert!(
+            fs.check_save_place(&vault.join("Dados").join("nota.md"))
+                .is_err()
+        );
+        let dotted = data.join("..").join("vault").join("Dados").join("nota.md");
+        assert!(
+            fs.check_save_place(&dotted).is_err(),
+            "{}",
+            dotted.display()
         );
     }
 
@@ -934,9 +989,23 @@ mod tests {
         );
     }
 
+    /// Opening a vault asks nothing: no trust prompt, since nothing in a vault is run.
+    #[gpui::test]
+    async fn opening_a_vault_asks_nothing(cx: &mut TestAppContext) {
+        let opened = open_one_note(cx, "# Primeira\n").await;
+        let cx = opened.cx;
+        cx.run_until_parked();
+        let asked = opened.workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .active_modal::<workspace::security_modal::SecurityModal>(cx)
+                .is_some()
+        });
+        assert!(!asked, "a trust prompt was shown on open");
+    }
+
     /// A vault can come from anyone: its own `.zed/` and `.vscode/` (settings that name a
     /// formatter or a language server, tasks, launch files), at any depth, are never scanned, so
-    /// none of it reaches Zed and no trust prompt is offered.
+    /// none of it reaches Zed.
     #[gpui::test]
     async fn a_vaults_own_zed_settings_are_never_read(cx: &mut TestAppContext) {
         let opened = open_note_with(

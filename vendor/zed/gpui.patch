@@ -1,3 +1,52 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -878,6 +878,13 @@ enum PlatformOwnedDragState {
+     RestoredInSourceWindow,
+ }
+ 
++/// Tessera: while set, [`App::open_url`] opens only `http` and `https` URLs and
++/// [`App::open_with_system`] opens nothing: a link in a document from anyone must not reach the
++/// system's launcher. Unset, upstream's.
++pub struct WebLinksOnly;
++
++impl Global for WebLinksOnly {}
++
+ /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
+ /// Other [Context] derefs to this type.
+ /// You need a reference to an `App` to access the state of a [Entity].
+@@ -1941,9 +1948,14 @@ impl App {
+         self.platform.delete_credentials(url)
+     }
+ 
+-    /// Directs the platform's default browser to open the given URL.
++    /// Directs the platform's default browser to open the given URL. While [`WebLinksOnly`] is
++    /// set, only an `http` or `https` URL is opened.
+     pub fn open_url(&self, url: &str) {
+-        self.platform.open_url(url);
++        let web =
++            url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
++        if web || !self.has_global::<WebLinksOnly>() {
++            self.platform.open_url(url);
++        }
+     }
+ 
+     /// Registers the given URL scheme (e.g. `zed` for `zed://` urls) to be
+@@ -2055,9 +2067,12 @@ impl App {
+         self.platform.reveal_path(path)
+     }
+ 
+-    /// Opens the specified path with the system's default application.
++    /// Opens the specified path with the system's default application. While [`WebLinksOnly`]
++    /// is set, nothing is opened.
+     pub fn open_with_system(&self, path: &Path) {
+-        self.platform.open_with_system(path)
++        if !self.has_global::<WebLinksOnly>() {
++            self.platform.open_with_system(path)
++        }
+     }
+ 
+     /// Returns whether the user has configured scrollbars to auto-hide at the platform level.
 diff --git a/src/platform.rs b/src/platform.rs
 index 6ddbac4c..bcb9fe5c 100644
 --- a/src/platform.rs
