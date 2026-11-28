@@ -1093,6 +1093,32 @@ fn a_command_prompt_shows_every_argument_within_a_bound() {
     );
     assert_eq!(command_text(&json!(["rm", "x"])), r#"["rm","x"]"#);
     let long = command_text(&json!({"command": "é".repeat(MAX_INPUT * 2)}));
-    assert_eq!(long.chars().count(), MAX_INPUT + 1, "cut on a char, then …");
-    assert!(long.ends_with('…'));
+    assert_eq!(
+        long,
+        format!("{}… (+{MAX_INPUT} caracteres)", "é".repeat(MAX_INPUT)),
+        "cut on a char, with a count of what was cut"
+    );
+    // Bidi overrides, zero-width and control characters show as escapes.
+    let hidden = command_text(&json!({"command": "ls\u{202E}fdp.exe\u{200B}\u{7}x"}));
+    assert_eq!(hidden, "ls\\u{202E}fdp.exe\\u{200B}\\u{0007}x");
+}
+
+#[test]
+fn a_prompt_lists_outside_paths_first_and_counts_hidden_ones() {
+    use crate::permission::{MAX_LOCATIONS, shown_locations};
+    let mut paths: Vec<(gpui::SharedString, bool)> = (0..MAX_LOCATIONS + 2)
+        .map(|i| (format!("/snap/{i}").into(), false))
+        .collect();
+    paths.push(("/etc/a".into(), true));
+    paths.push(("/etc/b".into(), true));
+    let (shown, more, outside) = shown_locations(paths.clone());
+    assert_eq!(shown.len(), MAX_LOCATIONS);
+    assert_eq!(&shown[..2], &paths[MAX_LOCATIONS + 2..]);
+    assert_eq!((more, outside), (4, 0));
+
+    let many_outside: Vec<_> = (0..MAX_LOCATIONS + 3)
+        .map(|i| (format!("/etc/{i}").into(), true))
+        .collect();
+    let (_, more, outside) = shown_locations(many_outside);
+    assert_eq!((more, outside), (3, 3), "hidden outside paths are counted");
 }

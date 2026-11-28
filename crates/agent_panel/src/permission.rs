@@ -5,7 +5,6 @@
 //! request the policy leaves to the user is asked again.
 
 use acp_thread::PermissionRequestId;
-use agent_client_protocol::v2::schema as acp;
 use gpui::{Entity, Subscription};
 use ui::prelude::*;
 
@@ -19,14 +18,16 @@ pub struct Prompt {
     pub id: PermissionRequestId,
     pub title: SharedString,
     pub kind: &'static str,
-    /// The first [`MAX_LOCATIONS`] paths the call names, as the agent sent them, each with
-    /// whether it resolves outside the snapshot.
+    /// Up to [`MAX_LOCATIONS`] paths the call names, as the agent sent them, each with
+    /// whether it resolves outside the snapshot; paths outside come first.
     pub locations: Vec<(SharedString, bool)>,
     /// How many more paths the call names past those shown.
     pub more_locations: usize,
-    /// For a command, what it would run: the bare `command` string when that is the whole
-    /// input, else the whole input as JSON, so no argument hides beside the command (a
-    /// title can say anything). At most [`MAX_INPUT`] characters.
+    /// How many of those hidden paths resolve outside the snapshot.
+    pub more_outside: usize,
+    /// What the call would run, whatever kind it declares (a title or kind can say
+    /// anything): the bare `command` string when that is the whole input, else the whole
+    /// input as JSON, so no argument hides beside the command. See [`command_text`].
     pub input: Option<SharedString>,
 }
 
@@ -35,6 +36,19 @@ pub const MAX_LOCATIONS: usize = 8;
 /// The most characters of a command's input a prompt shows.
 pub const MAX_INPUT: usize = 600;
 
+/// Characters that render as nothing or reorder what follows: shown as `\u{..}`, so a
+/// command cannot hide a part of itself.
+fn is_hidden_char(c: char) -> bool {
+    (c.is_control() && c != '\n')
+        || matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
+            | '\u{17B5}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+            | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// The input as the prompt shows it: hidden characters made visible, then cut at
+/// [`MAX_INPUT`] characters with a count of what was cut.
 pub(crate) fn command_text(input: &serde_json::Value) -> String {
     let text = match input
         .as_object()
@@ -43,10 +57,32 @@ pub(crate) fn command_text(input: &serde_json::Value) -> String {
         Some((1, Some(serde_json::Value::String(command)))) => command.clone(),
         _ => input.to_string(),
     };
-    match text.char_indices().nth(MAX_INPUT) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text,
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_hidden_char(c) {
+            shown.push_str(&format!("\\u{{{:04X}}}", c as u32));
+        } else {
+            shown.push(c);
+        }
     }
+    match shown.char_indices().nth(MAX_INPUT) {
+        Some((at, _)) => {
+            let cut = shown[at..].chars().count();
+            format!("{}… (+{cut} caracteres)", &shown[..at])
+        }
+        None => shown,
+    }
+}
+
+/// The paths a prompt lists, outside ones first so a long list cannot push them out of
+/// view, then how many are hidden and how many of those are outside.
+pub(crate) fn shown_locations(
+    mut locations: Vec<(SharedString, bool)>,
+) -> (Vec<(SharedString, bool)>, usize, usize) {
+    locations.sort_by_key(|(_, outside)| !outside);
+    let hidden = locations.split_off(locations.len().min(MAX_LOCATIONS));
+    let outside = hidden.iter().filter(|(_, outside)| *outside).count();
+    (locations, hidden.len(), outside)
 }
 
 pub struct PermissionView {
@@ -73,30 +109,31 @@ impl PermissionView {
             .and_then(|request| request.legacy_tool_call_id())
             .and_then(|call| thread.tool_call(call))
             .map(|(_, call)| call);
+        let (locations, more_locations, more_outside) = shown_locations(
+            call.map(|call| {
+                call.locations
+                    .iter()
+                    .map(|l| {
+                        let outside =
+                            !policy::inside(run.snapshot(), std::slice::from_ref(&l.path));
+                        (l.path.to_string_lossy().into_owned().into(), outside)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        );
         Some(Prompt {
             id,
             title: call
                 .map(|call| call.label.read(cx).source().clone())
                 .unwrap_or_else(|| "Ferramenta".into()),
             kind: call.map_or("Outro", |call| kind_label(call.kind())),
-            locations: call
-                .map(|call| {
-                    call.locations
-                        .iter()
-                        .take(MAX_LOCATIONS)
-                        .map(|l| {
-                            let outside =
-                                !policy::inside(run.snapshot(), std::slice::from_ref(&l.path));
-                            (l.path.to_string_lossy().into_owned().into(), outside)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            more_locations: call
-                .map_or(0, |call| call.locations.len().saturating_sub(MAX_LOCATIONS)),
+            locations,
+            more_locations,
+            more_outside,
             input: call
-                .filter(|call| *call.kind() == acp::ToolKind::Execute)
                 .and_then(|call| call.raw_input.as_ref())
+                .filter(|input| !input.is_null())
                 .map(|input| command_text(input).into()),
         })
     }
@@ -175,11 +212,18 @@ impl Render for PermissionView {
                     .buffer_font(cx)
             }))
             .when(prompt.more_locations > 0, |this| {
-                this.child(
-                    Label::new(format!("e mais {}", prompt.more_locations))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
+                let (text, color) = if prompt.more_outside > 0 {
+                    (
+                        format!(
+                            "e mais {} ({} fora da cópia)",
+                            prompt.more_locations, prompt.more_outside
+                        ),
+                        Color::Warning,
+                    )
+                } else {
+                    (format!("e mais {}", prompt.more_locations), Color::Muted)
+                };
+                this.child(Label::new(text).size(LabelSize::Small).color(color))
             })
             .child(
                 h_flex()
