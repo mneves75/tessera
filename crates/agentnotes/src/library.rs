@@ -180,9 +180,13 @@ impl Library {
         library
     }
 
-    #[cfg(test)]
     pub fn vault(&self) -> Option<&std::path::Path> {
         self.vault.as_deref()
+    }
+
+    /// The note the library's operations act on, relative to the vault.
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
     }
 
     /// The titles listed now, in order.

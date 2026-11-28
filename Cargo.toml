@@ -22,6 +22,7 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 # Tessera's own crates
+agent_panel = { path = "crates/agent_panel" }
 notes_core = { path = "crates/notes_core" }
 npp_core = { path = "crates/npp_core" }
 lexilla = { path = "crates/lexilla" }

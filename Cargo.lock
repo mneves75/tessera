@@ -333,6 +333,7 @@ dependencies = [
 name = "agentnotes"
 version = "0.5.0"
 dependencies = [
+ "agent_panel",
  "anyhow",
  "assets",
  "async-tar",
@@ -358,8 +359,11 @@ dependencies = [
  "paths",
  "project",
  "release_channel",
+ "reqwest_client",
  "rope",
+ "run_workspace",
  "safe_save",
+ "serde_json",
  "session",
  "settings",
  "smol",
@@ -370,6 +374,7 @@ dependencies = [
  "ui",
  "util",
  "uuid",
+ "watch",
  "workspace",
 ]
 

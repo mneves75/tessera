@@ -12,7 +12,10 @@ use workspace::{AppState, OpenOptions, Workspace};
 
 use crate::library::{DesfazerOperacao, Library, MoverParaLixo, NovaNota, RenomearNota};
 
-actions!(agentnotes, [AbrirPasta, AlternarBiblioteca, Sair]);
+actions!(
+    agentnotes,
+    [AbrirPasta, AlternarBiblioteca, AlternarAgente, Sair]
+);
 
 /// Defaults on top of Zed's: nothing reaches the network, and no language server, formatter, git
 /// or AI feature starts. `safe_save`'s staging folders never enter the worktree.
@@ -43,6 +46,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     // Nothing in a vault runs, so there is nothing to trust: no prompt.
     cx.set_global(workspace::NoTrustPrompt);
     bind_keys(cx);
+    agent_panel::panel::init(cx);
     cx.on_action(|_: &Sair, cx| cx.quit());
     cx.on_action(|_: &AbrirPasta, cx| pick_vault(cx));
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -76,6 +80,11 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
         workspace.register_action(|workspace, _: &AlternarBiblioteca, window, cx| {
             workspace.toggle_panel_focus::<Library>(window, cx);
         });
+        let dock = cx.new(|cx| crate::agent::AgentDock::new(workspace, cx));
+        workspace.add_panel(dock, window, cx);
+        workspace.register_action(|workspace, _: &AlternarAgente, window, cx| {
+            workspace.toggle_panel_focus::<crate::agent::AgentDock>(window, cx);
+        });
         workspace.register_action(|workspace, _: &NovaNota, window, cx| {
             if let Some(library) = workspace.panel::<Library>(cx) {
                 library.update(cx, |library, cx| library.create_note(window, cx));
@@ -97,10 +106,11 @@ fn bind_keys(cx: &mut App) {
         Ok(bindings) => cx.bind_keys(bindings),
         Err(error) => log::error!("keymap: {error:#}"),
     }
-    let [pasta, biblioteca, sair, nova, desfazer, lixo] = if cfg!(target_os = "macos") {
+    let [pasta, biblioteca, agente, sair, nova, desfazer, lixo] = if cfg!(target_os = "macos") {
         [
             "cmd-shift-o",
             "cmd-1",
+            "cmd-2",
             "cmd-q",
             "cmd-n",
             "cmd-z",
@@ -110,6 +120,7 @@ fn bind_keys(cx: &mut App) {
         [
             "ctrl-shift-o",
             "ctrl-1",
+            "ctrl-2",
             "ctrl-q",
             "ctrl-n",
             "ctrl-z",
@@ -121,6 +132,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(pasta, AbrirPasta, None),
         KeyBinding::new(biblioteca, AlternarBiblioteca, None),
+        KeyBinding::new(agente, AlternarAgente, None),
         KeyBinding::new(sair, Sair, None),
         KeyBinding::new(nova, NovaNota, Some("Workspace")),
         KeyBinding::new("f2", RenomearNota, Some("Biblioteca")),
@@ -211,7 +223,7 @@ fn pick_vault(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fs::NotesFs;
     use editor::Editor;
@@ -243,7 +255,7 @@ mod tests {
     }
 
     /// The app state `main` builds, on `NotesFs` over the real file system.
-    fn app_state(cx: &mut TestAppContext, data: &Path) -> Arc<AppState> {
+    pub(crate) fn app_state(cx: &mut TestAppContext, data: &Path) -> Arc<AppState> {
         // Zed's folders, once per process: never the user's own (the paths guard panics first).
         static ZED_FOLDERS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         let zed = ZED_FOLDERS.get_or_init(|| {
@@ -285,12 +297,12 @@ mod tests {
         })
     }
 
-    struct Opened {
-        _scratch: tempfile::TempDir,
-        note: PathBuf,
-        workspace: Entity<Workspace>,
-        editor: Entity<Editor>,
-        cx: gpui::VisualTestContext,
+    pub(crate) struct Opened {
+        pub(crate) _scratch: tempfile::TempDir,
+        pub(crate) note: PathBuf,
+        pub(crate) workspace: Entity<Workspace>,
+        pub(crate) editor: Entity<Editor>,
+        pub(crate) cx: gpui::VisualTestContext,
     }
 
     /// A synthetic vault with one note, opened as `main` opens a vault given on the command line.
@@ -299,7 +311,11 @@ mod tests {
     }
 
     /// [`open_one_note`], with `files` (vault-relative path, text) written in the vault first.
-    async fn open_note_with(cx: &mut TestAppContext, text: &str, files: &[(&str, &str)]) -> Opened {
+    pub(crate) async fn open_note_with(
+        cx: &mut TestAppContext,
+        text: &str,
+        files: &[(&str, &str)],
+    ) -> Opened {
         let scratch = tempfile::tempdir().expect("scratch");
         let root = scratch.path().canonicalize().expect("real path");
         let (data, vault) = (root.join("data"), root.join("vault"));

@@ -4,6 +4,7 @@
 //! folder, the library in the left dock, notes as editor items. Every byte of a note is read and
 //! written through `safe_save` ([`fs::NotesFs`]).
 
+mod agent;
 mod app;
 mod conflict;
 mod fs;
@@ -30,6 +31,11 @@ use workspace::{AppState, WorkspaceStore};
 const APP_ID: &str = "dev.mneves.agentnotes";
 
 fn main() -> anyhow::Result<()> {
+    // The login shell's environment is read by running this binary with `--printenv` from it.
+    if std::env::args().nth(1).as_deref() == Some("--printenv") {
+        util::shell_env::print_env();
+        return Ok(());
+    }
     env_logger::builder()
         .filter_level(log::LevelFilter::Info)
         .parse_default_env()
@@ -105,6 +111,7 @@ fn main() -> anyhow::Result<()> {
                 session,
             });
             AppState::set_global(app_state.clone(), cx);
+            set_agent_backend(&data, cx);
             app::init(app_state.clone(), cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -143,6 +150,45 @@ fn main() -> anyhow::Result<()> {
             cx.activate(true);
         });
     Ok(())
+}
+
+/// The agents' setup: installs from the registry's CDN only, and the login shell's `PATH`, read
+/// in the background since a Finder launch has almost none.
+fn set_agent_backend(data: &Path, cx: &mut gpui::App) {
+    let (Ok(data), Ok(home)) = (
+        std::fs::canonicalize(data),
+        std::fs::canonicalize(paths::home_dir()),
+    ) else {
+        log::error!("agents: the data or home folder has no real path");
+        return;
+    };
+    match run_workspace::sweep(&data, std::time::SystemTime::now()) {
+        Ok(swept) if !swept.is_empty() => log::info!("agents: removed {} old runs", swept.len()),
+        Ok(_) => {}
+        Err(error) => log::warn!("agents: sweeping old runs: {error}"),
+    }
+    let http =
+        agent_panel::install::ScopedHttpClient::new(Arc::new(reqwest_client::ReqwestClient::new()));
+    let env: Vec<_> = std::env::vars_os().collect();
+    cx.set_global(agent::setup::Backend::installed(
+        data,
+        home.clone(),
+        env,
+        http,
+    ));
+    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+    let capture = cx.background_spawn(async move {
+        util::shell_env::capture(PathBuf::from(shell), &[], home).await
+    });
+    cx.spawn(async move |cx| match capture.await {
+        Ok(env) => cx.update(|cx| {
+            cx.update_global::<agent::setup::Backend, _>(|backend, _| {
+                backend.login_env = env.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+            })
+        }),
+        Err(error) => log::warn!("agents: the login shell's environment: {error:#}"),
+    })
+    .detach();
 }
 
 fn window_options(_display: Option<uuid::Uuid>, _cx: &mut gpui::App) -> WindowOptions {

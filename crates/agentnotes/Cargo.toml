@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+agent_panel.workspace = true
 anyhow.workspace = true
 async-tar.workspace = true
 async-trait.workspace = true
@@ -19,6 +20,8 @@ libc.workspace = true
 log.workspace = true
 menu.workspace = true
 notes_core.workspace = true
+run_workspace.workspace = true
+serde_json.workspace = true
 safe_save.workspace = true
 smol.workspace = true
 uuid.workspace = true
@@ -39,6 +42,7 @@ node_runtime.workspace = true
 paths.workspace = true
 project.workspace = true
 release_channel.workspace = true
+reqwest_client.workspace = true
 rope.workspace = true
 session.workspace = true
 settings.workspace = true
@@ -47,6 +51,7 @@ theme.workspace = true
 theme_settings.workspace = true
 ui.workspace = true
 util.workspace = true
+watch.workspace = true
 workspace.workspace = true
 
 # Linux windows: GPUI's Wayland backend, and X11 for XWayland (KTD2). Only this crate turns them on.
@@ -54,6 +59,7 @@ workspace.workspace = true
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
+http_client = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 notes_core = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

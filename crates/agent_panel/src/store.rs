@@ -239,7 +239,7 @@ impl AgentRun {
     pub fn send(&mut self, text: &str, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
         let send = self
             .thread
-            .update(cx, |thread, cx| thread.send_raw(text, cx));
+            .update(cx, |thread, cx| thread.send(vec![text.into()], cx));
         cx.background_spawn(async move { send.await.map(|_| ()) })
     }
 
