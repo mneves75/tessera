@@ -446,6 +446,30 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_backend_withholds_claude_on_macos() {
+        let fake = http_client::FakeHttpClient::create(|_| async {
+            Ok(http_client::Response::builder()
+                .status(404)
+                .body(http_client::AsyncBody::default())
+                .expect("response"))
+        });
+        let tmp = tempfile::tempdir().expect("tmp");
+        let backend = Backend::installed(
+            tmp.path().join("data"),
+            tmp.path().join("home"),
+            vec![],
+            ScopedHttpClient::new(fake),
+        );
+        assert_eq!(
+            backend.is_withheld(AgentId::Claude),
+            cfg!(target_os = "macos")
+        );
+        for agent in [AgentId::Codex, AgentId::Gemini, AgentId::Pi] {
+            assert!(!backend.is_withheld(agent), "{agent:?}");
+        }
+    }
+
+    #[test]
     fn the_registry_cannot_swap_an_agents_package() {
         let entry = |package: &str| NpmAgent {
             id: "claude-acp".into(),
