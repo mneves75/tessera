@@ -18,6 +18,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 acp_thread = { workspace = true, features = ["test-support"] }
+feature_flags.workspace = true
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 paths.workspace = true

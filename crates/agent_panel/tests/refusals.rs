@@ -8,11 +8,13 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
-use acp_thread::AgentConnection as _;
+use acp_thread::AgentConnection;
 use agent_panel::sandbox::{AgentHome, AgentId, SandboxSpec, agents_root, wrap};
 use agent_servers::AcpConnection;
+use feature_flags::{AcpBetaFeatureFlag, FeatureFlagAppExt as _};
 use futures::FutureExt as _;
 use project::agent_server_store::AgentServerCommand;
 use project::{AgentId as ServerId, Project};
@@ -140,7 +142,9 @@ async fn client_refuses_fs_and_terminal_requests_from_a_sandboxed_agent(
     });
     cx.executor().allow_parking();
 
-    for writable in [false, true] {
+    // The last pass goes through `connect` with `acp-beta` on, which would offer protocol
+    // v2 first; v2 has none of the refusals, so it must never be offered.
+    for (writable, beta) in [(false, false), (true, false), (false, true)] {
         let run = run_dirs(writable);
         let spec = &run.spec;
         // What the spawner adds on top: a token that must not reach the agent.
@@ -173,20 +177,40 @@ async fn client_refuses_fs_and_terminal_requests_from_a_sandboxed_agent(
         let store = project.read_with(cx, |project, _| project.agent_server_store().downgrade());
         let timeout = cx.background_executor.timer(Duration::from_secs(30)).fuse();
         let exchange = async {
-            let connection = AcpConnection::stdio(
-                ServerId::new("refusals-stub"),
-                project.clone(),
-                command,
-                store,
-                None,
-                HashMap::default(),
-                &mut cx.to_async(),
-            )
-            .await
-            .expect("initialize stub agent");
+            let connection: Rc<dyn AgentConnection> = if beta {
+                cx.update(|cx| {
+                    cx.update_flags(false, vec!["acp-beta".into()]);
+                    assert!(cx.has_flag::<AcpBetaFeatureFlag>());
+                });
+                agent_servers::connect(
+                    ServerId::new("refusals-stub"),
+                    project.clone(),
+                    command,
+                    store,
+                    None,
+                    HashMap::default(),
+                    &mut cx.to_async(),
+                )
+                .await
+                .expect("connect stub agent")
+            } else {
+                Rc::new(
+                    AcpConnection::stdio(
+                        ServerId::new("refusals-stub"),
+                        project.clone(),
+                        command,
+                        store,
+                        None,
+                        HashMap::default(),
+                        &mut cx.to_async(),
+                    )
+                    .await
+                    .expect("initialize stub agent"),
+                )
+            };
             let thread = cx
                 .update(|cx| {
-                    std::rc::Rc::new(connection).new_session(
+                    connection.new_session(
                         project.clone(),
                         PathList::new(&[spec.snapshot.as_path()]),
                         cx,
@@ -204,10 +228,22 @@ async fn client_refuses_fs_and_terminal_requests_from_a_sandboxed_agent(
         futures::pin_mut!(exchange, timeout);
         futures::select! {
             _ = exchange => {}
-            _ = timeout => panic!("timed out waiting for the stub agent (writable={writable})"),
+            _ = timeout => panic!("timed out waiting for the stub agent (writable={writable}, beta={beta})"),
         }
 
         let log = fs::read_to_string(spec.run_tmp.join("log")).expect("agent log");
+
+        // Every initialize offered protocol v1, the only version with the refusals.
+        let inits: Vec<Value> = log
+            .lines()
+            .filter_map(|l| l.strip_prefix("in "))
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|r| r["method"] == "initialize")
+            .collect();
+        assert!(!inits.is_empty(), "{log}");
+        for init in &inits {
+            assert_eq!(init["params"]["protocolVersion"], 1, "{init}");
+        }
 
         // initialize advertised no fs, no terminal and no terminal auth.
         let init: Value = serde_json::from_str(log_line(&log, "in")).expect("initialize is JSON");

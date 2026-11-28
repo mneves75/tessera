@@ -242,6 +242,7 @@ version = "0.5.0"
 dependencies = [
  "acp_thread",
  "agent_servers",
+ "feature_flags",
  "futures",
  "gpui",
  "linkify",

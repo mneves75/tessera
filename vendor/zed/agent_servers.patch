@@ -1,3 +1,34 @@
+diff --git a/src/agent_servers.rs b/src/agent_servers.rs
+index f5b7eb8..25ddc07 100644
+--- a/src/agent_servers.rs
++++ b/src/agent_servers.rs
+@@ -24,7 +24,7 @@ pub use acp::test_support::{
+ };
+ pub use acp::{
+     AcpConnection, AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection,
+-    AcpV2Connection, DecodedTerminalNotification, DecodedTerminalUpdate,
++    AcpV2Connection, connect, DecodedTerminalNotification, DecodedTerminalUpdate,
+     GEMINI_TERMINAL_AUTH_METHOD_ID, v2_terminal_client_builder,
+ };
+ 
+diff --git a/src/acp.rs b/src/acp.rs
+index 970dc0f..0df9369 100644
+--- a/src/acp.rs
++++ b/src/acp.rs
+@@ -130,7 +130,12 @@ pub async fn connect(
+     default_config_options: HashMap<String, settings::AgentConfigOptionValue>,
+     cx: &mut AsyncApp,
+ ) -> Result<Rc<dyn acp_thread::AgentConnection>> {
+-    let negotiation_error = if cx.update(|cx| cx.has_flag::<AcpBetaFeatureFlag>()) {
++    // Agent Notes and Tessera: protocol v2 is never offered. Only v1 refuses client fs and
++    // terminal requests, sends no project MCP servers and turns Claude Code's settings files
++    // off, and `acp-beta` resolves on in every debug build.
++    const NO_PROTOCOL_V2: bool = true;
++    let negotiation_error = if !NO_PROTOCOL_V2 && cx.update(|cx| cx.has_flag::<AcpBetaFeatureFlag>())
++    {
+         match AcpV2Connection::stdio(
+             agent_id.clone(),
+             project.clone(),
 diff --git a/src/acp/v1.rs b/src/acp/v1.rs
 index 2e19fad..f87b866 100644
 --- a/src/acp/v1.rs
