@@ -78,6 +78,7 @@ async fn dock(cx: &mut TestAppContext, turns: &str) -> Dock {
         data: root.join("data"),
         home,
         login_env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+        withheld: &[],
         launch: Rc::new(move |_| {
             Ok(Launch {
                 program: "/bin/sh".into(),
@@ -490,4 +491,44 @@ async fn agent_an_unreadable_exclusion_list_refuses_to_start(cx: &mut TestAppCon
         std::fs::read_dir(&runs).map_or(true, |mut r| r.next().is_none()),
         "no snapshot was made"
     );
+}
+
+#[gpui::test]
+async fn agent_a_withheld_agent_never_installs_signs_in_or_starts(cx: &mut TestAppContext) {
+    let mut d = dock(cx, "").await;
+    let dock = d.dock.clone();
+    let cx = &mut d.opened.cx;
+    cx.update(|_, cx| cx.global_mut::<Backend>().withheld = &[AgentId::Claude]);
+    dock.update(cx, |dock, cx| dock.set_agent(AgentId::Claude, cx));
+    let notice = |cx: &mut VisualTestContext| {
+        dock.read_with(cx, |d, _| d.notice.clone())
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+    };
+    assert!(notice(cx).contains("desligado"), "{}", notice(cx));
+    for act in [AgentDock::install, AgentDock::sign_in] {
+        dock.update(cx, |dock, cx| {
+            dock.notice = None;
+            act(dock, AgentId::Claude, cx);
+        });
+        assert!(dock.read_with(cx, |d, _| d.busy.is_none()), "nothing runs");
+        assert!(notice(cx).contains("desligado"), "{}", notice(cx));
+    }
+    dock.update(cx, |dock, cx| dock.set_reach(Reach::Cofre, cx));
+    wait(cx, "the count", |cx| dock.read(cx).count().is_some()).await;
+    cx.update(|window, cx| dock.update(cx, |dock, cx| dock.iniciar(window, cx)));
+    draw(cx);
+    assert!(
+        dock.read_with(cx, |d, _| d.run_view().is_none()),
+        "no run starts"
+    );
+    assert!(notice(cx).contains("desligado"), "{}", notice(cx));
+    let runs = d.root.join("data/runs");
+    assert!(
+        std::fs::read_dir(&runs).map_or(true, |mut r| r.next().is_none()),
+        "no snapshot was made"
+    );
+    // Positive control: the same dock starts Codex.
+    dock.update(cx, |dock, cx| dock.set_agent(AgentId::Codex, cx));
+    assert!(notice(cx).is_empty(), "{}", notice(cx));
 }

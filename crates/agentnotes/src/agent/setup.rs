@@ -94,7 +94,22 @@ pub struct Backend {
     pub launch: Launcher,
     /// `None` where installing is off (tests).
     pub http: Option<Arc<ScopedHttpClient>>,
+    /// Agents the app does not install, sign in or start here.
+    pub withheld: &'static [AgentId],
 }
+
+/// Claude keeps its macOS login in the Keychain, and the sandbox no longer opens the Keychain
+/// (see [`agent_panel::sandbox::AgentConfig::keychain_read`]), so the app withholds it there
+/// until it gets a login kept outside the Keychain.
+pub const WITHHELD: &[AgentId] = if cfg!(target_os = "macos") {
+    &[AgentId::Claude]
+} else {
+    &[]
+};
+
+/// Why a withheld agent stays off.
+pub const WITHHELD_REASON: &str =
+    "Claude fica desligado no macOS: o login dele fica nas Chaves, e o sandbox não abre as Chaves.";
 
 impl Global for Backend {}
 
@@ -113,11 +128,16 @@ impl Backend {
             login_env,
             launch: Rc::new(move |agent| launch_installed(&installs, agent)),
             http: Some(http),
+            withheld: WITHHELD,
         }
     }
 
     pub fn agent_home(&self, agent: AgentId) -> AgentHome {
         AgentHome::new(&self.data.join("agents"), agent)
+    }
+
+    pub fn is_withheld(&self, agent: AgentId) -> bool {
+        self.withheld.contains(&agent)
     }
 
     pub fn is_installed(&self, agent: AgentId) -> bool {
@@ -378,6 +398,17 @@ pub async fn sign_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_is_withheld_on_macos_alone() {
+        assert_eq!(
+            WITHHELD.contains(&AgentId::Claude),
+            cfg!(target_os = "macos")
+        );
+        for agent in [AgentId::Codex, AgentId::Gemini, AgentId::Pi] {
+            assert!(!WITHHELD.contains(&agent), "{agent:?}");
+        }
+    }
 
     #[test]
     fn the_registry_cannot_swap_an_agents_package() {

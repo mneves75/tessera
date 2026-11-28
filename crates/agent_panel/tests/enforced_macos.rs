@@ -224,7 +224,7 @@ fn claude_profile_is_enforced_by_sandbox_exec() {
     assert!(!denied(&run(&h.control, &open)), "control: open runs");
     assert!(denied(&run(&ro, &open)), "open exec refused");
 
-    // Nothing of the user's own home, the Keychain aside.
+    // Nothing of the user's own home, the Keychain included.
     for p in [&ro, &rw] {
         refused_read(&h, p, &canary, "outside canary unreadable");
         refused_read(
@@ -250,10 +250,8 @@ fn claude_profile_is_enforced_by_sandbox_exec() {
     assert!(ok(&h.control, &listing));
     assert!(!ok(&ro, &listing), "outside folder not listable");
     let keychain = h.spec.home.join("Library/Keychains/login.keychain-db");
-    assert!(
-        ok(&ro, &["/bin/cat", &s(&keychain)]),
-        "Claude reads the Keychain"
-    );
+    assert!(ok(&h.control, &["/bin/cat", &s(&keychain)]));
+    refused_read(&h, &ro, &keychain, "Claude never reads the Keychain");
     refused_touch(
         &h,
         &ro,

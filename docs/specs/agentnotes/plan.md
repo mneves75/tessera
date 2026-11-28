@@ -316,7 +316,7 @@ None of these blocks the work.
     - its snapshot, read and write;
     - its own install and Node, read only;
     - its private home (S2 finding 1): a folder the app owns, never the user's own config folder. Before each run it is locked and wiped down to the login and session transcripts. Inside the run its top is read-only and only per-agent state paths are writable, minus `DENY_WRITES`;
-    - Claude also reads `~/Library/Keychains` (its login) and `/Library/Application Support/ClaudeCode` (managed settings);
+    - Claude also reads `/Library/Application Support/ClaudeCode` (managed settings). It no longer reads `~/Library/Keychains` (security gate, 2026-11-28): through `/usr/bin/security` that read reaches every item trusting the tool, so the app withholds Claude on macOS until Marcus picks a login kept outside the Keychain;
     - a temporary folder for the run, read and write;
     - the system paths it needs, read only;
     - the network, because the agent needs its model API.

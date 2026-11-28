@@ -677,7 +677,7 @@ fn profile_never_grants_write_on_config_top() {
 }
 
 #[test]
-fn profile_reads_nothing_of_home_but_the_keychain() {
+fn profile_reads_nothing_of_home() {
     for agent in [AgentId::Claude, AgentId::Codex] {
         let f = fixture(agent, false);
         let profile = macos_profile(&f.spec).expect("profile");
@@ -689,18 +689,7 @@ fn profile_reads_nothing_of_home_but_the_keychain() {
             .collect();
         under_home.sort_unstable();
         under_home.dedup();
-        let keychain = [
-            format!("{home}/Library/Keychains"),
-            format!("{home}/Library/Preferences/com.apple.security.plist"),
-        ];
-        if agent == AgentId::Claude {
-            assert_eq!(
-                under_home,
-                keychain.iter().map(String::as_str).collect::<Vec<_>>()
-            );
-        } else {
-            assert!(under_home.is_empty(), "{under_home:?}");
-        }
+        assert!(under_home.is_empty(), "{agent:?}: {under_home:?}");
     }
 }
 

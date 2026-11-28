@@ -56,7 +56,9 @@ pub struct AgentConfig {
     pub state_writes: &'static [StatePath],
     /// Kept between runs; everything else in the config folder is wiped first.
     pub persist: &'static [StatePath],
-    /// Reads `~/Library/Keychains` on macOS: Claude keeps its login in the Keychain.
+    /// Reads `~/Library/Keychains` on macOS. No agent has it: a run that reads the Keychain
+    /// can read, through `/usr/bin/security`, every item that trusts that tool, not only its
+    /// own login.
     pub keychain_read: bool,
     /// Variables set to the run's temp folder: Claude ignores `TMPDIR` for its own
     /// `/tmp/claude-<uid>` folder unless `CLAUDE_CODE_TMPDIR` names one.
@@ -90,7 +92,7 @@ pub static AGENT_CONFIGS: [AgentConfig; 4] = [
         ],
         // `.claude.json` is written by the sign-in and denied during runs.
         persist: &[File(".credentials.json"), File(".claude.json")],
-        keychain_read: true,
+        keychain_read: false,
         tmp_env: &["TMPDIR", "CLAUDE_CODE_TMPDIR"],
         policy_reads: &["/Library/Application Support/ClaudeCode"],
         login: Some(Login {

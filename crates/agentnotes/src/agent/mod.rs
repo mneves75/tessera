@@ -114,7 +114,20 @@ impl AgentDock {
     pub fn set_agent(&mut self, agent: AgentId, cx: &mut Context<Self>) {
         self.agent = agent;
         self.notice = None;
+        self.refuse_withheld(agent, cx);
         cx.notify();
+    }
+
+    /// Whether `agent` is withheld here; the notice then says why.
+    fn refuse_withheld(&mut self, agent: AgentId, cx: &mut Context<Self>) -> bool {
+        let withheld = cx
+            .try_global::<Backend>()
+            .is_some_and(|backend| backend.is_withheld(agent));
+        if withheld {
+            self.notice = Some(setup::WITHHELD_REASON.into());
+            cx.notify();
+        }
+        withheld
     }
 
     pub fn set_reach(&mut self, reach: Reach, cx: &mut Context<Self>) {
@@ -182,7 +195,7 @@ impl AgentDock {
 
     /// Iniciar: snapshots the scope, then hands the run to `agent_panel`'s view.
     pub fn iniciar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() || self.busy.is_some() {
+        if self.run.is_some() || self.busy.is_some() || self.refuse_withheld(self.agent, cx) {
             return;
         }
         let Some(backend) = cx.try_global::<Backend>() else {
@@ -291,6 +304,9 @@ impl AgentDock {
     }
 
     fn install(&mut self, agent: AgentId, cx: &mut Context<Self>) {
+        if self.refuse_withheld(agent, cx) {
+            return;
+        }
         let Some(backend) = cx.try_global::<Backend>() else {
             return;
         };
@@ -318,6 +334,9 @@ impl AgentDock {
     }
 
     fn sign_in(&mut self, agent: AgentId, cx: &mut Context<Self>) {
+        if self.refuse_withheld(agent, cx) {
+            return;
+        }
         let Some(backend) = cx.try_global::<Backend>() else {
             return;
         };
@@ -537,13 +556,19 @@ fn open_buffers(workspace: &Workspace, cx: &App) -> Vec<(PathBuf, Entity<languag
 
 impl AgentDock {
     fn render_setup(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let installed = cx
+        let (installed, withheld) = cx
             .try_global::<Backend>()
-            .map(|backend| setup::AGENTS.map(|agent| backend.is_installed(agent)))
+            .map(|backend| {
+                (
+                    setup::AGENTS.map(|agent| backend.is_installed(agent)),
+                    setup::AGENTS.map(|agent| backend.is_withheld(agent)),
+                )
+            })
             .unwrap_or_default();
         let busy = self.busy.is_some();
         let mut agents = v_flex().gap_1();
-        for (agent, installed) in setup::AGENTS.into_iter().zip(installed) {
+        for ((agent, installed), withheld) in setup::AGENTS.into_iter().zip(installed).zip(withheld)
+        {
             let key = agent.config().name;
             let mut row = h_flex().gap_2().justify_between().child(
                 Button::new(
@@ -554,7 +579,13 @@ impl AgentDock {
                 .toggle_state(self.agent == agent)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_agent(agent, cx))),
             );
-            row = if installed {
+            row = if withheld {
+                row.child(
+                    Label::new("Desligado")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            } else if installed {
                 row.child(
                     Button::new(SharedString::from(format!("entrar-{key}")), "Entrar")
                         .style(ButtonStyle::Outlined)
@@ -622,6 +653,7 @@ impl AgentDock {
                     .on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Editar, cx))),
             );
         let ready = installed[self.agent as usize]
+            && !withheld[self.agent as usize]
             && self.scope(cx).is_ok()
             && !matches!(self.count, Some(Err(_)))
             && !busy;
