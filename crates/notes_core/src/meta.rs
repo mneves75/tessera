@@ -25,6 +25,8 @@ pub struct PathList {
 pub enum MetaError {
     #[error("A pasta “{}” não pôde ser preparada: {reason}", path.display())]
     Folder { path: PathBuf, reason: String },
+    #[error("A lista “{}” não pôde ser lida: {reason}", path.display())]
+    Unreadable { path: PathBuf, reason: String },
     #[error(transparent)]
     Save(#[from] SaveError),
 }
@@ -34,18 +36,52 @@ impl PathList {
         PathList::load(root, AGENT_EXCLUDE)
     }
 
-    /// The list in `file`. A missing, unreadable or corrupt file is an empty list, and so is a link
-    /// at `.agentnotes` or at the file, which is never followed. Entries that are not relative
-    /// paths are dropped.
+    /// The excluded notes for a decision that must not fail open, such as what goes to an
+    /// agent: a missing list is empty, but one that cannot be read, is too large, is not a JSON
+    /// array of paths, or sits behind a link is an error instead of "nothing excluded".
+    pub fn agent_exclude_checked(root: &Path) -> Result<PathList, MetaError> {
+        PathList::read(root, AGENT_EXCLUDE)
+    }
+
+    /// The list in `file`, or an empty one whenever [`PathList::read`] fails: for display.
     pub(crate) fn load(root: &Path, file: &'static str) -> PathList {
-        let paths = meta_folder(root)
-            .and_then(|folder| folder.read_at_most(OsStr::new(file), LIST_READ_LIMIT).ok())
-            .and_then(|(bytes, _)| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-            .unwrap_or_default()
+        PathList::read(root, file).unwrap_or(PathList {
+            file,
+            paths: BTreeSet::new(),
+        })
+    }
+
+    /// The list in `file`; missing folder or file is an empty list. A link at `.agentnotes` or
+    /// at the file is never followed and is an error. Entries that are not relative paths are
+    /// dropped.
+    fn read(root: &Path, file: &'static str) -> Result<PathList, MetaError> {
+        let empty = PathList {
+            file,
+            paths: BTreeSet::new(),
+        };
+        let folder = root.join(META_FOLDER);
+        if is_missing(&folder) {
+            return Ok(empty);
+        }
+        let unreadable = |reason: String| MetaError::Unreadable {
+            path: folder.join(file),
+            reason,
+        };
+        let meta = Folder::open(root)?
+            .real_sub_folder(OsStr::new(META_FOLDER))?
+            .ok_or_else(|| unreadable("“.agentnotes” é um link".to_owned()))?;
+        let name = OsStr::new(file);
+        let bytes = match meta.read_at_most(name, LIST_READ_LIMIT) {
+            Ok((bytes, _)) => bytes,
+            Err(_) if is_missing(&meta.path().join(name)) => return Ok(empty),
+            Err(error) => return Err(error.into()),
+        };
+        let paths = serde_json::from_slice::<Vec<String>>(&bytes)
+            .map_err(|error| unreadable(error.to_string()))?
             .into_iter()
             .filter(|path| is_relative(path))
             .collect();
-        PathList { file, paths }
+        Ok(PathList { file, paths })
     }
 
     pub fn contains(&self, path: &str) -> bool {

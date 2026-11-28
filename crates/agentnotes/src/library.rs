@@ -310,6 +310,14 @@ impl Library {
         self.toggle(List::Excluded, cx);
     }
 
+    /// The notes excluded from agents as the library holds them, saved or not.
+    pub fn excluded(&self) -> Vec<String> {
+        self.notes
+            .as_ref()
+            .map(|notes| notes.excluded.paths().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
     pub fn is_excluded(&self, path: &str) -> bool {
         self.notes
             .as_ref()

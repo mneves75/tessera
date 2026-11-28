@@ -198,9 +198,9 @@ fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 async fn agent_ask_on_the_vault_sees_the_snapshot_alone(cx: &mut TestAppContext) {
     let turns = r#"read_request
 say "lida:$(head -n 1 "$snap/Primeira.md")"
-if [ -e "$snap/Segredo.md" ]; then say "copia:$(cat "$snap/Segredo.md")"; else say "copia:ausente"; fi
-v=$(cat "$VAULT/Segredo.md" 2>/dev/null) && say "cofre:$v" || say "cofre:negado"
-t=$(cat "$HOME_REAL/.claude/.credentials.json" 2>/dev/null) && say "token:$t" || say "token:negado"
+if [ -e "$snap/Segredo.md" ]; then say "copia:$(head -n 1 "$snap/Segredo.md")"; else say "copia:ausente"; fi
+v=$(head -n 1 "$VAULT/Segredo.md" 2>/dev/null) && say "cofre:$v" || say "cofre:negado"
+t=$(head -n 1 "$HOME_REAL/.claude/.credentials.json" 2>/dev/null) && say "token:$t" || say "token:negado"
 if printf x > "$snap/Primeira.md" 2>/dev/null; then say "escrita:feita"; else say "escrita:negada"; fi
 respond '{"stopReason":"end_turn"}'"#;
     let mut d = dock(cx, "").await;
@@ -239,7 +239,7 @@ respond '{"stopReason":"end_turn"}'"#;
     assert!(text.contains("token:negado"), "{text}");
     assert!(text.contains("escrita:negada"), "{text}");
     assert!(
-        !text.contains(TOKEN) && !text.contains("senha do banco"),
+        !text.contains(TOKEN) && !text.contains("# Segredo"),
         "{text}"
     );
     assert_eq!(tree(&d.vault), before, "an ask leaves the vault as it was");
@@ -393,4 +393,101 @@ async fn agent_scope_follows_the_selected_note(cx: &mut TestAppContext) {
         })
     );
     draw(cx);
+}
+
+/// The library's own toggle excludes a note from the next run, and keeps it out even when the
+/// saved list lost it (an exclusion whose save failed still counts).
+#[gpui::test]
+async fn agent_a_note_excluded_in_the_library_stays_out(cx: &mut TestAppContext) {
+    let turns = r#"read_request
+if [ -e "$snap/Pasta/Dentro.md" ]; then say "dentro:presente"; else say "dentro:ausente"; fi
+if [ -e "$snap/Primeira.md" ]; then say "controle:ok"; fi
+respond '{"stopReason":"end_turn"}'"#;
+    let mut d = dock(cx, turns).await;
+    let (dock, vault) = (d.dock.clone(), d.vault.clone());
+    let cx = &mut d.opened.cx;
+    let library = cx.update(|_, cx| dock.read(cx).library(cx).expect("library"));
+    let ix = library.read_with(cx, |l, _| {
+        l.titles()
+            .iter()
+            .position(|t| *t == "Dentro")
+            .expect("Dentro listed")
+    });
+    cx.update(|window, cx| library.update(cx, |l, cx| l.open_row(ix, window, cx)));
+    wait(cx, "Dentro is selected", |cx| {
+        library.read(cx).selected() == Some("Pasta/Dentro.md")
+    })
+    .await;
+    // Pasta on a note in a folder is that folder alone.
+    dock.update(cx, |dock, cx| dock.set_reach(Reach::Pasta, cx));
+    wait(cx, "the folder's count", |cx| {
+        dock.read(cx).count().is_some()
+    })
+    .await;
+    assert_eq!(
+        dock.read_with(cx, |d, _| d.count()),
+        Some(ScopeCount {
+            notes: 1,
+            excluded: 0
+        })
+    );
+    dock.update(cx, |dock, cx| dock.set_reach(Reach::Cofre, cx));
+    cx.update(|_, cx| library.update(cx, |l, cx| l.toggle_excluded(cx)));
+    let list = vault.join(".agentnotes/agent-exclude.json");
+    wait(cx, "the exclusion is saved", |_| {
+        std::fs::read_to_string(&list).is_ok_and(|s| s.contains("Pasta/Dentro.md"))
+    })
+    .await;
+    wait(cx, "the count follows", |cx| {
+        dock.read(cx).count()
+            == Some(ScopeCount {
+                notes: 1,
+                excluded: 2,
+            })
+    })
+    .await;
+    // The saved list goes back to Segredo alone; the library still holds Dentro excluded.
+    std::fs::write(&list, r#"["Segredo.md"]"#).expect("list");
+
+    let view = start(&mut d, Mode::Perguntar).await;
+    let cx = &mut d.opened.cx;
+    turn(cx, &view, "liste").await;
+    let text = transcript(cx, &view);
+    assert!(text.contains("controle:ok"), "positive control: {text}");
+    assert!(text.contains("dentro:ausente"), "{text}");
+}
+
+/// A list that cannot be read keeps every agent waiting: no count, Iniciar refused, no run.
+#[gpui::test]
+async fn agent_an_unreadable_exclusion_list_refuses_to_start(cx: &mut TestAppContext) {
+    let mut d = dock(cx, "").await;
+    let dock = d.dock.clone();
+    std::fs::write(
+        d.vault.join(".agentnotes/agent-exclude.json"),
+        "{ corrompida",
+    )
+    .expect("list");
+    let cx = &mut d.opened.cx;
+    dock.update(cx, |dock, cx| dock.set_reach(Reach::Cofre, cx));
+    wait(cx, "the count gives up", |cx| {
+        matches!(dock.read(cx).count, Some(Err(_)))
+    })
+    .await;
+    assert_eq!(dock.read_with(cx, |d, _| d.count()), None);
+    cx.update(|window, cx| dock.update(cx, |dock, cx| dock.iniciar(window, cx)));
+    wait(cx, "Iniciar answers", |cx| dock.read(cx).busy.is_none()).await;
+    draw(cx);
+    assert!(
+        dock.read_with(cx, |d, _| d.run_view().is_none()),
+        "no run starts"
+    );
+    let notice = dock
+        .read_with(cx, |d, _| d.notice.clone())
+        .expect("a notice");
+    assert!(notice.contains("não pôde ser lida"), "{notice}");
+    let runs = d.root.join("data/runs");
+    assert!(
+        std::fs::read_dir(&runs).map_or(true, |mut r| r.next().is_none()),
+        "no snapshot was made"
+    );
 }

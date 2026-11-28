@@ -140,6 +140,37 @@ fn a_link_in_the_list_files_is_never_followed() {
 }
 
 #[test]
+fn the_checked_exclusions_fail_closed() {
+    let (dir, _vault) = vault_with(&[("a.md", "# A\n")]);
+    let checked = |dir: &tempfile::TempDir| PathList::agent_exclude_checked(dir.path());
+    assert_eq!(checked(&dir).expect("no folder").paths().count(), 0);
+    fs::create_dir(dir.path().join(".agentnotes")).expect("folder");
+    assert_eq!(checked(&dir).expect("no file").paths().count(), 0);
+    write(dir.path(), ".agentnotes/agent-exclude.json", r#"["a.md"]"#);
+    assert_eq!(
+        checked(&dir).expect("a list").paths().collect::<Vec<_>>(),
+        ["a.md"]
+    );
+    for corrupt in ["{ not json", r#"["a.md", 3]"#, ""] {
+        write(dir.path(), ".agentnotes/agent-exclude.json", corrupt);
+        assert!(
+            matches!(checked(&dir), Err(MetaError::Unreadable { .. })),
+            "{corrupt:?} is no list"
+        );
+        assert_eq!(PathList::agent_exclude(dir.path()).paths().count(), 0);
+    }
+    let elsewhere = tempfile::tempdir().expect("dir");
+    fs::write(elsewhere.path().join("list.json"), r#"["a.md"]"#).expect("write");
+    fs::remove_file(dir.path().join(".agentnotes/agent-exclude.json")).expect("remove");
+    std::os::unix::fs::symlink(
+        elsewhere.path().join("list.json"),
+        dir.path().join(".agentnotes/agent-exclude.json"),
+    )
+    .expect("link");
+    assert!(checked(&dir).is_err(), "a link at the file is refused");
+}
+
+#[test]
 fn corrupt_or_missing_lists_are_empty() {
     let (dir, _vault) = vault_with(&[(".agentnotes/pins.json", "{ not json")]);
     assert_eq!(PathList::pins(dir.path()).paths().count(), 0);

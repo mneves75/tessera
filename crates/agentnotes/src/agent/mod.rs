@@ -48,7 +48,8 @@ pub struct AgentDock {
     agent: AgentId,
     reach: Reach,
     mode: Mode,
-    count: Option<ScopeCount>,
+    /// The scope's count, or why the exclusion list could not be read.
+    count: Option<Result<ScopeCount, SharedString>>,
     counting: Option<Task<()>>,
     notice: Option<SharedString>,
     busy: Option<Task<()>>,
@@ -99,6 +100,15 @@ impl AgentDock {
 
     pub fn count(&self) -> Option<ScopeCount> {
         self.count
+            .as_ref()
+            .and_then(|count| count.as_ref().ok().copied())
+    }
+
+    /// The library's excluded notes as it holds them, saved or not.
+    fn listed(&self, cx: &App) -> Vec<String> {
+        self.library(cx)
+            .map(|library| library.read(cx).excluded())
+            .unwrap_or_default()
     }
 
     pub fn set_agent(&mut self, agent: AgentId, cx: &mut Context<Self>) {
@@ -151,9 +161,13 @@ impl AgentDock {
             cx.notify();
             return;
         };
+        let listed = self.listed(cx);
         let task = cx.background_spawn(async move {
-            let exclude = excluded(&vault).ok()?;
-            run_workspace::count(&vault, &scope, &exclude).ok()
+            let exclude = match excluded(&vault, listed) {
+                Ok(exclude) => exclude,
+                Err(error) => return Some(Err(format!("{error:#}").into())),
+            };
+            run_workspace::count(&vault, &scope, &exclude).ok().map(Ok)
         });
         self.counting = Some(cx.spawn(async move |this, cx| {
             let count = task.await;
@@ -189,11 +203,12 @@ impl AgentDock {
         };
         let (agent, mode) = (self.agent, self.mode);
         let data = backend.data.clone();
+        let listed = self.listed(cx);
         let id = format!("{}-{}", agent.config().name, uuid::Uuid::new_v4().simple());
         let snapshot = cx.background_spawn({
             let (data, id, vault, scope) = (data.clone(), id.clone(), vault.clone(), scope.clone());
             async move {
-                let exclude = excluded(&vault)?;
+                let exclude = excluded(&vault, listed)?;
                 let (run, _report) =
                     RunWorkspace::from_vault(&data, &id, &vault, &scope, &exclude)?;
                 let tmp = data.join("run-tmp").join(&id);
@@ -356,12 +371,16 @@ impl AgentDock {
     }
 }
 
-/// The notes the vault excludes from agents, as the run's exclusion set.
-fn excluded(vault: &Path) -> anyhow::Result<ExcludeSet> {
-    let list = PathList::agent_exclude(vault);
-    let paths = list
+/// The notes kept from agents: the vault's saved list and the library's `listed` (an
+/// exclusion whose save failed still counts). A list that cannot be read is an error, never
+/// "nothing excluded".
+fn excluded(vault: &Path, listed: Vec<String>) -> anyhow::Result<ExcludeSet> {
+    let saved = PathList::agent_exclude_checked(vault)?;
+    let paths = saved
         .paths()
-        .map(|path| RelPath::new(path).map_err(|e| anyhow!("{path}: {e}")))
+        .map(str::to_owned)
+        .chain(listed)
+        .map(|path| RelPath::new(&path).map_err(|e| anyhow!("{path}: {e}")))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(ExcludeSet::new(paths))
 }
@@ -571,9 +590,10 @@ impl AgentDock {
                 choice("cofre", "Cofre", self.reach == Reach::Cofre)
                     .on_click(cx.listener(|this, _, _, cx| this.set_reach(Reach::Cofre, cx))),
             );
-        let count = match (self.count, self.scope(cx)) {
+        let count = match (&self.count, self.scope(cx)) {
             (_, Err(why)) => why,
-            (Some(count), Ok(_)) => format!(
+            (Some(Err(why)), Ok(_)) => why.clone(),
+            (Some(Ok(count)), Ok(_)) => format!(
                 "{} {} ao agente · {} {}",
                 count.notes,
                 if count.notes == 1 {
@@ -601,7 +621,10 @@ impl AgentDock {
                 choice("editar", "Editar", self.mode == Mode::Editar)
                     .on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Editar, cx))),
             );
-        let ready = installed[self.agent as usize] && self.scope(cx).is_ok() && !busy;
+        let ready = installed[self.agent as usize]
+            && self.scope(cx).is_ok()
+            && !matches!(self.count, Some(Err(_)))
+            && !busy;
         v_flex()
             .p_3()
             .gap_3()
