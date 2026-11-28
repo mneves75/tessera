@@ -931,6 +931,48 @@ mod review_gate {
     }
 
     #[test]
+    fn a_changed_construct_is_flagged_where_a_naive_scan_would_miss_it() {
+        // A `>` in a quoted value does not end the tag.
+        let alt = "<img alt=\">\">\n";
+        assert_eq!(
+            f(Some(alt), Some("<img alt=\">\" onerror=x>\n")),
+            [Flag::Html]
+        );
+        // A kept script with new content.
+        let script = "<script>ok()</script>\n";
+        assert_eq!(f(Some(script), Some(script)), []);
+        assert_eq!(
+            f(Some(script), Some("<script>evil()</script>\n")),
+            [Flag::Html]
+        );
+        assert_eq!(
+            f(Some("<!-- a -->\n"), Some("<!-- a b -->\n")),
+            [Flag::Html]
+        );
+        // A path differing only in case is another link.
+        assert_eq!(
+            f(Some("https://a.example/x\n"), Some("https://a.example/X\n")),
+            [Flag::Url]
+        );
+        // Two inert copies become one clickable link: the raw count drops, the rendered grows.
+        assert_eq!(
+            f(
+                Some("`https://evil.example` `https://evil.example`\n"),
+                Some("[x](https://evil.example)\n")
+            ),
+            [Flag::Url]
+        );
+        // Inert text in code turned into a clickable link.
+        assert_eq!(
+            f(
+                Some("`https://evil.example`\n"),
+                Some("[x](https://evil.example)\n")
+            ),
+            [Flag::Url]
+        );
+    }
+
+    #[test]
     fn a_bad_byte_does_not_hide_a_tag() {
         let new = b"a\xff<script>".as_slice();
         assert!(flags(Some(b"a"), Some(new)).contains(&Flag::Html));

@@ -24,12 +24,78 @@ pub enum Flag {
     Html,
 }
 
-type Counts = BTreeMap<(Flag, String), usize>;
+/// Where a link was seen: a link the preview renders is clickable, the same text in code is
+/// not, so the two are counted apart and either one growing flags the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Rendered,
+    Raw,
+}
 
-fn add(counts: &mut Counts, flag: Flag, text: &str) {
+/// Keys keep the exact text: a path differing only in case is a different link.
+type Counts = BTreeMap<(Flag, Source, String), usize>;
+
+fn add(counts: &mut Counts, flag: Flag, source: Source, text: &str) {
     *counts
-        .entry((flag, text.trim().to_lowercase()))
+        .entry((flag, source, text.trim().to_owned()))
         .or_default() += 1;
+}
+
+/// Elements whose content the browser does not parse as Markdown or HTML; their content is
+/// part of the construct.
+const RAW_TEXT: [&str; 8] = [
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "iframe",
+    "noscript",
+    "xmp",
+    "plaintext",
+];
+
+/// The byte just past the construct that opens at `at` in `lower` (ASCII-lowercased, so its
+/// indices are the original text's). A construct that never closes runs to the end.
+fn construct_end(lower: &str, at: usize) -> usize {
+    let rest = &lower[at..];
+    let until = |open: usize, close: &str| {
+        rest[open..]
+            .find(close)
+            .map_or(lower.len(), |n| at + open + n + close.len())
+    };
+    if rest.starts_with("<!--") {
+        return until(4, "-->");
+    }
+    if rest.starts_with("<![cdata[") {
+        return until(9, "]]>");
+    }
+    // A `>` inside a quoted attribute value does not end the tag.
+    let mut quote = None;
+    let mut end = lower.len();
+    for (i, c) in rest.char_indices().skip(1) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '>' => {
+                end = at + i + 1;
+                break;
+            }
+            None => {}
+        }
+    }
+    let name: String = rest[1..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if RAW_TEXT.contains(&name.as_str()) {
+        let close = format!("</{name}");
+        end = lower[end..]
+            .find(&close)
+            .and_then(|n| lower[end + n..].find('>').map(|m| end + n + m + 1))
+            .unwrap_or(lower.len());
+    }
+    end
 }
 
 /// Every link and HTML construct in `text`.
@@ -46,10 +112,12 @@ fn constructs(text: &str) -> Counts {
                 let internal =
                     matches!(link_type, LinkType::WikiLink { .. }) && !dest_url.contains(':');
                 if !internal {
-                    add(&mut counts, Flag::Url, &dest_url);
+                    add(&mut counts, Flag::Url, Source::Rendered, &dest_url);
                 }
             }
-            Event::Start(Tag::Image { dest_url, .. }) => add(&mut counts, Flag::Url, &dest_url),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                add(&mut counts, Flag::Url, Source::Rendered, &dest_url)
+            }
             _ => {}
         }
     }
@@ -58,17 +126,18 @@ fn constructs(text: &str) -> Counts {
         .kinds(&[linkify::LinkKind::Url])
         .links(text)
     {
-        add(&mut counts, Flag::Url, link.as_str());
+        add(&mut counts, Flag::Url, Source::Raw, link.as_str());
     }
-    let lower = text.to_lowercase();
+    // ASCII lowercasing keeps byte offsets, so `lower` finds and `text` names.
+    let lower = text.to_ascii_lowercase();
     // `www.` autolinks, which GFM renderers expand without a scheme.
     for (at, _) in lower.match_indices("www.") {
         let end = lower[at..]
             .find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"' | '\''))
             .map_or(lower.len(), |n| at + n);
-        add(&mut counts, Flag::Url, &lower[at..end]);
+        add(&mut counts, Flag::Url, Source::Raw, &text[at..end]);
     }
-    // Raw tags anywhere, code included, compared by their whole text.
+    // Raw HTML anywhere, code included, compared by its whole text.
     for (at, _) in lower.match_indices('<') {
         let rest = &lower[at + 1..];
         let name_len = rest
@@ -79,8 +148,8 @@ fn constructs(text: &str) -> Counts {
         let opens =
             rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
         if opens && !autolink {
-            let end = rest.find('>').map_or(rest.len(), |n| n + 1);
-            add(&mut counts, Flag::Html, &lower[at..at + 1 + end]);
+            let end = construct_end(&lower, at);
+            add(&mut counts, Flag::Html, Source::Raw, &text[at..end]);
         }
     }
     counts
@@ -99,7 +168,7 @@ pub fn flags(old: Option<&[u8]>, new: Option<&[u8]>) -> BTreeSet<Flag> {
     constructs(&String::from_utf8_lossy(new))
         .into_iter()
         .filter(|(key, n)| old.get(key).copied().unwrap_or(0) < *n)
-        .map(|((flag, _), _)| flag)
+        .map(|((flag, _, _), _)| flag)
         .collect()
 }
 
