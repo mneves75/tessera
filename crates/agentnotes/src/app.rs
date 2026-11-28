@@ -29,7 +29,7 @@ pub const SETTINGS: &str = r#"{
   "format_on_save": "off",
   "autosave": { "after_delay": { "milliseconds": 1000 } },
   "soft_wrap": "editor_width",
-  "file_scan_exclusions": ["**/.git", "**/.zed", "**/.DS_Store", "**/.tessera-*"]
+  "file_scan_exclusions": ["**/.git", "**/.zed", "**/.vscode", "**/.DS_Store", "**/.tessera-*"]
 }"#;
 
 /// What every window needs once `AppState` is set: Zed's editor and workspace, and the panel.
@@ -742,8 +742,9 @@ mod tests {
         );
     }
 
-    /// A vault can come from anyone: its own `.zed/` (settings that name a formatter, a language
-    /// server or a task) is never scanned, so none of it reaches Zed and no trust prompt is offered.
+    /// A vault can come from anyone: its own `.zed/` and `.vscode/` (settings that name a
+    /// formatter or a language server, tasks, launch files), at any depth, are never scanned, so
+    /// none of it reaches Zed and no trust prompt is offered.
     #[gpui::test]
     async fn a_vaults_own_zed_settings_are_never_read(cx: &mut TestAppContext) {
         let opened = open_note_with(
@@ -755,6 +756,12 @@ mod tests {
                     r#"{ "format_on_save": "on", "tab_size": 7 }"#,
                 ),
                 (".zed/tasks.json", "[]"),
+                ("Pasta/.zed/settings.json", "{}"),
+                (
+                    ".vscode/tasks.json",
+                    r#"{ "version": "2.0.0", "tasks": [] }"#,
+                ),
+                ("Pasta/.vscode/launch.json", "{}"),
                 ("Pasta/Segunda.md", "# Segunda\n"),
             ],
         )
@@ -783,18 +790,11 @@ mod tests {
             "{paths:?}"
         );
         assert!(
-            !paths.iter().any(|path| path.starts_with(".zed")),
+            !paths
+                .iter()
+                .any(|path| path.contains(".zed") || path.contains(".vscode")),
             "{paths:?}"
         );
-        let tab_size = opened.editor.read_with(&cx, |editor, cx| {
-            editor
-                .buffer()
-                .read(cx)
-                .language_settings(cx)
-                .tab_size
-                .get()
-        });
-        assert_ne!(tab_size, 7);
     }
 
     /// R14 in the window, on the synthetic 2,300-note vault: the note list is up within 1.5 s

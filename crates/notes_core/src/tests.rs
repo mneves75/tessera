@@ -128,10 +128,15 @@ fn a_link_in_the_list_files_is_never_followed() {
     assert!(PathList::pins(dir.path()).contains("a.md"));
     fs::remove_dir_all(dir.path().join(".agentnotes")).expect("rm meta");
     std::os::unix::fs::symlink(outside.path(), dir.path().join(".agentnotes")).expect("link");
-    assert_eq!(PathList::pins(dir.path()).paths().count(), 0);
+    let outside_pins = outside.path().join("pins.json");
+    fs::write(&outside_pins, "[\"b.md\"]").expect("the outside list");
+    assert_eq!(PathList::pins(dir.path()).paths().count(), 0, "not read");
     assert!(pins.save(dir.path()).is_err());
+    assert_eq!(
+        fs::read_to_string(&outside_pins).expect("read"),
+        "[\"b.md\"]"
+    );
     assert_eq!(fs::read_to_string(&target).expect("read"), "[\"b.md\"]");
-    assert!(!outside.path().join("pins.json").exists());
 }
 
 #[test]
