@@ -20,6 +20,26 @@ the existing variants:
 Each value comes from Apple's HIG data and documentation on Materials, Color and Liquid Glass,
 and the README cites it.
 
+## Decision (2026-11-28)
+
+The fork already existed, with branch `liquid-glass` at 5fd43893. Its author is unknown: none of
+the eight peer sessions asked made it. That commit updates the existing themes in place rather than
+adding separate Liquid Glass themes. It does so through a generator (`scripts/build_themes.py`
+over `src/classic.json`) with four themes: Light and Dark (blurred) and Light and Dark
+(Increased Contrast), which are opaque. The generator also checks WCAG contrast over black and
+white desktops. That covers this ticket and more: the opaque variants stand in for Reduce
+Transparency and Increase Contrast, which Zed cannot read. We adopt it.
+
+What is left is verification:
+
+- Apple's color values, checked against Apple's own HIG data;
+- schema v0.2.0;
+- an isolated Zed load;
+- new screenshots.
+
+That work goes on a new branch, `liquid-glass-verified`, so nothing is force-pushed over
+`liquid-glass`.
+
 ## Done when
 
 - The theme JSON validates against Zed's schema v0.2.0.
