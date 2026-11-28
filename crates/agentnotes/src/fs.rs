@@ -57,6 +57,8 @@ pub struct NotesFs {
     bindings: Arc<Mutex<HashMap<PathBuf, FileBinding>>>,
     /// The notes being saved now: what the watcher reports for them is the save's own write.
     saving: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
+    /// The vaults the windows opened, as real paths: a save lands in one of them or in `roots`.
+    vaults: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl gpui::Global for NotesFs {}
@@ -72,7 +74,54 @@ impl NotesFs {
             roots,
             bindings: Arc::default(),
             saving: Arc::default(),
+            vaults: Arc::default(),
         }
+    }
+
+    /// [`NotesFs::check_vault`], then records `vault` as a place saves may land.
+    pub fn admit_vault(&self, vault: &Path) -> Result<()> {
+        self.check_vault(vault)?;
+        let real = vault.canonicalize()?;
+        let mut vaults = self.vaults.lock().unwrap_or_else(PoisonError::into_inner);
+        if !vaults.contains(&real) {
+            vaults.push(real);
+        }
+        Ok(())
+    }
+
+    /// Refuses a save to `target` unless its real folder is inside an admitted vault or a root,
+    /// and `target` itself is not a link. Real paths make every spelling (`..`, a lone-file
+    /// worktree, a linked folder) give one answer; a link above a vault, such as a synced
+    /// folder, is fine. Blocking.
+    fn check_save_place(&self, target: &Path) -> Result<()> {
+        let is_link = target
+            .symlink_metadata()
+            .is_ok_and(|found| found.is_symlink());
+        anyhow::ensure!(
+            !is_link,
+            "{}: a nota é um link e não é salva por ele",
+            target.display()
+        );
+        let real = target
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok());
+        let vaults = self
+            .vaults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let inside = real.is_some_and(|real| {
+            vaults
+                .iter()
+                .chain(self.roots.iter())
+                .any(|place| real.starts_with(place))
+        });
+        anyhow::ensure!(
+            inside,
+            "{}: o Agent Notes só salva notas dentro do cofre, e este lugar fica fora do cofre",
+            target.display()
+        );
+        Ok(())
     }
 
     /// Refuses a vault that holds a raw root or sits inside one: there Zed could change notes
@@ -227,12 +276,6 @@ impl NotesFs {
             return Task::ready(Err(anyhow::anyhow!("a nota não é local")));
         };
         let abs_path = local.absolutize(&path);
-        // The folder the worktree's paths hang from: the root itself, or a lone file's folder.
-        let root = local.abs_path().to_path_buf();
-        let root = match local.root_entry() {
-            Some(entry) if !entry.is_dir() => root.parent().map(Path::to_path_buf).unwrap_or(root),
-            _ => root,
-        };
         let is_private = local.is_path_private(&path);
         let fs = local.fs().clone();
         let buffer = buffer.read(cx);
@@ -257,51 +300,32 @@ impl NotesFs {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(abs_path.clone());
-            let written = smol::unblock(move || {
-                // A note reached through a link, at its name or at a folder below the root, is
-                // never written through: in a vault from anyone, the link could name any file of
-                // the user's, reached from a link in a note.
-                if !reached_without_links(&root, &target) {
-                    return Err(safe_save::SaveError::ThroughLink { path: target });
-                }
+            let place = this.clone();
+            let written = smol::unblock(move || -> Result<FileBinding> {
+                // In a vault from anyone, a link in a note could name any file of the user's:
+                // a save lands only in the vault, never through a link to outside it.
+                place.check_save_place(&target)?;
                 let binding = match bound {
                     Some(binding) => binding,
                     None => FileBinding::destination(&target)?,
                 };
                 // The revision catches a rewrite in place, which keeps the file's identity.
                 let revision = binding.revision();
-                safe_save::write_atomically_checking_revision(&target, &bytes, &binding, revision)
+                Ok(safe_save::write_atomically_checking_revision(
+                    &target, &bytes, &binding, revision,
+                )?)
             })
             .await;
             saving
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&abs_path);
-            let written = written.map_err(|error| anyhow::anyhow!("{error}"))?;
+            let written = written?;
             this.bind(abs_path.clone(), written);
             let file = refreshed_file(worktree, path, abs_path, is_private, fs, cx).await?;
             Ok((file, Box::new(()) as Box<dyn std::any::Any>))
         })
     }
-}
-
-/// Whether `target` sits under `root` with no link at its name or at any folder between: its
-/// real folder is the root's real folder joined with the folders named in between. A link above
-/// `root`, such as a synced folder, is fine. Blocking.
-fn reached_without_links(root: &Path, target: &Path) -> bool {
-    let (Some(parent), Ok(real_root)) = (target.parent(), root.canonicalize()) else {
-        return false;
-    };
-    let Ok(between) = parent.strip_prefix(root) else {
-        return false;
-    };
-    let is_link = target
-        .symlink_metadata()
-        .is_ok_and(|found| found.is_symlink());
-    !is_link
-        && parent
-            .canonicalize()
-            .is_ok_and(|real| real == real_root.join(between))
 }
 
 pub(crate) fn note_bytes(text: &Rope, line_ending: LineEnding, bom: bool) -> Vec<u8> {

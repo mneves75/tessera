@@ -134,7 +134,7 @@ pub fn open_vault(
 ) -> gpui::Task<anyhow::Result<workspace::OpenResult>> {
     if let Some(Err(error)) = cx
         .try_global::<crate::fs::NotesFs>()
-        .map(|fs| fs.check_vault(&vault))
+        .map(|fs| fs.admit_vault(&vault))
     {
         return gpui::Task::ready(Err(error));
     }
@@ -673,6 +673,78 @@ mod tests {
                 })
         })
         }));
+    }
+
+    /// Saves the active note as `abs_path`, as Zed's Save As does once the path is picked.
+    async fn save_as(opened: &mut Opened, abs_path: &Path) -> anyhow::Result<()> {
+        let project = opened
+            .workspace
+            .read_with(&opened.cx, |workspace, _| workspace.project().clone());
+        let (worktree, path) = project
+            .update(&mut opened.cx, |project, cx| {
+                project.find_or_create_worktree(abs_path, true, cx)
+            })
+            .await?;
+        let worktree_id = worktree.read_with(&opened.cx, |worktree, _| worktree.id());
+        let buffer = opened.editor.read_with(&opened.cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().expect("one buffer")
+        });
+        let saving = project.update(&mut opened.cx, |project, cx| {
+            project.save_buffer_as(buffer, project::ProjectPath { worktree_id, path }, cx)
+        });
+        let result = saving.await;
+        opened.cx.run_until_parked();
+        result
+    }
+
+    /// A save lands only in the vault the window opened, however the path is spelled: a `..`
+    /// that climbs out and back in, through a folder that links outside, is refused, and so is
+    /// Save As outside the vault. Save As to a new note inside the vault works.
+    #[gpui::test]
+    async fn a_save_stays_in_the_vault(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Primeira\n").await;
+        let vault = opened.note.parent().expect("the vault").to_path_buf();
+        let outside = tempfile::tempdir().expect("an outside folder");
+        let target = outside.path().join("alvo.md");
+        std::fs::write(&target, "intacto\n").expect("the target");
+        std::os::unix::fs::symlink(outside.path(), vault.join("Pasta")).expect("the folder link");
+        let name = vault.file_name().expect("a name");
+        let spelled = vault.join("..").join(name).join("Pasta").join("alvo.md");
+        let opening = opened
+            .workspace
+            .update_in(&mut opened.cx, |workspace, window, cx| {
+                workspace.open_abs_path(spelled, OpenOptions::default(), window, cx)
+            });
+        let item = opening.await.expect("the note opens");
+        let editor = item.downcast::<Editor>().expect("an editor");
+        editor.update_in(&mut opened.cx, |editor, window, cx| {
+            editor.move_to_end(&Default::default(), window, cx);
+            editor.insert("mudado\n", window, cx);
+        });
+        assert!(
+            save(&mut opened).await.is_err(),
+            "the climbing save is refused"
+        );
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "intacto\n");
+
+        let elsewhere = outside.path().join("copia.md");
+        let refused = save_as(&mut opened, &elsewhere).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("fora do cofre")),
+            "{refused:?}"
+        );
+        assert!(!elsewhere.exists());
+
+        let inside = vault.join("Copia.md");
+        save_as(&mut opened, &inside)
+            .await
+            .expect("Save As in the vault");
+        assert_eq!(
+            std::fs::read_to_string(&inside).expect("read"),
+            "# Primeira\n"
+        );
     }
 
     /// A note that is a link, opened from a link in another note, is never saved through: the
