@@ -53,6 +53,12 @@ ADR.
 | `zed-editor/hover_links:find_file:cmd-hover-abs-path-stat-ungated-by-NoUrlFinder` | The vendored `editor` patch that installs `NoUrlFinder` also turns off `hover_links`' file lookup, so Cmd-hover never stats a path (03-editing.md: "Cmd-hover … take no link by Zed's rules"). On this Mac `/etc/auto_master` has `/net -hosts` commented out (observed 2026-11-28), so the network-contact claim does not hold by default; the fix closes the spec mismatch. | 03 |
 | `zed-language-settings/tab_size/modeline+editorconfig-unclamped-editor-indent-spaces` | The same fix as the `ensure_final_newline_on_save` row: `modeline_lines: 0` and a `merge_with_editorconfig` that applies nothing, so neither can set `tab_size`. Tessera's own opt-in `.editorconfig` indent path keeps its 1…16 clamp (`inspect.rs:434`). Notepad++'s dialog refuses a width below 1 (`preferenceDlg.cpp:4495-4499`). | 04 |
 
+### Wave 4
+
+| Record (fingerprint, shortened) | Decision | Ticket |
+|---|---|---|
+| `tessera/keymap:internal-commands-remap-ungated-binds-open-default-viewer-on-active-document` | shortcuts.xml is T1 (`docs/spec/01-architecture.md:191-193`), so a shared or downloaded config can bind any key to Open in Default Viewer. The keymap stays Notepad++'s; the command closes the hole. `IDM_FILE_OPEN_DEFAULT_VIEWER` classifies the active document with the same predicate as `file://` links (`links::checked_file_target`: an application, a CFG-DEV-8 launching type, a folder, an executable file or a Finder alias) and refuses those with the links' alert instead of calling `open_with_system`; an ordinary document still opens in its default app. Notepad++ hands every path to `ShellExecute` (`NppCommands.cpp:297-302`); on macOS that runs a `.command` or an app, so Tessera differs, recorded in CFG-DEV-8. | 03 |
+
 ## Rules for every ticket
 
 - Work on the ticket's own branch in its own worktree, cut from `feat/v0.6.0`. Build with
