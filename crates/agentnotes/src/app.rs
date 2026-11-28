@@ -665,6 +665,59 @@ mod tests {
         }));
     }
 
+    /// R14 in the window, on the synthetic 2,300-note vault: the note list is up within 1.5 s
+    /// of a cold open, and a search on the warm index takes under 100 ms. The budgets bind a
+    /// release build (`cargo test --release -p agentnotes perf_`); a debug build reports only.
+    #[gpui::test]
+    async fn perf_a_cold_vault_lists_and_searches_within_budget(cx: &mut TestAppContext) {
+        use notes_core::fixtures::{SYNTHETIC_NOTES, write_synthetic_vault};
+        use std::time::{Duration, Instant};
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        std::fs::create_dir_all(&data).expect("data");
+        write_synthetic_vault(&vault, SYNTHETIC_NOTES).expect("the fixture is written");
+        let app_state = app_state(cx, &data);
+
+        let started = Instant::now();
+        let opened = cx
+            .update(|cx| open_vault(vault.clone(), Vec::new(), app_state, cx))
+            .await
+            .expect("the vault opens");
+        let workspace = opened.workspace.clone();
+        let mut cx = gpui::VisualTestContext::from_window(opened.window.into(), cx);
+        let library = workspace
+            .read_with(&cx, |w, cx| w.panel::<Library>(cx))
+            .expect("the library is docked");
+        assert!(wait_until(&mut cx, |cx| library
+            .read_with(cx, |library, _| library.titles().len()
+                == SYNTHETIC_NOTES)));
+        let listed = started.elapsed();
+
+        let mut slowest = Duration::ZERO;
+        for query in ["acao", "coracao onibus", "nota 1234", "zzz nada", ""] {
+            let started = Instant::now();
+            // The rows follow the search editor's edit event, delivered once this update ends.
+            library.update_in(&mut cx, |library, window, cx| {
+                library.set_query(query, window, cx)
+            });
+            let found = library.read_with(&cx, |library, _| library.titles().len());
+            slowest = slowest.max(started.elapsed());
+            assert_eq!(found > 0, query != "zzz nada", "{query}");
+        }
+        eprintln!("R14: note list in {listed:?}, slowest warm search {slowest:?}");
+        if !cfg!(debug_assertions) {
+            assert!(
+                listed < Duration::from_millis(1500),
+                "note list in {listed:?}"
+            );
+            assert!(
+                slowest < Duration::from_millis(100),
+                "search in {slowest:?}"
+            );
+        }
+    }
+
     /// Typing saves by itself about a second later, through `safe_save` (R2).
     #[gpui::test]
     async fn typing_autosaves_the_note(cx: &mut TestAppContext) {
