@@ -419,6 +419,11 @@ mod tests {
             opened.cx.run_until_parked();
             assert_eq!(opened.cx.opened_url(), None, "{link} reached the system");
         }
+        // The launcher gets the raw string, which the URL parser would have cleaned first.
+        for link in [" http://x/nota.html", "ht\ttp://x/", "\u{1}https://x/"] {
+            opened.cx.update(|_, cx| cx.open_url(link));
+            assert_eq!(opened.cx.opened_url(), None, "{link:?} reached the system");
+        }
         opened
             .workspace
             .update_in(&mut opened.cx, |workspace, window, cx| {

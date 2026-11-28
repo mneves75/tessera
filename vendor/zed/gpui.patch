@@ -15,24 +15,25 @@ diff --git a/src/app.rs b/src/app.rs
  /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
  /// Other [Context] derefs to this type.
  /// You need a reference to an `App` to access the state of a [Entity].
-@@ -1941,9 +1948,14 @@ impl App {
+@@ -1941,9 +1948,15 @@ impl App {
          self.platform.delete_credentials(url)
      }
  
 -    /// Directs the platform's default browser to open the given URL.
 +    /// Directs the platform's default browser to open the given URL. While [`WebLinksOnly`] is
-+    /// set, only an `http` or `https` URL is opened.
++    /// set, only an `http` or `https` URL is opened, and none with a space or a control
++    /// character: the parser drops those, the platform launcher gets the raw string.
      pub fn open_url(&self, url: &str) {
 -        self.platform.open_url(url);
-+        let web =
-+            url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
++        let web = !url.contains(|c: char| c.is_whitespace() || c.is_control())
++            && url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
 +        if web || !self.has_global::<WebLinksOnly>() {
 +            self.platform.open_url(url);
 +        }
      }
  
      /// Registers the given URL scheme (e.g. `zed` for `zed://` urls) to be
-@@ -2055,9 +2067,12 @@ impl App {
+@@ -2055,9 +2068,12 @@ impl App {
          self.platform.reveal_path(path)
      }
  

@@ -1949,10 +1949,11 @@ impl App {
     }
 
     /// Directs the platform's default browser to open the given URL. While [`WebLinksOnly`] is
-    /// set, only an `http` or `https` URL is opened.
+    /// set, only an `http` or `https` URL is opened, and none with a space or a control
+    /// character: the parser drops those, the platform launcher gets the raw string.
     pub fn open_url(&self, url: &str) {
-        let web =
-            url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+        let web = !url.contains(|c: char| c.is_whitespace() || c.is_control())
+            && url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
         if web || !self.has_global::<WebLinksOnly>() {
             self.platform.open_url(url);
         }
