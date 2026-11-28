@@ -320,31 +320,46 @@ impl Library {
             return;
         };
         let was = notes.list(list).contains(&path);
-        self.set_listed(list, path.clone(), !was, cx);
-        self.undo.push(Step::Listed { list, path, was });
+        if self.set_listed(list, path.clone(), !was, cx) {
+            self.undo.push(Step::Listed { list, path, was });
+        }
     }
 
-    fn set_listed(&mut self, list: List, path: String, listed: bool, cx: &mut Context<Self>) {
+    /// Lists or unlists `path` and saves the list. A failed save puts the list back as it is
+    /// on disk, so the library never shows an exclusion agents would not honor.
+    fn set_listed(
+        &mut self,
+        list: List,
+        path: String,
+        listed: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let (Some(notes), Some(root)) = (self.notes.as_mut(), self.vault.clone()) else {
-            return;
+            return false;
         };
+        let before = notes.list(list).clone();
         notes.list(list).set(&path, listed);
-        self.save_list(list, root, cx);
+        let saved = self.save_list(list, &root, cx);
+        if !saved && let Some(notes) = self.notes.as_mut() {
+            *notes.list(list) = before;
+        }
         self.update_rows(cx);
+        saved
     }
 
-    fn save_list(&mut self, list: List, root: PathBuf, cx: &mut Context<Self>) {
-        let Some(saved) = self.notes.as_mut().map(|notes| notes.list(list).clone()) else {
-            return;
+    /// Saves `list` now, in order with every other change to it: the file is small and the
+    /// write atomic, and a save that ran behind a later one would undo it.
+    fn save_list(&mut self, list: List, root: &Path, cx: &mut Context<Self>) -> bool {
+        let Some(notes) = self.notes.as_mut() else {
+            return false;
         };
-        let saving = cx.background_spawn(async move { saved.save(&root) });
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = saving.await {
-                this.update(cx, |this, cx| this.notice(error.to_string(), cx))
-                    .ok();
+        match notes.list(list).save(root) {
+            Ok(()) => true,
+            Err(error) => {
+                self.notice(format!("A lista não foi salva: {error}"), cx);
+                false
             }
-        })
-        .detach();
+        }
     }
 
     /// Moves the selected note to the vault's Trash; its edits are saved first.
@@ -374,7 +389,12 @@ impl Library {
     pub fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.undo.pop() {
             None => {}
-            Some(Step::Listed { list, path, was }) => self.set_listed(list, path, was, cx),
+            Some(Step::Listed { list, path, was }) => {
+                // A failed save keeps the step, so undo can be tried again.
+                if !self.set_listed(list, path.clone(), was, cx) {
+                    self.undo.push(Step::Listed { list, path, was });
+                }
+            }
             Some(Step::File(undo)) => {
                 let (subject, done) = match &undo {
                     ops::Undo::Created(path) => (
@@ -501,8 +521,9 @@ impl Library {
             }
         }
         if let Some(root) = vault {
+            // The note already moved; its listing follows it in memory even when the save fails.
             for list in moved {
-                self.save_list(list, root.clone(), cx);
+                self.save_list(list, &root, cx);
             }
         }
         if let Some(path) = done.open {

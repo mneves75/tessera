@@ -839,6 +839,19 @@ mod tests {
             && !library.read_with(cx, |library, _| library
                 .is_excluded("Antiga.md"))));
 
+        // An exclusion that cannot be saved is not shown: agents would not honor it.
+        let meta = vault.join(".agentnotes");
+        let aside = vault.join(".agentnotes-aside");
+        std::fs::rename(&meta, &aside).expect("move the meta folder aside");
+        std::fs::write(&meta, "not a folder").expect("block the meta folder");
+        select(&mut cx, "Antiga");
+        library.update(&mut cx, |library, cx| library.toggle_excluded(cx));
+        cx.run_until_parked();
+        assert!(!library.read_with(&cx, |library, _| library.is_excluded("Antiga.md")));
+        std::fs::remove_file(&meta).expect("unblock");
+        std::fs::rename(&aside, &meta).expect("restore the meta folder");
+        assert!(!PathList::agent_exclude(&vault).contains("Antiga.md"));
+
         // Undoing the first operation sends the new note to the Trash, never away.
         library.update_in(&mut cx, |library, window, cx| library.undo_last(window, cx));
         assert!(wait_until(&mut cx, |cx| !compras.exists()
