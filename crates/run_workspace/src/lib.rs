@@ -29,7 +29,7 @@ pub use apply::{ApplyReport, Conflict, ConflictCause, Undo};
 pub use changeset::{ChangeKind, Changeset, FileChange, MAX_CHANGED_BYTES, MAX_CHANGED_FILES};
 pub use exclude::{ExcludeSet, PathError, RelPath};
 pub use secrets::{SecretFinding, SecretKind, scan_secrets};
-pub use snapshot::{Document, DocumentSource, SnapshotReport};
+pub use snapshot::{Document, DocumentSource, Scope, ScopeCount, SnapshotReport, count};
 
 /// Runs older than this are removed by [`sweep`].
 pub const MAX_RUN_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);

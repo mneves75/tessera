@@ -84,6 +84,7 @@ impl Fixture {
             self.data.path(),
             "r1",
             self.vault.path(),
+            &Scope::Vault,
             exclude,
         ))
     }
@@ -381,6 +382,7 @@ fn plain_copy_fallback_matches_the_vault() {
         fixture.data.path(),
         "r1",
         fixture.vault(),
+        &Scope::Vault,
         &ExcludeSet::default(),
         false,
     ));
@@ -431,6 +433,7 @@ fn sweep_removes_only_old_marked_runs() {
             data.path(),
             id,
             vault.path(),
+            &Scope::Vault,
             &ExcludeSet::default(),
         ))
         .0
@@ -530,6 +533,7 @@ fn run_ids_and_vault_overlap_are_checked() {
                 fixture.data.path(),
                 id,
                 fixture.vault(),
+                &Scope::Vault,
                 &ExcludeSet::default()
             ),
             Err(Error::InvalidRunId(_))
@@ -538,7 +542,13 @@ fn run_ids_and_vault_overlap_are_checked() {
     let inside = fixture.vault().join("dados");
     fs::create_dir(&inside).unwrap_or_else(|error| panic!("{error}"));
     assert!(matches!(
-        RunWorkspace::from_vault(&inside, "r1", fixture.vault(), &ExcludeSet::default()),
+        RunWorkspace::from_vault(
+            &inside,
+            "r1",
+            fixture.vault(),
+            &Scope::Vault,
+            &ExcludeSet::default()
+        ),
         Err(Error::SnapshotInsideVault)
     ));
     fixture.run();
@@ -547,6 +557,7 @@ fn run_ids_and_vault_overlap_are_checked() {
             fixture.data.path(),
             "r1",
             fixture.vault(),
+            &Scope::Vault,
             &ExcludeSet::default()
         ),
         Err(Error::RunExists(_))
@@ -809,5 +820,112 @@ fn a_snapshot_root_swapped_for_a_link_fails_closed() {
         tree(outside.path()),
         before,
         "nothing outside read into, deleted or written"
+    );
+}
+
+fn scoped_vault() -> Fixture {
+    let fixture = Fixture::new(&[
+        ("raiz.md", "raiz ![](i/comum.png)"),
+        ("proj/a.md", "a ![](i/comum.png) ![](i/proj.png)"),
+        ("proj/sub/b.md", "b"),
+        ("proj/segredo.md", "s ![](i/so-segredo.png)"),
+        ("outro/c.md", "c ![](i/outro.png)"),
+    ]);
+    for attachment in [
+        "i/comum.png",
+        "i/proj.png",
+        "i/so-segredo.png",
+        "i/outro.png",
+    ] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    fixture
+}
+
+fn scoped(fixture: &Fixture, scope: &Scope, exclude: &ExcludeSet) -> (Vec<String>, SnapshotReport) {
+    let (run, report) = ok(RunWorkspace::from_vault(
+        fixture.data.path(),
+        "r1",
+        fixture.vault(),
+        scope,
+        exclude,
+    ));
+    (tree(&run.snapshot_dir()).into_keys().collect(), report)
+}
+
+#[test]
+fn folder_scope_takes_the_folder_and_the_attachments_its_notes_use() {
+    let fixture = scoped_vault();
+    let exclude = ExcludeSet::new([rel("proj/segredo.md")]);
+    let scope = Scope::Folder(rel("proj"));
+    let (snapshot, report) = scoped(&fixture, &scope, &exclude);
+    assert_eq!(
+        snapshot,
+        vec!["i/comum.png", "i/proj.png", "proj/a.md", "proj/sub/b.md"]
+    );
+    assert_eq!(report.excluded, vec![rel("proj/segredo.md")]);
+    assert_eq!(
+        report.out_of_scope,
+        vec![
+            rel("i/outro.png"),
+            rel("i/so-segredo.png"),
+            rel("outro/c.md"),
+            rel("raiz.md")
+        ]
+    );
+    assert_eq!(
+        ok(count(fixture.vault(), &scope, &exclude)),
+        ScopeCount {
+            notes: 2,
+            excluded: 1
+        }
+    );
+}
+
+#[test]
+fn note_scope_takes_one_note_and_its_attachments() {
+    let fixture = scoped_vault();
+    let scope = Scope::Note(rel("outro/c.md"));
+    let (snapshot, report) = scoped(&fixture, &scope, &ExcludeSet::default());
+    assert_eq!(snapshot, vec!["i/outro.png", "outro/c.md"]);
+    assert!(report.excluded.is_empty());
+    assert_eq!(
+        ok(count(fixture.vault(), &scope, &ExcludeSet::default())),
+        ScopeCount {
+            notes: 1,
+            excluded: 0
+        }
+    );
+}
+
+#[test]
+fn an_excluded_note_in_scope_sends_nothing() {
+    let fixture = scoped_vault();
+    let exclude = ExcludeSet::new([rel("proj/segredo.md")]);
+    let scope = Scope::Note(rel("proj/segredo.md"));
+    let (snapshot, report) = scoped(&fixture, &scope, &exclude);
+    assert!(snapshot.is_empty(), "{snapshot:?}");
+    assert_eq!(report.excluded, vec![rel("proj/segredo.md")]);
+    assert_eq!(
+        ok(count(fixture.vault(), &scope, &exclude)),
+        ScopeCount {
+            notes: 0,
+            excluded: 1
+        }
+    );
+}
+
+#[test]
+fn vault_scope_count_matches_the_snapshot() {
+    let fixture = scoped_vault();
+    let exclude = ExcludeSet::new([rel("proj/segredo.md"), rel("outro")]);
+    let (snapshot, report) = scoped(&fixture, &Scope::Vault, &exclude);
+    assert!(report.out_of_scope.is_empty());
+    assert!(!snapshot.contains(&"i/so-segredo.png".to_owned()));
+    assert!(!snapshot.contains(&"i/outro.png".to_owned()));
+    let notes = snapshot.iter().filter(|p| p.ends_with(".md")).count();
+    assert_eq!(
+        ok(count(fixture.vault(), &Scope::Vault, &exclude)),
+        ScopeCount { notes, excluded: 2 }
     );
 }

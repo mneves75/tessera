@@ -16,7 +16,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Entity, HeadlessAppContext, Task, WindowHandle, px, size,
 };
 use project::{AgentId as ServerId, Project};
-use run_workspace::{ExcludeSet, RelPath, RunWorkspace};
+use run_workspace::{ExcludeSet, RelPath, RunWorkspace, Scope};
 
 mod support;
 
@@ -146,9 +146,14 @@ fn render_every_state() {
         fs::create_dir_all(&vault).expect("vault");
         fs::write(vault.join("a.md"), "# A\n").expect("a");
         fs::create_dir_all(root.join("data")).expect("data");
-        let (workspace, _) =
-            RunWorkspace::from_vault(&root.join("data"), "r1", &vault, &ExcludeSet::new([]))
-                .expect("snapshot");
+        let (workspace, _) = RunWorkspace::from_vault(
+            &root.join("data"),
+            "r1",
+            &vault,
+            &Scope::Vault,
+            &ExcludeSet::new([]),
+        )
+        .expect("snapshot");
         run.spec.snapshot = workspace.snapshot_dir();
 
         // Idle, Starting (a start that never ends) and Failed (a missing agent).
@@ -164,9 +169,14 @@ fn render_every_state() {
             let error = sandboxed_command(&spec, &[], &missing, &[]).expect_err("missing");
             Task::ready(Err(error))
         });
-        let (scratch, _) =
-            RunWorkspace::from_vault(&root.join("data"), "r0", &vault, &ExcludeSet::new([]))
-                .expect("snapshot");
+        let (scratch, _) = RunWorkspace::from_vault(
+            &root.join("data"),
+            "r0",
+            &vault,
+            &Scope::Vault,
+            &ExcludeSet::new([]),
+        )
+        .expect("snapshot");
         let host = PanelHost {
             start: failing,
             workspace: scratch,

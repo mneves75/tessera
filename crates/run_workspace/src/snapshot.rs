@@ -13,6 +13,52 @@ use unicode_normalization::UnicodeNormalization;
 use crate::exclude::{TRASH, is_disallowed};
 use crate::{Error, ExcludeSet, RelPath, RunWorkspace, hash, io_error};
 
+/// How a scope splits the vault's files.
+struct Plan {
+    kept: Vec<RelPath>,
+    excluded: Vec<RelPath>,
+    out_of_scope: Vec<RelPath>,
+    skipped: Vec<PathBuf>,
+}
+
+fn plan(vault: &Path, scope: &Scope, exclude: &ExcludeSet) -> Result<Plan, Error> {
+    let found = walk(vault)?;
+    let orphans = orphaned_attachments(vault, &found.files, exclude)?;
+    let carried = scoped_attachments(vault, &found.files, scope, exclude)?;
+    let mut plan = Plan {
+        kept: Vec::new(),
+        excluded: Vec::new(),
+        out_of_scope: Vec::new(),
+        skipped: found.invalid,
+    };
+    for file in found.files {
+        if !scope.contains(&file) && !carried.contains(&file) {
+            plan.out_of_scope.push(file);
+        } else if exclude.contains(&file) || orphans.contains(&file) {
+            plan.excluded.push(file);
+        } else {
+            plan.kept.push(file);
+        }
+    }
+    Ok(plan)
+}
+
+/// The notes a run on `scope` would send and the excluded notes it would leave out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScopeCount {
+    pub notes: usize,
+    pub excluded: usize,
+}
+
+/// Counts what a snapshot of `vault`'s `scope` would hold, copying nothing.
+pub fn count(vault: &Path, scope: &Scope, exclude: &ExcludeSet) -> Result<ScopeCount, Error> {
+    let plan = plan(vault, scope, exclude)?;
+    Ok(ScopeCount {
+        notes: plan.kept.iter().filter(|file| is_note(file)).count(),
+        excluded: plan.excluded.iter().filter(|file| is_note(file)).count(),
+    })
+}
+
 /// What a vault snapshot took and left out.
 #[derive(Clone, Debug, Default)]
 pub struct SnapshotReport {
@@ -20,11 +66,35 @@ pub struct SnapshotReport {
     pub files: usize,
     /// Excluded notes, and attachments only excluded notes reference.
     pub excluded: Vec<RelPath>,
+    /// Files the scope left out: outside the folder or not the note, less the attachments
+    /// an in-scope note references.
+    pub out_of_scope: Vec<RelPath>,
     /// Files whose names a run cannot carry (not UTF-8, not NFC, lookalike characters).
     pub skipped: Vec<PathBuf>,
     /// Files cloned (`clonefile`, `FICLONE`) and files copied byte by byte.
     pub cloned: usize,
     pub copied: usize,
+}
+
+/// What of the vault a run sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Every file.
+    Vault,
+    /// The files under a folder.
+    Folder(RelPath),
+    /// One note.
+    Note(RelPath),
+}
+
+impl Scope {
+    fn contains(&self, path: &RelPath) -> bool {
+        match self {
+            Scope::Vault => true,
+            Scope::Folder(folder) => path.is_within(folder),
+            Scope::Note(note) => path == note,
+        }
+    }
 }
 
 /// One open document for a Tessera snapshot: its current text, unsaved edits included.
@@ -134,6 +204,37 @@ fn references(text: &str, attachment: &RelPath) -> bool {
     })
 }
 
+/// Attachments outside `scope` that an in-scope note `exclude` keeps references.
+fn scoped_attachments(
+    vault: &Path,
+    files: &[RelPath],
+    scope: &Scope,
+    exclude: &ExcludeSet,
+) -> Result<BTreeSet<RelPath>, Error> {
+    if *scope == Scope::Vault {
+        return Ok(BTreeSet::new());
+    }
+    let candidates: Vec<&RelPath> = files
+        .iter()
+        .filter(|file| is_attachment(file) && !scope.contains(file))
+        .collect();
+    let mut found = BTreeSet::new();
+    for note in files
+        .iter()
+        .filter(|file| is_note(file) && scope.contains(file) && !exclude.contains(file))
+    {
+        let path = vault.join(note.as_str());
+        let text = String::from_utf8_lossy(&fs::read(&path).map_err(io_error(&path))?).into_owned();
+        found.extend(
+            candidates
+                .iter()
+                .filter(|attachment| references(&text, attachment))
+                .map(|attachment| (*attachment).clone()),
+        );
+    }
+    Ok(found)
+}
+
 /// Attachments that only excluded notes reference.
 fn orphaned_attachments(
     vault: &Path,
@@ -167,16 +268,18 @@ fn orphaned_attachments(
 }
 
 impl RunWorkspace {
-    /// Agent Notes: a new run `id` under `data` whose snapshot is `vault`, cloned where the file
-    /// system can, less hidden entries, `Trash/`, links, `exclude` and the attachments only
-    /// excluded notes use.
+    /// Agent Notes: a new run `id` under `data` whose snapshot is `vault`'s `scope`, cloned
+    /// where the file system can, less hidden entries, `Trash/`, links, `exclude` and the
+    /// attachments only excluded notes use. Outside the scope, only the attachments an
+    /// in-scope note references come along.
     pub fn from_vault(
         data: &Path,
         id: &str,
         vault: &Path,
+        scope: &Scope,
         exclude: &ExcludeSet,
     ) -> Result<(RunWorkspace, SnapshotReport), Error> {
-        Self::from_vault_with(data, id, vault, exclude, true)
+        Self::from_vault_with(data, id, vault, scope, exclude, true)
     }
 
     /// [`RunWorkspace::from_vault`]; `allow_clone` false forces the plain copy (the test seam).
@@ -184,6 +287,7 @@ impl RunWorkspace {
         data: &Path,
         id: &str,
         vault: &Path,
+        scope: &Scope,
         exclude: &ExcludeSet,
         allow_clone: bool,
     ) -> Result<(RunWorkspace, SnapshotReport), Error> {
@@ -193,7 +297,7 @@ impl RunWorkspace {
             return Err(Error::SnapshotInsideVault);
         }
         let mut run = RunWorkspace::create(data, id)?;
-        match run.fill_from_vault(&vault, exclude, allow_clone) {
+        match run.fill_from_vault(&vault, scope, exclude, allow_clone) {
             Ok(report) => Ok((run, report)),
             Err(error) => {
                 // The half-made run holds vault bytes: it goes now rather than at the sweep.
@@ -206,22 +310,20 @@ impl RunWorkspace {
     fn fill_from_vault(
         &mut self,
         vault: &Path,
+        scope: &Scope,
         exclude: &ExcludeSet,
         allow_clone: bool,
     ) -> Result<SnapshotReport, Error> {
-        let found = walk(vault)?;
-        let orphans = orphaned_attachments(vault, &found.files, exclude)?;
+        let plan = plan(vault, scope, exclude)?;
         let mut report = SnapshotReport {
-            skipped: found.invalid,
+            skipped: plan.skipped,
+            excluded: plan.excluded,
+            out_of_scope: plan.out_of_scope,
             ..SnapshotReport::default()
         };
         let snapshot = self.snapshot_dir();
         let mut kept = Vec::new();
-        for file in found.files {
-            if exclude.contains(&file) || orphans.contains(&file) {
-                report.excluded.push(file);
-                continue;
-            }
+        for file in plan.kept {
             let target = snapshot.join(file.as_str());
             make_parent(&target)?;
             match copy_file(&vault.join(file.as_str()), &target, allow_clone)? {

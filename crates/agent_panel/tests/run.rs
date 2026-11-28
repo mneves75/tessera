@@ -15,7 +15,7 @@ use agent_panel::store::{AgentRun, RunError, START_DEADLINE, sandboxed_command};
 use futures::FutureExt as _;
 use gpui::{Entity, TestAppContext};
 use project::{AgentId as ServerId, Project};
-use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace};
+use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace, Scope};
 use serde_json::Value;
 
 mod support;
@@ -530,7 +530,8 @@ async fn an_edit_shows_a_review_of_two_files(cx: &mut TestAppContext) {
     let excluded = ExcludeSet::new([]);
     fs::create_dir_all(root.join("data")).expect("data");
     let (workspace, _) =
-        RunWorkspace::from_vault(&root.join("data"), "r1", &vault, &excluded).expect("snapshot");
+        RunWorkspace::from_vault(&root.join("data"), "r1", &vault, &Scope::Vault, &excluded)
+            .expect("snapshot");
     run.spec.snapshot = workspace.snapshot_dir();
     let snapshot = run.spec.snapshot.display().to_string();
     let script = format!(

@@ -21,7 +21,7 @@ use gpui::{
     VisualTestContext,
 };
 use project::{AgentId as ServerId, Project};
-use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace};
+use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace, Scope};
 use serde_json::Value;
 
 mod support;
@@ -104,9 +104,14 @@ fn fixture(writable: bool) -> Fixture {
     fs::write(vault.join("a.md"), "# A\n").expect("a");
     fs::write(vault.join("c.md"), "# C\n").expect("c");
     fs::create_dir_all(root.join("data")).expect("data");
-    let (workspace, _) =
-        RunWorkspace::from_vault(&root.join("data"), "r1", &vault, &ExcludeSet::new([]))
-            .expect("snapshot");
+    let (workspace, _) = RunWorkspace::from_vault(
+        &root.join("data"),
+        "r1",
+        &vault,
+        &Scope::Vault,
+        &ExcludeSet::new([]),
+    )
+    .expect("snapshot");
     run.spec.snapshot = workspace.snapshot_dir();
     Fixture {
         run,
