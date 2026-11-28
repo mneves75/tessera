@@ -329,3 +329,120 @@ async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut Te
     })
     .await;
 }
+
+/// The stub's opening: answers `initialize`, then reads `session/new`.
+const HANDSHAKE: &str = r#"
+read_request() {
+    IFS= read -r request || exit 2
+    request_id=$(printf '%s' "$request" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+}
+respond() {
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$request_id" "$1"
+}
+read_request
+respond '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}'
+read_request
+"#;
+
+fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
+    let data = tempfile::tempdir().expect("data dir");
+    paths::set_custom_data_dir(data.path().to_str().expect("utf-8 data dir"));
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+    });
+    cx.executor().allow_parking();
+    data
+}
+
+/// Starts [`HANDSHAKE`] then `script` as a sandboxed agent in Perguntar.
+async fn start_stub(
+    cx: &mut TestAppContext,
+    run: &support::Run,
+    script: &str,
+) -> (Entity<Project>, Result<Entity<AgentRun>, RunError>) {
+    let spec = &run.spec;
+    let login = [("PATH".into(), "/usr/bin:/bin".into())];
+    let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
+    let script = format!("{HANDSHAKE}{script}");
+    let command = sandboxed_command(
+        spec,
+        &env,
+        Path::new("/bin/sh"),
+        &["-c".into(), script.into()],
+    )
+    .expect("command");
+    let project = Project::example([spec.snapshot.as_path()], &mut cx.to_async()).await;
+    let store = project.read_with(cx, |project, _| project.agent_server_store().downgrade());
+    let start = cx.update(|cx| {
+        AgentRun::start(
+            ServerId::new("run-stub"),
+            command,
+            project.clone(),
+            store,
+            spec.snapshot.clone(),
+            Mode::Perguntar,
+            None,
+            None,
+            cx,
+        )
+    });
+    let result = within(cx, "start", start).await;
+    (project, result)
+}
+
+fn chunk(text: &str) -> String {
+    format!(
+        r#"printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}}}}}'
+"#
+    )
+}
+
+#[gpui::test]
+async fn an_ask_streams_its_answer(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let run = run_dirs(false);
+    let script = format!(
+        "respond '{{\"sessionId\":\"s1\"}}'\nread_request\n{}{}respond '{{\"stopReason\":\"end_turn\"}}'\nexec sleep 600\n",
+        chunk("Olá, "),
+        chunk("mundo.")
+    );
+    let (_project, agent) = start_stub(cx, &run, &script).await;
+    let agent = agent.expect("start run");
+    let turn = agent.update(cx, |agent, cx| agent.send("oi", cx));
+    within(cx, "turn", turn).await.expect("turn finished");
+    let text = agent.read_with(cx, |a, cx| a.thread().read(cx).to_markdown(cx));
+    assert!(text.contains("Olá, mundo."), "{text}");
+}
+
+#[gpui::test]
+async fn an_agent_that_is_not_logged_in_gets_its_own_message(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let run = run_dirs(false);
+    let script = r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$request_id"
+exec sleep 600
+"#;
+    let (_project, agent) = start_stub(cx, &run, script).await;
+    let error = agent.err().expect("not logged in");
+    assert!(matches!(error, RunError::NotLoggedIn(None)), "{error:?}");
+    assert!(error.to_string().contains("pede login"), "{error}");
+}
+
+/// JSON-RPC answers a frame it cannot parse with a parse error (-32700) and keeps the
+/// connection: the agent gets the typed error, and the run still starts.
+#[gpui::test]
+async fn a_malformed_frame_becomes_a_typed_error(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let run = run_dirs(false);
+    let script = r#"printf 'isto não é json {\n'
+IFS= read -r reply || exit 4
+printf 'reply %s\n' "$reply" >> "$TMPDIR/log"
+respond '{"sessionId":"s1"}'
+exec sleep 600
+"#;
+    let (_project, agent) = start_stub(cx, &run, script).await;
+    agent.expect("the run survives the bad frame");
+    let log = fs::read_to_string(run.spec.run_tmp.join("log")).expect("agent log");
+    let reply: Value = serde_json::from_str(log_line(&log, "reply")).expect("reply is JSON");
+    assert_eq!(reply["error"]["code"], -32700, "{reply}");
+}
