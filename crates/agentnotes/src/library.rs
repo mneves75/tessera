@@ -35,6 +35,7 @@ actions!(
         NovaNota,
         RenomearNota,
         FixarNota,
+        ExcluirDosAgentes,
         MoverParaLixo,
         DesfazerOperacao
     ]
@@ -67,7 +68,15 @@ pub struct Library {
 /// One operation the library can undo.
 enum Step {
     File(ops::Undo),
-    Pin { path: String, was: bool },
+    Listed { list: List, path: String, was: bool },
+}
+
+/// The two note lists the library keeps under `.agentnotes/`.
+#[derive(Clone, Copy)]
+enum List {
+    Pins,
+    /// Notes kept out of every agent's snapshot (R9).
+    Excluded,
 }
 
 /// What a file operation did, for the library to take in.
@@ -89,12 +98,23 @@ struct Notes {
     vault: Vault,
     index: Index,
     pins: PathList,
+    excluded: PathList,
+}
+
+impl Notes {
+    fn list(&mut self, list: List) -> &mut PathList {
+        match list {
+            List::Pins => &mut self.pins,
+            List::Excluded => &mut self.excluded,
+        }
+    }
 }
 
 struct Row {
     path: String,
     title: SharedString,
     pinned: bool,
+    excluded: bool,
 }
 
 impl Library {
@@ -278,28 +298,46 @@ impl Library {
 
     /// Pins the selected note to the top of the list, or unpins it.
     pub fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        self.toggle(List::Pins, cx);
+    }
+
+    /// Keeps the selected note out of agents' snapshots, or lets it back in.
+    pub fn toggle_excluded(&mut self, cx: &mut Context<Self>) {
+        self.toggle(List::Excluded, cx);
+    }
+
+    pub fn is_excluded(&self, path: &str) -> bool {
+        self.notes
+            .as_ref()
+            .is_some_and(|notes| notes.excluded.contains(path))
+    }
+
+    fn toggle(&mut self, list: List, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else {
             return;
         };
-        let was = self.is_pinned(&path);
-        self.set_pin(path.clone(), !was, cx);
-        self.undo.push(Step::Pin { path, was });
+        let Some(notes) = self.notes.as_mut() else {
+            return;
+        };
+        let was = notes.list(list).contains(&path);
+        self.set_listed(list, path.clone(), !was, cx);
+        self.undo.push(Step::Listed { list, path, was });
     }
 
-    fn set_pin(&mut self, path: String, pinned: bool, cx: &mut Context<Self>) {
+    fn set_listed(&mut self, list: List, path: String, listed: bool, cx: &mut Context<Self>) {
         let (Some(notes), Some(root)) = (self.notes.as_mut(), self.vault.clone()) else {
             return;
         };
-        notes.pins.set(&path, pinned);
-        self.save_pins(root, cx);
+        notes.list(list).set(&path, listed);
+        self.save_list(list, root, cx);
         self.update_rows(cx);
     }
 
-    fn save_pins(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        let Some(pins) = self.notes.as_ref().map(|notes| notes.pins.clone()) else {
+    fn save_list(&mut self, list: List, root: PathBuf, cx: &mut Context<Self>) {
+        let Some(saved) = self.notes.as_mut().map(|notes| notes.list(list).clone()) else {
             return;
         };
-        let saving = cx.background_spawn(async move { pins.save(&root) });
+        let saving = cx.background_spawn(async move { saved.save(&root) });
         cx.spawn(async move |this, cx| {
             if let Err(error) = saving.await {
                 this.update(cx, |this, cx| this.notice(error.to_string(), cx))
@@ -336,7 +374,7 @@ impl Library {
     pub fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.undo.pop() {
             None => {}
-            Some(Step::Pin { path, was }) => self.set_pin(path, was, cx),
+            Some(Step::Listed { list, path, was }) => self.set_listed(list, path, was, cx),
             Some(Step::File(undo)) => {
                 let (subject, done) = match &undo {
                     ops::Undo::Created(path) => (
@@ -434,6 +472,7 @@ impl Library {
             self.undo.push(Step::File(undo));
         }
         let vault = self.vault.clone();
+        let mut moved = Vec::new();
         if let (Some(notes), Some(root)) = (self.notes.as_mut(), vault.as_deref()) {
             let relative = |path: &Path| {
                 path.strip_prefix(root)
@@ -451,12 +490,19 @@ impl Library {
                 if let Err(error) = notes.index.rename(&notes.vault, &from, &to) {
                     log::warn!("{error}");
                 }
-                if notes.pins.rename(&from, &to) {
-                    self.save_pins(root.to_path_buf(), cx);
-                }
+                moved.extend(
+                    [List::Pins, List::Excluded]
+                        .into_iter()
+                        .filter(|list| notes.list(*list).rename(&from, &to)),
+                );
                 if self.selected.as_deref() == Some(from.as_str()) {
                     self.selected = Some(to);
                 }
+            }
+        }
+        if let Some(root) = vault {
+            for list in moved {
+                self.save_list(list, root.clone(), cx);
             }
         }
         if let Some(path) = done.open {
@@ -501,6 +547,11 @@ impl Library {
         };
         self.selected = Some(row.path.clone());
         let pin = if row.pinned { "Desafixar" } else { "Fixar" };
+        let exclude = if row.excluded {
+            "Incluir nos agentes"
+        } else {
+            "Excluir dos agentes"
+        };
         let can_undo = !self.undo.is_empty();
         let focus = self.focus.clone();
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
@@ -508,6 +559,7 @@ impl Library {
                 .action("Nova nota", Box::new(NovaNota))
                 .action("Renomear", Box::new(RenomearNota))
                 .action(pin, Box::new(FixarNota))
+                .action(exclude, Box::new(ExcluirDosAgentes))
                 .separator()
                 .action("Mover para o Lixo", Box::new(MoverParaLixo))
                 .when(can_undo, |menu| {
@@ -533,7 +585,13 @@ impl Library {
             let vault = Vault::open(&root)?;
             let index = Index::build(&vault)?;
             let pins = PathList::pins(&root);
-            Ok::<_, VaultError>(Notes { vault, index, pins })
+            let excluded = PathList::agent_exclude(&root);
+            Ok::<_, VaultError>(Notes {
+                vault,
+                index,
+                pins,
+                excluded,
+            })
         });
         self.loading = Some(cx.spawn(async move |this, cx| {
             let built = building.await;
@@ -587,6 +645,7 @@ impl Library {
                     path: note.path.clone(),
                     title: note.title.clone().into(),
                     pinned: notes.pins.contains(&note.path),
+                    excluded: notes.excluded.contains(&note.path),
                 })
                 .collect(),
             None => Vec::new(),
@@ -613,6 +672,13 @@ impl Library {
                             )
                         })
                         .child(title)
+                        .when(row.excluded, |item| {
+                            item.end_slot(
+                                Icon::new(IconName::Lock)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_row(ix, window, cx);
                         }))
@@ -694,6 +760,7 @@ impl Render for Library {
                 this.start_rename(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FixarNota, _, cx| this.toggle_pin(cx)))
+            .on_action(cx.listener(|this, _: &ExcluirDosAgentes, _, cx| this.toggle_excluded(cx)))
             .on_action(cx.listener(|this, _: &MoverParaLixo, window, cx| {
                 this.trash_selected(window, cx);
             }))

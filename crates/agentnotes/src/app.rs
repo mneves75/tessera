@@ -812,6 +812,33 @@ mod tests {
             != Some("Antiga")));
         assert!(wait_until(&mut cx, |_| !PathList::pins(&vault).contains("Antiga.md")));
 
+        // A note kept from agents carries its lock through a rename, on disk too; undo frees it.
+        select(&mut cx, "Antiga");
+        library.update(&mut cx, |library, cx| library.toggle_excluded(cx));
+        assert!(wait_until(&mut cx, |_| PathList::agent_exclude(&vault)
+            .contains("Antiga.md")));
+        library.update_in(&mut cx, |library, window, cx| {
+            library.start_rename(window, cx)
+        });
+        cx.simulate_input("Velha");
+        cx.dispatch_action(menu::Confirm);
+        assert!(wait_until(&mut cx, |cx| {
+            let excluded = PathList::agent_exclude(&vault);
+            excluded.contains("Velha.md")
+                && !excluded.contains("Antiga.md")
+                && library.read_with(cx, |library, _| {
+                    library.is_excluded("Velha.md") && !library.is_pinned("Velha.md")
+                })
+        }));
+        library.update_in(&mut cx, |library, window, cx| library.undo_last(window, cx));
+        assert!(wait_until(&mut cx, |_| vault.join("Antiga.md").exists()
+            && PathList::agent_exclude(&vault).contains("Antiga.md")));
+        library.update_in(&mut cx, |library, window, cx| library.undo_last(window, cx));
+        assert!(wait_until(&mut cx, |cx| !PathList::agent_exclude(&vault)
+            .contains("Antiga.md")
+            && !library.read_with(cx, |library, _| library
+                .is_excluded("Antiga.md"))));
+
         // Undoing the first operation sends the new note to the Trash, never away.
         library.update_in(&mut cx, |library, window, cx| library.undo_last(window, cx));
         assert!(wait_until(&mut cx, |cx| !compras.exists()
