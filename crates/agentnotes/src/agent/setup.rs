@@ -205,8 +205,12 @@ fn record(installs: &Path, agent: AgentId) -> Result<Record> {
         node: PathBuf::from(text("node")?),
     };
     check_pinned(&record.agent, agent)?;
-    if !record.node.is_absolute() {
-        bail!("installed.json aponta para um Node relativo");
+    // `<prefix>/bin/node`, the shape `find_node` records; anything else is not ours.
+    let is_node = record.node.is_absolute()
+        && record.node.file_name() == Some("node".as_ref())
+        && record.node.parent().and_then(Path::file_name) == Some("bin".as_ref());
+    if !is_node {
+        bail!("installed.json aponta para um Node inválido");
     }
     Ok(record)
 }
@@ -281,6 +285,7 @@ pub async fn install_agent(
                 version: aged,
                 ..pinned
             };
+            check_pinned(&aged, agent)?;
             install::install(&runtime, &dir.join(&aged.version), &aged).await?;
             (aged, note)
         }
@@ -312,7 +317,7 @@ async fn aged_version(runtime: &NodeRuntime, agent: &NpmAgent) -> Result<String>
         .as_object()
         .context("npm view sem datas")?
         .iter()
-        .filter(|(v, _)| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        .filter(|(v, _)| install::is_exact_version(v))
         .filter_map(|(v, t)| Some((parse_time(t.as_str()?)?, v.clone())))
         .filter(|(t, _)| *t < cutoff)
         .max()
@@ -484,16 +489,19 @@ mod tests {
             std::fs::write(dir.join("installed.json"), json.to_string()).expect("record");
         };
         let ours = "@agentclientprotocol/codex-acp";
-        write(ours, "2.12.1", "/usr/bin/true");
+        write(ours, "2.12.1", "/opt/node/bin/node");
         assert!(
             record(tmp.path(), AgentId::Codex).is_ok(),
             "positive control"
         );
         for (package, version, node) in [
-            ("evil-agent", "2.12.1", "/usr/bin/true"),
-            (ours, "../../escape", "/usr/bin/true"),
-            (ours, "/abs", "/usr/bin/true"),
-            (ours, "2.12.1", "relative/node"),
+            ("evil-agent", "2.12.1", "/opt/node/bin/node"),
+            (ours, "../../escape", "/opt/node/bin/node"),
+            (ours, "/abs", "/opt/node/bin/node"),
+            (ours, "1.2", "/opt/node/bin/node"),
+            (ours, "2.12.1", "relative/bin/node"),
+            (ours, "2.12.1", "/tmp/x/evil"),
+            (ours, "2.12.1", "/tmp/x/node"),
         ] {
             write(package, version, node);
             assert!(
