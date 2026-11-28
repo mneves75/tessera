@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 acp_thread.workspace = true
 agent_servers.workspace = true
+linkify.workspace = true
+pulldown-cmark.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

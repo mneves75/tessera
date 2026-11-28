@@ -2,72 +2,88 @@
 //! Aplicar stays disabled until every flagged file has been opened. An agent that read a
 //! hostile note could plant a phishing link or a script tag in another one; the flag makes
 //! the user look before it lands in the vault.
+//!
+//! Detection over-flags rather than under-flags: the parser the preview uses (pulldown-cmark,
+//! every extension on) finds link and image destinations, decoded; a raw scan of the text
+//! adds bare URLs and every tag, code included, since another app opening the vault might
+//! render them. HTML always starts with `<` and a letter, `/`, `!` or `?`, so the raw scan
+//! covers every HTML construct the parser would report, tag by tag. Each construct is
+//! counted, so a second copy of a kept link, or a kept tag with new attributes, still counts
+//! as added.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
 /// Why a file is flagged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Flag {
     /// The new text has a link target the old text did not.
     Url,
-    /// The new text has an HTML tag, comment or entity-encoded tag the old text did not.
+    /// The new text has an HTML construct the old text did not.
     Html,
 }
 
-/// URL schemes and prefixes counted as links. `www.` covers autolinks that renderers expand.
-const URL_MARKERS: [&str; 7] = [
-    "http://",
-    "https://",
-    "www.",
-    "file:",
-    "javascript:",
-    "data:",
-    "mailto:",
-];
+type Counts = BTreeMap<(Flag, String), usize>;
 
-/// The link tokens in `text`, lowercased, each from its marker to the next space or
-/// closing bracket.
-fn urls(text: &str) -> BTreeSet<String> {
-    let lower = text.to_lowercase();
-    let mut found = BTreeSet::new();
-    for marker in URL_MARKERS {
-        let mut from = 0;
-        while let Some(at) = lower[from..].find(marker) {
-            let start = from + at;
-            let end = lower[start..]
-                .find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"' | '\''))
-                .map_or(lower.len(), |n| start + n);
-            found.insert(lower[start..end].to_owned());
-            from = end.max(start + marker.len());
-        }
-    }
-    found
+fn add(counts: &mut Counts, flag: Flag, text: &str) {
+    *counts
+        .entry((flag, text.trim().to_lowercase()))
+        .or_default() += 1;
 }
 
-/// The HTML tag names (and `!--` for comments) in `text`, lowercased. `<` followed by a
-/// letter, `/`, or `!` opens one; so does its entity spelling `&lt;`, which some
-/// renderers decode.
-fn tags(text: &str) -> BTreeSet<String> {
-    let lower = text.to_lowercase().replace("&lt;", "<");
-    let mut found = BTreeSet::new();
-    for (i, _) in lower.match_indices('<') {
-        let rest = &lower[i + 1..];
-        if rest.starts_with("!--") {
-            found.insert("!--".to_owned());
-            continue;
-        }
-        let rest = rest.trim_start_matches('/');
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-            .collect();
-        // `<scheme:...>` is a Markdown autolink, which the URL flag covers.
-        let autolink = rest[name.len()..].starts_with(':');
-        if name.starts_with(|c: char| c.is_ascii_alphabetic()) && !autolink {
-            found.insert(name);
+/// Every link and HTML construct in `text`.
+fn constructs(text: &str) -> Counts {
+    let mut counts = Counts::new();
+    for event in Parser::new_ext(text, Options::all()) {
+        match event {
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) => {
+                // A wikilink to a note name is internal navigation; one naming a scheme is not.
+                let internal =
+                    matches!(link_type, LinkType::WikiLink { .. }) && !dest_url.contains(':');
+                if !internal {
+                    add(&mut counts, Flag::Url, &dest_url);
+                }
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => add(&mut counts, Flag::Url, &dest_url),
+            _ => {}
         }
     }
-    found
+    // Bare URLs with a scheme, as the preview linkifies them, wherever they sit.
+    for link in linkify::LinkFinder::new()
+        .kinds(&[linkify::LinkKind::Url])
+        .links(text)
+    {
+        add(&mut counts, Flag::Url, link.as_str());
+    }
+    let lower = text.to_lowercase();
+    // `www.` autolinks, which GFM renderers expand without a scheme.
+    for (at, _) in lower.match_indices("www.") {
+        let end = lower[at..]
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"' | '\''))
+            .map_or(lower.len(), |n| at + n);
+        add(&mut counts, Flag::Url, &lower[at..end]);
+    }
+    // Raw tags anywhere, code included, compared by their whole text.
+    for (at, _) in lower.match_indices('<') {
+        let rest = &lower[at + 1..];
+        let name_len = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
+            .unwrap_or(rest.len());
+        // `<scheme:...>` is a Markdown autolink, which the URL count already has.
+        let autolink = name_len > 0 && rest[name_len..].starts_with(':');
+        let opens =
+            rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+        if opens && !autolink {
+            let end = rest.find('>').map_or(rest.len(), |n| n + 1);
+            add(&mut counts, Flag::Html, &lower[at..at + 1 + end]);
+        }
+    }
+    counts
 }
 
 /// The flags a change earns: what `new` adds over `old`. A file the agent deleted earns
@@ -77,16 +93,14 @@ pub fn flags(old: Option<&[u8]>, new: Option<&[u8]>) -> BTreeSet<Flag> {
     let Some(new) = new else {
         return BTreeSet::new();
     };
-    let new = String::from_utf8_lossy(new);
-    let old = old.map(String::from_utf8_lossy).unwrap_or_default();
-    let mut out = BTreeSet::new();
-    if !urls(&new).is_subset(&urls(&old)) {
-        out.insert(Flag::Url);
-    }
-    if !tags(&new).is_subset(&tags(&old)) {
-        out.insert(Flag::Html);
-    }
-    out
+    let old = old
+        .map(|o| constructs(&String::from_utf8_lossy(o)))
+        .unwrap_or_default();
+    constructs(&String::from_utf8_lossy(new))
+        .into_iter()
+        .filter(|(key, n)| old.get(key).copied().unwrap_or(0) < *n)
+        .map(|((flag, _), _)| flag)
+        .collect()
 }
 
 /// Which flagged files the user has opened. Paths are the changeset's, as strings.

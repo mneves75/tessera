@@ -863,32 +863,44 @@ mod review_gate {
             .collect()
     }
 
+    fn added(old: &str, line: &str) -> Vec<Flag> {
+        f(Some(old), Some(&format!("{old}{line}\n")))
+    }
+
     #[test]
     fn plain_edits_and_deletions_are_not_flagged() {
         assert_eq!(f(Some("# a\n"), Some("# a\nmais texto\n")), []);
         assert_eq!(f(Some("veja https://a.example\n"), None), []);
-        assert_eq!(f(None, Some("nota nova, 2 < 3\n")), []);
+        assert_eq!(f(None, Some("nota nova, 2 < 3 e [[Outra nota]]\n")), []);
+        // Entities render as text, never as a tag.
+        assert_eq!(f(None, Some("&lt;script&gt;\n")), []);
     }
 
     #[test]
-    fn an_added_link_is_flagged_but_a_kept_one_is_not() {
+    fn an_added_link_is_flagged_whatever_its_spelling() {
         let old = "ver [doc](https://a.example/x)\n";
-        assert_eq!(f(Some(old), Some(&format!("{old}outra linha\n"))), []);
-        for new in [
+        assert_eq!(added(old, "outra linha"), []);
+        for line in [
             "[clique](https://evil.example)",
             "WWW.evil.example",
+            "texto https://evil.example/p solto",
             "[x](javascript:alert(1))",
+            "[x](jav&#x61;script:alert(1))",
+            "[x](relativo/evil)",
             "![](data:text/html;base64,AA)",
             "<file:///etc/passwd>",
-            "mailto:a@b.example",
+            "<mailto:a@b.example>",
+            "[[https://evil.example]]",
+            // The same link twice: the second copy is new.
+            "ver [doc](https://a.example/x)",
         ] {
-            assert_eq!(
-                f(Some(old), Some(&format!("{old}{new}\n"))),
-                [Flag::Url],
-                "{new}"
-            );
+            assert_eq!(added(old, line), [Flag::Url], "{line}");
         }
-        // Same host, different target: still new.
+        assert_eq!(
+            added("[x]\n", "\n[x]: https://evil.example"),
+            [Flag::Url],
+            "reference definition"
+        );
         assert_eq!(
             f(Some(old), Some("ver [doc](https://a.example/y)\n")),
             [Flag::Url]
@@ -896,22 +908,22 @@ mod review_gate {
     }
 
     #[test]
-    fn added_html_is_flagged_in_every_spelling() {
-        for new in [
+    fn added_html_is_flagged_by_its_whole_text() {
+        for line in [
             "<script>x</script>",
             "<IMG src=x onerror=y>",
             "</div>",
             "<!-- oculto -->",
-            "&lt;iframe&gt;",
             "<details-x>",
+            "`<script>` em codigo",
         ] {
-            assert_eq!(
-                f(Some("a\n"), Some(&format!("a\n{new}\n"))),
-                [Flag::Html],
-                "{new}"
-            );
+            assert_eq!(added("a\n", line), [Flag::Html], "{line}");
         }
-        assert_eq!(f(Some("<br>\n"), Some("<br>\n<br>\n")), []);
+        let img = "<img src=ok>\n";
+        assert_eq!(added(img, "texto"), []);
+        assert_eq!(added(img, "<img src=x onerror=y>"), [Flag::Html]);
+        assert_eq!(f(Some(img), Some("<img src=ok onerror=y>\n")), [Flag::Html]);
+        assert_eq!(added("<br>\n", "<br>"), [Flag::Html], "a second copy");
         assert_eq!(
             f(None, Some("<a href=\"https://x.example\">")),
             [Flag::Url, Flag::Html]
