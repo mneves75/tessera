@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use acp_thread::{
     AcpThread, AcpThreadEvent, AgentConnection, AuthRequired, AuthorizationKind, LoadError,
@@ -13,7 +14,10 @@ use acp_thread::{
 };
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::AcpConnection;
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, Subscription, Task,
+    WeakEntity,
+};
 use project::agent_server_store::{AgentServerCommand, AgentServerStore};
 use project::{AgentId as ServerId, Project};
 use util::path_list::PathList;
@@ -30,6 +34,8 @@ pub enum RunError {
     NotLoggedIn(Option<String>),
     #[error("o agente saiu antes de responder: {0}")]
     Exited(String),
+    #[error("o agente não respondeu em {} s", .0.as_secs())]
+    NoResponse(Duration),
     #[error("o sandbox recusou a execução: {0}")]
     Sandbox(#[from] crate::sandbox::SandboxError),
     #[error("{0:#}")]
@@ -99,9 +105,15 @@ pub fn sandboxed_command(
     })
 }
 
+/// How long an agent may take to start and open its session. An agent that sends a frame
+/// JSON-RPC cannot parse, or never answers, would otherwise leave the start pending forever.
+pub const START_DEADLINE: Duration = Duration::from_secs(120);
+
 impl AgentRun {
     /// Starts the agent over protocol v1 (never v2, see `NO_PROTOCOL_V2`) and opens a
-    /// session on `snapshot`. `resume` loads an earlier session when the agent can.
+    /// session on `snapshot`. `resume` loads an earlier session when the agent can. Past
+    /// `deadline` the start fails with [`RunError::NoResponse`]; dropping the task, or the
+    /// deadline passing, drops the connection, which kills the agent.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         agent: ServerId,
@@ -112,32 +124,41 @@ impl AgentRun {
         mode: Mode,
         default_mode: Option<acp::SessionConfigValueId>,
         resume: Option<acp::SessionId>,
+        deadline: Duration,
         cx: &mut App,
     ) -> Task<Result<Entity<AgentRun>, RunError>> {
+        let executor = cx.background_executor().clone();
         cx.spawn(async move |cx| {
-            let connection: Rc<dyn AgentConnection> = Rc::new(
-                AcpConnection::stdio(
-                    agent,
-                    project.clone(),
-                    command,
-                    store,
-                    default_mode,
-                    Default::default(),
-                    cx,
-                )
+            let start = async {
+                let connection: Rc<dyn AgentConnection> = Rc::new(
+                    AcpConnection::stdio(
+                        agent,
+                        project.clone(),
+                        command,
+                        store,
+                        default_mode,
+                        Default::default(),
+                        cx,
+                    )
+                    .await
+                    .map_err(RunError::classify)?,
+                );
+                let dirs = PathList::new(&[snapshot.as_path()]);
+                let thread = cx
+                    .update(|cx| match resume {
+                        Some(id) if connection.supports_load_session() => {
+                            connection.clone().load_session(id, project, dirs, None, cx)
+                        }
+                        _ => connection.clone().new_session(project, dirs, cx),
+                    })
+                    .await
+                    .map_err(RunError::classify)?;
+                Ok::<_, RunError>(thread)
+            };
+            let thread = start
+                .with_timeout(deadline, &executor)
                 .await
-                .map_err(RunError::classify)?,
-            );
-            let dirs = PathList::new(&[snapshot.as_path()]);
-            let thread = cx
-                .update(|cx| match resume {
-                    Some(id) if connection.supports_load_session() => {
-                        connection.clone().load_session(id, project, dirs, None, cx)
-                    }
-                    _ => connection.clone().new_session(project, dirs, cx),
-                })
-                .await
-                .map_err(RunError::classify)?;
+                .map_err(|_| RunError::NoResponse(deadline))??;
             Ok(cx.new(|cx| Self::new(thread, mode, cx)))
         })
     }

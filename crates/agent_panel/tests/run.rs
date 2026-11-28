@@ -8,9 +8,10 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use agent_client_protocol::v2::schema as acp;
 use agent_panel::policy::Mode;
 use agent_panel::review::{Flag, Review};
-use agent_panel::store::{AgentRun, RunError, sandboxed_command};
+use agent_panel::store::{AgentRun, RunError, START_DEADLINE, sandboxed_command};
 use futures::FutureExt as _;
 use gpui::{Entity, TestAppContext};
 use project::{AgentId as ServerId, Project};
@@ -191,6 +192,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
                 case.mode,
                 None,
                 None,
+                START_DEADLINE,
                 cx,
             )
         });
@@ -282,6 +284,7 @@ async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut Te
             Mode::Editar,
             None,
             None,
+            START_DEADLINE,
             cx,
         )
     });
@@ -334,18 +337,24 @@ async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut Te
 }
 
 /// The stub's opening: answers `initialize`, then reads `session/new`.
-const HANDSHAKE: &str = r#"
-read_request() {
+/// The shell side of the handshake: answers initialize with `capabilities`, then reads
+/// the session request (`session/new` or `session/load`) into `$request`.
+fn handshake(capabilities: &str) -> String {
+    format!(
+        r#"
+read_request() {{
     IFS= read -r request || exit 2
     request_id=$(printf '%s' "$request" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
-}
-respond() {
-    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$request_id" "$1"
-}
+}}
+respond() {{
+    printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$request_id" "$1"
+}}
 read_request
-respond '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}'
+respond '{{"protocolVersion":1,"agentCapabilities":{capabilities},"authMethods":[]}}'
 read_request
-"#;
+"#
+    )
+}
 
 fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
     let data = tempfile::tempdir().expect("data dir");
@@ -358,16 +367,27 @@ fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
     data
 }
 
-/// Starts [`HANDSHAKE`] then `script` as a sandboxed agent in Perguntar.
+/// Starts [`handshake`] then `script` as a sandboxed agent in Perguntar.
 async fn start_stub(
     cx: &mut TestAppContext,
     run: &support::Run,
     script: &str,
 ) -> (Entity<Project>, Result<Entity<AgentRun>, RunError>) {
+    start_stub_with(cx, run, "{}", script, None, START_DEADLINE).await
+}
+
+async fn start_stub_with(
+    cx: &mut TestAppContext,
+    run: &support::Run,
+    capabilities: &str,
+    script: &str,
+    resume: Option<&str>,
+    deadline: Duration,
+) -> (Entity<Project>, Result<Entity<AgentRun>, RunError>) {
     let spec = &run.spec;
     let login = [("PATH".into(), "/usr/bin:/bin".into())];
     let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
-    let script = format!("{HANDSHAKE}{script}");
+    let script = format!("{}{script}", handshake(capabilities));
     let command = sandboxed_command(
         spec,
         &env,
@@ -386,7 +406,8 @@ async fn start_stub(
             spec.snapshot.clone(),
             Mode::Perguntar,
             None,
-            None,
+            resume.map(|id| acp::SessionId::new(id.to_owned())),
+            deadline,
             cx,
         )
     });
@@ -434,7 +455,7 @@ exec sleep 600
 /// JSON-RPC answers a frame it cannot parse with a parse error (-32700) and keeps the
 /// connection: the agent gets the typed error, and the run still starts.
 #[gpui::test]
-async fn a_malformed_frame_becomes_a_typed_error(cx: &mut TestAppContext) {
+async fn a_malformed_frame_is_refused_and_the_run_survives(cx: &mut TestAppContext) {
     let _data = setup(cx);
     let run = run_dirs(false);
     let script = r#"printf 'isto não é json {\n'
@@ -494,4 +515,72 @@ async fn an_edit_shows_a_review_of_two_files(cx: &mut TestAppContext) {
         "# A\n",
         "the vault is untouched"
     );
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("kill -0")
+        .success()
+}
+
+/// A malformed frame never answers the pending `session/new`; the deadline turns that
+/// into a typed error, and the dropped connection kills the agent.
+#[gpui::test]
+async fn a_malformed_frame_becomes_a_typed_error(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let run = run_dirs(false);
+    let script = r#"echo $$ > "$TMPDIR/pid"
+printf 'isto não é json {\n'
+exec sleep 600
+"#;
+    let deadline = Duration::from_secs(2);
+    let (_project, agent) = start_stub_with(cx, &run, "{}", script, None, deadline).await;
+    let error = agent.expect_err("no answer");
+    assert!(
+        matches!(error, RunError::NoResponse(d) if d == deadline),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("não respondeu"), "{error}");
+    cx.update(|_| {});
+    let pid = fs::read_to_string(run.spec.run_tmp.join("pid")).expect("pid");
+    let pid = pid.trim();
+    let gone = within(cx, "agent exit", async {
+        while alive(pid) {
+            cx.background_executor
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+    });
+    gone.await;
+}
+
+#[gpui::test]
+async fn resume_loads_the_earlier_session(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let run = run_dirs(false);
+    let script = r#"printf 'load %s\n' "$request" >> "$TMPDIR/log"
+respond '{}'
+exec sleep 600
+"#;
+    let (_project, agent) = start_stub_with(
+        cx,
+        &run,
+        r#"{"loadSession":true}"#,
+        script,
+        Some("antiga"),
+        START_DEADLINE,
+    )
+    .await;
+    let agent = agent.expect("resume");
+    let log = fs::read_to_string(run.spec.run_tmp.join("log")).expect("agent log");
+    let request: Value = serde_json::from_str(log_line(&log, "load")).expect("request is JSON");
+    assert_eq!(request["method"], "session/load", "{request}");
+    assert_eq!(request["params"]["sessionId"], "antiga", "{request}");
+    let id = agent.read_with(cx, |agent, cx| {
+        agent.thread().read(cx).session_id().to_string()
+    });
+    assert_eq!(id, "antiga");
 }
