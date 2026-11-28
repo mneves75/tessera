@@ -423,7 +423,7 @@ async fn an_agent_that_is_not_logged_in_gets_its_own_message(cx: &mut TestAppCon
 exec sleep 600
 "#;
     let (_project, agent) = start_stub(cx, &run, script).await;
-    let error = agent.err().expect("not logged in");
+    let error = agent.expect_err("not logged in");
     assert!(matches!(error, RunError::NotLoggedIn(None)), "{error:?}");
     assert!(error.to_string().contains("pede login"), "{error}");
 }
