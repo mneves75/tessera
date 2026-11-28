@@ -929,6 +929,18 @@ mod review_gate {
             let old = format!("{wrapper}{live}");
             assert_eq!(f(Some(&old), Some(live)), [Flag::Html], "{wrapper:?}");
         }
+        // Removing a repeated stretch keeps every local window of the text.
+        assert_eq!(
+            f(
+                Some("<b><textarea><b><img src=x onerror=y>\n"),
+                Some("<b><img src=x onerror=y>\n")
+            ),
+            [Flag::Html]
+        );
+        // Any change anywhere in a file with a tag, and none in an unchanged one.
+        assert_eq!(f(Some(img), Some(&img.replace('\n', " \n"))), [Flag::Html]);
+        assert_eq!(f(Some(img), Some(img)), []);
+        assert_eq!(f(Some("a <b> c\n"), Some("a c\n")), []);
         assert_eq!(added(img, "<img src=x onerror=y>"), [Flag::Html]);
         assert_eq!(f(Some(img), Some("<img src=ok onerror=y>\n")), [Flag::Html]);
         assert_eq!(added("<br>\n", "<br>"), [Flag::Html], "a second copy");
@@ -987,6 +999,15 @@ mod review_gate {
             ),
             [Flag::Url]
         );
+        // A bare URL or `www.` token whose code fence, indent or backticks are removed.
+        for (old, new) in [
+            ("```\nhttps://evil.example\n```\n", "https://evil.example\n"),
+            ("```\nwww.evil.example\n```\n", "www.evil.example\n"),
+            ("    https://evil.example\n", "https://evil.example\n"),
+            ("`www.evil.example`\n", "www.evil.example\n"),
+        ] {
+            assert_eq!(f(Some(old), Some(new)), [Flag::Url], "{old:?}");
+        }
         // Inert text in code turned into a clickable link.
         assert_eq!(
             f(
