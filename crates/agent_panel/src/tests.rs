@@ -968,3 +968,59 @@ mod review_gate {
         assert!(gate.is_flagged("a.md") && !gate.is_flagged("c.md"));
     }
 }
+
+mod review {
+    use run_workspace::{ChangeKind, Changeset, FileChange, RelPath};
+
+    use crate::review::{Flag, Review};
+
+    fn change(path: &str, old: Option<&str>, new: Option<&str>) -> FileChange {
+        FileChange {
+            path: RelPath::new(path).expect("path"),
+            kind: match (old, new) {
+                (None, _) => ChangeKind::Added,
+                (_, None) => ChangeKind::Deleted,
+                _ => ChangeKind::Modified,
+            },
+            old: old.map(|s| s.as_bytes().to_vec()),
+            new: new.map(|s| s.as_bytes().to_vec()),
+        }
+    }
+
+    #[test]
+    fn nothing_to_apply_keeps_aplicar_disabled() {
+        assert!(!Review::new(Changeset::default()).can_apply());
+    }
+
+    #[test]
+    fn only_flagged_files_must_be_opened() {
+        let mut review = Review::new(Changeset {
+            changes: vec![
+                change("a.md", Some("a\n"), Some("a <b>x</b>\n")),
+                change("c.md", Some("c\n"), Some("c2\n")),
+                change("d.md", Some("<i>d</i>\n"), None),
+            ],
+        });
+        let flagged: Vec<_> = review
+            .files()
+            .iter()
+            .map(|(c, f)| (c.path.as_str(), f.iter().copied().collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(
+            flagged,
+            [
+                ("a.md", vec![Flag::Html]),
+                ("c.md", vec![]),
+                ("d.md", vec![])
+            ]
+        );
+        assert!(!review.can_apply());
+        review.open(&RelPath::new("c.md").expect("path"));
+        assert!(
+            !review.can_apply(),
+            "opening an unflagged file is not enough"
+        );
+        review.open(&RelPath::new("a.md").expect("path"));
+        assert!(review.can_apply());
+    }
+}

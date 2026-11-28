@@ -3,15 +3,18 @@
 //! checks the reply the agent got and whether the tool ran.
 #![cfg(unix)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
 use agent_panel::policy::Mode;
+use agent_panel::review::{Flag, Review};
 use agent_panel::store::{AgentRun, RunError, sandboxed_command};
 use futures::FutureExt as _;
 use gpui::{Entity, TestAppContext};
 use project::{AgentId as ServerId, Project};
+use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace};
 use serde_json::Value;
 
 mod support;
@@ -445,4 +448,50 @@ exec sleep 600
     let log = fs::read_to_string(run.spec.run_tmp.join("log")).expect("agent log");
     let reply: Value = serde_json::from_str(log_line(&log, "reply")).expect("reply is JSON");
     assert_eq!(reply["error"]["code"], -32700, "{reply}");
+}
+
+#[gpui::test]
+async fn an_edit_shows_a_review_of_two_files(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let mut run = run_dirs(true);
+    let root = run.spec.home.parent().expect("root").to_path_buf();
+    let vault = root.join("vault");
+    fs::create_dir_all(&vault).expect("vault");
+    fs::write(vault.join("a.md"), "# A\n").expect("a");
+    fs::write(vault.join("c.md"), "# C\n").expect("c");
+    let excluded = ExcludeSet::new([]);
+    fs::create_dir_all(root.join("data")).expect("data");
+    let (workspace, _) =
+        RunWorkspace::from_vault(&root.join("data"), "r1", &vault, &excluded).expect("snapshot");
+    run.spec.snapshot = workspace.snapshot_dir();
+    let snapshot = run.spec.snapshot.display().to_string();
+    let script = format!(
+        "respond '{{\"sessionId\":\"s1\"}}'\nread_request\nprintf '# A\\nmais\\n' > '{snapshot}/a.md'\nprintf 'veja https://exemplo.test\\n' > '{snapshot}/b.md'\nrespond '{{\"stopReason\":\"end_turn\"}}'\nexec sleep 600\n"
+    );
+    let (_project, agent) = start_stub(cx, &run, &script).await;
+    let agent = agent.expect("start run");
+    let turn = agent.update(cx, |agent, cx| agent.send("edite", cx));
+    within(cx, "turn", turn).await.expect("turn finished");
+
+    let mut review = Review::new(workspace.changeset().expect("changeset"));
+    let files: Vec<_> = review
+        .files()
+        .iter()
+        .map(|(change, flags)| (change.path.as_str(), change.kind, flags.clone()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("a.md", ChangeKind::Modified, BTreeSet::new()),
+            ("b.md", ChangeKind::Added, BTreeSet::from([Flag::Url])),
+        ]
+    );
+    assert!(!review.can_apply(), "the linked file must be opened first");
+    review.open(&RelPath::new("b.md").expect("path"));
+    assert!(review.can_apply());
+    assert_eq!(
+        fs::read_to_string(vault.join("a.md")).expect("a"),
+        "# A\n",
+        "the vault is untouched"
+    );
 }

@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use run_workspace::{Changeset, FileChange, RelPath};
 
 /// Why a file is flagged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -97,5 +98,51 @@ impl ReviewGate {
     /// Aplicar is enabled only once every flagged file has been opened.
     pub fn can_apply(&self) -> bool {
         self.flagged.is_subset(&self.opened)
+    }
+}
+
+/// A changeset as the review shows it: each file with its flags, and the gate.
+#[derive(Debug, Clone)]
+pub struct Review {
+    files: Vec<(FileChange, BTreeSet<Flag>)>,
+    gate: ReviewGate,
+}
+
+impl Review {
+    pub fn new(changeset: Changeset) -> Self {
+        let files: Vec<_> = changeset
+            .changes
+            .into_iter()
+            .map(|change| {
+                let flags = flags(change.old.as_deref(), change.new.as_deref());
+                (change, flags)
+            })
+            .collect();
+        let gate = ReviewGate::new(
+            files
+                .iter()
+                .filter(|(_, flags)| !flags.is_empty())
+                .map(|(change, _)| change.path.as_str().to_owned()),
+        );
+        Self { files, gate }
+    }
+
+    /// The changed files in path order, each with its flags.
+    pub fn files(&self) -> &[(FileChange, BTreeSet<Flag>)] {
+        &self.files
+    }
+
+    pub fn gate(&self) -> &ReviewGate {
+        &self.gate
+    }
+
+    /// The user opened `path`'s diff.
+    pub fn open(&mut self, path: &RelPath) {
+        self.gate.open(path.as_str());
+    }
+
+    /// Nothing to apply, or a flagged file not yet opened, keeps Aplicar disabled.
+    pub fn can_apply(&self) -> bool {
+        !self.files.is_empty() && self.gate.can_apply()
     }
 }
