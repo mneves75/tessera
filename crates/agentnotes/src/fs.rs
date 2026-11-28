@@ -227,6 +227,12 @@ impl NotesFs {
             return Task::ready(Err(anyhow::anyhow!("a nota não é local")));
         };
         let abs_path = local.absolutize(&path);
+        // The folder the worktree's paths hang from: the root itself, or a lone file's folder.
+        let root = local.abs_path().to_path_buf();
+        let root = match local.root_entry() {
+            Some(entry) if !entry.is_dir() => root.parent().map(Path::to_path_buf).unwrap_or(root),
+            _ => root,
+        };
         let is_private = local.is_path_private(&path);
         let fs = local.fs().clone();
         let buffer = buffer.read(cx);
@@ -252,12 +258,10 @@ impl NotesFs {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(abs_path.clone());
             let written = smol::unblock(move || {
-                // A note that is a link is never written through: in a vault from anyone, the
-                // link could name any file of the user's, reached from a link in a note.
-                if target
-                    .symlink_metadata()
-                    .is_ok_and(|found| found.is_symlink())
-                {
+                // A note reached through a link, at its name or at a folder below the root, is
+                // never written through: in a vault from anyone, the link could name any file of
+                // the user's, reached from a link in a note.
+                if !reached_without_links(&root, &target) {
                     return Err(safe_save::SaveError::ThroughLink { path: target });
                 }
                 let binding = match bound {
@@ -279,6 +283,25 @@ impl NotesFs {
             Ok((file, Box::new(()) as Box<dyn std::any::Any>))
         })
     }
+}
+
+/// Whether `target` sits under `root` with no link at its name or at any folder between: its
+/// real folder is the root's real folder joined with the folders named in between. A link above
+/// `root`, such as a synced folder, is fine. Blocking.
+fn reached_without_links(root: &Path, target: &Path) -> bool {
+    let (Some(parent), Ok(real_root)) = (target.parent(), root.canonicalize()) else {
+        return false;
+    };
+    let Ok(between) = parent.strip_prefix(root) else {
+        return false;
+    };
+    let is_link = target
+        .symlink_metadata()
+        .is_ok_and(|found| found.is_symlink());
+    !is_link
+        && parent
+            .canonicalize()
+            .is_ok_and(|real| real == real_root.join(between))
 }
 
 pub(crate) fn note_bytes(text: &Rope, line_ending: LineEnding, bom: bool) -> Vec<u8> {

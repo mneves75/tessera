@@ -699,6 +699,47 @@ mod tests {
         assert!(save(&mut opened).await.is_err(), "the save is refused");
         assert_eq!(std::fs::read_to_string(&target).expect("read"), "intacto\n");
         assert!(link.symlink_metadata().expect("lstat").is_symlink());
+
+        // A link at a folder inside the vault is refused the same way.
+        let folder = opened.note.with_file_name("Pasta");
+        std::os::unix::fs::symlink(outside.path(), &folder).expect("the folder link");
+        let opening = opened
+            .workspace
+            .update_in(&mut opened.cx, |workspace, window, cx| {
+                workspace.open_abs_path(folder.join("alvo.md"), OpenOptions::default(), window, cx)
+            });
+        let item = opening
+            .await
+            .expect("the note behind the folder link opens");
+        let editor = item.downcast::<Editor>().expect("an editor");
+        editor.update_in(&mut opened.cx, |editor, window, cx| {
+            editor.move_to_end(&Default::default(), window, cx);
+            editor.insert("mudado\n", window, cx);
+        });
+        assert!(
+            save(&mut opened).await.is_err(),
+            "the save through the folder is refused"
+        );
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "intacto\n");
+
+        // The vault's own note still saves: the check refuses links, not notes.
+        opened
+            .editor
+            .update_in(&mut opened.cx, |editor, window, cx| {
+                editor.insert("ok\n", window, cx);
+            });
+        let editor = opened.editor.clone();
+        opened
+            .workspace
+            .update_in(&mut opened.cx, |workspace, window, cx| {
+                workspace.activate_item(&editor, true, true, window, cx)
+            });
+        save(&mut opened).await.expect("the vault's note saves");
+        assert!(
+            std::fs::read_to_string(&opened.note)
+                .expect("read")
+                .contains("ok")
+        );
     }
 
     /// A vault can come from anyone: its own `.zed/` (settings that name a formatter, a language
