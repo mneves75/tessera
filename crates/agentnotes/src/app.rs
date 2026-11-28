@@ -38,6 +38,8 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     workspace::init(app_state, cx);
     markdown_preview::init(cx);
     crate::conflict::init(cx);
+    // A link in a note from anyone reaches the system only as a web address.
+    cx.set_global(workspace::WebLinksOnly);
     bind_keys(cx);
     cx.on_action(|_: &Sair, cx| cx.quit());
     cx.on_action(|_: &AbrirPasta, cx| pick_vault(cx));
@@ -394,6 +396,124 @@ mod tests {
             .workspace
             .read_with(&opened.cx, |workspace, _| workspace.notification_ids());
         assert_eq!(notices.len(), 1, "the window says so");
+    }
+
+    /// A link in a note reaches the system only as an `http` or `https` address: another
+    /// scheme, or a path that opens nothing in the app, is never handed to the system's launcher.
+    #[gpui::test]
+    async fn only_web_links_reach_the_system(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Primeira\n").await;
+        for link in [
+            "vscode://file/etc/hosts",
+            "mailto:alguem@example.com",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "nada/por/aqui.app",
+        ] {
+            opened
+                .workspace
+                .update_in(&mut opened.cx, |workspace, window, cx| {
+                    workspace.open_url_or_file(link, None, window, cx);
+                });
+            opened.cx.run_until_parked();
+            assert_eq!(opened.cx.opened_url(), None, "{link} reached the system");
+        }
+        opened
+            .workspace
+            .update_in(&mut opened.cx, |workspace, window, cx| {
+                workspace.open_url_or_file("https://example.com/", None, window, cx);
+            });
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.opened_url().as_deref(),
+            Some("https://example.com/")
+        );
+    }
+
+    /// A folder in the vault that links into the app's own data folder is no way into it: a
+    /// save through it is refused and the data file keeps its text.
+    #[gpui::test]
+    async fn a_save_does_not_reach_the_data_folder_through_a_link(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Primeira\n").await;
+        let vault = opened.note.parent().expect("the vault").to_path_buf();
+        let data = vault.parent().expect("the scratch").join("data");
+        let kept = data.join("anotacao.md");
+        std::fs::write(&kept, "intacto\n").expect("a data file");
+        std::os::unix::fs::symlink(&data, vault.join("Dados")).expect("the folder link");
+        let opening = opened
+            .workspace
+            .update_in(&mut opened.cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    vault.join("Dados").join("anotacao.md"),
+                    OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            });
+        let item = opening.await.expect("the file opens");
+        let editor = item.downcast::<Editor>().expect("an editor");
+        editor.update_in(&mut opened.cx, |editor, window, cx| {
+            editor.insert("mudado ", window, cx);
+        });
+        assert!(
+            save(&mut opened).await.is_err(),
+            "the save through the link is refused"
+        );
+        assert_eq!(std::fs::read_to_string(&kept).expect("read"), "intacto\n");
+    }
+
+    /// AE1 behind a folder that links outside the vault: the edits are not copied there (the
+    /// copy would land outside the vault); they stay in the editor and the window says so.
+    #[gpui::test]
+    async fn a_conflict_copy_stays_in_the_vault(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Primeira\n").await;
+        let vault = opened.note.parent().expect("the vault").to_path_buf();
+        let outside = tempfile::tempdir().expect("an outside folder");
+        let outside_path = outside.path().canonicalize().expect("real");
+        let target = outside_path.join("alvo.md");
+        std::fs::write(&target, "intacto\n").expect("the target");
+        std::os::unix::fs::symlink(&outside_path, vault.join("Pasta")).expect("the folder link");
+        let opening = opened
+            .workspace
+            .update_in(&mut opened.cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    vault.join("Pasta").join("alvo.md"),
+                    OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            });
+        let item = opening.await.expect("the note opens");
+        let editor = item.downcast::<Editor>().expect("an editor");
+        editor.update_in(&mut opened.cx, |editor, window, cx| {
+            editor.insert("minha edição ", window, cx);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let other = outside_path.join("outro.tmp");
+        std::fs::write(&other, "de fora\n").expect("other");
+        std::fs::rename(&other, &target).expect("replace");
+        let workspace = opened.workspace.clone();
+        let told = wait_until(&mut opened.cx, |cx| {
+            !workspace
+                .read_with(cx, |workspace, _| workspace.notification_ids())
+                .is_empty()
+        });
+        assert!(told, "the window says the edits could not be copied");
+        let names: Vec<String> = std::fs::read_dir(&outside_path)
+            .expect("list")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["alvo.md"], "nothing lands outside the vault");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "de fora\n");
+        let dirty = editor.read_with(&opened.cx, |editor, cx| {
+            editor.buffer().read(cx).is_dirty(cx)
+        });
+        assert!(dirty, "the edits stay in the editor");
     }
 
     /// Runs the window until `done`, advancing the clock the worktree's scanner waits on.

@@ -62,9 +62,9 @@ fn keep_both(
     let fs = cx.try_global::<crate::fs::NotesFs>().cloned();
     cx.spawn_in(window, async move |_, cx| {
         let note = path.clone();
-        let ours = match fs {
+        let ours = match &fs {
             Some(fs) => {
-                let note = path.clone();
+                let (fs, note) = (fs.clone(), path.clone());
                 smol::unblock(move || fs.holds_bound_file(&note)).await
             }
             None => false,
@@ -74,7 +74,14 @@ fn keep_both(
             cx.update(|_, cx| cx.global_mut::<Settling>().0.remove(&id)).ok();
             return;
         }
-        let copy = smol::unblock(move || write_copy(&note, &bytes)).await;
+        let copy = smol::unblock(move || -> anyhow::Result<PathBuf> {
+            // The copy lands beside the note: in a folder that links outside the vault, nowhere.
+            if let Some(fs) = &fs {
+                fs.check_save_place(&note)?;
+            }
+            Ok(write_copy(&note, &bytes)?)
+        })
+        .await;
         let message = match &copy {
             Ok(copy) => {
                 let reloaded = buffer.update(cx, |buffer, cx| buffer.reload(cx));

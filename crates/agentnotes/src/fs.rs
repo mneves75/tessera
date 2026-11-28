@@ -53,6 +53,9 @@ pub struct NotesFs {
     inner: Arc<dyn Fs>,
     /// Where Zed may change files itself: the data folder, as a real path.
     roots: Arc<[PathBuf]>,
+    /// `roots` as the app spells them, in the same order: a save lands in a root only at a path
+    /// spelled from here down, never through a link from a vault.
+    spelled_roots: Arc<[PathBuf]>,
     /// The file each read bound, by its absolute path, until the next save replaces it.
     bindings: Arc<Mutex<HashMap<PathBuf, FileBinding>>>,
     /// The notes being saved now: what the watcher reports for them is the save's own write.
@@ -65,13 +68,15 @@ impl gpui::Global for NotesFs {}
 
 impl NotesFs {
     pub fn new(inner: Arc<dyn Fs>, roots: impl IntoIterator<Item = PathBuf>) -> Self {
-        let roots = roots
-            .into_iter()
-            .map(|root| root.canonicalize().unwrap_or(root))
+        let spelled_roots: Arc<[PathBuf]> = roots.into_iter().collect();
+        let roots = spelled_roots
+            .iter()
+            .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
             .collect();
         Self {
             inner,
             roots,
+            spelled_roots,
             bindings: Arc::default(),
             saving: Arc::default(),
             vaults: Arc::default(),
@@ -89,11 +94,12 @@ impl NotesFs {
         Ok(())
     }
 
-    /// Refuses a save to `target` unless its real folder is inside an admitted vault or a root,
-    /// and `target` itself is not a link. Real paths make every spelling (`..`, a lone-file
-    /// worktree, a linked folder) give one answer; a link above a vault, such as a synced
-    /// folder, is fine. Blocking.
-    fn check_save_place(&self, target: &Path) -> Result<()> {
+    /// Refuses a save to `target` unless `target` itself is not a link and its real folder is
+    /// inside an admitted vault, or is a root's folder reached as the app spells it (a link from
+    /// a vault into the data folder is no way in). Real paths make every spelling of a vault
+    /// path (`..`, a lone-file worktree, a linked folder) give one answer; a link above a vault,
+    /// such as a synced folder, is fine. Blocking.
+    pub(crate) fn check_save_place(&self, target: &Path) -> Result<()> {
         let is_link = target
             .symlink_metadata()
             .is_ok_and(|found| found.is_symlink());
@@ -102,19 +108,20 @@ impl NotesFs {
             "{}: a nota é um link e não é salva por ele",
             target.display()
         );
-        let real = target
-            .parent()
-            .and_then(|parent| parent.canonicalize().ok());
+        let parent = target.parent().unwrap_or(target);
+        let real = parent.canonicalize().ok();
         let vaults = self
             .vaults
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let inside = real.is_some_and(|real| {
-            vaults
-                .iter()
-                .chain(self.roots.iter())
-                .any(|place| real.starts_with(place))
+            vaults.iter().any(|vault| real.starts_with(vault))
+                || self
+                    .spelled_roots
+                    .iter()
+                    .zip(self.roots.iter())
+                    .any(|(spelled, root)| parent.starts_with(spelled) && real.starts_with(root))
         });
         anyhow::ensure!(
             inside,

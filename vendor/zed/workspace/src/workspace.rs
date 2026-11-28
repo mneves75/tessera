@@ -5436,7 +5436,7 @@ impl Workspace {
             (**cx)
                 .spawn(async move |cx| {
                     if task.await.is_err() {
-                        cx.update(|cx| cx.open_url(&url_or_path));
+                        cx.update(|cx| hand_to_os(&url_or_path, cx));
                     }
                 })
                 .detach();
@@ -5446,7 +5446,7 @@ impl Workspace {
             match url.scheme() {
                 "http" | "https" => cx.open_url(url_or_path),
                 "file" => open_abs_path(self, PathBuf::from(url.path()), cx),
-                _ => cx.open_url(url_or_path),
+                _ => hand_to_os(url_or_path, cx),
             }
             return;
         }
@@ -5492,7 +5492,7 @@ impl Workspace {
             (**cx)
                 .spawn(async move |cx| {
                     if task.await.is_err() {
-                        cx.update(|cx| cx.open_url(&url_or_path));
+                        cx.update(|cx| hand_to_os(&url_or_path, cx));
                     }
                 })
                 .detach();
@@ -5501,7 +5501,7 @@ impl Workspace {
 
         // Couldn't resolve as a file path - try opening as URL anyway
         // (the OS might be able to handle it)
-        cx.open_url(url_or_path);
+        hand_to_os(url_or_path, cx);
     }
 
     pub fn split_path(
@@ -21159,6 +21159,21 @@ mod tests {
         fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, _: &mut Context<Self>) {
             self.zoomed = zoomed;
         }
+    }
+}
+
+/// Agent Notes: while set, a link reaches the OS only as an `http` or `https` URL. Any other
+/// scheme, and a path that does not open in the app (a folder, an `.app` bundle), does nothing:
+/// a link in a note from anyone must not reach the system's launcher. Unset, upstream's.
+pub struct WebLinksOnly;
+
+impl gpui::Global for WebLinksOnly {}
+
+/// Hands `url` to the system, unless [`WebLinksOnly`] is set and it is not a web URL.
+fn hand_to_os(url: &str, cx: &mut App) {
+    let web = Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+    if web || !cx.has_global::<WebLinksOnly>() {
+        cx.open_url(url);
     }
 }
 
