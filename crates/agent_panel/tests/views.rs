@@ -1,0 +1,668 @@
+//! The agent panel's views against a real ACP agent: a `/bin/sh` script under the OS
+//! sandbox, as in `run.rs`. Nothing of `AgentRun` is mocked; each test drives the views
+//! through their entity methods or keystrokes, reads their state, and draws each state
+//! once so a panic in `render` fails the test.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use agent_panel::panel::{AgentPanelEvent, AgentPanelView, PanelHost, Phase, Running, Starter};
+use agent_panel::policy::Mode;
+use agent_panel::review::Flag;
+use agent_panel::review_view::{Applied, Outcome};
+use agent_panel::store::{AgentRun, START_DEADLINE, sandboxed_command};
+use agent_panel::thread_view::Row;
+use gpui::{
+    App, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Task, TestAppContext,
+    VisualTestContext,
+};
+use project::{AgentId as ServerId, Project};
+use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace};
+use serde_json::Value;
+
+mod support;
+use support::{log_line, run_dirs};
+
+const ALLOW_ONCE: &str = r#"{"optionId":"go","name":"Permitir","kind":"allow_once"}"#;
+const ALLOW_ALWAYS: &str = r#"{"optionId":"always","name":"Sempre","kind":"allow_always"}"#;
+const REJECT_ONCE: &str = r#"{"optionId":"no","name":"Negar","kind":"reject_once"}"#;
+
+/// The shell side of the handshake: answers `initialize`, then reads `session/new`.
+fn handshake() -> &'static str {
+    r#"
+read_request() {
+    IFS= read -r request || exit 2
+    request_id=$(printf '%s' "$request" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+}
+respond() {
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$request_id" "$1"
+}
+read_request
+respond '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}'
+read_request
+"#
+}
+
+fn chunk(text: &str) -> String {
+    format!(
+        r#"printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}}}}}'
+"#
+    )
+}
+
+/// What the agent was told: the option it got, or `None` when the request was cancelled.
+fn outcome(log: &str) -> Option<String> {
+    let reply: Value = serde_json::from_str(log_line(log, "perm")).expect("reply is JSON");
+    let outcome = &reply["result"]["outcome"];
+    match outcome["outcome"].as_str() {
+        Some("selected") => Some(outcome["optionId"].as_str().expect("optionId").to_owned()),
+        Some("cancelled") => None,
+        _ => panic!("unexpected permission reply: {reply}"),
+    }
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("kill -0")
+        .success()
+}
+
+/// The test app: settings, the theme, the editor, and the panel's key bindings.
+fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
+    let data = tempfile::tempdir().expect("data dir");
+    paths::set_custom_data_dir(data.path().to_str().expect("utf-8 data dir"));
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        agent_panel::panel::init(cx);
+    });
+    cx.executor().allow_parking();
+    data
+}
+
+/// A vault of `a.md` and `c.md`, its run workspace, and the run's dirs on its snapshot.
+struct Fixture {
+    run: support::Run,
+    vault: PathBuf,
+    workspace: RunWorkspace,
+}
+
+fn fixture(writable: bool) -> Fixture {
+    let mut run = run_dirs(writable);
+    let root = run.spec.home.parent().expect("root").to_path_buf();
+    let vault = root.join("vault");
+    fs::create_dir_all(&vault).expect("vault");
+    fs::write(vault.join("a.md"), "# A\n").expect("a");
+    fs::write(vault.join("c.md"), "# C\n").expect("c");
+    fs::create_dir_all(root.join("data")).expect("data");
+    let (workspace, _) =
+        RunWorkspace::from_vault(&root.join("data"), "r1", &vault, &ExcludeSet::new([]))
+            .expect("snapshot");
+    run.spec.snapshot = workspace.snapshot_dir();
+    Fixture {
+        run,
+        vault,
+        workspace,
+    }
+}
+
+/// A starter that runs `script` (the whole agent) under the sandbox, as a host would.
+async fn stub_starter(
+    cx: &mut TestAppContext,
+    run: &support::Run,
+    script: String,
+    mode: Mode,
+    deadline: Duration,
+) -> Starter {
+    let spec = &run.spec;
+    let login = [("PATH".into(), "/usr/bin:/bin".into())];
+    let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
+    let command = sandboxed_command(
+        spec,
+        &env,
+        Path::new("/bin/sh"),
+        &["-c".into(), script.into()],
+    )
+    .expect("command");
+    let project = Project::example([spec.snapshot.as_path()], &mut cx.to_async()).await;
+    let store = project.read_with(cx, |project, _| project.agent_server_store().downgrade());
+    let snapshot = spec.snapshot.clone();
+    Box::new(move |cx| {
+        AgentRun::start(
+            ServerId::new("run-stub"),
+            command.clone(),
+            project.clone(),
+            store.clone(),
+            snapshot.clone(),
+            mode,
+            None,
+            None,
+            deadline,
+            cx,
+        )
+    })
+}
+
+fn open_panel(
+    cx: &mut TestAppContext,
+    fixture: Fixture,
+    start: Starter,
+) -> (
+    Entity<AgentPanelView>,
+    &mut VisualTestContext,
+    PathBuf,
+    support::Run,
+) {
+    // The run's dirs (the snapshot among them) live as long as the test holds `Run`.
+    let Fixture {
+        run,
+        vault,
+        workspace,
+    } = fixture;
+    let host = PanelHost {
+        start,
+        workspace,
+        vault: vault.clone(),
+        unsaved: Box::new(|_| BTreeSet::new()),
+    };
+    let (panel, cx) = cx.add_window_view(|_, cx| AgentPanelView::new(host, cx));
+    (panel, cx, vault, run)
+}
+
+/// Lays out and paints the window, so `render` runs for the current state.
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+}
+
+async fn wait(cx: &mut VisualTestContext, what: &str, cond: impl Fn(&mut App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if cx.update(|_, cx| cond(cx)) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        cx.executor().timer(Duration::from_millis(20)).await;
+    }
+}
+
+/// Enter pressed and released on the focused control: a keyboard click.
+fn press_enter(cx: &mut VisualTestContext) {
+    let enter = Keystroke::parse("enter").expect("keystroke");
+    cx.simulate_event(KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke: enter });
+}
+
+fn press_start(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView>) {
+    cx.update(|window, cx| panel.update(cx, |panel, cx| panel.start(window, cx)));
+}
+
+fn phase(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView>) -> Phase {
+    cx.update(|_, cx| panel.read(cx).phase())
+}
+
+fn running<R>(
+    cx: &mut VisualTestContext,
+    panel: &Entity<AgentPanelView>,
+    f: impl FnOnce(&Running, &App) -> R,
+) -> R {
+    cx.update(|_, cx| {
+        let running = panel.read(cx).running().expect("running");
+        f(running, cx)
+    })
+}
+
+/// Types `text` into the composer and sends it, as Enviar does.
+fn say(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView>, text: &str) {
+    let composer = running(cx, panel, |r, _| r.composer.clone());
+    cx.update(|window, cx| {
+        composer.update(cx, |composer, cx| {
+            composer
+                .editor()
+                .update(cx, |editor, cx| editor.set_text(text, window, cx));
+            composer.send(window, cx);
+        })
+    });
+}
+
+fn turn_running(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView>) -> bool {
+    running(cx, panel, |r, cx| r.composer.read(cx).is_running(cx))
+}
+
+async fn start_running(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView>) {
+    press_start(cx, panel);
+    draw(cx);
+    wait(cx, "running", |cx| {
+        panel.read(cx).phase() != Phase::Starting
+    })
+    .await;
+    assert_eq!(
+        phase(cx, panel),
+        Phase::Running,
+        "{:?}",
+        cx.update(|_, cx| panel.read(cx).error().cloned())
+    );
+}
+
+async fn wait_turn_end(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView>) {
+    wait(cx, "turn end", |cx| {
+        let running = panel.read(cx).running().expect("running");
+        !running.composer.read(cx).is_running(cx)
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn an_ask_streams_into_the_thread_view(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let fixture = fixture(false);
+    let script = format!(
+        "{}respond '{{\"sessionId\":\"s1\"}}'\nread_request\n{}{}respond '{{\"stopReason\":\"end_turn\"}}'\nexec sleep 600\n",
+        handshake(),
+        chunk("Olá, "),
+        chunk("mundo.")
+    );
+    let start = stub_starter(cx, &fixture.run, script, Mode::Perguntar, START_DEADLINE).await;
+    let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
+    draw(cx);
+    assert_eq!(phase(cx, &panel), Phase::Idle);
+
+    // Keyboard only: tab reaches Iniciar, enter presses it.
+    cx.update(|window, cx| {
+        let focus = panel.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    draw(cx);
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert!(
+        cx.update(|window, cx| !panel.read(cx).focus_handle(cx).is_focused(window)),
+        "tab moves focus off the panel, to Iniciar"
+    );
+    press_enter(cx);
+    wait(cx, "running", |cx| panel.read(cx).phase() == Phase::Running).await;
+    draw(cx);
+    assert_eq!(
+        running(cx, &panel, |r, cx| r.composer.read(cx).mode(cx)),
+        Mode::Perguntar
+    );
+
+    // The panel's focus is the composer; shift-enter breaks the line, enter sends.
+    cx.update(|window, cx| {
+        let focus = panel.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_keystrokes("o i shift-enter x");
+    let editor = running(cx, &panel, |r, cx| r.composer.read(cx).editor().clone());
+    assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "oi\nx");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        editor.read_with(cx, |e, cx| e.text(cx)),
+        "",
+        "Enviar clears the field"
+    );
+    assert!(turn_running(cx, &panel), "the turn runs");
+    draw(cx);
+    wait_turn_end(cx, &panel).await;
+    draw(cx);
+
+    let thread = running(cx, &panel, |r, _| r.thread.clone());
+    let text = thread.read_with(cx, |thread, _| thread.text());
+    assert!(text.contains("oi\nx"), "the user's message: {text}");
+    assert!(text.contains("Olá, mundo."), "the streamed answer: {text}");
+    let rows = thread.read_with(cx, |thread, _| thread.rows().to_vec());
+    assert!(matches!(rows.first(), Some(Row::User(_))), "{rows:?}");
+    assert!(matches!(rows.get(1), Some(Row::Assistant(_))), "{rows:?}");
+    assert!(
+        running(cx, &panel, |r, _| r.review.is_none()),
+        "an ask changes nothing, so there is no review"
+    );
+}
+
+#[gpui::test]
+async fn negar_refuses_the_waiting_request(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let fixture = fixture(true);
+    let tmp = fixture.run.spec.run_tmp.clone();
+    let options = [ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE].join(",");
+    let script = format!(
+        r#"{}respond '{{"sessionId":"s1"}}'
+read_request
+printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending"}},"options":[{options}]}}}}'
+while IFS= read -r reply || exit 4; do
+    case "$reply" in *'"id":"p1"'*) break ;; esac
+done
+printf 'perm %s\n' "$reply" >> {tmp}/log
+case "$reply" in *'"optionId":"go"'*|*'"optionId":"always"'*) : > {tmp}/ran ;; esac
+respond '{{"stopReason":"end_turn"}}'
+exec sleep 600
+"#,
+        handshake(),
+        tmp = tmp.display(),
+    );
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
+    start_running(cx, &panel).await;
+
+    say(cx, &panel, "rode o comando");
+    let permission = running(cx, &panel, |r, _| r.permission.clone());
+    wait(cx, "prompt", |cx| permission.read(cx).prompt(cx).is_some()).await;
+    draw(cx);
+    let prompt = cx
+        .update(|_, cx| permission.read(cx).prompt(cx))
+        .expect("prompt");
+    assert_eq!(prompt.title.as_ref(), "ferramenta");
+    assert_eq!(prompt.kind, "Comando");
+
+    permission.update(cx, |permission, cx| permission.deny(cx));
+    wait_turn_end(cx, &panel).await;
+    draw(cx);
+    assert!(cx.update(|_, cx| permission.read(cx).prompt(cx)).is_none());
+    let log = fs::read_to_string(tmp.join("log")).expect("agent log");
+    assert_eq!(outcome(&log).as_deref(), Some("no"), "{log}");
+    assert!(!tmp.join("ran").exists(), "the command never ran");
+}
+
+/// The agent answers `initialize`, then never answers `session/new`.
+fn silent_script() -> String {
+    format!("echo $$ > \"$TMPDIR/pid\"\n{}exec sleep 600\n", handshake())
+}
+
+async fn wait_pid(cx: &mut VisualTestContext, tmp: &Path) -> String {
+    let file = tmp.join("pid");
+    wait(cx, "pid", |_| {
+        fs::read_to_string(&file).is_ok_and(|pid| pid.ends_with('\n'))
+    })
+    .await;
+    fs::read_to_string(&file).expect("pid").trim().to_owned()
+}
+
+async fn wait_gone(cx: &mut VisualTestContext, pid: &str) {
+    // An entity's state drops when the app next flushes effects, at the end of an update.
+    cx.update(|_, _| {});
+    wait(cx, "agent exit", |_| !alive(pid)).await;
+}
+
+#[gpui::test]
+async fn cancelar_while_starting_leaves_no_agent(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let fixture = fixture(false);
+    let tmp = fixture.run.spec.run_tmp.clone();
+    let start = stub_starter(
+        cx,
+        &fixture.run,
+        silent_script(),
+        Mode::Perguntar,
+        START_DEADLINE,
+    )
+    .await;
+    let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
+    press_start(cx, &panel);
+    let pid = wait_pid(cx, &tmp).await;
+    assert_eq!(phase(cx, &panel), Phase::Starting);
+    assert!(alive(&pid), "the agent is up while Starting");
+    draw(cx);
+
+    panel.update(cx, |panel, cx| panel.cancel_start(cx));
+    assert_eq!(phase(cx, &panel), Phase::Idle);
+    wait_gone(cx, &pid).await;
+    draw(cx);
+}
+
+#[gpui::test]
+async fn a_missing_agent_shows_its_own_message(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let fixture = fixture(false);
+    let spec = fixture.run.spec.clone();
+    let missing = spec.agent_dir.join("bin/claude-agent-acp");
+    let expected = sandboxed_command(&spec, &[], &missing, &[])
+        .expect_err("missing agent")
+        .to_string();
+    let start: Starter = Box::new(
+        move |_| match sandboxed_command(&spec, &[], &missing, &[]) {
+            Ok(_) => panic!("the agent is missing"),
+            Err(error) => Task::ready(Err(error)),
+        },
+    );
+    let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
+    for attempt in ["start", "Tentar de novo"] {
+        press_start(cx, &panel);
+        wait(cx, attempt, |cx| panel.read(cx).phase() == Phase::Failed).await;
+        draw(cx);
+        let error = cx.update(|_, cx| panel.read(cx).error().cloned());
+        assert_eq!(error.as_deref(), Some(expected.as_str()), "{attempt}");
+        assert!(expected.contains("não está instalado"), "{expected}");
+    }
+}
+
+#[gpui::test]
+async fn a_silent_agent_shows_the_deadline(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let fixture = fixture(false);
+    let tmp = fixture.run.spec.run_tmp.clone();
+    let deadline = Duration::from_secs(2);
+    let start = stub_starter(cx, &fixture.run, silent_script(), Mode::Perguntar, deadline).await;
+    let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
+    press_start(cx, &panel);
+    let pid = wait_pid(cx, &tmp).await;
+    wait(cx, "failed", |cx| panel.read(cx).phase() == Phase::Failed).await;
+    draw(cx);
+    let error = cx
+        .update(|_, cx| panel.read(cx).error().cloned())
+        .expect("error");
+    assert_eq!(error.as_ref(), "o agente não respondeu em 2 s");
+    wait_gone(cx, &pid).await;
+}
+
+/// Turn one edits `a.md` and adds `b.md` with a link; turn two rewrites `b.md`.
+fn editing_script(snapshot: &Path) -> String {
+    let snapshot = snapshot.display();
+    format!(
+        "{}respond '{{\"sessionId\":\"s1\"}}'
+read_request
+printf '# A\\nmais\\n' > '{snapshot}/a.md'
+printf 'veja https://exemplo.test\\n' > '{snapshot}/b.md'
+respond '{{\"stopReason\":\"end_turn\"}}'
+read_request
+printf 'outra https://exemplo.test/2\\n' > '{snapshot}/b.md'
+respond '{{\"stopReason\":\"end_turn\"}}'
+exec sleep 600
+",
+        handshake()
+    )
+}
+
+fn files(
+    cx: &mut VisualTestContext,
+    panel: &Entity<AgentPanelView>,
+) -> Vec<(String, ChangeKind, BTreeSet<Flag>)> {
+    running(cx, panel, |r, cx| {
+        let review = r.review.as_ref().expect("review");
+        review
+            .read(cx)
+            .review()
+            .files()
+            .iter()
+            .map(|(change, flags)| (change.path.as_str().to_owned(), change.kind, flags.clone()))
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn the_review_gates_aplicar_across_turns(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let fixture = fixture(true);
+    let script = editing_script(&fixture.run.spec.snapshot);
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, vault, _run) = open_panel(cx, fixture, start);
+    start_running(cx, &panel).await;
+
+    say(cx, &panel, "edite");
+    wait_turn_end(cx, &panel).await;
+    wait(cx, "review", |cx| {
+        panel.read(cx).running().is_some_and(|r| r.review.is_some())
+    })
+    .await;
+    draw(cx);
+    let expected = [
+        ("a.md".to_owned(), ChangeKind::Modified, BTreeSet::new()),
+        (
+            "b.md".to_owned(),
+            ChangeKind::Added,
+            BTreeSet::from([Flag::Url]),
+        ),
+    ];
+    assert_eq!(files(cx, &panel), expected);
+    let review = running(cx, &panel, |r, _| r.review.clone().expect("review"));
+    assert!(
+        !review.read_with(cx, |r, _| r.can_apply()),
+        "b.md is unopened"
+    );
+
+    // A disabled Aplicar does nothing.
+    review.update(cx, |review, cx| review.apply(cx));
+    assert!(review.read_with(cx, |r, _| r.outcome().is_none()));
+    assert!(!vault.join("b.md").exists());
+
+    let b = RelPath::new("b.md").expect("path");
+    review.update(cx, |review, cx| review.open(&b, cx));
+    draw(cx);
+    assert_eq!(
+        review.read_with(cx, |r, _| r.opened().cloned()),
+        Some(b.clone())
+    );
+    let diff = review.read_with(cx, |r, _| r.diff().to_vec());
+    assert!(
+        diff.iter()
+            .any(|(_, line)| line.as_ref() == "+veja https://exemplo.test"),
+        "{diff:?}"
+    );
+    assert!(
+        review.read_with(cx, |r, _| r.can_apply()),
+        "every flagged file is opened"
+    );
+
+    // Turn two rewrites the opened b.md: a new review, and b.md must be opened again.
+    say(cx, &panel, "mais uma");
+    wait_turn_end(cx, &panel).await;
+    wait(cx, "new review", |cx| {
+        panel
+            .read(cx)
+            .running()
+            .and_then(|r| r.review.as_ref())
+            .is_some_and(|r| r.entity_id() != review.entity_id())
+    })
+    .await;
+    draw(cx);
+    assert_eq!(files(cx, &panel), expected);
+    let second = running(cx, &panel, |r, _| r.review.clone().expect("review"));
+    assert!(second.read_with(cx, |r, _| r.opened().is_none()));
+    assert!(
+        !second.read_with(cx, |r, _| r.can_apply()),
+        "the rewrite is unseen"
+    );
+    let diff = {
+        second.update(cx, |review, cx| review.open(&b, cx));
+        second.read_with(cx, |r, _| r.diff().to_vec())
+    };
+    assert!(
+        diff.iter()
+            .any(|(_, line)| line.as_ref() == "+outra https://exemplo.test/2"),
+        "the diff shows the second turn's text: {diff:?}"
+    );
+
+    // Descartar puts the snapshot back and closes the review; the vault never changed.
+    second.update(cx, |review, cx| review.discard(cx));
+    draw(cx);
+    assert!(running(cx, &panel, |r, _| r.review.is_none()));
+    let changeset = panel.read_with(cx, |p, _| p.workspace().changeset().expect("changeset"));
+    assert!(changeset.is_empty(), "{changeset:?}");
+    assert_eq!(fs::read_to_string(vault.join("a.md")).expect("a"), "# A\n");
+    assert!(!vault.join("b.md").exists());
+}
+
+#[gpui::test]
+async fn aplicar_writes_the_vault_and_names_each_conflict(cx: &mut TestAppContext) {
+    let _data = setup(cx);
+    let fixture = fixture(true);
+    let script = editing_script(&fixture.run.spec.snapshot);
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, vault, _run) = open_panel(cx, fixture, start);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _events = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&panel, move |_, event: &AgentPanelEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    start_running(cx, &panel).await;
+
+    say(cx, &panel, "edite");
+    wait_turn_end(cx, &panel).await;
+    wait(cx, "review", |cx| {
+        panel.read(cx).running().is_some_and(|r| r.review.is_some())
+    })
+    .await;
+    let review = running(cx, &panel, |r, _| r.review.clone().expect("review"));
+    review.update(cx, |review, cx| {
+        review.open(&RelPath::new("b.md").expect("path"), cx)
+    });
+    // The user edits a.md in the vault meanwhile: the vault keeps it.
+    fs::write(vault.join("a.md"), "# A\neu\n").expect("user edit");
+
+    review.update(cx, |review, cx| review.apply(cx));
+    draw(cx);
+    let a = RelPath::new("a.md").expect("path");
+    let copy = RelPath::new("a (agente).md").expect("path");
+    let expected = Applied {
+        applied: 1,
+        conflicts: vec![(a.clone(), Some(copy.clone()))],
+        failed: Vec::new(),
+    };
+    assert_eq!(
+        review.read_with(cx, |r, _| r.outcome().cloned()),
+        Some(Outcome::Applied(expected.clone()))
+    );
+    let lines: Vec<String> = expected.lines().iter().map(|l| l.to_string()).collect();
+    assert_eq!(
+        lines,
+        [
+            "Aplicados: 1",
+            "Conflito em a.md: a versão do agente está em a (agente).md",
+        ]
+    );
+    assert!(
+        !review.read_with(cx, |r, _| r.can_apply()),
+        "Aplicar runs once"
+    );
+
+    assert_eq!(
+        fs::read_to_string(vault.join("b.md")).expect("b"),
+        "veja https://exemplo.test\n"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.join("a.md")).expect("a"),
+        "# A\neu\n"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.join("a (agente).md")).expect("copy"),
+        "# A\nmais\n"
+    );
+    let b = RelPath::new("b.md").expect("path");
+    assert_eq!(*events.borrow(), [AgentPanelEvent::Applied(vec![b, copy])]);
+}

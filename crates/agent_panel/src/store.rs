@@ -52,6 +52,17 @@ impl RunError {
                 Some(stderr) => format!("{status}: {stderr}"),
                 None => status.to_string(),
             }),
+            // Death after `initialize` (while the session opens) reaches the start only as a
+            // closed transport; the process watcher reports to sessions, and there is none yet.
+            _ if error
+                .downcast_ref::<agent_client_protocol::Error>()
+                .is_some_and(|e| {
+                    agent_client_protocol::is_incoming_transport_closed(e)
+                        || agent_client_protocol::is_connection_terminated(e)
+                }) =>
+            {
+                Self::Exited("a conexão fechou ao abrir a sessão".to_owned())
+            }
             _ => Self::Other(error),
         }
     }
@@ -71,6 +82,8 @@ pub enum RunEvent {
 pub struct AgentRun {
     thread: Entity<AcpThread>,
     mode: Mode,
+    /// Reads, searches and edits are allowed unasked only inside it.
+    snapshot: PathBuf,
     asking: Vec<PermissionRequestId>,
     _events: Subscription,
 }
@@ -159,24 +172,37 @@ impl AgentRun {
                 .with_timeout(deadline, &executor)
                 .await
                 .map_err(|_| RunError::NoResponse(deadline))??;
-            Ok(cx.new(|cx| Self::new(thread, mode, cx)))
+            Ok(cx.new(|cx| Self::new(thread, mode, snapshot, cx)))
         })
     }
 
-    fn new(thread: Entity<AcpThread>, mode: Mode, cx: &mut Context<Self>) -> Self {
-        let events = cx.subscribe(&thread, |this, _, event, cx| match event {
-            AcpThreadEvent::ToolAuthorizationRequested(id) => this.decide(*id, cx),
-            AcpThreadEvent::Stopped { .. }
-            | AcpThreadEvent::Error
-            | AcpThreadEvent::ConnectionLost => {
-                this.asking.clear();
-                cx.emit(RunEvent::TurnEnded);
+    fn new(
+        thread: Entity<AcpThread>,
+        mode: Mode,
+        snapshot: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let events = cx.subscribe(&thread, |this, thread, event, cx| {
+            match event {
+                AcpThreadEvent::ToolAuthorizationRequested(id) => this.decide(*id, cx),
+                // The panel has no form for an elicitation: it is refused, so the turn goes on.
+                AcpThreadEvent::ElicitationRequested(id) => {
+                    let id = id.clone();
+                    thread.update(cx, |thread, cx| thread.cancel_elicitation(&id, cx));
+                }
+                AcpThreadEvent::Stopped { .. }
+                | AcpThreadEvent::Error
+                | AcpThreadEvent::ConnectionLost => cx.emit(RunEvent::TurnEnded),
+                _ => {}
             }
-            _ => {}
+            // Only requests the thread still holds wait: one answered, replaced or dropped
+            // leaves, and one that outlives its turn stays answerable.
+            this.prune(cx);
         });
         let mut this = Self {
             thread: thread.clone(),
             mode,
+            snapshot,
             asking: Vec::new(),
             _events: events,
         };
@@ -212,10 +238,32 @@ impl AgentRun {
         cx.background_spawn(async move { send.await.map(|_| ()) })
     }
 
-    /// `session/cancel`: the turn stops, and the thread refuses every waiting request.
+    /// How long [`AgentRun::cancel`] waits for the agent to stop.
+    pub const CANCEL_DEADLINE: Duration = Duration::from_secs(5);
+
+    /// `session/cancel`: the turn stops, and the thread refuses every waiting request. An
+    /// agent that ignores it past [`AgentRun::CANCEL_DEADLINE`] fails the task; dropping the
+    /// run then kills it.
     pub fn cancel(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
-        self.asking.clear();
-        self.thread.update(cx, |thread, cx| thread.cancel(cx))
+        let cancel = self.thread.update(cx, |thread, cx| thread.cancel(cx));
+        self.prune(cx);
+        let executor = cx.background_executor().clone();
+        cx.background_spawn(async move {
+            cancel
+                .with_timeout(Self::CANCEL_DEADLINE, &executor)
+                .await
+                .map_err(|_| anyhow::anyhow!("o agente não parou"))?
+        })
+    }
+
+    fn prune(&mut self, cx: &mut Context<Self>) {
+        let thread = self.thread.read(cx);
+        let before = self.asking.len();
+        self.asking
+            .retain(|id| thread.permission_request(*id).is_some());
+        if self.asking.len() != before {
+            cx.notify();
+        }
     }
 
     /// The user's answer to a waiting request: "Permitir uma vez" or "Negar".
@@ -243,12 +291,17 @@ impl AgentRun {
         // An action choice runs the tool whatever is picked, and a generic request has no
         // tool call to judge: neither is answered, both are cancelled.
         let decision = match (request.legacy_kind(), request.legacy_tool_call_id()) {
-            (Some(AuthorizationKind::PermissionGrant), Some(call)) => policy::decide(
-                self.mode,
-                thread
-                    .tool_call(call)
-                    .and_then(|(_, call)| tool_kind(call.kind())),
-            ),
+            (Some(AuthorizationKind::PermissionGrant), Some(call)) => {
+                let call = thread.tool_call(call).map(|(_, call)| call);
+                let paths: Vec<PathBuf> = call
+                    .map(|call| call.locations.iter().map(|l| l.path.clone()).collect())
+                    .unwrap_or_default();
+                policy::decide(
+                    self.mode,
+                    call.and_then(|call| tool_kind(call.kind())),
+                    policy::inside(&self.snapshot, &paths),
+                )
+            }
             _ => Decision::Deny,
         };
         if decision == Decision::AskUser {

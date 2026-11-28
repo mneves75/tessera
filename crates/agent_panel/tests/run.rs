@@ -27,8 +27,23 @@ const REJECT_ONCE: &str = r#"{"optionId":"no","name":"Negar","kind":"reject_once
 
 /// The agent: one prompt, one permission request for a `kind` tool call offering
 /// `options`. It logs the reply and touches `ran` only on the allow-once option.
-fn stub_script(run_tmp: &Path, kind: &str, options: &str) -> String {
+/// Once per process: `set_custom_data_dir` panics after anything has read the data dir,
+/// and tests share the process.
+fn data_dir_once() {
+    static DATA: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        let data = tempfile::tempdir().expect("data dir").keep();
+        paths::set_custom_data_dir(data.to_str().expect("utf-8 data dir"));
+        data
+    });
+}
+
+/// `path`, when given, is the one location the tool call names.
+fn stub_script(run_tmp: &Path, kind: &str, options: &str, path: Option<&Path>) -> String {
     let tmp = run_tmp.display();
+    let locations = path
+        .map(|p| format!(r#","locations":[{{"path":"{}"}}]"#, p.display()))
+        .unwrap_or_default();
     format!(
         r#"
 LOG={tmp}/log
@@ -46,7 +61,7 @@ respond '{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}'
 read_request
 respond '{{"sessionId":"s1"}}'
 read_request
-printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"{kind}","status":"pending"}},"options":[{options}]}}}}'
+printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"{kind}","status":"pending"{locations}}},"options":[{options}]}}}}'
 while IFS= read -r reply || exit 4; do
     case "$reply" in *'"id":"p1"'*) break ;; esac
     printf 'note %s\n' "$reply" >> "$LOG"
@@ -90,6 +105,8 @@ struct Case {
     mode: Mode,
     kind: &'static str,
     options: Vec<&'static str>,
+    /// The location the call names: relative to the snapshot, or absolute.
+    path: Option<&'static str>,
     /// The user's answer; `None` means the policy must answer without asking.
     user: Option<bool>,
     /// The option the agent must receive; `None` means the request is cancelled.
@@ -98,8 +115,7 @@ struct Case {
 
 #[gpui::test]
 async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut TestAppContext) {
-    let data = tempfile::tempdir().expect("data dir");
-    paths::set_custom_data_dir(data.path().to_str().expect("utf-8 data dir"));
+    data_dir_once();
     cx.update(|cx| {
         let store = settings::SettingsStore::test(cx);
         cx.set_global(store);
@@ -113,15 +129,35 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             mode: Mode::Perguntar,
             kind: "edit",
             options: all.clone(),
+            path: None,
             user: None,
             expect: Some("no"),
         },
         Case {
-            name: "Editar allows an edit once, never always",
+            name: "Editar allows an edit in the snapshot once, never always",
             mode: Mode::Editar,
             kind: "edit",
             options: all.clone(),
+            path: Some("nota.md"),
             user: None,
+            expect: Some("go"),
+        },
+        Case {
+            name: "Editar asks before an edit outside the snapshot",
+            mode: Mode::Editar,
+            kind: "edit",
+            options: all.clone(),
+            path: Some("/etc/hosts"),
+            user: Some(false),
+            expect: Some("no"),
+        },
+        Case {
+            name: "Editar asks before an edit that names no path",
+            mode: Mode::Editar,
+            kind: "edit",
+            options: all.clone(),
+            path: None,
+            user: Some(true),
             expect: Some("go"),
         },
         Case {
@@ -129,6 +165,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             mode: Mode::Editar,
             kind: "switch_mode",
             options: all.clone(),
+            path: None,
             user: None,
             expect: Some("no"),
         },
@@ -137,6 +174,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             mode: Mode::Editar,
             kind: "execute",
             options: all.clone(),
+            path: None,
             user: Some(false),
             expect: Some("no"),
         },
@@ -145,6 +183,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             mode: Mode::Perguntar,
             kind: "execute",
             options: all.clone(),
+            path: None,
             user: Some(true),
             expect: Some("go"),
         },
@@ -153,6 +192,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             mode: Mode::Editar,
             kind: "execute",
             options: vec![ALLOW_ALWAYS, REJECT_ONCE],
+            path: None,
             user: Some(true),
             expect: None,
         },
@@ -161,6 +201,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             mode: Mode::Perguntar,
             kind: "edit",
             options: vec![ALLOW_ONCE],
+            path: None,
             user: None,
             expect: None,
         },
@@ -171,7 +212,13 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
         let spec = &run.spec;
         let login = [("PATH".into(), "/usr/bin:/bin".into())];
         let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
-        let script = stub_script(&spec.run_tmp, case.kind, &case.options.join(","));
+        let path = case.path.map(|p| spec.snapshot.join(p));
+        let script = stub_script(
+            &spec.run_tmp,
+            case.kind,
+            &case.options.join(","),
+            path.as_deref(),
+        );
         let command = sandboxed_command(
             spec,
             &env,
@@ -251,8 +298,7 @@ fn a_missing_agent_gets_its_own_message() {
 
 #[gpui::test]
 async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut TestAppContext) {
-    let data = tempfile::tempdir().expect("data dir");
-    paths::set_custom_data_dir(data.path().to_str().expect("utf-8 data dir"));
+    data_dir_once();
     cx.update(|cx| {
         let store = settings::SettingsStore::test(cx);
         cx.set_global(store);
@@ -264,7 +310,7 @@ async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut Te
     let login = [("PATH".into(), "/usr/bin:/bin".into())];
     let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
     let options = [ALLOW_ONCE, REJECT_ONCE].join(",");
-    let script = stub_script(&spec.run_tmp, "execute", &options);
+    let script = stub_script(&spec.run_tmp, "execute", &options, None);
     let command = sandboxed_command(
         spec,
         &env,
@@ -356,15 +402,12 @@ read_request
     )
 }
 
-fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
-    let data = tempfile::tempdir().expect("data dir");
-    paths::set_custom_data_dir(data.path().to_str().expect("utf-8 data dir"));
+fn setup(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let store = settings::SettingsStore::test(cx);
         cx.set_global(store);
     });
     cx.executor().allow_parking();
-    data
 }
 
 /// Starts [`handshake`] then `script` as a sandboxed agent in Perguntar.
@@ -424,7 +467,8 @@ fn chunk(text: &str) -> String {
 
 #[gpui::test]
 async fn an_ask_streams_its_answer(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    data_dir_once();
+    setup(cx);
     let run = run_dirs(false);
     let script = format!(
         "respond '{{\"sessionId\":\"s1\"}}'\nread_request\n{}{}respond '{{\"stopReason\":\"end_turn\"}}'\nexec sleep 600\n",
@@ -441,7 +485,8 @@ async fn an_ask_streams_its_answer(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn an_agent_that_is_not_logged_in_gets_its_own_message(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    data_dir_once();
+    setup(cx);
     let run = run_dirs(false);
     let script = r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$request_id"
 exec sleep 600
@@ -456,7 +501,8 @@ exec sleep 600
 /// connection: the agent gets the typed error, and the run still starts.
 #[gpui::test]
 async fn a_malformed_frame_is_refused_and_the_run_survives(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    data_dir_once();
+    setup(cx);
     let run = run_dirs(false);
     let script = r#"printf 'isto não é json {\n'
 IFS= read -r reply || exit 4
@@ -473,7 +519,8 @@ exec sleep 600
 
 #[gpui::test]
 async fn an_edit_shows_a_review_of_two_files(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    data_dir_once();
+    setup(cx);
     let mut run = run_dirs(true);
     let root = run.spec.home.parent().expect("root").to_path_buf();
     let vault = root.join("vault");
@@ -530,7 +577,8 @@ fn alive(pid: &str) -> bool {
 /// into a typed error, and the dropped connection kills the agent.
 #[gpui::test]
 async fn a_malformed_frame_becomes_a_typed_error(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    data_dir_once();
+    setup(cx);
     let run = run_dirs(false);
     let script = r#"echo $$ > "$TMPDIR/pid"
 printf 'isto não é json {\n'
@@ -559,7 +607,8 @@ exec sleep 600
 
 #[gpui::test]
 async fn resume_loads_the_earlier_session(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    data_dir_once();
+    setup(cx);
     let run = run_dirs(false);
     let script = r#"printf 'load %s\n' "$request" >> "$TMPDIR/log"
 respond '{}'

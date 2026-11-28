@@ -25,19 +25,34 @@ pub enum Flag {
 
 /// Whether `text` has a link anything might follow: a link or image the preview's parser
 /// (pulldown-cmark, every extension on) reports, other than a wikilink to a note name, or
-/// anything a linkifier would pick up, code included.
+/// anything a linkifier would pick up, code included, in the raw bytes or in the parser's
+/// text (where `&#58;` and `\:` have become `:`, as the preview linkifies them).
 fn has_link(text: &str) -> bool {
-    let parsed = Parser::new_ext(text, Options::all()).any(|event| match event {
-        Event::Start(Tag::Link {
-            link_type,
-            dest_url,
-            ..
-        }) => !matches!(link_type, LinkType::WikiLink { .. }) || dest_url.contains(':'),
-        Event::Start(Tag::Image { .. }) => true,
-        _ => false,
-    });
-    parsed
-        || linkify::LinkFinder::new().links(text).next().is_some()
+    let finder = linkify::LinkFinder::new();
+    let mut merged = String::new();
+    let mut found = false;
+    for event in Parser::new_ext(text, Options::all()) {
+        match event {
+            Event::Text(t) => {
+                merged.push_str(&t);
+                continue;
+            }
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) => {
+                found |= !matches!(link_type, LinkType::WikiLink { .. }) || dest_url.contains(':')
+            }
+            Event::Start(Tag::Image { .. }) => found = true,
+            _ => {}
+        }
+        found |= finder.links(&merged).next().is_some();
+        merged.clear();
+    }
+    found
+        || finder.links(&merged).next().is_some()
+        || finder.links(text).next().is_some()
         || text.to_ascii_lowercase().contains("www.")
 }
 
@@ -50,7 +65,8 @@ fn has_tag(text: &str) -> bool {
 }
 
 /// The flags a change earns. A file the agent deleted earns none. Bytes that are not
-/// UTF-8 are read lossily, so a hidden tag cannot hide behind one bad byte.
+/// UTF-8 are read lossily, so a hidden tag cannot hide behind one bad byte, and a UTF-16
+/// BOM adds a UTF-16 reading.
 pub fn flags(old: Option<&[u8]>, new: Option<&[u8]>) -> BTreeSet<Flag> {
     let mut flags = BTreeSet::new();
     let Some(new) = new else {
@@ -59,12 +75,33 @@ pub fn flags(old: Option<&[u8]>, new: Option<&[u8]>) -> BTreeSet<Flag> {
     if old == Some(new) {
         return flags;
     }
-    let new = String::from_utf8_lossy(new);
-    if has_link(&new) {
-        flags.insert(Flag::Url);
+    // Read as UTF-8 and, when a BOM says so, as UTF-16 too: an editor that honours the
+    // BOM shows the UTF-16 text.
+    let mut readings = vec![String::from_utf8_lossy(new).into_owned()];
+    let utf16 = |be: bool| {
+        let units = new[2..].as_chunks::<2>().0.iter().map(|c| {
+            if be {
+                u16::from_be_bytes([c[0], c[1]])
+            } else {
+                u16::from_le_bytes([c[0], c[1]])
+            }
+        });
+        char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect::<String>()
+    };
+    match new {
+        [0xFF, 0xFE, ..] => readings.push(utf16(false)),
+        [0xFE, 0xFF, ..] => readings.push(utf16(true)),
+        _ => {}
     }
-    if has_tag(&new) {
-        flags.insert(Flag::Html);
+    for text in &readings {
+        if has_link(text) {
+            flags.insert(Flag::Url);
+        }
+        if has_tag(text) {
+            flags.insert(Flag::Html);
+        }
     }
     flags
 }
@@ -134,6 +171,17 @@ impl Review {
 
     pub fn gate(&self) -> &ReviewGate {
         &self.gate
+    }
+
+    /// The changeset this review was built from, exactly: what Aplicar applies.
+    pub fn changeset(&self) -> Changeset {
+        Changeset {
+            changes: self
+                .files
+                .iter()
+                .map(|(change, _)| change.clone())
+                .collect(),
+        }
     }
 
     /// The user opened `path`'s diff.

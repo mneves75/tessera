@@ -3,7 +3,9 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use crate::policy::{Decision, Mode, OptionKind, PermOption, ToolKind, decide, pick_option};
+use crate::policy::{
+    Decision, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
+};
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
     agents_root, is_kept_env, linux_argv, macos_profile, wrap,
@@ -14,27 +16,67 @@ use crate::sandbox::{
 #[test]
 fn decide_covers_every_kind_in_both_modes() {
     use Decision::{Allow, AskUser, Deny};
-    let rows: [(Option<ToolKind>, Decision, Decision); 11] = [
-        (Some(ToolKind::Read), Allow, Allow),
-        (Some(ToolKind::Search), Allow, Allow),
-        (Some(ToolKind::Think), Allow, Allow),
-        (Some(ToolKind::Edit), Deny, Allow),
-        (Some(ToolKind::Delete), Deny, Allow),
-        (Some(ToolKind::Move), Deny, Allow),
-        (Some(ToolKind::Execute), AskUser, AskUser),
-        (Some(ToolKind::Fetch), AskUser, AskUser),
-        (Some(ToolKind::Other), AskUser, AskUser),
-        (None, AskUser, AskUser),
-        (Some(ToolKind::SwitchMode), Deny, Deny),
+    // (kind, Perguntar inside, Editar inside, Perguntar outside, Editar outside)
+    let rows: [(Option<ToolKind>, [Decision; 4]); 11] = [
+        (Some(ToolKind::Read), [Allow, Allow, AskUser, AskUser]),
+        (Some(ToolKind::Search), [Allow, Allow, AskUser, AskUser]),
+        (Some(ToolKind::Think), [Allow, Allow, Allow, Allow]),
+        (Some(ToolKind::Edit), [Deny, Allow, Deny, AskUser]),
+        (Some(ToolKind::Delete), [Deny, Allow, Deny, AskUser]),
+        (Some(ToolKind::Move), [Deny, Allow, Deny, AskUser]),
+        (Some(ToolKind::Execute), [AskUser; 4]),
+        (Some(ToolKind::Fetch), [AskUser; 4]),
+        (Some(ToolKind::Other), [AskUser; 4]),
+        (None, [AskUser; 4]),
+        (Some(ToolKind::SwitchMode), [Deny; 4]),
     ];
-    for (kind, perguntar, editar) in rows {
-        assert_eq!(
-            decide(Mode::Perguntar, kind),
-            perguntar,
-            "{kind:?} in Perguntar"
-        );
-        assert_eq!(decide(Mode::Editar, kind), editar, "{kind:?} in Editar");
+    for (kind, want) in rows {
+        let got = [
+            decide(Mode::Perguntar, kind, true),
+            decide(Mode::Editar, kind, true),
+            decide(Mode::Perguntar, kind, false),
+            decide(Mode::Editar, kind, false),
+        ];
+        assert_eq!(got, want, "{kind:?}");
     }
+}
+
+#[test]
+fn inside_means_every_named_path_resolves_into_the_snapshot() {
+    let tmp = tempfile::tempdir().expect("fixture");
+    let snap = tmp.path().join("snap");
+    fs::create_dir_all(snap.join("notas")).expect("fixture");
+    fs::write(snap.join("notas/a.md"), "").expect("fixture");
+    fs::write(tmp.path().join("segredo"), "").expect("fixture");
+    symlink(tmp.path().join("segredo"), snap.join("atalho")).expect("fixture");
+    symlink(tmp.path(), snap.join("fora")).expect("fixture");
+    let p = |s: &str| PathBuf::from(s);
+    assert!(inside(&snap, &[snap.join("notas/a.md")]));
+    assert!(
+        inside(&snap, &[p("notas/a.md"), p("notas/nova.md")]),
+        "relative and new"
+    );
+    assert!(inside(&snap, &[snap.join("notas/../notas/a.md")]));
+    assert!(!inside(&snap, &[]), "no path named");
+    assert!(!inside(&snap, &[tmp.path().join("segredo")]));
+    assert!(!inside(&snap, &[p("../segredo")]));
+    assert!(
+        !inside(&snap, &[p("notas/a.md"), p("/etc/passwd")]),
+        "one outside"
+    );
+    assert!(!inside(&snap, &[snap.join("atalho")]), "symlink out");
+    assert!(
+        !inside(&snap, &[snap.join("fora/nova.md")]),
+        "new file under a symlinked dir"
+    );
+    assert!(!inside(
+        &snap,
+        &[p("../../../../../../../../../../etc/passwd")]
+    ));
+    assert!(
+        !inside(&tmp.path().join("missing"), &[p("a.md")]),
+        "no snapshot"
+    );
 }
 
 fn opt(id: &str, kind: OptionKind) -> PermOption {

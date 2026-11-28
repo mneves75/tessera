@@ -1,5 +1,7 @@
 //! Permission decisions for agent tool calls (KTD6).
 
+use std::path::{Component, Path, PathBuf};
+
 /// The mode the user picked for the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -31,18 +33,66 @@ pub enum Decision {
     AskUser,
 }
 
-/// Decides a permission request. Reads are allowed because the OS sandbox already
-/// confines them to the snapshot; a missing kind is treated as unknown and asks.
-pub fn decide(mode: Mode, kind: Option<ToolKind>) -> Decision {
+/// Decides a permission request. `inside` says every path the tool call names lies in the
+/// snapshot; the sandbox also lets the agent read system paths and its own config (its
+/// login), so a read, search or edit is allowed unasked only when `inside` holds. A tool
+/// call that names no path is not known to be inside. A missing kind is unknown and asks.
+pub fn decide(mode: Mode, kind: Option<ToolKind>, inside: bool) -> Decision {
     match kind {
-        Some(ToolKind::Read | ToolKind::Search | ToolKind::Think) => Decision::Allow,
+        Some(ToolKind::Think) => Decision::Allow,
+        Some(ToolKind::Read | ToolKind::Search) if inside => Decision::Allow,
+        Some(ToolKind::Read | ToolKind::Search) => Decision::AskUser,
         Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move) => match mode {
             Mode::Perguntar => Decision::Deny,
-            Mode::Editar => Decision::Allow,
+            Mode::Editar if inside => Decision::Allow,
+            Mode::Editar => Decision::AskUser,
         },
         // The agent must not leave the mode the user picked.
         Some(ToolKind::SwitchMode) => Decision::Deny,
         Some(ToolKind::Execute | ToolKind::Fetch | ToolKind::Other) | None => Decision::AskUser,
+    }
+}
+
+/// Whether every one of `paths` (relative ones taken from `snapshot`) lies inside
+/// `snapshot` once `..` and symlinks are resolved. No paths is not inside.
+pub fn inside(snapshot: &Path, paths: &[PathBuf]) -> bool {
+    let Ok(root) = std::fs::canonicalize(snapshot) else {
+        return false;
+    };
+    !paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| resolve(&snapshot.join(path)).is_some_and(|p| p.starts_with(&root)))
+}
+
+/// `path` with `..` removed lexically and its deepest existing ancestor's symlinks
+/// resolved; `None` if `..` climbs past the root or nothing resolves.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    let mut lexical = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                if !lexical.pop() {
+                    return None;
+                }
+            }
+            Component::CurDir => {}
+            other => lexical.push(other),
+        }
+    }
+    let mut missing = Vec::new();
+    let mut existing = lexical.as_path();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(existing) {
+            return Some(
+                missing
+                    .iter()
+                    .rev()
+                    .fold(real, |acc: PathBuf, part| acc.join(part)),
+            );
+        }
+        missing.push(existing.file_name()?.to_owned());
+        existing = existing.parent()?;
     }
 }
 

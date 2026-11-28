@@ -94,6 +94,7 @@ project = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 project_panel = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 remote_connection = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 release_channel = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+reqwest_client = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 rope = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 session = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 settings = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
@@ -104,6 +105,7 @@ ui = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 # Zed's debug builds read assets from the nearest `.git` ancestor at run time
 # (util::dev_repo_root); `debug-embed` embeds them, as release builds do.
 util = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1", features = ["debug-embed"] }
+watch = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 workspace = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 zed_actions = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 
