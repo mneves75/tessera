@@ -59,6 +59,15 @@ ADR.
 |---|---|---|
 | `tessera/keymap:internal-commands-remap-ungated-binds-open-default-viewer-on-active-document` | shortcuts.xml is T1 (`docs/spec/01-architecture.md:191-193`), so a shared or downloaded config can bind any key to Open in Default Viewer. The keymap stays Notepad++'s; the command closes the hole. `IDM_FILE_OPEN_DEFAULT_VIEWER` classifies the active document with the same predicate as `file://` links (`links::checked_file_target`: an application, a CFG-DEV-8 launching type, a folder, an executable file or a Finder alias) and refuses those with the links' alert instead of calling `open_with_system`; an ordinary document still opens in its default app. Notepad++ hands every path to `ShellExecute` (`NppCommands.cpp:297-302`); on macOS that runs a `.command` or an app, so Tessera differs, recorded in CFG-DEV-8. | 03 |
 
+### Deferred coverage gap (not a record)
+
+Run 2's final-clean critic named one unit that no budget was left to hunt: commands that a
+shortcuts.xml remap can put on a common key and that reach outside the editor without a prompt
+(Search on Internet with a config.xml custom engine, View Current File in a browser, Print Now,
+Open in Terminal). There is no verified record, so 0.6.0 changes nothing here, and the Open in
+Default Viewer fix (wave 4) stays at that one command. The unit is the first one for audit run 3,
+which rules on whether the control belongs in the binding or in each command.
+
 ## Rules for every ticket
 
 - Work on the ticket's own branch in its own worktree, cut from `feat/v0.6.0`. Build with

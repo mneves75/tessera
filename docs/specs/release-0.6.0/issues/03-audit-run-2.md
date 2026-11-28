@@ -1,6 +1,6 @@
 # 03 — Security audit run 2 (full, deep profile)
 
-Status: open
+Status: done (2026-11-28; run status `incomplete`, see Result)
 Type: audit
 Owner: main session (parent); hunters and verifiers as fresh agents
 
@@ -44,3 +44,23 @@ Owner: main session (parent); hunters and verifiers as fresh agents
 - Both validators pass on `run-2/`.
 - `REPORT.md`, `FINDINGS-DETAIL.md` and `NEEDS-VALIDATION.md` are written.
 - Every confirmed finding has a ticket under `docs/specs/audit-0.6.0/issues/`.
+
+## Result (2026-11-28)
+
+- `validate-findings.cjs findings.json`: PASS, 32 records. `validate-coverage-ledger.cjs
+  coverage-ledger.json`: PASS, 40 units (22 candidate, 16 covered, 1 deferred, 1 out of scope).
+- `REPORT.md`, `FINDINGS-DETAIL.md` and `NEEDS-VALIDATION.md` are written in `run-2/` by
+  `gen-reports.py`, which copies every record's text from `findings.json` unchanged.
+- 0 confirmed, 31 `needs_validation`, 1 rejected. Each `needs_validation` record has a decision in
+  `../../audit-0.6.0/spec.md` and an owning ticket (01: 5, 02: 6, 03: 6, 04: 5, 05: 9).
+- Differences from this plan, each recorded in `run-metadata.json`:
+  - Codex refused every audit prompt on provider cyber policy, so hunters ran on Opus 5.5 and
+    verifiers and critics on Fable 5.2. The prompts were not reworded to pass the filter.
+  - The budget was raised twice, 70 to 90 and then to 100, each time with a written reason. All
+    100 invocations were spent.
+  - Four hunter waves ran, not two. The final-clean critic (`critic-5`, also wave 4's only critic)
+    named one gap: commands other than Open in Default Viewer that a remapped key can trigger
+    and that reach outside the editor without a prompt (Search on Internet with a custom engine,
+    View in Browser, Print Now, Open in Terminal). No budget was left to hunt it. It is a live
+    `deferred` unit, and the run is `incomplete` with reason
+    `final_clean_critic_found_work_budget_exhausted`. It is the first unit for audit run 3.
