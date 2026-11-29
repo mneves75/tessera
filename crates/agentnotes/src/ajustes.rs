@@ -283,6 +283,7 @@ impl Render for AjustesView {
 
         v_flex()
             .id("ajustes-modal")
+            .key_context("AjustesModal")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
             .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.apply_font(cx)))

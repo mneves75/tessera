@@ -400,15 +400,15 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", RenomearNota, Some("Biblioteca")),
         KeyBinding::new(desfazer, DesfazerOperacao, Some("Biblioteca")),
         KeyBinding::new(lixo, MoverParaLixo, Some("Biblioteca")),
-        KeyBinding::new("right", crate::slides::ProximoSlide, Some("SlidesModal")),
-        KeyBinding::new("space", crate::slides::ProximoSlide, Some("SlidesModal")),
-        KeyBinding::new("down", crate::slides::ProximoSlide, Some("SlidesModal")),
-        KeyBinding::new("left", crate::slides::SlideAnterior, Some("SlidesModal")),
-        KeyBinding::new("up", crate::slides::SlideAnterior, Some("SlidesModal")),
+        KeyBinding::new("right", crate::slides::ProximoSlide, Some("SlidesView")),
+        KeyBinding::new("space", crate::slides::ProximoSlide, Some("SlidesView")),
+        KeyBinding::new("down", crate::slides::ProximoSlide, Some("SlidesView")),
+        KeyBinding::new("left", crate::slides::SlideAnterior, Some("SlidesView")),
+        KeyBinding::new("up", crate::slides::SlideAnterior, Some("SlidesView")),
         KeyBinding::new(
             "n",
             crate::slides::AlternarNotasApresentador,
-            Some("SlidesModal"),
+            Some("SlidesView"),
         ),
     ]);
 }

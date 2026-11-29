@@ -1043,7 +1043,6 @@ impl Render for NotePreviewView {
                         .gap_1()
                         .rounded_sm()
                         .border_1()
-                        .border_l_2()
                         .border_color(alert_border)
                         .bg(alert_bg)
                         .child(
@@ -1065,7 +1064,7 @@ impl Render for NotePreviewView {
                     .w_full()
                     .pl_3()
                     .py_1()
-                    .border_l_2()
+                    .border_l_1()
                     .border_color(border)
                     .child(Label::new(text.clone()).color(Color::Muted))
                     .into_any_element(),

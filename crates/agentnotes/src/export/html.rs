@@ -96,7 +96,7 @@ pre code {
 blockquote {
   margin: 1em 0;
   padding: 0.2em 0 0.2em 1em;
-  border-left: 3px solid var(--quote-bar);
+  border-left: 1px solid var(--quote-bar);
   color: var(--muted);
 }
 ul, ol { margin: 0 0 1em; padding-left: 1.6em; }

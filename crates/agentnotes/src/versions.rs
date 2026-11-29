@@ -272,6 +272,7 @@ impl Render for VersionsView {
 
         v_flex()
             .id("versoes-modal")
+            .key_context("VersoesModal")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
             .w(px(460.0))
