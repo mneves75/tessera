@@ -143,7 +143,8 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Desfazer is offered after Aplicar wrote anything, until it succeeds.
+    /// Desfazer is offered after Aplicar wrote anything, until it succeeds, its bookkeeping
+    /// included.
     pub fn can_undo(&self) -> bool {
         matches!(self.outcome, Some(Outcome::Applied(_)))
             && self.undo.as_ref().is_some_and(|(undo, _)| !undo.is_empty())

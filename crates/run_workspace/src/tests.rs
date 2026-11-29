@@ -1438,6 +1438,11 @@ fn apply_keeps_a_write_it_could_not_confirm_on_disk_with_its_undo_and_baseline()
     let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
     assert_eq!(report.applied, vec![rel("a.md")], "{:?}", report.failed);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        report.unconfirmed,
+        vec![rel("a.md")],
+        "the warning names it"
+    );
     assert_eq!(read(fixture.vault(), "a.md"), "A2");
     assert_eq!(run.baseline_hash(&rel("a.md")), Some(&hash(b"A2")));
     assert!(
@@ -1458,6 +1463,7 @@ fn undo_finishes_a_put_back_it_could_not_confirm_on_disk() {
     fault::fail_next(Point::FolderSync, libc::EIO);
     let result = run.undo(&mut report.undo);
     assert!(result.is_ok(), "{result:?}");
+    assert_eq!(ok(result), vec![rel("a.md")], "the warning names it");
     assert!(report.undo.is_empty(), "nothing is left for another try");
     assert_eq!(read(fixture.vault(), "a.md"), "A");
     assert_eq!(run.baseline_hash(&rel("a.md")), Some(&hash(b"A")));
