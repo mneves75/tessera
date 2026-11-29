@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -178,9 +179,6 @@ struct Shared {
     /// The open [`Hold`], if any: since when, and the requests it pauses.
     held: Mutex<Option<(Instant, HashSet<u64>)>>,
     hold_max: Duration,
-    /// No repeat of the group kill is due: the group was empty (a kill(2) failed) or its leader
-    /// was reaped.
-    group_gone: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -240,20 +238,10 @@ impl Shared {
             if killed.is_some() {
                 return;
             }
+            let child = lock(&self.child);
             *killed = Some(why.clone());
-        }
-        {
-            // Under the lock, right after `try_wait` saw it running: a reaped pid could be reused.
-            let mut child = lock(&self.child);
-            if matches!(child.try_wait(), Ok(None)) {
-                // The whole group: a plugin's own children go with it and cannot hold its pipes.
-                if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-                    // SAFETY: kill(2) takes plain integers; the group is our unreaped child's.
-                    unsafe { libc::kill(-pid, libc::SIGKILL) };
-                }
-                if let Err(e) = child.kill() {
-                    log::debug!("plugin_rpc: kill failed: {e}");
-                }
+            if let Err(e) = child.kill() {
+                log::debug!("plugin_rpc: kill failed: {e}");
             }
         }
         drop(lock(&self.stdin).take());
@@ -262,22 +250,9 @@ impl Shared {
         }
     }
 
-    /// Kills the plugin's group again, once it has been killed, until no member is left. A child
-    /// the plugin was forking as the group was killed can miss that signal (seen: `sleep` left
-    /// running with the group's id and the plugin's output open, so the reader never saw it
-    /// close and the exit never came), so the watchdog repeats the kill each poll. Sent only
-    /// under the child lock while the leader is unreaped ([`Child::kill_group`]), so the id
-    /// still names this group; never takes `killed` while holding `child` (the f75ffca deadlock).
-    /// Returns whether kill(2) was called and succeeded.
-    fn kill_group_again(&self) -> bool {
-        if lock(&self.killed).is_none() || self.group_gone.load(Ordering::SeqCst) {
-            return false;
-        }
-        let sent = lock(&self.child).kill_group();
-        if !sent {
-            self.group_gone.store(true, Ordering::SeqCst);
-        }
-        sent
+    fn finish(&self) -> io::Result<Option<ExitStatus>> {
+        let killed = lock(&self.killed).is_some();
+        lock(&self.child).finish(killed)
     }
 }
 
@@ -350,7 +325,6 @@ impl Plugin {
             done: AtomicBool::new(false),
             held: Mutex::new(None),
             hold_max: config.hold_max,
-            group_gone: AtomicBool::new(false),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             thread::Builder::new()
@@ -501,7 +475,7 @@ impl Plugin {
         drop(lock(&self.shared.stdin).take());
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
-            if !matches!(lock(&self.shared.child).try_wait(), Ok(None)) {
+            if !matches!(self.shared.finish(), Ok(None)) {
                 return;
             }
             thread::sleep(POLL);
@@ -631,6 +605,10 @@ fn drain_stderr(mut stderr: impl Read) {
 
 fn watch(shared: &Shared) {
     while !shared.done.load(Ordering::SeqCst) {
+        // The leader may exit while a descendant still has stdout open.
+        if !matches!(shared.finish(), Ok(None)) {
+            break;
+        }
         let now = Instant::now();
         let late = {
             let held = lock(&shared.held);
@@ -649,7 +627,6 @@ fn watch(shared: &Shared) {
         if let Some(method) = late {
             shared.kill(format!("it did not answer {method} in time"));
         }
-        let _ = shared.kill_group_again();
         thread::sleep(POLL);
     }
 }
@@ -686,10 +663,7 @@ fn read_stdout(
     // Its output is closed: a plugin still running after that cannot be talked to.
     let deadline = Instant::now() + Duration::from_secs(2);
     let code = loop {
-        // Taken and dropped before `kill`, which takes the same lock (main session decision 8,
-        // 2026-11-19): matching on the guard itself held it through the arm and deadlocked.
-        let status = lock(&shared.child).try_wait();
-        match status {
+        match shared.finish() {
             Ok(Some(status)) => break status.code(),
             Ok(None) if Instant::now() >= deadline => {
                 shared.kill("it closed its output but kept running".into());

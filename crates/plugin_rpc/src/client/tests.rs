@@ -574,6 +574,31 @@ fn a_plugin_that_closes_its_output_is_killed() {
     assert!(plugin.is_done());
 }
 
+#[test]
+fn shutdown_removes_the_group_when_the_leader_exits_on_eof() {
+    let rig = rig(r#"#!/bin/sh
+sleep 5 >/dev/null &
+echo '{"jsonrpc":"2.0","id":1,"method":"getText"}'
+while read -r line; do :; done
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    calls.recv_timeout(LONG).expect("the plugin forked a child");
+    let pgid = libc::pid_t::try_from(plugin.pid()).expect("pid");
+    plugin.shutdown(Duration::from_millis(100));
+    assert_eq!(exits.recv_timeout(LONG), Ok(Exit::Ended(Some(0))));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        // SAFETY: signal zero only probes the group and does not deliver a signal.
+        if unsafe { libc::kill(-pgid, 0) } == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "plugin group {pgid} survived");
+        thread::sleep(POLL);
+    }
+}
+
 /// Coordinator review of 1fee6ad: once the leader is reaped its pid, the group's id, may name
 /// another process group, so the repeated group kill is never sent after the reap.
 #[test]
@@ -582,16 +607,7 @@ fn no_group_kill_follows_the_reap() {
     let (plugin, _, exits) = start(&rig.config);
     plugin.kill("test");
     assert!(matches!(exits.recv_timeout(LONG), Ok(Exit::Killed(_))));
-    assert!(
-        lock(&plugin.shared.child)
-            .try_wait()
-            .is_ok_and(|s| s.is_some()),
-        "the leader is reaped"
-    );
-    // The window: reaped, and no repeat has seen the group empty yet (ESRCH).
-    plugin.shared.group_gone.store(false, Ordering::SeqCst);
-    assert!(
-        !plugin.shared.kill_group_again(),
-        "a group kill was sent after the reap"
-    );
+    let child = lock(&plugin.shared.child);
+    assert!(child.is_reaped(), "the leader is reaped");
+    assert!(!child.kill_group(), "a group kill was sent after the reap");
 }

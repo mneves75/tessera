@@ -87,9 +87,10 @@ user's, so an interpreter there is refused like any outside them),
 - Environment cleared, then `PATH` (the login shell's, ADR 0012, keeping only its folders inside
   the system roots), `HOME`, `LANG`, `TESSERA_PLUGIN_DIR` (the private copy); working folder the
   private copy; its own process group, so a kill takes its children too. A child the plugin is
-  forking as the group is killed can miss the signal, so once killed the group is killed again
-  every 10 ms until it is empty (`kill_group_again`; such a child held the output open and the
-  exit never came, the `plugin_rpc` flake of 2026-11-19).
+  forking as the group is killed can miss the signal, so the host repeats the kill every 10 ms
+  until only the exited leader remains. The host also cleans up the group when the leader exits
+  on its own. It observes the leader's exit with `waitid(WNOWAIT)` and reaps it only after the
+  group drains, keeping the process group ID reserved in the meantime.
 - A plugin that closes its stdout but keeps running is killed two seconds later.
 - Stderr is drained and only its byte count is logged. Debug logs for malformed protocol records
   and rejected shortcut keys omit the submitted text.

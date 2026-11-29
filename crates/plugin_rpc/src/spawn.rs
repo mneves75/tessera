@@ -20,7 +20,7 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-/// A spawned process, reaped by [`Child::try_wait`].
+/// A spawned process and the identity of its process group, held until the leader is reaped.
 #[derive(Debug)]
 pub(crate) struct Child {
     pid: libc::pid_t,
@@ -32,11 +32,67 @@ impl Child {
         self.pid.unsigned_abs()
     }
 
-    /// Its exit status once it has exited; it is reaped then, and the status kept.
-    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+    pub(crate) fn is_reaped(&self) -> bool {
+        self.status.is_some()
+    }
+
+    /// Reaps the leader only after its group has no other members. A member forked during
+    /// SIGKILL may miss it, so callers poll until this returns the exit status.
+    pub(crate) fn finish(&mut self, killed: bool) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = self.status {
             return Ok(Some(status));
         }
+        let exited = self.has_exited()?;
+        if exited || killed {
+            self.kill_group();
+        }
+        if !exited || !self.only_leader_remains() {
+            return Ok(None);
+        }
+        self.reap()
+    }
+
+    fn has_exited(&self) -> io::Result<bool> {
+        // SAFETY: a zeroed siginfo_t is valid and gives si_pid == 0 before waitid fills it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        loop {
+            // SAFETY: info is writable and the pid belongs to our unreaped child.
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.id(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if result == 0 {
+                // SAFETY: si_pid is available for the child status returned by waitid.
+                return Ok(unsafe { info.si_pid() } != 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    fn only_leader_remains(&self) -> bool {
+        const PROC_PGRP_ONLY: u32 = 2; // macOS <sys/proc_info.h>
+        let mut members = [0 as libc::pid_t; 2];
+        // SAFETY: members is writable for the supplied byte count. proc_listpids takes its
+        // snapshot under the kernel's process-list lock and includes zombies.
+        let bytes = unsafe {
+            libc::proc_listpids(
+                PROC_PGRP_ONLY,
+                self.id(),
+                members.as_mut_ptr().cast(),
+                size_of_val(&members) as c_int,
+            )
+        };
+        bytes as usize == size_of::<libc::pid_t>() && members[0] == self.pid
+    }
+
+    fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
         let mut status: c_int = 0;
         loop {
             // SAFETY: waitpid on our own unreaped child with a valid status pointer.
@@ -62,17 +118,21 @@ impl Child {
     /// pid, which another process or group may take once it is reaped (the reap is recorded in
     /// `status`, under the caller's lock on this child). Returns whether kill(2) succeeded;
     /// `false` also when the group has no member left (ESRCH).
-    pub(crate) fn kill_group(&mut self) -> bool {
-        if self.status.is_some() {
+    pub(crate) fn kill_group(&self) -> bool {
+        if self.is_reaped() {
             return false;
         }
         // SAFETY: kill(2) takes plain integers; the group is our unreaped child's.
         unsafe { libc::kill(-self.pid, libc::SIGKILL) == 0 }
     }
 
-    /// SIGKILL, unless it was already reaped (its pid could be another process's by now).
-    pub(crate) fn kill(&mut self) -> io::Result<()> {
-        if self.status.is_some() {
+    /// Starts group teardown, falling back to the leader if the group signal fails.
+    pub(crate) fn kill(&self) -> io::Result<()> {
+        if self.is_reaped() {
+            return Ok(());
+        }
+        let exited = self.has_exited()?;
+        if self.kill_group() || exited {
             return Ok(());
         }
         // SAFETY: kill(2) takes plain integers; the pid is our unreaped child's.
