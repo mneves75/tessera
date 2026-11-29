@@ -110,9 +110,17 @@ perf_probe_off() {
 		print "no release binary at $binary"
 		return 1
 	fi
-	# No -q: grep reads every line, so strings never dies of SIGPIPE and the pipe's status is grep's.
+	# No -q: grep reads every line, so strings never dies of SIGPIPE. Capture pipestatus from the
+	# pipeline so a strings read failure never masquerades as "no match".
+	local -a statuses
 	if strings -a "$binary" | grep -F -e TESSERA_PERF_SCRIPT -e TESSERA_PERF_INJECT_US >/dev/null; then
 		print "$binary contains the perf probe"
+		return 1
+	else
+		statuses=("${pipestatus[@]}")
+	fi
+	if (( statuses[1] != 0 || statuses[2] != 1 )); then
+		print "perf-probe scan failed (strings=${statuses[1]}, grep=${statuses[2]})"
 		return 1
 	fi
 	print "the release binary has no perf probe"

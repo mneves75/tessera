@@ -77,7 +77,7 @@ enum Goto {
 }
 
 /// Starts the probe when `TESSERA_PERF_SCRIPT` names a script; does nothing otherwise.
-pub(crate) fn start(cx: &mut App) {
+pub(crate) fn start(started: Instant, cx: &mut App) {
     let Some(script) = std::env::var_os("TESSERA_PERF_SCRIPT").map(PathBuf::from) else {
         return;
     };
@@ -85,7 +85,6 @@ pub(crate) fn start(cx: &mut App) {
         eprintln!("perf probe: TESSERA_PERF_SCRIPT is set without TESSERA_PERF_OUT");
         std::process::exit(2);
     };
-    let started = Instant::now();
     cx.spawn(async move |cx| {
         let report = match run(&script, started, cx).await {
             Ok(report) => report,
@@ -103,10 +102,11 @@ pub(crate) fn start(cx: &mut App) {
 }
 
 /// The busy wait at the start of each `BufferEdited` the highlighter handles, from
-/// `TESSERA_PERF_INJECT_US`: the harness's proof that it sees a slower keystroke.
+/// `TESSERA_PERF_INJECT_US`: active only during a scripted probe run (`TESSERA_PERF_SCRIPT` set).
 pub(crate) fn inject_delay() {
     static DELAY: OnceLock<Option<Duration>> = OnceLock::new();
     let delay = DELAY.get_or_init(|| {
+        std::env::var_os("TESSERA_PERF_SCRIPT")?;
         std::env::var("TESSERA_PERF_INJECT_US")
             .ok()
             .and_then(|us| us.parse().ok())
@@ -248,6 +248,7 @@ async fn run_step(
     if let Some(mut events) = events {
         let count = events.dispatch.len().max(1) as f64;
         record["count"] = json!(events.dispatch.len());
+        record["no_frame_count"] = json!(events.no_frame_count);
         record["dispatch_us"] = spread_us(&mut events.dispatch);
         record["to_frame_us"] = spread_us(&mut events.to_frame);
         record["instructions_m_per_event"] =
@@ -317,8 +318,10 @@ fn move_caret(editor: &Entity<Editor>, goto: Goto, window: &mut Window, cx: &mut
 struct Events {
     /// Each `dispatch_*` call with the effects it flushed: every subscriber's synchronous work.
     dispatch: Vec<Duration>,
-    /// From just before each dispatch until its frame was presented.
+    /// From just before each dispatch until a frame was actually drawn and presented.
     to_frame: Vec<Duration>,
+    /// Events whose next-frame callback ran without GPUI recording a new drawn frame.
+    no_frame_count: usize,
 }
 
 /// Sends `count` events closed loop: each after the previous one's frame was presented.
@@ -331,12 +334,17 @@ async fn closed_loop(
     let mut events = Events {
         dispatch: Vec::with_capacity(count),
         to_frame: Vec::with_capacity(count),
+        no_frame_count: 0,
     };
     for i in 0..count {
         let (presented_tx, presented) = oneshot::channel();
         let sent = Instant::now();
         // The update flushes its effects before it returns, so subscribers run inside it.
-        window.update(cx, |_, window, cx| {
+        let draws_before = window.update(cx, |_, window, cx| {
+            let before = window
+                .frame_duration_snapshot()
+                .draw_duration_histogram
+                .len();
             send(i, window, cx);
             // Next-frame callbacks run inside the frame request, before that frame's draw and
             // present (`window.rs` `on_request_frame`); a task spawned there first runs after it.
@@ -344,12 +352,23 @@ async fn closed_loop(
                 cx.spawn(async move |_| presented_tx.send(Instant::now()).ok())
                     .detach();
             });
+            before
         })?;
         events.dispatch.push(sent.elapsed());
         let presented = presented.await?;
-        events
-            .to_frame
-            .push(presented.saturating_duration_since(sent));
+        let draws_after = window.update(cx, |_, window, _| {
+            window
+                .frame_duration_snapshot()
+                .draw_duration_histogram
+                .len()
+        })?;
+        if draws_after > draws_before {
+            events
+                .to_frame
+                .push(presented.saturating_duration_since(sent));
+        } else {
+            events.no_frame_count += 1;
+        }
     }
     Ok(events)
 }

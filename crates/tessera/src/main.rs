@@ -376,7 +376,7 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
         #[cfg(feature = "perf-probe")]
-        perf_probe::start(cx);
+        perf_probe::start(started, cx);
         if !commands::launch_flags::hidden(cx) {
             cx.activate(true);
         }

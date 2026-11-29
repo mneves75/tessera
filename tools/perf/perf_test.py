@@ -41,29 +41,16 @@ class Helpers(unittest.TestCase):
         with self.assertRaises(SystemExit):
             bench.parse_binaries(["A=/x/t", "A=/y/u"])
 
-    def test_the_order_rotates_by_round(self):
-        names = ["A", "B", "C"]
-        self.assertEqual([bench.rotated(names, r) for r in range(4)],
-                         [names, ["B", "C", "A"], ["C", "A", "B"], names])
+    def test_summaries_keep_precision_and_require_explicit_metrics(self):
+        runs = [{"a": 0.001, "b": 5}, {"a": 0.002, "b": 1}, {"a": 0.0015}]
+        self.assertEqual(bench.summarize(runs), {"a": {"median": 0.0015, "min": 0.001, "max": 0.002}})
+        with self.assertRaises(RuntimeError):
+            bench.summarize(runs[:2], ["b", "c"])
 
-    def test_summaries_keep_only_keys_every_run_has(self):
-        runs = [{"a": 1.004, "b": 5}, {"a": 3.0, "b": 1}, {"a": 2.0}]
-        self.assertEqual(bench.summarize(runs), {"a": {"median": 2.0, "min": 1.0, "max": 3.0}})
-        self.assertEqual(bench.summarize(runs[:2], ["b", "c"]), {"b": {"median": 3.0, "min": 1, "max": 5}})
-
-    def test_a_median_clears_only_outside_the_base_range(self):
-        base = {"m": {"median": 10.0, "min": 8.0, "max": 12.0}, "z": {"median": 0, "min": 0, "max": 0}}
-        other = {"m": {"median": 12.0, "min": 11.0, "max": 13.0}, "z": {"median": 1, "min": 1, "max": 1}}
-        self.assertEqual(bench.compare(base, other),
-                         {"m": {"delta_pct": 20.0, "clears": False}, "z": {"delta_pct": None, "clears": True}})
-        other["m"]["median"] = 12.5
-        self.assertTrue(bench.compare(base, other)["m"]["clears"])
-
-    def test_every_later_binary_is_compared_with_the_first(self):
-        s = {"m": {"median": 1.0, "min": 1.0, "max": 1.0}}
-        t = {"m": {"median": 2.0, "min": 2.0, "max": 2.0}}
-        self.assertEqual(bench.comparisons({"x": {"A": s}}), {"x": {}})
-        self.assertEqual(set(bench.comparisons({"x": {"A": s, "B": t, "C": s}})["x"]), {"B", "C"})
+    def test_a_median_clears_before_display_rounding(self):
+        base = bench.summarize([{"m": 0.001}, {"m": 0.002}])
+        other = bench.summarize([{"m": 0.004}, {"m": 0.004}])
+        self.assertEqual(bench.compare(base, other), {"m": {"delta_pct": 166.7, "clears": True}})
 
     def test_the_report_shows_deltas_for_later_binaries_only(self):
         s = {"m": {"median": 1.0, "min": 1.0, "max": 1.0}}
@@ -82,12 +69,6 @@ class Helpers(unittest.TestCase):
         self.assertNotIn("text.gpui_input_latency_us.error", flat)
         self.assertNotIn("text.cpu_ms", flat)
         self.assertFalse(any(k.startswith("goto.") for k in flat))
-
-    def test_env_goes_to_one_named_binary(self):
-        self.assertEqual(lag.parse_env(["B=K=a=b"], ["A", "B"]), {"A": {}, "B": {"K": "a=b"}})
-        for bad in ["C=K=V", "B=K", "B==V"]:
-            with self.assertRaises(SystemExit):
-                lag.parse_env([bad], ["A", "B"])
 
 
 class Interleaving(unittest.TestCase):

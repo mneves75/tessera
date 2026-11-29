@@ -13,6 +13,7 @@ first's range. Run on a quiet machine: no build or test may run alongside.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -76,10 +77,13 @@ def rotated(names: list[str], round_index: int) -> list[str]:
 
 
 def compile_probe(cache: Path) -> Path:
-    exe = cache / "probe"
     src = HERE / "probe.swift"
-    if not exe.exists() or exe.stat().st_mtime < src.stat().st_mtime:
-        subprocess.run(["swiftc", "-O", "-o", str(exe), str(src)], check=True)
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()[:12]
+    exe = cache / f"probe-{digest}"
+    if not exe.exists():
+        tmp = cache / f".probe-{digest}.{os.getpid()}"
+        subprocess.run(["swiftc", "-O", "-o", str(tmp), str(src)], check=True)
+        os.replace(tmp, exe)
     return exe
 
 
@@ -93,11 +97,18 @@ def run_once(probe: Path, binary: str, data: Path, idle: float, files: list[str]
 
 
 def summarize(runs: list[dict], metrics: list[str] | None = None) -> dict:
-    """Median, min and max of each metric over the runs (every key of the first run by default)."""
-    keys = metrics if metrics is not None else sorted(runs[0])
-    return {m: {"median": round(statistics.median(r[m] for r in runs), 2),
-                "min": round(min(r[m] for r in runs), 2),
-                "max": round(max(r[m] for r in runs), 2)} for m in keys if all(m in r for r in runs)}
+    """Median, min and max of each metric over the runs (every key of the first run by default).
+    Keeps full precision so comparisons never lose small differences to rounding."""
+    if metrics is not None:
+        missing = [m for m in metrics if any(m not in r for r in runs)]
+        if missing:
+            raise RuntimeError(f"probe report missing required metrics: {', '.join(missing)}")
+        keys = metrics
+    else:
+        keys = sorted(runs[0])
+    return {m: {"median": statistics.median(r[m] for r in runs),
+                "min": min(r[m] for r in runs),
+                "max": max(r[m] for r in runs)} for m in keys if all(m in r for r in runs)}
 
 
 def compare(base: dict, other: dict) -> dict:
@@ -133,7 +144,7 @@ def print_report(summaries: dict[str, dict], compared: dict) -> None:
                 v = by_binary[n].get(m)
                 if v is None:
                     continue
-                cell = f"{n} {v['median']} [{v['min']}-{v['max']}]"
+                cell = f"{n} {round(v['median'], 2)} [{round(v['min'], 2)}-{round(v['max'], 2)}]"
                 c = compared.get(scenario, {}).get(n, {}).get(m)
                 if c is not None:
                     delta = "n/a" if c["delta_pct"] is None else f"{c['delta_pct']:+}%"
