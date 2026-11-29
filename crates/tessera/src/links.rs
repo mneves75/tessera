@@ -143,8 +143,6 @@ fn double_click(
     // is asked about under Tessera's own title, the link shown in printable ASCII.
     if url::opens_on_click(&link) {
         cx.open_url(&link);
-    } else if let Err(what) = checked_file_target(&link) {
-        show_refusal(&link, what, window, cx);
     } else {
         let shown = shown(&link);
         let mut detail = shown.text;
@@ -163,28 +161,40 @@ fn double_click(
         if shown.shortened {
             detail.push_str("\n\nThis link was shortened.");
         }
-        let answer = window.prompt(
-            PromptLevel::Info,
-            "Open this link?",
-            Some(&detail),
-            &["Open", "Cancel"],
-            cx,
-        );
+        // The file system is asked off the UI thread, before the question and again after Open,
+        // so a volume that does not answer leaves the editor responsive.
         let executor = cx.background_executor().clone();
+        let check = move |link: &str| {
+            let link = link.to_owned();
+            executor.spawn(async move { checked_file_target(&link) })
+        };
         cx.spawn_in(window, async move |_, cx| {
+            if is_file_link(&link)
+                && let Err(what) = check(&link).await
+            {
+                let _ = cx.update(|window, cx| show_refusal(&link, what, window, cx));
+                return;
+            }
+            let Ok(answer) = cx.update(|window, cx| {
+                window.prompt(
+                    PromptLevel::Info,
+                    "Open this link?",
+                    Some(&detail),
+                    &["Open", "Cancel"],
+                    cx,
+                )
+            }) else {
+                return;
+            };
             if answer.await != Ok(0) {
                 return;
             }
             let checked = if is_file_link(&link) {
-                let candidate = link.clone();
-                executor
-                    .spawn(async move {
-                        checked_file_target(&candidate)?
-                            .and_then(|path| ::url::Url::from_file_path(path).ok())
-                            .map(String::from)
-                            .ok_or("a file whose location could not be verified")
-                    })
-                    .await
+                check(&link).await.and_then(|path| {
+                    path.and_then(|path| ::url::Url::from_file_path(path).ok())
+                        .map(String::from)
+                        .ok_or(UNVERIFIED)
+                })
             } else {
                 Ok(link.clone())
             };
@@ -329,7 +339,8 @@ const LAUNCHING: &[&str] = &[
 /// What a `file://` link (or Open in Default Viewer) leads to when Tessera refuses it, after
 /// resolving symbolic links: a folder, an application bundle, a file of a [`LAUNCHING`] type (the
 /// path or a folder above it ends with one, in any case), a Finder alias (`NSURLIsAliasFileKey`)
-/// or an executable file. A path that cannot be resolved is not refused here; `double_click` asks
+/// or an executable file; a file whose alias lookup fails is refused as one that could not be
+/// verified. A path that cannot be resolved is not refused here; `double_click` asks
 /// about it and re-checks, and Open in Default Viewer refuses it.
 pub(crate) fn checked_file_path(path: &std::path::Path) -> Result<Option<PathBuf>, &'static str> {
     let Some((real, metadata)) = path.canonicalize().ok().and_then(|real| {
@@ -352,14 +363,22 @@ pub(crate) fn checked_file_path(path: &std::path::Path) -> Result<Option<PathBuf
         Err("a file macOS runs or follows when it is opened")
     } else if metadata.is_dir() {
         Err("a folder")
-    } else if is_finder_alias(&real) {
-        Err("a Finder alias")
-    } else if metadata.permissions().mode() & 0o111 != 0 || effective_executable(&real) {
-        Err("a program")
     } else {
-        Ok(Some(real))
+        match is_finder_alias(&real) {
+            Some(true) => Err("a Finder alias"),
+            None => Err(UNVERIFIED),
+            Some(false)
+                if metadata.permissions().mode() & 0o111 != 0 || effective_executable(&real) =>
+            {
+                Err("a program")
+            }
+            Some(false) => Ok(Some(real)),
+        }
     }
 }
+
+/// What a refused path is called when its file cannot be checked.
+pub(crate) const UNVERIFIED: &str = "a file whose location could not be verified";
 
 fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
     if !is_file_link(link) {
@@ -374,16 +393,15 @@ fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
     checked_file_path(&path)
 }
 
-/// Whether `path` (already canonicalized so symlinks are resolved) is a Finder alias file.
-fn is_finder_alias(path: &std::path::Path) -> bool {
+/// Whether `path` (already canonicalized so symlinks are resolved) is a Finder alias file;
+/// `None` when Foundation cannot say.
+fn is_finder_alias(path: &std::path::Path) -> Option<bool> {
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
     use objc2_foundation::NSURLIsAliasFileKey;
     use std::os::unix::ffi::OsStrExt as _;
-    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return true;
-    };
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `c_path` is a valid NUL-terminated path; `NSURL` selectors match Foundation's
     // declared signatures and outlive the call within the autorelease pool.
     autoreleasepool(|_| unsafe {
@@ -402,10 +420,10 @@ fn is_finder_alias(path: &std::path::Path) -> bool {
             error: &mut error
         ];
         if !ok.as_bool() || value.is_null() {
-            return true;
+            return None;
         }
         let is_alias: Bool = msg_send![value, boolValue];
-        is_alias.as_bool()
+        Some(is_alias.as_bool())
     })
 }
 
@@ -1039,6 +1057,40 @@ mod tests {
         opened.cx.run_until_parked();
         assert_eq!(
             opened.cx.pending_prompt().expect("refusal after prompt").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+    }
+
+    /// Audit 0.6.0 review: a file link's path is checked off the UI thread before the question;
+    /// the click returns with nothing shown, and the refusal follows once the check is back.
+    #[gpui::test]
+    async fn a_file_link_is_checked_off_the_ui_thread(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        let command_url = ::url::Url::from_file_path(&command).expect("file URL");
+        let mut opened = line_document(command_url.as_str(), "2", cx).await;
+        let editor = opened.editor.clone();
+        opened.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(super::double_click(
+                    editor,
+                    editor::MultiBufferOffset(1),
+                    window,
+                    cx
+                ));
+            })
+        });
+        assert!(
+            !opened.cx.has_pending_prompt(),
+            "the link's path was checked on the UI thread"
+        );
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal").0,
             "Tessera does not open this link."
         );
         assert_eq!(opened.cx.opened_url(), None);

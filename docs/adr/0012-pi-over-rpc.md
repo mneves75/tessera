@@ -20,10 +20,11 @@ Tessera's own environment stays as launched. pi gets that `PATH`, then the proce
 usual install folders (`~/.bun/bin`, `~/.local/bin`, `~/.npm-global/bin`, `~/.volta/bin`,
 `/opt/homebrew/bin`, `/usr/local/bin`). The shell gets 10 s; past that, pi starts without it and
 the shell is left to finish on its own. Stop during that wait ends the request before pi starts.
-Once pi runs, Stop sends `abort`; a pi still running 3 s later is shut down and the request ends
-(`ai_panel::STOP_GRACE`). A pi that can no longer take a request is let go with its events, so its
-late exit cannot end the next request's start (2026-11-29, audit 0.6.0 ticket 03; tests
-`stop_shuts_down_a_pi_that_does_not_settle`, `a_failed_pi_late_exit_leaves_the_next_start_alone`).
+Once pi runs, Stop sends `abort`; a pi still running 3 s after the request's first Stop is shut
+down and the request ends (`ai_panel::STOP_GRACE`); a later Stop keeps that deadline. A pi that can
+no longer take a request is let go with its events, so its late exit cannot end the next request's
+start (2026-11-29, audit 0.6.0 ticket 03; tests `stop_shuts_down_a_pi_that_does_not_settle`,
+`a_second_stop_keeps_the_first_deadline`, `a_failed_pi_late_exit_leaves_the_next_start_alone`).
 Started from a terminal, the process `PATH` already is the shell's and no shell runs.
 
 The child always gets these flags:

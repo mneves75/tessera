@@ -1801,6 +1801,20 @@ mod tests {
             .expect("the panel is registered");
         let inner = panel.read_with(cx, |p, _| p.inner().clone());
         let project = workspace.read_with(cx, |w, _| w.project().clone());
+        // The app registers Zed's Markdown (`languages::init` in `main`), and Zed offers its
+        // Markdown preview only for a file it knows as Markdown; the test's registry starts empty.
+        let markdown = std::sync::Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "Markdown".into(),
+                matcher: std::sync::Arc::new(language::LanguageMatcher {
+                    path_suffixes: vec!["md".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        ));
+        project.read_with(cx, |project, _| project.languages().add(markdown));
         for (path, forbidden) in [
             (&md, "MENU_ITEM-Open Markdown Preview"),
             (&svg, "MENU_ITEM-Open SVG Preview"),

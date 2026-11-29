@@ -109,21 +109,28 @@ fn open_default_viewer_with(
     workspace: &Workspace,
     window: &mut Window,
     cx: &mut gpui::App,
-    open: impl FnOnce(&std::path::Path, &mut gpui::App),
+    open: impl FnOnce(&std::path::Path, &mut gpui::App) + 'static,
 ) {
     let Some(path) = default_viewer_target(workspace, cx) else {
         return;
     };
-    match crate::links::checked_file_path(&path) {
-        Ok(Some(real)) => open(&real, cx),
-        Ok(None) => crate::links::show_refusal_path(
-            &path,
-            "a file whose location could not be verified",
-            window,
-            cx,
-        ),
-        Err(what) => crate::links::show_refusal_path(&path, what, window, cx),
-    }
+    // The path is classified off the UI thread: a volume that does not answer leaves it free.
+    let checked = cx.background_spawn({
+        let path = path.clone();
+        async move { crate::links::checked_file_path(&path) }
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let checked = checked.await;
+            let _ = cx.update(|window, cx| match checked {
+                Ok(Some(real)) => open(&real, cx),
+                Ok(None) => {
+                    crate::links::show_refusal_path(&path, crate::links::UNVERIFIED, window, cx)
+                }
+                Err(what) => crate::links::show_refusal_path(&path, what, window, cx),
+            });
+        })
+        .detach();
 }
 
 /// NppCommands.cpp:362 (`fileReload`, NppIO.cpp:2427; `doReload`, NppIO.cpp:588): a document with
@@ -1276,7 +1283,20 @@ pub(crate) mod tests {
         let workspace = window
             .read_with(cx, |multi, _| multi.workspace().clone())
             .expect("window");
-        run(cx, window, &workspace, "IDM_FILE_OPEN_DEFAULT_VIEWER");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::commands::run("IDM_FILE_OPEN_DEFAULT_VIEWER", workspace, window, cx)
+                        .expect("performed")
+                        .detach();
+                })
+            })
+            .expect("window");
+        assert!(
+            !cx.has_pending_prompt(),
+            "the path was classified on the UI thread"
+        );
+        cx.run_until_parked();
         let (title, detail) = cx.pending_prompt().expect("links refusal");
         assert_eq!(title, "Tessera does not open this link.");
         assert!(detail.contains("macOS runs or follows"), "{detail}");
@@ -1370,19 +1390,25 @@ pub(crate) mod tests {
 
         // Tab 2: plain .txt -> opens in default viewer without prompt.
         activate(cx, 2);
-        let mut opened = Vec::new();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         window
             .update(cx, |multi, window, cx| {
                 let ws = multi.workspace().clone();
+                let opened = opened.clone();
                 ws.update(cx, |workspace, cx| {
-                    super::open_default_viewer_with(workspace, window, cx, |path, _| {
-                        opened.push(path.to_path_buf());
+                    super::open_default_viewer_with(workspace, window, cx, move |path, _| {
+                        opened.borrow_mut().push(path.to_path_buf());
                     });
                 });
             })
             .expect("open plain");
+        assert!(
+            opened.borrow().is_empty(),
+            "the path was classified on the UI thread"
+        );
+        cx.run_until_parked();
         assert!(!cx.has_pending_prompt());
-        assert_eq!(opened, vec![plain]);
+        assert_eq!(*opened.borrow(), vec![plain]);
     }
 
     /// NppIO.cpp:588: with unsaved edits Reload asks, and only Yes discards them.

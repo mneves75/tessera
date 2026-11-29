@@ -418,6 +418,9 @@ impl AiPanel {
                 }
             }
         }
+        if !self.running {
+            self.stopping = None;
+        }
         cx.notify();
     }
 
@@ -495,13 +498,17 @@ impl AiPanel {
         }
     }
 
-    /// Asks pi to abort the run; a pi still running after [`STOP_GRACE`] is shut down, so the
-    /// request ends and Send shows again. A new request cancels that deadline.
+    /// Asks pi to abort the run; a pi still running [`STOP_GRACE`] after the request's first
+    /// Stop is shut down, so the request ends and Send shows again. A later Stop keeps that
+    /// deadline; the request's end or a new request cancels it.
     fn stop(&mut self, cx: &mut Context<Self>) {
         match &self.client {
             Some(client) => {
                 if let Err(error) = client.abort() {
                     log::debug!("pi abort: {error}");
+                }
+                if self.stopping.is_some() {
+                    return;
                 }
                 let grace = cx.background_executor().timer(STOP_GRACE);
                 self.stopping = Some(cx.spawn(async move |panel, cx| {
@@ -823,13 +830,18 @@ impl Render for AiPanel {
                         .id("ai-answer")
                         .flex_1()
                         .overflow_y_scroll()
+                        .debug_selector(|| format!("AI-ANSWER {shown_answer}"))
                         .child(shown_answer),
                 )
                 .when(answer_hidden, |this| {
                     this.child(
-                        Label::new("This answer contains hidden characters, shown as <U+XXXX>.")
+                        div().debug_selector(|| "AI-ANSWER-HIDDEN".into()).child(
+                            Label::new(
+                                "This answer contains hidden characters, shown as <U+XXXX>.",
+                            )
                             .size(LabelSize::Small)
                             .color(Color::Warning),
+                        ),
                     )
                 })
             })
@@ -987,9 +999,6 @@ mod tests {
             })
             .expect("window");
         let answer = "abc\u{202E}def\u{3164}\u{2800}\u{034F}\u{00A0}";
-        let (shown, hidden) = proposal_snippet(answer, usize::MAX);
-        assert!(hidden);
-        assert_eq!(shown, "abc<U+202E>def<U+3164><U+2800><U+034F><U+00A0>");
         window
             .update(cx, |multi, window, cx| {
                 let editor = multi
@@ -1009,6 +1018,26 @@ mod tests {
             })
             .expect("window");
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), answer);
+
+        // What the panel draws: the answer encoded, and the warning under it.
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().downgrade())
+            .expect("window");
+        let (shown, cx) = cx.add_window_view(|window, cx| AiPanel::new(workspace, window, cx));
+        shown.update(cx, |panel, cx| {
+            panel.on_event(pi_rpc::Event::TextDelta(answer.into()), cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("AI-ANSWER abc<U+202E>def<U+3164><U+2800><U+034F><U+00A0>")
+                .is_some(),
+            "the panel shows the answer with its hidden characters encoded"
+        );
+        assert!(
+            cx.debug_bounds("AI-ANSWER-HIDDEN").is_some(),
+            "the panel warns about hidden characters"
+        );
     }
 
     #[test]
@@ -1195,6 +1224,37 @@ mod tests {
             assert!(panel.client.is_none(), "pi is shut down");
             let status = panel.status.clone().unwrap_or_default();
             assert!(status.contains("did not stop"), "{status:?}");
+        });
+    }
+
+    /// Audit 0.6.0 review: a second Stop (the button again, or a refused tool) keeps the first
+    /// deadline, so repeated Stops cannot put the shutdown off.
+    #[gpui::test]
+    async fn a_second_stop_keeps_the_first_deadline(cx: &mut gpui::TestAppContext) {
+        let (_folder, _, window, _) = crate::tests::one_document("doc.txt", b"text\n", cx).await;
+        let panel = window
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().downgrade();
+                cx.new(|cx| AiPanel::new(workspace, window, cx))
+            })
+            .expect("window");
+        let rig = tempfile::tempdir().expect("temporary folder");
+        let rig = rig.path().canonicalize().expect("real");
+        let config = stand_in_pi(&rig, "exec sleep 30\n");
+        panel.update(cx, |panel, cx| {
+            panel.client = Some(panel.spawn_pi(config, cx).expect("spawn"));
+            panel.running = true;
+            panel.stop(cx);
+        });
+        cx.executor().advance_clock(STOP_GRACE * 2 / 3);
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.stop(cx));
+        cx.executor()
+            .advance_clock(STOP_GRACE / 3 + std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.running, "the second Stop put the deadline off");
+            assert!(panel.client.is_none(), "pi is shut down");
         });
     }
 

@@ -1216,19 +1216,20 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   parsed." When something was encoded, a line says the link contains hidden characters. The refusal
   below shows the link the same way. A `file://` link whose target, after resolving symbolic links,
   is a folder, lies in a `.app` bundle, has an execute bit or effective execute permission
-  (`access(X_OK)`), is a Finder alias (`NSURLIsAliasFileKey`, read through the resolved path), or
+  (`access(X_OK)`), is a Finder alias (`NSURLIsAliasFileKey`, read through the resolved path; a
+  lookup that fails refuses it as a file whose location could not be verified), or
   is (or lies in) a file of a type macOS launches or follows when it is opened is refused with a
   message and never opened (`links::checked_file_target` / `links::checked_file_path`), both
   before the question and after confirmation. Those types are `.command`, `.tool`, `.terminal`,
   `.webloc`, `.inetloc`, `.fileloc`, `.app`, `.pkg`, `.mpkg`, `.scpt`, `.scptd`, `.applescript`,
   `.workflow`, `.action`, `.prefPane` and `.jar`, matched in any case on the resolved path. A
   `file://` path that cannot be resolved at double-click time is asked about and then refused
-  after confirmation if it still cannot be verified. The check reads the file's metadata on the UI
-  thread when the link is double clicked. After Open, Tessera checks again off the UI thread and
-  opens only the verified canonical file URL. File › Open in Default Viewer
-  (`IDM_FILE_OPEN_DEFAULT_VIEWER`) classifies the active document with `links::checked_file_path`
-  and refuses those targets (and unverifiable paths) with the links' alert instead of calling
-  `open_with_system`; an ordinary document still opens in its default app.
+  after confirmation if it still cannot be verified. Both checks run off the UI thread: the
+  question waits for the first, and after Open Tessera opens only the verified canonical file URL.
+  File › Open in Default Viewer (`IDM_FILE_OPEN_DEFAULT_VIEWER`) classifies the active document
+  with `links::checked_file_path`, also off the UI thread, and refuses those targets (and
+  unverifiable paths) with the links' alert instead of calling `open_with_system`; an ordinary
+  document still opens in its default app.
 - Deviations: the hover style (`INDIC_EXPLORERLINK`, or `INDIC_FULLBOX` for 3 and 4, `:3704`) is
   not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the UNC network-path warning (`:399-424`) has no macOS counterpart.
 - Tests: `a_link_notepad_plus_plus_rejects_opens_on_no_click`, `a_double_click_opens_an_accepted_link`,
