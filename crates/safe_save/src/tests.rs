@@ -2107,6 +2107,115 @@ fn k7_3g_a_sync_that_fails_refuses_the_save_and_keeps_the_original() {
     assert_eq!(entries(directory.path()), ["doc.txt"]);
 }
 
+/// The staged file is fsynced again once the original's group, mode, extended attributes and
+/// flags are on it, before it is published; and once it is in place its folder is fsynced, before
+/// the save reports success. Without both a crash after success could lose the metadata or the
+/// new entry.
+#[test]
+fn a_save_syncs_the_staged_metadata_before_the_swap_and_the_folder_after_it() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let binding = load(&document);
+    let mut steps = Vec::new();
+
+    save_hooked(&document, "new\n", &binding, &mut |step| {
+        steps.push(step);
+        Ok(())
+    })
+    .expect("the save succeeds");
+
+    let at = |wanted: Step| steps.iter().position(|step| *step == wanted);
+    let order = [
+        Step::Syncing,
+        Step::Staged,
+        Step::MetadataSyncing,
+        Step::Swap,
+        Step::FolderSyncing,
+        Step::Written,
+    ]
+    .map(|step| (step, at(step)));
+    assert!(
+        order.iter().all(|(_, position)| position.is_some())
+            && order.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "every sync happens, in this order: {order:?} in {steps:?}"
+    );
+    assert_eq!(read(&document), "new\n");
+}
+
+/// A failing `fsync` after the metadata is copied (an errno at `MetadataSyncing`) refuses the save
+/// before anything is published.
+#[test]
+fn a_metadata_sync_that_fails_refuses_the_save_and_keeps_the_original() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let binding = load(&document);
+
+    let result = save_hooked(&document, "new\n", &binding, &mut |step| {
+        if step == Step::MetadataSyncing {
+            Err(libc::EIO)
+        } else {
+            Ok(())
+        }
+    });
+
+    assert_eq!(result, Err(write_failed(&document, libc::EIO)));
+    assert_eq!(read(&document), "old\n");
+    assert_eq!(entries(directory.path()), ["doc.txt"]);
+}
+
+/// A failing `fsync` of the folder after the rename (an errno at `FolderSyncing`) is
+/// `NotDurable`, never a failed write: the new bytes are in place, through the swap, the exclusive
+/// rename of a new file and the plain rename of a volume without the swap. A file system that
+/// cannot sync a directory (EINVAL) has nothing more to do, and the save succeeds.
+#[test]
+fn a_folder_sync_that_fails_after_publication_is_not_durable_not_a_failed_write() {
+    for (case, swap) in [
+        ("swap", None),
+        ("new file", None),
+        ("no swap", Some(libc::ENOTSUP)),
+    ] {
+        for (code, expected) in [(libc::EIO, true), (libc::EINVAL, false)] {
+            let directory = temp();
+            let document = directory.path().join("doc.txt");
+            let binding = if case == "new file" {
+                FileBinding::destination(&document).expect("the destination binds")
+            } else {
+                fs::write(&document, "old\n").expect("the fixture is written");
+                load(&document)
+            };
+
+            let result = save_hooked(&document, "new\n", &binding, &mut |step| match step {
+                Step::Swap => swap.map_or(Ok(()), Err),
+                Step::FolderSyncing => Err(code),
+                _ => Ok(()),
+            });
+
+            if expected {
+                assert_eq!(
+                    result,
+                    Err(SaveError::NotDurable {
+                        path: document.clone(),
+                        reason: strerror(code),
+                    }),
+                    "{case}"
+                );
+            } else {
+                assert!(result.is_ok(), "{case}: {result:?}");
+            }
+            assert_eq!(
+                read(&document),
+                "new\n",
+                "{case}: the new bytes are in place"
+            );
+            assert_eq!(
+                entries(directory.path()),
+                ["doc.txt"],
+                "{case}: no leftovers"
+            );
+        }
+    }
+}
+
 // MARK: - ENC-SAVE-1 / ENC-EX-3: the atomic save (EncodingTests)
 
 /// ENC-SAVE-1 step 4: the original's permission bits, group, extended attributes and, on macOS,
