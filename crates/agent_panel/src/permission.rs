@@ -5,7 +5,7 @@
 //! request the policy leaves to the user is asked again.
 
 use acp_thread::PermissionRequestId;
-use gpui::{Entity, Subscription};
+use gpui::{Entity, ScrollHandle, Subscription, point};
 use ui::prelude::*;
 
 use crate::policy;
@@ -28,17 +28,51 @@ pub struct Prompt {
     /// What the call would run, whatever kind it declares (a title or kind can say
     /// anything): the bare `command` string when that is the whole input, else the whole
     /// input as JSON, so no argument hides beside the command; all of it, never cut. `None`
-    /// when the agent sent no input, which the prompt says. See [`command_text`].
-    pub input: Option<SharedString>,
+    /// when the agent sent no input, which the prompt says.
+    pub input: Option<Input>,
+}
+
+/// A tool call's input as the prompt shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    /// See [`command_text`]: on one wrapped run, every line break and invisible character
+    /// shown, so padding cannot push a part out of view.
+    pub text: SharedString,
+    /// Lines and characters of the input as the agent sent it.
+    pub lines: usize,
+    pub chars: usize,
+}
+
+impl Input {
+    pub(crate) fn new(input: &serde_json::Value) -> Self {
+        let raw = input_text(input);
+        Self {
+            text: escaped(&raw).into(),
+            lines: raw.split('\n').count(),
+            chars: raw.chars().count(),
+        }
+    }
+
+    /// "N linhas, M caracteres", shown above the input.
+    pub fn size_line(&self) -> String {
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        format!(
+            "{}, {}",
+            plural(self.lines, "linha", "linhas"),
+            plural(self.chars, "caractere", "caracteres")
+        )
+    }
 }
 
 /// The most paths a prompt lists.
 pub const MAX_LOCATIONS: usize = 8;
 
-/// Characters that render as nothing or reorder what follows: shown as `\u{..}`, so a
-/// command cannot hide a part of itself.
+/// Characters that render as nothing, as blank space other than a plain space, or reorder
+/// what follows: shown as `\u{..}`, so a command cannot hide a part of itself.
 fn is_hidden_char(c: char) -> bool {
-    (c.is_control() && c != '\n')
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
         || matches!(c,
             '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
             | '\u{17B5}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
@@ -46,24 +80,36 @@ fn is_hidden_char(c: char) -> bool {
             | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}')
 }
 
-/// The input as the prompt shows it, whole: hidden characters made visible.
-pub(crate) fn command_text(input: &serde_json::Value) -> String {
-    let text = match input
+/// The bare `command` string when that is the whole input, else the input as JSON.
+fn input_text(input: &serde_json::Value) -> String {
+    match input
         .as_object()
         .map(|object| (object.len(), object.get("command")))
     {
         Some((1, Some(serde_json::Value::String(command)))) => command.clone(),
         _ => input.to_string(),
-    };
+    }
+}
+
+/// `text` with a line break shown as `⏎`, a tab as `\t`, a carriage return as `\r` and any
+/// other hidden character as `\u{..}`, all on one run that wraps.
+fn escaped(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
-        if is_hidden_char(c) {
-            shown.push_str(&format!("\\u{{{:04X}}}", c as u32));
-        } else {
-            shown.push(c);
+        match c {
+            '\n' => shown.push('⏎'),
+            '\t' => shown.push_str("\\t"),
+            '\r' => shown.push_str("\\r"),
+            c if is_hidden_char(c) => shown.push_str(&format!("\\u{{{:04X}}}", c as u32)),
+            c => shown.push(c),
         }
     }
     shown
+}
+
+/// The input as the prompt shows it, whole: see [`escaped`].
+pub(crate) fn command_text(input: &serde_json::Value) -> String {
+    escaped(&input_text(input))
 }
 
 /// The paths a prompt lists, outside ones first so a long list cannot push them out of
@@ -79,6 +125,9 @@ pub(crate) fn shown_locations(
 
 pub struct PermissionView {
     run: Entity<AgentRun>,
+    /// The input area's scroll, and the request it was last drawn for.
+    scroll: ScrollHandle,
+    drawn: Option<PermissionRequestId>,
     _observe: Subscription,
 }
 
@@ -87,6 +136,8 @@ impl PermissionView {
         let observe = cx.observe(&run, |_, _, cx| cx.notify());
         Self {
             run,
+            scroll: ScrollHandle::new(),
+            drawn: None,
             _observe: observe,
         }
     }
@@ -126,7 +177,7 @@ impl PermissionView {
             input: call
                 .and_then(|call| call.raw_input.as_ref())
                 .filter(|input| !input.is_null())
-                .map(|input| command_text(input).into()),
+                .map(Input::new),
         })
     }
 
@@ -154,9 +205,20 @@ impl PermissionView {
 }
 
 impl Render for PermissionView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(prompt) = self.prompt(cx) else {
+            self.drawn = None;
             return div().into_any_element();
+        };
+        // The scroll is measured when the area is laid out: a new request starts at the top
+        // and is drawn once more to know whether its input overflows.
+        let overflows = if self.drawn == Some(prompt.id) {
+            self.scroll.max_offset().y > px(0.)
+        } else {
+            self.drawn = Some(prompt.id);
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            window.request_animation_frame();
+            false
         };
         let colors = cx.theme().colors();
         let id = prompt.id;
@@ -185,11 +247,32 @@ impl Render for PermissionView {
             )
             .child(match prompt.input {
                 // Scrolls, so a long input is all there and the buttons stay in view.
-                Some(input) => div()
-                    .id("permission-input")
-                    .max_h(rems(12.))
-                    .overflow_y_scroll()
-                    .child(Label::new(input).size(LabelSize::Small).buffer_font(cx))
+                Some(input) => v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new(input.size_line())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        div()
+                            .id("permission-input")
+                            .max_h(rems(12.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(
+                                Label::new(input.text)
+                                    .size(LabelSize::Small)
+                                    .buffer_font(cx),
+                            ),
+                    )
+                    .when(overflows, |this| {
+                        this.child(
+                            Label::new("entrada longa — role para ver tudo")
+                                .size(LabelSize::Small)
+                                .color(Color::Warning),
+                        )
+                    })
                     .into_any_element(),
                 None => Label::new("O agente não enviou os dados de entrada desta ferramenta.")
                     .size(LabelSize::Small)

@@ -364,7 +364,7 @@ exec sleep 600
     assert_eq!(prompt.kind, "Comando");
     // The title is the agent's; the prompt also shows what it would run and touch.
     // A sibling argument never hides behind the bare command.
-    let input = prompt.input.as_deref().expect("input shown");
+    let input = prompt.input.as_ref().expect("input shown").text.as_ref();
     assert!(input.contains("\"ls\"") && input.contains("-la"), "{input}");
     assert_eq!(prompt.locations, [("/etc/hosts".into(), true)]);
     assert_eq!(prompt.more_locations, 0);
@@ -413,11 +413,13 @@ exec sleep 600
     let prompt = cx
         .update(|_, cx| permission.read(cx).prompt(cx))
         .expect("prompt");
+    let input = prompt.input.as_ref().expect("input shown");
     assert_eq!(
-        prompt.input.as_deref(),
-        Some(command.as_str()),
+        input.text.as_ref(),
+        command.as_str(),
         "the whole command is shown"
     );
+    assert_eq!(input.size_line(), "1 linha, 5020 caracteres");
 
     let allow = cx
         .debug_bounds("permitir-uma-vez")

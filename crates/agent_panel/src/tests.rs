@@ -1557,6 +1557,9 @@ fn blank_lines_cannot_push_a_command_out_of_view() {
     let shown = command_text(&serde_json::json!({ "command": command }));
     assert!(!shown.contains('\n'), "a newline is shown, not followed");
     assert_eq!(shown, format!("{}cat segredo", "⏎".repeat(200)));
+    let input = crate::permission::Input::new(&serde_json::json!({ "command": command }));
+    assert!(input.text.ends_with("cat segredo"), "{}", input.text);
+    assert_eq!(input.size_line(), "201 linhas, 211 caracteres");
     assert_eq!(
         command_text(&serde_json::json!({"command": "a\tb\rc\u{00A0}d\u{202E}e"})),
         "a\\tb\\rc\\u{00A0}d\\u{202E}e"
