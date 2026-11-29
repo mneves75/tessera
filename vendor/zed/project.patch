@@ -231,3 +231,27 @@ diff --git a/src/project.rs b/src/project.rs
          })
      }
  
+@@ -4128,7 +4138,22 @@ impl Project {
+         let buffer_id = buffer.read(cx).remote_id();
+         match event {
+             BufferEvent::ReloadNeeded => {
+-                if !self.is_via_collab() {
++                // Tessera (finding R1): `reload` takes the version its guard compares when it is
++                // called, a task later, so a key typed in between would be reloaded over. A
++                // buffer dirty by then is left to Tessera's question (VIEW-EXT-1).
++                if self.is_local() {
++                    let buffer = buffer.clone();
++                    cx.spawn(async move |_, cx| {
++                        let reload = buffer.update(cx, |buffer, cx| {
++                            (!buffer.is_dirty()).then(|| buffer.reload(cx))
++                        });
++                        if let Some(reload) = reload {
++                            reload.await?;
++                        }
++                        anyhow::Ok(())
++                    })
++                    .detach_and_log_err(cx);
++                } else if !self.is_via_collab() {
+                     self.reload_buffers([buffer.clone()].into_iter().collect(), true, cx)
+                         .detach_and_log_err(cx);
+                 }

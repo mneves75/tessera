@@ -14,9 +14,9 @@
 //! content rect (`initWithContentRect:`): Tessera opens it [`title_bar`] shorter and writes its
 //! content with the title bar back, so a round trip keeps the numbers.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
-use gpui::{App, Bounds, Global, Pixels, Task, Window, WindowBounds};
+use gpui::{App, Bounds, Global, Pixels, Task, Window, WindowBounds, WindowId};
 use npp_core::app_position::AppPosition;
 use workspace::Workspace;
 
@@ -37,9 +37,52 @@ struct Placement {
     position: Option<AppPosition>,
     display: Option<uuid::Uuid>,
     save_task: Option<Task<()>>,
+    /// Each window's last normal (unzoomed) frame, the one its record takes while it is zoomed.
+    normal: HashMap<WindowId, Bounds<Pixels>>,
+    /// The frame the first window opens at (AppPosition, kept on a screen): the normal frame of
+    /// a window that opens zoomed.
+    seed: Option<Bounds<Pixels>>,
 }
 
 impl Global for Placement {}
+
+/// A window's frame as a record sees it.
+#[derive(Clone, Copy)]
+enum Seen {
+    /// Fullscreen, at its restore frame, or maximized.
+    Full(Bounds<Pixels>),
+    /// Zoomed. Zed reports a zoomed window `Windowed` at the screen's frame (`gpui_macos`
+    /// `window.rs`), which is not its normal frame.
+    Zoomed(Bounds<Pixels>),
+    /// The outer frame, title bar included, as `GetWindowPlacement` reads it.
+    Normal(Bounds<Pixels>),
+}
+
+impl Placement {
+    /// AppPosition once `window` is recorded as `seen`.
+    fn place(&mut self, window: WindowId, seen: Seen) -> AppPosition {
+        let (frame, maximized) = match seen {
+            Seen::Full(frame) => (frame, true),
+            Seen::Zoomed(screen) => {
+                let normal = self.normal.get(&window).copied().or(self.seed);
+                (normal.unwrap_or(screen), true)
+            }
+            Seen::Normal(frame) => {
+                self.normal.insert(window, frame);
+                (frame, false)
+            }
+        };
+        let position = AppPosition {
+            x: points(frame.origin.x),
+            y: points(frame.origin.y),
+            width: points(frame.size.width),
+            height: points(frame.size.height),
+            maximized,
+        };
+        self.position = Some(position);
+        position
+    }
+}
 
 /// Before the first window: AppPosition becomes the bounds it opens at, and every workspace
 /// window's frame is followed for the exit write.
@@ -58,9 +101,10 @@ pub(crate) fn init(point: Option<(i32, i32)>, cx: &mut App) {
         .detach();
     })
     .detach();
-    let Some(json) = first_window_bounds(point, cx) else {
+    let Some((seed, json)) = first_window_bounds(point, cx) else {
         return;
     };
+    cx.global_mut::<Placement>().seed = Some(seed);
     let kvp = db::kvp::KeyValueStore::global(cx);
     let written = cx
         .foreground_executor()
@@ -72,8 +116,8 @@ pub(crate) fn init(point: Option<(i32, i32)>, cx: &mut App) {
 
 /// Zed's record of AppPosition kept on the display the frame belongs to (falling back to the
 /// primary display): the display's id and the frame, `Maximized` when `isMaximized` (GPUI zooms
-/// such a window).
-fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
+/// such a window), with the frame as AppPosition counts it.
+fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<(Bounds<Pixels>, String)> {
     let preferences = cx.try_global::<Preferences>()?;
     let displays = cx.displays();
     let screens: Vec<[i32; 4]> = displays
@@ -136,71 +180,53 @@ fn first_window_bounds(point: Option<(i32, i32)>, cx: &App) -> Option<String> {
     } else {
         "Windowed"
     };
-    Some(serde_json::json!([uuid.to_string(), { kind: frame }]).to_string())
+    Some((
+        bounds_of(position),
+        serde_json::json!([uuid.to_string(), { kind: frame }]).to_string(),
+    ))
 }
 
 fn record(window: &Window, cx: &mut App) {
     if crate::commands::launch_flags::hidden(cx) {
         return;
     }
-    let (previous, previous_display) = cx
-        .try_global::<Placement>()
-        .map_or((None, None), |placement| {
-            (placement.position, placement.display)
-        });
-    let (frame, maximized) = match window.window_bounds() {
-        WindowBounds::Fullscreen(frame) | WindowBounds::Maximized(frame) => (frame, true),
-        WindowBounds::Windowed(frame) if window.is_maximized() => (
-            // A zoomed window's own frame is the screen's; its normal frame is the last one.
-            previous.map_or(frame, bounds_of),
-            true,
-        ),
-        // The content and the title bar above it: the outer frame, as `GetWindowPlacement`
-        // reads it.
+    let seen = match window.window_bounds() {
+        WindowBounds::Fullscreen(frame) | WindowBounds::Maximized(frame) => Seen::Full(frame),
+        WindowBounds::Windowed(frame) if window.is_maximized() => Seen::Zoomed(frame),
+        // The content and the title bar above it.
         WindowBounds::Windowed(frame) => {
             let content = window.viewport_size();
             let outer = gpui::size(content.width, content.height + gpui::px(title_bar() as f32));
-            (Bounds::new(frame.origin, outer), false)
+            Seen::Normal(Bounds::new(frame.origin, outer))
         }
     };
-    let position = AppPosition {
-        x: points(frame.origin.x),
-        y: points(frame.origin.y),
-        width: points(frame.size.width),
-        height: points(frame.size.height),
-        maximized,
-    };
     let display = window.display(cx).and_then(|screen| screen.uuid().ok());
+    let placement = cx.default_global::<Placement>();
+    let previous = placement.position;
+    let previous_display = std::mem::replace(&mut placement.display, display);
+    let position = placement.place(window.window_handle().window_id(), seen);
     if display != previous_display
         && let Some(uuid) = display
     {
         crate::tessera_defaults::set_window_display_uuid(uuid, cx);
     }
-    let changed = previous != Some(position);
-    let save_task = if changed
+    // Unchanged, a pending flush stays; changed, a new one replaces it.
+    if previous != Some(position)
         && cx
             .try_global::<crate::themes::Themes>()
             .and_then(|t| t.root.as_ref())
             .is_some()
     {
-        Some(cx.spawn(async move |cx| {
+        let save_task = cx.spawn(async move |cx| {
             cx.background_executor().timer(SAVE_DEBOUNCE).await;
             cx.update(|cx| {
                 if flush_to_preferences(cx) {
                     crate::preferences::save(cx);
                 }
             });
-        }))
-    } else if cx.has_global::<Placement>() {
-        cx.global_mut::<Placement>().save_task.take()
-    } else {
-        None
-    };
-    cx.set_global(Placement {
-        position: Some(position),
-        display,
-        save_task,
-    });
+        });
+        cx.global_mut::<Placement>().save_task = Some(save_task);
+    }
 }
 
 /// A GPUI length as config.xml's whole points: the fraction dropped, a length past the `int`
@@ -324,6 +350,56 @@ mod tests {
         assert_eq!(super::points(px(1e12)), i32::MAX);
         assert_eq!(super::points(px(-1e12)), i32::MIN);
         assert_eq!(super::points(px(f32::NAN)), 0);
+    }
+
+    fn frame(x: f32, y: f32, width: f32, height: f32) -> gpui::Bounds<gpui::Pixels> {
+        gpui::Bounds::new(gpui::point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    /// APPPOS-ZOOM (`docs/formal/FINDINGS-rpc.md` §3): a zoomed window records its own normal
+    /// frame (`rcNormalPosition`, `Notepad_plus.cpp:995-1003`), not another window's or the
+    /// screen's; a window that opens zoomed has the AppPosition frame it opened at.
+    #[test]
+    fn a_zoomed_window_records_its_own_normal_frame() {
+        use super::{Placement, Seen};
+        let screen = frame(0., 25., 1440., 875.);
+        let (one, two) = (gpui::WindowId::from(1), gpui::WindowId::from(2));
+        let a = AppPosition {
+            x: 10,
+            y: 40,
+            width: 800,
+            height: 600,
+            maximized: true,
+        };
+        let mut placement = Placement::default();
+        placement.place(one, Seen::Normal(frame(10., 40., 800., 600.)));
+        assert_eq!(
+            placement.place(one, Seen::Zoomed(screen)),
+            a,
+            "window 1 zooms"
+        );
+        placement.place(two, Seen::Normal(frame(300., 200., 640., 480.)));
+        assert_eq!(
+            placement.place(one, Seen::Zoomed(screen)),
+            a,
+            "window 1, still zoomed, comes back to the front"
+        );
+
+        let mut opened = Placement {
+            seed: Some(frame(50., 60., 800., 500.)),
+            ..Placement::default()
+        };
+        assert_eq!(
+            opened.place(one, Seen::Zoomed(screen)),
+            AppPosition {
+                x: 50,
+                y: 60,
+                width: 800,
+                height: 500,
+                maximized: true,
+            },
+            "a window opened zoomed"
+        );
     }
 
     /// A store of Zed's state for this test alone. Without one every test app shares one

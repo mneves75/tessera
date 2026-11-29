@@ -805,6 +805,32 @@ mod tests {
         until(cx, |cx| text(&open, 0, cx) == "two\n");
     }
 
+    /// R1 (`docs/formal/FINDINGS-save.md`, variant b): a watcher event for the same change
+    /// arrives while the Yes reload runs, so Zed starts a reload of its own (`project.rs`,
+    /// `ReloadNeeded`) that would replace the Yes reload and claim its authorization. A key typed
+    /// after the Yes, before that reload starts, is kept.
+    #[gpui::test]
+    async fn a_key_typed_after_yes_survives_a_late_watcher_reload(cx: &mut TestAppContext) {
+        let open = open(&[("a.txt", "one\n")], "yes", cx).await;
+        change(&open.paths[0], "two\n");
+        let buffer = buffer_of(&open, &open.paths[0], cx).expect("open");
+        reactivate(&open, cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Yes");
+        // Only as far as the Yes starting its reload, whose own task has not run yet.
+        while !buffer.read_with(cx, |buffer, _| buffer.is_reloading()) {
+            assert!(cx.executor().tick(), "the Yes starts a reload");
+        }
+        buffer.update(cx, |_, cx| cx.emit(language::BufferEvent::ReloadNeeded));
+        type_into(&open, 0, "k", cx);
+        until(cx, |cx| {
+            !buffer.read_with(cx, |buffer, _| buffer.is_reloading())
+        });
+        settle(cx);
+        assert_eq!(text(&open, 0, cx), "kone\n", "the key survives");
+        assert!(unsaved(&open, 0, cx));
+    }
+
     /// `yes`: activation asks; Yes reloads.
     #[gpui::test]
     async fn yes_asks_and_yes_reloads(cx: &mut TestAppContext) {
