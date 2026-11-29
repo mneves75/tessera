@@ -14,7 +14,9 @@ use gpui::{
     Subscription, WeakEntity, Window, actions, prelude::*, px,
 };
 use language::{Buffer, Point, language_settings::SoftWrap};
-use npp_core::search::finder::{Block, Cursor, FileHits, Summary, finder_block};
+use npp_core::search::finder::{
+    Block, Cursor, FileResult, FileSource, HitLines, Summary, finder_block_with,
+};
 use npp_core::search::settings::Finder;
 use npp_core::search::{Direction, Error, Options};
 use ui::{ContextMenu, IconName, IconPosition, prelude::*, v_flex};
@@ -129,10 +131,17 @@ pub(crate) fn document_of(editor: &Entity<Editor>, cx: &App) -> Document {
     name_of(editor, cx).1
 }
 
+/// The text retained for a searched document: either the full view (for in-memory open editors
+/// or synthetic diagnostics) or only the hit-bearing lines (`find_in_files`).
+pub(crate) enum FoundText {
+    View(String),
+    Lines(HitLines),
+}
+
 /// One searched document, for the block's text.
 pub(crate) struct Searched {
     pub(crate) name: String,
-    pub(crate) view: String,
+    pub(crate) text: FoundText,
     pub(crate) hits: Vec<Range<usize>>,
     pub(crate) document: Document,
 }
@@ -274,16 +283,19 @@ impl ResultsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
-        let files: Vec<FileHits> = searched
+        let files: Vec<FileResult> = searched
             .iter()
-            .map(|searched| FileHits {
+            .map(|searched| FileResult {
                 name: &searched.name,
-                view: &searched.view,
+                source: match &searched.text {
+                    FoundText::View(view) => FileSource::View(view),
+                    FoundText::Lines(lines) => FileSource::Lines(lines),
+                },
                 hits: &searched.hits,
             })
             .collect();
         // `showOnlyOneEntryPerFoundLine`, read at each found line (`:5894`).
-        let mut block = finder_block(
+        let mut block = finder_block_with(
             summary,
             &files,
             hit_targets.is_none() && finder_config(cx).one_entry_per_line,
@@ -628,7 +640,7 @@ pub(crate) fn find_all(
         match found.hits {
             Ok(hits) => searched.push(Searched {
                 name,
-                view: found.view,
+                text: FoundText::View(found.view),
                 hits,
                 document,
             }),
@@ -753,7 +765,7 @@ pub(crate) fn show_diagnostics(
         }
         searched.push(Searched {
             name: shared_path.to_string_lossy().into_owned(),
-            view: synthetic,
+            text: FoundText::View(synthetic),
             hits: ranges,
             document: Document::at_shared(shared_path),
         });
