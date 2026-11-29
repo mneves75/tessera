@@ -142,6 +142,7 @@ impl Lexed {
         Ok(Lexed { document, view })
     }
 
+    #[cfg(test)]
     pub fn text(&self) -> &[u8] {
         self.document.text()
     }
@@ -857,10 +858,10 @@ pub(crate) fn widget(name: &str, cx: &App) -> Option<npp_core::formats::stylers:
 /// Brace matching reads a mirror's bytes and the style of each (EDIT-BRACE-1).
 impl npp_core::brace::Styled for Lexed {
     fn len(&self) -> usize {
-        self.text().len()
+        self.document.len()
     }
     fn byte(&self, at: usize) -> u8 {
-        self.text()[at]
+        self.document.byte(at).unwrap_or(0)
     }
     fn style(&self, at: usize) -> u8 {
         self.document
@@ -924,7 +925,7 @@ pub(crate) fn styles(
         .global_mut::<Highlighter>()
         .mirrors
         .get_mut(&buffer.entity_id())?;
-    if mirror.synced.version() != &version || range.end > mirror.lexed.text().len() {
+    if mirror.synced.version() != &version || range.end > mirror.lexed.document.len() {
         return None;
     }
     mirror.lexed.document.style_to(range.end).ok()?;
@@ -1551,7 +1552,7 @@ impl Highlighter {
         let default_face_weight = self.default_font.face_weight;
         let default_face_italic = self.default_font.face_italic;
         let mirror = self.mirrors.get_mut(&id).expect("set above");
-        let len = mirror.lexed.text().len();
+        let len = mirror.lexed.document.len();
         let end = range.end.min(len);
         let mixed = has_mixed_fonts(&mirror.lexed.view);
         let complete = mirror.lexed.style_bounded(if mixed { len } else { end })?;
