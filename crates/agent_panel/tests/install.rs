@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agent_panel::install::{
-    EgressProxy, NPM_REGISTRY, Npm, NpmAgent, REGISTRY_URL, ScopedHttpClient, connect_target,
-    fetch_registry, install, parse_registry, resolve,
+    EgressProxy, MAX_TUNNELS, NPM_REGISTRY, Npm, NpmAgent, REGISTRY_URL, ScopedHttpClient,
+    connect_target, fetch_registry, install, parse_registry, resolve,
 };
 use futures::AsyncReadExt as _;
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
@@ -347,6 +347,11 @@ fn npm_runs_with_none_of_the_users_npm_setup() {
         assert!(argv.contains(&flag), "{flag} missing from {argv:?}");
     }
     assert_eq!(value("min-release-age"), "7");
+    assert_eq!(
+        value("maxsockets"),
+        MAX_TUNNELS.to_string(),
+        "npm opens no more connections than the proxy holds"
+    );
     let proxy = value("https-proxy");
     assert!(proxy.starts_with("http://127.0.0.1:"), "{proxy}");
     assert_eq!(

@@ -7,15 +7,14 @@
 //! during the install. None of the user's npm setup applies (see [`Npm::run`]). The registry's
 //! binary entries are not used: their downloads redirect to hosts the entry does not name.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read as _, Write as _};
 use std::net::{
     IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _,
 };
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -115,18 +114,31 @@ impl HttpClient for InstallWindow {
 
 /// A CONNECT proxy on 127.0.0.1 for one npm run: it tunnels only `CONNECT <host>:443` to one
 /// of its hosts, so every connection npm opens, each redirect hop included, is checked as an
-/// [`InstallWindow`] checks its requests. Plain-HTTP proxying is refused. Dropping it stops it.
+/// [`InstallWindow`] checks its requests. Plain-HTTP proxying is refused, and so is a
+/// connection past [`MAX_TUNNELS`]. Dropping it stops it and closes every tunnel it holds.
 pub struct EgressProxy {
     addr: SocketAddr,
-    stop: Arc<AtomicBool>,
+    open: Arc<Mutex<Open>>,
     accept: Option<JoinHandle<()>>,
+}
+
+/// The connections a proxy holds, each with its sockets (the client's, then the upstream's).
+#[derive(Default)]
+struct Open {
+    stopped: bool,
+    next: u64,
+    sockets: HashMap<u64, Vec<TcpStream>>,
+}
+
+fn lock(open: &Mutex<Open>) -> MutexGuard<'_, Open> {
+    open.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The most a client may send before its request line and headers end.
 const HEAD_LIMIT: usize = 8 * 1024;
 const PROXY_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The most connections a proxy holds open at once; npm opens at most 15 to one registry.
+/// The most connections a proxy holds open at once; npm is told to open no more.
 pub const MAX_TUNNELS: usize = 16;
 
 /// Opens the upstream connection for a tunnel to `host`.
@@ -158,26 +170,44 @@ impl EgressProxy {
         );
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let addr = listener.local_addr()?;
-        let stop = Arc::new(AtomicBool::new(false));
+        let open = Arc::new(Mutex::new(Open::default()));
         let accept = std::thread::Builder::new()
             .name("npm-egress".into())
             .spawn({
-                let stop = stop.clone();
+                let open = open.clone();
                 move || {
                     for client in listener.incoming() {
-                        if stop.load(Ordering::SeqCst) {
+                        let Ok(mut client) = client else { continue };
+                        let mut held = lock(&open);
+                        if held.stopped {
                             break;
                         }
-                        let Ok(client) = client else { continue };
-                        let hosts = hosts.clone();
-                        let connect = connect.clone();
-                        std::thread::spawn(move || tunnel(client, &hosts, &*connect));
+                        if held.sockets.len() >= MAX_TUNNELS {
+                            drop(held);
+                            let _ = client.set_write_timeout(Some(PROXY_TIMEOUT));
+                            let _ = client.write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+                            );
+                            continue;
+                        }
+                        let Ok(socket) = client.try_clone() else {
+                            continue;
+                        };
+                        let id = held.next;
+                        held.next += 1;
+                        held.sockets.insert(id, vec![socket]);
+                        drop(held);
+                        let (hosts, connect, open) = (hosts.clone(), connect.clone(), open.clone());
+                        std::thread::spawn(move || {
+                            tunnel(client, &hosts, &*connect, &open, id);
+                            lock(&open).sockets.remove(&id);
+                        });
                     }
                 }
             })?;
         Ok(Self {
             addr,
-            stop,
+            open,
             accept: Some(accept),
         })
     }
@@ -190,8 +220,14 @@ impl EgressProxy {
 
 impl Drop for EgressProxy {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        // Wakes the accept loop so it sees `stop`; if that fails, the loop still serves no one.
+        {
+            let mut held = lock(&self.open);
+            held.stopped = true;
+            for socket in held.sockets.values().flatten() {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        }
+        // Wakes the accept loop so it sees `stopped`; if that fails, the loop still serves no one.
         if TcpStream::connect(self.addr).is_ok()
             && let Some(accept) = self.accept.take()
         {
@@ -227,10 +263,13 @@ fn read_head(client: &mut TcpStream) -> Option<String> {
     String::from_utf8(head).ok()
 }
 
+/// Serves one connection, `id` in `open`; its upstream socket joins `open` so a drop closes it.
 fn tunnel(
     mut client: TcpStream,
     hosts: &BTreeSet<String>,
     connect: &(dyn Fn(&str) -> Option<TcpStream> + Send + Sync),
+    open: &Mutex<Open>,
+    id: u64,
 ) {
     let _ = client.set_read_timeout(Some(PROXY_TIMEOUT));
     let Some(head) = read_head(&mut client) else {
@@ -244,6 +283,16 @@ fn tunnel(
         let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         return;
     };
+    {
+        let mut held = lock(open);
+        let Ok(socket) = upstream.try_clone() else {
+            return;
+        };
+        if held.stopped {
+            return;
+        }
+        held.sockets.entry(id).or_default().push(socket);
+    }
     if client
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         .is_err()
@@ -326,6 +375,7 @@ impl Npm {
             .arg(format!("--https-proxy={}", proxy.url()))
             .arg(format!("--proxy={}", proxy.url()))
             .arg("--noproxy=")
+            .arg(format!("--maxsockets={MAX_TUNNELS}"))
             .arg(flag("git", &state.join("no-git")))
             .args([
                 "--allow-git=none",
