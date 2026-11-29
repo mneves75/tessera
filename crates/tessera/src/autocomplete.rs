@@ -856,7 +856,10 @@ impl CompletionProvider for Provider {
         };
         let snapshot = buffer.read(cx).snapshot();
         cx.background_executor().spawn(async move {
-            let text = snapshot.text();
+            // `snapshot.text()` writes the rope through `Display`, a chunk at a time into a
+            // growing string; one allocation of the known length costs less per keystroke.
+            let mut text = String::with_capacity(snapshot.len());
+            text.extend(snapshot.as_rope().chunks());
             let caret = buffer_position.to_offset(&snapshot);
             let start = api::word_start(&text, caret);
             let range = snapshot.anchor_before(start)..snapshot.anchor_after(caret);
