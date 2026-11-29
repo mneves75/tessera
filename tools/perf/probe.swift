@@ -95,6 +95,10 @@ let result: [String: Any] = [
     "window_ms": windowMs,
     "idle_ms": idleMs,
     "cpu_to_idle_ms": cpuMs(atIdle),
+    // Retired instructions and cycles (whole process), which hold steadier than wall time under load.
+    "instructions_to_idle_m": Double(atIdle.ri_instructions) / 1e6,
+    "cycles_to_idle_m": Double(atIdle.ri_cycles) / 1e6,
+    "idle_instructions_m_per_s": Double(after.ri_instructions - atIdle.ri_instructions) / 1e6 / idleSeconds,
     "idle_cpu_ms_per_s": (cpuMs(after) - cpuMs(atIdle)) / idleSeconds,
     "idle_wakeups_per_s": Double(wakeups(after) - wakeups(atIdle)) / idleSeconds,
     "footprint_mb": Double(after.ri_phys_footprint) / 1_048_576,

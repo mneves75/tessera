@@ -9,6 +9,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The lag probe (src/perf_probe.rs, docs/specs/perf-hillclimb/spec.md "Round 2 harness"): off in
+# every build init.sh and build.sh make.
+perf-probe = ["gpui/profiler"]
+
 [dependencies]
 anyhow.workspace = true
 async-tar.workspace = true

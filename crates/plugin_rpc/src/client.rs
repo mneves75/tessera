@@ -24,12 +24,20 @@ const POLL: Duration = Duration::from_millis(10);
 /// The most records queued for a plugin's stdin; a plugin that lets more pile up is not reading
 /// and is stopped (red team P2).
 const QUEUE_MAX: usize = 256;
+/// The most bytes queued for a plugin's stdin, by [`weight`]; past it the plugin is stopped as a
+/// full queue stops it (audit 0.6.0).
+const QUEUE_BYTES_MAX: usize = 64 << 20;
 
 /// The system folders a plugin may read and run programs from (main session decision 2,
-/// 2026-11-19); a script's interpreter must be inside one ([`crate::folder::approve`]).
+/// 2026-11-19); a script's interpreter must be inside one ([`crate::folder::approve`]). `/usr`
+/// by its system folders only: `/usr/local` is Homebrew's and the user's (audit 0.6.0).
 pub const SYSTEM_ROOTS: &[&str] = &[
     "/System",
-    "/usr",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/usr/sbin",
+    "/usr/share",
     "/bin",
     "/sbin",
     "/Library/Frameworks",
@@ -133,12 +141,39 @@ enum Out {
     Reply(Value, Result<Value, (i64, String)>),
 }
 
+/// The bytes `out` holds until it is written: a line's, or a reply's strings and values.
+fn weight(out: &Out) -> usize {
+    match out {
+        Out::Line(line) => line.len(),
+        Out::Reply(id, answer) => weight_reply(id, answer),
+    }
+}
+
+fn weight_reply(id: &Value, answer: &Result<Value, (i64, String)>) -> usize {
+    fn value(held: &Value) -> usize {
+        size_of::<Value>()
+            + match held {
+                Value::String(text) => text.len(),
+                Value::Array(items) => items.iter().map(value).sum(),
+                Value::Object(map) => map.iter().map(|(key, item)| key.len() + value(item)).sum(),
+                Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+            }
+    }
+    value(id)
+        + match answer {
+            Ok(result) => value(result),
+            Err((_, message)) => message.len(),
+        }
+}
+
 struct Shared {
     stdin: Mutex<Option<mpsc::SyncSender<Out>>>,
     child: Mutex<Child>,
     pending: Mutex<Pending>,
     killed: Mutex<Option<String>>,
     calls: AtomicUsize,
+    /// The [`weight`] of every record queued and not yet written.
+    queued: AtomicUsize,
     done: AtomicBool,
     /// The open [`Hold`], if any: since when, and the requests it pauses.
     held: Mutex<Option<(Instant, HashSet<u64>)>>,
@@ -162,21 +197,38 @@ impl Shared {
         self.queue(Out::Line(line))
     }
 
-    /// Queues `out` for stdin; a full queue stops the plugin, which is not reading.
-    fn queue(&self, out: Out) -> Result<(), Error> {
+    /// Queues `out` for stdin; a full queue, by records or by bytes, stops the plugin, which is
+    /// not reading. A single reply over `MAX_RECORD` becomes its RPC error before the byte bound
+    /// runs, so one huge answer never kills a reading plugin.
+    fn queue(&self, mut out: Out) -> Result<(), Error> {
+        if let Out::Reply(id, answer) = &mut out
+            && weight_reply(id, answer) > MAX_RECORD
+            && reply_exceeds_max(id, answer)
+        {
+            *answer = Err(oversized_reply_error());
+        }
+        let weight = weight(&out);
         let full = {
             let guard = lock(&self.stdin);
             let queue = guard.as_ref().ok_or(Error::Closed)?;
-            match queue.try_send(out) {
-                Ok(()) => return Ok(()),
-                Err(mpsc::TrySendError::Full(_)) => true,
-                Err(mpsc::TrySendError::Disconnected(_)) => false,
+            if self.queued.fetch_add(weight, Ordering::SeqCst) + weight > QUEUE_BYTES_MAX {
+                Some(format!(
+                    "it stopped reading its input (over {} MiB were waiting)",
+                    QUEUE_BYTES_MAX >> 20
+                ))
+            } else {
+                match queue.try_send(out) {
+                    Ok(()) => return Ok(()),
+                    Err(mpsc::TrySendError::Full(_)) => Some(format!(
+                        "it stopped reading its input ({QUEUE_MAX} records were waiting)"
+                    )),
+                    Err(mpsc::TrySendError::Disconnected(_)) => None,
+                }
             }
         };
-        if full {
-            self.kill(format!(
-                "it stopped reading its input ({QUEUE_MAX} records were waiting)"
-            ));
+        self.queued.fetch_sub(weight, Ordering::SeqCst);
+        if let Some(why) = full {
+            self.kill(why);
         }
         Err(Error::Closed)
     }
@@ -294,6 +346,7 @@ impl Plugin {
             pending: Mutex::new(HashMap::new()),
             killed: Mutex::new(None),
             calls: AtomicUsize::new(0),
+            queued: AtomicUsize::new(0),
             done: AtomicBool::new(false),
             held: Mutex::new(None),
             hold_max: config.hold_max,
@@ -496,18 +549,51 @@ fn respond(shared: &Shared, id: Value, answer: Result<Value, String>) {
     }
 }
 
-/// A reply's line: an answer over `MAX_RECORD` becomes an error saying so.
-fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
-    let record = |answer: Result<Value, (i64, String)>| match answer {
+fn oversized_reply_error() -> (i64, String) {
+    (-32000, format!("the answer is over {MAX_RECORD} bytes"))
+}
+
+fn reply_record(id: &Value, answer: Result<&Value, (i64, &str)>) -> Value {
+    match answer {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, message)) => {
             json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
         }
+    }
+}
+
+/// Measures whether the serialized reply exceeds `MAX_RECORD`, stopping as soon as it does.
+fn reply_exceeds_max(id: &Value, answer: &Result<Value, (i64, String)>) -> bool {
+    struct BoundedCount(usize);
+    impl Write for BoundedCount {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            if self.0 > MAX_RECORD {
+                return Err(io::Error::other("too big"));
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let view = match answer {
+        Ok(result) => Ok(result),
+        Err((code, message)) => Err((*code, message.as_str())),
     };
-    let mut line = serde_json::to_vec(&record(answer)).unwrap_or_default();
+    serde_json::to_writer(BoundedCount(0), &reply_record(id, view)).is_err()
+}
+
+/// A reply's line: an answer over `MAX_RECORD` becomes an error saying so.
+fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
+    let view = match &answer {
+        Ok(result) => Ok(result),
+        Err((code, message)) => Err((*code, message.as_str())),
+    };
+    let mut line = serde_json::to_vec(&reply_record(id, view)).unwrap_or_default();
     if line.is_empty() || line.len() > MAX_RECORD {
-        let too_big = Err((-32000, format!("the answer is over {MAX_RECORD} bytes")));
-        line = serde_json::to_vec(&record(too_big)).unwrap_or_default();
+        let (code, message) = oversized_reply_error();
+        line = serde_json::to_vec(&reply_record(id, Err((code, &message)))).unwrap_or_default();
     }
     line.push(b'\n');
     line
@@ -515,11 +601,13 @@ fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
 
 fn write_stdin(mut pipe: File, queue: mpsc::Receiver<Out>, shared: &Shared) {
     for out in queue {
+        let weight = weight(&out);
         let (line, reply) = match out {
             Out::Line(line) => (line, false),
             Out::Reply(id, answer) => (reply_line(&id, answer), true),
         };
         let written = pipe.write_all(&line).and_then(|()| pipe.flush());
+        shared.queued.fetch_sub(weight, Ordering::SeqCst);
         if reply {
             // Written, or never will be: either way no longer unanswered.
             shared

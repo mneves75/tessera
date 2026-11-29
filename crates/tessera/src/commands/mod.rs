@@ -95,6 +95,12 @@ pub(crate) fn document_eol(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many times `document_view` materialized a document's full text.
+    pub(crate) static TEXT_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The document as Scintilla holds it, every break as its own bytes (`npp_core::summary::view`),
 /// with its Unicode and EOL modes and a map from a Zed offset to a view offset.
 pub(crate) fn document_view(
@@ -108,6 +114,8 @@ pub(crate) fn document_view(
 ) {
     let (mode, eol, exceptions) = document_format(buffer, cx);
     let text = buffer.read(cx).text();
+    #[cfg(test)]
+    TEXT_COPIES.with(|copies| copies.set(copies.get() + 1));
     let marks = npp_core::symbols::eol_marks(&text, Some(eol), &exceptions);
     let (view, to_view) = npp_core::summary::view(&text, &marks);
     (mode, eol, view, to_view)

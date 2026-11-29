@@ -508,9 +508,13 @@ pub fn init(
         })
         .detach();
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
-            EditorEvent::BufferEdited | EditorEvent::ScrollPositionChanged { .. } => {
+            EditorEvent::BufferEdited => {
+                // The lag probe's known per-edit delay, which proves its numbers move.
+                #[cfg(feature = "perf-probe")]
+                crate::perf_probe::inject_delay();
                 refresh(editor, cx)
             }
+            EditorEvent::ScrollPositionChanged { .. } => refresh(editor, cx),
             _ => {}
         })
         .detach();
@@ -530,6 +534,19 @@ pub fn init(
         refresh(editor, cx);
     })
     .detach();
+}
+
+/// `editor` has painted its window to the end with no later paint waiting, so the lag probe
+/// starts from a quiet editor.
+#[cfg(feature = "perf-probe")]
+pub(crate) fn settled(editor: EntityId, cx: &App) -> bool {
+    cx.try_global::<Highlighter>().is_some_and(|highlighter| {
+        highlighter
+            .painted
+            .get(&editor)
+            .is_some_and(|last| last.complete && !last.pending)
+            && !highlighter.idle.contains_key(&editor)
+    })
 }
 
 /// The loaded user-defined languages' names, in load order (LANG-MENU-2).
