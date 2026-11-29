@@ -36,10 +36,11 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
     /// ENC-SAVE-1 atomicity (hardening K1-K10): the chosen seam fires, and an errno there fails
-    /// the save (bar the ENOTSUP fallbacks). A save that fails before the file is in place leaves
-    /// the old bytes (or no file, for a new one) at the path; one that fails once it is in place,
-    /// or succeeds, leaves the new bytes; no staging entry is left in the folder, except the
-    /// empty, unverified staging directory of a failure at StagingCreated. Guards `swap_staged` (cog 37) on the plain save path, not the backup
+    /// the save, bar the ENOTSUP fallbacks and Written, which comes once the new bytes are
+    /// published and so fails nothing (finding S1). A failed save leaves the old bytes (or no
+    /// file, for a new one) at the path; a save that succeeds leaves the new bytes; no staging
+    /// entry is left in the folder, except the empty, unverified staging directory of a failure
+    /// at StagingCreated. Guards `swap_staged` (cog 37) on the plain save path, not the backup
     /// or Trash paths. Generalizes the staging fixes e9df7a89 (a private staging folder, removed
     /// after the save) and 33c3a1ca (a folder that refuses the staging entry), over every step
     /// seam and errno rather than one.
@@ -81,14 +82,11 @@ proptest! {
         }
         // ENOTSUP at Volume is a volume that ignores ownership, at Swap a volume without the
         // atomic swap, at Group a group the volume will not take: each has its own way through.
-        let tolerated = errno == libc::ENOTSUP
-            && matches!(fail_at, Some(Step::Volume | Step::Swap | Step::Group));
+        let tolerated = fail_at == Some(Step::Written)
+            || errno == libc::ENOTSUP
+                && matches!(fail_at, Some(Step::Volume | Step::Swap | Step::Group));
         if !fired || tolerated {
             prop_assert!(result.is_ok(), "{:?} fired={}", result, fired);
-            prop_assert_eq!(now.as_deref(), Some(&new[..]));
-        } else if fail_at == Some(Step::Written) {
-            // The file is in place before the failure: the save reports it with the new bytes.
-            prop_assert!(result.is_err(), "{:?}", result);
             prop_assert_eq!(now.as_deref(), Some(&new[..]));
         } else {
             prop_assert!(result.is_err(), "{:?}", result);
