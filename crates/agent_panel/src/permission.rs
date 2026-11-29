@@ -1,7 +1,7 @@
 //! The permission prompt: the oldest request waiting in [`AgentRun::asking`], with its tool
 //! call's title and kind, answered "Permitir uma vez" or "Negar". The title is the agent's
 //! own words, so the prompt also shows what the decision is about: every path the call
-//! names and, for a command, its raw input. There is no "always": every
+//! names and the call's raw input, whole. There is no "always": every
 //! request the policy leaves to the user is asked again.
 
 use acp_thread::PermissionRequestId;
@@ -27,14 +27,13 @@ pub struct Prompt {
     pub more_outside: usize,
     /// What the call would run, whatever kind it declares (a title or kind can say
     /// anything): the bare `command` string when that is the whole input, else the whole
-    /// input as JSON, so no argument hides beside the command. See [`command_text`].
+    /// input as JSON, so no argument hides beside the command; all of it, never cut. `None`
+    /// when the agent sent no input, which the prompt says. See [`command_text`].
     pub input: Option<SharedString>,
 }
 
 /// The most paths a prompt lists.
 pub const MAX_LOCATIONS: usize = 8;
-/// The most characters of a command's input a prompt shows.
-pub const MAX_INPUT: usize = 600;
 
 /// Characters that render as nothing or reorder what follows: shown as `\u{..}`, so a
 /// command cannot hide a part of itself.
@@ -47,8 +46,7 @@ fn is_hidden_char(c: char) -> bool {
             | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}')
 }
 
-/// The input as the prompt shows it: hidden characters made visible, then cut at
-/// [`MAX_INPUT`] characters with a count of what was cut.
+/// The input as the prompt shows it, whole: hidden characters made visible.
 pub(crate) fn command_text(input: &serde_json::Value) -> String {
     let text = match input
         .as_object()
@@ -65,13 +63,7 @@ pub(crate) fn command_text(input: &serde_json::Value) -> String {
             shown.push(c);
         }
     }
-    match shown.char_indices().nth(MAX_INPUT) {
-        Some((at, _)) => {
-            let cut = shown[at..].chars().count();
-            format!("{}… (+{cut} caracteres)", &shown[..at])
-        }
-        None => shown,
-    }
+    shown
 }
 
 /// The paths a prompt lists, outside ones first so a long list cannot push them out of
@@ -191,11 +183,19 @@ impl Render for PermissionView {
                             .color(Color::Muted),
                     ),
             )
-            .children(
-                prompt
-                    .input
-                    .map(|input| Label::new(input).size(LabelSize::Small).buffer_font(cx)),
-            )
+            .child(match prompt.input {
+                // Scrolls, so a long input is all there and the buttons stay in view.
+                Some(input) => div()
+                    .id("permission-input")
+                    .max_h(rems(12.))
+                    .overflow_y_scroll()
+                    .child(Label::new(input).size(LabelSize::Small).buffer_font(cx))
+                    .into_any_element(),
+                None => Label::new("O agente não enviou os dados de entrada desta ferramenta.")
+                    .size(LabelSize::Small)
+                    .color(Color::Warning)
+                    .into_any_element(),
+            })
             .children(prompt.locations.into_iter().map(|(path, outside)| {
                 let label = if outside {
                     format!("{path} (fora da cópia)")
@@ -238,14 +238,14 @@ impl Render for PermissionView {
                             })),
                     )
                     .child(
-                        Button::new("permitir-uma-vez", "Permitir uma vez")
-                            .style(ButtonStyle::Filled)
-                            .tab_index(0isize)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
+                        div().debug_selector(|| "permitir-uma-vez".into()).child(
+                            Button::new("permitir-uma-vez", "Permitir uma vez")
+                                .style(ButtonStyle::Filled)
+                                .tab_index(0isize)
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.answer_request(id, true, cx)
-                                }),
-                            ),
+                                })),
+                        ),
                     ),
             )
             .into_any_element()

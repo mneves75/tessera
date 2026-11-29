@@ -1495,8 +1495,8 @@ mod review {
 }
 
 #[test]
-fn a_command_prompt_shows_every_argument_within_a_bound() {
-    use crate::permission::{MAX_INPUT, command_text};
+fn a_command_prompt_shows_every_argument_whole() {
+    use crate::permission::command_text;
     use serde_json::json;
     assert_eq!(
         command_text(&json!({"command": "git status"})),
@@ -1508,11 +1508,11 @@ fn a_command_prompt_shows_every_argument_within_a_bound() {
         "{with_args}"
     );
     assert_eq!(command_text(&json!(["rm", "x"])), r#"["rm","x"]"#);
-    let long = command_text(&json!({"command": "é".repeat(MAX_INPUT * 2)}));
+    let long = format!("{} fim", "é".repeat(5000));
     assert_eq!(
+        command_text(&json!({ "command": long.clone() })),
         long,
-        format!("{}… (+{MAX_INPUT} caracteres)", "é".repeat(MAX_INPUT)),
-        "cut on a char, with a count of what was cut"
+        "never cut"
     );
     // Bidi overrides, zero-width and control characters show as escapes.
     let hidden = command_text(&json!({"command": "ls\u{202E}fdp.exe\u{200B}\u{7}x"}));
