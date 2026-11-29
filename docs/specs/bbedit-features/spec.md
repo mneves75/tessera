@@ -39,6 +39,11 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
   local shell command or executable script from `<settings>/Text Filters/`, bounded at 16 MiB stdout
   and a 15 s timeout, and replaces the target range in one undo step (`O3` user-initiated action).
   Non-zero exit status surfaces stderr and leaves the buffer untouched.
+  The filter runs in its own process group. Once its shell has exited and the pipes have drained,
+  the group is killed once, while the shell is still unreaped (its ID cannot have been reused yet),
+  so a job it left behind, such as `cmd >/dev/null &`, does not outlive the run. stderr keeps its
+  first 64 KiB and reads the rest to the end, so a filter that writes more still exits normally
+  instead of on `SIGPIPE` (`tessera-formal` FINDINGS-rpc.md §7, §9).
 
 ### 4. Expanded Shortcuts App Intents (`MAC-INT-1` parity with BBEdit 16)
 - Sandboxed `TesseraIntents.appex` (`crates/shortcuts_text` + `apple/Intents/TextActions.{h,swift}`)

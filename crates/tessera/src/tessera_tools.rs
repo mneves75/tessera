@@ -1712,7 +1712,11 @@ fn editor_label_and_view(editor: &Entity<Editor>, cx: &App) -> (String, String) 
     (label, text)
 }
 
-fn kill_process_group(child: &mut std::process::Child) {
+/// Kills the filter's whole process group, then reaps its shell. Called only while the shell is
+/// unreaped, so its PID, the group's ID, cannot have passed to another process.
+fn kill_process_group(
+    child: &mut std::process::Child,
+) -> std::io::Result<std::process::ExitStatus> {
     let pid = child.id() as libc::pid_t;
     if pid > 0 {
         // SAFETY: Child was spawned with `process_group(0)` so its PID is its own process group ID.
@@ -1721,7 +1725,31 @@ fn kill_process_group(child: &mut std::process::Child) {
         }
     }
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait()
+}
+
+/// Whether the filter's shell has exited, leaving it unreaped (`WNOWAIT`) so its group can still
+/// be signalled safely.
+fn shell_exited(child: &std::process::Child) -> std::io::Result<bool> {
+    // SAFETY: an all-zero `siginfo_t` is a valid out-parameter; `si_pid` stays 0 when nothing exited.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` outlives the call, and the PID is this process's own unreaped child.
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc == -1 {
+        let error = std::io::Error::last_os_error();
+        return match error.kind() {
+            std::io::ErrorKind::Interrupted => Ok(false),
+            _ => Err(error),
+        };
+    }
+    Ok(info.si_pid != 0)
 }
 
 fn execute_filter_command(
@@ -1768,10 +1796,16 @@ fn execute_filter_command(
         let _ = out_tx.send(Ok(Vec::new()));
     }
     let (err_tx, err_rx) = mpsc::channel();
-    if let Some(err) = child.stderr.take() {
+    if let Some(mut err) = child.stderr.take() {
         std::thread::spawn(move || {
+            // The first 64 KiB is kept; the rest is read and dropped, never refused with a closed
+            // pipe that would kill a filter still writing (FILTER-STDERR-CAP).
             let mut buf = Vec::new();
-            let res = err.take(64 * 1024).read_to_end(&mut buf).map(|_| buf);
+            let res = (&mut err)
+                .take(64 * 1024)
+                .read_to_end(&mut buf)
+                .and_then(|_| std::io::copy(&mut err, &mut std::io::sink()))
+                .map(|_| buf);
             let _ = err_tx.send(res);
         });
     } else {
@@ -1779,39 +1813,39 @@ fn execute_filter_command(
     }
 
     let deadline = Instant::now() + FILTER_TIMEOUT;
-    let status = loop {
+    loop {
         if overflowed.load(Ordering::SeqCst) {
-            kill_process_group(&mut child);
+            let _ = kill_process_group(&mut child);
             return Err(format!(
                 "Filter output exceeded {} MiB cap",
                 FILTER_STDOUT_CAP >> 20
             ));
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                kill_process_group(&mut child);
+        match shell_exited(&child) {
+            Ok(true) => break,
+            Ok(false) if Instant::now() >= deadline => {
+                let _ = kill_process_group(&mut child);
                 return Err(format!(
                     "Unix filter timed out after {} s",
                     FILTER_TIMEOUT.as_secs()
                 ));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Ok(false) => std::thread::sleep(Duration::from_millis(15)),
             Err(e) => {
-                kill_process_group(&mut child);
+                let _ = kill_process_group(&mut child);
                 return Err(format!("Failed waiting for filter: {e}"));
             }
         }
-    };
+    }
     let rem_out = deadline.saturating_duration_since(Instant::now());
     let stdout = match out_rx.recv_timeout(rem_out) {
         Ok(Ok(buf)) => buf,
         Ok(Err(e)) => {
-            kill_process_group(&mut child);
+            let _ = kill_process_group(&mut child);
             return Err(format!("Failed reading filter stdout: {e}"));
         }
         Err(_) => {
-            kill_process_group(&mut child);
+            let _ = kill_process_group(&mut child);
             return Err(format!(
                 "Unix filter timed out waiting for output after {} s",
                 FILTER_TIMEOUT.as_secs()
@@ -1819,7 +1853,7 @@ fn execute_filter_command(
         }
     };
     if stdout.len() > FILTER_STDOUT_CAP || overflowed.load(Ordering::SeqCst) {
-        kill_process_group(&mut child);
+        let _ = kill_process_group(&mut child);
         return Err(format!(
             "Filter output exceeded {} MiB cap",
             FILTER_STDOUT_CAP >> 20
@@ -1829,17 +1863,21 @@ fn execute_filter_command(
     let stderr = match err_rx.recv_timeout(rem_err) {
         Ok(Ok(buf)) => buf,
         Ok(Err(e)) => {
-            kill_process_group(&mut child);
+            let _ = kill_process_group(&mut child);
             return Err(format!("Failed reading filter stderr: {e}"));
         }
         Err(_) => {
-            kill_process_group(&mut child);
+            let _ = kill_process_group(&mut child);
             return Err(format!(
                 "Unix filter timed out waiting for stderr after {} s",
                 FILTER_TIMEOUT.as_secs()
             ));
         }
     };
+    // The drain is done but jobs the shell left in its group may live on (FILTER-LEFTOVER): the
+    // group is killed once, while the unreaped shell still holds its ID, and never after the reap.
+    let status =
+        kill_process_group(&mut child).map_err(|e| format!("Failed waiting for filter: {e}"))?;
     if !status.success() {
         let err_msg = String::from_utf8_lossy(&stderr);
         return Err(format!(
@@ -2677,12 +2715,9 @@ mod tests {
     /// process group is killed once the filter exits normally.
     #[test]
     fn a_filter_leaves_no_member_in_its_process_group() {
-        let out = run_unix_filter_command_with_path(
-            "sleep 1000 >/dev/null 2>&1 & echo $$",
-            "",
-            None,
-        )
-        .expect("the filter runs");
+        let out =
+            run_unix_filter_command_with_path("sleep 1000 >/dev/null 2>&1 & echo $$", "", None)
+                .expect("the filter runs");
         let group: libc::pid_t = out.trim().parse().expect("the shell's pid, its group");
         // The killed job is an orphan that launchd reaps, so it may linger a moment.
         let gone = (0..500).any(|_| {
