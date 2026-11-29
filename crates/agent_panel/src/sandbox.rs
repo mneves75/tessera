@@ -600,7 +600,11 @@ fn state_rule(config_dir: &Path, state: StatePath) -> String {
     }
 }
 
-const MAC_SYSTEM_READS: &str = "(subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\")
+/// System reads: `/usr`'s own folders only, never all of it, since `/usr/local` is where
+/// Homebrew and installers put the user's own files. Node and the agent are read from their
+/// own install folders.
+const MAC_SYSTEM_READS: &str = "(subpath \"/System\") (subpath \"/usr/bin\") (subpath \"/usr/sbin\")
+  (subpath \"/usr/lib\") (subpath \"/usr/libexec\") (subpath \"/usr/share\") (subpath \"/bin\") (subpath \"/sbin\")
   (subpath \"/Library/Frameworks\") (subpath \"/Library/Apple\") (subpath \"/Library/Preferences\")
   (literal \"/\") (subpath \"/private/etc\") (subpath \"/private/var/select\") (subpath \"/private/var/db/timezone\")
   (subpath \"/dev\")";
@@ -630,7 +634,7 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
     let cfg = &spec.config_dir;
     let mut p = String::from("(version 1)\n(deny default)\n(allow process-fork)\n");
     p += &format!(
-        "(allow process-exec (subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") {} {})\n",
+        "(allow process-exec (subpath \"/System\") (subpath \"/usr/bin\") (subpath \"/usr/sbin\") (subpath \"/usr/libexec\") (subpath \"/bin\") (subpath \"/sbin\") {} {})\n",
         subpath(&spec.agent_dir),
         subpath(&spec.node_dir)
     );

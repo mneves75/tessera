@@ -754,6 +754,26 @@ fn profile_reads_nothing_of_home() {
 }
 
 #[test]
+fn profile_reads_and_runs_only_the_systems_own_usr_folders() {
+    let f = fixture(AgentId::Codex, false);
+    let profile = macos_profile(&f.spec).expect("profile");
+    assert!(
+        !profile.contains("(subpath \"/usr\")"),
+        "all of /usr, /usr/local included, is granted"
+    );
+    for usr in ["/usr/bin", "/usr/lib", "/usr/libexec", "/usr/share"] {
+        assert!(profile.contains(&format!("(subpath \"{usr}\")")), "{usr}");
+    }
+    assert!(!profile.contains("/usr/local"));
+    for root in [&f.spec.agent_dir, &f.spec.node_dir] {
+        assert!(
+            profile.contains(&format!("(subpath {})", lit(root))),
+            "{root:?}"
+        );
+    }
+}
+
+#[test]
 fn glob_and_name_regexes_escape_metacharacters() {
     let rule = crate::sandbox::name_rule(Path::new("/a.b"), "x*.json");
     if cfg!(target_os = "macos") {
