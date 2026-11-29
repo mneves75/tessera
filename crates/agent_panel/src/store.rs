@@ -325,7 +325,11 @@ impl AgentRun {
                 policy::decide(
                     self.mode,
                     call.and_then(|call| tool_kind(call.kind())),
-                    policy::inside(&self.snapshot, &paths),
+                    policy::targets_inside(
+                        &self.snapshot,
+                        &paths,
+                        call.and_then(|call| call.raw_input.as_ref()),
+                    ),
                 )
             }
             _ => Decision::Deny,

@@ -4,7 +4,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::policy::{
-    Decision, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
+    Decision, MAX_INPUT_PATHS, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
+    targets_inside,
 };
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
@@ -38,6 +39,65 @@ fn decide_covers_every_kind_in_both_modes() {
             decide(Mode::Editar, kind, false),
         ];
         assert_eq!(got, want, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_dangling_link_or_an_unreadable_lookup_is_not_inside() {
+    let tmp = tempfile::tempdir().expect("fixture");
+    let snap = tmp.path().join("snap");
+    fs::create_dir_all(&snap).expect("fixture");
+    fs::write(snap.join("a.md"), "").expect("fixture");
+    // Writing through it would create a file outside, in a folder that exists.
+    symlink(tmp.path().join("ainda-nao.md"), snap.join("pendente")).expect("fixture");
+    symlink(tmp.path().join("pasta/nada"), snap.join("pendente-fundo")).expect("fixture");
+    assert!(!inside(&snap, &[snap.join("pendente")]), "dangling link");
+    assert!(
+        !inside(&snap, &[snap.join("pendente-fundo/x.md")]),
+        "below a dangling link"
+    );
+    assert!(
+        !inside(&snap, &[snap.join("a.md/x")]),
+        "a lookup that fails for a reason other than absence"
+    );
+    assert!(
+        inside(&snap, &[snap.join("nova/pasta/b.md")]),
+        "new folders"
+    );
+}
+
+#[test]
+fn every_path_in_a_tool_calls_input_must_be_inside_too() {
+    let tmp = tempfile::tempdir().expect("fixture");
+    let snap = tmp.path().join("snap");
+    fs::create_dir_all(&snap).expect("fixture");
+    fs::write(snap.join("a.md"), "").expect("fixture");
+    fs::write(tmp.path().join("segredo"), "").expect("fixture");
+    let here = [snap.join("a.md")];
+    let outside = tmp.path().join("segredo").display().to_string();
+    use serde_json::json;
+
+    assert!(targets_inside(&snap, &here, None));
+    assert!(targets_inside(
+        &snap,
+        &here,
+        Some(&json!({"path": "a.md", "old_string": "uma frase", "limit": 10}))
+    ));
+    assert!(
+        !targets_inside(&snap, &[], Some(&json!({"path": "a.md"}))),
+        "no location"
+    );
+    for input in [
+        json!({"path": "a.md", "paths": ["a.md", outside]}),
+        json!({"edits": [{"file": {"name": outside}}]}),
+        json!({ outside.clone(): true }),
+        json!({"path": "~/.ssh/id_ed25519"}),
+        json!({"path": "../segredo"}),
+        json!({"path": "/etc/hosts"}),
+        json!({"path": format!("/{}", "x".repeat(2000))}),
+        json!(vec!["a.md"; MAX_INPUT_PATHS + 2]),
+    ] {
+        assert!(!targets_inside(&snap, &here, Some(&input)), "{input}");
     }
 }
 
