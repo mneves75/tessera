@@ -811,11 +811,7 @@ impl AiPanel {
         };
         match session.workspace.changeset() {
             Ok(changeset) => {
-                let queued = crate::agent::proposals_from_changeset(
-                    &session.workspace,
-                    &changeset,
-                    &session.docs,
-                );
+                let queued = crate::agent::proposals_from_changeset(&changeset, &session.docs);
                 for proposal in queued {
                     if self.proposals.len() >= MAX_PROPOSALS {
                         break;
