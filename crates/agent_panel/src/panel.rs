@@ -11,14 +11,14 @@
 //!   task while Starting, so Cancelar drops it, and dropping it kills the agent.
 //! - `workspace`, the [`RunWorkspace`] whose snapshot the starter's runs work on. The view
 //!   owns it: after every turn it reads a fresh changeset, Aplicar applies the reviewed one,
-//!   Descartar puts the snapshot back.
+//!   Desfazer undoes that apply, Descartar puts the snapshot back.
 //! - `vault`, the folder Aplicar writes into.
 //! - `unsaved`, asked at Aplicar for the vault files with unsaved edits; those become
 //!   conflicts instead of being overwritten.
 //!
 //! The view starts Idle; [`AgentPanelView::start`] (or its Iniciar button) starts the run.
-//! After Aplicar it emits [`AgentPanelEvent::Applied`] with every vault path it wrote, so
-//! the host can reload them. Call [`init`] once, after the host's keymap is loaded, for
+//! After Aplicar, and after Desfazer, it emits [`AgentPanelEvent::Applied`] with every vault
+//! path it wrote, so the host can reload them. Call [`init`] once, after the host's keymap is loaded, for
 //! enter (Enviar), shift-enter (a new line) and tab between the panel's controls.
 
 use std::collections::BTreeSet;
@@ -53,6 +53,7 @@ pub struct PanelHost {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPanelEvent {
     /// Aplicar wrote these vault paths: applied files and agents' copies beside conflicts.
+    /// Desfazer sends the same paths again once it has put them back.
     Applied(Vec<RelPath>),
 }
 
@@ -234,6 +235,7 @@ impl AgentPanelView {
         match event {
             ReviewEvent::Aplicar => self.apply(review, cx),
             ReviewEvent::Descartar => self.discard(review, cx),
+            ReviewEvent::Desfazer => self.undo(review, cx),
         }
     }
 
@@ -244,37 +246,107 @@ impl AgentPanelView {
         }
         let changeset = review.read(cx).review().changeset();
         let unsaved = (self.host.unsaved)(cx);
-        let outcome = match self
-            .host
-            .workspace
-            .apply(&changeset, &self.host.vault, &unsaved)
-        {
-            Ok(report) => {
-                for (path, error) in &report.failed {
-                    log::warn!("agent_panel: applying {} failed: {error}", path.as_str());
-                }
-                let written: Vec<RelPath> = report
-                    .applied
-                    .iter()
-                    .cloned()
-                    .chain(report.conflicts.iter().filter_map(|c| c.agent_copy.clone()))
-                    .collect();
-                cx.emit(AgentPanelEvent::Applied(written));
-                Outcome::Applied(Applied::of(&report))
-            }
-            Err(run_workspace::Error::StaleChangeset(path)) => Outcome::Error(
-                format!(
-                    "{} mudou desde a revisão; nada foi aplicado.",
-                    path.as_str()
+        let (report, alert) = match self.host.workspace.apply(
+            &changeset,
+            &self.host.vault,
+            &unsaved,
+        ) {
+            Ok(report) => (report, None),
+            // The vault was written: its undo must not be lost with the error.
+            Err(run_workspace::Error::Bookkeeping { source, report }) => {
+                log::warn!("agent_panel: Aplicar could not record what it wrote: {source}");
+                (
+                    *report,
+                    Some(SharedString::from(
+                        "As mudanças foram aplicadas, mas a conversa não conseguiu registrá-las.",
+                    )),
                 )
-                .into(),
-            ),
+            }
             Err(error) => {
-                log::warn!("agent_panel: Aplicar failed: {error}");
-                Outcome::Error("Não foi possível aplicar as mudanças.".into())
+                let message = match error {
+                    run_workspace::Error::StaleChangeset(path) => format!(
+                        "{} mudou desde a revisão; nada foi aplicado.",
+                        path.as_str()
+                    )
+                    .into(),
+                    error => {
+                        log::warn!("agent_panel: Aplicar failed: {error}");
+                        "Não foi possível aplicar as mudanças.".into()
+                    }
+                };
+                review.update(cx, |review, cx| {
+                    review.set_outcome(Outcome::Error(message), cx)
+                });
+                return;
             }
         };
-        review.update(cx, |review, cx| review.set_outcome(outcome, cx));
+        for (path, error) in &report.failed {
+            log::warn!("agent_panel: applying {} failed: {error}", path.as_str());
+        }
+        let written: Vec<RelPath> = report
+            .applied
+            .iter()
+            .cloned()
+            .chain(report.conflicts.iter().filter_map(|c| c.agent_copy.clone()))
+            .collect();
+        cx.emit(AgentPanelEvent::Applied(written.clone()));
+        let applied = Applied::of(&report);
+        review.update(cx, |review, cx| {
+            review.set_outcome(Outcome::Applied(applied), cx);
+            review.set_alert(alert, cx);
+            review.keep_undo(report.undo, written, cx);
+        });
+    }
+
+    /// Desfazer: Aplicar's undo, refused whole when the vault changed since. What it could not
+    /// put back stays for another try.
+    fn undo(&mut self, review: Entity<ReviewView>, cx: &mut Context<Self>) {
+        if !review.read(cx).can_undo() {
+            return;
+        }
+        let Some((mut undo, written)) = review.update(cx, |review, _| review.take_undo()) else {
+            return;
+        };
+        match self.host.workspace.undo(&mut undo) {
+            Ok(()) => {
+                cx.emit(AgentPanelEvent::Applied(written));
+                review.update(cx, |review, cx| {
+                    review.set_alert(None, cx);
+                    review.set_outcome(Outcome::Undone, cx);
+                });
+            }
+            Err(error) => {
+                let alert = match &error {
+                    run_workspace::Error::UndoRefused(paths) => format!(
+                        "Desfazer recusado: {} mudou desde o Aplicar ou saiu da Lixeira; nada foi desfeito.",
+                        paths
+                            .iter()
+                            .map(RelPath::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    run_workspace::Error::NotRestored { path, .. } => format!(
+                        "{} não pôde voltar da Lixeira; Desfazer parou ali.",
+                        path.strip_prefix(&self.host.vault)
+                            .unwrap_or(path)
+                            .display()
+                    ),
+                    error => {
+                        log::warn!("agent_panel: Desfazer failed: {error}");
+                        "Não foi possível desfazer.".to_owned()
+                    }
+                };
+                // Only a refusal leaves the vault as it was; a Desfazer that stopped partway
+                // put some files back.
+                if !matches!(error, run_workspace::Error::UndoRefused(_)) {
+                    cx.emit(AgentPanelEvent::Applied(written.clone()));
+                }
+                review.update(cx, |review, cx| {
+                    review.set_alert(Some(alert.into()), cx);
+                    review.keep_undo(undo, written, cx);
+                });
+            }
+        }
     }
 
     fn discard(&mut self, review: Entity<ReviewView>, cx: &mut Context<Self>) {
