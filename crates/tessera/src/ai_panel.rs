@@ -89,17 +89,10 @@ const MAX_PROPOSALS: usize = 64;
 const MAX_DIFF_PREVIEW_CHARS: usize = 512;
 
 fn proposal_snippet(text: &str, max_chars: usize) -> (String, bool) {
-    use unicode_general_category::{GeneralCategory, get_general_category};
-
     let mut shown = String::new();
     let mut hidden = false;
     for (index, ch) in text.chars().enumerate() {
-        let invisible = matches!(
-            get_general_category(ch),
-            GeneralCategory::Format
-                | GeneralCategory::LineSeparator
-                | GeneralCategory::ParagraphSeparator
-        ) || (ch.is_control() && !matches!(ch, '\n' | '\t'));
+        let invisible = editor::display_map::is_invisible(ch);
         hidden |= invisible;
         if index == max_chars {
             shown.push('…');
@@ -414,7 +407,7 @@ impl AiPanel {
         cx.notify();
     }
 
-    /// Answers one tool call through `agent::decide`, over this window's open documents.
+    /// Answers one tool call through `agent::decide_buffers`, over this window's open documents.
     fn tool_call(
         &mut self,
         id: &serde_json::Value,
@@ -426,34 +419,34 @@ impl AiPanel {
         let open = self
             .workspace
             .upgrade()
-            .map(|workspace| crate::agent::open_documents(&workspace, cx))
+            .map(|workspace| crate::agent::open_document_handles(&workspace, cx))
             .unwrap_or_default();
-        let (documents, buffers): (Vec<_>, Vec<_>) = open.into_iter().unzip();
-        let answer = match crate::agent::decide(self.request_agent, &documents, name, arguments) {
-            Outcome::Answer(text) => text,
-            Outcome::Refuse(reason) => format!("Refused: {reason}"),
-            Outcome::Propose(edit) => {
-                if self.proposals.len() >= MAX_PROPOSALS {
-                    format!(
-                        "Refused: at most {MAX_PROPOSALS} pending proposals may be queued at once."
-                    )
-                } else {
-                    let buffer: &Entity<language::Buffer> = &buffers[edit.document];
-                    self.proposals.push(PendingProposal {
-                        id: self.next_proposal_id,
-                        proposal: crate::agent::Proposal {
-                            name: documents[edit.document].name.clone(),
-                            based_on: buffer.read(cx).snapshot(),
-                            buffer: buffer.downgrade(),
-                            edit,
-                        },
-                        expanded: false,
-                    });
-                    self.next_proposal_id += 1;
-                    "The proposal is shown to the user, who applies or rejects it.".into()
+        let answer =
+            match crate::agent::decide_buffers(self.request_agent, &open, name, arguments, cx) {
+                Outcome::Answer(text) => text,
+                Outcome::Refuse(reason) => format!("Refused: {reason}"),
+                Outcome::Propose(edit) => {
+                    if self.proposals.len() >= MAX_PROPOSALS {
+                        format!(
+                            "Refused: at most {MAX_PROPOSALS} pending proposals may be queued at once."
+                        )
+                    } else {
+                        let (doc_name, buffer) = &open[edit.document];
+                        self.proposals.push(PendingProposal {
+                            id: self.next_proposal_id,
+                            proposal: crate::agent::Proposal {
+                                name: doc_name.clone(),
+                                based_on: buffer.read(cx).snapshot(),
+                                buffer: buffer.downgrade(),
+                                edit,
+                            },
+                            expanded: false,
+                        });
+                        self.next_proposal_id += 1;
+                        "The proposal is shown to the user, who applies or rejects it.".into()
+                    }
                 }
-            }
-        };
+            };
         if let Some(client) = &self.client
             && let Err(error) = client.answer_tool(id, &answer)
         {
@@ -679,10 +672,10 @@ impl Render for AiPanel {
                 let names: Vec<String> = self
                     .workspace
                     .upgrade()
-                    .map(|workspace| crate::agent::open_documents(&workspace, cx))
+                    .map(|workspace| crate::agent::open_document_handles(&workspace, cx))
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|(document, _)| document.name)
+                    .map(|(name, _)| name)
                     .collect();
                 this.child(
                     Label::new(crate::agent::scope_line(&names))
@@ -789,13 +782,25 @@ impl Render for AiPanel {
                     .on_click(cx.listener(|panel, _, window, cx| panel.send(window, cx)))
                     .into_any_element()
             }))
-            .child(
-                div()
-                    .id("ai-answer")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(self.answer.clone()),
-            )
+            .map(|this| {
+                let (shown_answer, answer_hidden) = proposal_snippet(&self.answer, usize::MAX);
+                this.child(
+                    div()
+                        .id("ai-answer")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(shown_answer),
+                )
+                .when(answer_hidden, |this| {
+                    this.child(
+                        Label::new(
+                            "This answer contains hidden characters, shown as <U+XXXX>.",
+                        )
+                        .size(LabelSize::Small)
+                        .color(Color::Warning),
+                    )
+                })
+            })
             .when(has_answer, |this| {
                 this.child(
                     h_flex()
@@ -890,6 +895,23 @@ mod tests {
         assert_eq!(proposal_snippet("hello", 5), ("hello".into(), false));
     }
 
+    #[test]
+    fn proposal_snippets_flag_fillers_invisible_marks_and_non_ascii_spaces() {
+        for (ch, code) in [
+            ('\u{3164}', "<U+3164>"),
+            ('\u{2800}', "<U+2800>"),
+            ('\u{034F}', "<U+034F>"),
+            ('\u{00A0}', "<U+00A0>"),
+        ] {
+            let input = format!("timeout,{ch}");
+            assert_eq!(
+                proposal_snippet(&input, usize::MAX),
+                (format!("timeout,{code}"), true),
+                "{code}"
+            );
+        }
+    }
+
     #[gpui::test]
     async fn a_stale_proposal_action_cannot_apply_the_next_proposal(cx: &mut gpui::TestAppContext) {
         let (_folder, _, window, buffer) =
@@ -918,6 +940,46 @@ mod tests {
             panel.apply_proposal(remaining, cx);
             assert_eq!(buffer.read(cx).text(), "a\u{200B}b\n");
         });
+    }
+
+    #[gpui::test]
+    async fn chat_answer_encodes_hidden_characters_and_replaces_byte_exact(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, _, window, buffer) =
+            crate::tests::one_document("doc.txt", b"old\n", cx).await;
+        let panel = window
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().downgrade();
+                cx.new(|cx| AiPanel::new(workspace, window, cx))
+            })
+            .expect("window");
+        let answer = "abc\u{202E}def\u{3164}\u{2800}\u{034F}\u{00A0}";
+        let (shown, hidden) = proposal_snippet(answer, usize::MAX);
+        assert!(hidden);
+        assert_eq!(
+            shown,
+            "abc<U+202E>def<U+3164><U+2800><U+034F><U+00A0>"
+        );
+        window
+            .update(cx, |multi, window, cx| {
+                let editor = multi
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<Editor>(cx)
+                    .expect("editor");
+                panel.update(cx, |panel, cx| {
+                    panel.target = Some(Target {
+                        editor: editor.downgrade(),
+                        range: editor::Anchor::Min..editor::Anchor::Max,
+                        whole_document: true,
+                    });
+                    panel.on_event(pi_rpc::Event::TextDelta(answer.into()), cx);
+                    panel.replace(window, cx);
+                });
+            })
+            .expect("window");
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), answer);
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub(crate) const READ_LIMIT: usize = 64 * 1024;
 const FIND_LIMIT: usize = 200;
 
 /// A document open in the window, as the policy sees it: its id is its position in the list.
+#[cfg(test)]
 pub(crate) struct OpenDocument {
     pub name: String,
     /// The editor's text, every break as `\n`.
@@ -39,45 +40,50 @@ pub(crate) enum Outcome {
     Refuse(String),
 }
 
-/// Decides one tool call. `agent_mode` is the mode of the request pi is answering.
-pub(crate) fn decide(
+/// Validates mode, tool name, handles `tessera_list_open_documents`, or resolves the 1-based id.
+fn decide_common<S: AsRef<str>>(
     agent_mode: bool,
-    documents: &[OpenDocument],
+    names: &[S],
     tool: &str,
     arguments: &Value,
-) -> Outcome {
+) -> Result<usize, Outcome> {
     if !agent_mode {
-        return Outcome::Refuse("agent mode is off: no tool may run".into());
+        return Err(Outcome::Refuse("agent mode is off: no tool may run".into()));
     }
     if !pi_rpc::AGENT_TOOLS.contains(&tool) {
-        return Outcome::Refuse(format!("{tool} is not a Tessera tool"));
+        return Err(Outcome::Refuse(format!("{tool} is not a Tessera tool")));
     }
     if tool == "tessera_list_open_documents" {
-        let list: Vec<Value> = documents
+        let list: Vec<Value> = names
             .iter()
             .enumerate()
-            .map(|(at, document)| json!({"id": (at + 1).to_string(), "name": document.name}))
+            .map(|(at, name)| json!({"id": (at + 1).to_string(), "name": name.as_ref()}))
             .collect();
-        return Outcome::Answer(Value::Array(list).to_string());
+        return Err(Outcome::Answer(Value::Array(list).to_string()));
     }
-    let (at, document) = match find_document(documents, arguments) {
-        Ok(found) => found,
-        Err(refusal) => return Outcome::Refuse(refusal),
-    };
-    let text = &document.text;
+    find_document_index(names.len(), arguments).map_err(Outcome::Refuse)
+}
+
+fn read_slice(
+    len: usize,
+    is_boundary: impl Fn(usize) -> bool,
+    slice: impl FnOnce(Range<usize>) -> String,
+    arguments: &Value,
+) -> Outcome {
+    let offset = arguments["offset"].as_u64().unwrap_or(0) as usize;
+    if offset > len || !is_boundary(offset) {
+        return Outcome::Refuse(format!("offset {offset} is not in the document"));
+    }
+    let mut end = (offset + READ_LIMIT).min(len);
+    while !is_boundary(end) {
+        end -= 1;
+    }
+    let next = (end < len).then_some(end);
+    Outcome::Answer(json!({"text": slice(offset..end), "next_offset": next}).to_string())
+}
+
+fn decide_text_op(at: usize, text: &str, tool: &str, arguments: &Value) -> Outcome {
     match tool {
-        "tessera_read_document" => {
-            let offset = arguments["offset"].as_u64().unwrap_or(0) as usize;
-            if offset > text.len() || !text.is_char_boundary(offset) {
-                return Outcome::Refuse(format!("offset {offset} is not in the document"));
-            }
-            let mut end = (offset + READ_LIMIT).min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            let next = (end < text.len()).then_some(end);
-            Outcome::Answer(json!({"text": &text[offset..end], "next_offset": next}).to_string())
-        }
         "tessera_find" => {
             let needle = arguments["text"].as_str().unwrap_or_default();
             if needle.is_empty() || needle.contains('\n') {
@@ -126,11 +132,61 @@ pub(crate) fn decide(
     }
 }
 
-/// The document an argument names by id. A path, or an id of no open document, is refused.
-fn find_document<'a>(
-    documents: &'a [OpenDocument],
+/// Decides one tool call over open document handles, reading only titles for list, only the
+/// 64 KiB slice of the named document for read, and copying only that one document for find/edit.
+pub(crate) fn decide_buffers(
+    agent_mode: bool,
+    documents: &[(String, Entity<Buffer>)],
+    tool: &str,
     arguments: &Value,
-) -> Result<(usize, &'a OpenDocument), String> {
+    cx: &App,
+) -> Outcome {
+    let names: Vec<&str> = documents.iter().map(|(name, _)| name.as_str()).collect();
+    let at = match decide_common(agent_mode, &names, tool, arguments) {
+        Ok(at) => at,
+        Err(outcome) => return outcome,
+    };
+    let buffer = &documents[at].1;
+    if tool == "tessera_read_document" {
+        let snapshot = buffer.read(cx).snapshot();
+        return read_slice(
+            snapshot.len(),
+            |index| snapshot.as_rope().is_char_boundary(index),
+            |range| snapshot.text_for_range(range).collect(),
+            arguments,
+        );
+    }
+    let text = buffer.read(cx).text();
+    decide_text_op(at, &text, tool, arguments)
+}
+
+/// Decides one tool call over pure in-memory documents (used by policy unit tests).
+#[cfg(test)]
+pub(crate) fn decide(
+    agent_mode: bool,
+    documents: &[OpenDocument],
+    tool: &str,
+    arguments: &Value,
+) -> Outcome {
+    let names: Vec<&str> = documents.iter().map(|d| d.name.as_str()).collect();
+    let at = match decide_common(agent_mode, &names, tool, arguments) {
+        Ok(at) => at,
+        Err(outcome) => return outcome,
+    };
+    let text = &documents[at].text;
+    if tool == "tessera_read_document" {
+        return read_slice(
+            text.len(),
+            |index| text.is_char_boundary(index),
+            |range| text[range].to_owned(),
+            arguments,
+        );
+    }
+    decide_text_op(at, text, tool, arguments)
+}
+
+/// The document index an argument names by id. A path, or an id of no open document, is refused.
+fn find_document_index(count: usize, arguments: &Value) -> Result<usize, String> {
     let id = arguments["document"].as_str().unwrap_or_default();
     if id.contains('/') || id.contains('\\') || id.starts_with('~') {
         return Err("documents are named by id, not by path".into());
@@ -138,7 +194,7 @@ fn find_document<'a>(
     id.parse::<usize>()
         .ok()
         .and_then(|id| id.checked_sub(1))
-        .and_then(|at| documents.get(at).map(|document| (at, document)))
+        .filter(|&at| at < count)
         .ok_or_else(|| format!("no open document has the id {id:?}"))
 }
 
@@ -159,12 +215,12 @@ pub(crate) struct Proposal {
     pub based_on: BufferSnapshot,
 }
 
-/// The window's open documents, in tab order, with their buffers.
-pub(crate) fn open_documents(
+/// The window's open documents, in tab order, with their titles and buffers (no text copied).
+pub(crate) fn open_document_handles(
     workspace: &Entity<Workspace>,
     cx: &App,
-) -> Vec<(OpenDocument, Entity<Buffer>)> {
-    let mut documents: Vec<(OpenDocument, Entity<Buffer>)> = Vec::new();
+) -> Vec<(String, Entity<Buffer>)> {
+    let mut documents: Vec<(String, Entity<Buffer>)> = Vec::new();
     for pane in workspace.read(cx).panes() {
         for item in pane.read(cx).items() {
             let Some(editor) = item.act_as::<Editor>(cx) else {
@@ -178,8 +234,7 @@ pub(crate) fn open_documents(
                 continue;
             }
             let name = multi_buffer.title(cx).to_string();
-            let text = buffer.read(cx).text();
-            documents.push((OpenDocument { name, text }, buffer));
+            documents.push((name, buffer));
         }
     }
     documents
@@ -359,22 +414,16 @@ mod tests {
             .expect("window");
         let propose = |cx: &mut gpui::TestAppContext, old: &str, new: &str| {
             cx.update(|cx| {
-                let open = open_documents(&workspace, cx);
-                let texts: Vec<OpenDocument> = open
-                    .iter()
-                    .map(|(d, _)| OpenDocument {
-                        name: d.name.clone(),
-                        text: d.text.clone(),
-                    })
-                    .collect();
+                let open = open_document_handles(&workspace, cx);
                 let call = json!({"document": "1", "old_text": old, "new_text": new});
-                let Outcome::Propose(edit) = decide(true, &texts, "tessera_propose_edit", &call)
+                let Outcome::Propose(edit) =
+                    decide_buffers(true, &open, "tessera_propose_edit", &call, cx)
                 else {
                     panic!("a proposal")
                 };
-                let buffer = open[edit.document].1.clone();
+                let (name, buffer) = &open[edit.document];
                 Proposal {
-                    name: texts[edit.document].name.clone(),
+                    name: name.clone(),
                     based_on: buffer.read(cx).snapshot(),
                     buffer: buffer.downgrade(),
                     edit,
@@ -406,5 +455,37 @@ mod tests {
             "an edit outside its text refuses"
         );
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "ONE\ntwo\nthree\n");
+    }
+
+    #[gpui::test]
+    async fn decide_buffers_lists_titles_and_reads_bounded_slice(cx: &mut gpui::TestAppContext) {
+        let big = "x".repeat(READ_LIMIT + 10);
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("big.txt", big.as_bytes(), cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        cx.update(|cx| {
+            let handles = open_document_handles(&workspace, cx);
+            assert_eq!(handles.len(), 1);
+            let Outcome::Answer(list) =
+                decide_buffers(true, &handles, "tessera_list_open_documents", &json!({}), cx)
+            else {
+                panic!("list answer")
+            };
+            assert!(list.contains("big.txt"), "{list}");
+            let Outcome::Answer(read) = decide_buffers(
+                true,
+                &handles,
+                "tessera_read_document",
+                &json!({"document": "1"}),
+                cx,
+            ) else {
+                panic!("read answer")
+            };
+            let read: Value = serde_json::from_str(&read).expect("json");
+            assert_eq!(read["text"].as_str().expect("text").len(), READ_LIMIT);
+            assert_eq!(read["next_offset"], READ_LIMIT);
+        });
     }
 }

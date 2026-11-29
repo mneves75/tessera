@@ -1192,14 +1192,18 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   CFG-DEV-8 below; elsewhere
   the double click selects the word. A link opens on that click only.
 - Zed's own link finder is off for every editor (vendored `editor`, `NoUrlFinder`): Cmd-hover,
-  Cmd-click, a force click and Open URL take no link by Zed's rules. The double click reaches
-  Tessera through the vendored editor's `DoubleClickHook` (portability ledger).
-- **CFG-DEV-8** (owner-delegated decision, 2026-11-20). Notepad++ hands every link to
-  `ShellExecute` (`NppNotification.cpp:426`). On macOS a `file://` link to an `.app` bundle or an
-  executable starts it, and a scheme an application registers starts that application, so one
-  double click on a crafted document could run a program. Tessera opens only http, https, ftp,
-  ftps, sftp and mailto links on the click (`npp_core::url::opens_on_click`). Every other link,
-  `file://` and `uriCustomizedSchemes` included, first asks "Open this link?" with Open and
+  Cmd-click, a force click and Open URL take no link and stat no file path by Zed's rules
+  (`find_url`, `find_url_from_range`, `find_file` and `show_link_definition`). The double click
+  reaches Tessera through the vendored editor's `DoubleClickHook` (portability ledger).
+- **CFG-DEV-8** (owner-delegated decision, 2026-11-20; Finder alias & Open in Default Viewer
+  hardening, 2026-11-28). Notepad++ hands every link to `ShellExecute` (`NppNotification.cpp:426`)
+  and hands every active document path to `ShellExecute` in `IDM_FILE_OPEN_DEFAULT_VIEWER`
+  (`NppCommands.cpp:297-302`). On macOS a `file://` link (or default-viewer open) to an `.app`
+  bundle, an executable or a Finder alias starts or redirects to a program, and a scheme an
+  application registers starts that application, so one double click on a crafted document (or a
+  remapped Open in Default Viewer shortcut) could run a program. Tessera opens only http, https,
+  ftp, ftps, sftp and mailto links on the click (`npp_core::url::opens_on_click`). Every other
+  link, `file://` and `uriCustomizedSchemes` included, first asks "Open this link?" with Open and
   Cancel, and opens only on Open. The link is never the title. The detail shows it in printable
   ASCII: every character outside 0x21-0x7E (marks, fillers, braille blanks, variation selectors,
   bidi overrides, spaces, every other non-ASCII letter) is percent-encoded byte by byte
@@ -1209,16 +1213,22 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   parser reads the link (`url::Url`: the scheme lowercased, the host after any userinfo, without
   the port, punycode for an internationalized name; a backslash ends a special scheme's host),
   ASCII-encoded. A link the parser refuses gets neither line but "This link could not be
-  parsed." When something was encoded, a line says the link contains hidden characters. The refusal below shows the link the same way. A `file://` link whose target, after resolving symbolic links, is a
-  folder, lies in a `.app` bundle, has an execute bit or effective execute permission (`access(X_OK)`), or is (or lies in) a file of a type macOS
-  launches or follows when it is opened is refused with a message and never opened
-  (`links::checked_file_target`). Those types are `.command`, `.tool`, `.terminal`, `.webloc`, `.inetloc`,
-  `.fileloc`, `.app`, `.pkg`, `.mpkg`, `.scpt`, `.scptd`, `.applescript`, `.workflow`, `.action`,
-  `.prefPane` and `.jar`, matched in any case on the resolved path. A `file://` path that cannot be
-  resolved at double-click time is asked about and then refused after confirmation if it still
-  cannot be verified. The check reads the
-  file's metadata on the UI thread when the link is double clicked. After Open, Tessera checks
-  again off the UI thread and opens only the verified canonical file URL.
+  parsed." When something was encoded, a line says the link contains hidden characters. The refusal
+  below shows the link the same way. A `file://` link whose target, after resolving symbolic links,
+  is a folder, lies in a `.app` bundle, has an execute bit or effective execute permission
+  (`access(X_OK)`), is a Finder alias (`NSURLIsAliasFileKey`, read through the resolved path), or
+  is (or lies in) a file of a type macOS launches or follows when it is opened is refused with a
+  message and never opened (`links::checked_file_target` / `links::checked_file_path`), both
+  before the question and after confirmation. Those types are `.command`, `.tool`, `.terminal`,
+  `.webloc`, `.inetloc`, `.fileloc`, `.app`, `.pkg`, `.mpkg`, `.scpt`, `.scptd`, `.applescript`,
+  `.workflow`, `.action`, `.prefPane` and `.jar`, matched in any case on the resolved path. A
+  `file://` path that cannot be resolved at double-click time is asked about and then refused
+  after confirmation if it still cannot be verified. The check reads the file's metadata on the UI
+  thread when the link is double clicked. After Open, Tessera checks again off the UI thread and
+  opens only the verified canonical file URL. File › Open in Default Viewer
+  (`IDM_FILE_OPEN_DEFAULT_VIEWER`) classifies the active document with `links::checked_file_path`
+  and refuses those targets (and unverifiable paths) with the links' alert instead of calling
+  `open_with_system`; an ordinary document still opens in its default app.
 - Deviations: the hover style (`INDIC_EXPLORERLINK`, or `INDIC_FULLBOX` for 3 and 4, `:3704`) is
   not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the UNC network-path warning (`:399-424`) has no macOS counterpart.
 - Tests: `a_link_notepad_plus_plus_rejects_opens_on_no_click`, `a_double_click_opens_an_accepted_link`,
@@ -1226,6 +1236,9 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   `a_link_without_underline_still_opens`, `a_file_link_to_a_program_is_refused`,
   `a_custom_scheme_link_asks_first`, `file_links_to_folders_applications_and_programs_are_refused`,
   `file_links_to_types_that_launch_or_redirect_are_refused`, `a_file_link_to_a_command_file_is_refused`,
+  `file_links_to_finder_aliases_are_refused`, `a_finder_alias_link_is_refused_before_and_after_confirmation`,
+  `cmd_hover_over_abs_path_runs_no_file_lookup`, `default_viewer_refuses_command_document`,
+  `default_viewer_refuses_executable_and_app_bundle_and_opens_txt`,
   `the_open_question_shows_hidden_characters_encoded`, `a_shown_link_encodes_everything_but_printable_ascii`,
   `the_scheme_and_host_are_what_the_url_parser_reads`,
   `only_web_transfer_and_mail_links_open_on_the_click`, `url_modes_follow_the_config_value`,

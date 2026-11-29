@@ -198,7 +198,7 @@ fn double_click(
     true
 }
 
-fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
+pub(crate) fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
     let detail = format!("{}\n\nThe link leads to {what}.", shown(link).text);
     let answer = window.prompt(
         PromptLevel::Warning,
@@ -208,6 +208,18 @@ fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
         cx,
     );
     cx.background_executor().spawn(answer).detach();
+}
+
+pub(crate) fn show_refusal_path(
+    path: &std::path::Path,
+    what: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let target = ::url::Url::from_file_path(path)
+        .map(String::from)
+        .unwrap_or_else(|()| path.to_string_lossy().into_owned());
+    show_refusal(&target, what, window, cx);
 }
 
 /// The longest link or path a question shows whole; a longer one shows its first [`SHOWN_HEAD`]
@@ -313,23 +325,16 @@ const LAUNCHING: &[&str] = &[
     "jar",
 ];
 
-/// What a `file://` link leads to when Tessera refuses it, after resolving links: a folder, an
-/// application bundle, a file of a [`LAUNCHING`] type (the path or a folder above it ends with
-/// one, in any case) or an executable file. A path that cannot be resolved is not refused here;
-/// it is asked about like any other link.
-fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
-    if !is_file_link(link) {
-        return Ok(None);
-    }
-    let resolved = ::url::Url::parse(link)
-        .ok()
-        .and_then(|url| url.to_file_path().ok())
-        .and_then(|path| path.canonicalize().ok())
-        .and_then(|path| {
-            let metadata = path.metadata().ok()?;
-            Some((path, metadata))
-        });
-    let Some((real, metadata)) = resolved else {
+/// What a `file://` link (or Open in Default Viewer) leads to when Tessera refuses it, after
+/// resolving symbolic links: a folder, an application bundle, a file of a [`LAUNCHING`] type (the
+/// path or a folder above it ends with one, in any case), a Finder alias (`NSURLIsAliasFileKey`)
+/// or an executable file. A path that cannot be resolved is not refused here; `double_click` asks
+/// about it and re-checks, and Open in Default Viewer refuses it.
+pub(crate) fn checked_file_path(path: &std::path::Path) -> Result<Option<PathBuf>, &'static str> {
+    let Some((real, metadata)) = path.canonicalize().ok().and_then(|real| {
+        let metadata = real.metadata().ok()?;
+        Some((real, metadata))
+    }) else {
         return Ok(None);
     };
     let typed = |types: &[&str]| {
@@ -346,11 +351,61 @@ fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
         Err("a file macOS runs or follows when it is opened")
     } else if metadata.is_dir() {
         Err("a folder")
+    } else if is_finder_alias(&real) {
+        Err("a Finder alias")
     } else if metadata.permissions().mode() & 0o111 != 0 || effective_executable(&real) {
         Err("a program")
     } else {
         Ok(Some(real))
     }
+}
+
+fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
+    if !is_file_link(link) {
+        return Ok(None);
+    }
+    let Some(path) = ::url::Url::parse(link)
+        .ok()
+        .and_then(|url| url.to_file_path().ok())
+    else {
+        return Ok(None);
+    };
+    checked_file_path(&path)
+}
+
+/// Whether `path` (already canonicalized so symlinks are resolved) is a Finder alias file.
+fn is_finder_alias(path: &std::path::Path) -> bool {
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSURLIsAliasFileKey;
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY: `c_path` is a valid NUL-terminated path; `NSURL` selectors match Foundation's
+    // declared signatures and outlive the call within the autorelease pool.
+    autoreleasepool(|_| unsafe {
+        let url: Retained<AnyObject> = msg_send![
+            class!(NSURL),
+            fileURLWithFileSystemRepresentation: c_path.as_ptr(),
+            isDirectory: Bool::NO,
+            relativeToURL: std::ptr::null::<AnyObject>()
+        ];
+        let mut value: *mut AnyObject = std::ptr::null_mut();
+        let mut error: *mut AnyObject = std::ptr::null_mut();
+        let ok: Bool = msg_send![
+            &*url,
+            getResourceValue: &mut value,
+            forKey: NSURLIsAliasFileKey,
+            error: &mut error
+        ];
+        if !ok.as_bool() || value.is_null() {
+            return true;
+        }
+        let is_alias: Bool = msg_send![value, boolValue];
+        is_alias.as_bool()
+    })
 }
 
 /// Whether the current user has effective execute permission on `path` (including macOS ACLs).
@@ -890,5 +945,138 @@ mod tests {
         cx.simulate_prompt_answer("Open");
         cx.run_until_parked();
         assert_eq!(cx.opened_url(), Some(link));
+    }
+
+    fn make_finder_alias(original: &std::path::Path, alias: &std::path::Path) {
+        use objc2::rc::{Retained, autoreleasepool};
+        use objc2::runtime::{AnyObject, Bool};
+        use objc2::{class, msg_send};
+        use std::os::unix::ffi::OsStrExt as _;
+        // SAFETY: `orig_c` and `alias_c` are valid NUL-terminated paths; `NSURL` selectors match
+        // Foundation's declared signatures within the autorelease pool.
+        autoreleasepool(|_| unsafe {
+            let orig_c = std::ffi::CString::new(original.as_os_str().as_bytes()).expect("cstr");
+            let alias_c = std::ffi::CString::new(alias.as_os_str().as_bytes()).expect("cstr");
+            let orig_url: Retained<AnyObject> = msg_send![
+                class!(NSURL),
+                fileURLWithFileSystemRepresentation: orig_c.as_ptr(),
+                isDirectory: Bool::NO,
+                relativeToURL: std::ptr::null::<AnyObject>()
+            ];
+            let alias_url: Retained<AnyObject> = msg_send![
+                class!(NSURL),
+                fileURLWithFileSystemRepresentation: alias_c.as_ptr(),
+                isDirectory: Bool::NO,
+                relativeToURL: std::ptr::null::<AnyObject>()
+            ];
+            // NSURLBookmarkCreationSuitableForBookmarkFile = 1 << 10.
+            let options: usize = 1 << 10;
+            let mut err: *mut AnyObject = std::ptr::null_mut();
+            let data: Option<Retained<AnyObject>> = msg_send![
+                &*orig_url,
+                bookmarkDataWithOptions: options,
+                includingResourceValuesForKeys: std::ptr::null::<AnyObject>(),
+                relativeToURL: std::ptr::null::<AnyObject>(),
+                error: &mut err
+            ];
+            let data = data.expect("bookmark data");
+            let ok: Bool = msg_send![
+                class!(NSURL),
+                writeBookmarkData: &*data,
+                toURL: &*alias_url,
+                options: 0usize,
+                error: &mut err
+            ];
+            assert!(ok.as_bool(), "writeBookmarkData");
+        });
+    }
+
+    #[test]
+    fn file_links_to_finder_aliases_are_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let alias = root.join("notes");
+        make_finder_alias(&command, &alias);
+        std::fs::set_permissions(&alias, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let url = |path: &std::path::Path| {
+            ::url::Url::from_file_path(path)
+                .expect("file URL")
+                .to_string()
+        };
+        assert!(refused(&url(&alias)).is_some(), "Finder alias must be refused");
+        // Positive control: a symlink to an ordinary text file is not refused.
+        let plain = root.join("plain.txt");
+        std::fs::write(&plain, "ok").expect("seed");
+        let link = root.join("sym.txt");
+        std::os::unix::fs::symlink(&plain, &link).expect("symlink");
+        assert_eq!(refused(&url(&link)), None);
+    }
+
+    #[gpui::test]
+    async fn a_finder_alias_link_is_refused_before_and_after_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let alias = root.join("notes");
+        make_finder_alias(&command, &alias);
+        std::fs::set_permissions(&alias, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let alias_url = ::url::Url::from_file_path(&alias).expect("file URL");
+        let mut opened = line_document(alias_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal before prompt").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+        opened.cx.run_until_parked();
+
+        // Post-confirmation: swap a plain text file for a Finder alias while the prompt is open.
+        let swap = root.join("swap.txt");
+        std::fs::write(&swap, "safe").expect("seed");
+        let swap_url = ::url::Url::from_file_path(&swap).expect("file URL");
+        let mut opened = line_document(swap_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("confirmation").0,
+            "Open this link?"
+        );
+        std::fs::remove_file(&swap).expect("remove");
+        make_finder_alias(&command, &swap);
+        opened.cx.simulate_prompt_answer("Open");
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal after prompt").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+    }
+
+    #[gpui::test]
+    async fn cmd_hover_over_abs_path_runs_no_file_lookup(cx: &mut TestAppContext) {
+        let line = "/etc/hosts ".repeat(30);
+        let mut opened = line_document(&line, "2", cx).await;
+        let (on_link, editor, cx) = (opened.on_link, opened.editor.clone(), &mut opened.cx);
+        cx.simulate_mouse_move(on_link, None, Modifiers::command());
+        cx.run_until_parked();
+        let hover_highlight = editor.update(cx, |editor, cx| {
+            editor
+                .text_highlights(editor::display_map::HighlightKey::HoveredLinkState, cx)
+                .is_some()
+        });
+        assert!(
+            !hover_highlight,
+            "Cmd-hover over /etc/hosts must not highlight or stat a file target"
+        );
     }
 }

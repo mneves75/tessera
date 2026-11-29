@@ -10,6 +10,836 @@ index afffe81..4d43f59 100644
              scroll_anchor: self.scroll_manager.shared_scroll_anchor(cx),
              visible_rows: self.visible_line_count(),
              vertical_scroll_margin: self.scroll_manager.vertical_scroll_margin,
+diff --git a/src/display_map.rs b/src/display_map.rs
+index f4e652c..4c9243f 100644
+--- a/src/display_map.rs
++++ b/src/display_map.rs
+@@ -88,15 +88,18 @@ pub use crease_map::*;
+ pub use fold_map::{
+     ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
+ };
+-pub use inlay_map::{InlayOffset, InlayPoint};
++pub use inlay_map::{EolMarkLook, InlayOffset, InlayPoint};
+ use invisibles::is_standalone_grapheme;
+-pub use invisibles::{is_invisible, replacement};
++pub use invisibles::{
++    Representation, is_invisible, replacement, representation_colour, set_drawn_alone,
++    set_representation_colours, set_representations,
++};
+ pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
+ 
+ use collections::{HashMap, HashSet, IndexSet};
+ use gpui::{
+-    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, UnderlineStyle,
+-    WeakEntity,
++    App, CaretEdge, Context, DirectionalLineLayout, Entity, EntityId, FixedAdvance, Font,
++    HighlightStyle, Hsla, LineLayout, Pixels, TextRun, TextStyle, UnderlineStyle, WeakEntity,
+ };
+ use language::{
+     LanguageAwareStyling, Point, Subscription as BufferSubscription,
+@@ -192,11 +195,42 @@ pub enum HighlightKey {
+     VimExchange,
+ }
+ 
++impl HighlightKey {
++    fn is_lexer_style(self) -> bool {
++        matches!(self, Self::ConsoleAnsiHighlight(style) if u8::try_from(style).is_ok())
++    }
++}
++
+ pub trait ToDisplayPoint {
+     fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint;
+ }
+ 
+ type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
++type TextHighlightFonts = Arc<HashMap<HighlightKey, HighlightFont>>;
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct HighlightFont {
++    pub family: Option<SharedString>,
++    pub size_delta: Pixels,
++}
++
++pub struct LexerWrapStyle {
++    pub key: HighlightKey,
++    pub highlight: HighlightStyle,
++    pub font: HighlightFont,
++    pub ranges: Vec<Range<Anchor>>,
++}
++
++pub struct LexerStyles {
++    pub ranges: Vec<LexerWrapStyle>,
++    pub configured_fonts: Vec<(HighlightFont, HighlightStyle)>,
++}
++
++pub(super) struct LexerStyleSnapshot {
++    pub highlights: TextHighlights,
++    pub fonts: TextHighlightFonts,
++    pub configured_fonts: Vec<(HighlightFont, HighlightStyle)>,
++}
+ type SemanticTokensHighlights =
+     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
+ type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
+@@ -230,6 +264,7 @@ pub struct DisplayMap {
+     block_map: BlockMap,
+     /// Regions of text that should be highlighted.
+     text_highlights: TextHighlights,
++    text_highlight_fonts: TextHighlightFonts,
+     /// Regions of inlays that should be highlighted.
+     inlay_highlights: InlayHighlights,
+     /// The semantic tokens from the language server.
+@@ -239,6 +274,7 @@ pub struct DisplayMap {
+     pub(crate) fold_placeholder: FoldPlaceholder,
+     pub clip_at_line_ends: bool,
+     pub(crate) masked: bool,
++    pub(crate) text_direction: Option<gpui::TextDirection>,
+     pub(crate) diagnostics_max_severity: DiagnosticSeverity,
+     pub(crate) companion: Option<(WeakEntity<DisplayMap>, Entity<Companion>)>,
+     lsp_folding_crease_ids: HashMap<BufferId, Vec<CreaseId>>,
+@@ -407,10 +443,12 @@ impl DisplayMap {
+             fold_placeholder,
+             diagnostics_max_severity,
+             text_highlights: Default::default(),
++            text_highlight_fonts: Default::default(),
+             inlay_highlights: Default::default(),
+             semantic_token_highlights: Default::default(),
+             clip_at_line_ends: false,
+             masked: false,
++            text_direction: None,
+             companion: None,
+             lsp_folding_crease_ids: HashMap::default(),
+         }
+@@ -607,6 +645,7 @@ impl DisplayMap {
+     #[instrument(skip_all)]
+     pub fn snapshot(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
+         let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
++        let (text_highlights, text_highlight_fonts) = self.snapshot_fonts(&self_wrap_snapshot);
+         let companion_wrap_data = self.companion.as_ref().and_then(|(companion_dm, _)| {
+             companion_dm
+                 .update(cx, |dm, cx| dm.sync_through_wrap(cx))
+@@ -660,11 +699,13 @@ impl DisplayMap {
+             block_snapshot,
+             diagnostics_max_severity: self.diagnostics_max_severity,
+             crease_snapshot: self.crease_map.snapshot(),
+-            text_highlights: self.text_highlights.clone(),
++            text_highlights,
++            text_highlight_fonts,
+             inlay_highlights: self.inlay_highlights.clone(),
+             semantic_token_highlights: self.semantic_token_highlights.clone(),
+             clip_at_line_ends: self.clip_at_line_ends,
+             masked: self.masked,
++            text_direction: self.text_direction,
+             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
+             fold_placeholder: self.fold_placeholder.clone(),
+         }
+@@ -672,6 +713,7 @@ impl DisplayMap {
+ 
+     fn snapshot_simple(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
+         let (wrap_snapshot, wrap_edits) = self.sync_through_wrap(cx);
++        let (text_highlights, text_highlight_fonts) = self.snapshot_fonts(&wrap_snapshot);
+ 
+         let block_snapshot = self
+             .block_map
+@@ -684,16 +726,37 @@ impl DisplayMap {
+             block_snapshot,
+             diagnostics_max_severity: self.diagnostics_max_severity,
+             crease_snapshot: self.crease_map.snapshot(),
+-            text_highlights: self.text_highlights.clone(),
++            text_highlights,
++            text_highlight_fonts,
+             inlay_highlights: self.inlay_highlights.clone(),
+             semantic_token_highlights: self.semantic_token_highlights.clone(),
+             clip_at_line_ends: self.clip_at_line_ends,
+             masked: self.masked,
++            text_direction: self.text_direction,
+             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
+             fold_placeholder: self.fold_placeholder.clone(),
+         }
+     }
+ 
++    fn snapshot_fonts(&self, wrap: &WrapSnapshot) -> (TextHighlights, TextHighlightFonts) {
++        let mut highlights = self.text_highlights.clone();
++        let mut fonts = self.text_highlight_fonts.clone();
++        if let Some(lexer) = &wrap.lexer_metrics {
++            let highlights = Arc::make_mut(&mut highlights);
++            highlights.retain(|key, _| !key.is_lexer_style());
++            highlights.extend(
++                lexer
++                    .highlights
++                    .iter()
++                    .map(|(&key, style)| (key, style.clone())),
++            );
++            let fonts = Arc::make_mut(&mut fonts);
++            fonts.retain(|key, _| !key.is_lexer_style());
++            fonts.extend(lexer.fonts.iter().map(|(&key, font)| (key, font.clone())));
++        }
++        (highlights, fonts)
++    }
++
+     pub fn crease_snapshot(&self) -> CreaseSnapshot {
+         self.crease_map.snapshot()
+     }
+@@ -1145,6 +1208,9 @@ impl DisplayMap {
+         merge: bool,
+         cx: &App,
+     ) {
++        if self.text_highlight_fonts.contains_key(&key) {
++            Arc::make_mut(&mut self.text_highlight_fonts).remove(&key);
++        }
+         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+         match Arc::make_mut(&mut self.text_highlights).entry(key) {
+             Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
+@@ -1174,6 +1240,59 @@ impl DisplayMap {
+         }
+     }
+ 
++    pub(crate) fn set_text_highlight_font(&mut self, key: HighlightKey, font: HighlightFont) {
++        Arc::make_mut(&mut self.text_highlight_fonts).insert(key, font);
++    }
++
++    pub(crate) fn set_text_direction(
++        &mut self,
++        direction: Option<gpui::TextDirection>,
++        cx: &mut Context<Self>,
++    ) {
++        self.text_direction = direction;
++        self.wrap_map
++            .update(cx, |map, cx| map.set_text_direction(direction, cx));
++        cx.notify();
++    }
++
++    pub(crate) fn set_lexer_wrap_styles(
++        &mut self,
++        styles: Option<LexerStyles>,
++        cx: &mut Context<Self>,
++    ) {
++        let snapshot = styles.map(|styles| {
++            let mut highlights = HashMap::default();
++            let mut fonts = HashMap::default();
++            for LexerWrapStyle {
++                key,
++                highlight,
++                font,
++                ranges,
++            } in styles.ranges
++            {
++                highlights.insert(key, Arc::new((highlight, ranges)));
++                fonts.insert(key, font);
++            }
++            Arc::new(LexerStyleSnapshot {
++                highlights: Arc::new(highlights),
++                fonts: Arc::new(fonts),
++                configured_fonts: styles.configured_fonts,
++            })
++        });
++        self.wrap_map
++            .update(cx, |map, cx| map.set_lexer_metrics(snapshot, cx));
++    }
++
++    pub(crate) fn configured_lexer_fonts<'a>(
++        &self,
++        cx: &'a App,
++    ) -> &'a [(HighlightFont, HighlightStyle)] {
++        self.wrap_map
++            .read(cx)
++            .published_lexer_styles()
++            .map_or(&[], |styles| styles.configured_fonts.as_slice())
++    }
++
+     #[instrument(skip_all)]
+     pub(crate) fn highlight_inlays(
+         &mut self,
+@@ -1195,15 +1314,40 @@ impl DisplayMap {
+     }
+ 
+     #[instrument(skip_all)]
+-    pub fn text_highlights(&self, key: HighlightKey) -> Option<(HighlightStyle, &[Range<Anchor>])> {
+-        let highlights = self.text_highlights.get(&key)?;
++    pub fn text_highlights<'a>(
++        &'a self,
++        key: HighlightKey,
++        cx: &'a App,
++    ) -> Option<(HighlightStyle, &'a [Range<Anchor>])> {
++        let highlights = if key.is_lexer_style()
++            && let Some(lexer) = self.wrap_map.read(cx).published_lexer_styles()
++        {
++            &lexer.highlights
++        } else {
++            &self.text_highlights
++        };
++        let highlights = highlights.get(&key)?;
+         Some((highlights.0, &highlights.1))
+     }
+ 
+-    pub fn all_text_highlights(
+-        &self,
+-    ) -> impl Iterator<Item = (&HighlightKey, &Arc<(HighlightStyle, Vec<Range<Anchor>>)>)> {
+-        self.text_highlights.iter()
++    pub fn all_text_highlights<'a>(
++        &'a self,
++        cx: &'a App,
++    ) -> impl Iterator<
++        Item = (
++            &'a HighlightKey,
++            &'a Arc<(HighlightStyle, Vec<Range<Anchor>>)>,
++        ),
++    > {
++        let lexer = self.wrap_map.read(cx).published_lexer_styles();
++        self.text_highlights
++            .iter()
++            .filter(move |(key, _)| lexer.is_none() || !key.is_lexer_style())
++            .chain(
++                lexer
++                    .into_iter()
++                    .flat_map(|styles| styles.highlights.iter()),
++            )
+     }
+ 
+     pub fn all_semantic_token_highlights(
+@@ -1218,6 +1362,9 @@ impl DisplayMap {
+     }
+ 
+     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
++        if self.text_highlight_fonts.contains_key(&key) {
++            Arc::make_mut(&mut self.text_highlight_fonts).remove(&key);
++        }
+         let mut cleared = Arc::make_mut(&mut self.text_highlights)
+             .remove(&key)
+             .is_some();
+@@ -1232,6 +1379,10 @@ impl DisplayMap {
+             cleared |= b;
+             b
+         });
++        if !self.text_highlight_fonts.is_empty() {
++            Arc::make_mut(&mut self.text_highlight_fonts)
++                .retain(|key, _| self.text_highlights.contains_key(key));
++        }
+         self.inlay_highlights.retain(|k, _| {
+             let b = !f(k);
+             cleared |= b;
+@@ -1390,6 +1541,7 @@ impl DisplayMap {
+ #[derive(Debug, Default)]
+ pub(crate) struct Highlights<'a> {
+     pub text_highlights: Option<&'a TextHighlights>,
++    pub text_highlight_fonts: Option<&'a TextHighlightFonts>,
+     pub inlay_highlights: Option<&'a InlayHighlights>,
+     pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+     pub styles: HighlightStyles,
+@@ -1416,13 +1568,86 @@ pub enum ChunkReplacement {
+ pub struct HighlightedChunk<'a> {
+     pub text: &'a str,
+     pub style: Option<HighlightStyle>,
++    pub font: Option<HighlightFont>,
+     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
+     pub is_tab: bool,
++    pub(crate) pixel_tab_width: Option<Pixels>,
++    pub(crate) measured_font_size: Option<Pixels>,
+     pub is_inlay: bool,
+     pub replacement: Option<ChunkReplacement>,
+ }
+ 
++pub(crate) fn nearest_tab_edge(
++    tabs: &[Range<usize>],
++    index: usize,
++    x: Pixels,
++    x_for_index: impl Fn(usize) -> Pixels,
++) -> Option<usize> {
++    let tab = tabs.get(tabs.partition_point(|tab| tab.end <= index))?;
++    if !tab.contains(&index) {
++        return None;
++    }
++    let left = x_for_index(tab.start);
++    let right = x_for_index(tab.end);
++    Some(if x - left > right - x {
++        tab.end
++    } else {
++        tab.start
++    })
++}
++
+ impl<'a> HighlightedChunk<'a> {
++    pub(crate) fn text_run(&self, style: &TextStyle, len: usize) -> TextRun {
++        let mut run = style.to_run(len);
++        if let Some(family) = self.font.as_ref().and_then(|font| font.family.as_ref()) {
++            run.font.family = family.clone();
++        }
++        run
++    }
++
++    fn scale_at_size(&self, size: Pixels) -> f32 {
++        self.measured_font_size
++            .filter(|source| *source > Pixels::ZERO)
++            .map_or(1., |source| size / source)
++    }
++
++    pub(crate) fn tab_width(&self, base: Pixels) -> Option<Pixels> {
++        self.pixel_tab_width
++            .map(|width| width * self.scale_at_size(base))
++    }
++
++    pub(crate) fn directional_tab_width(
++        &self,
++        text: &str,
++        style: &TextStyle,
++        font_size: Pixels,
++        text_system: &gpui::WindowTextSystem,
++    ) -> Option<Pixels> {
++        self.tab_width(font_size).or_else(|| {
++            self.is_tab.then(|| {
++                let run = self.text_run(style, text.len());
++                text_system
++                    .layout_line_with_sizes(text, self.font_size(font_size), &[run], &[], None)
++                    .width
++            })
++        })
++    }
++
++    pub(crate) fn font_size(&self, base: Pixels) -> Pixels {
++        let source = self.measured_font_size.unwrap_or(base);
++        self.font.as_ref().map_or(base, |font| {
++            (source + font.size_delta).max(gpui::px(1.)) * self.scale_at_size(base)
++        })
++    }
++
++    pub(crate) fn push_run_size(&self, base: Pixels, run_index: usize, sizes: &mut Vec<Pixels>) {
++        let size = self.font_size(base);
++        if size != base || !sizes.is_empty() {
++            sizes.resize(run_index, base);
++            sizes.push(size);
++        }
++    }
++
+     #[instrument(skip_all)]
+     fn highlight_invisibles(
+         self,
+@@ -1430,8 +1655,11 @@ impl<'a> HighlightedChunk<'a> {
+     ) -> impl Iterator<Item = Self> + 'a {
+         let mut text = self.text;
+         let style = self.style;
++        let font = self.font;
+         let diagnostic_underline_severity = self.diagnostic_underline_severity;
+         let is_tab = self.is_tab;
++        let pixel_tab_width = self.pixel_tab_width;
++        let measured_font_size = self.measured_font_size;
+         let renderer = self.replacement;
+         let is_inlay = self.is_inlay;
+         iter::from_fn(move || {
+@@ -1443,7 +1671,9 @@ impl<'a> HighlightedChunk<'a> {
+                     continue;
+                 }
+                 let ch_end = offset + ch.len_utf8();
+-                if !is_standalone_grapheme(text, offset, ch_end) {
++                if !invisibles::is_drawn_alone(text, offset, ch)
++                    && !is_standalone_grapheme(text, offset, ch_end)
++                {
+                     continue;
+                 }
+                 if offset > 0 {
+@@ -1452,18 +1682,22 @@ impl<'a> HighlightedChunk<'a> {
+                     return Some(HighlightedChunk {
+                         text: prefix,
+                         style,
++                        font: font.clone(),
+                         diagnostic_underline_severity,
+                         is_tab,
++                        pixel_tab_width,
++                        measured_font_size,
+                         is_inlay,
+                         replacement: renderer.clone(),
+                     });
+                 }
+                 let (invisible_text, suffix) = text.split_at(ch_end);
+                 text = suffix;
++                let custom = invisibles::representation_colour(ch);
+                 let invisible_highlight = HighlightStyle {
+-                    background_color: Some(editor_style.status.hint_background),
++                    background_color: Some(custom.unwrap_or(editor_style.status.hint_background)),
+                     underline: Some(UnderlineStyle {
+-                        color: Some(editor_style.status.hint),
++                        color: Some(custom.unwrap_or(editor_style.status.hint)),
+                         thickness: px(1.),
+                         wavy: false,
+                     }),
+@@ -1477,8 +1711,11 @@ impl<'a> HighlightedChunk<'a> {
+                 return Some(HighlightedChunk {
+                     text: invisible_text,
+                     style: Some(invisible_style),
++                    font: font.clone(),
+                     diagnostic_underline_severity: None,
+                     is_tab: false,
++                    pixel_tab_width: None,
++                    measured_font_size,
+                     is_inlay,
+                     replacement: match replacement(ch) {
+                         Some(replacement) => {
+@@ -1493,8 +1730,11 @@ impl<'a> HighlightedChunk<'a> {
+             Some(HighlightedChunk {
+                 text: remainder,
+                 style,
++                font: font.clone(),
+                 diagnostic_underline_severity,
+                 is_tab,
++                pixel_tab_width,
++                measured_font_size,
+                 is_inlay,
+                 replacement: renderer.clone(),
+             })
+@@ -1509,10 +1749,12 @@ pub struct DisplaySnapshot {
+     pub crease_snapshot: CreaseSnapshot,
+     block_snapshot: BlockSnapshot,
+     text_highlights: TextHighlights,
++    text_highlight_fonts: TextHighlightFonts,
+     inlay_highlights: InlayHighlights,
+     semantic_token_highlights: SemanticTokensHighlights,
+     clip_at_line_ends: bool,
+     masked: bool,
++    pub(crate) text_direction: Option<gpui::TextDirection>,
+     diagnostics_max_severity: DiagnosticSeverity,
+     pub(crate) fold_placeholder: FoldPlaceholder,
+     /// When true, LSP folding ranges are used via the crease map and the
+@@ -1521,6 +1763,10 @@ pub struct DisplaySnapshot {
+ }
+ 
+ impl DisplaySnapshot {
++    pub(crate) fn is_right_to_left(&self) -> bool {
++        self.text_direction == Some(gpui::TextDirection::RightToLeft)
++    }
++
+     pub fn companion_snapshot(&self) -> Option<&DisplaySnapshot> {
+         self.companion_display_snapshot.as_deref()
+     }
+@@ -1906,6 +2152,7 @@ impl DisplaySnapshot {
+             self.masked,
+             Highlights {
+                 text_highlights: Some(&self.text_highlights),
++                text_highlight_fonts: Some(&self.text_highlight_fonts),
+                 inlay_highlights: Some(&self.inlay_highlights),
+                 semantic_token_highlights: Some(&self.semantic_token_highlights),
+                 styles: highlight_styles,
+@@ -1920,6 +2167,7 @@ impl DisplaySnapshot {
+         language_aware: LanguageAwareStyling,
+         editor_style: &'a EditorStyle,
+     ) -> impl Iterator<Item = HighlightedChunk<'a>> {
++        let measured_font_size = self.wrap_snapshot().measured_font_size();
+         self.chunks(
+             display_rows,
+             language_aware,
+@@ -2000,8 +2248,11 @@ impl DisplaySnapshot {
+                 HighlightedChunk {
+                     text: chunk.text,
+                     style,
++                    font: chunk.font,
+                     diagnostic_underline_severity: diagnostic_severity,
+                     is_tab: chunk.is_tab,
++                    pixel_tab_width: chunk.pixel_tab_width,
++                    measured_font_size,
+                     is_inlay: chunk.is_inlay,
+                     replacement: chunk.renderer.map(ChunkReplacement::Renderer),
+                 }
+@@ -2027,13 +2278,14 @@ impl DisplaySnapshot {
+                 diagnostics: true,
+             },
+             None,
++            None,
+             Some(&self.semantic_token_highlights),
+             multibuffer,
+         );
+ 
+         let mut highlights = Vec::new();
+         let mut offset = 0usize;
+-        for chunk in chunks {
++        for (chunk, _) in chunks {
+             let chunk_len = chunk.text.len();
+             if chunk_len == 0 {
+                 continue;
+@@ -2061,19 +2313,132 @@ impl DisplaySnapshot {
+ 
+     #[instrument(skip_all)]
+     pub fn layout_row(
++        &self,
++        display_row: DisplayRow,
++        text_layout_details: &TextLayoutDetails,
++    ) -> Arc<LineLayout> {
++        if let Some(line) = self.layout_directional_row(display_row, text_layout_details) {
++            return line.line().clone();
++        }
++        self.layout_row_with_tabs(display_row, text_layout_details)
++            .0
++    }
++
++    fn layout_directional_row(
++        &self,
++        row: DisplayRow,
++        details: &TextLayoutDetails,
++    ) -> Option<Arc<DirectionalLineLayout>> {
++        let direction = self.text_direction?;
++        let font_size = details
++            .editor_style
++            .text
++            .font_size
++            .to_pixels(details.rem_size);
++        let mut runs = Vec::new();
++        let mut sizes = Vec::new();
++        let mut text = String::new();
++        let mut fixed_advances = Vec::new();
++        let text_system = &details.text_system;
++        for chunk in self.highlighted_chunks(
++            row..row.next_row(),
++            LanguageAwareStyling {
++                tree_sitter: false,
++                diagnostics: false,
++            },
++            &details.editor_style,
++        ) {
++            let source = chunk.text.strip_suffix('\n').unwrap_or(chunk.text);
++            let remaining = crate::MAX_LINE_LEN - text.len();
++            let clipped = source.len() > remaining;
++            let source = crate::clip_painted_bytes(
++                source,
++                remaining,
++                chunk.is_tab || chunk.pixel_tab_width.is_some() || chunk.replacement.is_some(),
++            );
++            if source.is_empty() {
++                if clipped {
++                    break;
++                }
++                continue;
++            }
++            let editor_text = &details.editor_style.text;
++            let style = chunk.style.map_or_else(
++                || Cow::Borrowed(editor_text),
++                |style| Cow::Owned(editor_text.clone().highlight(style)),
++            );
++            let width = chunk
++                .directional_tab_width(source, &style, font_size, text_system)
++                .or_else(|| match &chunk.replacement {
++                    Some(ChunkReplacement::Str(label)) => {
++                        let run = chunk.text_run(&style, label.len());
++                        Some(
++                            text_system
++                                .layout_line_with_sizes(
++                                    label,
++                                    chunk.font_size(font_size),
++                                    &[run],
++                                    &[],
++                                    None,
++                                )
++                                .width,
++                        )
++                    }
++                    Some(ChunkReplacement::Renderer(renderer)) => {
++                        renderer.measured_width.or_else(|| {
++                            let run = editor_text.to_run(source.len());
++                            Some(
++                                text_system
++                                    .layout_line_with_sizes(source, font_size, &[run], &[], None)
++                                    .width,
++                            )
++                        })
++                    }
++                    None => None,
++                });
++            if let Some(width) = width {
++                fixed_advances.push(FixedAdvance {
++                    bytes: text.len()..text.len() + source.len(),
++                    width,
++                });
++            }
++            text.push_str(source);
++            chunk.push_run_size(font_size, runs.len(), &mut sizes);
++            runs.push(chunk.text_run(&style, source.len()));
++            if clipped {
++                break;
++            }
++        }
++        text_system.layout_directional_line(
++            &text,
++            font_size,
++            &runs,
++            &sizes,
++            &fixed_advances,
++            direction,
++        )
++    }
++
++    fn layout_row_with_tabs(
+         &self,
+         display_row: DisplayRow,
+         TextLayoutDetails {
+             text_system,
+             editor_style,
+             rem_size,
++            directional_caret: _,
+             scroll_anchor: _,
+             visible_rows: _,
+             vertical_scroll_margin: _,
+         }: &TextLayoutDetails,
+-    ) -> Arc<LineLayout> {
++    ) -> (Arc<LineLayout>, Vec<Range<usize>>) {
++        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
+         let mut runs = Vec::new();
++        let mut sizes = Vec::new();
+         let mut line = String::new();
++        let mut combined = None::<LineLayout>;
++        let mixed_sizes = self.wrap_snapshot().lexer_metrics.is_some();
++        let mut tabs = Vec::new();
+ 
+         let range = display_row..display_row.next_row();
+         for chunk in self.highlighted_chunks(
+@@ -2084,15 +2449,53 @@ impl DisplaySnapshot {
+             },
+             editor_style,
+         ) {
+-            line.push_str(chunk.text);
+-
+             let text_style = if let Some(style) = chunk.style {
+                 Cow::Owned(editor_style.text.clone().highlight(style))
+             } else {
+                 Cow::Borrowed(&editor_style.text)
+             };
+ 
+-            runs.push(text_style.to_run(chunk.text.len()))
++            let label = match &chunk.replacement {
++                Some(ChunkReplacement::Str(label)) if mixed_sizes => Some(label.as_ref()),
++                _ => None,
++            };
++            let tab_width = chunk.tab_width(font_size);
++            let tab = tab_width.map(|_| chunk.text);
++            if let Some(visual_text) = tab.or(label) {
++                let layout = combined.get_or_insert_with(|| LineLayout {
++                    font_size,
++                    ..Default::default()
++                });
++                if !line.is_empty() {
++                    layout.append(
++                        &text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None),
++                    );
++                    line.clear();
++                    runs.clear();
++                    sizes.clear();
++                }
++                let run = chunk.text_run(&text_style, visual_text.len());
++                let size = chunk.font_size(font_size);
++                let visual =
++                    text_system.layout_line_with_sizes(visual_text, size, &[run], &[], None);
++                let section = if let Some(tab_width) = tab_width {
++                    tabs.push(layout.len..layout.len + chunk.text.len());
++                    visual.with_tab_width(tab_width)
++                } else {
++                    let mut label = visual.with_len(chunk.text.len());
++                    // The label replaces one source character. Its individual
++                    // glyph offsets are not positions in the editor's text.
++                    for glyph in label.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
++                        glyph.index = 0;
++                    }
++                    label
++                };
++                layout.append(&section);
++            } else {
++                line.push_str(chunk.text);
++                chunk.push_run_size(font_size, runs.len(), &mut sizes);
++                runs.push(chunk.text_run(&text_style, chunk.text.len()));
++            }
+         }
+ 
+         if line.ends_with('\n') {
+@@ -2101,12 +2504,18 @@ impl DisplaySnapshot {
+                 last_run.len -= 1;
+                 if last_run.len == 0 {
+                     runs.pop();
++                    sizes.pop();
+                 }
+             }
+         }
+ 
+-        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
+-        text_system.layout_line(&line, font_size, &runs, None)
++        let remainder = text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None);
++        if let Some(mut layout) = combined {
++            layout.append(&remainder);
++            (Arc::new(layout), tabs)
++        } else {
++            (remainder, tabs)
++        }
+     }
+ 
+     pub fn x_for_display_point(
+@@ -2114,7 +2523,27 @@ impl DisplaySnapshot {
+         display_point: DisplayPoint,
+         text_layout_details: &TextLayoutDetails,
+     ) -> Pixels {
+-        let line = self.layout_row(display_point.row(), text_layout_details);
++        self.x_for_display_point_with_edge(display_point, text_layout_details, CaretEdge::Leading)
++    }
++
++    pub(crate) fn x_for_display_point_with_edge(
++        &self,
++        display_point: DisplayPoint,
++        text_layout_details: &TextLayoutDetails,
++        edge: CaretEdge,
++    ) -> Pixels {
++        if let Some(line) = self.layout_directional_row(display_point.row(), text_layout_details) {
++            let x = line.x_for_index(display_point.column() as usize, edge);
++            // RTL rows share their right edge, even when their advances differ.
++            return if self.is_right_to_left() {
++                x - line.width
++            } else {
++                x
++            };
++        }
++        let line = self
++            .layout_row_with_tabs(display_point.row(), text_layout_details)
++            .0;
+         line.x_for_index(display_point.column() as usize)
+     }
+ 
+@@ -2124,8 +2553,32 @@ impl DisplaySnapshot {
+         x: Pixels,
+         details: &TextLayoutDetails,
+     ) -> u32 {
+-        let layout_line = self.layout_row(display_row, details);
+-        layout_line.closest_index_for_x(x) as u32
++        if let Some(line) = self.layout_directional_row(display_row, details) {
++            let x = if self.is_right_to_left() {
++                x + line.width
++            } else {
++                x
++            };
++            let after_line = if self.is_right_to_left() {
++                x < Pixels::ZERO
++            } else {
++                x > line.width
++            };
++            return if after_line {
++                line.len as u32
++            } else {
++                line.caret_for_x(x).index as u32
++            };
++        }
++        let (layout, tabs) = self.layout_row_with_tabs(display_row, details);
++        let tab_edge = if tabs.is_empty() {
++            None
++        } else {
++            layout
++                .index_for_x(x)
++                .and_then(|index| nearest_tab_edge(&tabs, index, x, |i| layout.x_for_index(i)))
++        };
++        tab_edge.unwrap_or_else(|| layout.closest_index_for_x(x)) as u32
+     }
+ 
+     #[instrument(skip_all)]
+@@ -4872,8 +5325,11 @@ pub mod tests {
+         let chunk = HighlightedChunk {
+             text: pilot_emoji,
+             style: None,
++            font: None,
+             diagnostic_underline_severity: None,
+             is_tab: false,
++            pixel_tab_width: None,
++            measured_font_size: None,
+             is_inlay: false,
+             replacement: None,
+         };
 diff --git a/src/display_map/custom_highlights.rs b/src/display_map/custom_highlights.rs
 index 828d86e..2715b44 100644
 --- a/src/display_map/custom_highlights.rs
@@ -1454,836 +2284,6 @@ index b7501ac..ce48554 100644
          assert_eq!(
              preserved_fragments.len(),
              1,
-diff --git a/src/display_map.rs b/src/display_map.rs
-index f4e652c..4c9243f 100644
---- a/src/display_map.rs
-+++ b/src/display_map.rs
-@@ -88,15 +88,18 @@ pub use crease_map::*;
- pub use fold_map::{
-     ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
- };
--pub use inlay_map::{InlayOffset, InlayPoint};
-+pub use inlay_map::{EolMarkLook, InlayOffset, InlayPoint};
- use invisibles::is_standalone_grapheme;
--pub use invisibles::{is_invisible, replacement};
-+pub use invisibles::{
-+    Representation, is_invisible, replacement, representation_colour, set_drawn_alone,
-+    set_representation_colours, set_representations,
-+};
- pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
- 
- use collections::{HashMap, HashSet, IndexSet};
- use gpui::{
--    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, UnderlineStyle,
--    WeakEntity,
-+    App, CaretEdge, Context, DirectionalLineLayout, Entity, EntityId, FixedAdvance, Font,
-+    HighlightStyle, Hsla, LineLayout, Pixels, TextRun, TextStyle, UnderlineStyle, WeakEntity,
- };
- use language::{
-     LanguageAwareStyling, Point, Subscription as BufferSubscription,
-@@ -192,11 +195,42 @@ pub enum HighlightKey {
-     VimExchange,
- }
- 
-+impl HighlightKey {
-+    fn is_lexer_style(self) -> bool {
-+        matches!(self, Self::ConsoleAnsiHighlight(style) if u8::try_from(style).is_ok())
-+    }
-+}
-+
- pub trait ToDisplayPoint {
-     fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint;
- }
- 
- type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
-+type TextHighlightFonts = Arc<HashMap<HighlightKey, HighlightFont>>;
-+
-+#[derive(Clone, Debug, Default, PartialEq)]
-+pub struct HighlightFont {
-+    pub family: Option<SharedString>,
-+    pub size_delta: Pixels,
-+}
-+
-+pub struct LexerWrapStyle {
-+    pub key: HighlightKey,
-+    pub highlight: HighlightStyle,
-+    pub font: HighlightFont,
-+    pub ranges: Vec<Range<Anchor>>,
-+}
-+
-+pub struct LexerStyles {
-+    pub ranges: Vec<LexerWrapStyle>,
-+    pub configured_fonts: Vec<(HighlightFont, HighlightStyle)>,
-+}
-+
-+pub(super) struct LexerStyleSnapshot {
-+    pub highlights: TextHighlights,
-+    pub fonts: TextHighlightFonts,
-+    pub configured_fonts: Vec<(HighlightFont, HighlightStyle)>,
-+}
- type SemanticTokensHighlights =
-     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
- type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
-@@ -230,6 +264,7 @@ pub struct DisplayMap {
-     block_map: BlockMap,
-     /// Regions of text that should be highlighted.
-     text_highlights: TextHighlights,
-+    text_highlight_fonts: TextHighlightFonts,
-     /// Regions of inlays that should be highlighted.
-     inlay_highlights: InlayHighlights,
-     /// The semantic tokens from the language server.
-@@ -239,6 +274,7 @@ pub struct DisplayMap {
-     pub(crate) fold_placeholder: FoldPlaceholder,
-     pub clip_at_line_ends: bool,
-     pub(crate) masked: bool,
-+    pub(crate) text_direction: Option<gpui::TextDirection>,
-     pub(crate) diagnostics_max_severity: DiagnosticSeverity,
-     pub(crate) companion: Option<(WeakEntity<DisplayMap>, Entity<Companion>)>,
-     lsp_folding_crease_ids: HashMap<BufferId, Vec<CreaseId>>,
-@@ -407,10 +443,12 @@ impl DisplayMap {
-             fold_placeholder,
-             diagnostics_max_severity,
-             text_highlights: Default::default(),
-+            text_highlight_fonts: Default::default(),
-             inlay_highlights: Default::default(),
-             semantic_token_highlights: Default::default(),
-             clip_at_line_ends: false,
-             masked: false,
-+            text_direction: None,
-             companion: None,
-             lsp_folding_crease_ids: HashMap::default(),
-         }
-@@ -607,6 +645,7 @@ impl DisplayMap {
-     #[instrument(skip_all)]
-     pub fn snapshot(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
-         let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
-+        let (text_highlights, text_highlight_fonts) = self.snapshot_fonts(&self_wrap_snapshot);
-         let companion_wrap_data = self.companion.as_ref().and_then(|(companion_dm, _)| {
-             companion_dm
-                 .update(cx, |dm, cx| dm.sync_through_wrap(cx))
-@@ -660,11 +699,13 @@ impl DisplayMap {
-             block_snapshot,
-             diagnostics_max_severity: self.diagnostics_max_severity,
-             crease_snapshot: self.crease_map.snapshot(),
--            text_highlights: self.text_highlights.clone(),
-+            text_highlights,
-+            text_highlight_fonts,
-             inlay_highlights: self.inlay_highlights.clone(),
-             semantic_token_highlights: self.semantic_token_highlights.clone(),
-             clip_at_line_ends: self.clip_at_line_ends,
-             masked: self.masked,
-+            text_direction: self.text_direction,
-             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
-             fold_placeholder: self.fold_placeholder.clone(),
-         }
-@@ -672,6 +713,7 @@ impl DisplayMap {
- 
-     fn snapshot_simple(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
-         let (wrap_snapshot, wrap_edits) = self.sync_through_wrap(cx);
-+        let (text_highlights, text_highlight_fonts) = self.snapshot_fonts(&wrap_snapshot);
- 
-         let block_snapshot = self
-             .block_map
-@@ -684,16 +726,37 @@ impl DisplayMap {
-             block_snapshot,
-             diagnostics_max_severity: self.diagnostics_max_severity,
-             crease_snapshot: self.crease_map.snapshot(),
--            text_highlights: self.text_highlights.clone(),
-+            text_highlights,
-+            text_highlight_fonts,
-             inlay_highlights: self.inlay_highlights.clone(),
-             semantic_token_highlights: self.semantic_token_highlights.clone(),
-             clip_at_line_ends: self.clip_at_line_ends,
-             masked: self.masked,
-+            text_direction: self.text_direction,
-             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
-             fold_placeholder: self.fold_placeholder.clone(),
-         }
-     }
- 
-+    fn snapshot_fonts(&self, wrap: &WrapSnapshot) -> (TextHighlights, TextHighlightFonts) {
-+        let mut highlights = self.text_highlights.clone();
-+        let mut fonts = self.text_highlight_fonts.clone();
-+        if let Some(lexer) = &wrap.lexer_metrics {
-+            let highlights = Arc::make_mut(&mut highlights);
-+            highlights.retain(|key, _| !key.is_lexer_style());
-+            highlights.extend(
-+                lexer
-+                    .highlights
-+                    .iter()
-+                    .map(|(&key, style)| (key, style.clone())),
-+            );
-+            let fonts = Arc::make_mut(&mut fonts);
-+            fonts.retain(|key, _| !key.is_lexer_style());
-+            fonts.extend(lexer.fonts.iter().map(|(&key, font)| (key, font.clone())));
-+        }
-+        (highlights, fonts)
-+    }
-+
-     pub fn crease_snapshot(&self) -> CreaseSnapshot {
-         self.crease_map.snapshot()
-     }
-@@ -1145,6 +1208,9 @@ impl DisplayMap {
-         merge: bool,
-         cx: &App,
-     ) {
-+        if self.text_highlight_fonts.contains_key(&key) {
-+            Arc::make_mut(&mut self.text_highlight_fonts).remove(&key);
-+        }
-         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
-         match Arc::make_mut(&mut self.text_highlights).entry(key) {
-             Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
-@@ -1174,6 +1240,59 @@ impl DisplayMap {
-         }
-     }
- 
-+    pub(crate) fn set_text_highlight_font(&mut self, key: HighlightKey, font: HighlightFont) {
-+        Arc::make_mut(&mut self.text_highlight_fonts).insert(key, font);
-+    }
-+
-+    pub(crate) fn set_text_direction(
-+        &mut self,
-+        direction: Option<gpui::TextDirection>,
-+        cx: &mut Context<Self>,
-+    ) {
-+        self.text_direction = direction;
-+        self.wrap_map
-+            .update(cx, |map, cx| map.set_text_direction(direction, cx));
-+        cx.notify();
-+    }
-+
-+    pub(crate) fn set_lexer_wrap_styles(
-+        &mut self,
-+        styles: Option<LexerStyles>,
-+        cx: &mut Context<Self>,
-+    ) {
-+        let snapshot = styles.map(|styles| {
-+            let mut highlights = HashMap::default();
-+            let mut fonts = HashMap::default();
-+            for LexerWrapStyle {
-+                key,
-+                highlight,
-+                font,
-+                ranges,
-+            } in styles.ranges
-+            {
-+                highlights.insert(key, Arc::new((highlight, ranges)));
-+                fonts.insert(key, font);
-+            }
-+            Arc::new(LexerStyleSnapshot {
-+                highlights: Arc::new(highlights),
-+                fonts: Arc::new(fonts),
-+                configured_fonts: styles.configured_fonts,
-+            })
-+        });
-+        self.wrap_map
-+            .update(cx, |map, cx| map.set_lexer_metrics(snapshot, cx));
-+    }
-+
-+    pub(crate) fn configured_lexer_fonts<'a>(
-+        &self,
-+        cx: &'a App,
-+    ) -> &'a [(HighlightFont, HighlightStyle)] {
-+        self.wrap_map
-+            .read(cx)
-+            .published_lexer_styles()
-+            .map_or(&[], |styles| styles.configured_fonts.as_slice())
-+    }
-+
-     #[instrument(skip_all)]
-     pub(crate) fn highlight_inlays(
-         &mut self,
-@@ -1195,15 +1314,40 @@ impl DisplayMap {
-     }
- 
-     #[instrument(skip_all)]
--    pub fn text_highlights(&self, key: HighlightKey) -> Option<(HighlightStyle, &[Range<Anchor>])> {
--        let highlights = self.text_highlights.get(&key)?;
-+    pub fn text_highlights<'a>(
-+        &'a self,
-+        key: HighlightKey,
-+        cx: &'a App,
-+    ) -> Option<(HighlightStyle, &'a [Range<Anchor>])> {
-+        let highlights = if key.is_lexer_style()
-+            && let Some(lexer) = self.wrap_map.read(cx).published_lexer_styles()
-+        {
-+            &lexer.highlights
-+        } else {
-+            &self.text_highlights
-+        };
-+        let highlights = highlights.get(&key)?;
-         Some((highlights.0, &highlights.1))
-     }
- 
--    pub fn all_text_highlights(
--        &self,
--    ) -> impl Iterator<Item = (&HighlightKey, &Arc<(HighlightStyle, Vec<Range<Anchor>>)>)> {
--        self.text_highlights.iter()
-+    pub fn all_text_highlights<'a>(
-+        &'a self,
-+        cx: &'a App,
-+    ) -> impl Iterator<
-+        Item = (
-+            &'a HighlightKey,
-+            &'a Arc<(HighlightStyle, Vec<Range<Anchor>>)>,
-+        ),
-+    > {
-+        let lexer = self.wrap_map.read(cx).published_lexer_styles();
-+        self.text_highlights
-+            .iter()
-+            .filter(move |(key, _)| lexer.is_none() || !key.is_lexer_style())
-+            .chain(
-+                lexer
-+                    .into_iter()
-+                    .flat_map(|styles| styles.highlights.iter()),
-+            )
-     }
- 
-     pub fn all_semantic_token_highlights(
-@@ -1218,6 +1362,9 @@ impl DisplayMap {
-     }
- 
-     pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
-+        if self.text_highlight_fonts.contains_key(&key) {
-+            Arc::make_mut(&mut self.text_highlight_fonts).remove(&key);
-+        }
-         let mut cleared = Arc::make_mut(&mut self.text_highlights)
-             .remove(&key)
-             .is_some();
-@@ -1232,6 +1379,10 @@ impl DisplayMap {
-             cleared |= b;
-             b
-         });
-+        if !self.text_highlight_fonts.is_empty() {
-+            Arc::make_mut(&mut self.text_highlight_fonts)
-+                .retain(|key, _| self.text_highlights.contains_key(key));
-+        }
-         self.inlay_highlights.retain(|k, _| {
-             let b = !f(k);
-             cleared |= b;
-@@ -1390,6 +1541,7 @@ impl DisplayMap {
- #[derive(Debug, Default)]
- pub(crate) struct Highlights<'a> {
-     pub text_highlights: Option<&'a TextHighlights>,
-+    pub text_highlight_fonts: Option<&'a TextHighlightFonts>,
-     pub inlay_highlights: Option<&'a InlayHighlights>,
-     pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
-     pub styles: HighlightStyles,
-@@ -1416,13 +1568,86 @@ pub enum ChunkReplacement {
- pub struct HighlightedChunk<'a> {
-     pub text: &'a str,
-     pub style: Option<HighlightStyle>,
-+    pub font: Option<HighlightFont>,
-     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
-     pub is_tab: bool,
-+    pub(crate) pixel_tab_width: Option<Pixels>,
-+    pub(crate) measured_font_size: Option<Pixels>,
-     pub is_inlay: bool,
-     pub replacement: Option<ChunkReplacement>,
- }
- 
-+pub(crate) fn nearest_tab_edge(
-+    tabs: &[Range<usize>],
-+    index: usize,
-+    x: Pixels,
-+    x_for_index: impl Fn(usize) -> Pixels,
-+) -> Option<usize> {
-+    let tab = tabs.get(tabs.partition_point(|tab| tab.end <= index))?;
-+    if !tab.contains(&index) {
-+        return None;
-+    }
-+    let left = x_for_index(tab.start);
-+    let right = x_for_index(tab.end);
-+    Some(if x - left > right - x {
-+        tab.end
-+    } else {
-+        tab.start
-+    })
-+}
-+
- impl<'a> HighlightedChunk<'a> {
-+    pub(crate) fn text_run(&self, style: &TextStyle, len: usize) -> TextRun {
-+        let mut run = style.to_run(len);
-+        if let Some(family) = self.font.as_ref().and_then(|font| font.family.as_ref()) {
-+            run.font.family = family.clone();
-+        }
-+        run
-+    }
-+
-+    fn scale_at_size(&self, size: Pixels) -> f32 {
-+        self.measured_font_size
-+            .filter(|source| *source > Pixels::ZERO)
-+            .map_or(1., |source| size / source)
-+    }
-+
-+    pub(crate) fn tab_width(&self, base: Pixels) -> Option<Pixels> {
-+        self.pixel_tab_width
-+            .map(|width| width * self.scale_at_size(base))
-+    }
-+
-+    pub(crate) fn directional_tab_width(
-+        &self,
-+        text: &str,
-+        style: &TextStyle,
-+        font_size: Pixels,
-+        text_system: &gpui::WindowTextSystem,
-+    ) -> Option<Pixels> {
-+        self.tab_width(font_size).or_else(|| {
-+            self.is_tab.then(|| {
-+                let run = self.text_run(style, text.len());
-+                text_system
-+                    .layout_line_with_sizes(text, self.font_size(font_size), &[run], &[], None)
-+                    .width
-+            })
-+        })
-+    }
-+
-+    pub(crate) fn font_size(&self, base: Pixels) -> Pixels {
-+        let source = self.measured_font_size.unwrap_or(base);
-+        self.font.as_ref().map_or(base, |font| {
-+            (source + font.size_delta).max(gpui::px(1.)) * self.scale_at_size(base)
-+        })
-+    }
-+
-+    pub(crate) fn push_run_size(&self, base: Pixels, run_index: usize, sizes: &mut Vec<Pixels>) {
-+        let size = self.font_size(base);
-+        if size != base || !sizes.is_empty() {
-+            sizes.resize(run_index, base);
-+            sizes.push(size);
-+        }
-+    }
-+
-     #[instrument(skip_all)]
-     fn highlight_invisibles(
-         self,
-@@ -1430,8 +1655,11 @@ impl<'a> HighlightedChunk<'a> {
-     ) -> impl Iterator<Item = Self> + 'a {
-         let mut text = self.text;
-         let style = self.style;
-+        let font = self.font;
-         let diagnostic_underline_severity = self.diagnostic_underline_severity;
-         let is_tab = self.is_tab;
-+        let pixel_tab_width = self.pixel_tab_width;
-+        let measured_font_size = self.measured_font_size;
-         let renderer = self.replacement;
-         let is_inlay = self.is_inlay;
-         iter::from_fn(move || {
-@@ -1443,7 +1671,9 @@ impl<'a> HighlightedChunk<'a> {
-                     continue;
-                 }
-                 let ch_end = offset + ch.len_utf8();
--                if !is_standalone_grapheme(text, offset, ch_end) {
-+                if !invisibles::is_drawn_alone(text, offset, ch)
-+                    && !is_standalone_grapheme(text, offset, ch_end)
-+                {
-                     continue;
-                 }
-                 if offset > 0 {
-@@ -1452,18 +1682,22 @@ impl<'a> HighlightedChunk<'a> {
-                     return Some(HighlightedChunk {
-                         text: prefix,
-                         style,
-+                        font: font.clone(),
-                         diagnostic_underline_severity,
-                         is_tab,
-+                        pixel_tab_width,
-+                        measured_font_size,
-                         is_inlay,
-                         replacement: renderer.clone(),
-                     });
-                 }
-                 let (invisible_text, suffix) = text.split_at(ch_end);
-                 text = suffix;
-+                let custom = invisibles::representation_colour(ch);
-                 let invisible_highlight = HighlightStyle {
--                    background_color: Some(editor_style.status.hint_background),
-+                    background_color: Some(custom.unwrap_or(editor_style.status.hint_background)),
-                     underline: Some(UnderlineStyle {
--                        color: Some(editor_style.status.hint),
-+                        color: Some(custom.unwrap_or(editor_style.status.hint)),
-                         thickness: px(1.),
-                         wavy: false,
-                     }),
-@@ -1477,8 +1711,11 @@ impl<'a> HighlightedChunk<'a> {
-                 return Some(HighlightedChunk {
-                     text: invisible_text,
-                     style: Some(invisible_style),
-+                    font: font.clone(),
-                     diagnostic_underline_severity: None,
-                     is_tab: false,
-+                    pixel_tab_width: None,
-+                    measured_font_size,
-                     is_inlay,
-                     replacement: match replacement(ch) {
-                         Some(replacement) => {
-@@ -1493,8 +1730,11 @@ impl<'a> HighlightedChunk<'a> {
-             Some(HighlightedChunk {
-                 text: remainder,
-                 style,
-+                font: font.clone(),
-                 diagnostic_underline_severity,
-                 is_tab,
-+                pixel_tab_width,
-+                measured_font_size,
-                 is_inlay,
-                 replacement: renderer.clone(),
-             })
-@@ -1509,10 +1749,12 @@ pub struct DisplaySnapshot {
-     pub crease_snapshot: CreaseSnapshot,
-     block_snapshot: BlockSnapshot,
-     text_highlights: TextHighlights,
-+    text_highlight_fonts: TextHighlightFonts,
-     inlay_highlights: InlayHighlights,
-     semantic_token_highlights: SemanticTokensHighlights,
-     clip_at_line_ends: bool,
-     masked: bool,
-+    pub(crate) text_direction: Option<gpui::TextDirection>,
-     diagnostics_max_severity: DiagnosticSeverity,
-     pub(crate) fold_placeholder: FoldPlaceholder,
-     /// When true, LSP folding ranges are used via the crease map and the
-@@ -1521,6 +1763,10 @@ pub struct DisplaySnapshot {
- }
- 
- impl DisplaySnapshot {
-+    pub(crate) fn is_right_to_left(&self) -> bool {
-+        self.text_direction == Some(gpui::TextDirection::RightToLeft)
-+    }
-+
-     pub fn companion_snapshot(&self) -> Option<&DisplaySnapshot> {
-         self.companion_display_snapshot.as_deref()
-     }
-@@ -1906,6 +2152,7 @@ impl DisplaySnapshot {
-             self.masked,
-             Highlights {
-                 text_highlights: Some(&self.text_highlights),
-+                text_highlight_fonts: Some(&self.text_highlight_fonts),
-                 inlay_highlights: Some(&self.inlay_highlights),
-                 semantic_token_highlights: Some(&self.semantic_token_highlights),
-                 styles: highlight_styles,
-@@ -1920,6 +2167,7 @@ impl DisplaySnapshot {
-         language_aware: LanguageAwareStyling,
-         editor_style: &'a EditorStyle,
-     ) -> impl Iterator<Item = HighlightedChunk<'a>> {
-+        let measured_font_size = self.wrap_snapshot().measured_font_size();
-         self.chunks(
-             display_rows,
-             language_aware,
-@@ -2000,8 +2248,11 @@ impl DisplaySnapshot {
-                 HighlightedChunk {
-                     text: chunk.text,
-                     style,
-+                    font: chunk.font,
-                     diagnostic_underline_severity: diagnostic_severity,
-                     is_tab: chunk.is_tab,
-+                    pixel_tab_width: chunk.pixel_tab_width,
-+                    measured_font_size,
-                     is_inlay: chunk.is_inlay,
-                     replacement: chunk.renderer.map(ChunkReplacement::Renderer),
-                 }
-@@ -2027,13 +2278,14 @@ impl DisplaySnapshot {
-                 diagnostics: true,
-             },
-             None,
-+            None,
-             Some(&self.semantic_token_highlights),
-             multibuffer,
-         );
- 
-         let mut highlights = Vec::new();
-         let mut offset = 0usize;
--        for chunk in chunks {
-+        for (chunk, _) in chunks {
-             let chunk_len = chunk.text.len();
-             if chunk_len == 0 {
-                 continue;
-@@ -2061,19 +2313,132 @@ impl DisplaySnapshot {
- 
-     #[instrument(skip_all)]
-     pub fn layout_row(
-+        &self,
-+        display_row: DisplayRow,
-+        text_layout_details: &TextLayoutDetails,
-+    ) -> Arc<LineLayout> {
-+        if let Some(line) = self.layout_directional_row(display_row, text_layout_details) {
-+            return line.line().clone();
-+        }
-+        self.layout_row_with_tabs(display_row, text_layout_details)
-+            .0
-+    }
-+
-+    fn layout_directional_row(
-+        &self,
-+        row: DisplayRow,
-+        details: &TextLayoutDetails,
-+    ) -> Option<Arc<DirectionalLineLayout>> {
-+        let direction = self.text_direction?;
-+        let font_size = details
-+            .editor_style
-+            .text
-+            .font_size
-+            .to_pixels(details.rem_size);
-+        let mut runs = Vec::new();
-+        let mut sizes = Vec::new();
-+        let mut text = String::new();
-+        let mut fixed_advances = Vec::new();
-+        let text_system = &details.text_system;
-+        for chunk in self.highlighted_chunks(
-+            row..row.next_row(),
-+            LanguageAwareStyling {
-+                tree_sitter: false,
-+                diagnostics: false,
-+            },
-+            &details.editor_style,
-+        ) {
-+            let source = chunk.text.strip_suffix('\n').unwrap_or(chunk.text);
-+            let remaining = crate::MAX_LINE_LEN - text.len();
-+            let clipped = source.len() > remaining;
-+            let source = crate::clip_painted_bytes(
-+                source,
-+                remaining,
-+                chunk.is_tab || chunk.pixel_tab_width.is_some() || chunk.replacement.is_some(),
-+            );
-+            if source.is_empty() {
-+                if clipped {
-+                    break;
-+                }
-+                continue;
-+            }
-+            let editor_text = &details.editor_style.text;
-+            let style = chunk.style.map_or_else(
-+                || Cow::Borrowed(editor_text),
-+                |style| Cow::Owned(editor_text.clone().highlight(style)),
-+            );
-+            let width = chunk
-+                .directional_tab_width(source, &style, font_size, text_system)
-+                .or_else(|| match &chunk.replacement {
-+                    Some(ChunkReplacement::Str(label)) => {
-+                        let run = chunk.text_run(&style, label.len());
-+                        Some(
-+                            text_system
-+                                .layout_line_with_sizes(
-+                                    label,
-+                                    chunk.font_size(font_size),
-+                                    &[run],
-+                                    &[],
-+                                    None,
-+                                )
-+                                .width,
-+                        )
-+                    }
-+                    Some(ChunkReplacement::Renderer(renderer)) => {
-+                        renderer.measured_width.or_else(|| {
-+                            let run = editor_text.to_run(source.len());
-+                            Some(
-+                                text_system
-+                                    .layout_line_with_sizes(source, font_size, &[run], &[], None)
-+                                    .width,
-+                            )
-+                        })
-+                    }
-+                    None => None,
-+                });
-+            if let Some(width) = width {
-+                fixed_advances.push(FixedAdvance {
-+                    bytes: text.len()..text.len() + source.len(),
-+                    width,
-+                });
-+            }
-+            text.push_str(source);
-+            chunk.push_run_size(font_size, runs.len(), &mut sizes);
-+            runs.push(chunk.text_run(&style, source.len()));
-+            if clipped {
-+                break;
-+            }
-+        }
-+        text_system.layout_directional_line(
-+            &text,
-+            font_size,
-+            &runs,
-+            &sizes,
-+            &fixed_advances,
-+            direction,
-+        )
-+    }
-+
-+    fn layout_row_with_tabs(
-         &self,
-         display_row: DisplayRow,
-         TextLayoutDetails {
-             text_system,
-             editor_style,
-             rem_size,
-+            directional_caret: _,
-             scroll_anchor: _,
-             visible_rows: _,
-             vertical_scroll_margin: _,
-         }: &TextLayoutDetails,
--    ) -> Arc<LineLayout> {
-+    ) -> (Arc<LineLayout>, Vec<Range<usize>>) {
-+        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
-         let mut runs = Vec::new();
-+        let mut sizes = Vec::new();
-         let mut line = String::new();
-+        let mut combined = None::<LineLayout>;
-+        let mixed_sizes = self.wrap_snapshot().lexer_metrics.is_some();
-+        let mut tabs = Vec::new();
- 
-         let range = display_row..display_row.next_row();
-         for chunk in self.highlighted_chunks(
-@@ -2084,15 +2449,53 @@ impl DisplaySnapshot {
-             },
-             editor_style,
-         ) {
--            line.push_str(chunk.text);
--
-             let text_style = if let Some(style) = chunk.style {
-                 Cow::Owned(editor_style.text.clone().highlight(style))
-             } else {
-                 Cow::Borrowed(&editor_style.text)
-             };
- 
--            runs.push(text_style.to_run(chunk.text.len()))
-+            let label = match &chunk.replacement {
-+                Some(ChunkReplacement::Str(label)) if mixed_sizes => Some(label.as_ref()),
-+                _ => None,
-+            };
-+            let tab_width = chunk.tab_width(font_size);
-+            let tab = tab_width.map(|_| chunk.text);
-+            if let Some(visual_text) = tab.or(label) {
-+                let layout = combined.get_or_insert_with(|| LineLayout {
-+                    font_size,
-+                    ..Default::default()
-+                });
-+                if !line.is_empty() {
-+                    layout.append(
-+                        &text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None),
-+                    );
-+                    line.clear();
-+                    runs.clear();
-+                    sizes.clear();
-+                }
-+                let run = chunk.text_run(&text_style, visual_text.len());
-+                let size = chunk.font_size(font_size);
-+                let visual =
-+                    text_system.layout_line_with_sizes(visual_text, size, &[run], &[], None);
-+                let section = if let Some(tab_width) = tab_width {
-+                    tabs.push(layout.len..layout.len + chunk.text.len());
-+                    visual.with_tab_width(tab_width)
-+                } else {
-+                    let mut label = visual.with_len(chunk.text.len());
-+                    // The label replaces one source character. Its individual
-+                    // glyph offsets are not positions in the editor's text.
-+                    for glyph in label.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-+                        glyph.index = 0;
-+                    }
-+                    label
-+                };
-+                layout.append(&section);
-+            } else {
-+                line.push_str(chunk.text);
-+                chunk.push_run_size(font_size, runs.len(), &mut sizes);
-+                runs.push(chunk.text_run(&text_style, chunk.text.len()));
-+            }
-         }
- 
-         if line.ends_with('\n') {
-@@ -2101,12 +2504,18 @@ impl DisplaySnapshot {
-                 last_run.len -= 1;
-                 if last_run.len == 0 {
-                     runs.pop();
-+                    sizes.pop();
-                 }
-             }
-         }
- 
--        let font_size = editor_style.text.font_size.to_pixels(*rem_size);
--        text_system.layout_line(&line, font_size, &runs, None)
-+        let remainder = text_system.layout_line_with_sizes(&line, font_size, &runs, &sizes, None);
-+        if let Some(mut layout) = combined {
-+            layout.append(&remainder);
-+            (Arc::new(layout), tabs)
-+        } else {
-+            (remainder, tabs)
-+        }
-     }
- 
-     pub fn x_for_display_point(
-@@ -2114,7 +2523,27 @@ impl DisplaySnapshot {
-         display_point: DisplayPoint,
-         text_layout_details: &TextLayoutDetails,
-     ) -> Pixels {
--        let line = self.layout_row(display_point.row(), text_layout_details);
-+        self.x_for_display_point_with_edge(display_point, text_layout_details, CaretEdge::Leading)
-+    }
-+
-+    pub(crate) fn x_for_display_point_with_edge(
-+        &self,
-+        display_point: DisplayPoint,
-+        text_layout_details: &TextLayoutDetails,
-+        edge: CaretEdge,
-+    ) -> Pixels {
-+        if let Some(line) = self.layout_directional_row(display_point.row(), text_layout_details) {
-+            let x = line.x_for_index(display_point.column() as usize, edge);
-+            // RTL rows share their right edge, even when their advances differ.
-+            return if self.is_right_to_left() {
-+                x - line.width
-+            } else {
-+                x
-+            };
-+        }
-+        let line = self
-+            .layout_row_with_tabs(display_point.row(), text_layout_details)
-+            .0;
-         line.x_for_index(display_point.column() as usize)
-     }
- 
-@@ -2124,8 +2553,32 @@ impl DisplaySnapshot {
-         x: Pixels,
-         details: &TextLayoutDetails,
-     ) -> u32 {
--        let layout_line = self.layout_row(display_row, details);
--        layout_line.closest_index_for_x(x) as u32
-+        if let Some(line) = self.layout_directional_row(display_row, details) {
-+            let x = if self.is_right_to_left() {
-+                x + line.width
-+            } else {
-+                x
-+            };
-+            let after_line = if self.is_right_to_left() {
-+                x < Pixels::ZERO
-+            } else {
-+                x > line.width
-+            };
-+            return if after_line {
-+                line.len as u32
-+            } else {
-+                line.caret_for_x(x).index as u32
-+            };
-+        }
-+        let (layout, tabs) = self.layout_row_with_tabs(display_row, details);
-+        let tab_edge = if tabs.is_empty() {
-+            None
-+        } else {
-+            layout
-+                .index_for_x(x)
-+                .and_then(|index| nearest_tab_edge(&tabs, index, x, |i| layout.x_for_index(i)))
-+        };
-+        tab_edge.unwrap_or_else(|| layout.closest_index_for_x(x)) as u32
-     }
- 
-     #[instrument(skip_all)]
-@@ -4872,8 +5325,11 @@ pub mod tests {
-         let chunk = HighlightedChunk {
-             text: pilot_emoji,
-             style: None,
-+            font: None,
-             diagnostic_underline_severity: None,
-             is_tab: false,
-+            pixel_tab_width: None,
-+            measured_font_size: None,
-             is_inlay: false,
-             replacement: None,
-         };
 diff --git a/src/editor.rs b/src/editor.rs
 index 1be08b3..22d0bcb 100644
 --- a/src/editor.rs
@@ -2516,128 +2516,6 @@ index 1be08b3..22d0bcb 100644
              scrollbar_width: EditorElement::SCROLLBAR_WIDTH,
              syntax: cx.theme().syntax().clone(),
              status: cx.theme().status().clone(),
-diff --git a/src/element/mouse.rs b/src/element/mouse.rs
-index 35edcc4..3089cdb 100644
---- a/src/element/mouse.rs
-+++ b/src/element/mouse.rs
-@@ -16,7 +16,9 @@ use sum_tree::Bias;
- use text::SelectionGoal;
- use util::{RangeExt, debug_panic};
- 
--use super::{EditorElement, EditorLayout, LineNumberLayout, PositionMap, SplitSide};
-+use super::{
-+    EditorElement, EditorLayout, LineNumberLayout, PointForPosition, PositionMap, SplitSide,
-+};
- use crate::{
-     CURSORS_VISIBLE_FOR, ColumnarMode, DisplayDiffHunk, DisplayPoint, DisplayRow, Editor,
-     EditorSettings, EditorSnapshot, GutterHoverButton, HoveredCursor, JumpData,
-@@ -540,9 +542,15 @@ impl EditorElement {
-                             };
- 
-                             let current_scroll_position = position_map.snapshot.scroll_position();
-+                            let direction = if position_map.snapshot.is_right_to_left() {
-+                                -1.
-+                            } else {
-+                                1.
-+                            };
-                             let x = (current_scroll_position.x
-                                 * ScrollPixelOffset::from(glyph_width)
--                                - ScrollPixelOffset::from(delta.x * scroll_sensitivity))
-+                                - direction
-+                                    * ScrollPixelOffset::from(delta.x * scroll_sensitivity))
-                                 / ScrollPixelOffset::from(glyph_width);
-                             let y = (current_scroll_position.y
-                                 * ScrollPixelOffset::from(line_height)
-@@ -654,6 +662,23 @@ impl EditorElement {
-             }
-         }
- 
-+        // Tessera (EDIT-URL-1): a plain double click in the text goes to the app's hook first.
-+        if click_count == 2
-+            && !modifiers.modified()
-+            && text_hitbox.is_hovered(window)
-+            && let Some(hook) = cx
-+                .try_global::<crate::hover_links::DoubleClickHook>()
-+                .map(|hook| hook.0.clone())
-+        {
-+            let offset = point_for_position
-+                .previous_valid
-+                .to_offset(&position_map.snapshot.display_snapshot, Bias::Left);
-+            if hook(editor, offset, window, cx) {
-+                cx.stop_propagation();
-+                return;
-+            }
-+        }
-+
-         if EditorSettings::get_global(cx)
-             .drag_and_drop_selection
-             .enabled
-@@ -782,16 +807,38 @@ impl EditorElement {
-             editor.select(
-                 SelectPhase::Begin {
-                     position,
--                    add: Editor::is_alt_pressed(&modifiers, cx),
-+                    add: Editor::is_alt_pressed(&modifiers, cx)
-+                        && !cx.has_global::<crate::NoMultipleSelection>(),
-                     click_count,
-                 },
-                 window,
-                 cx,
-             );
-         }
-+        if click_count == 1 {
-+            Self::record_directional_caret(editor, point_for_position, position_map, cx);
-+        }
-         cx.stop_propagation();
-     }
- 
-+    fn record_directional_caret(
-+        editor: &mut Editor,
-+        hit: PointForPosition,
-+        position_map: &PositionMap,
-+        cx: &mut Context<Editor>,
-+    ) {
-+        if let Some(edge) = hit.caret_edge
-+            && let Some(point) = hit.as_valid()
-+        {
-+            let selection = editor.selections.newest_anchor();
-+            let head = selection.head();
-+            if head.to_display_point(&position_map.snapshot) == point {
-+                editor.directional_caret = Some((selection.id, head, edge));
-+                cx.notify();
-+            }
-+        }
-+    }
-+
-     fn mouse_right_down(
-         editor: &mut Editor,
-         event: &MouseDownEvent,
-@@ -896,6 +943,7 @@ impl EditorElement {
-                         cx,
-                     );
-                     editor.selection_drag_state = SelectionDragState::None;
-+                    Self::record_directional_caret(editor, point_for_position, position_map, cx);
-                     cx.stop_propagation();
-                     return;
-                 } else {
-@@ -928,6 +976,7 @@ impl EditorElement {
- 
-         if end_selection {
-             editor.select(SelectPhase::End, window, cx);
-+            Self::record_directional_caret(editor, point_for_position, position_map, cx);
-         }
- 
-         if end_selection && pending_nonempty_selections {
-@@ -1090,6 +1139,9 @@ impl EditorElement {
-             if event.position.x > right {
-                 scroll_delta.x = scale_horizontal_mouse_autoscroll_delta(event.position.x - right);
-             }
-+            if position_map.snapshot.is_right_to_left() {
-+                scroll_delta.x = -scroll_delta.x;
-+            }
-             scroll_delta
-         };
- 
 diff --git a/src/element.rs b/src/element.rs
 index 262ec45..06203f1 100644
 --- a/src/element.rs
@@ -4288,6 +4166,128 @@ index 262ec45..06203f1 100644
          };
          let underline = point_diagnostic_test_style(WARNING);
          line.add_point_diagnostic(PointDiagnostic {
+diff --git a/src/element/mouse.rs b/src/element/mouse.rs
+index 35edcc4..3089cdb 100644
+--- a/src/element/mouse.rs
++++ b/src/element/mouse.rs
+@@ -16,7 +16,9 @@ use sum_tree::Bias;
+ use text::SelectionGoal;
+ use util::{RangeExt, debug_panic};
+ 
+-use super::{EditorElement, EditorLayout, LineNumberLayout, PositionMap, SplitSide};
++use super::{
++    EditorElement, EditorLayout, LineNumberLayout, PointForPosition, PositionMap, SplitSide,
++};
+ use crate::{
+     CURSORS_VISIBLE_FOR, ColumnarMode, DisplayDiffHunk, DisplayPoint, DisplayRow, Editor,
+     EditorSettings, EditorSnapshot, GutterHoverButton, HoveredCursor, JumpData,
+@@ -540,9 +542,15 @@ impl EditorElement {
+                             };
+ 
+                             let current_scroll_position = position_map.snapshot.scroll_position();
++                            let direction = if position_map.snapshot.is_right_to_left() {
++                                -1.
++                            } else {
++                                1.
++                            };
+                             let x = (current_scroll_position.x
+                                 * ScrollPixelOffset::from(glyph_width)
+-                                - ScrollPixelOffset::from(delta.x * scroll_sensitivity))
++                                - direction
++                                    * ScrollPixelOffset::from(delta.x * scroll_sensitivity))
+                                 / ScrollPixelOffset::from(glyph_width);
+                             let y = (current_scroll_position.y
+                                 * ScrollPixelOffset::from(line_height)
+@@ -654,6 +662,23 @@ impl EditorElement {
+             }
+         }
+ 
++        // Tessera (EDIT-URL-1): a plain double click in the text goes to the app's hook first.
++        if click_count == 2
++            && !modifiers.modified()
++            && text_hitbox.is_hovered(window)
++            && let Some(hook) = cx
++                .try_global::<crate::hover_links::DoubleClickHook>()
++                .map(|hook| hook.0.clone())
++        {
++            let offset = point_for_position
++                .previous_valid
++                .to_offset(&position_map.snapshot.display_snapshot, Bias::Left);
++            if hook(editor, offset, window, cx) {
++                cx.stop_propagation();
++                return;
++            }
++        }
++
+         if EditorSettings::get_global(cx)
+             .drag_and_drop_selection
+             .enabled
+@@ -782,16 +807,38 @@ impl EditorElement {
+             editor.select(
+                 SelectPhase::Begin {
+                     position,
+-                    add: Editor::is_alt_pressed(&modifiers, cx),
++                    add: Editor::is_alt_pressed(&modifiers, cx)
++                        && !cx.has_global::<crate::NoMultipleSelection>(),
+                     click_count,
+                 },
+                 window,
+                 cx,
+             );
+         }
++        if click_count == 1 {
++            Self::record_directional_caret(editor, point_for_position, position_map, cx);
++        }
+         cx.stop_propagation();
+     }
+ 
++    fn record_directional_caret(
++        editor: &mut Editor,
++        hit: PointForPosition,
++        position_map: &PositionMap,
++        cx: &mut Context<Editor>,
++    ) {
++        if let Some(edge) = hit.caret_edge
++            && let Some(point) = hit.as_valid()
++        {
++            let selection = editor.selections.newest_anchor();
++            let head = selection.head();
++            if head.to_display_point(&position_map.snapshot) == point {
++                editor.directional_caret = Some((selection.id, head, edge));
++                cx.notify();
++            }
++        }
++    }
++
+     fn mouse_right_down(
+         editor: &mut Editor,
+         event: &MouseDownEvent,
+@@ -896,6 +943,7 @@ impl EditorElement {
+                         cx,
+                     );
+                     editor.selection_drag_state = SelectionDragState::None;
++                    Self::record_directional_caret(editor, point_for_position, position_map, cx);
+                     cx.stop_propagation();
+                     return;
+                 } else {
+@@ -928,6 +976,7 @@ impl EditorElement {
+ 
+         if end_selection {
+             editor.select(SelectPhase::End, window, cx);
++            Self::record_directional_caret(editor, point_for_position, position_map, cx);
+         }
+ 
+         if end_selection && pending_nonempty_selections {
+@@ -1090,6 +1139,9 @@ impl EditorElement {
+             if event.position.x > right {
+                 scroll_delta.x = scale_horizontal_mouse_autoscroll_delta(event.position.x - right);
+             }
++            if position_map.snapshot.is_right_to_left() {
++                scroll_delta.x = -scroll_delta.x;
++            }
+             scroll_delta
+         };
+ 
 diff --git a/src/highlight_matching_bracket.rs b/src/highlight_matching_bracket.rs
 index ffc55b2..3997037 100644
 --- a/src/highlight_matching_bracket.rs
@@ -4332,15 +4332,28 @@ index ffc55b2..3997037 100644
                      })
                      .ok()
 diff --git a/src/hover_links.rs b/src/hover_links.rs
-index 585d959..50212ef 100644
+index 585d959..d275b79 100644
 --- a/src/hover_links.rs
 +++ b/src/hover_links.rs
-@@ -761,12 +761,38 @@ pub fn show_link_definition(
+@@ -582,7 +582,10 @@ pub fn show_link_definition(
+                     // detection at the same position: the server tells us the
+                     // exact range and target, while `find_url`/`find_file` are
+                     // best-effort text matches.
+-                    if let Some((_, multi_buffer_range, Some(target), server_id)) =
++                    if cx.has_global::<NoUrlFinder>() {
++                        // Tessera (03-editing, EDIT-URL-1): Zed's URL and file-path link finders
++                        // stay off so Cmd-hover never stats a document-chosen path.
++                    } else if let Some((_, multi_buffer_range, Some(target), server_id)) =
+                         detected_document_link.clone()
+                     {
+                         symbol_range = Some(RangeInEditor::Text(multi_buffer_range));
+@@ -761,12 +764,39 @@ pub fn show_link_definition(
      editor.hovered_link_state = Some(hovered_link_state);
  }
  
-+/// Tessera (03-editing, EDIT-URL-1): while set, [`find_url`] and [`find_url_from_range`] find
-+/// nothing, so no hover, click or Open URL takes a link by Zed's rules; the app detects links.
++/// Tessera (03-editing, EDIT-URL-1): while set, [`find_url`], [`find_url_from_range`] and
++/// [`find_file`] find nothing, and [`show_link_definition`] skips them, so no hover, click or
++/// Open URL takes a link or stats a path by Zed's rules; the app detects links.
 +pub struct NoUrlFinder;
 +
 +impl gpui::Global for NoUrlFinder {}
@@ -4374,7 +4387,7 @@ index 585d959..50212ef 100644
  
      let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
  
-@@ -827,6 +853,9 @@ pub(crate) fn find_url_from_range(
+@@ -827,6 +857,9 @@ pub(crate) fn find_url_from_range(
      cx: &AsyncWindowContext,
  ) -> Option<String> {
      const LIMIT: usize = 2048;
@@ -4384,7 +4397,17 @@ index 585d959..50212ef 100644
  
      let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
  
-@@ -1363,6 +1392,7 @@ mod tests {
+@@ -922,6 +955,9 @@ pub(crate) async fn find_file(
+     position: text::Anchor,
+     cx: &mut AsyncWindowContext,
+ ) -> Option<(Range<text::Anchor>, ResolvedFileTarget)> {
++    if cx.has_global::<NoUrlFinder>() {
++        return None;
++    }
+     let project = project?;
+     let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+     let scope = snapshot.language_scope_at(position);
+@@ -1363,6 +1399,7 @@ mod tests {
              nearest_valid: point,
              exact_unclipped: point,
              column_overshoot_after_line_end: 0,
