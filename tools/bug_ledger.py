@@ -450,7 +450,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--history", type=Path, required=True)
     ap.add_argument("--out", type=Path, default=ROOT / "docs/formal/bug-ledger.csv")
-    ap.add_argument("--cache", type=Path, help="folder caching git output between runs")
+    ap.add_argument("--cache", type=Path, help="folder caching git output between runs over one history (a cache "
+                    "made with other git settings or a deeper clone gives stale hunks)")
     args = ap.parse_args()
     global ATTRS, CACHE
     if args.cache:

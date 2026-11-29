@@ -488,7 +488,7 @@ fn section_applies(pattern: &str, path: &str) -> bool {
 }
 
 /// The caps count bytes, not characters: two-byte `é` takes a pattern or a name over its cap at
-/// half as many characters.
+/// half as many characters. A brace takes its first 32 alternatives.
 #[test]
 fn editorconfig_caps_count_bytes() {
     let e = |n: usize| "\u{e9}".repeat(n);
@@ -513,6 +513,13 @@ fn editorconfig_caps_count_bytes() {
         !section_applies(&one_then_any, &e(2049)),
         "4098 bytes, 2049 characters, is over it"
     );
+    let alternatives: Vec<String> = (0..33).map(|i| format!("a{i}")).collect();
+    let braces = format!("{{{}}}", alternatives.join(","));
+    assert!(
+        section_applies(&braces, "a31"),
+        "the 32nd brace alternative counts"
+    );
+    assert!(!section_applies(&braces, "a32"), "the 33rd is past the cap");
 }
 
 proptest! {
