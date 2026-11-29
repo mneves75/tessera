@@ -46,9 +46,10 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
   a failed wait. A success is complete at stdout's end of file. A failure is complete at
   stderr's end of file, or at the deadline, and is reported with its exit status and the first
   64 KiB of stderr, even while a helper outside the group holds stdout. The rest of stderr is
-  read and dropped, so a filter writing more is not killed by `SIGPIPE`. Only a success whose
-  stdout has not ended by the deadline reports a timeout. Input is written at most 8 KiB per
-  pass, so a large selection never holds up the deadline. At the deadline every pipe end the run
+  read and dropped, so a filter writing more is not killed by `SIGPIPE`. A shell still running at
+  the deadline is killed with its group and reported as timed out. A shell that exited with
+  success but whose stdout has not ended by the deadline reports an output timeout. Input is
+  written at most 8 KiB per pass, so a large selection never holds up the deadline. At the deadline every pipe end the run
   holds is closed, so a helper outside the group cannot keep a reader waiting (`tessera-formal`
   FINDINGS-rpc.md §7, §9).
 

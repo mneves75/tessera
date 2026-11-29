@@ -2929,25 +2929,51 @@ mod tests {
         );
     }
 
-    /// A failed filter is reported with its status and stderr once stderr ends, though a helper
-    /// outside its group keeps stdout open past the deadline: output does not matter then.
+    /// A failed filter is reported with its status and stderr as soon as stderr ends, though a
+    /// helper outside its group keeps stdout open until the test lets it go: output does not
+    /// matter then, so the run does not wait for its deadline.
     #[test]
     fn a_failed_filter_is_reported_while_a_helper_holds_stdout() {
-        let result = filter_within(
-            "set -m; sleep 3 2>/dev/null & echo bad >&2; exit 4",
-            Duration::from_secs(1),
+        let dir = tempfile::tempdir().expect("dir");
+        let gate = dir.path().join("released");
+        let script = format!(
+            "set -m; (i=0; while [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); \
+             done) 2>/dev/null & echo bad >&2; exit 4",
+            gate.display()
         );
+        let started = Instant::now();
+        let result = filter_within(&script, Duration::from_secs(5));
+        let elapsed = started.elapsed();
+        std::fs::write(&gate, b"").expect("the gate");
         assert_eq!(result, Err("Filter exited with 4: bad".to_string()));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the failure waited {elapsed:?}, as if for its 5 s deadline"
+        );
     }
 
     /// One poll pass writes at most one chunk of a large input, so the deadline, the stdout cap
     /// and the drains keep running while it is written.
     #[test]
     fn one_pump_pass_writes_at_most_one_chunk_of_input() {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
         use std::os::unix::process::CommandExt as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let fifo = dir.path().join("out");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("path");
+        // SAFETY: `c_path` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
+        // `cat` copies its stdin into this FIFO, and the test never reads it, so `cat` keeps its
+        // stdin open until the test lets both go: the write below cannot meet a closed pipe.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .expect("the FIFO's read end");
         let mut child = Command::new("/bin/sh")
             .arg("-c")
-            .arg("sleep 5")
+            .arg(format!("cat >'{}'", fifo.display()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2960,6 +2986,7 @@ mod tests {
         let written = pipes.written;
         // The shell is this test's own unreaped child, so its group is still its own.
         let _ = kill_process_group(&mut child);
+        drop(held);
         assert!(
             written > 0 && written <= FILTER_STDIN_CHUNK,
             "{written} bytes in one pass"

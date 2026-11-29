@@ -115,6 +115,8 @@ Each fix hunk was reverted in place and the test run, then the hunk was restored
 | same, the wait to the deadline | stderr given up once anything arrived | "stderr was given up after 17.336291ms, before the deadline" |
 | `tessera` `a_failed_filter_is_reported_while_a_helper_holds_stdout` | 20240e25's filter | `Err("Unix filter timed out waiting for output after 1 s")`, expected `Err("Filter exited with 4: bad")` |
 | `tessera` `one_pump_pass_writes_at_most_one_chunk_of_input` | 20240e25's filter | "65536 bytes in one pass" |
+| `tessera` `a_failed_filter_is_reported_while_a_helper_holds_stdout`, with the helper's stdout held behind a gate the test releases and a 5 s deadline (fourth review) | a failure completes only at the deadline | "the failure waited 5.00156s, as if for its 5 s deadline" |
+| `tessera` `one_pump_pass_writes_at_most_one_chunk_of_input`, with the reader `cat >fifo` kept alive by the FIFO the test holds (fourth review) | writes until the pipe is full | "65536 bytes in one pass" |
 | `tessera` `stderr_past_64_kib_is_drained_and_the_report_keeps_the_first_64_kib` (replaces `a_filter_writing_200_kib_to_stderr_succeeds`) | stderr kept whole | the report held more than the first 64 KiB |
 
 The 0.5.0 filter turned the removed `a_filter_writing_200_kib_to_stderr_succeeds` red with
@@ -165,7 +167,7 @@ Run from the worktree with the pinned toolchain, at the commit that adds this se
 - `python3 -I tools/vendor_zed.py --check`: all 9 vendored crates match Zed v1.28.1 plus their patches.
 
 After the second and third reviews, the coordinator reruns the full suite on the merged
-branch. Runs on this branch, after the third review:
+branch. Runs on this branch, after the fourth review:
 
 - `rustup run 1.98.1 cargo test -p tessera -- tessera_tools`: 10 passed, 0 failed
   (1052 filtered out).
