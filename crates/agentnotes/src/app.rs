@@ -1797,6 +1797,71 @@ pub(crate) mod tests {
         }));
     }
 
+    /// A restored version reaches the open editor as a reload would: the note's BOM stays the
+    /// file's, never a character of the text, so the next save writes one BOM, not two.
+    #[gpui::test]
+    async fn restoring_a_version_of_a_bom_note_keeps_one_bom(cx: &mut TestAppContext) {
+        const BOM: &str = "\u{FEFF}";
+        let mut opened = open_one_note(cx, &format!("{BOM}versão um\n")).await;
+        for text in ["versão dois\n", "versão tres\n"] {
+            opened
+                .editor
+                .update_in(&mut opened.cx, |editor, window, cx| {
+                    editor.set_text(text, window, cx);
+                });
+            save(&mut opened).await.expect("save");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("disk"),
+            format!("{BOM}versão tres\n")
+        );
+
+        opened.cx.update(|window, cx| {
+            opened.workspace.update(cx, |ws, cx| {
+                crate::versions::VersionsView::open_for_active(ws, window, cx);
+            });
+        });
+        let modal = opened
+            .workspace
+            .read_with(&opened.cx, |ws, cx| {
+                ws.active_modal::<crate::versions::VersionsView>(cx)
+            })
+            .expect("versions modal open");
+        assert!(wait_until(&mut opened.cx, |cx| {
+            modal.read_with(cx, |v, _| v.entries().is_some_and(|e| e.len() == 1))
+        }));
+        let version = modal.read_with(&opened.cx, |v, _| v.entries().expect("entries")[0].clone());
+        modal.update_in(&mut opened.cx, |v, window, cx| {
+            v.restore(version, window, cx);
+        });
+        let editor = opened.editor.clone();
+        assert!(
+            wait_until(&mut opened.cx, |cx| {
+                editor.read_with(cx, |e, cx| e.text(cx)) == "versão dois\n"
+            }),
+            "the editor shows the restored text, its BOM not part of it: {:?}",
+            editor.read_with(&opened.cx, |e, cx| e.text(cx))
+        );
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("disk"),
+            format!("{BOM}versão dois\n")
+        );
+
+        let buffer = opened.editor.read_with(&opened.cx, |e, cx| {
+            e.buffer().read(cx).as_singleton().expect("one buffer")
+        });
+        buffer.update(&mut opened.cx, |b, cx| {
+            let end = b.len();
+            b.edit([(end..end, "fim\n")], None, cx);
+        });
+        save(&mut opened).await.expect("save after restore");
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("disk"),
+            format!("{BOM}versão dois\nfim\n"),
+            "one BOM after the next save"
+        );
+    }
+
     /// U18: `agentnotes://` routes open, create and search inside the active vault.
     #[gpui::test]
     async fn routes_abrir_nova_and_buscar_act_on_the_vault(cx: &mut TestAppContext) {

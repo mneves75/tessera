@@ -146,6 +146,20 @@ impl Ajustes {
         layer
     }
 
+    /// Saves these settings to `folder`, then applies them: a save that fails leaves the running
+    /// app on `previous`, and a layer Zed refuses puts `previous` back on disk.
+    pub fn commit(self, previous: &Ajustes, folder: &Path, cx: &mut App) -> Result<Self, String> {
+        let checked = self.checked()?;
+        checked.save(folder)?;
+        if let Err(error) = checked.apply(cx) {
+            return match previous.save(folder) {
+                Ok(_) => Err(error),
+                Err(undo) => Err(format!("{error} {undo}")),
+            };
+        }
+        Ok(checked)
+    }
+
     /// Hands the layer to Zed; a layer Zed refuses is an error, and nothing changes.
     pub fn apply(&self, cx: &mut App) -> Result<(), String> {
         let layer = self.layer().to_string();
@@ -254,11 +268,7 @@ impl AjustesView {
     }
 
     fn commit(&mut self, next: Ajustes, cx: &mut Context<Self>) {
-        match next.checked().and_then(|checked| {
-            checked.apply(cx)?;
-            checked.save(&self.data_dir)?;
-            Ok(checked)
-        }) {
+        match next.commit(&self.ajustes, &self.data_dir, cx) {
             Ok(saved) => {
                 self.ajustes = saved;
                 self.error = None;
@@ -505,6 +515,35 @@ mod tests {
             use settings::Settings as _;
             let size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
             assert_eq!(f32::from(size), DEFAULT_SIZE + 5.0);
+        });
+    }
+
+    #[gpui::test]
+    fn settings_that_fail_to_save_never_reach_the_app(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            use settings::Settings as _;
+            let size = |cx: &App| {
+                f32::from(theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx))
+            };
+            let dir = tempfile::tempdir().expect("dir");
+            let not_a_folder = dir.path().join("arquivo");
+            std::fs::write(&not_a_folder, "x").expect("file");
+            let before = size(cx);
+
+            let previous = Ajustes::default();
+            let failed = previous.resized(5.0).commit(&previous, &not_a_folder, cx);
+            assert!(failed.is_err(), "the save must fail");
+            assert_eq!(size(cx), before, "an unsaved change is not applied");
+
+            let saved = previous
+                .resized(3.0)
+                .commit(&previous, dir.path(), cx)
+                .expect("saved and applied");
+            assert_eq!(size(cx), DEFAULT_SIZE + 3.0);
+            assert_eq!(Ajustes::load(dir.path()), Ok(saved));
         });
     }
 }
