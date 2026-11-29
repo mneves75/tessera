@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import subprocess
@@ -141,20 +142,26 @@ OVERRIDES: dict[str, tuple[str, str, str]] = {
 
 CODE_EXT = (".rs", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hxx")
 CACHE: Path | None = None
-# Git's built-in Rust and C++ function-name drivers, so hunk headers name the enclosing fn.
-ATTRS = Path(tempfile.gettempdir()) / "tessera_bug_ledger.gitattributes"
+# Git's built-in Rust and C++ function-name drivers, so hunk headers name the enclosing fn. The
+# file lives in this run's private temporary folder (set by main).
+ATTRS: Path | None = None
+ATTRS_TEXT = "*.rs diff=rust\n*.cpp diff=cpp\n*.cxx diff=cpp\n*.h diff=cpp\n*.hpp diff=cpp\n"
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 def show_diff(history: Path, sha: str) -> str:
-    ATTRS.write_text("*.rs diff=rust\n*.cpp diff=cpp\n*.cxx diff=cpp\n*.h diff=cpp\n*.hpp diff=cpp\n")
+    assert ATTRS is not None, "main sets the attributes file"
     return git(history, "-c", f"core.attributesFile={ATTRS}", "show", "--format=", "-U0", "--no-color", sha)
 
 
 def git(history: Path, *args: str) -> str:
+    # Only output addressed by a full commit hash is cached: a commit's content is fixed by its
+    # hash, so the entry holds for any history and any refs. Everything else (the log over every
+    # ref) is read fresh. The attributes path changes per run; its content (ATTRS_TEXT) does not.
     key = None
-    if CACHE is not None:
-        parts = ["fn" if a.startswith("core.attributesFile") else a for a in args if a != "-c"]
-        key = CACHE / ("_".join(a.replace("/", "-").lstrip("-") for a in parts)[:200] + ".txt")
+    if CACHE is not None and any(FULL_SHA.match(a) for a in args):
+        parts = [ATTRS_TEXT if a.startswith("core.attributesFile=") else a for a in args]
+        key = CACHE / (hashlib.sha256("\0".join(parts).encode()).hexdigest() + ".txt")
         if key.exists():
             return key.read_text()
     out = subprocess.run(
@@ -445,11 +452,14 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "docs/formal/bug-ledger.csv")
     ap.add_argument("--cache", type=Path, help="folder caching git output between runs")
     args = ap.parse_args()
-    global CACHE
+    global ATTRS, CACHE
     if args.cache:
         args.cache.mkdir(parents=True, exist_ok=True)
         CACHE = args.cache
-    rows = classify(args.history)
+    with tempfile.TemporaryDirectory(prefix="bug_ledger-") as private:
+        ATTRS = Path(private) / "gitattributes"
+        ATTRS.write_text(ATTRS_TEXT)
+        rows = classify(args.history)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", newline="") as fh:
         writer = csv.DictWriter(
