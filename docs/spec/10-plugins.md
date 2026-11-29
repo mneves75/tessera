@@ -31,7 +31,10 @@ DLL into `plugins\<name>\` (`addNppPlugins`, `Notepad_plus.cpp:7298-7343`) and a
 restart. Tessera's asks for folders, several at once; each must be a valid plugin whose name the
 folder lists (not a dot name, `Config` or `disabled`), and is read whole under the enable bounds
 with no link followed: a link or special file anywhere in it refuses it before anything is
-written. It is copied to `plugins/<name>` through the settings door (03-editing.md): the folder
+written. Each subfolder is entered by descriptor from its parent (`openat` with `O_NOFOLLOW`, as
+Find in Files walks, 04-search.md), so one swapped for a link after its listing is refused, and
+every file is opened non-blocking and must be regular, so a FIFO named `plugin.toml` is an error at
+once, not an import stuck on the UI thread. It is copied to `plugins/<name>` through the settings door (03-editing.md): the folder
 is made there and must be new, so an installed name is refused and left as it was; each entry
 goes in by an exclusive rename, executables keeping an execute bit, the manifest last, so a copy
 cut short is listed as not valid. The imported plugin is listed disabled; an enable record left
@@ -70,7 +73,9 @@ Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_p
 ## PLUG-PROC-1 — The process
 
 - Started by `/usr/bin/sandbox-exec` with a deny-default profile: reads only from an allowlist,
-  the system roots (`/System`, `/usr`, `/bin`, `/sbin`, `/Library/Frameworks`, `/Library/Apple`),
+  the system roots (`/System`, `/usr/bin`, `/usr/lib`, `/usr/libexec`, `/usr/sbin`, `/usr/share`,
+`/bin`, `/sbin`, `/Library/Frameworks`, `/Library/Apple`; never `/usr/local`, Homebrew's and the
+user's, so an interpreter there is refused like any outside them),
   `/private/etc`, `/dev/null`, `/dev/random`, `/dev/urandom`, the root folder itself (dyld),
   `/private/var/select/sh` (`/bin/sh`), the plugin's private copy and `plugins/Config` (a
   `Config` that is a link is refused); programs start only from the system roots and the copy,
@@ -129,11 +134,18 @@ open. A request sent meanwhile keeps its own deadline. One such prompt per run a
 10 minutes unanswered the call fails with a "no answer" error and a later answer opens nothing.
 A plugin has at most 64 host calls unanswered, a refused one included, until its reply is
 written; a call made with 64 unanswered stops the plugin, since its refusal would be the 65th.
-At most 256 records wait for its stdin, and a plugin that lets them pile up is stopped. Tests:
+At most 256 records or 64 MiB (a reply's strings and values, counted until it is written) wait
+for its stdin, and a plugin that lets them pile up is stopped. Tessera answers host calls on the
+UI thread in turns of at most 8 ms, giving the run loop back between turns, so a burst of
+pipelined calls never holds the editor; `getSelection` and `setSelection` map offsets without
+copying the document, only `getText` copies it. Tests:
 `a_stuck_plugin_is_killed_at_its_deadline`, `a_hold_pauses_the_deadline`,
 `a_hold_covers_only_the_requests_pending_when_it_began`, `a_hold_ends_at_its_maximum`,
 `a_prompt_pauses_the_plugins_deadline`, `an_unanswered_prompt_fails_the_call`,
-`a_call_past_the_cap_stops_the_plugin`, `a_plugin_that_does_not_read_is_stopped`.
+`a_call_past_the_cap_stops_the_plugin`, `a_plugin_that_does_not_read_is_stopped`,
+`replies_a_plugin_does_not_read_are_bounded_by_bytes`,
+`a_burst_of_host_calls_yields_every_eight_milliseconds`,
+`selection_calls_copy_no_document_text`.
 
 ## PLUG-NOTIFY-1 — Notifications
 

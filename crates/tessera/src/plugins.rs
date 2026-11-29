@@ -468,10 +468,35 @@ impl Plugins {
     }
 }
 
+/// The longest one host-call turn runs on the UI thread before yielding to the run loop
+/// (ADR 0020, audit 0.6.0).
+const HOST_TURN_BUDGET: Duration = Duration::from_millis(8);
+
+/// Handles incoming plugin events in UI-thread turns of at most [`HOST_TURN_BUDGET`].
+async fn serve<E>(
+    mut received: mpsc::UnboundedReceiver<E>,
+    mut handle: impl FnMut(E),
+    now: impl Fn() -> std::time::Instant,
+) {
+    while let Some(first) = received.next().await {
+        let turn = now();
+        handle(first);
+        while now().saturating_duration_since(turn) < HOST_TURN_BUDGET {
+            match received.try_recv() {
+                Ok(event) => handle(event),
+                Err(_) => break,
+            }
+        }
+        if now().saturating_duration_since(turn) >= HOST_TURN_BUDGET {
+            smol::future::yield_now().await;
+        }
+    }
+}
+
 /// Reads `root` (`<settings>/plugins`) and installs the hooks; nothing starts until a window
 /// opens. Enabled plugins run from their private copies in `store`.
 pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
-    let (events, mut received) = mpsc::unbounded();
+    let (events, received) = mpsc::unbounded();
     let door = Root::open(&root).map_err(|e| e.to_string());
     if let Err(e) = &door {
         log::warn!("plugins: {e}");
@@ -505,9 +530,12 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     plugins.rescan();
     cx.set_global(plugins);
     cx.spawn(async move |cx| {
-        while let Some(event) = received.next().await {
-            cx.update(|cx| handle(event, cx));
-        }
+        serve(
+            received,
+            |event| cx.update(|cx| handle(event, cx)),
+            std::time::Instant::now,
+        )
+        .await;
     })
     .detach();
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -1827,6 +1855,31 @@ fn command_by_value(entries: &'static [MenuEntry], value: u32) -> Option<Command
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many times a host call copied the active document's text.
+    pub(crate) static TEXT_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Maps an LF byte offset in `rope` to its Notepad++ view byte offset without copying the
+/// document's text. Each CR LF break before `offset` adds one byte (`npp_core::summary::view`).
+fn view_offset(
+    rope: &rope::Rope,
+    eol: Eol,
+    exceptions: &[(usize, Eol)],
+    offset: usize,
+) -> usize {
+    let offset = offset.min(rope.len());
+    let breaks_before = rope.offset_to_point(offset).row as usize;
+    let before = &exceptions[..exceptions.partition_point(|&(at, _)| at < offset)];
+    let crlf_before = if eol == Eol::Windows {
+        breaks_before - before.iter().filter(|&&(_, e)| e != Eol::Windows).count()
+    } else {
+        before.iter().filter(|&&(_, e)| e == Eol::Windows).count()
+    };
+    offset + crlf_before
+}
+
 /// The calls on the active document. Offsets are bytes of the document as Notepad++ holds it,
 /// each break with its own bytes (`commands::document_view`).
 fn document_call(
@@ -1869,22 +1922,43 @@ fn document_call(
     if !may_read(folder, &buffer, cx) {
         return Err(anyhow!(NOT_YOURS));
     }
-    let (_, _, view, to_view) = crate::commands::document_view(&buffer, cx);
-    let text = buffer.read(cx).text();
-    let (start, end) = editor.update(cx, |editor, cx| {
-        let display = editor.display_snapshot(cx);
-        let newest = editor.selections.newest::<MultiBufferOffset>(&display);
-        (newest.start.0, newest.end.0)
-    });
-    let to_lf = |at: usize| {
-        lf_offset(&to_view, text.len(), at)
-            .filter(|&lf| text.is_char_boundary(lf))
-            .ok_or_else(|| anyhow!("{at} is not a character position of the document"))
+    let selection = |editor: &Entity<Editor>, cx: &mut Context<Workspace>| {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let newest = editor.selections.newest::<MultiBufferOffset>(&display);
+            (newest.start.0, newest.end.0)
+        })
     };
     match call {
-        HostCall::GetText => Ok(json!(view)),
-        HostCall::GetSelection => Ok(json!({"start": to_view(start), "end": to_view(end)})),
+        HostCall::GetText => {
+            let (_, _, view, _) = crate::commands::document_view(&buffer, cx);
+            #[cfg(test)]
+            TEXT_COPIES.with(|copies| copies.set(copies.get() + 1));
+            Ok(json!(view))
+        }
+        HostCall::GetSelection => {
+            let (start, end) = selection(&editor, cx);
+            let (_, eol, exceptions) = crate::commands::document_format(&buffer, cx);
+            let snapshot = buffer.read(cx).text_snapshot();
+            let rope = snapshot.as_rope();
+            Ok(json!({
+                "start": view_offset(rope, eol, &exceptions, start),
+                "end": view_offset(rope, eol, &exceptions, end),
+            }))
+        }
         HostCall::SetSelection { start, end } => {
+            let (_, eol, exceptions) = crate::commands::document_format(&buffer, cx);
+            let snapshot = buffer.read(cx).text_snapshot();
+            let rope = snapshot.as_rope();
+            let to_lf = |at: usize| {
+                lf_offset(
+                    |offset| view_offset(rope, eol, &exceptions, offset),
+                    rope.len(),
+                    at,
+                )
+                .filter(|&lf| rope.is_char_boundary(lf))
+                .ok_or_else(|| anyhow!("{at} is not a character position of the document"))
+            };
             let (anchor, caret) = (to_lf(start)?, to_lf(end)?);
             editor.update(cx, |editor, cx| {
                 editor.change_selections(Default::default(), window, cx, |s| {
@@ -1894,6 +1968,7 @@ fn document_call(
             Ok(Value::Null)
         }
         HostCall::ReplaceSelection { text: inserted } => {
+            let (start, end) = selection(&editor, cx);
             let documents = crate::documents::global(cx).context("no document registry")?;
             let format = documents
                 .format_of(&buffer, cx)
