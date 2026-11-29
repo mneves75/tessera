@@ -1755,13 +1755,36 @@ fn group_is_gone(pgid: libc::pid_t) -> bool {
         && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
+fn wait_for_groups_to_stop(groups: &[libc::pid_t]) {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !groups.iter().copied().all(group_is_gone) {
+        assert!(Instant::now() < deadline, "quit left a plugin group alive");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn disable_cancels_the_spawn_of_a_pending_launch() {
+    let launch = Arc::new(Mutex::new(Launch::Pending));
+    let mut run = Run::Starting(launch.clone());
+    assert!(run.stop().is_none());
+    assert!(matches!(run, Run::Stopped));
+    let result = launch
+        .lock()
+        .expect("launch lock")
+        .spawn(|| panic!("the cancelled launch called spawn"));
+    assert!(matches!(result, Err(plugin_rpc::Error::Closed)));
+}
+
 #[gpui::test]
 async fn quit_gives_running_plugins_one_shared_grace(cx: &mut TestAppContext) {
     use std::io::Write as _;
 
     let mut booted = boot(&[], cx).await;
     let mut groups = Vec::new();
-    for folder in ["one", "two", "three", "four"] {
+    for folder in [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ] {
         install_script(&booted.root, folder, folder);
         std::fs::OpenOptions::new()
             .append(true)
@@ -1781,13 +1804,10 @@ async fn quit_gives_running_plugins_one_shared_grace(cx: &mut TestAppContext) {
     cx.quit();
     let elapsed = begin.elapsed();
     assert!(
-        elapsed < Duration::from_millis(350),
+        elapsed < Duration::from_millis(500),
         "quit waited serially: {elapsed:?}"
     );
-    assert!(
-        groups.into_iter().all(group_is_gone),
-        "quit left a running group"
-    );
+    wait_for_groups_to_stop(&groups);
 }
 
 #[gpui::test]
@@ -1799,7 +1819,7 @@ async fn quit_stops_a_plugin_waiting_in_initialize(cx: &mut TestAppContext) {
         r#"#!/bin/sh
 read -r init || exit 1
 echo "{\"jsonrpc\":\"2.0\",\"id\":$$,\"method\":\"getText\"}"
-while read -r line; do :; done
+sleep 5
 "#,
     )
     .expect("plugin script");
@@ -1823,7 +1843,7 @@ while read -r line; do :; done
     );
     cx.executor().set_block_on_ticks(1000..=1000);
     cx.quit();
-    assert!(group_is_gone(pgid), "quit left the starting plugin alive");
+    wait_for_groups_to_stop(&[pgid]);
 }
 
 /// Red team P2 (approval binds the code): what the user enabled is what runs. Code changed in

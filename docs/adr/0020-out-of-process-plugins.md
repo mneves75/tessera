@@ -76,10 +76,10 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
   breaks without copying its text; only `getText` copies it (audit 0.6.0).
 - Forking is not limited per plugin: `RLIMIT_NPROC` counts every process of the user, so a
   plugin-sized limit would starve the user's other programs. The mitigation is the process
-  group: a stop or a kill takes every child of the plugin with it, the kill repeated until the
-  group is empty, since a child being forked can miss the first one. The leader stays unreaped
-  until its group drains, including when the leader exits on its own, so every signal targets
-  the original group.
+  group: a stop or a kill signals its members, and repeats the kill because a child being forked
+  can miss the first one. The leader stays unreaped while the group drains, for up to two
+  seconds after the leader's exit, so every signal targets the original group. A child that
+  successfully moves to another group with `setsid` or `setpgid` escapes group stop.
 - Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), keeping only
   the folders inside the system roots, so a script plugin finds a system interpreter when Tessera
   was opened from Finder.

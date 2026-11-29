@@ -177,6 +177,20 @@ enum Launch {
     Cancelled,
 }
 
+impl Launch {
+    fn spawn(
+        &mut self,
+        start: impl FnOnce() -> Result<Plugin, plugin_rpc::Error>,
+    ) -> Result<Arc<Plugin>, plugin_rpc::Error> {
+        if matches!(self, Self::Cancelled) {
+            return Err(plugin_rpc::Error::Closed);
+        }
+        let plugin = Arc::new(start()?);
+        *self = Self::Spawned(plugin.clone());
+        Ok(plugin)
+    }
+}
+
 impl Run {
     fn stop(&mut self) -> Option<Arc<Plugin>> {
         match std::mem::replace(self, Self::Stopped) {
@@ -1029,12 +1043,7 @@ fn start(folder: &str, cx: &mut App) {
                     // Teardown can cancel verification in flight. Serialize it with spawn
                     // and publication so it cannot miss a newly started group.
                     let mut state = launch.lock().unwrap_or_else(PoisonError::into_inner);
-                    if matches!(*state, Launch::Cancelled) {
-                        return Err(plugin_rpc::Error::Closed);
-                    }
-                    let plugin = Arc::new(Plugin::start(&config, on_call, on_exit)?);
-                    *state = Launch::Spawned(plugin.clone());
-                    plugin
+                    state.spawn(|| Plugin::start(&config, on_call, on_exit))?
                 };
                 drop(store_held);
                 let hello = plugin

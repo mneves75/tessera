@@ -11,6 +11,9 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::ExitStatus;
+use std::time::{Duration, Instant};
+
+const GROUP_DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 unsafe extern "C" {
     /// `spawn.h` (macOS 10.15+); the `libc` crate in this lock lacks it.
@@ -20,11 +23,35 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+fn is_exit_report(info: &libc::siginfo_t) -> bool {
+    info.si_pid != 0
+        && matches!(
+            info.si_code,
+            libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+        )
+}
+
+#[cfg(test)]
+#[test]
+fn a_stopped_leader_is_not_an_exit_report() {
+    // SAFETY: zero gives a valid siginfo_t before filling the waitid fields under test.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    assert!(!is_exit_report(&info));
+    info.si_pid = 123;
+    info.si_code = libc::CLD_STOPPED;
+    assert!(!is_exit_report(&info));
+    for code in [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED] {
+        info.si_code = code;
+        assert!(is_exit_report(&info));
+    }
+}
+
 /// A spawned process and the identity of its process group, held until the leader is reaped.
 #[derive(Debug)]
 pub(crate) struct Child {
     pid: libc::pid_t,
     status: Option<ExitStatus>,
+    group_drain_started: Option<Instant>,
 }
 
 impl Child {
@@ -36,8 +63,7 @@ impl Child {
         self.status.is_some()
     }
 
-    /// Reaps the leader only after its group has no other members. A member forked during
-    /// SIGKILL may miss it, so callers poll until this returns the exit status.
+    /// Repeats SIGKILL until the exited leader is alone or the group drain grace expires.
     pub(crate) fn finish(&mut self, killed: bool) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = self.status {
             return Ok(Some(status));
@@ -46,13 +72,33 @@ impl Child {
         if exited || killed {
             self.kill_group();
         }
-        if !exited || !self.only_leader_remains() {
+        if !exited {
             return Ok(None);
+        }
+        if !self.only_leader_remains() {
+            let started = self.group_drain_started.get_or_insert_with(Instant::now);
+            if started.elapsed() < GROUP_DRAIN_GRACE {
+                return Ok(None);
+            }
+            let mut members = [0; 16];
+            let count = self.group_members(&mut members);
+            let remaining: Vec<_> = members[..count]
+                .iter()
+                .copied()
+                .filter(|&pid| pid != self.pid)
+                .collect();
+            log::warn!(
+                "plugin_rpc: reaping leader {} after group drain timed out (remaining PID sample: {remaining:?})",
+                self.pid
+            );
         }
         self.reap()
     }
 
-    fn has_exited(&self) -> io::Result<bool> {
+    pub(crate) fn has_exited(&self) -> io::Result<bool> {
+        if self.is_reaped() {
+            return Ok(true);
+        }
         // SAFETY: a zeroed siginfo_t is valid and gives si_pid == 0 before waitid fills it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
         loop {
@@ -66,8 +112,7 @@ impl Child {
                 )
             };
             if result == 0 {
-                // SAFETY: si_pid is available for the child status returned by waitid.
-                return Ok(unsafe { info.si_pid() } != 0);
+                return Ok(is_exit_report(&info));
             }
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -77,8 +122,12 @@ impl Child {
     }
 
     fn only_leader_remains(&self) -> bool {
+        let mut members = [0; 2];
+        self.group_members(&mut members) == 1 && members[0] == self.pid
+    }
+
+    fn group_members(&self, members: &mut [libc::pid_t]) -> usize {
         const PROC_PGRP_ONLY: u32 = 2; // macOS <sys/proc_info.h>
-        let mut members = [0 as libc::pid_t; 2];
         // SAFETY: members is writable for the supplied byte count. proc_listpids takes its
         // snapshot under the kernel's process-list lock and includes zombies.
         let bytes = unsafe {
@@ -86,10 +135,10 @@ impl Child {
                 PROC_PGRP_ONLY,
                 self.id(),
                 members.as_mut_ptr().cast(),
-                size_of_val(&members) as c_int,
+                size_of_val(members) as c_int,
             )
         };
-        bytes as usize == size_of::<libc::pid_t>() && members[0] == self.pid
+        (usize::try_from(bytes).unwrap_or_default() / size_of::<libc::pid_t>()).min(members.len())
     }
 
     fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -255,7 +304,11 @@ pub(crate) fn spawn(
         libc::posix_spawn_file_actions_destroy(&mut actions);
         let pid = result?;
         Ok(Spawned {
-            child: Child { pid, status: None },
+            child: Child {
+                pid,
+                status: None,
+                group_drain_started: None,
+            },
             stdin: File::from(stdin_write),
             stdout: File::from(stdout_read),
             stderr: File::from(stderr_read),

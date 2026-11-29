@@ -233,12 +233,23 @@ impl Shared {
 
     /// Kills the process, once, and fails every pending request with `why`.
     fn kill(&self, why: String) {
+        self.stop(why, false);
+    }
+
+    fn kill_if_leader_running(&self, why: String) {
+        self.stop(why, true);
+    }
+
+    fn stop(&self, why: String, only_if_running: bool) {
         {
             let mut killed = lock(&self.killed);
             if killed.is_some() {
                 return;
             }
             let child = lock(&self.child);
+            if only_if_running && matches!(child.has_exited(), Ok(true)) {
+                return;
+            }
             *killed = Some(why.clone());
             if let Err(e) = child.kill() {
                 log::debug!("plugin_rpc: kill failed: {e}");
@@ -504,7 +515,9 @@ impl Plugin {
         }
         Self::wait_for_groups(&mut plugins, grace);
         for plugin in &plugins {
-            plugin.kill(&format!("it did not exit within {grace:?} of shutdown"));
+            plugin
+                .shared
+                .kill_if_leader_running(format!("it did not exit within {grace:?} of shutdown"));
         }
         // Leave room in Tessera's 200 ms quit budget after its 100 ms grace.
         Self::wait_for_groups(&mut plugins, Duration::from_millis(50));
@@ -646,9 +659,7 @@ fn drain_stderr(mut stderr: impl Read) {
 fn watch(shared: &Shared) {
     while !shared.done.load(Ordering::SeqCst) {
         // The leader may exit while a descendant still has stdout open.
-        if !matches!(shared.finish(), Ok(None)) {
-            break;
-        }
+        let _ = shared.finish();
         let now = Instant::now();
         let late = {
             let held = lock(&shared.held);
@@ -706,7 +717,7 @@ fn read_stdout(
         match shared.finish() {
             Ok(Some(status)) => break status.code(),
             Ok(None) if Instant::now() >= deadline => {
-                shared.kill("it closed its output but kept running".into());
+                shared.kill_if_leader_running("it closed its output but kept running".into());
             }
             Ok(None) => {}
             Err(_) => break None,
