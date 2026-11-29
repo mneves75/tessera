@@ -198,7 +198,7 @@ fn double_click(
     true
 }
 
-pub(crate) fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
+fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
     let detail = format!("{}\n\nThe link leads to {what}.", shown(link).text);
     let answer = window.prompt(
         PromptLevel::Warning,
@@ -210,6 +210,7 @@ pub(crate) fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut
     cx.background_executor().spawn(answer).detach();
 }
 
+/// [`show_refusal`] for a path, shown as its `file://` URL.
 pub(crate) fn show_refusal_path(
     path: &std::path::Path,
     what: &str,
@@ -927,26 +928,7 @@ mod tests {
         cx.simulate_prompt_answer("OK");
     }
 
-    /// CFG-DEV-8: a link of a scheme other than http, https, ftp, ftps, sftp and mailto (here
-    /// `svn://`, from `uriCustomizedSchemes`) opens only after Tessera's question is answered Open.
-    #[gpui::test]
-    async fn a_custom_scheme_link_asks_first(cx: &mut TestAppContext) {
-        let mut opened = link_document("svn://example.com/", "2", cx).await;
-        let link = format!("svn://example.com/{}", "a".repeat(300));
-        let (on_link, cx) = (opened.on_link, &mut opened.cx);
-        double_click(cx, on_link);
-        assert_eq!(cx.opened_url(), None, "opened without asking");
-        assert!(cx.has_pending_prompt(), "a question first");
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert_eq!(cx.opened_url(), None);
-        double_click(cx, on_link);
-        assert!(cx.has_pending_prompt(), "asked again");
-        cx.simulate_prompt_answer("Open");
-        cx.run_until_parked();
-        assert_eq!(cx.opened_url(), Some(link));
-    }
-
+    /// Writes at `alias` a Finder alias file to `original`, through NSURL bookmark data.
     fn make_finder_alias(original: &std::path::Path, alias: &std::path::Path) {
         use objc2::rc::{Retained, autoreleasepool};
         use objc2::runtime::{AnyObject, Bool};
@@ -1007,7 +989,10 @@ mod tests {
                 .expect("file URL")
                 .to_string()
         };
-        assert!(refused(&url(&alias)).is_some(), "Finder alias must be refused");
+        assert!(
+            refused(&url(&alias)).is_some(),
+            "Finder alias must be refused"
+        );
         // Positive control: a symlink to an ordinary text file is not refused.
         let plain = root.join("plain.txt");
         std::fs::write(&plain, "ok").expect("seed");
@@ -1017,9 +1002,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_finder_alias_link_is_refused_before_and_after_confirmation(
-        cx: &mut TestAppContext,
-    ) {
+    async fn a_finder_alias_link_is_refused_before_and_after_confirmation(cx: &mut TestAppContext) {
         use std::os::unix::fs::PermissionsExt as _;
         let folder = tempfile::tempdir().expect("folder");
         let root = folder.path().canonicalize().expect("canonical");
@@ -1062,21 +1045,71 @@ mod tests {
         opened.cx.simulate_prompt_answer("OK");
     }
 
+    /// EDIT-URL-1: Cmd-hover over an absolute path looks nothing up. Zed's `find_file` would ask
+    /// the project's file system about the path under the pointer; with `NoUrlFinder` set it
+    /// returns before that, so the fake file system sees no `metadata` call and nothing is
+    /// highlighted.
     #[gpui::test]
     async fn cmd_hover_over_abs_path_runs_no_file_lookup(cx: &mut TestAppContext) {
-        let line = "/etc/hosts ".repeat(30);
-        let mut opened = line_document(&line, "2", cx).await;
-        let (on_link, editor, cx) = (opened.on_link, opened.editor.clone(), &mut opened.cx);
-        cx.simulate_mouse_move(on_link, None, Modifiers::command());
+        // One path with no space, longer than the editor's first row, so its middle is on it.
+        let target = format!("/elsewhere/{}/{}/hosts", "a".repeat(150), "b".repeat(150));
+        let text = format!("{target}\nplain words here\n");
+        let files = [("hover.txt", text.as_str())];
+        let fs = crate::commands::file::tests::fake_fs(cx, &files).await;
+        let parent = std::path::Path::new(&target).parent().expect("a folder");
+        fs::Fs::create_dir(fs.as_ref(), parent)
+            .await
+            .expect("folders");
+        fs.insert_file(&target, b"127.0.0.1 localhost\n".to_vec())
+            .await;
+        let (window, workspace) =
+            crate::commands::file::tests::window_on(cx, fs.clone(), &files).await;
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
-        let hover_highlight = editor.update(cx, |editor, cx| {
+        let bounds = editor
+            .read_with(&cx, |editor, _| editor.last_bounds().copied())
+            .expect("the editor is laid out");
+        let on_path = gpui::point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + gpui::px(4.),
+        );
+        let before = fs.metadata_call_count();
+        cx.simulate_mouse_move(on_path, None, Modifiers::command());
+        cx.run_until_parked();
+        assert_eq!(
+            fs.metadata_call_count(),
+            before,
+            "Cmd-hover asked the file system about the path"
+        );
+        let highlighted = editor.update(&mut cx, |editor, cx| {
             editor
                 .text_highlights(editor::display_map::HighlightKey::HoveredLinkState, cx)
                 .is_some()
         });
-        assert!(
-            !hover_highlight,
-            "Cmd-hover over /etc/hosts must not highlight or stat a file target"
-        );
+        assert!(!highlighted, "Cmd-hover took the path as a link");
+    }
+
+    /// CFG-DEV-8: a link of a scheme other than http, https, ftp, ftps, sftp and mailto (here
+    /// `svn://`, from `uriCustomizedSchemes`) opens only after Tessera's question is answered Open.
+    #[gpui::test]
+    async fn a_custom_scheme_link_asks_first(cx: &mut TestAppContext) {
+        let mut opened = link_document("svn://example.com/", "2", cx).await;
+        let link = format!("svn://example.com/{}", "a".repeat(300));
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), None, "opened without asking");
+        assert!(cx.has_pending_prompt(), "a question first");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        double_click(cx, on_link);
+        assert!(cx.has_pending_prompt(), "asked again");
+        cx.simulate_prompt_answer("Open");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), Some(link));
     }
 }

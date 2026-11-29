@@ -1193,7 +1193,7 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   the double click selects the word. A link opens on that click only.
 - Zed's own link finder is off for every editor (vendored `editor`, `NoUrlFinder`): Cmd-hover,
   Cmd-click, a force click and Open URL take no link and stat no file path by Zed's rules
-  (`find_url`, `find_url_from_range`, `find_file` and `show_link_definition`). The double click
+  (`find_url`, `find_url_from_range` and `find_file`, which returns before it stats a path). The double click
   reaches Tessera through the vendored editor's `DoubleClickHook` (portability ledger).
 - **CFG-DEV-8** (owner-delegated decision, 2026-11-20; Finder alias & Open in Default Viewer
   hardening, 2026-11-28). Notepad++ hands every link to `ShellExecute` (`NppNotification.cpp:426`)

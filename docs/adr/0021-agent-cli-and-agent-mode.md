@@ -77,9 +77,9 @@ entitlement.
   `find` tool, and an allowlist naming `find` could enable it.
 - The proposal review and chat answer encode every hidden character matching the editor's
   `is_invisible` predicate as `<U+XXXX>` while Apply, Replace and Copy keep the original text
-  byte-exact. Render reads open document titles only (`agent::open_document_handles`), and tool
-  calls copy only the one document named (and only the 64 KiB slice for list and read). Review
-  actions address a stable proposal ID.
+  byte-exact. Render reads open document titles only (`agent::open_documents`); a tool call
+  copies only the one document it names, and a read only the 64 KiB slice it returns (2026-11-29,
+  audit 0.6.0 ticket 03). Review actions address a stable proposal ID.
 - The tools live in a pi extension Tessera ships (`crates/tessera/assets/pi/tessera-tools.js`),
   written on every start into the 0700 agent folder and loaded from there with `-e` (how, and the
   residual risk, in ADR 0012). Each tool's `execute` forwards the call to Tessera as an

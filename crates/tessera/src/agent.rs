@@ -16,14 +16,6 @@ pub(crate) const READ_LIMIT: usize = 64 * 1024;
 /// The most lines one `tessera_find` call returns.
 const FIND_LIMIT: usize = 200;
 
-/// A document open in the window, as the policy sees it: its id is its position in the list.
-#[cfg(test)]
-pub(crate) struct OpenDocument {
-    pub name: String,
-    /// The editor's text, every break as `\n`.
-    pub text: String,
-}
-
 /// An edit the model proposed, of the LF text of document `document` (an index).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Edit {
@@ -40,49 +32,51 @@ pub(crate) enum Outcome {
     Refuse(String),
 }
 
-/// Validates mode, tool name, handles `tessera_list_open_documents`, or resolves the 1-based id.
-fn decide_common<S: AsRef<str>>(
+/// Decides one tool call. `agent_mode` is the mode of the request pi is answering. A call reads
+/// only what it needs: a list the titles, a read the 64 KiB slice of the one document it names,
+/// and find and propose that one document's text.
+pub(crate) fn decide(
     agent_mode: bool,
-    names: &[S],
+    documents: &[(String, Entity<Buffer>)],
     tool: &str,
     arguments: &Value,
-) -> Result<usize, Outcome> {
+    cx: &App,
+) -> Outcome {
     if !agent_mode {
-        return Err(Outcome::Refuse("agent mode is off: no tool may run".into()));
+        return Outcome::Refuse("agent mode is off: no tool may run".into());
     }
     if !pi_rpc::AGENT_TOOLS.contains(&tool) {
-        return Err(Outcome::Refuse(format!("{tool} is not a Tessera tool")));
+        return Outcome::Refuse(format!("{tool} is not a Tessera tool"));
     }
     if tool == "tessera_list_open_documents" {
-        let list: Vec<Value> = names
+        let list: Vec<Value> = documents
             .iter()
             .enumerate()
-            .map(|(at, name)| json!({"id": (at + 1).to_string(), "name": name.as_ref()}))
+            .map(|(at, (name, _))| json!({"id": (at + 1).to_string(), "name": name}))
             .collect();
-        return Err(Outcome::Answer(Value::Array(list).to_string()));
+        return Outcome::Answer(Value::Array(list).to_string());
     }
-    find_document_index(names.len(), arguments).map_err(Outcome::Refuse)
-}
-
-fn read_slice(
-    len: usize,
-    is_boundary: impl Fn(usize) -> bool,
-    slice: impl FnOnce(Range<usize>) -> String,
-    arguments: &Value,
-) -> Outcome {
-    let offset = arguments["offset"].as_u64().unwrap_or(0) as usize;
-    if offset > len || !is_boundary(offset) {
-        return Outcome::Refuse(format!("offset {offset} is not in the document"));
+    let at = match find_document(documents.len(), arguments) {
+        Ok(at) => at,
+        Err(refusal) => return Outcome::Refuse(refusal),
+    };
+    // The editor's text, every break as `\n`.
+    let snapshot = documents[at].1.read(cx).snapshot();
+    if tool == "tessera_read_document" {
+        let (len, rope) = (snapshot.len(), snapshot.as_rope());
+        let offset = arguments["offset"].as_u64().unwrap_or(0) as usize;
+        if offset > len || !rope.is_char_boundary(offset) {
+            return Outcome::Refuse(format!("offset {offset} is not in the document"));
+        }
+        let mut end = (offset + READ_LIMIT).min(len);
+        while !rope.is_char_boundary(end) {
+            end -= 1;
+        }
+        let next = (end < len).then_some(end);
+        let text: String = snapshot.text_for_range(offset..end).collect();
+        return Outcome::Answer(json!({"text": text, "next_offset": next}).to_string());
     }
-    let mut end = (offset + READ_LIMIT).min(len);
-    while !is_boundary(end) {
-        end -= 1;
-    }
-    let next = (end < len).then_some(end);
-    Outcome::Answer(json!({"text": slice(offset..end), "next_offset": next}).to_string())
-}
-
-fn decide_text_op(at: usize, text: &str, tool: &str, arguments: &Value) -> Outcome {
+    let text = snapshot.text();
     match tool {
         "tessera_find" => {
             let needle = arguments["text"].as_str().unwrap_or_default();
@@ -132,61 +126,9 @@ fn decide_text_op(at: usize, text: &str, tool: &str, arguments: &Value) -> Outco
     }
 }
 
-/// Decides one tool call over open document handles, reading only titles for list, only the
-/// 64 KiB slice of the named document for read, and copying only that one document for find/edit.
-pub(crate) fn decide_buffers(
-    agent_mode: bool,
-    documents: &[(String, Entity<Buffer>)],
-    tool: &str,
-    arguments: &Value,
-    cx: &App,
-) -> Outcome {
-    let names: Vec<&str> = documents.iter().map(|(name, _)| name.as_str()).collect();
-    let at = match decide_common(agent_mode, &names, tool, arguments) {
-        Ok(at) => at,
-        Err(outcome) => return outcome,
-    };
-    let buffer = &documents[at].1;
-    if tool == "tessera_read_document" {
-        let snapshot = buffer.read(cx).snapshot();
-        return read_slice(
-            snapshot.len(),
-            |index| snapshot.as_rope().is_char_boundary(index),
-            |range| snapshot.text_for_range(range).collect(),
-            arguments,
-        );
-    }
-    let text = buffer.read(cx).text();
-    decide_text_op(at, &text, tool, arguments)
-}
-
-/// Decides one tool call over pure in-memory documents (used by policy unit tests).
-#[cfg(test)]
-pub(crate) fn decide(
-    agent_mode: bool,
-    documents: &[OpenDocument],
-    tool: &str,
-    arguments: &Value,
-) -> Outcome {
-    let names: Vec<&str> = documents.iter().map(|d| d.name.as_str()).collect();
-    let at = match decide_common(agent_mode, &names, tool, arguments) {
-        Ok(at) => at,
-        Err(outcome) => return outcome,
-    };
-    let text = &documents[at].text;
-    if tool == "tessera_read_document" {
-        return read_slice(
-            text.len(),
-            |index| text.is_char_boundary(index),
-            |range| text[range].to_owned(),
-            arguments,
-        );
-    }
-    decide_text_op(at, text, tool, arguments)
-}
-
-/// The document index an argument names by id. A path, or an id of no open document, is refused.
-fn find_document_index(count: usize, arguments: &Value) -> Result<usize, String> {
+/// The index of the document an argument names by id, of `count` open. A path, or an id of no
+/// open document, is refused.
+fn find_document(count: usize, arguments: &Value) -> Result<usize, String> {
     let id = arguments["document"].as_str().unwrap_or_default();
     if id.contains('/') || id.contains('\\') || id.starts_with('~') {
         return Err("documents are named by id, not by path".into());
@@ -215,8 +157,8 @@ pub(crate) struct Proposal {
     pub based_on: BufferSnapshot,
 }
 
-/// The window's open documents, in tab order, with their titles and buffers (no text copied).
-pub(crate) fn open_document_handles(
+/// The window's open documents, in tab order, with their titles and buffers; no text is copied.
+pub(crate) fn open_documents(
     workspace: &Entity<Workspace>,
     cx: &App,
 ) -> Vec<(String, Entity<Buffer>)> {
@@ -273,18 +215,17 @@ pub(crate) fn apply(proposal: &Proposal, cx: &mut App) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
-    fn docs() -> Vec<OpenDocument> {
-        vec![
-            OpenDocument {
-                name: "a.txt".into(),
-                text: "alpha\nbeta\nalpha beta\n".into(),
-            },
-            OpenDocument {
-                name: "new 1".into(),
-                text: "x".repeat(READ_LIMIT + 10),
-            },
+    /// Two open documents, as `open_documents` gives them: a short one and one past the read cap.
+    fn docs(cx: &mut App) -> Vec<(String, Entity<Buffer>)> {
+        [
+            ("a.txt", "alpha\nbeta\nalpha beta\n".to_owned()),
+            ("new 1", "x".repeat(READ_LIMIT + 10)),
         ]
+        .into_iter()
+        .map(|(name, text)| (name.to_owned(), cx.new(|cx| Buffer::local(text, cx))))
+        .collect()
     }
 
     fn refused(outcome: Outcome) -> bool {
@@ -293,78 +234,86 @@ mod tests {
 
     /// The negative control (roadmap M9 exit): with agent mode off every call is refused, even one
     /// that would be allowed with it on.
-    #[test]
-    fn with_agent_mode_off_every_tool_call_is_refused() {
-        for tool in pi_rpc::AGENT_TOOLS {
-            let outcome = decide(false, &docs(), tool, &json!({"document": "1", "text": "a"}));
-            assert!(refused(outcome), "{tool}");
-        }
+    #[gpui::test]
+    fn with_agent_mode_off_every_tool_call_is_refused(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let docs = docs(cx);
+            let decide_in =
+                |mode, tool: &str, arguments: &Value| decide(mode, &docs, tool, arguments, cx);
+            for tool in pi_rpc::AGENT_TOOLS {
+                let outcome = decide_in(false, tool, &json!({"document": "1", "text": "a"}));
+                assert!(refused(outcome), "{tool}");
+            }
+        });
     }
 
     /// The negative control: a document that is not open, or any path, is refused; so are pi's
     /// built-in tools and anything else Tessera did not define.
-    #[test]
-    fn closed_documents_paths_and_other_tools_are_refused() {
-        for document in ["3", "0", "-1", "a.txt", "/etc/passwd", "~/x", "..\\x", ""] {
-            let outcome = decide(
-                true,
-                &docs(),
-                "tessera_read_document",
-                &json!({"document": document}),
-            );
-            assert!(refused(outcome), "{document:?}");
-        }
-        for tool in [
-            "read", "bash", "edit", "write", "grep", "find", "ls", "mcp__x",
-        ] {
-            assert!(
-                refused(decide(true, &docs(), tool, &json!({"path": "/etc/passwd"}))),
-                "{tool}"
-            );
-        }
+    #[gpui::test]
+    fn closed_documents_paths_and_other_tools_are_refused(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let docs = docs(cx);
+            let decide_in =
+                |mode, tool: &str, arguments: &Value| decide(mode, &docs, tool, arguments, cx);
+            for document in ["3", "0", "-1", "a.txt", "/etc/passwd", "~/x", "..\\x", ""] {
+                let outcome = decide_in(
+                    true,
+                    "tessera_read_document",
+                    &json!({"document": document}),
+                );
+                assert!(refused(outcome), "{document:?}");
+            }
+            for tool in [
+                "read", "bash", "edit", "write", "grep", "find", "ls", "mcp__x",
+            ] {
+                assert!(
+                    refused(decide_in(true, tool, &json!({"path": "/etc/passwd"}))),
+                    "{tool}"
+                );
+            }
+        });
     }
 
-    #[test]
-    fn listing_reading_and_finding_answer_from_open_documents() {
-        let Outcome::Answer(list) =
-            decide(true, &docs(), "tessera_list_open_documents", &json!({}))
-        else {
-            panic!("an answer")
-        };
-        assert_eq!(
-            list,
-            r#"[{"id":"1","name":"a.txt"},{"id":"2","name":"new 1"}]"#
-        );
-        let Outcome::Answer(read) = decide(
-            true,
-            &docs(),
-            "tessera_read_document",
-            &json!({"document": "2"}),
-        ) else {
-            panic!("an answer")
-        };
-        let read: Value = serde_json::from_str(&read).expect("json");
-        assert_eq!(
-            read["text"].as_str().expect("text").len(),
-            READ_LIMIT,
-            "bounded"
-        );
-        assert_eq!(read["next_offset"], READ_LIMIT);
-        assert_eq!(
-            decide(
+    #[gpui::test]
+    fn listing_reading_and_finding_answer_from_open_documents(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let docs = docs(cx);
+            let decide_in =
+                |mode, tool: &str, arguments: &Value| decide(mode, &docs, tool, arguments, cx);
+            let Outcome::Answer(list) = decide_in(true, "tessera_list_open_documents", &json!({}))
+            else {
+                panic!("an answer")
+            };
+            assert_eq!(
+                list,
+                r#"[{"id":"1","name":"a.txt"},{"id":"2","name":"new 1"}]"#
+            );
+            let Outcome::Answer(read) =
+                decide_in(true, "tessera_read_document", &json!({"document": "2"}))
+            else {
+                panic!("an answer")
+            };
+            let read: Value = serde_json::from_str(&read).expect("json");
+            assert_eq!(
+                read["text"].as_str().expect("text").len(),
+                READ_LIMIT,
+                "bounded"
+            );
+            assert_eq!(read["next_offset"], READ_LIMIT);
+            assert_eq!(
+                decide_in(
+                    true,
+                    "tessera_find",
+                    &json!({"document": "1", "text": "beta"})
+                ),
+                Outcome::Answer("2: beta\n3: alpha beta".into())
+            );
+            assert!(refused(decide_in(
                 true,
-                &docs(),
                 "tessera_find",
-                &json!({"document": "1", "text": "beta"})
-            ),
-            Outcome::Answer("2: beta\n3: alpha beta".into())
-        );
-        assert!(refused(decide(
-            true,
-            &docs(),
-            "tessera_find",
-            &json!({"document": "1", "text": ""})
-        )));
+                &json!({"document": "1", "text": ""})
+            )));
+        });
     }
 
     #[test]
@@ -376,29 +325,33 @@ mod tests {
         assert_eq!(scope_line(&[]), "can read and edit: no open documents");
     }
 
-    #[test]
-    fn a_proposal_needs_text_found_exactly_once() {
-        assert_eq!(
-            decide(
-                true,
-                &docs(),
-                "tessera_propose_edit",
-                &json!({"document": "1", "old_text": "beta\r\nalpha", "new_text": "B"})
-            ),
-            Outcome::Propose(Edit {
-                document: 0,
-                range: 6..16,
-                old_text: "beta\nalpha".into(),
-                new_text: "B".into(),
-            })
-        );
-        for old in ["alpha", "", "gamma"] {
-            let call = json!({"document": "1", "old_text": old, "new_text": "x"});
-            assert!(
-                refused(decide(true, &docs(), "tessera_propose_edit", &call)),
-                "{old:?}"
+    #[gpui::test]
+    fn a_proposal_needs_text_found_exactly_once(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let docs = docs(cx);
+            let decide_in =
+                |mode, tool: &str, arguments: &Value| decide(mode, &docs, tool, arguments, cx);
+            assert_eq!(
+                decide_in(
+                    true,
+                    "tessera_propose_edit",
+                    &json!({"document": "1", "old_text": "beta\r\nalpha", "new_text": "B"})
+                ),
+                Outcome::Propose(Edit {
+                    document: 0,
+                    range: 6..16,
+                    old_text: "beta\nalpha".into(),
+                    new_text: "B".into(),
+                })
             );
-        }
+            for old in ["alpha", "", "gamma"] {
+                let call = json!({"document": "1", "old_text": old, "new_text": "x"});
+                assert!(
+                    refused(decide_in(true, "tessera_propose_edit", &call)),
+                    "{old:?}"
+                );
+            }
+        });
     }
 
     /// Apply changes only the proposed text, as one undo step; once the document changed after
@@ -414,10 +367,9 @@ mod tests {
             .expect("window");
         let propose = |cx: &mut gpui::TestAppContext, old: &str, new: &str| {
             cx.update(|cx| {
-                let open = open_document_handles(&workspace, cx);
+                let open = open_documents(&workspace, cx);
                 let call = json!({"document": "1", "old_text": old, "new_text": new});
-                let Outcome::Propose(edit) =
-                    decide_buffers(true, &open, "tessera_propose_edit", &call, cx)
+                let Outcome::Propose(edit) = decide(true, &open, "tessera_propose_edit", &call, cx)
                 else {
                     panic!("a proposal")
                 };
@@ -455,37 +407,5 @@ mod tests {
             "an edit outside its text refuses"
         );
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "ONE\ntwo\nthree\n");
-    }
-
-    #[gpui::test]
-    async fn decide_buffers_lists_titles_and_reads_bounded_slice(cx: &mut gpui::TestAppContext) {
-        let big = "x".repeat(READ_LIMIT + 10);
-        let (_folder, _path, window, _buffer) =
-            crate::tests::one_document("big.txt", big.as_bytes(), cx).await;
-        let workspace = window
-            .read_with(cx, |multi, _| multi.workspace().clone())
-            .expect("window");
-        cx.update(|cx| {
-            let handles = open_document_handles(&workspace, cx);
-            assert_eq!(handles.len(), 1);
-            let Outcome::Answer(list) =
-                decide_buffers(true, &handles, "tessera_list_open_documents", &json!({}), cx)
-            else {
-                panic!("list answer")
-            };
-            assert!(list.contains("big.txt"), "{list}");
-            let Outcome::Answer(read) = decide_buffers(
-                true,
-                &handles,
-                "tessera_read_document",
-                &json!({"document": "1"}),
-                cx,
-            ) else {
-                panic!("read answer")
-            };
-            let read: Value = serde_json::from_str(&read).expect("json");
-            assert_eq!(read["text"].as_str().expect("text").len(), READ_LIMIT);
-            assert_eq!(read["next_offset"], READ_LIMIT);
-        });
     }
 }

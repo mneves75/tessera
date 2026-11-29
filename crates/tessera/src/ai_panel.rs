@@ -79,6 +79,8 @@ pub struct AiPanel {
     position: DockPosition,
     /// The first request's wait for the login shell; dropping it cancels that request.
     starting: Option<Task<()>>,
+    /// Stop's deadline for the running request (FINDINGS-rpc 6).
+    stopping: Option<Task<()>>,
     _events: Option<Task<()>>,
     _quit: Subscription,
 }
@@ -147,6 +149,7 @@ impl AiPanel {
             next_proposal_id: 0,
             position: DockPosition::Right,
             starting: None,
+            stopping: None,
             _events: None,
             _quit: quit,
         }
@@ -298,13 +301,15 @@ impl AiPanel {
                 self.request_agent = self.client_agent;
                 self.target = (!self.client_agent).then_some(target);
                 self.running = true;
+                self.stopping = None;
                 self.asked_once = true;
                 self.status = None;
                 self.instruction
                     .update(cx, |editor, cx| editor.set_text("", window, cx));
             }
             Err(error) => {
-                self.client = None;
+                // FINDINGS-rpc 4: the old pi's events go with it; its Exited can come late.
+                self.shutdown_client(cx);
                 self.status = Some(format!("Could not reach pi: {error}"));
             }
         }
@@ -318,6 +323,15 @@ impl AiPanel {
         cx: &mut Context<Self>,
     ) -> Result<pi_rpc::Client, String> {
         let config = pi_config(&dirs, agent.then(pi_rpc::user_login))?;
+        self.spawn_pi(config, cx)
+    }
+
+    /// Starts pi and makes its events the panel's, in place of any earlier pi's.
+    fn spawn_pi(
+        &mut self,
+        config: pi_rpc::Config,
+        cx: &mut Context<Self>,
+    ) -> Result<pi_rpc::Client, String> {
         let (forward, mut events_rx) = event_channel();
         let client = pi_rpc::Client::spawn(config, forward).map_err(|error| error.to_string())?;
         self._events = Some(cx.spawn(async move |panel, cx| {
@@ -339,7 +353,7 @@ impl AiPanel {
             Event::TextDelta(_) if self.answer_dropped => {}
             Event::TextDelta(text) if self.answer.len() + text.len() > ANSWER_MAX => {
                 // Never a truncated answer: none of it is kept, and the request stops.
-                self.stop();
+                self.stop(cx);
                 self.answer = String::new();
                 self.answer_dropped = true;
                 self.target = None;
@@ -360,7 +374,7 @@ impl AiPanel {
             Event::ToolStarted { name } => {
                 // Only Tessera's tools may run, and only in agent mode (ADR 0012, 0021); if
                 // another starts anyway, stop the run.
-                self.stop();
+                self.stop(cx);
                 self.status = Some(format!(
                     "pi started the tool {name}; the request was stopped."
                 ));
@@ -407,7 +421,7 @@ impl AiPanel {
         cx.notify();
     }
 
-    /// Answers one tool call through `agent::decide_buffers`, over this window's open documents.
+    /// Answers one tool call through `agent::decide`, over this window's open documents.
     fn tool_call(
         &mut self,
         id: &serde_json::Value,
@@ -419,34 +433,33 @@ impl AiPanel {
         let open = self
             .workspace
             .upgrade()
-            .map(|workspace| crate::agent::open_document_handles(&workspace, cx))
+            .map(|workspace| crate::agent::open_documents(&workspace, cx))
             .unwrap_or_default();
-        let answer =
-            match crate::agent::decide_buffers(self.request_agent, &open, name, arguments, cx) {
-                Outcome::Answer(text) => text,
-                Outcome::Refuse(reason) => format!("Refused: {reason}"),
-                Outcome::Propose(edit) => {
-                    if self.proposals.len() >= MAX_PROPOSALS {
-                        format!(
-                            "Refused: at most {MAX_PROPOSALS} pending proposals may be queued at once."
-                        )
-                    } else {
-                        let (doc_name, buffer) = &open[edit.document];
-                        self.proposals.push(PendingProposal {
-                            id: self.next_proposal_id,
-                            proposal: crate::agent::Proposal {
-                                name: doc_name.clone(),
-                                based_on: buffer.read(cx).snapshot(),
-                                buffer: buffer.downgrade(),
-                                edit,
-                            },
-                            expanded: false,
-                        });
-                        self.next_proposal_id += 1;
-                        "The proposal is shown to the user, who applies or rejects it.".into()
-                    }
+        let answer = match crate::agent::decide(self.request_agent, &open, name, arguments, cx) {
+            Outcome::Answer(text) => text,
+            Outcome::Refuse(reason) => format!("Refused: {reason}"),
+            Outcome::Propose(edit) => {
+                if self.proposals.len() >= MAX_PROPOSALS {
+                    format!(
+                        "Refused: at most {MAX_PROPOSALS} pending proposals may be queued at once."
+                    )
+                } else {
+                    let (doc_name, buffer) = &open[edit.document];
+                    self.proposals.push(PendingProposal {
+                        id: self.next_proposal_id,
+                        proposal: crate::agent::Proposal {
+                            name: doc_name.clone(),
+                            based_on: buffer.read(cx).snapshot(),
+                            buffer: buffer.downgrade(),
+                            edit,
+                        },
+                        expanded: false,
+                    });
+                    self.next_proposal_id += 1;
+                    "The proposal is shown to the user, who applies or rejects it.".into()
                 }
-            };
+            }
+        };
         if let Some(client) = &self.client
             && let Err(error) = client.answer_tool(id, &answer)
         {
@@ -482,12 +495,31 @@ impl AiPanel {
         }
     }
 
-    fn stop(&mut self) {
+    /// Asks pi to abort the run; a pi still running after [`STOP_GRACE`] is shut down, so the
+    /// request ends and Send shows again. A new request cancels that deadline.
+    fn stop(&mut self, cx: &mut Context<Self>) {
         match &self.client {
             Some(client) => {
                 if let Err(error) = client.abort() {
                     log::debug!("pi abort: {error}");
                 }
+                let grace = cx.background_executor().timer(STOP_GRACE);
+                self.stopping = Some(cx.spawn(async move |panel, cx| {
+                    grace.await;
+                    panel
+                        .update(cx, |panel, cx| {
+                            if panel.running {
+                                panel.shutdown_client(cx);
+                                panel.running = false;
+                                panel.status = Some(format!(
+                                    "pi did not stop within {} s; Tessera ended it.",
+                                    STOP_GRACE.as_secs()
+                                ));
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                }));
             }
             // Still waiting for the login shell: pi has not started, so the request just ends.
             None => {
@@ -564,6 +596,8 @@ fn pi_config(dirs: &[PathBuf], agent: Option<Option<PathBuf>>) -> Result<pi_rpc:
 
 /// How long the first request waits for the login shell before pi starts without its `PATH`.
 pub(crate) const LOGIN_SHELL_LIMIT: Duration = Duration::from_secs(10);
+/// How long Stop waits for pi to end the run before it shuts pi down.
+const STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// The most bytes one answer may hold, all its deltas together (Codex review 4, P2): pi's record
 /// cap, which holds the largest document a request can carry (pi echoes the whole prompt in one
@@ -672,7 +706,7 @@ impl Render for AiPanel {
                 let names: Vec<String> = self
                     .workspace
                     .upgrade()
-                    .map(|workspace| crate::agent::open_document_handles(&workspace, cx))
+                    .map(|workspace| crate::agent::open_documents(&workspace, cx))
                     .unwrap_or_default()
                     .into_iter()
                     .map(|(name, _)| name)
@@ -773,7 +807,7 @@ impl Render for AiPanel {
             .child(h_flex().gap_1().child(if self.running {
                 Button::new("ai-stop", "Stop")
                     .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.stop();
+                        panel.stop(cx);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -793,11 +827,9 @@ impl Render for AiPanel {
                 )
                 .when(answer_hidden, |this| {
                     this.child(
-                        Label::new(
-                            "This answer contains hidden characters, shown as <U+XXXX>.",
-                        )
-                        .size(LabelSize::Small)
-                        .color(Color::Warning),
+                        Label::new("This answer contains hidden characters, shown as <U+XXXX>.")
+                            .size(LabelSize::Small)
+                            .color(Color::Warning),
                     )
                 })
             })
@@ -957,10 +989,7 @@ mod tests {
         let answer = "abc\u{202E}def\u{3164}\u{2800}\u{034F}\u{00A0}";
         let (shown, hidden) = proposal_snippet(answer, usize::MAX);
         assert!(hidden);
-        assert_eq!(
-            shown,
-            "abc<U+202E>def<U+3164><U+2800><U+034F><U+00A0>"
-        );
+        assert_eq!(shown, "abc<U+202E>def<U+3164><U+2800><U+034F><U+00A0>");
         window
             .update(cx, |multi, window, cx| {
                 let editor = multi
@@ -1026,6 +1055,146 @@ mod tests {
             assert!(panel.answer.is_empty(), "{} bytes kept", panel.answer.len());
             let status = panel.status.clone().unwrap_or_default();
             assert!(status.contains("MiB"), "the panel says why: {status:?}");
+        });
+    }
+
+    /// A stand-in pi in `rig` running the shell `body`, as `spawn_pi` takes it.
+    fn stand_in_pi(rig: &Path, body: &str) -> pi_rpc::Config {
+        use std::os::unix::fs::PermissionsExt as _;
+        let pi = rig.join("pi");
+        std::fs::write(&pi, format!("#!/bin/sh\n{body}")).expect("stand-in");
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        pi_rpc::Config {
+            program: pi,
+            cwd: rig.to_path_buf(),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            agent: None,
+        }
+    }
+
+    /// FINDINGS-rpc 4 (PI-STALE-EXITED): a request pi can no longer take drops that pi's
+    /// events, so its Exited, late because a grandchild held its stdout, does not end the next
+    /// request's "Starting pi…".
+    #[gpui::test]
+    async fn a_failed_pi_late_exit_leaves_the_next_start_alone(cx: &mut gpui::TestAppContext) {
+        let (_folder, _, window, _) = crate::tests::one_document("doc.txt", b"text\n", cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let panel = window
+            .update(cx, |_, window, cx| {
+                cx.new(|cx| AiPanel::new(workspace.downgrade(), window, cx))
+            })
+            .expect("window");
+        let rig = tempfile::tempdir().expect("temporary folder");
+        let rig = rig.path().canonicalize().expect("real");
+        let (release, gone) = (rig.join("release"), rig.join("gone"));
+        // pi closes its stdin and exits; a grandchild keeps its stdout until `release` exists.
+        let config = stand_in_pi(
+            &rig,
+            &format!(
+                "exec 0<&-\n( while [ ! -e '{}' ]; do sleep 0.05; done; touch '{}' ) </dev/null &\nexit 0\n",
+                release.display(),
+                gone.display()
+            ),
+        );
+        panel.update(cx, |panel, cx| {
+            panel.client = Some(panel.spawn_pi(config, cx).expect("spawn"));
+        });
+        // Wait until pi takes nothing more, as the next request will find it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while panel.read_with(cx, |panel, _| {
+            panel.client.as_ref().expect("pi").abort().is_ok()
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pi still takes writes"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let range = editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.anchor_before(Point::zero())..snapshot.anchor_after(snapshot.max_point())
+        });
+        let target = Target {
+            editor: editor.downgrade(),
+            range,
+            whole_document: true,
+        };
+        window
+            .update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.dispatch("hi", target, window, cx))
+            })
+            .expect("window");
+        panel.update(cx, |panel, _| {
+            assert!(panel.client.is_none(), "the failed pi is let go");
+            // The next request is waiting for the login shell to start a new pi.
+            panel.running = true;
+            panel.status = Some("Starting pi…".into());
+        });
+        std::fs::write(&release, "").expect("release");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !gone.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the grandchild never ended"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The old pi's Exited follows the grandchild within moments; give it 3 s to arrive.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline && panel.read_with(cx, |panel, _| panel.running)
+        {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                panel.running,
+                "the old pi ended the new start: {:?}",
+                panel.status
+            );
+            assert_eq!(panel.status.as_deref(), Some("Starting pi…"));
+        });
+    }
+
+    /// FINDINGS-rpc 6 (PI-STOP-NO-ESCALATION): Stop on a pi that never settles shuts it down
+    /// after `STOP_GRACE`, so the request ends and Send shows again.
+    #[gpui::test]
+    async fn stop_shuts_down_a_pi_that_does_not_settle(cx: &mut gpui::TestAppContext) {
+        let (_folder, _, window, _) = crate::tests::one_document("doc.txt", b"text\n", cx).await;
+        let panel = window
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().downgrade();
+                cx.new(|cx| AiPanel::new(workspace, window, cx))
+            })
+            .expect("window");
+        let rig = tempfile::tempdir().expect("temporary folder");
+        let rig = rig.path().canonicalize().expect("real");
+        // pi reads nothing and answers nothing: `abort` changes nothing.
+        let config = stand_in_pi(&rig, "exec sleep 30\n");
+        panel.update(cx, |panel, cx| {
+            panel.client = Some(panel.spawn_pi(config, cx).expect("spawn"));
+            panel.running = true;
+            panel.stop(cx);
+        });
+        cx.executor().advance_clock(STOP_GRACE / 2);
+        cx.run_until_parked();
+        assert!(
+            panel.read_with(cx, |panel, _| panel.running),
+            "Stop gives pi time to end the run"
+        );
+        cx.executor().advance_clock(STOP_GRACE);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.running, "Stop never ended the run");
+            assert!(panel.client.is_none(), "pi is shut down");
+            let status = panel.status.clone().unwrap_or_default();
+            assert!(status.contains("did not stop"), "{status:?}");
         });
     }
 

@@ -4332,28 +4332,16 @@ index ffc55b2..3997037 100644
                      })
                      .ok()
 diff --git a/src/hover_links.rs b/src/hover_links.rs
-index 585d959..d275b79 100644
+index 585d959..8eb7480 100644
 --- a/src/hover_links.rs
 +++ b/src/hover_links.rs
-@@ -582,7 +582,10 @@ pub fn show_link_definition(
-                     // detection at the same position: the server tells us the
-                     // exact range and target, while `find_url`/`find_file` are
-                     // best-effort text matches.
--                    if let Some((_, multi_buffer_range, Some(target), server_id)) =
-+                    if cx.has_global::<NoUrlFinder>() {
-+                        // Tessera (03-editing, EDIT-URL-1): Zed's URL and file-path link finders
-+                        // stay off so Cmd-hover never stats a document-chosen path.
-+                    } else if let Some((_, multi_buffer_range, Some(target), server_id)) =
-                         detected_document_link.clone()
-                     {
-                         symbol_range = Some(RangeInEditor::Text(multi_buffer_range));
-@@ -761,12 +764,39 @@ pub fn show_link_definition(
+@@ -761,12 +761,39 @@ pub fn show_link_definition(
      editor.hovered_link_state = Some(hovered_link_state);
  }
  
 +/// Tessera (03-editing, EDIT-URL-1): while set, [`find_url`], [`find_url_from_range`] and
-+/// [`find_file`] find nothing, and [`show_link_definition`] skips them, so no hover, click or
-+/// Open URL takes a link or stats a path by Zed's rules; the app detects links.
++/// [`find_file`] find nothing, so no hover, click or Open URL takes a link or stats a path by
++/// Zed's rules; the app detects links.
 +pub struct NoUrlFinder;
 +
 +impl gpui::Global for NoUrlFinder {}
@@ -4387,7 +4375,7 @@ index 585d959..d275b79 100644
  
      let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
  
-@@ -827,6 +857,9 @@ pub(crate) fn find_url_from_range(
+@@ -827,6 +854,9 @@ pub(crate) fn find_url_from_range(
      cx: &AsyncWindowContext,
  ) -> Option<String> {
      const LIMIT: usize = 2048;
@@ -4397,7 +4385,7 @@ index 585d959..d275b79 100644
  
      let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
  
-@@ -922,6 +955,9 @@ pub(crate) async fn find_file(
+@@ -922,6 +952,9 @@ pub(crate) async fn find_file(
      position: text::Anchor,
      cx: &mut AsyncWindowContext,
  ) -> Option<(Range<text::Anchor>, ResolvedFileTarget)> {
@@ -4407,7 +4395,7 @@ index 585d959..d275b79 100644
      let project = project?;
      let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
      let scope = snapshot.language_scope_at(position);
-@@ -1363,6 +1399,7 @@ mod tests {
+@@ -1363,6 +1396,7 @@ mod tests {
              nearest_valid: point,
              exact_unclipped: point,
              column_overshoot_after_line_end: 0,

@@ -1267,6 +1267,8 @@ pub(crate) mod tests {
         run(cx, window, &workspace, "IDM_FILE_OPEN_DEFAULT_VIEWER");
     }
 
+    /// CFG-DEV-8: Open in Default Viewer on a `.command` document shows the links' refusal and
+    /// opens nothing (the test platform's `open_with_system` panics if it is reached).
     #[gpui::test]
     async fn default_viewer_refuses_command_document(cx: &mut TestAppContext) {
         let (_folder, _path, window, _buffer) =
@@ -1282,6 +1284,8 @@ pub(crate) mod tests {
         cx.simulate_prompt_answer("OK");
     }
 
+    /// CFG-DEV-8: an executable file and a file inside an `.app` bundle are refused the same way;
+    /// an ordinary `.txt` document still opens, with no question.
     #[gpui::test]
     async fn default_viewer_refuses_executable_and_app_bundle_and_opens_txt(
         cx: &mut TestAppContext,
@@ -1300,7 +1304,11 @@ pub(crate) mod tests {
         std::fs::write(&plain, "hello\n").expect("seed");
 
         cx.update(|cx| {
-            crate::open_in_new_window(vec![exec.clone(), app_plist.clone(), plain.clone()], app_state, cx)
+            crate::open_in_new_window(
+                vec![exec.clone(), app_plist.clone(), plain.clone()],
+                app_state,
+                cx,
+            )
         })
         .await
         .expect("window");

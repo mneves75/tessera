@@ -210,10 +210,10 @@ below, where the user picks.
   (`pi-claude-auth`) is unavailable in agent mode, the accepted cost (ADR 0021).
 - pi's stderr and non-JSON stdout are logged only as a byte count and a 24-character shape of
   character classes (`pi_rpc::redact`: letter `x`, digit `0`, whitespace `_`, other `.`).
-- `agent::decide_buffers` answers each call without copying all open buffers: render and
-  `tessera_list_open_documents` read titles only (`agent::open_document_handles`),
-  `tessera_read_document` reads only the 64 KiB slice of the named document, and `tessera_find`
-  and `tessera_propose_edit` read only the one document they name. Refused: every call with the
+- `agent::decide` answers each call and copies no other document's text: the panel's render and
+  `tessera_list_open_documents` read titles only (`agent::open_documents`),
+  `tessera_read_document` copies only the 64 KiB slice it returns, and `tessera_find` and
+  `tessera_propose_edit` copy only the one document they name. Refused: every call with the
   mode off; a document named by a path or by an id no open document has; any tool Tessera did not
   define (a built-in that starts anyway stops the request).
 - At most 64 pending proposals may be queued at once. Each proposal shows as old and new text
@@ -226,7 +226,7 @@ below, where the user picks.
   since, or an edit whose range is not the proposed text, is refused.
 - Quick Look `.session` previews cap input at 64 MiB and 10,000 `<File>` entries; session
   snapshot payloads are capped at 256 MiB, and `config.xml`/`shortcuts.xml` are written 0600.
-- Tests: `agent::tests` (the negative control, `decide_buffers_lists_titles_and_reads_bounded_slice`),
+- Tests: `agent::tests` (the negative control, over the window's buffers),
   `ai_panel::tests` (`proposal_snippets_flag_fillers_invisible_marks_and_non_ascii_spaces`,
   `chat_answer_encodes_hidden_characters_and_replaces_byte_exact`), `pi_rpc` (agent flags, tool calls answered, the
   environment kept, an aliased login refused and kept, an existing agent folder made 0700), `pi_rpc/tests/isolation.rs` (the real pi, started by `Client::spawn`, does not

@@ -582,10 +582,7 @@ pub fn show_link_definition(
                     // detection at the same position: the server tells us the
                     // exact range and target, while `find_url`/`find_file` are
                     // best-effort text matches.
-                    if cx.has_global::<NoUrlFinder>() {
-                        // Tessera (03-editing, EDIT-URL-1): Zed's URL and file-path link finders
-                        // stay off so Cmd-hover never stats a document-chosen path.
-                    } else if let Some((_, multi_buffer_range, Some(target), server_id)) =
+                    if let Some((_, multi_buffer_range, Some(target), server_id)) =
                         detected_document_link.clone()
                     {
                         symbol_range = Some(RangeInEditor::Text(multi_buffer_range));
@@ -765,8 +762,8 @@ pub fn show_link_definition(
 }
 
 /// Tessera (03-editing, EDIT-URL-1): while set, [`find_url`], [`find_url_from_range`] and
-/// [`find_file`] find nothing, and [`show_link_definition`] skips them, so no hover, click or
-/// Open URL takes a link or stats a path by Zed's rules; the app detects links.
+/// [`find_file`] find nothing, so no hover, click or Open URL takes a link or stats a path by
+/// Zed's rules; the app detects links.
 pub struct NoUrlFinder;
 
 impl gpui::Global for NoUrlFinder {}
