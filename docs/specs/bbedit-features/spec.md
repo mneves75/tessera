@@ -43,11 +43,14 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
   As soon as the shell exits, while it is still unreaped (so its ID cannot have been reused), the
   group is killed once and the shell reaped. A job it left behind, such as `cmd >/dev/null &`,
   can neither outlive the run nor hold a pipe open. Nothing is signalled after the reap or after
-  a failed wait. The output is complete at stdout's end of file. A failure also waits for
-  stderr's end of file, or for the deadline, and reports the first 64 KiB of stderr; the rest is
-  read and dropped, so a filter writing more is not killed by `SIGPIPE`. At the deadline every
-  pipe end the run holds is closed, so a helper outside the group cannot keep a reader waiting
-  (`tessera-formal` FINDINGS-rpc.md §7, §9).
+  a failed wait. A success is complete at stdout's end of file. A failure is complete at
+  stderr's end of file, or at the deadline, and is reported with its exit status and the first
+  64 KiB of stderr, even while a helper outside the group holds stdout. The rest of stderr is
+  read and dropped, so a filter writing more is not killed by `SIGPIPE`. Only a success whose
+  stdout has not ended by the deadline reports a timeout. Input is written at most 8 KiB per
+  pass, so a large selection never holds up the deadline. At the deadline every pipe end the run
+  holds is closed, so a helper outside the group cannot keep a reader waiting (`tessera-formal`
+  FINDINGS-rpc.md §7, §9).
 
 ### 4. Expanded Shortcuts App Intents (`MAC-INT-1` parity with BBEdit 16)
 - Sandboxed `TesseraIntents.appex` (`crates/shortcuts_text` + `apple/Intents/TextActions.{h,swift}`)

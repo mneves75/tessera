@@ -57,6 +57,9 @@ const FILTER_STDOUT_CAP: usize = 16 << 20;
 const FILTER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The stderr a failed filter's report keeps; the rest is read and dropped.
 const FILTER_STDERR_CAP: usize = 64 << 10;
+/// The most input one poll pass writes, so a large stdin never holds up the deadline or the
+/// drains.
+const FILTER_STDIN_CHUNK: usize = 8 << 10;
 /// Line length threshold for `autoWrapLongLines` (`MAC-ERG-1`).
 const LONG_LINE_THRESHOLD: usize = 8192;
 /// Maximum formatted output bytes for a Hex Dump tab (`MAC-INSPECT-1`).
@@ -1870,21 +1873,32 @@ impl FilterPipes {
         read_available(&mut self.stderr, &mut self.err, FILTER_STDERR_CAP)
     }
 
-    /// Writes what the pipe takes now; at the end of the input, or when the filter stops reading
-    /// (a write error), stdin is closed.
+    /// Makes one write of at most `FILTER_STDIN_CHUNK` bytes, so a large input never holds up
+    /// the caller's deadline, cap or drains; a full pipe or an interrupted write waits for the
+    /// next pass. At the end of the input, or when the filter stops reading (a write error),
+    /// stdin is closed.
     fn write_input(&mut self) {
         let Some(stdin) = self.stdin.as_mut() else {
             return;
         };
-        while self.written < self.input.len() {
-            match stdin.write(&self.input[self.written..]) {
+        if self.written < self.input.len() {
+            let end = self.input.len().min(self.written + FILTER_STDIN_CHUNK);
+            match stdin.write(&self.input[self.written..end]) {
                 Ok(n) => self.written += n,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return;
+                }
+                Err(_) => self.written = self.input.len(),
             }
         }
-        self.stdin = None;
+        if self.written >= self.input.len() {
+            self.stdin = None;
+        }
     }
 }
 
@@ -1960,10 +1974,14 @@ fn execute_filter_command(
                 FILTER_STDOUT_CAP >> 20
             ));
         }
-        // Output is complete at stdout's end of file; stderr matters only for a failure.
+        // A success is complete at stdout's end of file; a failure at stderr's, since its
+        // output is not used.
         if let Some(status) = status
-            && pipes.stdout.is_none()
-            && (status.success() || pipes.stderr.is_none())
+            && (if status.success() {
+                pipes.stdout.is_none()
+            } else {
+                pipes.stderr.is_none()
+            })
         {
             return filter_result(status, std::mem::take(&mut pipes.out), &pipes.err);
         }
@@ -1979,11 +1997,13 @@ fn execute_filter_command(
                         timeout.as_secs()
                     ))
                 }
-                Some(_) if pipes.stdout.is_some() => Err(format!(
+                // A failure keeps its status and the stderr it has; only a success whose
+                // stdout has not ended lacks its output.
+                Some(status) if !status.success() => filter_result(status, Vec::new(), &pipes.err),
+                Some(_) => Err(format!(
                     "Unix filter timed out waiting for output after {} s",
                     timeout.as_secs()
                 )),
-                Some(status) => filter_result(status, Vec::new(), &pipes.err),
             };
         }
         // Until the shell exits, wake often to see it; after, sleep until a pipe is ready.
@@ -2842,8 +2862,10 @@ mod tests {
     }
 
     /// FILTER-LEFTOVER (`tessera-formal` FINDINGS-rpc.md §7): a job a filter leaves running in its
-    /// process group is killed once the filter exits. The job holds the only writer of a FIFO the
-    /// test reads, so its death shows as end of file there; the test signals nothing.
+    /// process group is killed once the filter exits. The job keeps the filter's stdout, so the
+    /// output ends only if the group is killed before the drain waits for end of file. It also
+    /// holds the only writer of a FIFO the test reads, so its death shows as end of file there;
+    /// the test signals nothing.
     #[test]
     fn a_filter_leaves_no_member_in_its_process_group() {
         use std::io::Read as _;
@@ -2861,7 +2883,7 @@ mod tests {
             .open(&fifo)
             .expect("the FIFO's read end");
         let script = format!(
-            "exec 3>'{}'; sleep 60 >/dev/null 2>&1 & exec 3>&-; echo ok",
+            "exec 3>'{}'; sleep 60 2>/dev/null & exec 3>&-; echo ok",
             fifo.display()
         );
         let out = run_unix_filter_command_with_path(&script, "", None);
@@ -2878,23 +2900,69 @@ mod tests {
         assert_eq!(out, Ok("ok\n".to_string()));
     }
 
-    /// A helper outside the filter's group (`set -m` gives it its own) that keeps stderr open ends
-    /// the run at its deadline with the failure it saw, and the run's pipe ends are closed then:
-    /// the helper's next write fails, so no reader is left blocked on it.
+    /// A helper outside the filter's group (`set -m` gives it its own) that keeps stdout and
+    /// stderr open does not hide a failure: the run waits for stderr until its deadline, reports
+    /// the exit status with the stderr it has, and closes its pipe ends, so the helper's next
+    /// write, made only once the call has returned, fails.
     #[test]
-    fn a_helper_outside_the_group_holding_stderr_is_cut_off_at_the_deadline() {
+    fn a_helper_outside_the_group_holding_the_pipes_is_cut_off_at_the_deadline() {
         let dir = tempfile::tempdir().expect("dir");
-        let marker = dir.path().join("cut-off");
+        let (gate, marker) = (dir.path().join("returned"), dir.path().join("cut-off"));
         let script = format!(
-            "set -m; (trap '' PIPE; sleep 2; echo late >&2 || : >'{}') >/dev/null & \
-             echo early >&2; exit 3",
+            "set -m; (trap '' PIPE; i=0; while [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; \
+             i=$((i+1)); done; echo late >&2 || : >'{}') & echo early >&2; exit 3",
+            gate.display(),
             marker.display()
         );
-        let err = filter_within(&script, Duration::from_secs(1)).expect_err("exit 3");
-        assert_eq!(err, "Filter exited with 3: early");
+        let started = Instant::now();
+        let result = filter_within(&script, Duration::from_secs(1));
+        let elapsed = started.elapsed();
+        std::fs::write(&gate, b"").expect("the gate");
+        assert_eq!(result, Err("Filter exited with 3: early".to_string()));
+        assert!(
+            elapsed >= Duration::from_millis(900),
+            "stderr was given up after {elapsed:?}, before the deadline"
+        );
         assert!(
             eventually(|| marker.exists()),
-            "the run kept the stderr pipe open after its deadline"
+            "the run kept the stderr pipe open after it returned"
+        );
+    }
+
+    /// A failed filter is reported with its status and stderr once stderr ends, though a helper
+    /// outside its group keeps stdout open past the deadline: output does not matter then.
+    #[test]
+    fn a_failed_filter_is_reported_while_a_helper_holds_stdout() {
+        let result = filter_within(
+            "set -m; sleep 3 2>/dev/null & echo bad >&2; exit 4",
+            Duration::from_secs(1),
+        );
+        assert_eq!(result, Err("Filter exited with 4: bad".to_string()));
+    }
+
+    /// One poll pass writes at most one chunk of a large input, so the deadline, the stdout cap
+    /// and the drains keep running while it is written.
+    #[test]
+    fn one_pump_pass_writes_at_most_one_chunk_of_input() {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 5")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("the shell");
+        let input = "x".repeat(1 << 20);
+        let mut pipes = FilterPipes::take(&mut child, &input).expect("the pipes");
+        pipes.write_input();
+        let written = pipes.written;
+        // The shell is this test's own unreaped child, so its group is still its own.
+        let _ = kill_process_group(&mut child);
+        assert!(
+            written > 0 && written <= FILTER_STDIN_CHUNK,
+            "{written} bytes in one pass"
         );
     }
 

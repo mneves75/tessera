@@ -70,19 +70,25 @@ Branch `fix/a060-01`: 139d9378, 025b8250, a252dba0, merge of `feat/v0.6.0` 42772
   - `a_rule_at_the_complexity_cap_is_off_until_the_buffer_or_the_rule_changes` checks the
     capped state and the scan task.
 - Text Filters (added to the ticket, `tessera-formal` FINDINGS-rpc.md §7, §9; reworked after
-  the second Codex review). One thread drives the filter's three pipes without blocking
-  (`FilterPipes` :1799, `pump` :1838, `poll()` with the deadline, `read_available` :1770). No
-  reader thread is left behind, and returning closes every pipe end.
-  - As soon as `waitid(WNOWAIT)` (`shell_exited` :1735) sees the shell exit, still unreaped, the
-    group is killed and the shell reaped (`kill_process_group` :1719, call :1942). This happens
+  the second and third Codex reviews). One thread drives the filter's three pipes without
+  blocking (`FilterPipes` :1802, `pump` :1841, `poll()` with the deadline, `read_available`
+  :1773). No reader thread is left behind, and returning closes every pipe end.
+  - As soon as `waitid(WNOWAIT)` (`shell_exited` :1738) sees the shell exit, still unreaped, the
+    group is killed and the shell reaped (`kill_process_group` :1722, call :1956). This happens
     before the drain, so a job the shell left can't hold a pipe open. Nothing is signalled after
     the reap.
-  - A `waitid` error, `ECHILD` included, returns the error and signals nothing (:1950).
-  - Output is complete at stdout's end of file. A failure also waits for stderr's end of file, or
-    for the deadline, and reports what arrived. At the deadline the pipes close (:1972), so a
-    helper outside the group that still holds one keeps nothing of the run waiting.
-  - stderr keeps its first 64 KiB (`FILTER_STDERR_CAP` :59) and reads and drops the rest.
-  - The deadline is a parameter of `execute_filter_command` (:1907); Tessera passes 15 s.
+  - A `waitid` error, `ECHILD` included, returns the error and signals nothing (:1964).
+  - A success is complete at stdout's end of file; a failure at stderr's end of file (:1977).
+  - At the deadline, a failure is still reported with its exit status and the stderr it has,
+    even while a helper outside the group holds stdout. Only a success whose stdout has not
+    ended reports the output timeout (:2000).
+  - Returning closes the pipes (:1990), so a helper that still holds one keeps nothing of the run
+    waiting.
+  - Each poll pass writes at most 8 KiB of input (`FILTER_STDIN_CHUNK` :62, `write_input`
+    :1880). `written` carries over between passes, and a full pipe or `EINTR` waits for the next
+    pass, so a large stdin never holds up the deadline, the stdout cap or the drains.
+  - stderr keeps its first 64 KiB (`FILTER_STDERR_CAP`) and reads and drops the rest.
+  - The deadline is a parameter of `execute_filter_command` (:1921); Tessera passes 15 s.
   - Spec: `docs/specs/bbedit-features/spec.md` MAC-FILTER-1.
 
 ### Red-first evidence
@@ -101,9 +107,14 @@ Each fix hunk was reverted in place and the test run, then the hunk was restored
 | same | capped find on the UI thread (139d9378's shape) | "the capped find ran on the UI thread" |
 | `tessera` `commands::run::tests::url_opens_not_executes` (changed) | bare name classified against the folder | left `Opened("/root/notes.txt")`, right `Ran` |
 | same, `.app` half | canonicalize-free check (prior worker's log, 2026-11-28) | left `Opened("/Applications/Tessera.app")`, right `Refused(.., "an application")` |
-| `tessera` `a_filter_leaves_no_member_in_its_process_group` (rewritten: the job holds the only writer of a FIFO the test reads, and the test signals nothing) | no group kill at the shell's exit | "the filter's background job outlived the run" |
+| `tessera` `a_filter_leaves_no_member_in_its_process_group` (rewritten: the job keeps the filter's stdout and holds the only writer of a FIFO the test reads; the test signals nothing) | no group kill at the shell's exit (second review) | "the filter's background job outlived the run" |
+| same, the job now keeping stdout (third review) | the group kill moved after the drain | `Err("Unix filter timed out after 15 s")`, expected `Ok("ok\n")` |
 | `tessera` `a_job_holding_stderr_does_not_hold_up_a_finished_filter` | 02bb815f's filter | `Err("Unix filter timed out waiting for stderr after 15 s")`, expected `Ok("ok\n")` |
-| `tessera` `a_helper_outside_the_group_holding_stderr_is_cut_off_at_the_deadline` | 02bb815f's filter, with only the deadline parameter added | "Unix filter timed out waiting for stderr after 15 s", expected "Filter exited with 3: early" |
+| `tessera` `a_helper_outside_the_group_holding_the_pipes_is_cut_off_at_the_deadline` (the helper keeps stdout and stderr; its last write waits on a file the test creates after the call returns) | 02bb815f's filter, with only the deadline parameter added | "Unix filter timed out waiting for stderr after 15 s", expected "Filter exited with 3: early" |
+| same | 20240e25's filter | `Err("Unix filter timed out waiting for output after 1 s")`, expected `Err("Filter exited with 3: early")` |
+| same, the wait to the deadline | stderr given up once anything arrived | "stderr was given up after 17.336291ms, before the deadline" |
+| `tessera` `a_failed_filter_is_reported_while_a_helper_holds_stdout` | 20240e25's filter | `Err("Unix filter timed out waiting for output after 1 s")`, expected `Err("Filter exited with 4: bad")` |
+| `tessera` `one_pump_pass_writes_at_most_one_chunk_of_input` | 20240e25's filter | "65536 bytes in one pass" |
 | `tessera` `stderr_past_64_kib_is_drained_and_the_report_keeps_the_first_64_kib` (replaces `a_filter_writing_200_kib_to_stderr_succeeds`) | stderr kept whole | the report held more than the first 64 KiB |
 
 The 0.5.0 filter turned the removed `a_filter_writing_200_kib_to_stderr_succeeds` red with
@@ -153,10 +164,10 @@ Run from the worktree with the pinned toolchain, at the commit that adds this se
 - `rustup run 1.98.1 cargo fmt --all -- --check`: clean.
 - `python3 -I tools/vendor_zed.py --check`: all 9 vendored crates match Zed v1.28.1 plus their patches.
 
-After the second review, the coordinator reruns the full suite on the merged branch. Runs on
-this branch:
+After the second and third reviews, the coordinator reruns the full suite on the merged
+branch. Runs on this branch, after the third review:
 
-- `rustup run 1.98.1 cargo test -p tessera -- tessera_tools`: 8 passed, 0 failed
+- `rustup run 1.98.1 cargo test -p tessera -- tessera_tools`: 10 passed, 0 failed
   (1052 filtered out).
 - `rustup run 1.98.1 cargo clippy -p npp_core -p npp_regex -p tessera --all-targets -- -D warnings`:
   no warnings.
