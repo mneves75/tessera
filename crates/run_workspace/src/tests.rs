@@ -966,14 +966,29 @@ fn an_exclusion_covers_every_spelling_the_volume_resolves_to_its_entry() {
     if same_entry {
         assert_eq!(snapshot, vec!["Outra.md"]);
         assert_eq!(report.excluded, vec![rel("Trabalho/Chaves.md")]);
-        assert_eq!(counted, ScopeCount { notes: 1, excluded: 1 });
+        assert_eq!(
+            counted,
+            ScopeCount {
+                notes: 1,
+                excluded: 1
+            }
+        );
         let folder = ExcludeSet::new([rel("trabalho")]);
         assert_eq!(
             ok(count(fixture.vault(), &Scope::Vault, &folder)),
-            ScopeCount { notes: 1, excluded: 1 }
+            ScopeCount {
+                notes: 1,
+                excluded: 1
+            }
         );
     } else {
         assert_eq!(snapshot, vec!["Outra.md", "Trabalho/Chaves.md"]);
-        assert_eq!(counted, ScopeCount { notes: 2, excluded: 0 });
+        assert_eq!(
+            counted,
+            ScopeCount {
+                notes: 2,
+                excluded: 0
+            }
+        );
     }
 }
