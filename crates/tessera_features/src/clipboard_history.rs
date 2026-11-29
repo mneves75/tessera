@@ -74,16 +74,17 @@ fn capture_copy(action: &dyn Action, window: &mut Window, cx: &mut App) {
     let Some(focused) = window.focused(cx) else {
         return;
     };
-    let before = cx.read_from_clipboard().and_then(|item| item.text());
+    // GPUI exposes no pasteboard change count. Zed's Copy and Cut write a fresh item with the
+    // selections' metadata, so an item equal to the one before means the action wrote nothing
+    // (a Cut a read-only editor refused) and the text there is not this app's copy.
+    let before = cx.read_from_clipboard();
     REENTRANT_COPY.set(true);
     focused.dispatch_action(action, window, cx);
     REENTRANT_COPY.set(false);
     cx.stop_propagation();
-    let after = cx.read_from_clipboard().and_then(|item| item.text());
-    if let Some(text) = after
-        && (!text.is_empty())
-        && (before.as_deref() != Some(text.as_str())
-            || cx.global::<History>().entries().first().map(String::as_str) != Some(text.as_str()))
+    let after = cx.read_from_clipboard();
+    if after != before
+        && let Some(text) = after.and_then(|item| item.text())
     {
         cx.update_global::<History, _>(|history, _| history.record(&text));
     }
@@ -240,5 +241,37 @@ mod tests {
         h.record("dois");
         h.record("um");
         assert_eq!(h.entries(), ["um", "dois"]);
+    }
+
+    /// A Cut the read-only editor refuses leaves another app's text on the pasteboard, which
+    /// history must not take in; a Copy that writes is still recorded.
+    #[gpui::test]
+    fn a_cut_that_writes_nothing_records_nothing(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = crate::test_support::editor_with("nota", cx);
+        crate::test_support::select(&editor, &[0..4], cx);
+        cx.update(|window, cx| {
+            let mut history = History::default();
+            history.record("anterior");
+            cx.set_global(history);
+            editor.update(cx, |editor, _| editor.set_read_only(true));
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("de outro app".into()));
+
+        cx.update(|window, cx| capture_copy(&editor_actions::Cut, window, cx));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+            Some("de outro app")
+        );
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<History>().entries().to_vec()),
+            ["anterior"]
+        );
+
+        cx.update(|window, cx| capture_copy(&editor_actions::Copy, window, cx));
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<History>().entries().to_vec()),
+            ["nota", "anterior"]
+        );
     }
 }
