@@ -852,6 +852,12 @@ mod tests {
     /// the active one, they are gone, paint included.
     #[gpui::test]
     async fn mark_all_clears_when_another_note_becomes_active(cx: &mut TestAppContext) {
+        // A workspace reads Zed's folders, which Tessera's `paths` keeps under a data folder.
+        static DATA: std::sync::Once = std::sync::Once::new();
+        DATA.call_once(|| {
+            let folder = tempfile::tempdir().expect("data folder").keep();
+            paths::set_custom_data_dir(&folder.to_string_lossy());
+        });
         cx.update(|cx| {
             let store = settings::SettingsStore::test(cx);
             cx.set_global(store);
