@@ -1567,6 +1567,30 @@ fn blank_lines_cannot_push_a_command_out_of_view() {
 }
 
 #[test]
+fn a_typed_escape_never_passes_for_the_character_it_names() {
+    use crate::permission::command_text;
+    use serde_json::json;
+    let tab = command_text(&json!({"command": "a\tb"}));
+    let typed = command_text(&json!({"command": "a\\tb"}));
+    assert_ne!(tab, typed, "a typed backslash-t is not a tab");
+    assert_eq!(typed, "a\\\\tb");
+    let newline = command_text(&json!({"command": "a\nb"}));
+    let glyph = command_text(&json!({"command": "a⏎b"}));
+    assert_ne!(newline, glyph, "a typed ⏎ is not a line break");
+    assert_eq!(glyph, "a\\u{23CE}b");
+    assert_ne!(
+        command_text(&json!({"command": "a\\u{202E}b"})),
+        command_text(&json!({"command": "a\u{202E}b"})),
+        "a typed escape is not the character it names"
+    );
+    // JSON already escapes a backslash, a quote and a line break; ⏎ is still escaped.
+    assert_eq!(
+        command_text(&json!({"command": "a⏎\\t", "cwd": "/"})),
+        r#"{"command":"a\u{23CE}\\t","cwd":"/"}"#
+    );
+}
+
+#[test]
 fn a_prompt_lists_outside_paths_first_and_counts_hidden_ones() {
     use crate::permission::{MAX_LOCATIONS, shown_locations};
     let mut paths: Vec<(gpui::SharedString, bool)> = (0..MAX_LOCATIONS + 2)

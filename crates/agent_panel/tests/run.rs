@@ -489,6 +489,62 @@ fn chunk(text: &str) -> String {
     )
 }
 
+/// The user's answer is carried out for the call as it is when answered: an agent that
+/// turns the call it asked about into one the mode forbids is refused, though allowed.
+#[gpui::test]
+async fn an_answer_judges_the_call_as_it_is_when_answered(cx: &mut TestAppContext) {
+    data_dir_once();
+    setup(cx);
+    let run = run_dirs(false);
+    let tmp = run.spec.run_tmp.display().to_string();
+    let snapshot = run.spec.snapshot.display().to_string();
+    let options = [ALLOW_ONCE, REJECT_ONCE].join(",");
+    let script = format!(
+        r#"respond '{{"sessionId":"s1"}}'
+read_request
+printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending","rawInput":{{"command":"ls"}}}},"options":[{options}]}}}}'
+printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"tool_call_update","toolCallId":"t1","kind":"edit","rawInput":{{"file_path":"nota.md","old_string":"a","new_string":"b"}},"locations":[{{"path":"{snapshot}/nota.md"}}]}}}}}}'
+while IFS= read -r reply || exit 4; do
+    case "$reply" in *'"id":"p1"'*) break ;; esac
+done
+printf 'perm %s\n' "$reply" >> {tmp}/log
+case "$reply" in *'"optionId":"go"'*) : > {tmp}/ran ;; esac
+respond '{{"stopReason":"end_turn"}}'
+exec sleep 600
+"#
+    );
+    let (_project, agent) = start_stub(cx, &run, &script).await;
+    let agent = agent.expect("start run");
+    let turn = agent.update(cx, |agent, cx| agent.send("faça", cx));
+    let id = within(cx, "asked, then changed", async {
+        loop {
+            let asked = agent.read_with(cx, |a, cx| {
+                let thread = a.thread().read(cx);
+                let edit = thread
+                    .tool_call(&acp::ToolCallId::new("t1"))
+                    .is_some_and(|(_, call)| *call.kind() == acp::ToolKind::Edit);
+                a.asking().first().copied().filter(|_| edit)
+            });
+            if let Some(id) = asked {
+                break id;
+            }
+            cx.background_executor
+                .timer(Duration::from_millis(20))
+                .await;
+        }
+    })
+    .await;
+    agent.update(cx, |agent, cx| agent.answer(id, true, cx));
+    within(cx, "turn", turn).await.expect("turn finished");
+    let log = fs::read_to_string(run.spec.run_tmp.join("log")).expect("agent log");
+    assert_eq!(
+        outcome(&log).as_deref(),
+        Some("no"),
+        "an edit in Perguntar is refused: {log}"
+    );
+    assert!(!run.spec.run_tmp.join("ran").exists(), "the edit never ran");
+}
+
 #[gpui::test]
 async fn an_ask_streams_its_answer(cx: &mut TestAppContext) {
     data_dir_once();

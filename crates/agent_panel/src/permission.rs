@@ -268,9 +268,11 @@ impl Render for PermissionView {
                     )
                     .when(overflows, |this| {
                         this.child(
-                            Label::new("entrada longa — role para ver tudo")
-                                .size(LabelSize::Small)
-                                .color(Color::Warning),
+                            div().debug_selector(|| "entrada-longa".into()).child(
+                                Label::new("entrada longa — role para ver tudo")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Warning),
+                            ),
                         )
                     })
                     .into_any_element(),
