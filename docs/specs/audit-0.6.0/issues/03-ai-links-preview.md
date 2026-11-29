@@ -45,9 +45,9 @@ Branch `fix/a060-03`, `feat/v0.6.0` merged first with `--no-ff` (879d6531, no co
 | `ai_panel.rs:proposal-diff-shows-format-characters-unencoded` | `proposal_snippet` takes `editor::display_map::is_invisible` (`crates/tessera/src/ai_panel.rs:93`); the chat answer renders through it with a hidden-characters label (`:827-843`); Replace and Copy still use the raw answer. |
 | `tessera/agent:open_documents:full-text-copy-per-call-and-render` | `agent::open_documents` returns titles and buffer handles, no text (`crates/tessera/src/agent.rs:161`); `agent::decide` (`:38`) copies only the named document, and a read only its 64 KiB slice (`text_for_range`). The cfg(test) twin of the policy is gone: the policy tests run the production `decide` over real buffers. |
 | `faw:context-menu-markdown-svg-preview-bypasses-link-gate-and-read-bounds` | `vendor/zed/project_panel` drops both menu entries (`project_panel.rs:1209`, `:1222`, `.patch` regenerated); `REFUSED` gains `OpenMarkdownPreview` and `OpenSvgPreview` (`panels/folder_workspace.rs:37-38`). `cli_server`'s `run` builds no Zed action by name (only `IDM_*` through `menus::zed_action`), so the previews were already out of reach; the test now asserts the four preview names are refused (`cli_server.rs:1036-1051`). |
-| `tessera/links/refused-predicate-mode-bits-and-extension-only` | `links::checked_file_path` refuses a Finder alias (`NSURLIsAliasFileKey` on the resolved path, failing closed) (`links.rs:345-378`, `is_finder_alias` `:398`); `double_click` runs it off the UI thread before the question and again after Open (`:167`). |
+| `tessera/links/refused-predicate-mode-bits-and-extension-only` | `links::checked_file_path` refuses a Finder alias (`NSURLIsAliasFileKey` on the resolved path, failing closed) (`links.rs:372-405`, `is_finder_alias` `:425`); `double_click` runs it off the UI thread before the question and again after Open (`:168`). |
 | `zed-editor/hover_links:find_file:cmd-hover-abs-path-stat-ungated-by-NoUrlFinder` | `find_file` returns `None` while `NoUrlFinder` is set, before any stat (`vendor/zed/editor/src/hover_links.rs:955-957`); `editor.patch` and the ledger row updated. |
-| `tessera/keymap:internal-commands-remap-ungated-binds-open-default-viewer-on-active-document` | `IDM_FILE_OPEN_DEFAULT_VIEWER` goes through `open_default_viewer_with` (`commands/file.rs:65-69`, `:108-134`), which classifies with `links::checked_file_path` and refuses with the links' alert (`links::show_refusal_path`). |
+| `tessera/keymap:internal-commands-remap-ungated-binds-open-default-viewer-on-active-document` | `IDM_FILE_OPEN_DEFAULT_VIEWER` goes through `open_default_viewer_with` (`commands/file.rs:65-69`, `:108-137`), which classifies with `links::checked_file_path` and refuses with the links' alert (`links::show_refusal_path`). |
 | FINDINGS-rpc §4 PI-STALE-EXITED (added by the coordinator) | A failed dispatch calls `shutdown_client` (`ai_panel.rs:312`): the old pi's events go with it, and its drop leaves the main thread. |
 | FINDINGS-rpc §6 PI-STOP-NO-ESCALATION (added by the coordinator) | `stop` arms a `STOP_GRACE` (3 s) deadline that shuts pi down if the run has not ended (`ai_panel.rs:504-538`, `STOP_GRACE` `:607`); a later Stop keeps it, and the request's end (`:422`) or a new request (`:304`) cancels it. |
 
@@ -77,11 +77,12 @@ policy tests (`agent::tests`, four) now run the production `decide` over real bu
 
 ### Commands
 
-Run with `KACHE_DISABLED=1`, the pinned 1.98.1 toolchain and
+Run with kache bypassed (`KACHE_DISABLED=1`; round 2 also with no compiler wrapper and the
+system `cc`), the pinned 1.98.1 toolchain and
 `CARGO_TARGET_DIR=~/Library/Developer/Tessera/cargo-target-a060-03`:
 
 - `rustup run 1.98.1 cargo test -p tessera -- ai_panel agent links folder_workspace cli_server file`:
-  266 passed, 0 failed (799 filtered out), after the review follow-up. The hover test is the vendored `hover_links` proof,
+  268 passed, 0 failed (799 filtered out), after review round 2. The hover test is the vendored `hover_links` proof,
   since vendored crates carry no dev-dependencies (ADR 0016).
 - `rustup run 1.98.1 cargo clippy -p tessera --all-targets -- -D warnings`: clean.
 - `rustup run 1.98.1 cargo fmt --all -- --check`: clean.
@@ -94,12 +95,26 @@ An independent review (gpt-6.2-sol, `84fdd2b9..6ac86d5a`) found five issues; eac
 | Finding | Change | Red (fix reverted) | Green |
 |---|---|---|---|
 | P2: every Stop replaced the deadline, so repeated Stops put the shutdown off | `stop` arms the timer only when none is pending (`ai_panel.rs:510`); the request's end clears it (`:422`). Test `a_second_stop_keeps_the_first_deadline` (Stops 2 s apart, run over 3.1 s after the first) | "the second Stop put the deadline off" | ok |
-| P2: Open in Default Viewer and the pre-question link check stat the path on the UI thread | `open_default_viewer_with` classifies on the background executor and opens or alerts back on the window (`commands/file.rs:108-134`); `double_click` checks a file link off the UI thread before the question too (`links.rs:167`). The default-viewer tests assert nothing happened before the executor runs; test `a_file_link_is_checked_off_the_ui_thread` calls `double_click` directly, since `simulate_event` parks the executor | "the path was classified on the UI thread" (both default-viewer tests); "the link's path was checked on the UI thread" | ok |
-| P3: a failed alias lookup said "Finder alias" | `is_finder_alias` returns `None` when Foundation cannot say, refused as `links::UNVERIFIED` (`links.rs:368-381`) | no test: no seam makes Foundation fail on a resolved path | (existing alias tests ok) |
+| P2: Open in Default Viewer and the pre-question link check stat the path on the UI thread | `open_default_viewer_with` classifies on the background executor and opens or alerts back on the window (`commands/file.rs:108-137`); `double_click` checks a file link off the UI thread before the question too (`links.rs:168`). The default-viewer tests assert nothing happened before the executor runs; test `a_file_link_is_checked_off_the_ui_thread` calls `double_click` directly, since `simulate_event` parks the executor | "the path was classified on the UI thread" (both default-viewer tests); "the link's path was checked on the UI thread" | ok |
+| P3: a failed alias lookup said "Finder alias" | `is_finder_alias` returns `None` when Foundation cannot say, refused as `links::UNVERIFIED` (`links.rs:395-408`) | no test: no seam makes Foundation fail on a resolved path | (existing alias tests ok) |
 | P3: the chat test called `proposal_snippet` itself | The answer view and its warning carry `debug_selector`s (`ai_panel.rs:833`, `:838`); the test draws a panel and asserts the encoded text and the warning | render reverted to the raw answer: "the panel shows the answer with its hidden characters encoded" | ok |
 | P3: the Markdown assertion was never shown red | Relisting only Markdown passed: the test's language registry has no Markdown, so Zed never offered the entry (the app registers it through `languages::init`). The test now registers Markdown (`folder_workspace.rs:1806`) | only Markdown relisted: "MENU_ITEM-Open Markdown Preview must not be offered"; only SVG relisted: "MENU_ITEM-Open SVG Preview must not be offered" | ok |
 
 `docs/adr/0012-pi-over-rpc.md` and CFG-DEV-8 (`docs/spec/03-editing.md`) describe the new behavior.
+
+### Review round 2 (2026-11-29)
+
+The re-review (`6ac86d5a..d9ce43a0`) found four issues; the coordinator accepted three.
+
+| Finding | Change | Red (fix reverted) | Green |
+|---|---|---|---|
+| P2: Open in Default Viewer reported to the window, so a workspace replaced during the check still got the open or the alert | The command keeps its workspace (`commands/file.rs:119`) and uses the answer only while `links::still_shown` holds (`:128`; `links.rs:227`). Test `default_viewer_drops_a_result_its_workspace_no_longer_shows` replaces the workspace before the check is back, for a `.txt` (open) and a `.command` (alert) | "plain.txt: opened for a workspace the window no longer shows" | ok |
+| P3: a file link's answers outlived its editor and workspace | `double_click` keeps the editor's workspace (`links.rs:172`) and checks the editor and that workspace before the refusal (`:184`), before the Open question (`:191`) and before opening after the second check (`:216`). Test `a_file_link_result_is_dropped_when_its_workspace_is_replaced`: replaced before the first check, then while Open is asked | first check: "a refusal reached the workspace that replaced the one that asked"; with only the last guard removed: "the link opened for a workspace the window no longer shows" (`file:///…/plain.txt` opened) | ok |
+| P3: the selectors sit on the wrapper divs, not the drawn text | Not changed. GPUI's test context reads element bounds by selector (`debug_bounds`) and nothing of the painted text, so the test cannot see which string the child draws; the selectors are the seam that exists | — | — |
+| P3: the tests do not tell the background executor from a queued foreground task | Rejected by the coordinator: the GPUI test executor runs every task on one thread, so the "off the UI thread" tests prove only that the check waits for the executor, not which thread runs it | — | — |
+
+The replacement in both tests is `MultiWorkspace::activate` with a new `Workspace` over the same
+project and `AppState` (`links::tests::replace_workspace`), as opening a folder in the window can do.
 
 ### Notepad++ differences
 

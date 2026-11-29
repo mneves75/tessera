@@ -115,6 +115,8 @@ fn open_default_viewer_with(
         return;
     };
     // The path is classified off the UI thread: a volume that does not answer leaves it free.
+    // The answer goes only to this workspace; one the window no longer shows gets none.
+    let origin = workspace.weak_handle();
     let checked = cx.background_spawn({
         let path = path.clone();
         async move { crate::links::checked_file_path(&path) }
@@ -123,6 +125,7 @@ fn open_default_viewer_with(
         .spawn(cx, async move |cx| {
             let checked = checked.await;
             let _ = cx.update(|window, cx| match checked {
+                _ if !crate::links::still_shown(&origin, window, cx) => {}
                 Ok(Some(real)) => open(&real, cx),
                 Ok(None) => {
                     crate::links::show_refusal_path(&path, crate::links::UNVERIFIED, window, cx)
@@ -1409,6 +1412,42 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert!(!cx.has_pending_prompt());
         assert_eq!(*opened.borrow(), vec![plain]);
+    }
+
+    /// Audit 0.6.0 review: Open in Default Viewer reports only to the workspace that asked; when
+    /// the window shows another before the check is back, nothing opens and nothing is shown.
+    #[gpui::test]
+    async fn default_viewer_drops_a_result_its_workspace_no_longer_shows(cx: &mut TestAppContext) {
+        use gpui::AppContext as _;
+        for (name, text) in [("plain.txt", "hello\n"), ("run.command", "#!/bin/sh\n")] {
+            let (_folder, _path, window, _buffer) =
+                crate::tests::one_document(name, text.as_bytes(), cx).await;
+            let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            window
+                .update(cx, |multi, window, cx| {
+                    let ws = multi.workspace().clone();
+                    let opened = opened.clone();
+                    ws.update(cx, |workspace, cx| {
+                        super::open_default_viewer_with(workspace, window, cx, move |path, _| {
+                            opened.borrow_mut().push(path.to_path_buf());
+                        });
+                    });
+                })
+                .expect("window");
+            cx.update_window(window.into(), |_, window, cx| {
+                crate::links::tests::replace_workspace(window, cx)
+            })
+            .expect("window");
+            cx.run_until_parked();
+            assert!(
+                opened.borrow().is_empty(),
+                "{name}: opened for a workspace the window no longer shows"
+            );
+            assert!(
+                !cx.has_pending_prompt(),
+                "{name}: an alert reached the workspace that replaced the one that asked"
+            );
+        }
     }
 
     /// NppIO.cpp:588: with unsaved edits Reload asks, and only Yes discards them.

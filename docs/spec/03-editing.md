@@ -1229,7 +1229,9 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   File › Open in Default Viewer (`IDM_FILE_OPEN_DEFAULT_VIEWER`) classifies the active document
   with `links::checked_file_path`, also off the UI thread, and refuses those targets (and
   unverifiable paths) with the links' alert instead of calling `open_with_system`; an ordinary
-  document still opens in its default app.
+  document still opens in its default app. A check's answer goes only to the workspace that asked
+  (`links::still_shown`), and for a link only while its editor lives: when the window shows
+  another workspace by then, nothing is asked, refused or opened.
 - Deviations: the hover style (`INDIC_EXPLORERLINK`, or `INDIC_FULLBOX` for 3 and 4, `:3704`) is
   not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the UNC network-path warning (`:399-424`) has no macOS counterpart.
 - Tests: `a_link_notepad_plus_plus_rejects_opens_on_no_click`, `a_double_click_opens_an_accepted_link`,
@@ -1240,6 +1242,8 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   `file_links_to_finder_aliases_are_refused`, `a_finder_alias_link_is_refused_before_and_after_confirmation`,
   `cmd_hover_over_abs_path_runs_no_file_lookup`, `default_viewer_refuses_command_document`,
   `default_viewer_refuses_executable_and_app_bundle_and_opens_txt`,
+  `default_viewer_drops_a_result_its_workspace_no_longer_shows`, `a_file_link_is_checked_off_the_ui_thread`,
+  `a_file_link_result_is_dropped_when_its_workspace_is_replaced`,
   `the_open_question_shows_hidden_characters_encoded`, `a_shown_link_encodes_everything_but_printable_ascii`,
   `the_scheme_and_host_are_what_the_url_parser_reads`,
   `only_web_transfer_and_mail_links_open_on_the_click`, `url_modes_follow_the_config_value`,

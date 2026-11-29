@@ -162,27 +162,41 @@ fn double_click(
             detail.push_str("\n\nThis link was shortened.");
         }
         // The file system is asked off the UI thread, before the question and again after Open,
-        // so a volume that does not answer leaves the editor responsive.
+        // so a volume that does not answer leaves the editor responsive. Each answer goes only to
+        // the editor and workspace that asked: one the window no longer shows gets none.
         let executor = cx.background_executor().clone();
         let check = move |link: &str| {
             let link = link.to_owned();
             executor.spawn(async move { checked_file_target(&link) })
         };
-        cx.spawn_in(window, async move |_, cx| {
+        let origin = editor.workspace().map(|workspace| workspace.downgrade());
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = |window: &Window, cx: &App| {
+                this.upgrade().is_some()
+                    && origin
+                        .as_ref()
+                        .is_none_or(|origin| still_shown(origin, window, cx))
+            };
             if is_file_link(&link)
                 && let Err(what) = check(&link).await
             {
-                let _ = cx.update(|window, cx| show_refusal(&link, what, window, cx));
+                let _ = cx.update(|window, cx| {
+                    if asked(window, cx) {
+                        show_refusal(&link, what, window, cx)
+                    }
+                });
                 return;
             }
-            let Ok(answer) = cx.update(|window, cx| {
-                window.prompt(
-                    PromptLevel::Info,
-                    "Open this link?",
-                    Some(&detail),
-                    &["Open", "Cancel"],
-                    cx,
-                )
+            let Ok(Some(answer)) = cx.update(|window, cx| {
+                asked(window, cx).then(|| {
+                    window.prompt(
+                        PromptLevel::Info,
+                        "Open this link?",
+                        Some(&detail),
+                        &["Open", "Cancel"],
+                        cx,
+                    )
+                })
             }) else {
                 return;
             };
@@ -199,6 +213,7 @@ fn double_click(
                 Ok(link.clone())
             };
             let _ = cx.update(|window, cx| match checked {
+                _ if !asked(window, cx) => {}
                 Ok(target) => cx.open_url(&target),
                 Err(what) => show_refusal(&link, what, window, cx),
             });
@@ -206,6 +221,18 @@ fn double_click(
         .detach();
     }
     true
+}
+
+/// Whether `window` still shows `workspace`: a check that outlived it reports to no one.
+pub(crate) fn still_shown(
+    workspace: &gpui::WeakEntity<workspace::Workspace>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    window
+        .root::<workspace::MultiWorkspace>()
+        .flatten()
+        .is_some_and(|multi| multi.read(cx).workspace().entity_id() == workspace.entity_id())
 }
 
 fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
@@ -443,11 +470,11 @@ fn is_file_link(link: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use editor::Editor;
     use gpui::{
-        BorrowAppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-        VisualTestContext,
+        AppContext as _, BorrowAppContext as _, Entity, Modifiers, MouseButton, Pixels, Point,
+        TestAppContext, VisualTestContext,
     };
 
     use super::URL_KEY;
@@ -1095,6 +1122,73 @@ mod tests {
         );
         assert_eq!(opened.cx.opened_url(), None);
         opened.cx.simulate_prompt_answer("OK");
+    }
+
+    /// Puts a new workspace in `window` in place of the one it shows, as opening a folder there
+    /// can.
+    pub(crate) fn replace_workspace(window: &mut gpui::Window, cx: &mut gpui::App) {
+        let multi = window
+            .root::<workspace::MultiWorkspace>()
+            .flatten()
+            .expect("a workspace window");
+        multi.update(cx, |multi, cx| {
+            let (project, app_state) = {
+                let workspace = multi.workspace().read(cx);
+                (workspace.project().clone(), workspace.app_state().clone())
+            };
+            let replacement =
+                cx.new(|cx| workspace::Workspace::new(None, project, app_state, window, cx));
+            multi.activate(replacement, None, window, cx);
+        });
+    }
+
+    /// Audit 0.6.0 review: a file link's checks report only to the workspace that asked. Replaced
+    /// before the first check is back, it gets no refusal; replaced while Open is asked, nothing
+    /// opens.
+    #[gpui::test]
+    async fn a_file_link_result_is_dropped_when_its_workspace_is_replaced(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        let command_url = ::url::Url::from_file_path(&command).expect("file URL");
+        let mut opened = line_document(command_url.as_str(), "2", cx).await;
+        let editor = opened.editor.clone();
+        opened.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(super::double_click(
+                    editor,
+                    editor::MultiBufferOffset(1),
+                    window,
+                    cx
+                ));
+            });
+            replace_workspace(window, cx);
+        });
+        opened.cx.run_until_parked();
+        assert!(
+            !opened.cx.has_pending_prompt(),
+            "a refusal reached the workspace that replaced the one that asked"
+        );
+
+        let plain = root.join("plain.txt");
+        std::fs::write(&plain, "safe").expect("seed");
+        let plain_url = ::url::Url::from_file_path(&plain).expect("file URL");
+        let mut opened = line_document(plain_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("confirmation").0,
+            "Open this link?"
+        );
+        opened.cx.update(replace_workspace);
+        opened.cx.simulate_prompt_answer("Open");
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.opened_url(),
+            None,
+            "the link opened for a workspace the window no longer shows"
+        );
+        assert!(!opened.cx.has_pending_prompt());
     }
 
     /// EDIT-URL-1: Cmd-hover over an absolute path looks nothing up. Zed's `find_file` would ask
