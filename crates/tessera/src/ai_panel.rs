@@ -13,6 +13,7 @@ use std::{
 };
 
 use agent_panel::{
+    permission::PermissionView,
     policy::Mode as AcpMode,
     sandbox::{AgentHome, AgentId, HomeLock, SandboxSpec},
     store::{AgentRun, RunError, RunEvent, START_DEADLINE, sandboxed_command},
@@ -116,6 +117,8 @@ impl Drop for RunFiles {
 /// One prompt's run. Dropping it kills the agent and frees its home for the next run.
 struct AcpSession {
     run: Entity<AgentRun>,
+    /// The oldest request the policy leaves to the user, answered here (KTD6).
+    permission: Entity<PermissionView>,
     files: RunFiles,
     _events: Subscription,
 }
@@ -800,13 +803,21 @@ impl AiPanel {
         instruction: &str,
         cx: &mut Context<Self>,
     ) {
-        let events = cx.subscribe(&run, |panel, run, event: &RunEvent, cx| {
-            if matches!(event, RunEvent::TurnEnded) {
-                panel.finish_acp_turn(run, cx);
+        let events = cx.subscribe(&run, |panel, run, event: &RunEvent, cx| match event {
+            RunEvent::TurnEnded => panel.finish_acp_turn(run, cx),
+            RunEvent::Asking(_) => {
+                panel.status = Some(format!(
+                    "{} asks before a tool call: answer below.",
+                    panel.backend.label()
+                ));
+                cx.notify();
             }
+            RunEvent::Decided(..) => {}
         });
+        let permission = cx.new(|cx| PermissionView::new(run.clone(), cx));
         self.acp_session = Some(AcpSession {
             run: run.clone(),
+            permission,
             files,
             _events: events,
         });
@@ -826,6 +837,14 @@ impl AiPanel {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The permission prompt the panel shows for the running ACP session.
+    #[cfg(test)]
+    fn acp_permission(&self) -> Option<Entity<PermissionView>> {
+        self.acp_session
+            .as_ref()
+            .map(|session| session.permission.clone())
     }
 
     /// A turn's end ends its run: the answer and, in Editar, the proposals stay; the agent, its
@@ -1171,6 +1190,11 @@ impl Render for AiPanel {
                             ),
                     )
             }))
+            .children(
+                self.acp_session
+                    .as_ref()
+                    .map(|session| session.permission.clone()),
+            )
             .child(h_flex().gap_1().child(if self.running {
                 Button::new("ai-stop", "Stop")
                     .on_click(cx.listener(|panel, _, _, cx| {
@@ -1772,5 +1796,40 @@ exec sleep 600
             assert_eq!(panel.proposals.len(), 1, "{:?}", panel.status);
             assert_eq!(panel.proposals[0].proposal.edit.new_text, "TEXT");
         });
+    }
+
+    /// A request the policy leaves to the user is shown in the panel and answered there; the
+    /// turn waits for it rather than for ever.
+    #[gpui::test]
+    async fn an_acp_permission_request_waits_in_the_panel_for_the_user(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stub = stub_run(cx, |_, log| {
+            format!(
+                r#"printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ls","kind":"execute","status":"pending"}},"options":[{{"optionId":"go","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Deny","kind":"reject_once"}}]}}}}'
+while IFS= read -r reply || exit 4; do
+    case "$reply" in *'"id":"p1"'*) break ;; esac
+done
+printf '%s\n' "$reply" > '{}/reply'"#,
+                log.display()
+            )
+        })
+        .await;
+        until(cx, "the panel shows the request", |cx| {
+            stub.panel
+                .read(cx)
+                .acp_permission()
+                .is_some_and(|view| view.read(cx).prompt(cx).is_some())
+        })
+        .await;
+        let view = stub
+            .panel
+            .read_with(cx, |panel, _| panel.acp_permission())
+            .expect("prompt");
+        view.update(cx, |view, cx| view.deny(cx));
+        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running).await;
+
+        let reply = std::fs::read_to_string(stub.log.join("reply")).expect("the agent's reply");
+        assert!(reply.contains(r#""optionId":"no""#), "{reply}");
     }
 }
