@@ -318,7 +318,7 @@ sleep 60
     assert!(
         lock(&plugin.shared.killed).is_some(),
         "not stopped with {queued} replies ({} MiB) queued",
-        queued * REPLY >> 20
+        (queued * REPLY) >> 20
     );
     assert!(
         (queued - 1) * REPLY <= 64 << 20,
