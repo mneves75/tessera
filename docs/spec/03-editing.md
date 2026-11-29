@@ -1188,10 +1188,11 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   1 and 3 keep the mark hidden (`INDIC_HIDDEN`, `:3703`); `uriCustomizedSchemes` adds schemes.
   The marks are kept per buffer version and scanned range, so a scroll within the same lines
   scans nothing again. Tessera hardening (audit 0.6.0 ticket 05): only the lines the rows on
-  screen show are scanned, so text folded away is not, where Notepad++ scans the whole range; a
-  line over 64 KiB is scanned only where it is on screen, plus 2 KiB each side, and a long line
-  a fold cuts into only as far as the screen's width from the fold. The marks are made again
-  after a resize too.
+  screen show are scanned, the text between their fold placeholders included and the lines a fold
+  hides left out, where Notepad++ scans the whole range; a line over 64 KiB is scanned only where
+  it is on screen, each piece between placeholders within the screen's width of the edge or
+  placeholder it starts or ends at, plus 2 KiB each side, so a fold inside such a line is never
+  scanned between its two ends. The marks are made again after a resize too.
 - A plain double click on a link (`SCN_DOUBLECLICK` with no modifier,
   `NppNotification.cpp:376-430`, the range's both ends included) puts the caret where the click
   was and opens the link with the system (`cx.open_url`, Notepad++'s `ShellExecute`), subject to
@@ -1697,7 +1698,8 @@ lights occurrences. Tests: `smart_highlight::tests` in both crates.
 Like Notepad++, Tessera searches only the lines on screen: those of the first visible display
 row and of the `min(rows on screen, 400)` rows after it (`MAXLINEHIGHLIGHT`,
 `highlightViewWithWord`, `:21`, `:29-97`); each display row maps to its document line
-(`SCI_DOCLINEFROMVISIBLE`, `:74`), so lines folded away are not searched. After a scroll
+(`SCI_DOCLINEFROMVISIBLE`, `:74`), so lines folded away are not searched; where folds join lines
+on one display row, Tessera searches the lines whose text shows between the placeholders. After a scroll
 (`SC_UPDATE_V_SCROLL`, `NppNotification.cpp:435-486`) it searches the newly visible lines again
 for the word it last painted in that view. Tessera searches again after a window resize too.
 

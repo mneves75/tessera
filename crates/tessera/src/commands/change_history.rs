@@ -6,7 +6,7 @@
 //! last ran (`edits_since`).
 
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use editor::{Editor, EditorEvent};
 use gpui::{Entity, EntityId, Global, Window};
@@ -45,6 +45,19 @@ struct PaintedMargin {
     snapshot: BufferSnapshot,
     origin: Option<BufferSnapshot>,
     rows: Option<Vec<RangeInclusive<u32>>>,
+    /// The document's edited rows at `snapshot`, `origin` and the save it was taken at; `None`
+    /// while the margin is off.
+    history: Option<History>,
+}
+
+/// The rows of the whole document changed since the origin: modified ones changed since the
+/// last save too, saved ones not, each list sorted and disjoint.
+struct History {
+    modified: Vec<Range<u32>>,
+    saved: Vec<Range<u32>>,
+    /// Whether a buffer's last save is still the one this history was taken at (`clock::Global`,
+    /// which Tessera cannot name without depending on `clock`).
+    at_save: Box<dyn Fn(&Buffer) -> bool>,
 }
 
 /// Each document's origin is its text when an editor first shows it, once it is loaded and
@@ -156,23 +169,74 @@ struct Saved;
 
 #[cfg(test)]
 thread_local! {
-    /// The edits [`mark_edits`] has looked at.
-    static EDITS_SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times [`history`] has walked the document's edits.
+    static RECOMPUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Marks the `marks.len()` rows touched by `edits`, whose points count from the first row.
-fn mark_edits(edits: impl Iterator<Item = text::Edit<Point>>, marks: &mut [bool]) {
-    let Some(last) = marks.len().checked_sub(1) else {
-        return;
-    };
+/// The rows `edits` touch, sorted and disjoint.
+fn edited_rows(edits: impl Iterator<Item = text::Edit<Point>>) -> Vec<Range<u32>> {
+    let mut rows: Vec<Range<u32>> = Vec::new();
     for edit in edits {
-        #[cfg(test)]
-        EDITS_SEEN.with(|seen| seen.set(seen.get() + 1));
-        let lo = edit.new.start.row as usize;
-        let hi = (edit.new.end.row as usize).min(last);
-        if lo <= hi {
-            marks[lo..=hi].fill(true);
+        let (lo, hi) = (edit.new.start.row, edit.new.end.row + 1);
+        match rows.last_mut() {
+            Some(last) if lo <= last.end => last.end = last.end.max(hi),
+            _ => rows.push(lo..hi),
         }
+    }
+    rows
+}
+
+/// `snapshot`'s rows changed since `origin`, split by whether they changed since `buffer`'s
+/// last save. Zed's edit iterators walk the edit tree from its start whatever range they are
+/// given, so this walks every edit; [`paint`] keeps the result until a version changes.
+fn history(snapshot: &BufferSnapshot, origin: Option<&BufferSnapshot>, buffer: &Buffer) -> History {
+    #[cfg(test)]
+    RECOMPUTED.with(|count| count.set(count.get() + 1));
+    let changed = origin.map_or_else(Vec::new, |origin| {
+        edited_rows(snapshot.edits_since::<Point>(origin.version()))
+    });
+    let since_save = edited_rows(snapshot.edits_since::<Point>(buffer.saved_version()));
+    let (mut modified, mut saved) = (Vec::new(), Vec::new());
+    let mut next = 0;
+    for rows in changed {
+        let mut at = rows.start;
+        while since_save.get(next).is_some_and(|edit| edit.end <= at) {
+            next += 1;
+        }
+        while at < rows.end {
+            match since_save.get(next) {
+                Some(edit) if edit.start < rows.end => {
+                    if edit.start > at {
+                        saved.push(at..edit.start);
+                    }
+                    let end = edit.end.min(rows.end);
+                    modified.push(edit.start.max(at)..end);
+                    at = end;
+                    if edit.end <= rows.end {
+                        next += 1;
+                    }
+                }
+                _ => {
+                    saved.push(at..rows.end);
+                    at = rows.end;
+                }
+            }
+        }
+    }
+    let at_save = buffer.saved_version().clone();
+    History {
+        modified,
+        saved,
+        at_save: Box::new(move |buffer| *buffer.saved_version() == at_save),
+    }
+}
+
+/// The parts of `ranges`, sorted and disjoint, on `rows`, added to `out`.
+fn on_rows(ranges: &[Range<u32>], rows: &RangeInclusive<u32>, out: &mut Vec<Range<u32>>) {
+    let (first, end) = (*rows.start(), rows.end() + 1);
+    let from = ranges.partition_point(|range| range.end <= first);
+    for range in ranges[from..].iter().take_while(|range| range.start < end) {
+        out.push(range.start.max(first)..range.end.min(end));
     }
 }
 
@@ -215,58 +279,39 @@ fn paint(editor: &mut Editor, buffer: &Entity<Buffer>, cx: &mut gpui::Context<Ed
                 snapshot,
                 origin,
                 rows: None,
+                history: None,
             },
         );
         return;
     }
     let visible = crate::highlight::rows_on_screen(editor, u32::MAX, cx);
-    let unchanged = cx
+    let last = cx
         .try_global::<PaintedMargins>()
-        .and_then(|painted| painted.0.get(&editor_id))
-        .is_some_and(|last| {
-            last.buffer == buffer.entity_id()
-                && last.snapshot.version() == snapshot.version()
-                && last.origin.as_ref().map(BufferSnapshot::version)
-                    == origin.as_ref().map(BufferSnapshot::version)
-                && last.rows.as_ref() == Some(&visible)
-        });
-    if unchanged {
+        .and_then(|painted| painted.0.get(&editor_id));
+    let same_text = last.is_some_and(|last| {
+        last.buffer == buffer.entity_id()
+            && last.snapshot.version() == snapshot.version()
+            && last.origin.as_ref().map(BufferSnapshot::version)
+                == origin.as_ref().map(BufferSnapshot::version)
+            && last
+                .history
+                .as_ref()
+                .is_some_and(|history| (history.at_save)(buffer.read(cx)))
+    });
+    if same_text && last.is_some_and(|last| last.rows.as_ref() == Some(&visible)) {
         return;
     }
-    // Only the edits inside the rows shown are walked (`edits_since_in_range`, its points
-    // counted from each run's first row).
-    let saved_version = buffer.read(cx).saved_version().clone();
+    // A scroll reuses the document's edited rows; only an edit, a save or a new origin walks
+    // the edits again.
+    let kept = same_text
+        .then(|| cx.global_mut::<PaintedMargins>().0.remove(&editor_id))
+        .flatten()
+        .and_then(|last| last.history);
+    let history = kept.unwrap_or_else(|| history(&snapshot, origin.as_ref(), buffer.read(cx)));
     let (mut modified, mut saved) = (Vec::new(), Vec::new());
     for run in &visible {
-        let (first, last) = (*run.start(), *run.end());
-        let range = snapshot.anchor_before(Point::new(first, 0))
-            ..snapshot.anchor_after(Point::new(last, snapshot.line_len(last)));
-        let len = (last - first + 1) as usize;
-        let mut changed = vec![false; len];
-        if let Some(origin) = &origin {
-            mark_edits(
-                snapshot.edits_since_in_range::<Point>(origin.version(), range.clone()),
-                &mut changed,
-            );
-        }
-        let mut since_save = vec![false; len];
-        mark_edits(
-            snapshot.edits_since_in_range::<Point>(&saved_version, range),
-            &mut since_save,
-        );
-        for (idx, since) in since_save
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| changed[*idx])
-        {
-            let row = first + idx as u32;
-            let ranges: &mut Vec<std::ops::Range<u32>> =
-                if *since { &mut modified } else { &mut saved };
-            match ranges.last_mut() {
-                Some(last) if last.end == row => last.end = row + 1,
-                _ => ranges.push(row..row + 1),
-            }
-        }
+        on_rows(&history.modified, run, &mut modified);
+        on_rows(&history.saved, run, &mut saved);
     }
     let multi = editor.buffer().read(cx).snapshot(cx);
     let anchors = |ranges: Vec<std::ops::Range<u32>>| -> Vec<std::ops::Range<editor::Anchor>> {
@@ -289,6 +334,7 @@ fn paint(editor: &mut Editor, buffer: &Entity<Buffer>, cx: &mut gpui::Context<Ed
             snapshot,
             origin,
             rows: Some(visible),
+            history: Some(history),
         },
     );
 }
@@ -523,10 +569,10 @@ mod tests {
         assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), "l0\n*l1");
     }
 
-    /// Scrolling to rows no edit touched walks none of the document's 500 edits: the margin reads
-    /// only the edits inside the rows shown.
+    /// A scroll walks none of the document's 500 edits: the margin keeps the document's edited
+    /// rows until the text, the origin or the save changes, and an edit walks them once.
     #[gpui::test]
-    async fn scrolling_untouched_rows_walks_no_edits(cx: &mut TestAppContext) {
+    async fn scrolling_recomputes_no_edit_history(cx: &mut TestAppContext) {
         let text: String = (0..3_000).map(|i| format!("l{i}\n")).collect();
         let (window, _workspace, editor, _folder) =
             crate::find::tests::open(text.as_bytes(), cx).await;
@@ -540,8 +586,13 @@ mod tests {
             buffer.edit(edits, None, cx);
         });
         cx.run_until_parked();
+        let recomputed = |cx: &mut TestAppContext, change: &dyn Fn(&mut TestAppContext)| {
+            super::RECOMPUTED.with(|count| count.set(0));
+            change(cx);
+            cx.run_until_parked();
+            super::RECOMPUTED.with(std::cell::Cell::get)
+        };
         let scroll = |to: f64, cx: &mut TestAppContext| {
-            super::EDITS_SEEN.with(|seen| seen.set(0));
             window
                 .update(cx, |_, window, cx| {
                     editor.update(cx, |editor, cx| {
@@ -549,25 +600,30 @@ mod tests {
                     });
                 })
                 .expect("window");
-            cx.run_until_parked();
-            super::EDITS_SEEN.with(std::cell::Cell::get)
         };
         assert_eq!(
-            scroll(2_000., cx),
+            recomputed(cx, &|cx| scroll(2_000., cx)),
             0,
-            "no edit is walked over untouched rows"
+            "a scroll walks no edit"
         );
         assert_eq!(margin(cx, &editor), (vec![], vec![]));
-        let seen = scroll(0., cx);
+        assert_eq!(
+            recomputed(cx, &|cx| scroll(0., cx)),
+            0,
+            "nor does a scroll back"
+        );
         let (modified, _) = margin(cx, &editor);
         assert!(
-            modified.contains(&0) && modified.contains(&2),
+            modified.contains(&0) && modified.contains(&2) && !modified.contains(&1),
             "{modified:?}"
         );
-        assert!(
-            seen > 0 && seen <= 2 * 150,
-            "only the edits on screen: {seen}"
-        );
+        let edit = |cx: &mut TestAppContext| {
+            buffer.update(cx, |buffer, cx| {
+                buffer.edit([(Point::new(1, 0)..Point::new(1, 0), "*")], None, cx);
+            });
+        };
+        assert_eq!(recomputed(cx, &edit), 1, "an edit walks the edits once");
+        assert!(margin(cx, &editor).0.contains(&1));
     }
 
     /// Scintilla `MarginView.cxx:280-308`: the change-history margin computes and paints only the

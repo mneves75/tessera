@@ -3,11 +3,11 @@
 //! the caret and the folder to list are `npp_core::path_completion`'s; this module reads that
 //! folder's listing, nothing else, and shows it in Zed's completion menu.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -25,6 +25,13 @@ const MAX_READ_ENTRIES: usize = 4_096;
 
 /// Maximum time spent resolving and listing the folder off the UI thread.
 const LISTING_LIMIT: Duration = Duration::from_millis(250);
+
+/// How long a lookup's thread counts as running: one still in a file-system call after this is
+/// stuck (an unresponsive mount), and the next request starts a lookup of its own.
+const STUCK_AFTER: Duration = Duration::from_secs(2);
+
+/// The most lookup threads alive at once, stuck ones included; past it a request lists nothing.
+const MAX_THREADS: usize = 4;
 
 /// The `IDM_*` names this module performs that act only on the editor and its open documents
 /// (ADR 0021; `tessera-cli run` performs them).
@@ -69,27 +76,41 @@ fn kind(path: &str) -> Option<Kind> {
 
 #[cfg(test)]
 thread_local! {
-    /// The limit the tests run under: wide, so a loaded machine does not time out a listing,
-    /// except where a test sets [`LISTING_LIMIT`] to exercise it.
-    static TEST_LISTING_LIMIT: std::cell::Cell<Duration> =
-        const { std::cell::Cell::new(Duration::from_secs(60)) };
+    /// The limits the tests run under, the request's wait and the thread's deadline apart: wide,
+    /// so a loaded machine does not time out a listing, except where a test sets one.
+    static TEST_LISTING_LIMIT: Cell<Duration> = const { Cell::new(Duration::from_secs(60)) };
+    static TEST_THREAD_LIMIT: Cell<Duration> = const { Cell::new(Duration::from_secs(60)) };
 }
 
-/// [`LISTING_LIMIT`], or in the tests the limit they set.
+/// How long a request waits for its listing: [`LISTING_LIMIT`], or in the tests their limit.
 fn listing_limit() -> Duration {
     #[cfg(test)]
-    let limit = TEST_LISTING_LIMIT.with(std::cell::Cell::get);
+    let limit = TEST_LISTING_LIMIT.with(Cell::get);
     #[cfg(not(test))]
     let limit = LISTING_LIMIT;
     limit
 }
 
-/// The app's Path Completion lookups. At most one runs at a time, on a thread of its own, so a
-/// folder that stalls holds that thread and never the shared executor; a request while it runs
-/// lists nothing. Only each editor's latest request shows its listing.
+/// How long a lookup's thread lists before it gives up: [`LISTING_LIMIT`], or in the tests
+/// their limit.
+fn thread_limit() -> Duration {
+    #[cfg(test)]
+    let limit = TEST_THREAD_LIMIT.with(Cell::get);
+    #[cfg(not(test))]
+    let limit = LISTING_LIMIT;
+    limit
+}
+
+/// The app's Path Completion lookups. Each runs on a thread of its own, so a folder that stalls
+/// holds that thread and never the shared executor. One runs at a time: a request while the
+/// newest runs lists nothing, until it has run [`STUCK_AFTER`], and at most [`MAX_THREADS`]
+/// threads live, stuck ones included. Only each editor's latest request shows its listing.
 #[derive(Default)]
 struct Lookups {
-    running: Arc<AtomicBool>,
+    /// The lookup threads alive.
+    threads: Arc<AtomicUsize>,
+    /// When the newest lookup started, on the executor's clock, and whether its thread ended.
+    newest: Option<(Instant, Arc<AtomicBool>)>,
     latest: HashMap<EntityId, u64>,
     next: u64,
     #[cfg(test)]
@@ -98,37 +119,86 @@ struct Lookups {
 
 impl Global for Lookups {}
 
-/// Clears the running flag when the lookup's thread ends, a panic included.
-struct Running(Arc<AtomicBool>);
+/// Counts the lookup's thread out of [`Lookups`] when it ends, a panic included.
+struct Running {
+    threads: Arc<AtomicUsize>,
+    ended: Arc<AtomicBool>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.ended.store(true, Ordering::Release);
+        self.threads.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-/// What the tests see of the lookup threads, and a gate that holds them before the file system.
+/// Zed's id of the completion menu `editor` shows, if one shows.
+fn menu_shown(editor: &Editor) -> Option<usize> {
+    if !editor.has_visible_completions_menu() {
+        return None;
+    }
+    match editor.context_menu().borrow().as_ref() {
+        Some(editor::code_context_menus::CodeContextMenu::Completions(menu)) => Some(menu.id),
+        _ => None,
+    }
+}
+
+/// What the tests see of the lookup threads and requests, and the gate that holds the lookups
+/// started while it is closed before the file system.
 #[cfg(test)]
 #[derive(Clone, Default)]
 struct Probe {
-    spawned: Arc<std::sync::atomic::AtomicUsize>,
-    started: Arc<std::sync::atomic::AtomicUsize>,
-    held: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    spawned: Arc<AtomicUsize>,
+    started: Arc<AtomicUsize>,
+    /// Requests whose wait for a listing is over, answered or not.
+    settled: Arc<AtomicUsize>,
+    gate: Arc<std::sync::Mutex<Option<Arc<Gate>>>>,
     ended: Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
 }
+
+/// Whether a gate is closed, and its wake-up.
+#[cfg(test)]
+type Gate = (std::sync::Mutex<bool>, std::sync::Condvar);
 
 #[cfg(test)]
 impl Probe {
     const WAIT: Duration = Duration::from_secs(30);
 
+    /// Closes a new gate for the lookups started from now on, or opens the closed one.
     fn hold(&self, held: bool) {
-        let (lock, wake) = &*self.held;
-        *lock.lock().expect("gate") = held;
+        let mut gate = self.gate.lock().expect("gate");
+        if held {
+            *gate = Some(Arc::new((
+                std::sync::Mutex::new(true),
+                std::sync::Condvar::new(),
+            )));
+        } else if let Some(gate) = gate.take() {
+            Self::open(&gate);
+        }
+    }
+
+    /// Lets the lookups started from now on pass, and keeps the gate of those held, to open.
+    fn keep_held(&self) -> Arc<Gate> {
+        self.gate
+            .lock()
+            .expect("gate")
+            .take()
+            .expect("a closed gate")
+    }
+
+    fn open(gate: &Gate) {
+        let (lock, wake) = gate;
+        *lock.lock().expect("gate") = false;
         wake.notify_all();
     }
 
-    fn wait_released(&self) {
-        let (lock, wake) = &*self.held;
+    /// The gate a lookup started now waits at.
+    fn gate(&self) -> Option<Arc<Gate>> {
+        self.gate.lock().expect("gate").clone()
+    }
+
+    fn wait_released(gate: Option<&Gate>) {
+        let Some((lock, wake)) = gate else { return };
         let (_gate, timeout) = wake
             .wait_timeout_while(lock.lock().expect("gate"), Self::WAIT, |held| *held)
             .expect("gate");
@@ -241,11 +311,21 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> s
     let end = snapshot.anchor_after(caret);
     let raw = raw.to_owned();
     let editor_id = cx.entity_id();
+    let now = cx.background_executor().now();
     let lookups = cx.default_global::<Lookups>();
-    if lookups.running.swap(true, Ordering::AcqRel) {
+    let newest_runs = lookups.newest.as_ref().is_some_and(|(started, ended)| {
+        !ended.load(Ordering::Acquire) && now.saturating_duration_since(*started) < STUCK_AFTER
+    });
+    if newest_runs || lookups.threads.load(Ordering::Acquire) >= MAX_THREADS {
         return super::done();
     }
-    let running = Running(lookups.running.clone());
+    let ended = Arc::new(AtomicBool::new(false));
+    lookups.threads.fetch_add(1, Ordering::AcqRel);
+    let running = Running {
+        threads: lookups.threads.clone(),
+        ended: ended.clone(),
+    };
+    lookups.newest = Some((now, ended));
     lookups.next += 1;
     let request = lookups.next;
     lookups.latest.insert(editor_id, request);
@@ -253,7 +333,9 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> s
     let probe = lookups.probe.clone();
     #[cfg(test)]
     probe.spawned.fetch_add(1, Ordering::SeqCst);
-    let deadline = Instant::now() + listing_limit();
+    #[cfg(test)]
+    let gate = probe.gate();
+    let deadline = Instant::now() + thread_limit();
     let (answer, found) = futures::channel::oneshot::channel();
     let spawned = std::thread::Builder::new()
         .name("Path Completion".into())
@@ -261,7 +343,7 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> s
             #[cfg(test)]
             {
                 probe.started.fetch_add(1, Ordering::SeqCst);
-                probe.wait_released();
+                Probe::wait_released(gate.as_deref());
             }
             answer.send(resolve_listing(&raw, deadline)).ok();
             drop(running);
@@ -271,24 +353,37 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> s
     if spawned.is_err() {
         return super::done();
     }
-    let menu_was_open = editor.has_visible_completions_menu();
+    // Any change to the completion menu shown, an open, a close or another menu, while the
+    // lookup runs.
+    let menu = menu_shown(editor);
+    let menu_changed = Rc::new(Cell::new(false));
+    let changed = menu_changed.clone();
+    let watch = cx.observe_self(move |editor, _| {
+        if menu_shown(editor) != menu {
+            changed.set(true);
+        }
+    });
     let limit = cx.background_executor().timer(listing_limit());
+    #[cfg(test)]
+    let settled = cx.global::<Lookups>().probe.settled.clone();
     cx.spawn_in(window, async move |editor, cx| {
         let found = smol::future::or(async { found.await.ok().flatten() }, async {
             limit.await;
             None
         })
         .await;
+        #[cfg(test)]
+        settled.fetch_add(1, Ordering::SeqCst);
         let Some((prefix, lines, chosen)) = found else {
             return Ok(());
         };
         let _ = editor.update_in(cx, |editor, window, cx| {
-            // The answer belongs to this editor's latest request, with no other menu opened since.
+            // The answer belongs to this editor's latest request, with the menu as it was then.
             let latest = cx
                 .try_global::<Lookups>()
                 .and_then(|lookups| lookups.latest.get(&editor_id).copied());
-            if latest != Some(request) || (!menu_was_open && editor.has_visible_completions_menu())
-            {
+            drop(watch);
+            if latest != Some(request) || menu_changed.get() || menu_shown(editor) != menu {
                 return;
             }
             let Some(current) = editor.buffer().read(cx).as_singleton() else {
@@ -618,8 +713,9 @@ mod tests {
 
     /// The lookup runs on its own thread and the command returns while it is held before the
     /// file system; a second request while it runs starts no other; an answer shows only for its
-    /// editor's latest request with no other menu opened since; a FIFO and a listing past the
-    /// 250 ms limit show nothing.
+    /// editor's latest request with the completion menu unchanged since, not after a menu opened,
+    /// opened and closed, or dismissed and opened again; a FIFO shows nothing, and a request
+    /// stops waiting at the 250 ms limit while its thread is still held.
     #[gpui::test]
     async fn a_lookup_runs_alone_off_the_ui_thread_and_answers_only_its_request(
         cx: &mut gpui::TestAppContext,
@@ -669,6 +765,37 @@ mod tests {
                     .map(|completions| completions.len())
             })
         };
+        // Another completion menu, of one entry, at the caret.
+        let open_other = |cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
+                let at = buffer.read(cx).snapshot().anchor_before(0usize);
+                let other = vec![project::Completion {
+                    replace_range: at..at,
+                    label: language::CodeLabel {
+                        filter_range: 0..5,
+                        text: "other".into(),
+                        runs: Vec::new(),
+                    },
+                    new_text: "other".into(),
+                    documentation: None,
+                    source: project::CompletionSource::Custom,
+                    icon_path: None,
+                    icon_color: None,
+                    match_start: None,
+                    snippet_deduplication_key: None,
+                    insert_text_mode: None,
+                    confirm: None,
+                    group: None,
+                }];
+                editor.set_completion_provider(Some(std::rc::Rc::new(super::PathCompletions {
+                    pending: std::cell::RefCell::new(Some(other)),
+                    fallback: None,
+                })));
+                editor.show_completions(&editor::actions::ShowCompletions, window, cx);
+            });
+            cx.run_until_parked();
+        };
         let listed = format!("open {}/", root.display());
 
         // 1. Held before the file system: the command has returned, and nothing shows until the
@@ -697,43 +824,48 @@ mod tests {
         settle(cx);
         assert_eq!(menu(cx), Some(2), "the latest request answers");
 
-        // 3. An answer is not shown over a menu opened after its request.
+        // 3. An answer is not shown over a menu opened after its request, nor after one opened
+        //    and closed, nor over one dismissed and opened again at the same caret.
         dismiss(cx);
         probe.hold(true);
         request(&listed, cx);
         probe.wait_started(4);
-        editor.update_in(cx, |editor, window, cx| {
-            let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
-            let at = buffer.read(cx).snapshot().anchor_before(0usize);
-            let other = vec![project::Completion {
-                replace_range: at..at,
-                label: language::CodeLabel {
-                    filter_range: 0..5,
-                    text: "other".into(),
-                    runs: Vec::new(),
-                },
-                new_text: "other".into(),
-                documentation: None,
-                source: project::CompletionSource::Custom,
-                icon_path: None,
-                icon_color: None,
-                match_start: None,
-                snippet_deduplication_key: None,
-                insert_text_mode: None,
-                confirm: None,
-                group: None,
-            }];
-            editor.set_completion_provider(Some(std::rc::Rc::new(super::PathCompletions {
-                pending: std::cell::RefCell::new(Some(other)),
-                fallback: None,
-            })));
-            editor.show_completions(&editor::actions::ShowCompletions, window, cx);
-        });
-        cx.run_until_parked();
+        open_other(cx);
         assert_eq!(menu(cx), Some(1), "the other menu is open");
         probe.hold(false);
         settle(cx);
         assert_eq!(menu(cx), Some(1), "the late answer leaves the other menu");
+
+        dismiss(cx);
+        probe.hold(true);
+        request(&listed, cx);
+        probe.wait_started(5);
+        open_other(cx);
+        dismiss(cx);
+        probe.hold(false);
+        settle(cx);
+        assert_eq!(
+            menu(cx),
+            None,
+            "a menu opened and closed meanwhile drops the answer"
+        );
+
+        request(&listed, cx);
+        settle(cx);
+        open_other(cx);
+        probe.hold(true);
+        again(cx);
+        probe.wait_started(7);
+        dismiss(cx);
+        open_other(cx);
+        assert_eq!(menu(cx), Some(1), "the other menu is open again");
+        probe.hold(false);
+        settle(cx);
+        assert_eq!(
+            menu(cx),
+            Some(1),
+            "a menu opened again meanwhile keeps the answer out"
+        );
 
         // 4. A FIFO's stat and listing run on the lookup's thread, and no menu opens.
         dismiss(cx);
@@ -741,17 +873,99 @@ mod tests {
         settle(cx);
         assert_eq!(menu(cx), None);
 
-        // 5. A listing held past the 250 ms limit shows nothing.
+        // 5. The request stops waiting at the 250 ms limit while its thread is still held, with
+        //    the thread's own deadline far away; the answer the thread then gives shows nothing.
         super::TEST_LISTING_LIMIT.with(|limit| limit.set(super::LISTING_LIMIT));
         probe.hold(true);
         request(&listed, cx);
-        probe.wait_started(6);
+        probe.wait_started(9);
+        let settled = probe.settled.load(Ordering::SeqCst);
         cx.executor().advance_clock(super::LISTING_LIMIT);
         cx.run_until_parked();
+        assert_eq!(
+            probe.settled.load(Ordering::SeqCst),
+            settled + 1,
+            "the request no longer waits"
+        );
+        assert_eq!(probe.started.load(Ordering::SeqCst), 9);
+        probe.wait_ended(8);
         probe.hold(false);
         settle(cx);
         super::TEST_LISTING_LIMIT.with(|limit| limit.set(std::time::Duration::from_secs(60)));
         assert_eq!(menu(cx), None, "a listing past the limit opens no menu");
+    }
+
+    /// A lookup stuck in the file system (an unresponsive mount) counts as running for 2 s: a
+    /// request then lists another folder on a thread of its own; at most 4 threads live, stuck
+    /// ones included, and past them a request starts none.
+    #[gpui::test]
+    async fn a_stuck_lookup_stops_blocking_path_completion_after_two_seconds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let stuck_folder = tempfile::tempdir().expect("folder");
+        let healthy = tempfile::tempdir().expect("folder");
+        let healthy = healthy.path().canonicalize().expect("canonical");
+        std::fs::write(healthy.join("beta.txt"), b"x").expect("write");
+        let probe = probe(cx);
+        let spawned = || probe.spawned.load(Ordering::SeqCst);
+        let request = |typed: &str, cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.dismiss_menus_and_popups(true, window, cx);
+                editor.set_text(typed.to_owned(), window, cx);
+                editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+            });
+            workspace.update_in(cx, |workspace, window, cx| {
+                crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
+                    .expect("performed")
+                    .detach();
+            });
+        };
+        let menu = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor
+                    .current_completions()
+                    .filter(|_| editor.has_visible_completions_menu())
+                    .map(|completions| completions.len())
+            })
+        };
+        let stuck = format!("open {}/", stuck_folder.path().display());
+        let mut gates = Vec::new();
+        let stick = |cx: &mut VisualTestContext, gates: &mut Vec<_>| {
+            probe.hold(true);
+            request(&stuck, cx);
+            probe.wait_started(spawned());
+            gates.push(probe.keep_held());
+            cx.run_until_parked();
+        };
+
+        stick(cx, &mut gates);
+        request(&format!("open {}/", healthy.display()), cx);
+        assert_eq!(spawned(), 1, "the stuck lookup still runs");
+        cx.executor().advance_clock(super::STUCK_AFTER);
+        request(&format!("open {}/", healthy.display()), cx);
+        assert_eq!(spawned(), 2, "past 2 s, another lookup starts");
+        probe.wait_ended(1);
+        cx.run_until_parked();
+        assert_eq!(menu(cx), Some(1), "the healthy folder is listed");
+
+        for _ in 0..super::MAX_THREADS - 1 {
+            cx.executor().advance_clock(super::STUCK_AFTER);
+            stick(cx, &mut gates);
+        }
+        cx.executor().advance_clock(super::STUCK_AFTER);
+        request(&format!("open {}/", healthy.display()), cx);
+        assert_eq!(
+            spawned(),
+            1 + super::MAX_THREADS,
+            "4 stuck threads start no fifth"
+        );
+        for gate in &gates {
+            super::Probe::open(gate);
+        }
+        probe.wait_ended(1 + super::MAX_THREADS);
+        cx.run_until_parked();
     }
 
     /// The 4,096-entry inspection cap stops a listing whose entries mostly fail, well before the

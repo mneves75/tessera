@@ -228,7 +228,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   each where the edits since moved it, and builds runs again only over the stretches that
   differ, so two distant edits rebuild two stretches (audit 0.6.0 ticket 05). Lexilla reports no
   restyled range, so the read and the comparison stay whole-document: measured optimised on
-  50 MiB of C++, the read takes 37-40 ms and the comparison 1.1-1.5 ms per refresh.
+  50 MiB of C++, the read takes 37-40 ms and the comparison 1.1-1.5 ms per refresh. Zed's display
+  takes the styled ranges only as one whole set (`DisplayMap::set_lexer_wrap_styles`,
+  `vendor/zed/editor/src/display_map.rs:1258`, no ranged update), so each refresh anchors every
+  run again and hands the set over: a residual. Measured in the unoptimised test build on 1.3 MB
+  of C++ (500,000 runs), one edit spent 6.0-6.5 s anchoring and 1.3-2.3 s in the hand-over (four
+  edits); no optimised figure was taken.
   Cost, measured optimised (`million_lines_first_paint_at_the_end`, 1,000,000 lines, 52 MB of
   C++): one bounded step and its paint, 18.7 and 20.1 ms in two runs; an edit at the top and its
   first screen, 2.3-2.9 ms. Unbounded, a far window took 0.9-1.2 s; bounded, it fills in about

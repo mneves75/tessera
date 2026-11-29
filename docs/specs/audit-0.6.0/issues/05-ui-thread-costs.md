@@ -128,6 +128,52 @@ Commands (pinned toolchain 1.98.1, kache bypassed, `CARGO_TARGET_DIR` on the int
 - `cargo clippy -p npp_core -p tessera --all-targets -- -D warnings`: clean.
 - `cargo fmt --all -- --check`: clean.
 
+### Round 3: the Codex review of round 2
+
+Red evidence: sets R1 to R7 (`scratchpad/a05r3/red3.py`), one mutation each (R6reopen also turns
+the step before it into a dismiss), applied, built, the test run alone by exact name, then
+restored; `git diff` hashed the same before and after (d0bb4c9e, before `cargo fmt`).
+
+| Finding | Change | Test | Red (mutation) | Green |
+| --- | --- | --- | --- | --- |
+| P2 change history walks every edit per scroll | `commands/change_history.rs:192` `history` walks the edits since the origin and since the save once and keeps the document's modified and saved rows (`History` :55) in the editor's `PaintedMargin`, kept per text, origin and save (`at_save`, the save version behind a closure as `clock::Global` cannot be named); `paint` :248 reuses it on a scroll or resize (:306) and picks the rows on screen by binary search (`on_rows` :235) | `scrolling_recomputes_no_edit_history` :575 (3,000 lines, 500 edits): two scrolls recompute 0 times, one edit once | R1, never reused: "a scroll walks no edit, left: 1, right: 0" | ok |
+| P2 a stuck mount disables Path Completion | `commands/path_completion.rs:109` `Lookups`: the newest lookup's start (executor clock) and end flag, and the threads alive; a request is refused while the newest has run under `STUCK_AFTER` (2 s, :31) or `MAX_THREADS` (4, :34) live (:319) | `a_stuck_lookup_stops_blocking_path_completion_after_two_seconds` :902: a held lookup, a refused request, 2 s later a listing of another folder; then 4 held threads refuse a fifth | R2, stuck for ever: "past 2 s, another lookup starts, left: 1, right: 2"; R2cap, no cap: "4 stuck threads start no fifth, left: 6, right: 5" | ok |
+| P2 a fold inside a long line | `links.rs:192` each display row's pieces between placeholders (`highlight::visible_segments` :1351), each within the screen's width of where it starts or ends, padded 2 KiB and merged; never the range between the two ends | `a_fold_inside_a_long_line_scans_only_its_shown_ends` :1508 (1 MB line, middle folded): 4,234 bytes scanned, both ends' links marked, the hidden one not | R3, the two ends' span: "scanned 1000084 bytes of a 1 MB line folded to 120" | ok |
+| P2 every run re-anchored on publish | not fixable without `vendor/zed`: the display takes the whole set (`display_map.rs:1258`, `set_lexer_wrap_styles`); the pass is counted (`MixedWork.anchored`, `highlight.rs:1532`) and recorded in STYLE-PAINT-3 | `mixed_font_edit_rebuilds_only_edited_rows` :3831 asserts `anchored` equals the cached runs (2,500 per edit, one publication) | R4, uncounted: "left: Some(0), right: Some(2500)" | residual |
+| P3 rows between placeholders | `highlight.rs:1311` `shown_rows`: a display row whose ends lie on different rows shows the rows of the text between its placeholders (`visible_segments`), or its start row when none shows | `shown_rows_are_the_rows_between_fold_placeholders` :3622 | R5, endpoints: "row 3 shows between two folds, left: [0..=0, 6..=6]"; R5eof, an empty end piece: "row 10 is hidden through the end, left: [8..=8, 10..=10]" | ok |
+| P3 a menu changed during the lookup | `path_completion.rs:136` `menu_shown` (Zed's `CompletionsMenu::id`); a watch on the editor (:361) flags any change while the lookup runs, and the answer needs the same id | lookup test :720, step 3 (:827): a menu opened; opened and closed; dismissed and opened again | R6, round 2's guard: "a menu opened and closed meanwhile drops the answer, left: Some(2), right: None"; R6reopen: "a menu opened again meanwhile keeps the answer out, left: Some(2), right: Some(1)" | ok |
+| P3 the UI timeout tested through the thread's clock | `thread_limit` :96 sets the thread's deadline apart from the request's wait (`listing_limit`); the probe counts requests done waiting (`Probe.settled`) | lookup test step 5 (:876): the thread held with a 60 s deadline, the clock advanced 250 ms, the request has stopped waiting | R7, no UI timer: "the request no longer waits, left: 8, right: 9" | ok |
+
+Item 4 measure (unoptimised test build; an optimised one would take a cold thin-LTO build, not
+run): 1,300,000 bytes of C++ with one style's size changed, 500,000 runs; per one-token edit,
+anchoring 6.0-6.5 s and `set_lexer_wrap_styles` 1.3-2.3 s (four edits; a temporary test, since
+removed).
+
+Complexity (`cccc --no-cache --min 0`, with closures): `history` 16, `shown_rows` 10,
+`visible_segments` 6, `links::mark` 70, `path_completion::show` 14, `change_history::paint` 8,
+`edited_rows` 3, `on_rows` 1, `menu_shown` 2.
+
+Residuals after round 3:
+
+- Every mixed-font refresh anchors every run again and hands Zed the whole set (measured above);
+  a ranged update needs a `vendor/zed` change.
+- The mixed-font refresh still reads and compares every style byte (round 2's measure).
+- `highlight.rs` `painted_range` spans the rows a fold hides (lexer paint was not in the finding).
+- An edit, a save or Clear Change History walks every edit since the origin and the save, once
+  per editor showing the document.
+- A dock or panel resize without a window resize waits for the next notify.
+- A refused path request shows nothing; a lookup thread stuck in the file system lives until the
+  call returns (at most 4).
+- `Lookups.latest` keeps one entry per editor ever used.
+
+Commands (pinned toolchain 1.98.1, kache bypassed, `CARGO_TARGET_DIR` on the internal disk):
+
+- `cargo test -p tessera -- highlight links smart_highlight change_history edge marks print path_completion`:
+  112 passed, 0 failed, 1 ignored, and 1 passed in the second binary.
+- `cargo test -p npp_core`: 637 passed, 0 failed (25 binaries).
+- `cargo clippy -p npp_core -p tessera --all-targets -- -D warnings`: clean.
+- `cargo fmt --all -- --check`: clean.
+
 Perf passes to move in `tools/perf/lag.py`: large-type covers the mixed-font highlight refresh and
 link marking per edit; large-scroll covers smart highlight, edge, change history and link marking
 per scroll.

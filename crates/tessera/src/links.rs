@@ -179,57 +179,66 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
                 continue;
             }
             flush_normal(&mut normal_span, &mut scan_ranges);
-            let mut vis_start = usize::MAX;
-            let mut vis_end = 0usize;
+            // The pieces of this row each display row shows between its fold placeholders, each
+            // within one window of the screen edge or placeholder it starts at, or of the edge it
+            // ends at: never the folded bytes between two pieces.
+            let mut pieces: Vec<(usize, usize)> = Vec::new();
             for drow in first_drow..=last_vis_drow {
                 let at = |col| {
                     let point = DisplayPoint::new(DisplayRow(drow), col);
                     display.clip_point(point, Bias::Left).to_point(&display)
                 };
                 let (p0, p1) = (at(left_col), at(right_col));
-                // A fold can join this row to another on one display row: the part of the row on
-                // screen then ends or starts at the fold, within one window of the edge it shares.
-                let (s, e) = match (p0.row == row, p1.row == row) {
-                    (true, true) => (buffer.point_to_offset(p0).0, buffer.point_to_offset(p1).0),
-                    (true, false) => {
-                        let s = buffer.point_to_offset(p0).0;
-                        (s, line_end.min(s + window_bytes))
+                for segment in crate::highlight::visible_segments(&display, p0..p1) {
+                    if segment.start.row != row {
+                        continue;
                     }
-                    (false, true) => {
-                        let e = buffer.point_to_offset(p1).0;
-                        (line_start.max(e.saturating_sub(window_bytes)), e)
-                    }
-                    (false, false) => continue,
+                    let (s, e) = (
+                        buffer.point_to_offset(segment.start).0,
+                        buffer.point_to_offset(segment.end).0,
+                    );
+                    pieces.push(if segment.end == p1 {
+                        (s.max(e.saturating_sub(window_bytes)), e)
+                    } else {
+                        (s, e.min(s + window_bytes))
+                    });
+                }
+            }
+            if pieces.is_empty() {
+                pieces.push((line_start, line_start));
+            }
+            pieces.sort_unstable();
+            let mut slices: Vec<(usize, usize)> = Vec::new();
+            for (vis_start, vis_end) in pieces {
+                let slice_start = buffer
+                    .clip_offset(
+                        MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
+                        Bias::Left,
+                    )
+                    .0;
+                let slice_end = buffer
+                    .clip_offset(
+                        MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
+                        Bias::Right,
+                    )
+                    .0;
+                match slices.last_mut() {
+                    Some(last) if slice_start <= last.1 => last.1 = last.1.max(slice_end),
+                    _ => slices.push((slice_start, slice_end)),
+                }
+            }
+            for (slice_start, slice_end) in slices {
+                // One character before a mid-line `slice_start` keeps delimiter checks exact.
+                let probe_start = if slice_start > line_start {
+                    buffer
+                        .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
+                        .0
+                } else {
+                    slice_start
                 };
-                vis_start = vis_start.min(s);
-                vis_end = vis_end.max(e);
-            }
-            if vis_start > vis_end {
-                vis_start = line_start;
-                vis_end = line_start;
-            }
-            let slice_start = buffer
-                .clip_offset(
-                    MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
-                    Bias::Left,
-                )
-                .0;
-            let slice_end = buffer
-                .clip_offset(
-                    MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
-                    Bias::Right,
-                )
-                .0;
-            // Include one character before `slice_start` when mid-line so delimiter checks stay exact.
-            let probe_start = if slice_start > line_start {
-                buffer
-                    .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
-                    .0
-            } else {
-                slice_start
-            };
-            if probe_start < slice_end {
-                scan_ranges.push((probe_start..slice_end, slice_start));
+                if probe_start < slice_end {
+                    scan_ranges.push((probe_start..slice_end, slice_start));
+                }
             }
         }
     }
@@ -1490,6 +1499,40 @@ pub(crate) mod tests {
             "scanned {bytes} bytes with the long line folded"
         );
         assert_eq!(underlined(&editor, cx), ["http://shown.example/"]);
+    }
+
+    /// A fold in the middle of a 1 MB line leaves its two ends on one display row: only the text
+    /// shown on each side of the placeholder is scanned, with its 2 KiB pad outward (the fold side's
+    /// pad reaches into the folded text), never the folded megabyte between them.
+    #[gpui::test]
+    async fn a_fold_inside_a_long_line_scans_only_its_shown_ends(cx: &mut TestAppContext) {
+        let filler = "x".repeat(500_000);
+        let long = format!(
+            "http://start.example/ {filler} http://hidden.example/ {filler} https://end.example/"
+        );
+        let len = long.len() as u32;
+        let mut opened = line_document(&long, "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCANNED_BYTES.with(|b| b.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                // 60 bytes each side of the placeholder: the row's 121 columns all show.
+                let hidden = text::Point::new(0, 60)..text::Point::new(0, len - 60);
+                editor.fold_ranges(vec![hidden], false, window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.5), window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let bytes = super::SCANNED_BYTES.with(|b| b.get());
+        assert!(
+            bytes <= 2 * (60 + super::LONG_LINE_PAD) + 64,
+            "scanned {bytes} bytes of a 1 MB line folded to 120"
+        );
+        assert_eq!(
+            underlined(&editor, cx),
+            ["http://start.example/", "https://end.example/"]
+        );
     }
 
     /// Scrolling inside the same visible lines hits the mark cache without rescanning, and a line

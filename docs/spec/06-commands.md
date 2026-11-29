@@ -800,10 +800,14 @@ Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
 - It reads one directory listing and the kind of the typed path; nothing reaches the network.
   Both run on one thread of their own, one lookup at a time, inspecting at most 4,096 entries,
   and the menu opens when they return within 250 ms, on the same text and caret, for the latest
-  request and with no other menu opened meanwhile; otherwise nothing opens, so a FIFO or an
-  automounted path never holds the window (ADR 0021). A request while a lookup is still running
-  opens nothing and starts nothing. Tests
+  request and with the completion menu as it was at the request (Zed's menu id; one opened,
+  closed, or dismissed and opened again meanwhile keeps the answer out); otherwise nothing opens,
+  so a FIFO or an automounted path never holds the window (ADR 0021). A request while a lookup
+  has run under 2 s opens nothing and starts nothing; a lookup still in the file system after 2 s
+  (an unresponsive mount) no longer blocks the next one, and at most 4 lookup threads live, stuck
+  ones included, past which a request starts nothing. Tests
   `a_lookup_runs_alone_off_the_ui_thread_and_answers_only_its_request`,
+  `a_stuck_lookup_stops_blocking_path_completion_after_two_seconds`,
   `the_inspection_cap_stops_a_listing_of_failed_entries`.
 - Departures: entries are sorted without case, since APFS lists them in no order. Characters typed
   after the menu opens filter it as Zed's menu does, where Scintilla moves the selection. A listing over 2000 entries

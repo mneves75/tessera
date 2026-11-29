@@ -14,7 +14,7 @@ use std::{
 };
 
 use editor::{
-    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset,
+    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, ToPoint as _,
     display_map::{DisplayRow, DisplaySnapshot},
 };
 use gpui::{
@@ -34,7 +34,7 @@ use npp_core::{
     view_style::{Highlight, STYLE_DEFAULT, ViewStyles},
 };
 use project::buffer_store::{BufferStore, BufferStoreEvent};
-use text::{Bias, BufferSnapshot};
+use text::{Bias, BufferSnapshot, Point};
 use ui::{Label, LabelCommon as _, LabelSize};
 use workspace::{StatusItemView, Workspace, item::ItemHandle};
 
@@ -239,17 +239,20 @@ thread_local! {
         styles_read: 0,
         rebuilt: 0,
         copied: 0,
+        anchored: 0,
     }) };
 }
 
 /// What the mixed-font refreshes since the last reset did: style bytes read from the lexer and
-/// compared, bytes whose runs were built again, and runs copied rather than moved.
+/// compared, bytes whose runs were built again, runs copied rather than moved, and runs anchored
+/// for the display's wrap metrics.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 struct MixedWork {
     styles_read: usize,
     rebuilt: usize,
     copied: usize,
+    anchored: usize,
 }
 
 #[cfg(test)]
@@ -1302,33 +1305,73 @@ fn painted_range(editor: &mut Editor, cx: &mut Context<Editor>) -> Range<usize> 
 }
 
 /// The buffer rows on display rows `top..=top + span` of `display`, as runs of consecutive rows:
-/// each display row shows the buffer rows it starts and ends on, so the rows a fold hides add
-/// nothing (Scintilla paints only visible lines, `scintilla/src/EditView.cxx:2567-2571`).
+/// the rows of the text each display row shows between its fold placeholders, or the row it
+/// starts on when it shows none, so the rows a fold hides add nothing (Scintilla paints only
+/// visible lines, `scintilla/src/EditView.cxx:2567-2571`).
 pub(crate) fn shown_rows(
     display: &DisplaySnapshot,
     top: u32,
     span: u32,
 ) -> Vec<RangeInclusive<u32>> {
+    fn add(runs: &mut Vec<RangeInclusive<u32>>, row: u32) {
+        match runs.last_mut() {
+            Some(run) if row <= run.end().saturating_add(1) => {
+                *run = *run.start()..=row.max(*run.end());
+            }
+            _ => runs.push(row..=row),
+        }
+    }
     let last = display.max_point().row().0;
     let top = top.min(last);
     let bottom = top.saturating_add(span).min(last);
     let mut runs: Vec<RangeInclusive<u32>> = Vec::new();
     for row in top..=bottom {
         let row = DisplayRow(row);
-        let start = DisplayPoint::new(row, 0).to_point(display).row;
-        let end = DisplayPoint::new(row, display.line_len(row))
-            .to_point(display)
-            .row;
-        for buffer_row in [start, end] {
-            match runs.last_mut() {
-                Some(run) if buffer_row <= run.end().saturating_add(1) => {
-                    *run = *run.start()..=buffer_row.max(*run.end());
-                }
-                _ => runs.push(buffer_row..=buffer_row),
+        let start = DisplayPoint::new(row, 0).to_point(display);
+        let end = DisplayPoint::new(row, display.line_len(row)).to_point(display);
+        if start.row == end.row {
+            add(&mut runs, start.row);
+            continue;
+        }
+        let segments = visible_segments(display, start..end);
+        if segments.is_empty() {
+            add(&mut runs, start.row);
+        }
+        for segment in segments {
+            for buffer_row in segment.start.row..=segment.end.row {
+                add(&mut runs, buffer_row);
             }
         }
     }
     runs
+}
+
+/// The text of `range`, in `display`'s buffer points, that no fold hides: `range` less every
+/// fold over it, empty pieces dropped.
+pub(crate) fn visible_segments(
+    display: &DisplaySnapshot,
+    range: Range<Point>,
+) -> Vec<Range<Point>> {
+    let buffer = display.buffer_snapshot();
+    let mut segments = Vec::new();
+    let mut at = range.start;
+    for fold in display.folds_in_range(range.clone()) {
+        let (start, end) = (
+            fold.range.start.to_point(buffer),
+            fold.range.end.to_point(buffer),
+        );
+        if start > at {
+            segments.push(at..start.min(range.end));
+        }
+        at = at.max(end);
+        if at >= range.end {
+            break;
+        }
+    }
+    if at < range.end {
+        segments.push(at..range.end);
+    }
+    segments
 }
 
 /// [`shown_rows`] for `editor`'s screen: its top display row through its last, partly shown one,
@@ -1482,10 +1525,16 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(metrics) = metrics {
         let styles = match metrics {
             MetricsUpdate::Clear => None,
-            MetricsUpdate::Replace(runs) => Some(editor::display_map::LexerStyles {
-                ranges: anchored_styles(&runs, &multi, cx).into_values().collect(),
-                configured_fonts: mixed_lexer_fonts(id, cx),
-            }),
+            // Zed's display takes the whole set of styled ranges at once
+            // (`DisplayMap::set_lexer_wrap_styles`), so every run is anchored again.
+            MetricsUpdate::Replace(runs) => {
+                #[cfg(test)]
+                count_mixed(|work| work.anchored += runs.len());
+                Some(editor::display_map::LexerStyles {
+                    ranges: anchored_styles(&runs, &multi, cx).into_values().collect(),
+                    configured_fonts: mixed_lexer_fonts(id, cx),
+                })
+            }
         };
         editor.set_lexer_wrap_styles(styles, cx);
     }
@@ -3566,6 +3615,45 @@ pub(crate) mod tests {
         assert_eq!(runs, whole(LangType::Cpp, &text, start..end));
     }
 
+    /// Ticket 05: a display row shows the buffer rows of the text between its fold placeholders,
+    /// a middle row left visible by two folds included, and not a last row a fold hides through
+    /// the end of the document.
+    #[gpui::test]
+    async fn shown_rows_are_the_rows_between_fold_placeholders(cx: &mut TestAppContext) {
+        let text = (0..11)
+            .map(|row| format!("row{row} text here"))
+            .collect::<Vec<_>>();
+        let text = text.join("\n");
+        let (_folder, path) = file("rows.txt", &text);
+        let (window, _workspace, editor) = window_with(path, cx).await;
+        let last = text::Point::new(10, "row10 text here".len() as u32);
+        let shown = window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.fold_ranges(
+                        vec![
+                            text::Point::new(0, 2)..text::Point::new(3, 2),
+                            text::Point::new(3, 5)..text::Point::new(6, 2),
+                            text::Point::new(8, 4)..last,
+                        ],
+                        false,
+                        window,
+                        cx,
+                    );
+                    let display = editor.display_snapshot(cx);
+                    assert_eq!(display.max_point().row().0, 2, "three display rows");
+                    (shown_rows(&display, 0, 0), shown_rows(&display, 2, 0))
+                })
+            })
+            .expect("window");
+        assert_eq!(
+            shown.0,
+            vec![0..=0, 3..=3, 6..=6],
+            "row 3 shows between two folds"
+        );
+        assert_eq!(shown.1, vec![8..=8], "row 10 is hidden through the end");
+    }
+
     /// STYLE-PAINT-3 with folds: folding rows below the top brings later rows into view without a
     /// scroll, and they are painted.
     #[gpui::test]
@@ -3832,6 +3920,17 @@ pub(crate) mod tests {
             assert!(
                 work.styles_read >= len,
                 "each refresh reads every style byte: {work:?}"
+            );
+            let runs = cx.update(|cx| {
+                let mirror = cx.global::<Highlighter>().mirrors.get(&buffer.entity_id());
+                mirror
+                    .and_then(|mirror| mirror.mixed.as_ref())
+                    .map(|cache| cache.runs.len())
+            });
+            assert_eq!(
+                Some(work.anchored),
+                runs,
+                "publication anchors every run again (Zed takes the whole set): {work:?}"
             );
             compare(cx);
         }
