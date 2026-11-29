@@ -45,9 +45,9 @@ pub struct Input {
 
 impl Input {
     pub(crate) fn new(input: &serde_json::Value) -> Self {
-        let raw = input_text(input);
+        let (raw, bare) = input_text(input);
         Self {
-            text: escaped(&raw).into(),
+            text: escaped(&raw, bare).into(),
             lines: raw.split('\n').count(),
             chars: raw.chars().count(),
         }
@@ -80,27 +80,33 @@ fn is_hidden_char(c: char) -> bool {
             | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}')
 }
 
-/// The bare `command` string when that is the whole input, else the input as JSON.
-fn input_text(input: &serde_json::Value) -> String {
+/// The bare `command` string when that is the whole input, else the input as JSON; `true`
+/// for the bare command.
+fn input_text(input: &serde_json::Value) -> (String, bool) {
     match input
         .as_object()
         .map(|object| (object.len(), object.get("command")))
     {
-        Some((1, Some(serde_json::Value::String(command)))) => command.clone(),
-        _ => input.to_string(),
+        Some((1, Some(serde_json::Value::String(command)))) => (command.clone(), true),
+        _ => (input.to_string(), false),
     }
 }
 
-/// `text` with a line break shown as `⏎`, a tab as `\t`, a carriage return as `\r` and any
-/// other hidden character as `\u{..}`, all on one run that wraps.
-fn escaped(text: &str) -> String {
+/// `text` on one run that wraps, each mark standing for one character of the input: a line
+/// break as `⏎`, a tab as `\t`, a carriage return as `\r`, and a typed `⏎` or any other
+/// hidden character as `\u{..}`. A bare command's backslash is `\\`, so a typed `\t` is not
+/// a tab; JSON already escapes its backslashes, quotes and line breaks.
+fn escaped(text: &str, bare: bool) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
+            '\\' if bare => shown.push_str("\\\\"),
             '\n' => shown.push('⏎'),
             '\t' => shown.push_str("\\t"),
             '\r' => shown.push_str("\\r"),
-            c if is_hidden_char(c) => shown.push_str(&format!("\\u{{{:04X}}}", c as u32)),
+            c if c == '⏎' || is_hidden_char(c) => {
+                shown.push_str(&format!("\\u{{{:04X}}}", c as u32))
+            }
             c => shown.push(c),
         }
     }
@@ -109,7 +115,8 @@ fn escaped(text: &str) -> String {
 
 /// The input as the prompt shows it, whole: see [`escaped`].
 pub(crate) fn command_text(input: &serde_json::Value) -> String {
-    escaped(&input_text(input))
+    let (raw, bare) = input_text(input);
+    escaped(&raw, bare)
 }
 
 /// The paths a prompt lists, outside ones first so a long list cannot push them out of
@@ -125,15 +132,21 @@ pub(crate) fn shown_locations(
 
 pub struct PermissionView {
     run: Entity<AgentRun>,
-    /// The input area's scroll, and the request it was last drawn for.
+    /// The input area's scroll.
     scroll: ScrollHandle,
-    drawn: Option<PermissionRequestId>,
-    _observe: Subscription,
+    /// The prompt as last drawn. "Permitir uma vez" answers only for what is drawn.
+    drawn: Option<Prompt>,
+    _observe: [Subscription; 2],
 }
 
 impl PermissionView {
     pub fn new(run: Entity<AgentRun>, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&run, |_, _, cx| cx.notify());
+        // The run holds which requests wait; the thread, what their calls are now.
+        let thread = run.read(cx).thread().clone();
+        let observe = [
+            cx.observe(&run, |_, _, cx| cx.notify()),
+            cx.observe(&thread, |_, _, cx| cx.notify()),
+        ];
         Self {
             run,
             scroll: ScrollHandle::new(),
@@ -181,19 +194,20 @@ impl PermissionView {
         })
     }
 
-    /// "Permitir uma vez".
-    pub fn allow(&mut self, cx: &mut Context<Self>) {
-        self.answer(true, cx);
-    }
-
     /// "Negar".
     pub fn deny(&mut self, cx: &mut Context<Self>) {
-        self.answer(false, cx);
+        if let Some(prompt) = self.prompt(cx) {
+            self.answer_request(prompt.id, false, cx);
+        }
     }
 
-    fn answer(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if let Some(prompt) = self.prompt(cx) {
-            self.answer_request(prompt.id, allow, cx);
+    /// "Permitir uma vez" from a button drawn with `seen`: only while that is what the
+    /// prompt shows and has drawn; else the prompt is drawn again and still asks.
+    fn allow_seen(&mut self, seen: &Prompt, cx: &mut Context<Self>) {
+        if self.drawn.as_ref() == Some(seen) && self.prompt(cx).as_ref() == Some(seen) {
+            self.answer_request(seen.id, true, cx);
+        } else {
+            cx.notify();
         }
     }
 
@@ -210,18 +224,20 @@ impl Render for PermissionView {
             self.drawn = None;
             return div().into_any_element();
         };
-        // The scroll is measured when the area is laid out: a new request starts at the top
-        // and is drawn once more to know whether its input overflows.
-        let overflows = if self.drawn == Some(prompt.id) {
-            self.scroll.max_offset().y > px(0.)
-        } else {
-            self.drawn = Some(prompt.id);
+        // A new request, or a change to what a waiting one shows (an agent can update a
+        // call's input, title or paths), starts at the top and is drawn once more: the
+        // scroll is measured when the area is laid out, and "Permitir uma vez" stays off
+        // until the user has had a frame of what it would allow.
+        let shown = self.drawn.as_ref() == Some(&prompt);
+        if !shown {
+            self.drawn = Some(prompt.clone());
             self.scroll.set_offset(point(px(0.), px(0.)));
             window.request_animation_frame();
-            false
-        };
+        }
+        let overflows = shown && self.scroll.max_offset().y > px(0.);
         let colors = cx.theme().colors();
         let id = prompt.id;
+        let seen = prompt.clone();
         v_flex()
             .m_2()
             .p_2()
@@ -327,8 +343,9 @@ impl Render for PermissionView {
                             Button::new("permitir-uma-vez", "Permitir uma vez")
                                 .style(ButtonStyle::Filled)
                                 .tab_index(0isize)
+                                .disabled(!shown)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.answer_request(id, true, cx)
+                                    this.allow_seen(&seen, cx)
                                 })),
                         ),
                     ),

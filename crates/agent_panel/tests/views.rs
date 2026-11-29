@@ -421,6 +421,8 @@ exec sleep 600
     );
     assert_eq!(input.size_line(), "1 linha, 5020 caracteres");
 
+    // "Permitir uma vez" turns on once what it allows has been drawn.
+    draw(cx);
     let allow = cx
         .debug_bounds("permitir-uma-vez")
         .expect("Permitir uma vez is drawn");
