@@ -6,18 +6,13 @@
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
-use editor::{
-    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow,
-};
+use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{App, Context, Entity, EntityId, Global, Hsla};
 use npp_core::search::marks::LAYERS;
 use text::{Bias, BufferSnapshot, Point};
 use workspace::MultiWorkspace;
 
 use crate::preferences::Preferences;
-
-/// Rows painted when the editor has not been laid out yet.
-const UNLAID_ROWS: f64 = 100.;
 
 #[derive(Default)]
 struct PaintedEdges(HashMap<EntityId, PaintedEdge>);
@@ -27,7 +22,7 @@ impl Global for PaintedEdges {}
 struct PaintedEdge {
     buffer: EntityId,
     snapshot: BufferSnapshot,
-    rows: RangeInclusive<u32>,
+    rows: Vec<RangeInclusive<u32>>,
     column: usize,
     tab: usize,
     colour: Hsla,
@@ -46,9 +41,12 @@ pub(crate) fn colour(cx: &App) -> Hsla {
 }
 
 pub(crate) fn init(cx: &mut App) {
-    cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
+    cx.observe_new(|editor: &mut Editor, window, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() || editor.buffer().read(cx).as_singleton().is_none() {
             return;
+        }
+        if let Some(window) = window {
+            crate::highlight::repaint_on_layout(window, cx, |editor, _, cx| paint(editor, cx));
         }
         cx.subscribe_self(|_, event: &EditorEvent, cx| {
             if matches!(
@@ -111,19 +109,7 @@ fn paint(editor: &Entity<Editor>, cx: &mut App) {
         return;
     };
     let visible = editor.update(cx, |editor, cx| {
-        let top = editor.scroll_position(cx).y.max(0.);
-        let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
-        let display = editor.display_snapshot(cx);
-        let last_drow = display.max_point().row().0;
-        let row_of = |display_row: f64| {
-            let display_row = (display_row as u32).min(last_drow);
-            DisplayPoint::new(DisplayRow(display_row), 0)
-                .to_point(&display)
-                .row
-        };
-        let first = row_of(top.floor());
-        let last = row_of((top + rows).ceil()).max(first);
-        first..=last
+        crate::highlight::rows_on_screen(editor, u32::MAX, cx)
     });
     let snapshot = buffer.read(cx).snapshot();
     let tab = snapshot.settings_at(0, cx).tab_size.get() as usize;
@@ -145,7 +131,7 @@ fn paint(editor: &Entity<Editor>, cx: &mut App) {
     let tab_width = tab.max(1);
     let max_probe_bytes = column.saturating_mul(4).saturating_add(4);
     let mut ranges = Vec::new();
-    for row in *visible.start()..=*visible.end() {
+    for row in visible.iter().flat_map(|rows| rows.clone()) {
         let line_len = snapshot.line_len(row) as usize;
         if line_len.saturating_mul(tab_width) <= column && column > 0 {
             continue;
@@ -236,6 +222,58 @@ mod tests {
         assert!(painted(cx).is_empty(), "two columns are lines");
         set("4", "no", cx);
         assert!(painted(cx).is_empty());
+    }
+
+    /// A taller window paints the rows it brings up, with no edit or scroll: the layer follows
+    /// the rows the next layout shows.
+    #[gpui::test]
+    async fn a_resize_paints_the_rows_it_brings_up(cx: &mut TestAppContext) {
+        let text = "abcdef\n".repeat(500);
+        let (window, _, editor, _folder) = open(text.as_bytes(), cx).await;
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("ScintillaPrimaryView", Some("edgeMultiColumnPos"), "4"));
+            assert!(preferences.change("ScintillaPrimaryView", Some("isEdgeBgMode"), "yes"));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+        let last_row = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    let colour = super::colour(cx);
+                    editor.update(cx, |editor, cx| {
+                        editor
+                            .all_text_background_highlights(window, cx)
+                            .into_iter()
+                            .filter(|(_, painted)| *painted == colour)
+                            .map(|(range, _)| range.start.row().0)
+                            .max()
+                    })
+                })
+                .expect("window")
+                .expect("painted rows")
+        };
+        let before = last_row(cx);
+        let shown = |cx: &mut TestAppContext| {
+            editor.read_with(cx, |editor, _| {
+                editor.visible_line_count().expect("laid out")
+            })
+        };
+        let rows_before = shown(cx);
+        cx.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(4_000.)));
+        cx.run_until_parked();
+        for _ in 0..2 {
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .expect("window");
+            cx.run_until_parked();
+        }
+        assert!(shown(cx) > rows_before + 20.0, "the window shows more rows");
+        let after = last_row(cx);
+        assert!(
+            after > before + 20,
+            "rows up to {after} painted, {before} before"
+        );
     }
 
     /// Scintilla `EditView.cxx:911`: background edge marks only the visible rows and recomputes

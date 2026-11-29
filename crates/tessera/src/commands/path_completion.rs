@@ -4,12 +4,15 @@
 //! folder's listing, nothing else, and shows it in Zed's completion menu.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use editor::{CompletionContext, CompletionProvider, Editor, MultiBufferOffset};
-use gpui::{Context, Entity, Task, Window};
+use gpui::{Context, Entity, EntityId, Global, Task, Window};
 use language::{Buffer, CodeLabel};
 use npp_core::path_completion::{
     Kind, entries, folder_to_list, listing_prefix, lookbehind, raw_path, selected,
@@ -66,9 +69,6 @@ fn kind(path: &str) -> Option<Kind> {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_LISTING_DELAY_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static TEST_DIR_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static TEST_LISTINGS_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The limit the tests run under: wide, so a loaded machine does not time out a listing,
     /// except where a test sets [`LISTING_LIMIT`] to exercise it.
     static TEST_LISTING_LIMIT: std::cell::Cell<Duration> =
@@ -84,35 +84,115 @@ fn listing_limit() -> Duration {
     limit
 }
 
-/// `folder`'s entries, each with whether it is a folder; `None` when it cannot be read, where
-/// `FindFirstFile` fails and Notepad++ shows nothing (`AutoCompletion.cpp:666-667`), or when
-/// `deadline` expires. Inspects at most [`MAX_READ_ENTRIES`] entries.
-fn listing(folder: &str, deadline: Instant) -> Option<Vec<(String, bool)>> {
+/// The app's Path Completion lookups. At most one runs at a time, on a thread of its own, so a
+/// folder that stalls holds that thread and never the shared executor; a request while it runs
+/// lists nothing. Only each editor's latest request shows its listing.
+#[derive(Default)]
+struct Lookups {
+    running: Arc<AtomicBool>,
+    latest: HashMap<EntityId, u64>,
+    next: u64,
     #[cfg(test)]
-    {
-        let delay = TEST_LISTING_DELAY_MS.with(|d| d.get());
-        if delay > 0 {
-            let sleep_for = Duration::from_millis(delay);
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            std::thread::sleep(sleep_for.min(remaining));
-            if Instant::now() >= deadline {
-                return None;
-            }
+    probe: Probe,
+}
+
+impl Global for Lookups {}
+
+/// Clears the running flag when the lookup's thread ends, a panic included.
+struct Running(Arc<AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// What the tests see of the lookup threads, and a gate that holds them before the file system.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct Probe {
+    spawned: Arc<std::sync::atomic::AtomicUsize>,
+    started: Arc<std::sync::atomic::AtomicUsize>,
+    held: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    ended: Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+}
+
+#[cfg(test)]
+impl Probe {
+    const WAIT: Duration = Duration::from_secs(30);
+
+    fn hold(&self, held: bool) {
+        let (lock, wake) = &*self.held;
+        *lock.lock().expect("gate") = held;
+        wake.notify_all();
+    }
+
+    fn wait_released(&self) {
+        let (lock, wake) = &*self.held;
+        let (_gate, timeout) = wake
+            .wait_timeout_while(lock.lock().expect("gate"), Self::WAIT, |held| *held)
+            .expect("gate");
+        assert!(!timeout.timed_out(), "a held lookup was never released");
+    }
+
+    fn end(&self) {
+        let (lock, wake) = &*self.ended;
+        *lock.lock().expect("ended") += 1;
+        wake.notify_all();
+    }
+
+    fn wait_ended(&self, count: usize) {
+        let (lock, wake) = &*self.ended;
+        let (_ended, timeout) = wake
+            .wait_timeout_while(lock.lock().expect("ended"), Self::WAIT, |ended| {
+                *ended < count
+            })
+            .expect("ended");
+        assert!(!timeout.timed_out(), "{count} lookups never ended");
+    }
+
+    fn wait_started(&self, count: usize) {
+        let since = Instant::now();
+        while self.started.load(Ordering::SeqCst) < count {
+            assert!(
+                since.elapsed() < Self::WAIT,
+                "{count} lookups never started"
+            );
+            std::thread::yield_now();
         }
     }
+}
+
+/// `folder`'s entries, each with whether it is a folder; `None` when it cannot be read, where
+/// `FindFirstFile` fails and Notepad++ shows nothing (`AutoCompletion.cpp:666-667`), or when
+/// `deadline` expires.
+fn listing(folder: &str, deadline: Instant) -> Option<Vec<(String, bool)>> {
     let read = std::fs::read_dir(on_disk(&listing_prefix(folder))).ok()?;
+    inspect(
+        read.map(|entry| {
+            let entry = entry.ok()?;
+            let folder = std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
+            Some((entry.file_name().to_string_lossy().into_owned(), folder))
+        }),
+        deadline,
+    )
+}
+
+/// The entries of the first [`MAX_READ_ENTRIES`] of `entries`, a failed one (`None`) skipped, at
+/// most `MAX_ENTRIES` of them; `None` once `deadline` passes.
+fn inspect(
+    entries: impl Iterator<Item = Option<(String, bool)>>,
+    deadline: Instant,
+) -> Option<Vec<(String, bool)>> {
     let mut out = Vec::new();
-    for entry in read.take(MAX_READ_ENTRIES) {
+    for entry in entries.take(MAX_READ_ENTRIES) {
         if Instant::now() >= deadline {
             return None;
         }
-        #[cfg(test)]
-        TEST_DIR_ENTRIES_READ.with(|c| c.set(c.get() + 1));
-        let Ok(entry) = entry else {
+        let Some(entry) = entry else {
             continue;
         };
-        let folder = std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
-        out.push((entry.file_name().to_string_lossy().into_owned(), folder));
+        out.push(entry);
         if out.len() >= npp_core::path_completion::MAX_ENTRIES {
             break;
         }
@@ -120,11 +200,8 @@ fn listing(folder: &str, deadline: Instant) -> Option<Vec<(String, bool)>> {
     Some(out)
 }
 
-/// Resolves `raw`'s directory listing off the UI thread within [`LISTING_LIMIT`].
-fn resolve_listing(raw: &str) -> Option<(String, Vec<String>, usize)> {
-    #[cfg(test)]
-    TEST_LISTINGS_STARTED.with(|c| c.set(c.get() + 1));
-    let deadline = Instant::now() + listing_limit();
+/// Resolves `raw`'s directory listing, giving up at `deadline`.
+fn resolve_listing(raw: &str, deadline: Instant) -> Option<(String, Vec<String>, usize)> {
     let folder = folder_to_list(raw, kind)?;
     if Instant::now() >= deadline {
         return None;
@@ -139,8 +216,8 @@ fn resolve_listing(raw: &str) -> Option<(String, Vec<String>, usize)> {
 /// Opens the menu of the paths that complete the one before the caret, on the first entry that
 /// starts with the typed path; nothing when there is none, it names a file, its folder cannot be
 /// listed, or no entry starts with it. Choosing an entry replaces the typed path, as
-/// `showAutoCompletion(rawPath.length(), …)` does (674). The listing runs off the UI thread with
-/// at most 4,096 entries read and a 250 ms limit.
+/// `showAutoCompletion(rawPath.length(), …)` does (674). The listing runs on its own thread, one
+/// at a time ([`Lookups`]), with at most 4,096 entries read and a 250 ms limit.
 fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> super::Done {
     let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
         return super::done();
@@ -163,12 +240,41 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> s
     let raw_start = snapshot.anchor_before(caret - raw.len());
     let end = snapshot.anchor_after(caret);
     let raw = raw.to_owned();
-    let lookup = cx
-        .background_executor()
-        .spawn(async move { resolve_listing(&raw) });
+    let editor_id = cx.entity_id();
+    let lookups = cx.default_global::<Lookups>();
+    if lookups.running.swap(true, Ordering::AcqRel) {
+        return super::done();
+    }
+    let running = Running(lookups.running.clone());
+    lookups.next += 1;
+    let request = lookups.next;
+    lookups.latest.insert(editor_id, request);
+    #[cfg(test)]
+    let probe = lookups.probe.clone();
+    #[cfg(test)]
+    probe.spawned.fetch_add(1, Ordering::SeqCst);
+    let deadline = Instant::now() + listing_limit();
+    let (answer, found) = futures::channel::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("Path Completion".into())
+        .spawn(move || {
+            #[cfg(test)]
+            {
+                probe.started.fetch_add(1, Ordering::SeqCst);
+                probe.wait_released();
+            }
+            answer.send(resolve_listing(&raw, deadline)).ok();
+            drop(running);
+            #[cfg(test)]
+            probe.end();
+        });
+    if spawned.is_err() {
+        return super::done();
+    }
+    let menu_was_open = editor.has_visible_completions_menu();
     let limit = cx.background_executor().timer(listing_limit());
     cx.spawn_in(window, async move |editor, cx| {
-        let found = smol::future::or(lookup, async {
+        let found = smol::future::or(async { found.await.ok().flatten() }, async {
             limit.await;
             None
         })
@@ -177,6 +283,14 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> s
             return Ok(());
         };
         let _ = editor.update_in(cx, |editor, window, cx| {
+            // The answer belongs to this editor's latest request, with no other menu opened since.
+            let latest = cx
+                .try_global::<Lookups>()
+                .and_then(|lookups| lookups.latest.get(&editor_id).copied());
+            if latest != Some(request) || (!menu_was_open && editor.has_visible_completions_menu())
+            {
+                return;
+            }
             let Some(current) = editor.buffer().read(cx).as_singleton() else {
                 return;
             };
@@ -352,9 +466,23 @@ impl CompletionProvider for PathCompletions {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use gpui::VisualTestContext;
 
     use crate::commands::edit::tests::{editor_window, send};
+
+    /// The lookup threads' probe, shared with the app.
+    fn probe(cx: &mut VisualTestContext) -> super::Probe {
+        cx.update(|_, cx| cx.default_global::<super::Lookups>().probe.clone())
+    }
+
+    /// Waits for every lookup thread started to end, then for their answers to be shown.
+    fn settle(cx: &mut VisualTestContext) {
+        let probe = probe(cx);
+        probe.wait_ended(probe.spawned.load(Ordering::SeqCst));
+        cx.run_until_parked();
+    }
 
     /// The path before the caret lists its folder: full paths, folders with a trailing `/`, and
     /// choosing one replaces the typed path (`AutoCompletion.cpp:607-676`). A file's path shows
@@ -377,6 +505,7 @@ mod tests {
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx)
         });
         send("IDM_EDIT_AUTOCOMPLETE_PATH", &workspace, cx);
+        settle(cx);
         let shown: Vec<String> = editor.read_with(cx, |editor, _| {
             editor
                 .current_completions()
@@ -405,6 +534,7 @@ mod tests {
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx)
         });
         send("IDM_EDIT_AUTOCOMPLETE_PATH", &workspace, cx);
+        settle(cx);
         assert!(!editor.read_with(cx, |editor, _| editor.has_visible_completions_menu()));
     }
 
@@ -421,7 +551,7 @@ mod tests {
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx)
         });
         send("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, cx);
-        cx.run_until_parked();
+        settle(cx);
         if !editor.read_with(cx, |editor, _| editor.has_visible_completions_menu()) {
             return None;
         }
@@ -486,82 +616,157 @@ mod tests {
         );
     }
 
-    /// Path Completion of a FIFO path, a stalled directory (> 250 ms), or a >4,096-entry folder
-    /// returns to the run loop before any file-system call, and caps the menu at <= 4,096
-    /// entries.
+    /// The lookup runs on its own thread and the command returns while it is held before the
+    /// file system; a second request while it runs starts no other; an answer shows only for its
+    /// editor's latest request with no other menu opened since; a FIFO and a listing past the
+    /// 250 ms limit show nothing.
     #[gpui::test]
-    async fn fifo_and_large_folder_do_not_block_ui_and_cap_entries(cx: &mut gpui::TestAppContext) {
+    async fn a_lookup_runs_alone_off_the_ui_thread_and_answers_only_its_request(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (window, workspace, editor) = editor_window(cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         let folder = tempfile::tempdir().expect("folder");
         let root = folder.path().canonicalize().expect("canonical");
+        std::fs::write(root.join("alpha.txt"), b"x").expect("write");
         let fifo = root.join("pipe");
         let status = std::process::Command::new("mkfifo")
             .arg(&fifo)
             .status()
             .expect("mkfifo");
         assert!(status.success());
-
-        // Each request returns to the run loop before anything reads the file system: the
-        // stat and the listing start only once the main thread is idle, off it. Wall time is
-        // not measured, as a shared machine's load would decide it.
-        let request = |typed: String, cx: &mut VisualTestContext| {
+        let probe = probe(cx);
+        let spawned = || probe.spawned.load(Ordering::SeqCst);
+        let request = |typed: &str, cx: &mut VisualTestContext| {
             editor.update_in(cx, |editor, window, cx| {
-                editor.set_text(typed, window, cx);
+                editor.set_text(typed.to_owned(), window, cx);
                 editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
             });
-            super::TEST_LISTINGS_STARTED.with(|c| c.set(0));
             workspace.update_in(cx, |workspace, window, cx| {
                 crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
                     .expect("performed")
                     .detach();
             });
-            assert_eq!(
-                super::TEST_LISTINGS_STARTED.with(|c| c.get()),
-                0,
-                "the request returned before touching the file system"
-            );
-            cx.run_until_parked();
-            assert_eq!(super::TEST_LISTINGS_STARTED.with(|c| c.get()), 1);
         };
+        // Path Completion again, at the same caret in the same text.
+        let again = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
+                    .expect("performed")
+                    .detach();
+            });
+        };
+        let dismiss = |cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.dismiss_menus_and_popups(true, window, cx);
+            });
+        };
+        let menu = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor
+                    .current_completions()
+                    .filter(|_| editor.has_visible_completions_menu())
+                    .map(|completions| completions.len())
+            })
+        };
+        let listed = format!("open {}/", root.display());
 
-        // 1. A FIFO: its stat and listing run off the main thread, and no menu opens.
-        request(format!("open {}", fifo.display()), cx);
-        assert!(!editor.read_with(cx, |editor, _| editor.has_visible_completions_menu()));
+        // 1. Held before the file system: the command has returned, and nothing shows until the
+        //    lookup ends. A second request meanwhile starts no second lookup.
+        probe.hold(true);
+        request(&listed, cx);
+        probe.wait_started(1);
+        cx.run_until_parked();
+        assert_eq!(menu(cx), None, "the held lookup has not answered");
+        again(cx);
+        assert_eq!(spawned(), 1, "one lookup at a time");
+        probe.hold(false);
+        settle(cx);
+        assert_eq!(menu(cx), Some(2), "the held lookup answers once it ends");
 
-        // 2. A listing that stalls past the 250 ms limit shows nothing.
-        std::fs::write(root.join("alpha.txt"), b"x").expect("write");
-        super::TEST_LISTING_LIMIT.with(|l| l.set(super::LISTING_LIMIT));
-        super::TEST_LISTING_DELAY_MS.with(|d| d.set(400));
-        request(format!("open {}/", root.display()), cx);
-        super::TEST_LISTING_DELAY_MS.with(|d| d.set(0));
-        super::TEST_LISTING_LIMIT.with(|l| l.set(std::time::Duration::from_secs(60)));
-        assert!(
-            !editor.read_with(cx, |editor, _| editor.has_visible_completions_menu()),
-            "a listing past the limit opens no menu"
-        );
+        // 2. An answer that arrives after a later request of its editor is not shown.
+        dismiss(cx);
+        request(&listed, cx);
+        probe.wait_ended(2);
+        probe.hold(true);
+        again(cx);
+        probe.wait_started(3);
+        cx.run_until_parked();
+        assert_eq!(menu(cx), None, "the superseded answer is dropped");
+        probe.hold(false);
+        settle(cx);
+        assert_eq!(menu(cx), Some(2), "the latest request answers");
 
-        // 3. A folder of 100,000 entries reads at most 4,096 of them.
-        let big = root.join("many");
-        std::fs::create_dir(&big).expect("mkdir");
-        for i in 0..100_000 {
-            std::fs::write(big.join(format!("f{i:06}")), b"").expect("seed");
-        }
-        super::TEST_DIR_ENTRIES_READ.with(|c| c.set(0));
-        request(format!("open {}/", big.display()), cx);
-        let read = super::TEST_DIR_ENTRIES_READ.with(|c| c.get());
-        assert!(
-            read <= 4_096,
-            "read_dir must stop at <= 4,096 entries, read {read}"
-        );
-        let count = editor.read_with(cx, |editor, _| {
-            editor
-                .current_completions()
-                .map_or(0, |completions| completions.len())
+        // 3. An answer is not shown over a menu opened after its request.
+        dismiss(cx);
+        probe.hold(true);
+        request(&listed, cx);
+        probe.wait_started(4);
+        editor.update_in(cx, |editor, window, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
+            let at = buffer.read(cx).snapshot().anchor_before(0usize);
+            let other = vec![project::Completion {
+                replace_range: at..at,
+                label: language::CodeLabel {
+                    filter_range: 0..5,
+                    text: "other".into(),
+                    runs: Vec::new(),
+                },
+                new_text: "other".into(),
+                documentation: None,
+                source: project::CompletionSource::Custom,
+                icon_path: None,
+                icon_color: None,
+                match_start: None,
+                snippet_deduplication_key: None,
+                insert_text_mode: None,
+                confirm: None,
+                group: None,
+            }];
+            editor.set_completion_provider(Some(std::rc::Rc::new(super::PathCompletions {
+                pending: std::cell::RefCell::new(Some(other)),
+                fallback: None,
+            })));
+            editor.show_completions(&editor::actions::ShowCompletions, window, cx);
         });
-        assert!(
-            count > 0 && count <= 4_096,
-            "menu count {count} out of range"
-        );
+        cx.run_until_parked();
+        assert_eq!(menu(cx), Some(1), "the other menu is open");
+        probe.hold(false);
+        settle(cx);
+        assert_eq!(menu(cx), Some(1), "the late answer leaves the other menu");
+
+        // 4. A FIFO's stat and listing run on the lookup's thread, and no menu opens.
+        dismiss(cx);
+        request(&format!("open {}", fifo.display()), cx);
+        settle(cx);
+        assert_eq!(menu(cx), None);
+
+        // 5. A listing held past the 250 ms limit shows nothing.
+        super::TEST_LISTING_LIMIT.with(|limit| limit.set(super::LISTING_LIMIT));
+        probe.hold(true);
+        request(&listed, cx);
+        probe.wait_started(6);
+        cx.executor().advance_clock(super::LISTING_LIMIT);
+        cx.run_until_parked();
+        probe.hold(false);
+        settle(cx);
+        super::TEST_LISTING_LIMIT.with(|limit| limit.set(std::time::Duration::from_secs(60)));
+        assert_eq!(menu(cx), None, "a listing past the limit opens no menu");
+    }
+
+    /// The 4,096-entry inspection cap stops a listing whose entries mostly fail, well before the
+    /// 2,000 entries it may keep.
+    #[test]
+    fn the_inspection_cap_stops_a_listing_of_failed_entries() {
+        let inspected = std::cell::Cell::new(0);
+        let entries = (0..10_000).map(|i| {
+            inspected.set(inspected.get() + 1);
+            (i % 10 == 0).then(|| (format!("f{i:05}"), false))
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let kept = super::inspect(entries, deadline).expect("listed");
+        assert_eq!(inspected.get(), super::MAX_READ_ENTRIES);
+        assert_eq!(kept.len(), super::MAX_READ_ENTRIES.div_ceil(10));
+        assert!(kept.len() < npp_core::path_completion::MAX_ENTRIES);
     }
 }

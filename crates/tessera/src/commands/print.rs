@@ -1142,6 +1142,24 @@ mod appkit {
             (len, first, past)
         }
     }
+
+    /// Whether the styled string's unit at `index` carries a paint's background.
+    #[cfg(test)]
+    pub(super) fn painted_at(styled: &Styled, index: usize) -> bool {
+        let Some(string) = &styled.0 else {
+            return false;
+        };
+        // SAFETY: Foundation calls on a live attributed string, `index` within its length.
+        unsafe {
+            let value: Option<Retained<AnyObject>> = msg_send![
+                &**string,
+                attribute: NSBackgroundColorAttributeName,
+                atIndex: index,
+                effectiveRange: std::ptr::null_mut::<TextRange>()
+            ];
+            value.is_some()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1365,6 +1383,15 @@ mod tests {
             Some(len),
             "the last paint ends at the string's end"
         );
+
+        // A paint past the string's end styles it through its last unit, and no further.
+        let mut overlong = job.clone();
+        let paint = overlong.paints.first().expect("a paint").1;
+        overlong.paints = vec![(len - 3..len + 100, paint)];
+        let styled = appkit::Faces::plain(&overlong.font, overlong.size).style(&overlong);
+        assert_eq!(appkit::inspect(&styled, &overlong).0, len);
+        assert!(!appkit::painted_at(&styled, len - 4));
+        assert!((len - 3..len).all(|at| appkit::painted_at(&styled, at)));
 
         // NUMBER and Default Style, both black on white and regular under `printOption` 2.
         set_marked(&editor, "ˇ1 2 3", cx);

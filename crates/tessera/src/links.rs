@@ -66,6 +66,9 @@ pub fn init(cx: &mut App) {
             }
         })
         .detach();
+        crate::highlight::repaint_on_layout(window, cx, |editor, window, cx| {
+            editor.update(cx, |editor, cx| mark(editor, window, cx));
+        });
         let editor_id = cx.entity_id();
         cx.on_release(move |_, cx| {
             if cx.has_global::<Marked>() {
@@ -100,8 +103,8 @@ thread_local! {
 /// `addHotSpot` (`Notepad_plus.cpp:3696-3778`): the links of the rows shown, from the start of
 /// the first to the end of the last (`getVisibleStartAndEndPosition`,
 /// `ScintillaEditView.cpp:2798-2810`), underlined unless the mode hides the mark.
-/// Cached per buffer version and visible scan range; lines over 64 KiB scan only the viewport's
-/// columns plus 2 KiB each side.
+/// Cached per buffer version and visible scan range; the rows a fold hides are not scanned, and
+/// lines over 64 KiB scan only the viewport's columns plus 2 KiB each side.
 fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
     let (mode, schemes) = settings(cx);
     let underlined = mode.underlined();
@@ -144,13 +147,10 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
     let last_drow = display.max_point().row().0;
     let first_drow = (top.floor() as u32).min(last_drow);
     let last_vis_drow = ((top + rows).ceil() as u32).min(last_drow);
-    let row_of = |display_row: u32| {
-        DisplayPoint::new(DisplayRow(display_row), 0)
-            .to_point(&display)
-            .row
-    };
-    let (first, last) = (row_of(first_drow), row_of(last_vis_drow));
+    let shown = crate::highlight::shown_rows(&display, first_drow, last_vis_drow - first_drow);
     let buffer = display.buffer_snapshot();
+    // The most bytes one display row's columns can show: a character is at most 4 bytes.
+    let window_bytes = (right_col.saturating_sub(left_col) as usize + 1) * 4;
 
     // Build `(scan_range, min_match_offset)` pieces: consecutive normal lines coalesce; lines
     // longer than 64 KiB scan only the viewport columns plus 2 KiB each side.
@@ -162,66 +162,75 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
             out.push((span.clone(), span.start));
         }
     };
-    for row in first..=last {
-        let line_start = buffer.point_to_offset(Point::new(row, 0)).0;
-        let line_end = buffer
-            .point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left))
-            .0;
-        let line_len = line_end - line_start;
-        if line_len <= LONG_LINE_BYTES {
-            match normal_span.as_mut() {
-                Some(span) => span.end = line_end,
-                None => normal_span = Some(line_start..line_end),
-            }
-            continue;
-        }
+    // Rows a fold hides end a stretch of normal lines: only the rows shown are scanned.
+    for rows in &shown {
         flush_normal(&mut normal_span, &mut scan_ranges);
-        let mut vis_start = usize::MAX;
-        let mut vis_end = 0usize;
-        for drow in first_drow..=last_vis_drow {
-            let p0 = DisplayPoint::new(DisplayRow(drow), left_col).to_point(&display);
-            let p1 = DisplayPoint::new(DisplayRow(drow), right_col).to_point(&display);
-            if p0.row <= row && row <= p1.row {
-                let s = if p0.row < row {
-                    line_start
-                } else {
-                    buffer.point_to_offset(p0).0
+        for row in rows.clone() {
+            let line_start = buffer.point_to_offset(Point::new(row, 0)).0;
+            let line_end = buffer
+                .point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left))
+                .0;
+            let line_len = line_end - line_start;
+            if line_len <= LONG_LINE_BYTES {
+                match normal_span.as_mut() {
+                    Some(span) => span.end = line_end,
+                    None => normal_span = Some(line_start..line_end),
+                }
+                continue;
+            }
+            flush_normal(&mut normal_span, &mut scan_ranges);
+            let mut vis_start = usize::MAX;
+            let mut vis_end = 0usize;
+            for drow in first_drow..=last_vis_drow {
+                let at = |col| {
+                    let point = DisplayPoint::new(DisplayRow(drow), col);
+                    display.clip_point(point, Bias::Left).to_point(&display)
                 };
-                let e = if p1.row > row {
-                    line_end
-                } else {
-                    buffer.point_to_offset(p1).0
+                let (p0, p1) = (at(left_col), at(right_col));
+                // A fold can join this row to another on one display row: the part of the row on
+                // screen then ends or starts at the fold, within one window of the edge it shares.
+                let (s, e) = match (p0.row == row, p1.row == row) {
+                    (true, true) => (buffer.point_to_offset(p0).0, buffer.point_to_offset(p1).0),
+                    (true, false) => {
+                        let s = buffer.point_to_offset(p0).0;
+                        (s, line_end.min(s + window_bytes))
+                    }
+                    (false, true) => {
+                        let e = buffer.point_to_offset(p1).0;
+                        (line_start.max(e.saturating_sub(window_bytes)), e)
+                    }
+                    (false, false) => continue,
                 };
                 vis_start = vis_start.min(s);
                 vis_end = vis_end.max(e);
             }
-        }
-        if vis_start > vis_end {
-            vis_start = line_start;
-            vis_end = line_start;
-        }
-        let slice_start = buffer
-            .clip_offset(
-                MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
-                Bias::Left,
-            )
-            .0;
-        let slice_end = buffer
-            .clip_offset(
-                MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
-                Bias::Right,
-            )
-            .0;
-        // Include one character before `slice_start` when mid-line so delimiter checks stay exact.
-        let probe_start = if slice_start > line_start {
-            buffer
-                .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
-                .0
-        } else {
-            slice_start
-        };
-        if probe_start < slice_end {
-            scan_ranges.push((probe_start..slice_end, slice_start));
+            if vis_start > vis_end {
+                vis_start = line_start;
+                vis_end = line_start;
+            }
+            let slice_start = buffer
+                .clip_offset(
+                    MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
+                    Bias::Left,
+                )
+                .0;
+            let slice_end = buffer
+                .clip_offset(
+                    MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
+                    Bias::Right,
+                )
+                .0;
+            // Include one character before `slice_start` when mid-line so delimiter checks stay exact.
+            let probe_start = if slice_start > line_start {
+                buffer
+                    .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
+                    .0
+            } else {
+                slice_start
+            };
+            if probe_start < slice_end {
+                scan_ranges.push((probe_start..slice_end, slice_start));
+            }
         }
     }
     flush_normal(&mut normal_span, &mut scan_ranges);
@@ -1451,6 +1460,36 @@ pub(crate) mod tests {
         cx.simulate_prompt_answer("Open");
         cx.run_until_parked();
         assert_eq!(cx.opened_url(), Some(link));
+    }
+
+    /// A line longer than 64 KiB that a fold hides is never scanned: marking reads only the rows
+    /// on screen.
+    #[gpui::test]
+    async fn a_folded_long_line_is_not_scanned(cx: &mut TestAppContext) {
+        let long = format!("http://hidden.example/ {}", "x".repeat(200_000));
+        let mut opened = line_document(
+            &format!("a\nb\n{long}\nc\nhttp://shown.example/ d"),
+            "2",
+            cx,
+        )
+        .await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCANNED_BYTES.with(|b| b.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let hidden = text::Point::new(1, 0)..text::Point::new(3, 0);
+                editor.fold_ranges(vec![hidden], false, window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.5), window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let bytes = super::SCANNED_BYTES.with(|b| b.get());
+        assert!(
+            bytes < 1_000,
+            "scanned {bytes} bytes with the long line folded"
+        );
+        assert_eq!(underlined(&editor, cx), ["http://shown.example/"]);
     }
 
     /// Scrolling inside the same visible lines hits the mark cache without rescanning, and a line

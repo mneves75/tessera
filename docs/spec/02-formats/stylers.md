@@ -223,7 +223,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   its start on every step (`EnsureStyledTo`, `Document.cxx:2652-2666`). A 52 MB single-line file
   therefore takes the whole lex on its first paint, about a second optimised at the measured
   rate. Idle styling stops at the window's end for uniform sizes. With mixed sizes it continues
-  through the document and publishes the complete style snapshot with the wrap map.
+  through the document and publishes the complete style snapshot with the wrap map. Each such
+  refresh compares the document's style bytes with the ones its last snapshot was built from,
+  each where the edits since moved it, and builds runs again only over the stretches that
+  differ, so two distant edits rebuild two stretches (audit 0.6.0 ticket 05). Lexilla reports no
+  restyled range, so the read and the comparison stay whole-document: measured optimised on
+  50 MiB of C++, the read takes 37-40 ms and the comparison 1.1-1.5 ms per refresh.
   Cost, measured optimised (`million_lines_first_paint_at_the_end`, 1,000,000 lines, 52 MB of
   C++): one bounded step and its paint, 18.7 and 20.1 ms in two runs; an edit at the top and its
   first screen, 2.3-2.9 ms. Unbounded, a far window took 0.9-1.2 s; bounded, it fills in about

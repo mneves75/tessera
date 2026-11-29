@@ -162,6 +162,52 @@ async fn a_large_document_lights_no_occurrence(cx: &mut TestAppContext) {
     assert_eq!(smart(window, &editor, cx).len(), 2, "allowed: both lit");
 }
 
+/// EDIT-SMART-1 with folds: a fold over 50,000 lines on screen adds none of them to the search;
+/// the lines searched are the ones shown.
+#[gpui::test]
+async fn a_fold_on_screen_searches_only_the_lines_shown(cx: &mut TestAppContext) {
+    let line = "foo bar\n";
+    let text = line.repeat(100_000);
+    let (window, _, editor, _folder) = open(text.as_bytes(), cx).await;
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                let hidden = text::Point::new(5, 0)..text::Point::new(50_005, 0);
+                editor.fold_ranges(vec![hidden], false, window, cx);
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    choose(window, &editor, 0..3, cx);
+    let searched = cx.update(|cx| {
+        cx.global::<super::Painted>().0[&editor.entity_id()]
+            .searched
+            .clone()
+    });
+    let shown = editor
+        .read_with(cx, |editor, _| editor.visible_line_count())
+        .expect("laid out");
+    let total: usize = searched.iter().map(|range| range.len()).sum();
+    assert!(
+        total <= (shown.ceil() as usize + 3) * line.len(),
+        "searched {total} bytes for {shown} lines on screen"
+    );
+    let hidden = 6 * line.len()..50_005 * line.len();
+    assert!(
+        searched
+            .iter()
+            .all(|range| range.end <= hidden.start || range.start >= hidden.end),
+        "no folded line is searched: {searched:?}"
+    );
+    assert!(
+        searched.iter().any(|range| range.end > 50_006 * line.len()),
+        "the lines after the fold are searched: {searched:?}"
+    );
+    // Display row 5 holds the fold; the rows after it show the lines after the fold.
+    let lit = smart(window, &editor, cx);
+    assert!(lit.iter().any(|range| range.start.0 > 5), "{lit:?}");
+}
+
 /// `SmartHighlighter.cpp:21, 36-39`: on a 200,000-line document, smart highlight searches and
 /// anchors at most the visible lines (<= 400) and refreshes when scrolling.
 #[gpui::test]

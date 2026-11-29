@@ -43,7 +43,7 @@ because 0020 is reserved for M8's plugin ADR, which runs in parallel from the sa
   the Style Configurator (the configuration files they save) reach out. Refused so: Save, Save As, Save All, Save a Copy, Reload,
   Move to Trash, Open, Open file under caret and its folder, every cut, copy and paste (the
   marked-lines ones and the to-clipboard ones included), path completion (it lists the folder
-  off the main thread, at most 4,096 entries within 250 ms, EDIT-PATHC-1), the digests and Debug
+  on its own thread, one lookup at a time, at most 4,096 entries within 250 ms, EDIT-PATHC-1), the digests and Debug
   Info (their Copy), Summary (the file's dates on disk), Encode in and the character sets (the file
   is read again), Search on Internet, View Current File in a browser, Open Containing Folder,
   Open in Default Viewer, the ? menu links, printing, macro playback and Exit (it writes the

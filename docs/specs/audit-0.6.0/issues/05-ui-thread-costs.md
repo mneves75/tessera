@@ -63,7 +63,7 @@ byte-identically (`git diff` compared before and after). Green: the targeted run
 | marks `join_runs` | `crates/tessera/src/marks.rs:172,178` binary search (`partition_point`) for the runs overlapping the deleted range | `join_runs_touches_only_runs_overlapping_deleted_range` :947 | "expected binary search (<= 128 probes), got 5006" | ok |
 | print `in_utf16` | `crates/tessera/src/commands/print.rs:903` the `NSString` is built from the job's UTF-16 units (keeps U+FEFF); `:925` every range is clamped to its length | `leading_bom_styles_without_range_exception_and_merges_adjacent_paints` :1330 | process aborted with SIGABRT: "Rust cannot catch foreign exceptions", an Objective-C exception (its text is not printed; the range exception is the expected one) | ok |
 | print `paints` | `crates/tessera/src/commands/print.rs:234` `coalesce_paints` merges adjacent equal paints; `:99` the job and attributed string are built off the main thread, fonts resolved on it (`Faces` :813, `face` :865) | same test, merge assert :1378 | covered by the abort above | ok |
-| path_completion `show` | `crates/tessera/src/commands/path_completion.rs:167-169` stat and listing on the background executor, raced against the 250 ms limit (`LISTING_LIMIT` :24); `:105` reads at most 4,096 entries (`MAX_READ_ENTRIES` :21) | `fifo_and_large_folder_do_not_block_ui_and_cap_entries` :493 (FIFO, a listing stalled 400 ms, a 100,000-entry folder) | "the request returned before touching the file system" (listing ran inside the command) | ok |
+| path_completion `show` | `crates/tessera/src/commands/path_completion.rs:167-169` stat and listing on the background executor, raced against the 250 ms limit (`LISTING_LIMIT` :24); `:105` reads at most 4,096 entries (`MAX_READ_ENTRIES` :21) | `fifo_and_large_folder_do_not_block_ui_and_cap_entries` :493 (FIFO, a listing stalled 400 ms, a 100,000-entry folder; replaced in round 2) | "the request returned before touching the file system" (listing ran inside the command) | ok |
 
 Nothing on screen changes: `highlight.rs:3605`
 `rows_on_screen_paint_what_whole_document_passes_paint` paints a 2,000-line mixed document with
@@ -82,6 +82,48 @@ Commands (pinned toolchain 1.98.1, kache bypassed), on the branch with `origin/f
 - `cargo test -p tessera -- highlight links smart_highlight change_history edge marks print path_completion`:
   104 passed, 0 failed, 1 ignored (`million_lines_first_paint_at_the_end`, a release measure), and 1
   passed in the second binary. Before the merges: 97 passed, 0 failed, 1 ignored.
+- `cargo test -p npp_core`: 637 passed, 0 failed (25 binaries).
+- `cargo clippy -p npp_core -p tessera --all-targets -- -D warnings`: clean.
+- `cargo fmt --all -- --check`: clean.
+
+### Round 2: the Codex review's findings
+
+Red evidence: mutation sets A to E (`scratchpad/a05r2/red.py`), each applied, built, every test
+run alone by exact name, then restored; `git diff` hashed the same before and after
+(351c94c0). Within a set each mutation sits in a different hunk and reds a different test.
+
+| Finding | Change | Test | Red (mutation) | Green |
+| --- | --- | --- | --- | --- |
+| P2 folds | `crates/tessera/src/highlight.rs:1307` `shown_rows`: the buffer rows each display row starts and ends on, so rows a fold hides are skipped; smart highlight (`smart_highlight.rs:228`), edge, change history and link marking (`links.rs:166`, a run of shown rows per stretch) use it through `rows_on_screen` :1336 | `smart_highlight/tests.rs:168` `a_fold_on_screen_searches_only_the_lines_shown`; `links.rs:1468` `a_folded_long_line_is_not_scanned` | A/M1, hidden rows counted as shown: "searched 400343 bytes for 41.4375 lines on screen"; "scanned 2094 bytes with the long line folded" | ok |
+| P2 links long line at a fold | `links.rs:185` display points clipped to the row; a long line a fold cuts into is scanned within the screen's width of the fold (`window_bytes` :153) | the links tests above | (part of M1) | ok |
+| P2 path completion, one lookup | `commands/path_completion.rs:91` `Lookups`: a busy flag (:245) refuses a request while a lookup runs; the lookup runs on a thread of its own (:258), not GPUI's shared executor | `a_lookup_runs_alone_off_the_ui_thread_and_answers_only_its_request` :624 (a lookup held before the file system) | A/M4, no flag: "one lookup at a time, left: 2, right: 1"; B/M8, on GPUI's executor: "1 lookups never started" (the held lookup blocks the thread it shares, 30 s timeout) | ok |
+| P2 change history | `commands/change_history.rs:248,254` `edits_since_in_range` per shown run; `mark_edits` :164 takes rows relative to the run | `scrolling_untouched_rows_walks_no_edits` :529 | A/M2, `edits_since`: "no edit is walked over untouched rows, left: 1000, right: 0" | ok |
+| P2 mixed-font refresh | `highlight.rs:1778` `changed_styles` diffs the style bytes where the edits since the cache moved them (equal 256-byte blocks skipped); `update_mixed_runs` :1857 rebuilds only those stretches and moves the other runs; the cache and the overlay share the runs (`Arc`, `MixedCache` :435), never copied; the counter (`MixedWork`) covers the whole refresh: style bytes read, bytes rebuilt, runs copied | `mixed_font_edit_rebuilds_only_edited_rows` :3743, now with two edits 480 rows apart | A/M7, stretches joined: "rebuilt: 6243" for two 3-byte edits; B/M9, the cache held while updating: "no run is copied, left: 2500" | ok |
+| P3 layout | `highlight.rs:1355` `repaint_on_layout`: smart highlight, edge, change history and links repaint when the editor's layout or the window's bounds change | `edge.rs:230` `a_resize_paints_the_rows_it_brings_up` | A/M3, edge without it: "rows up to … painted" assert fails after a resize | ok |
+| P3 request id | `path_completion.rs:290` an answer opens the menu only for the editor's latest request and when no other menu opened since | same test, steps 2 and 3 | C/M10, no request check: "the superseded answer is dropped, left: Some(2), right: None"; D/M11, no menu check: "the late answer leaves the other menu, left: Some(2), right: Some(1)" | ok |
+| P3 inspection cap | `path_completion.rs:183` `inspect`: at most `MAX_READ_ENTRIES` entries inspected, failed ones included | `the_inspection_cap_stops_a_listing_of_failed_entries` :760 (10,000 entries, one in ten readable) | A/M5, no cap: "left: 10000, right: 4096" | ok |
+| P3 print clamp | `commands/print.rs:930` (unchanged); `painted_at` :1148 reads the attribute back | `leading_bom_styles_without_range_exception_and_merges_adjacent_paints` :1353, an overlong paint `len-3..len+100` (:1387) styles the last 3 units and not the one before | A/M6 and E (with a marker printed just before the overlong job): marker printed, then "Rust cannot catch foreign exceptions", SIGABRT | ok |
+
+The mixed-font full compare stays: Lexilla reports no restyled range, and finding one would
+change `crates/lexilla`. Measured optimised (a temporary `lexilla` release test, since removed,
+on 52,428,768 bytes of C++): reading every style byte takes 37-40 ms per refresh and comparing
+them 1.1-1.5 ms (five runs). The read dominates; a bulk style copy in `crates/lexilla` would cut
+it and is left out of this ticket.
+
+Residuals: `highlight.rs` `painted_range` still spans the rows a fold hides (lexer paint was not
+in the finding); `edits_since_in_range`'s cursor still steps the edited fragments before the
+range; a dock or panel resize without a window resize waits for the next notify; a refused path
+request shows nothing; `Lookups.latest` keeps one entry per editor ever used.
+
+Complexity (`cccc --no-cache --min 0`, with closures): `changed_styles` 15, `update_mixed_runs`
+22, `shown_rows` 6, `links::mark` 38, `change_history::paint` 18, `edge::paint` 13,
+`path_completion::show` 12, `inspect` 5 (its test is one the review asked for).
+
+Commands (pinned toolchain 1.98.1, kache bypassed, `CARGO_TARGET_DIR` on the internal disk):
+
+- `cargo test -p tessera -- highlight links smart_highlight change_history edge marks print path_completion`:
+  109 passed, 0 failed, 1 ignored, and 1 passed in the second binary (four runs, the last after
+  `cargo fmt`).
 - `cargo test -p npp_core`: 637 passed, 0 failed (25 binaries).
 - `cargo clippy -p npp_core -p tessera --all-targets -- -D warnings`: clean.
 - `cargo fmt --all -- --check`: clean.

@@ -5,10 +5,17 @@
 //! `HighlightKey::ConsoleAnsiHighlight` per style byte. The language is the document's, in the
 //! per-buffer registry ([`crate::documents::Documents::language`]).
 
-use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::{Range, RangeInclusive},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use editor::{
-    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow,
+    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset,
+    display_map::{DisplayRow, DisplaySnapshot},
 };
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId, FontStyle, FontWeight,
@@ -228,7 +235,30 @@ impl Lexed {
 
 #[cfg(test)]
 thread_local! {
-    static MIXED_REBUILT_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MIXED_WORK: std::cell::Cell<MixedWork> = const { std::cell::Cell::new(MixedWork {
+        styles_read: 0,
+        rebuilt: 0,
+        copied: 0,
+    }) };
+}
+
+/// What the mixed-font refreshes since the last reset did: style bytes read from the lexer and
+/// compared, bytes whose runs were built again, and runs copied rather than moved.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct MixedWork {
+    styles_read: usize,
+    rebuilt: usize,
+    copied: usize,
+}
+
+#[cfg(test)]
+fn count_mixed(change: impl FnOnce(&mut MixedWork)) {
+    MIXED_WORK.with(|work| {
+        let mut now = work.get();
+        change(&mut now);
+        work.set(now);
+    });
 }
 
 /// The most bytes one paint styles beyond what is styled (STYLE-PAINT-3): about Scintilla's 20 ms
@@ -254,7 +284,7 @@ struct PaintRuns {
 
 enum MetricsUpdate {
     Clear,
-    Replace(Vec<Run>),
+    Replace(Arc<Vec<Run>>),
 }
 
 /// Default Style typography context used when building syntax highlight overlays.
@@ -398,14 +428,16 @@ pub(crate) fn comment_symbols(
     )
 }
 
-/// A mixed-font document's whole-document runs and the style bytes they were built from: runs
-/// are a function of the style bytes alone, so the next refresh rebuilds only the bytes whose
-/// style changed.
+/// A mixed-font document's whole-document runs, the style bytes they were built from and the
+/// text those bytes style: runs are a function of the style bytes alone, so the next refresh
+/// rebuilds only the bytes whose style changed. The runs are shared with the overlay they
+/// publish, never copied.
 struct MixedCache {
     default_face_weight: FontWeight,
     default_face_italic: bool,
     styles: Vec<u8>,
-    runs: Vec<Run>,
+    text: BufferSnapshot,
+    runs: Arc<Vec<Run>>,
 }
 
 /// A buffer's mirror: the language and styles it was set up with, and the text it last took.
@@ -1269,6 +1301,89 @@ fn painted_range(editor: &mut Editor, cx: &mut Context<Editor>) -> Range<usize> 
     start..end.max(start)
 }
 
+/// The buffer rows on display rows `top..=top + span` of `display`, as runs of consecutive rows:
+/// each display row shows the buffer rows it starts and ends on, so the rows a fold hides add
+/// nothing (Scintilla paints only visible lines, `scintilla/src/EditView.cxx:2567-2571`).
+pub(crate) fn shown_rows(
+    display: &DisplaySnapshot,
+    top: u32,
+    span: u32,
+) -> Vec<RangeInclusive<u32>> {
+    let last = display.max_point().row().0;
+    let top = top.min(last);
+    let bottom = top.saturating_add(span).min(last);
+    let mut runs: Vec<RangeInclusive<u32>> = Vec::new();
+    for row in top..=bottom {
+        let row = DisplayRow(row);
+        let start = DisplayPoint::new(row, 0).to_point(display).row;
+        let end = DisplayPoint::new(row, display.line_len(row))
+            .to_point(display)
+            .row;
+        for buffer_row in [start, end] {
+            match runs.last_mut() {
+                Some(run) if buffer_row <= run.end().saturating_add(1) => {
+                    *run = *run.start()..=buffer_row.max(*run.end());
+                }
+                _ => runs.push(buffer_row..=buffer_row),
+            }
+        }
+    }
+    runs
+}
+
+/// [`shown_rows`] for `editor`'s screen: its top display row through its last, partly shown one,
+/// at most `cap` rows after the top; [`UNLAID_ROWS`] rows before the first layout.
+pub(crate) fn rows_on_screen(
+    editor: &mut Editor,
+    cap: u32,
+    cx: &mut Context<Editor>,
+) -> Vec<RangeInclusive<u32>> {
+    let top = editor.scroll_position(cx).y.max(0.);
+    let rows = editor
+        .visible_line_count()
+        .unwrap_or(f64::from(UNLAID_ROWS));
+    let display = editor.display_snapshot(cx);
+    let span = ((top + rows).ceil() - top.floor()) as u32;
+    shown_rows(&display, top.floor() as u32, span.min(cap))
+}
+
+/// Runs `paint` for `editor` whenever its layout may have changed the rows it shows without an
+/// edit or a scroll: a fold or a new wrap width, where the editor only notifies
+/// (`fold.rs:589-601`), and a window resize, whose row count the next layout sets with no event
+/// (`element.rs:9097`, `scroll.rs:628-639`). Next-frame callbacks run before that frame's draw,
+/// so a resize waits two. `paint` must return at once when the rows it painted are still shown.
+pub(crate) fn repaint_on_layout(
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+    paint: impl Fn(&Entity<Editor>, &mut Window, &mut App) + 'static,
+) {
+    let paint = Rc::new(paint);
+    let handle = window.window_handle();
+    let notified = paint.clone();
+    cx.observe_self(move |_, cx| {
+        let editor = cx.entity();
+        let paint = notified.clone();
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| paint(&editor, window, cx))
+                .ok();
+        });
+    })
+    .detach();
+    let editor = cx.entity().downgrade();
+    cx.observe_window_bounds(window, move |_, window, _| {
+        let (editor, paint) = (editor.clone(), paint.clone());
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                if let Some(editor) = editor.upgrade() {
+                    paint(&editor, window, cx);
+                }
+            });
+        });
+    })
+    .detach();
+}
+
 /// Repaints `editor` from its buffer's mirror, set up again when the language or appearance
 /// changed and brought up to the buffer's text otherwise.
 fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -1368,14 +1483,14 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         let styles = match metrics {
             MetricsUpdate::Clear => None,
             MetricsUpdate::Replace(runs) => Some(editor::display_map::LexerStyles {
-                ranges: anchored_styles(runs, &multi, cx).into_values().collect(),
+                ranges: anchored_styles(&runs, &multi, cx).into_values().collect(),
                 configured_fonts: mixed_lexer_fonts(id, cx),
             }),
         };
         editor.set_lexer_wrap_styles(styles, cx);
     }
     let Some(visible) = visible else { return };
-    let keys = anchored_styles(visible, &multi, cx);
+    let keys = anchored_styles(&visible, &multi, cx);
     editor.clear_highlights_with(
         &mut |key| {
             matches!(key, HighlightKey::ConsoleAnsiHighlight(style)
@@ -1399,17 +1514,17 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 fn anchored_styles(
-    runs: Vec<Run>,
+    runs: &[Run],
     multi: &editor::MultiBufferSnapshot,
     cx: &mut App,
 ) -> HashMap<u8, editor::display_map::LexerWrapStyle> {
     let mut keys = HashMap::new();
-    for Run {
-        range,
+    for &Run {
+        ref range,
         style,
         mut highlight,
         bold,
-        face,
+        ref face,
         size_delta,
     } in runs
     {
@@ -1610,22 +1725,26 @@ impl Highlighter {
                         if cache.default_face_weight == default_face_weight
                             && cache.default_face_italic == default_face_italic =>
                     {
-                        mirror.lexed.update_mixed_runs(cache)?;
-                        cache.runs.clone()
+                        mirror.lexed.update_mixed_runs(cache, &mirror.synced)?;
+                        Arc::clone(&cache.runs)
                     }
                     _ => {
                         #[cfg(test)]
-                        MIXED_REBUILT_BYTES.with(|b| b.set(b.get() + len));
-                        let runs = mirror.lexed.paint_runs(
+                        count_mixed(|work| {
+                            work.styles_read += len;
+                            work.rebuilt += len;
+                        });
+                        let runs = Arc::new(mirror.lexed.paint_runs(
                             0..len,
                             default_face_weight,
                             default_face_italic,
-                        )?;
+                        )?);
                         mirror.mixed = Some(MixedCache {
                             default_face_weight,
                             default_face_italic,
                             styles: mirror.lexed.document.styles(0..len)?,
-                            runs: runs.clone(),
+                            text: mirror.synced.clone(),
+                            runs: Arc::clone(&runs),
                         });
                         runs
                     }
@@ -1652,30 +1771,112 @@ impl Highlighter {
     }
 }
 
+/// The stretches whose style bytes differ between `old` and `new`, as old and new ranges,
+/// ascending and apart. `edits` took the text `old` styles to the text `new` styles: the bytes
+/// an edit replaced count as changed, and the bytes between edits are compared where they moved.
+/// Equal 256-byte blocks are skipped whole; a stretch ends at its last differing byte.
+fn changed_styles(
+    old: &[u8],
+    new: &[u8],
+    edits: impl IntoIterator<Item = text::Edit<usize>>,
+) -> Vec<(Range<usize>, Range<usize>)> {
+    const BLOCK: usize = 256;
+    fn add(changed: &mut Vec<(Range<usize>, Range<usize>)>, old: Range<usize>, new: Range<usize>) {
+        match changed.last_mut() {
+            Some((last_old, last_new)) if last_old.end == old.start => {
+                last_old.end = old.end;
+                last_new.end = new.end;
+            }
+            _ if old.is_empty() && new.is_empty() => {}
+            _ => changed.push((old, new)),
+        }
+    }
+    // The bytes `old[from..to]` moved to `new[at..]` unedited; their style may still differ.
+    let compare = |changed: &mut Vec<_>, from: usize, to: usize, at: usize| {
+        let (a, b) = (&old[from..to], &new[at..at + to - from]);
+        let mut i = 0;
+        while i < a.len() {
+            let mut end = (i + BLOCK).min(a.len());
+            if a[i..end] == b[i..end] {
+                i = end;
+                continue;
+            }
+            let differs = |(x, y): (&u8, &u8)| x != y;
+            let start = i + a[i..end]
+                .iter()
+                .zip(&b[i..end])
+                .position(differs)
+                .expect("differ");
+            while end < a.len() {
+                let next = (end + BLOCK).min(a.len());
+                if a[end..next] == b[end..next] {
+                    break;
+                }
+                end = next;
+            }
+            let last = a[..end]
+                .iter()
+                .zip(&b[..end])
+                .rposition(differs)
+                .expect("differ");
+            add(
+                changed,
+                from + start..from + last + 1,
+                at + start..at + last + 1,
+            );
+            i = end;
+        }
+    };
+    let mut changed = Vec::new();
+    let (mut from, mut at) = (0, 0);
+    for edit in edits {
+        let (unedited, moved) = (edit.old.start - from, edit.new.start - at);
+        if unedited != moved || edit.old.end > old.len() || edit.new.end > new.len() {
+            return vec![(0..old.len(), 0..new.len())];
+        }
+        compare(&mut changed, from, edit.old.start, at);
+        add(&mut changed, edit.old.clone(), edit.new.clone());
+        (from, at) = (edit.old.end, edit.new.end);
+    }
+    if old.len() - from != new.len() - at {
+        return vec![(0..old.len(), 0..new.len())];
+    }
+    compare(&mut changed, from, old.len(), at);
+    changed
+}
+
 impl Lexed {
-    /// Brings `cache` to the current styles (STYLE-PAINT-3). Runs depend only on the style
-    /// bytes, so the runs before the first changed byte and after the last one are kept (the
-    /// latter shifted), and only the bytes between are rebuilt. The result equals a fresh
+    /// Brings `cache` to the current styles and `text` (STYLE-PAINT-3). Runs depend only on
+    /// the style bytes, so the runs over bytes whose style did not change are kept, moved with
+    /// the text, and only the changed stretches ([`changed_styles`]) are built again; two
+    /// distant edits rebuild two stretches, not the bytes between. The result equals a fresh
     /// whole-document [`Lexed::paint_runs`]: pieces rejoin wherever that pass would merge them.
-    fn update_mixed_runs(&self, cache: &mut MixedCache) -> Result<(), lexilla::Error> {
+    ///
+    /// Lexilla reports no restyled range, so every refresh still reads and compares the whole
+    /// document's style bytes.
+    fn update_mixed_runs(
+        &self,
+        cache: &mut MixedCache,
+        text: &BufferSnapshot,
+    ) -> Result<(), lexilla::Error> {
         let styles = self.document.styles(0..self.document.len())?;
-        let old = std::mem::take(&mut cache.styles);
-        let prefix = old.iter().zip(&styles).take_while(|(a, b)| a == b).count();
-        if prefix == old.len() && prefix == styles.len() {
+        #[cfg(test)]
+        count_mixed(|work| work.styles_read += styles.len());
+        let changed = changed_styles(
+            &cache.styles,
+            &styles,
+            text.edits_since::<usize>(cache.text.version()),
+        );
+        cache.text = text.clone();
+        if changed.is_empty() {
             cache.styles = styles;
             return Ok(());
         }
-        let suffix = old[prefix..]
-            .iter()
-            .rev()
-            .zip(styles[prefix..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let (old_end, new_end) = (old.len() - suffix, styles.len() - suffix);
-        let shift = |at: usize| at - old_end + new_end;
-        let runs = std::mem::take(&mut cache.runs);
-        let heads = runs.partition_point(|run| run.range.start < prefix);
-        let tails = runs.partition_point(|run| run.range.end <= old_end);
+        let runs = Arc::try_unwrap(std::mem::take(&mut cache.runs)).unwrap_or_else(|shared| {
+            #[cfg(test)]
+            count_mixed(|work| work.copied += shared.len());
+            (*shared).clone()
+        });
         let mut out: Vec<Run> = Vec::with_capacity(runs.len());
         let push = |out: &mut Vec<Run>, run: Run| match out.last_mut() {
             Some(last)
@@ -1685,34 +1886,60 @@ impl Lexed {
             }
             _ => out.push(run),
         };
-        for run in &runs[..heads] {
-            let mut head = run.clone();
-            head.range.end = head.range.end.min(prefix);
-            push(&mut out, head);
-        }
-        #[cfg(test)]
-        MIXED_REBUILT_BYTES.with(|b| b.set(b.get() + (new_end - prefix)));
-        if prefix < new_end {
-            for run in self.paint_runs(
-                prefix..new_end,
-                cache.default_face_weight,
-                cache.default_face_italic,
-            )? {
-                push(&mut out, run);
+        // Moves the old runs' parts over `old` to `new_start`. A part cut from the start of its
+        // run starts its own group, which takes its first byte's style.
+        let keep = |out: &mut Vec<Run>,
+                    runs: &mut std::iter::Peekable<std::vec::IntoIter<Run>>,
+                    old: Range<usize>,
+                    new_start: usize| {
+            while let Some(run) = runs.peek() {
+                if run.range.end <= old.start {
+                    runs.next();
+                    continue;
+                }
+                let (start, end) = (run.range.start.max(old.start), run.range.end.min(old.end));
+                if start >= end {
+                    break;
+                }
+                let whole = run.range.end <= old.end;
+                let mut part = if whole {
+                    runs.next().expect("peeked")
+                } else {
+                    #[cfg(test)]
+                    count_mixed(|work| work.copied += 1);
+                    run.clone()
+                };
+                let shift = |at: usize| at - old.start + new_start;
+                if start != part.range.start {
+                    part.style = styles[shift(start)];
+                }
+                part.range = shift(start)..shift(end);
+                push(out, part);
+                if !whole {
+                    break;
+                }
             }
-        }
-        for run in &runs[tails..] {
-            let mut tail = run.clone();
-            let start = tail.range.start.max(old_end);
-            tail.range = shift(start)..shift(tail.range.end);
-            // A run cut here starts its own group, which takes its first byte's style.
-            if start != run.range.start {
-                tail.style = styles[tail.range.start];
+        };
+        let mut runs = runs.into_iter().peekable();
+        let (mut old_from, mut new_from) = (0, 0);
+        for (old, new) in changed {
+            keep(&mut out, &mut runs, old_from..old.start, new_from);
+            #[cfg(test)]
+            count_mixed(|work| work.rebuilt += new.len());
+            if !new.is_empty() {
+                for run in self.paint_runs(
+                    new.clone(),
+                    cache.default_face_weight,
+                    cache.default_face_italic,
+                )? {
+                    push(&mut out, run);
+                }
             }
-            push(&mut out, tail);
+            (old_from, new_from) = (old.end, new.end);
         }
+        keep(&mut out, &mut runs, old_from..cache.styles.len(), new_from);
         cache.styles = styles;
-        cache.runs = out;
+        cache.runs = Arc::new(out);
         Ok(())
     }
 
@@ -3509,7 +3736,9 @@ pub(crate) mod tests {
     }
 
     /// STYLE-PAINT-3: after an edit the mixed-font refresh rebuilds only the bytes whose style
-    /// changed, and its runs equal a fresh whole-document pass.
+    /// changed, two distant edits rebuilding two stretches and not the rows between, copies no
+    /// run, and its runs equal a fresh whole-document pass. The whole document's style bytes
+    /// are still read and compared on each refresh: Lexilla reports no restyled range.
     #[gpui::test]
     async fn mixed_font_edit_rebuilds_only_edited_rows(cx: &mut TestAppContext) {
         let line = "int x = 123;\n";
@@ -3564,35 +3793,46 @@ pub(crate) mod tests {
                         })
                         .collect::<Vec<_>>()
                 };
-                assert_eq!(key(&cache.runs), key(&fresh), "identical to a whole pass");
+                assert_eq!(
+                    key(cache.runs.as_slice()),
+                    key(&fresh),
+                    "identical to a whole pass"
+                );
             });
         };
         compare(cx);
         let row = |n: usize| line.len() * n;
         // A same-length edit that restyles a number as an identifier; a comment opener that
-        // restyles every row after it; and its removal.
-        for (range, insert) in [
-            (row(250) + 8..row(250) + 11, "abc"),
-            (row(300)..row(300), "/*"),
-            (row(300)..row(300) + 2, ""),
+        // restyles every row after it; its removal; and two same-length edits 480 rows apart.
+        for (edits, most) in [
+            (vec![(row(250) + 8..row(250) + 11, "abc")], line.len()),
+            (vec![(row(300)..row(300), "/*")], line.len() * 200 + 2),
+            (vec![(row(300)..row(300) + 2, "")], line.len() * 200 + 2),
+            (
+                vec![
+                    (row(10) + 8..row(10) + 11, "abc"),
+                    (row(490) + 8..row(490) + 11, "abc"),
+                ],
+                line.len() * 2,
+            ),
         ] {
-            MIXED_REBUILT_BYTES.with(|b| b.set(0));
-            // Inserting or removing the opener restyles rows 300..500, and only those.
-            let changed_to_end = range.start == row(300);
-            buffer.update(cx, |buffer, cx| buffer.edit([(range, insert)], None, cx));
+            MIXED_WORK.with(|work| work.set(MixedWork::default()));
+            buffer.update(cx, |buffer, cx| buffer.edit(edits.clone(), None, cx));
             cx.run_until_parked();
-            let rebuilt = MIXED_REBUILT_BYTES.with(|b| b.get());
-            if changed_to_end {
-                assert!(
-                    rebuilt > line.len() * 100 && rebuilt <= line.len() * 200 + 2,
-                    "only the tail the comment restyles is rebuilt, rebuilt {rebuilt} bytes"
-                );
-            } else {
-                assert!(
-                    rebuilt > 0 && rebuilt <= line.len(),
-                    "only the restyled bytes are rebuilt, rebuilt {rebuilt} bytes"
-                );
+            let work = MIXED_WORK.with(|work| work.get());
+            let len = buffer.read_with(cx, |buffer, _| buffer.len());
+            assert!(
+                work.rebuilt > 0 && work.rebuilt <= most,
+                "only the restyled bytes are rebuilt, {edits:?}: {work:?}"
+            );
+            if edits[0].1 == "/*" {
+                assert!(work.rebuilt > line.len() * 100, "{work:?}");
             }
+            assert_eq!(work.copied, 0, "no run is copied: {work:?}");
+            assert!(
+                work.styles_read >= len,
+                "each refresh reads every style byte: {work:?}"
+            );
             compare(cx);
         }
     }

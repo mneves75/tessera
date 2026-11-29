@@ -965,7 +965,8 @@ Change History last ran. Every line an edit touches is changed, and a deletion m
 left. A changed line is modified while an edit since the last save touches it, and saved
 otherwise. The margin is Zed's gutter highlights in the two colours, drawn at 1 and 3, for the
 rows on screen only, as Scintilla draws margins (`scintilla/src/MarginView.cxx:280-308`), again
-after each scroll and edit. A document in large-file mode draws no margin (audit 0.6.0 ticket 05). Clear
+after each scroll, edit and resize, reading only the edits within those rows
+(`edits_since_in_range`). A document in large-file mode draws no margin (audit 0.6.0 ticket 05). Clear
 forgets every undo and redo transaction of the document (the same way Encoding › Convert to
 empties undo), as `SCI_EMPTYUNDOBUFFER` does, and keeps the text and the caret. Deviations: an edit
 undone back to the origin's text leaves no marker, where Scintilla keeps "reverted to origin" and

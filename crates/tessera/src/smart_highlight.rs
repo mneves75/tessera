@@ -7,18 +7,13 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use editor::{
-    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow,
-};
+use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{App, Context, Entity, EntityId, Global, Hsla, Window};
 use npp_core::search::marks::LAYERS;
 use npp_core::smart_highlight::{self as smart, MAX_VISIBLE_LINES, Settings};
 use text::{Bias, Point};
 
 use crate::preferences::Preferences;
-
-/// Rows scanned when the editor has not been laid out yet.
-const UNLAID_ROWS: f64 = 100.;
 
 /// The word each editor's layer shows and the lines it was searched over, so a scroll repaints
 /// the same word over the lines that came into view.
@@ -31,7 +26,7 @@ struct Shown {
     word: String,
     whole_word: bool,
     match_case: bool,
-    searched: Range<usize>,
+    searched: Vec<Range<usize>>,
 }
 
 /// The background layer smart highlighting paints, a key no linked Zed crate writes
@@ -79,6 +74,7 @@ pub(crate) fn init(cx: &mut App) {
             });
         })
         .detach();
+        crate::highlight::repaint_on_layout(window, cx, follow_scroll);
         let editor_id = cx.entity_id();
         cx.on_release(move |_, cx| {
             if cx.has_global::<Painted>() {
@@ -90,8 +86,9 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// A scroll (`SCN_UPDATEUI` with `SC_UPDATE_V_SCROLL`, `NppNotification.cpp:435-486`) repaints
-/// the word `editor` shows over its newly visible lines; an empty layer stays empty.
+/// A scroll (`SCN_UPDATEUI` with `SC_UPDATE_V_SCROLL`, `NppNotification.cpp:435-486`), or a
+/// layout that changes the lines shown, repaints the word `editor` shows over its newly visible
+/// lines; an empty layer stays empty.
 fn follow_scroll(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     let id = editor.entity_id();
     let Some((word, whole_word, match_case, searched)) = cx
@@ -108,7 +105,7 @@ fn follow_scroll(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     else {
         return;
     };
-    if searched == visible_range(editor, cx) {
+    if searched == visible_ranges(editor, cx) {
         return;
     }
     paint(editor, &word, whole_word, match_case, window, cx);
@@ -225,29 +222,24 @@ fn selected_word(
     .flatten()
 }
 
-/// The LF byte range of the lines on `editor`'s screen: the buffer lines of the first visible
-/// display row and the `min(rows on screen, 400)` rows after it (`SmartHighlighter.cpp:21, 36-39`).
-fn visible_range(editor: &Entity<Editor>, cx: &mut App) -> Range<usize> {
+/// The LF byte ranges of the lines on `editor`'s screen: the buffer lines of the first visible
+/// display row and the `min(rows on screen, 400)` rows after it (`SmartHighlighter.cpp:21,
+/// 36-39`), one range per run of lines a fold does not hide.
+fn visible_ranges(editor: &Entity<Editor>, cx: &mut App) -> Vec<Range<usize>> {
     editor.update(cx, |editor, cx| {
-        let top = editor.scroll_position(cx).y.max(0.);
-        let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
-        let display = editor.display_snapshot(cx);
-        let last_drow = display.max_point().row().0;
-        let row_of = |display_row: f64| {
-            let display_row = (display_row as u32).min(last_drow);
-            DisplayPoint::new(DisplayRow(display_row), 0)
-                .to_point(&display)
-                .row
-        };
-        let span = rows.ceil().min(f64::from(MAX_VISIBLE_LINES));
-        let first = row_of(top.floor());
-        let last = row_of(top.floor() + span);
-        let buffer = display.buffer_snapshot();
-        let start = buffer.point_to_offset(Point::new(first, 0)).0;
-        let end = buffer
-            .point_to_offset(buffer.clip_point(Point::new(last, u32::MAX), Bias::Left))
-            .0;
-        start..end.max(start)
+        let runs = crate::highlight::rows_on_screen(editor, MAX_VISIBLE_LINES, cx);
+        let buffer = editor.buffer().read(cx).snapshot(cx);
+        runs.into_iter()
+            .map(|rows| {
+                let start = buffer.point_to_offset(Point::new(*rows.start(), 0)).0;
+                let end = buffer
+                    .point_to_offset(
+                        buffer.clip_point(Point::new(*rows.end(), u32::MAX), Bias::Left),
+                    )
+                    .0;
+                start..end.max(start)
+            })
+            .collect()
     })
 }
 
@@ -260,21 +252,24 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let vis = visible_range(editor, cx);
+    let vis = visible_ranges(editor, cx);
     let hits = crate::find::with_view(editor, window, cx, |engine, _| {
-        let view_range = engine.view.to_view(vis.start)..engine.view.to_view(vis.end);
-        let hits = smart::occurrences(
-            &mut engine.searcher,
-            word,
-            whole_word,
-            match_case,
-            view_range,
-        )
-        .unwrap_or_default();
-        let lf: Vec<Range<usize>> = hits
-            .into_iter()
-            .map(|hit| engine.view.to_lf(hit.start)..engine.view.to_lf(hit.end))
-            .collect();
+        let mut lf: Vec<Range<usize>> = Vec::new();
+        for range in &vis {
+            let view_range = engine.view.to_view(range.start)..engine.view.to_view(range.end);
+            let hits = smart::occurrences(
+                &mut engine.searcher,
+                word,
+                whole_word,
+                match_case,
+                view_range,
+            )
+            .unwrap_or_default();
+            lf.extend(
+                hits.into_iter()
+                    .map(|hit| engine.view.to_lf(hit.start)..engine.view.to_lf(hit.end)),
+            );
+        }
         (None, lf)
     })
     .unwrap_or_default();
