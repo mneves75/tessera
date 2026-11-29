@@ -1,6 +1,6 @@
 # Hardening pass after the 0.2.0 gate
 
-> Moved from `archive/swift/docs/specs/hardening/` in 0.5.1, when the archived Swift build was removed.
+> Moved from `archive/swift/docs/specs/hardening/` in 0.6.0, when the archived Swift build was removed.
 > The Swift files it names (`Sources/…`, `Tests/…`) are in tag `v0.5.0` only.
 
 Status: specified 2026-11-11; in progress. Source: the security deploy gate on candidate

@@ -1,6 +1,6 @@
 # A4 correction: the status bar fits at 400 pt for any value (2026-11-11)
 
-> Moved from `archive/swift/docs/specs/ui-chrome/` in 0.5.1, when the archived Swift build was removed.
+> Moved from `archive/swift/docs/specs/ui-chrome/` in 0.6.0, when the archived Swift build was removed.
 > The Swift files it names (`Sources/…`, `Tests/…`) are in tag `v0.5.0` only.
 
 ## Finding
