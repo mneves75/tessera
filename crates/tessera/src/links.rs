@@ -676,7 +676,7 @@ fn effective_executable(path: &std::path::Path) -> bool {
     unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
 }
 
-fn is_file_link(link: &str) -> bool {
+pub(crate) fn is_file_link(link: &str) -> bool {
     link.split_once(':')
         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
 }

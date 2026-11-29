@@ -567,22 +567,33 @@ pub(crate) fn run_line(
         .parent()
         .filter(|dir| dir.is_absolute())
         .map_or_else(|| host.home(), Path::to_path_buf);
+    let open_document = |target: PathBuf, cx: &mut Context<Workspace>| match host
+        .checked_document(&target)
+    {
+        Ok(document) => {
+            let document = document.to_string_lossy().into_owned();
+            host.open(&document, true, cx);
+            Outcome::Opened(document)
+        }
+        Err(what) => Outcome::Refused(target.to_string_lossy().into_owned(), what),
+    };
     match rules::launch(&program, |path| host.document(&cwd.join(path))) {
+        // A `file:` URL names a path: it passes the same check, and one naming no local path is
+        // refused rather than handed to Launch Services.
+        Launch::Url(target) if crate::links::is_file_link(&target) => {
+            match ::url::Url::parse(&target)
+                .ok()
+                .and_then(|url| url.to_file_path().ok())
+            {
+                Some(path) => open_document(path, cx),
+                None => Outcome::Refused(target, crate::links::UNVERIFIED),
+            }
+        }
         Launch::Url(target) => {
             host.open(&target, false, cx);
             Outcome::Opened(target)
         }
-        Launch::Open(target) => {
-            let target = cwd.join(target);
-            match host.checked_document(&target) {
-                Ok(document) => {
-                    let document = document.to_string_lossy().into_owned();
-                    host.open(&document, true, cx);
-                    Outcome::Opened(document)
-                }
-                Err(what) => Outcome::Refused(target.to_string_lossy().into_owned(), what),
-            }
-        }
+        Launch::Open(target) => open_document(cwd.join(target), cx),
         Launch::WindowsOnly(program) => {
             log::warn!("Run: Windows-only program was not started");
             Outcome::WindowsOnly(program)
@@ -1083,6 +1094,32 @@ mod tests {
                 "/root/path[$(printf INJECTED >&2)0] a;b `id` q 'x'.txt".to_string()
             ]
         );
+    }
+
+    /// A `file:` URL names a path as much as the path itself does: it passes the same file-link
+    /// check before Launch Services gets it (`$(CURRENT_WORD)` can put one on the line).
+    #[gpui::test]
+    async fn a_file_url_passes_the_file_link_check(cx: &mut TestAppContext) {
+        let (mut cx, workspace) = setup(cx).await;
+        let host = Recorder::default();
+        let mut run = |line: &str| run(&mut cx, &workspace, line, &host);
+        assert_eq!(
+            run("FILE:///Applications/Tessera.app"),
+            Outcome::Refused("/Applications/Tessera.app".into(), "an application")
+        );
+        assert_eq!(
+            run("file:///root/notes.txt"),
+            Outcome::Opened("/root/notes.txt".into())
+        );
+        // A file URL that names no local path is refused, never handed over as a URL.
+        assert_eq!(
+            run("file://server/share/x.app"),
+            Outcome::Refused(
+                "file://server/share/x.app".into(),
+                crate::links::UNVERIFIED
+            )
+        );
+        assert_eq!(*host.opened.borrow(), [("/root/notes.txt".into(), true)]);
     }
 
     #[gpui::test]
