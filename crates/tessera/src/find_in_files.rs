@@ -450,7 +450,9 @@ fn walk(
             }
         }
         // A link to a file is searched at its target, as Notepad++ opens it; nothing here
-        // writes. Key the cache by the opened fd's binding (`fstat`), never the pre-open stat.
+        // writes. A result is stored only under the file the read opened (its binding's
+        // `fstat`), never under the listing's earlier stat, so a name swapped in between cannot
+        // file one file's hits under another. The earlier stat only skips a read already made.
         if let Some(file) = identity
             && let Some(cached) = read.get(&file)
         {

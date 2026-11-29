@@ -434,8 +434,9 @@ Tessera (ADR 0019):
   letter, so `C:\x.exe` is not one) is opened; a Windows-only program (below) is refused; a
   program with no `/` always runs, looked up on `PATH`; a path with a `/` that is an existing
   document, a folder (an app bundle among them) or a file without execute permission, looked
-  for from the child's working folder, is opened once the file-link check
-  (`links::checked_file_target`, CFG-DEV-8) accepts it, and is refused with the reason in the
+  for from the child's working folder, is resolved by the file system (its links and `..`, never
+  by text, so `link/../x` is the `x` beside the link's target) and is opened once the file-link
+  check (`links::checked_file_target`, CFG-DEV-8) accepts it, and is refused with the reason in the
   Run error message otherwise; anything else runs, an existing program included. Opening uses
   `NSWorkspace` (`open`), never runs, and passes no arguments. Deviation: `ShellExecute`
   (`RunDlg.cpp:238`) looks a bare name up in the current folder before `PATH`; Tessera never

@@ -99,9 +99,11 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
 - One find cannot be cut short: a regular expression that runs into Boost's complexity cap
   (`error_complexity`) has run its whole state budget first. Such a rule paints nothing and is
   switched off for that editor's buffer until the buffer is edited or the rule changes, so a
-  repaint with neither does not run it again; the pattern scan runs off the UI thread on a
-  background task that supersedes any older in-flight scan for the editor and applies highlights
-  only if the buffer ID, buffer version, and rules still match (security audit run 2,
+  repaint with neither does not run it again. Saving the rules drops that state for every rule
+  that changed or was removed. The pattern scan runs off the UI thread on a background task. A
+  repaint with the same buffer, buffer version and rules keeps the scan in flight; any other
+  repaint supersedes it. Highlights are applied only if the buffer ID, buffer version, and rules
+  still match (one capped find took 0.56–20.6 s in release on a loaded machine, 2026-11-29; security audit run 2,
   `highlight-regex-aggregate-unbounded`; tests
   `a_rule_at_the_complexity_cap_is_off_until_the_buffer_or_the_rule_changes`,
   `superseded_highlight_scan_does_not_apply_stale_highlights`).

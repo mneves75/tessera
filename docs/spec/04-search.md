@@ -704,7 +704,9 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   snapshot on the worker. If the same file appears under several paths, each path gets its
   own result block from the same search. With no usable snapshot, the worker reads the file
   from disk, once per device and inode for the whole search, every path of it sharing that
-  read's result; a file without a hit is dropped as soon as it is searched, as the panel shows
+  read's result. The result is kept under the device and inode of the file the read opened, never
+  those of the listing's earlier look, so a name swapped in between cannot file one file's hits
+  under another. A file without a hit is dropped as soon as it is searched, as the panel shows
   none (`finder_block`), and a file with hits keeps only the lines its hits name, never the whole
   view (`HitLines::extract`). So what a search holds grows with its hits, not with the files or the
   names a folder lists (security audit run 2, `every-view-retained-without-aggregate-bound`;

@@ -279,10 +279,14 @@ pub(crate) struct HighlightRule {
     pub(crate) rgba: u32,
 }
 
+/// An off-thread Highlight Patterns scan and what it scans: a repaint with the same buffer,
+/// version and rules keeps it rather than starting another.
 struct ScanTask {
     scan_gen: u64,
     buffer_id: EntityId,
-    matches_version: Box<dyn Fn(&Buffer) -> bool>,
+    /// Whether a buffer is still at the scanned version (`clock::Global`, which Tessera cannot
+    /// name without depending on `clock`).
+    at_scanned_version: Box<dyn Fn(&Buffer) -> bool>,
     rules_revision: u64,
     rules: Vec<HighlightRule>,
     cancel: Arc<AtomicBool>,
@@ -379,8 +383,9 @@ pub(crate) fn save_rules(rules: Vec<HighlightRule>, cx: &mut App) -> Result<(), 
         let state = cx.global_mut::<ToolsState>();
         state.rules_revision += 1;
         state.rules = rules;
+        // A rule changed or removed leaves the capped state it had (security audit run 2).
         state.capped.retain(|_, (_, capped)| {
-            capped.retain(|rule| rule.enabled && state.rules.contains(rule));
+            capped.retain(|rule| state.rules.contains(rule));
             !capped.is_empty()
         });
     }
@@ -835,7 +840,7 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
         state.scan_tasks.get(&editor_id).is_some_and(|task| {
             let buf = buffer.read(cx);
             task.buffer_id == buffer_id
-                && (task.matches_version)(buf)
+                && (task.at_scanned_version)(buf)
                 && task.rules_revision == state.rules_revision
                 && task.rules == rules
         })
@@ -915,7 +920,7 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
         ScanTask {
             scan_gen,
             buffer_id,
-            matches_version: Box::new(move |buf| buf.version() == version),
+            at_scanned_version: Box::new(move |buf| buf.version() == version),
             rules_revision,
             rules: task_rules,
             cancel,
@@ -2523,17 +2528,20 @@ mod tests {
             crate::find::tests::open(text.as_bytes(), cx).await;
         let editor_id = editor.entity_id();
 
-        // Editing queues the background scan without waiting for Boost to finish synchronously.
+        // Editing queues the scan and returns: the test executor runs background work only when
+        // parked, so a find on the UI thread would already have recorded the cap here.
         window
             .update(cx, |_, window, cx| {
                 editor.update(cx, |editor, cx| editor.set_text(text.clone(), window, cx))
             })
             .expect("window");
         let first_gen = cx.update(|cx| {
-            cx.global::<ToolsState>()
-                .scan_tasks
-                .get(&editor_id)
-                .map(|task| task.scan_gen)
+            let state = cx.global::<ToolsState>();
+            assert!(
+                !state.capped.contains_key(&editor_id),
+                "the capped find ran on the UI thread"
+            );
+            state.scan_tasks.get(&editor_id).map(|task| task.scan_gen)
         });
         assert!(first_gen.is_some(), "background scan should be queued");
 
