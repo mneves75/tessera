@@ -637,3 +637,60 @@ fn calltip_update_keeps_the_loaded_function() {
     tip.prev_overload();
     assert_eq!(tip.overload, 0);
 }
+
+/// `find_word` as first written: every position tried in turn. The jumping scan must find the
+/// same words in the same order.
+fn find_word_every_position(
+    bytes: &[u8],
+    prefix: &[u8],
+    from: usize,
+    match_case: bool,
+) -> Option<Range<usize>> {
+    const STOP: &[u8] = b" \t\n\r.,;:\"(){}=<>'+!?[]";
+    let n = prefix.len();
+    (from..bytes.len().saturating_sub(n)).find_map(|p| {
+        let bow = (p == 0 || !is_word(bytes[p - 1])) && is_word(bytes[p]);
+        let candidate = &bytes[p..p + n];
+        let same = if match_case {
+            candidate == prefix
+        } else {
+            candidate.eq_ignore_ascii_case(prefix)
+        };
+        if !bow || !same {
+            return None;
+        }
+        let run = bytes[p + n..]
+            .iter()
+            .take_while(|b| !STOP.contains(b))
+            .count();
+        (run > 0).then_some(p..p + n + run)
+    })
+}
+
+#[test]
+fn word_scan_matches_every_position_scan() {
+    const ALPHABET: &[u8] = b"aAbB_1 .\n-\xc3\xa9(";
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % bound as u64) as usize
+    };
+    for _ in 0..4000 {
+        let len = next(60);
+        let text: Vec<u8> = (0..len).map(|_| ALPHABET[next(ALPHABET.len())]).collect();
+        let prefix: Vec<u8> = (0..1 + next(3)).map(|_| b"aAbB_1"[next(6)]).collect();
+        for match_case in [false, true] {
+            let (mut fast, mut slow) = (0, 0);
+            loop {
+                let a = find_word(&text, &prefix, fast, match_case);
+                let b = find_word_every_position(&text, &prefix, slow, match_case);
+                assert_eq!(a, b, "{text:?} {prefix:?} {match_case}");
+                let Some(found) = a else { break };
+                fast = found.end;
+                slow = found.end;
+            }
+        }
+    }
+}
