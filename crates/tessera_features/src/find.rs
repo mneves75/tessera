@@ -256,8 +256,9 @@ pub struct FindPanel {
     mode: Mode,
     match_case: bool,
     marks: Vec<Range<usize>>,
-    /// The editor `marks` are painted in, watched so an edit clears them.
-    marked: Option<(WeakEntity<Editor>, Subscription)>,
+    /// The editor `marks` are painted in, watched with the workspace so an edit, or another
+    /// item becoming the active one, clears them.
+    marked: Option<(WeakEntity<Editor>, Vec<Subscription>)>,
     file_hits: Vec<FileHit>,
     status: Option<String>,
     searching: Option<Task<()>>,
@@ -415,13 +416,27 @@ impl FindPanel {
                         cx,
                     );
                 });
-                let edited = cx.subscribe(editor, |this, _, event: &EditorEvent, cx| {
+                let mut watches = vec![cx.subscribe(editor, |this, _, event: &EditorEvent, cx| {
                     if matches!(event, EditorEvent::BufferEdited) {
                         this.clear_marks(cx);
                         cx.notify();
                     }
-                });
-                self.marked = Some((editor.downgrade(), edited));
+                })];
+                if let Some(workspace) = self.workspace.upgrade() {
+                    watches.push(cx.subscribe(&workspace, |this, _, event, cx| {
+                        if !matches!(event, workspace::Event::ActiveItemChanged) {
+                            return;
+                        }
+                        let active = this.active_editor(cx).map(|editor| editor.entity_id());
+                        let marked = this.marked.as_ref().map(|(editor, _)| editor.entity_id());
+                        if active != marked {
+                            this.clear_marks(cx);
+                            this.status = None;
+                            cx.notify();
+                        }
+                    }));
+                }
+                self.marked = Some((editor.downgrade(), watches));
                 self.status = Some(format!("{} marca(s) na nota.", hits.len()));
                 self.marks = hits;
             }
@@ -433,7 +448,7 @@ impl FindPanel {
     /// Drops the marks and their paint in the editor they were made in.
     fn clear_marks(&mut self, cx: &mut Context<Self>) {
         self.marks.clear();
-        if let Some((editor, _edited)) = self.marked.take()
+        if let Some((editor, _watches)) = self.marked.take()
             && let Some(editor) = editor.upgrade()
         {
             editor.update(cx, |editor, cx| {
