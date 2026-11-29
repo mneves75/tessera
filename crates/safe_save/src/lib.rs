@@ -8,9 +8,9 @@
 //!
 //! The writer receives the final bytes; encoding conversion happens before it.
 
-#[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub mod fault;
+#[cfg(target_os = "macos")]
 pub mod settings;
 #[cfg(all(test, target_os = "macos"))]
 mod settings_checker;
