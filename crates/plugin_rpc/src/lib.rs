@@ -13,6 +13,7 @@ mod spawn;
 pub use client::{
     Config, Exit, HOLD_MAX, Hold, Plugin, Responder, SANDBOX_EXEC, SYSTEM_ROOTS, in_system_roots,
 };
+pub use spawn::only_leader_remains;
 
 use serde_json::{Value, json};
 

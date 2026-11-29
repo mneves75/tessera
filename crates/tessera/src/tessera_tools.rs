@@ -55,6 +55,8 @@ const HIGHLIGHT_TIME_LIMIT: Duration = Duration::from_millis(8);
 const FILTER_STDOUT_CAP: usize = 16 << 20;
 /// Maximum runtime for a Unix Text Filter (`MAC-FILTER-1`).
 const FILTER_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a killed filter's group is signalled again while a member other than its shell remains.
+const FILTER_GROUP_DRAIN: Duration = Duration::from_millis(500);
 /// The stderr a failed filter's report keeps; the rest is read and dropped.
 const FILTER_STDERR_CAP: usize = 64 << 10;
 /// The most input one poll pass writes, so a large stdin never holds up the deadline or the
@@ -1718,18 +1720,28 @@ fn editor_label_and_view(editor: &Entity<Editor>, cx: &App) -> (String, String) 
 }
 
 /// Kills the filter's whole process group, then reaps its shell. Called only while the shell is
-/// unreaped, so its PID, the group's ID, cannot have passed to another process.
+/// unreaped, so its PID, the group's ID, cannot have passed to another process. A child the group
+/// is still forking can miss one signal, so it is sent again while a member other than the shell
+/// remains, for at most [`FILTER_GROUP_DRAIN`], as a plugin's group is (`plugin_rpc::spawn`).
 fn kill_process_group(
     child: &mut std::process::Child,
 ) -> std::io::Result<std::process::ExitStatus> {
     let pid = child.id() as libc::pid_t;
+    let _ = child.kill();
     if pid > 0 {
-        // SAFETY: Child was spawned with `process_group(0)` so its PID is its own process group ID.
-        unsafe {
-            libc::killpg(pid, libc::SIGKILL);
+        let deadline = Instant::now() + FILTER_GROUP_DRAIN;
+        loop {
+            // SAFETY: Child was spawned with `process_group(0)` so its PID is its own process
+            // group ID, and it is unreaped.
+            unsafe {
+                libc::killpg(pid, libc::SIGKILL);
+            }
+            if plugin_rpc::only_leader_remains(child.id()) || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
-    let _ = child.kill();
     child.wait()
 }
 

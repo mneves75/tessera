@@ -122,23 +122,11 @@ impl Child {
     }
 
     fn only_leader_remains(&self) -> bool {
-        let mut members = [0; 2];
-        self.group_members(&mut members) == 1 && members[0] == self.pid
+        only_leader_remains(self.id())
     }
 
     fn group_members(&self, members: &mut [libc::pid_t]) -> usize {
-        const PROC_PGRP_ONLY: u32 = 2; // macOS <sys/proc_info.h>
-        // SAFETY: members is writable for the supplied byte count. proc_listpids takes its
-        // snapshot under the kernel's process-list lock and includes zombies.
-        let bytes = unsafe {
-            libc::proc_listpids(
-                PROC_PGRP_ONLY,
-                self.id(),
-                members.as_mut_ptr().cast(),
-                size_of_val(members) as c_int,
-            )
-        };
-        (usize::try_from(bytes).unwrap_or_default() / size_of::<libc::pid_t>()).min(members.len())
+        group_members(self.id(), members)
     }
 
     fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -191,6 +179,27 @@ impl Child {
             Err(io::Error::last_os_error())
         }
     }
+}
+
+/// Whether the process group led by `leader` holds no process but the leader, a zombie counted.
+pub fn only_leader_remains(leader: u32) -> bool {
+    let mut members = [0; 2];
+    group_members(leader, &mut members) == 1 && members[0].unsigned_abs() == leader
+}
+
+fn group_members(group: u32, members: &mut [libc::pid_t]) -> usize {
+    const PROC_PGRP_ONLY: u32 = 2; // macOS <sys/proc_info.h>
+    // SAFETY: members is writable for the supplied byte count. proc_listpids takes its
+    // snapshot under the kernel's process-list lock and includes zombies.
+    let bytes = unsafe {
+        libc::proc_listpids(
+            PROC_PGRP_ONLY,
+            group,
+            members.as_mut_ptr().cast(),
+            size_of_val(members) as c_int,
+        )
+    };
+    (usize::try_from(bytes).unwrap_or_default() / size_of::<libc::pid_t>()).min(members.len())
 }
 
 pub(crate) struct Spawned {
