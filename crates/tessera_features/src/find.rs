@@ -833,6 +833,56 @@ mod tests {
         assert!(marked(&editor, cx).is_empty());
     }
 
+    /// Mark All's marks and count belong to the note they were made in: once another note is
+    /// the active one, they are gone, paint included.
+    #[gpui::test]
+    async fn mark_all_clears_when_another_note_becomes_active(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let project = project::Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let [first, second] = ["a b a", "a"].map(|text| {
+            let editor = cx.update(|window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::multi_line(window, cx);
+                    editor.set_text(text, window, cx);
+                    editor
+                })
+            });
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            });
+            editor
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(&first, true, true, window, cx);
+        });
+        let panel = cx.update(|window, cx| {
+            cx.new(|cx| FindPanel::new(workspace.downgrade(), window, cx))
+        });
+        panel.update_in(cx, |panel, window, cx| panel.set_query("a", window, cx));
+        panel.update(cx, |panel, cx| panel.mark_all(cx));
+        assert_eq!(panel.read_with(cx, |p, _| p.marks().to_vec()), [0..1, 4..5]);
+        assert_eq!(marked(&first, cx), [0..1, 4..5]);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(&second, true, true, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            panel.read_with(cx, |p, _| p.marks().is_empty()),
+            "the marks went with the note"
+        );
+        assert!(marked(&first, cx).is_empty(), "and so did their paint");
+        assert_eq!(panel.read_with(cx, |p, _| p.status.clone()), None);
+    }
+
     /// Replace All rewrites a writable note in one undo step and refuses a read-only one.
     #[gpui::test]
     fn replace_all_edits_through_the_read_only_guard(cx: &mut TestAppContext) {

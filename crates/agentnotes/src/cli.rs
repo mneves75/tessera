@@ -526,6 +526,31 @@ mod tests {
         );
     }
 
+    /// A note named at launch obeys the rule a URL open does: no link anywhere below the vault,
+    /// even one onto a visible folder of the same vault.
+    #[test]
+    fn a_note_named_at_launch_never_passes_through_a_link() {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real").join("vault");
+        std::fs::create_dir_all(vault.join("Pasta")).expect("folder");
+        std::fs::write(vault.join("Pasta/Nota.md"), "nota").expect("note");
+        std::os::unix::fs::symlink("Pasta", vault.join("atalho")).expect("link");
+
+        let startup = resolve_startup(
+            Some(vault.clone()),
+            None,
+            vec![
+                "atalho/Nota.md".into(),
+                vault.join("atalho/Nota.md"),
+                "atalho/../Pasta/Nota.md".into(),
+                "Pasta/Nota.md".into(),
+            ],
+            &vault,
+        );
+        assert_eq!(startup.notes, vec![vault.join("Pasta/Nota.md")]);
+        assert_eq!(startup.problems.len(), 3, "{:?}", startup.problems);
+    }
+
     #[test]
     fn cat_and_search_respect_vault_boundaries() {
         let dir = tempfile::tempdir().expect("dir");
