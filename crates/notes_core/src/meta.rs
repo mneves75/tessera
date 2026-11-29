@@ -4,13 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use safe_save::{FileBinding, Folder, NodeIdentity, SaveError};
+use safe_save::{FileBinding, Folder, SaveError};
 
 use crate::vault::is_relative;
 
 const META_FOLDER: &str = ".agentnotes";
 const AGENT_EXCLUDE: &str = "agent-exclude.json";
-const VAULT_LOCK: &str = "vault.lock";
 /// A list file larger than this is treated as corrupt.
 const LIST_READ_LIMIT: u64 = 4 * 1024 * 1024;
 
@@ -38,89 +37,72 @@ pub enum MetaError {
     Save(#[from] SaveError),
 }
 
-/// The vault's own lock, an OS file lock (`flock`) on `.agentnotes/vault.lock`. Whoever decides
+/// The vault's own lock, an OS file lock (`flock`) on the vault's folder itself. Whoever decides
 /// what is excluded from agents and acts on it holds it from the reading of the list to the last
 /// file that decision covers: a snapshot from loading the exclusions to its last copy, an import
 /// from saving the exclusions to its last note, a list save from its re-read to its write. Every
-/// process that opens the vault, by any path to it, locks the same file. Dropping it unlocks.
+/// process that opens the vault, by any path to it, locks the same folder, and taking the lock
+/// writes nothing, so a read-only vault can be locked too. Dropping it unlocks.
 #[derive(Debug)]
 pub struct VaultLock {
-    meta: Arc<Folder>,
-    _file: fs::File,
+    root: PathBuf,
+    _folder: fs::File,
 }
 
 impl VaultLock {
     /// Waits for the vault's lock.
     pub fn acquire(root: &Path) -> Result<VaultLock, MetaError> {
-        let (meta, file) = open_lock(root)?;
-        match file.try_lock() {
+        let folder = open_root(root)?;
+        match folder.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(hook) = LOCK_WAIT.with(|wait| wait.borrow_mut().take()) {
                     hook();
                 }
-                file.lock().map_err(|error| lock_failure(&meta, &error))?;
+                folder.lock().map_err(|error| lock_failure(root, &error))?;
             }
-            Err(fs::TryLockError::Error(error)) => return Err(lock_failure(&meta, &error)),
+            Err(fs::TryLockError::Error(error)) => return Err(lock_failure(root, &error)),
         }
-        Ok(VaultLock { meta, _file: file })
+        Ok(VaultLock {
+            root: root.to_path_buf(),
+            _folder: folder,
+        })
     }
 
     /// The vault's lock when no one holds it, else [`MetaError::Busy`].
     pub fn try_acquire(root: &Path) -> Result<VaultLock, MetaError> {
-        let (meta, file) = open_lock(root)?;
-        match file.try_lock() {
-            Ok(()) => Ok(VaultLock { meta, _file: file }),
+        let folder = open_root(root)?;
+        match folder.try_lock() {
+            Ok(()) => Ok(VaultLock {
+                root: root.to_path_buf(),
+                _folder: folder,
+            }),
             Err(fs::TryLockError::WouldBlock) => Err(MetaError::Busy),
-            Err(fs::TryLockError::Error(error)) => Err(lock_failure(&meta, &error)),
+            Err(fs::TryLockError::Error(error)) => Err(lock_failure(root, &error)),
         }
     }
 }
 
-/// `.agentnotes` at `root`, made when missing and never through a link, and its lock file, made
-/// the same way and opened only when it is the regular file that folder holds.
-fn open_lock(root: &Path) -> Result<(Arc<Folder>, fs::File), MetaError> {
-    let meta = meta_folder_made(root)?;
-    let name = OsStr::new(VAULT_LOCK);
-    let absent = FileBinding::Absent {
-        folder: Some(meta.identity()),
-        previous: None,
-    };
-    match meta.write(name, b"", &absent) {
-        Ok(_)
-        | Err(
-            SaveError::NotDurable { .. }
-            | SaveError::FileChangedOnDisk { .. }
-            | SaveError::NameTaken { .. },
-        ) => {}
-        Err(error) => return Err(error.into()),
-    }
-    let path = meta.path().join(name);
-    let refused = |reason: &str| MetaError::Folder {
-        path: path.clone(),
-        reason: reason.to_owned(),
-    };
-    let file = fs::File::open(&path).map_err(|error| refused(&error.to_string()))?;
-    let opened = file
+/// The vault's folder, opened read-only to be locked.
+fn open_root(root: &Path) -> Result<fs::File, MetaError> {
+    let folder = fs::File::open(root).map_err(|error| lock_failure(root, &error))?;
+    let found = folder
         .metadata()
-        .map_err(|error| refused(&error.to_string()))?;
-    let entry = fs::symlink_metadata(&path).map_err(|error| refused(&error.to_string()))?;
-    let identity = |found: &fs::Metadata| Some(NodeIdentity::of_metadata(found));
-    if !entry.is_file()
-        || !opened.is_file()
-        || identity(&opened) != identity(&entry)
-        || identity(&opened) != meta.file_identity(name)
-    {
-        return Err(refused("não é um arquivo comum da pasta do cofre"));
+        .map_err(|error| lock_failure(root, &error))?;
+    if !found.is_dir() {
+        return Err(MetaError::Folder {
+            path: root.to_path_buf(),
+            reason: "não é uma pasta".to_owned(),
+        });
     }
-    Ok((meta, file))
+    Ok(folder)
 }
 
-fn lock_failure(meta: &Folder, error: &std::io::Error) -> MetaError {
+fn lock_failure(root: &Path, error: &std::io::Error) -> MetaError {
     MetaError::Folder {
-        path: meta.path().join(VAULT_LOCK),
-        reason: error.to_string(),
+        path: root.to_path_buf(),
+        reason: format!("o cofre não pôde ser travado: {error}"),
     }
 }
 
@@ -255,7 +237,7 @@ impl PathList {
     /// this list's changes applied to it, so another writer's are kept; afterwards this list is
     /// the one on disk. A list that is not valid JSON is replaced, as no one could read it.
     pub fn save_locked(&mut self, lock: &VaultLock) -> Result<(), MetaError> {
-        let meta = &lock.meta;
+        let meta = meta_folder_made(&lock.root)?;
         let name = OsStr::new(self.file);
         let (mut paths, binding) = match meta.read_at_most(name, LIST_READ_LIMIT) {
             Ok((bytes, binding)) => {
