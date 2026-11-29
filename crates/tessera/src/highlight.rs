@@ -1658,7 +1658,7 @@ impl Lexed {
     /// latter shifted), and only the bytes between are rebuilt. The result equals a fresh
     /// whole-document [`Lexed::paint_runs`]: pieces rejoin wherever that pass would merge them.
     fn update_mixed_runs(&self, cache: &mut MixedCache) -> Result<(), lexilla::Error> {
-        let styles = self.document.styles(0..self.text().len())?;
+        let styles = self.document.styles(0..self.document.len())?;
         let old = std::mem::take(&mut cache.styles);
         let prefix = old.iter().zip(&styles).take_while(|(a, b)| a == b).count();
         if prefix == old.len() && prefix == styles.len() {
