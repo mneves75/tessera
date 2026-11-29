@@ -14,6 +14,11 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   preference changes (CFG-DEV-3).
 - The fields Tessera honors are applied to Zed's user settings at start-up and after each change
   (CFG-APPLY-1); the mapping is in 02-formats/config.md.
+- **Tab width hardening.** Tessera clamps tab width to `1..=256` wherever it enters: `config.xml`
+  `TabSetting`, per-language `tabSettings`, and the width written to Zed's `tab_size`
+  (`preferences::tab_settings`). Notepad++ only maps `0` and `-1` to `4`
+  (`Parameters.cpp:6428-6430`) and its dialog refuses a width below `1`
+  (`preferenceDlg.cpp:4495-4499`).
 
 ## The dialog (PREF-PAGE-1, PREF-CTRL-1..3)
 

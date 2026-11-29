@@ -5602,6 +5602,93 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"Xa\nb\n");
     }
 
+    /// v2-16 Control & Case A: neither a normal file without trailing newline nor a modeline
+    /// (`-*- require-final-newline: t -*-` or `# vim: set eol:`) adds a trailing newline on save.
+    #[gpui::test]
+    async fn modeline_does_not_add_final_newline_on_save(cx: &mut TestAppContext) {
+        let cases: &[(&str, &[u8], &[u8])] = &[
+            ("control.txt", b"abc", b"Xabc"),
+            (
+                "emacs.txt",
+                b"-*- require-final-newline: t -*-\nabc",
+                b"X-*- require-final-newline: t -*-\nabc",
+            ),
+            ("vim.txt", b"# vim: set eol:\nabc", b"X# vim: set eol:\nabc"),
+        ];
+        for (name, initial, expected) in cases {
+            let (_folder, path) = copy(name, initial);
+            let (window, _workspace, buffer) = window_with(path.clone(), cx).await;
+            edit(&buffer, 0, "X", cx);
+            cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+            run_until(cx, |cx| !buffer.read_with(cx, |b, _| b.is_dirty()));
+            assert_eq!(
+                std::fs::read(&path).expect("read"),
+                *expected,
+                "{name}: saved bytes changed beyond edit"
+            );
+        }
+    }
+
+    /// v2-16 Case B: an `.editorconfig` with `insert_final_newline = true` in a visible worktree
+    /// does not add a trailing newline on save.
+    #[gpui::test]
+    async fn editorconfig_does_not_add_final_newline_on_save(cx: &mut TestAppContext) {
+        let (_app_state, window, project) = window(cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::write(
+            root.join(".editorconfig"),
+            b"[*]\ninsert_final_newline = true\n",
+        )
+        .expect("write .editorconfig");
+        let file = root.join("a.txt");
+        std::fs::write(&file, b"abc").expect("write a.txt");
+
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(&root, true, cx)
+            })
+            .await
+            .expect("worktree");
+        cx.run_until_parked();
+
+        let open = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_paths(
+                        vec![file.clone()],
+                        workspace::OpenOptions {
+                            visible: Some(workspace::OpenVisible::None),
+                            ..Default::default()
+                        },
+                        None,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        open.await;
+        let mut editor = None;
+        run_until(cx, |cx| {
+            editor =
+                workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
+            editor.is_some()
+        });
+        let buffer = editor
+            .expect("editor")
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+            .expect("singleton buffer");
+
+        edit(&buffer, 0, "X", cx);
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        run_until(cx, |cx| !buffer.read_with(cx, |b, _| b.is_dirty()));
+        assert_eq!(std::fs::read(&file).expect("read"), b"Xabc");
+    }
+
     /// ENC-EX-7: bytes Rust text cannot hold, or a decode that would not write them back, open
     /// read-only with the reason in the status bar, and their save is refused.
     #[gpui::test]

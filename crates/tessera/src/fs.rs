@@ -53,6 +53,8 @@ fn in_save_stage(path: &Path) -> bool {
 
 /// Zed's `LocalWorktree::load_file` limit (`worktree.rs:1715-1728`).
 const FILE_SIZE_MAX: u64 = 6 * 1024 * 1024 * 1024;
+/// Maximum bytes `Fs::load` reads (config, `.gitignore`, `.editorconfig`, local settings).
+const LOAD_SIZE_MAX: u64 = npp_core::formats::MAX_FILE_BYTES as u64;
 /// Largest file that does not require Notepad++'s 2 GB confirmation (`Buffer.cpp:2044-2049`).
 pub(crate) const HUGE_UNAPPROVED_LIMIT: u64 = i32::MAX as u64 - (1 << 20);
 /// Maximum bytes copied by FILE-BACKUP-1 before Save.
@@ -67,6 +69,26 @@ fn read_bound_at_most(path: &Path, limit: u64) -> Result<(Vec<u8>, FileBinding)>
         Err(io) => anyhow::Error::new(io).context(format!("reading {path:?}")),
         Ok(_) => anyhow::Error::new(refused),
     })
+}
+
+/// Reads `path` (at most `limit` bytes) without following a symlink at its final component,
+/// refusing FIFOs, devices, and oversized files before blocking or allocating.
+fn read_bound_no_follow(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let name = path
+        .file_name()
+        .with_context(|| format!("reading {path:?}"))?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let read = safe_save::Folder::open(parent).and_then(|folder| folder.read_at_most(name, limit));
+    match read {
+        Ok((bytes, _)) => Ok(bytes),
+        Err(refused) => match std::fs::symlink_metadata(path) {
+            Err(io) => Err(anyhow::Error::new(io).context(format!("reading {path:?}"))),
+            Ok(_) => Err(anyhow::Error::new(refused)),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -1679,7 +1701,8 @@ impl Fs for TesseraFs {
         self.inner.open_handle(path).await
     }
     async fn load(&self, path: &Path) -> Result<String> {
-        self.inner.load(path).await
+        let bytes = read_bound_no_follow(path, LOAD_SIZE_MAX)?;
+        Ok(String::from_utf8(bytes)?)
     }
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
         self.save_bytes(&path, text.into_bytes()).await
@@ -2129,6 +2152,107 @@ mod tests {
             error.downcast_ref::<SaveError>(),
             Some(SaveError::NotReadable { .. })
         ));
+    }
+
+    #[gpui::test]
+    async fn load_rejects_fifo_without_hanging(cx: &mut gpui::TestAppContext) {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::sync::{
+            Condvar, Mutex as StdMutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        crate::tests::isolate_zed_folders();
+        cx.executor().allow_parking();
+        let dir = folder();
+        let fifo = dir.path().canonicalize().expect("canonical").join("pipe");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).expect("cstr");
+        // SAFETY: `c_fifo` is a valid NUL-terminated path for `mkfifo`.
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        let fs = TesseraFs::new(RealFs::new(None, cx.executor()));
+        let state = Arc::new((StdMutex::new(false), Condvar::new()));
+        let timed_out = Arc::new(AtomicBool::new(false));
+
+        let state_bg = state.clone();
+        let timed_out_bg = timed_out.clone();
+        let c_fifo_bg = c_fifo.clone();
+        let releaser = std::thread::spawn(move || {
+            let (lock, cv) = &*state_bg;
+            let guard = lock.lock().expect("lock");
+            let (done, _) = cv
+                .wait_timeout_while(guard, Duration::from_millis(250), |done| !*done)
+                .expect("wait");
+            if !*done {
+                timed_out_bg.store(true, Ordering::SeqCst);
+                // Open+close write end non-blocking to release any blocked O_RDONLY reader.
+                // SAFETY: `c_fifo_bg` is a valid NUL-terminated path.
+                let fd = unsafe {
+                    libc::open(
+                        c_fifo_bg.as_ptr(),
+                        libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                    )
+                };
+                if fd >= 0 {
+                    // SAFETY: `fd` was opened above.
+                    unsafe { libc::close(fd) };
+                }
+            }
+        });
+
+        let started = std::time::Instant::now();
+        let result = fs.load(&fifo).await;
+        let elapsed = started.elapsed();
+
+        {
+            let (lock, cv) = &*state;
+            *lock.lock().expect("lock") = true;
+            cv.notify_all();
+        }
+        releaser.join().expect("join");
+
+        assert!(!timed_out.load(Ordering::SeqCst), "Fs::load blocked on FIFO");
+        assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
+        assert!(result.is_err(), "FIFO must return an error: {result:?}");
+    }
+
+    #[gpui::test]
+    async fn load_rejects_oversized_file_symlink_and_device(cx: &mut gpui::TestAppContext) {
+        crate::tests::isolate_zed_folders();
+        cx.executor().allow_parking();
+        let fs = TesseraFs::new(RealFs::new(None, cx.executor()));
+
+        let dir = folder();
+        let root = dir.path().canonicalize().expect("canonical");
+        let outside_dir = folder();
+        let outside = outside_dir.path().canonicalize().expect("canonical");
+
+        let ok_file = root.join("ok.txt");
+        std::fs::write(&ok_file, "hello").expect("write");
+        assert_eq!(fs.load(&ok_file).await.expect("regular UTF-8"), "hello");
+
+        let oversized = root.join("oversized.txt");
+        let big = vec![b'a'; npp_core::formats::MAX_FILE_BYTES + 1];
+        std::fs::write(&oversized, &big).expect("write oversized");
+        let started = std::time::Instant::now();
+        let res_big = fs.load(&oversized).await;
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(
+            res_big.is_err(),
+            "oversized file must fail (len={:?})",
+            res_big.as_ref().map(String::len)
+        );
+
+        let target = outside.join("secret.txt");
+        std::fs::write(&target, "secret").expect("write target");
+        let link = root.join(".editorconfig");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let res_link = fs.load(&link).await;
+        assert!(res_link.is_err(), "symlink must fail: {res_link:?}");
+
+        let res_dev = fs.load(Path::new("/dev/null")).await;
+        assert!(res_dev.is_err(), "device must fail: {res_dev:?}");
     }
 }
 

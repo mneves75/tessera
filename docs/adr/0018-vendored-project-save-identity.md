@@ -34,6 +34,10 @@ It is a `Global`, not a static, because tests share a process.
   way ADR 0016 describes for `language`, and `--check` fails on any difference.
 - `Fs::save` and `Fs::write` refuse a path an open document owns, so a save that bypasses the hook
   is refused, never written raw.
+- `TesseraFs::load` reads through `safe_save`'s bounded, regular-file-only, no-follow door reader
+  (`safe_save::Folder::open` + `read_at_most`, `O_NONBLOCK`, `O_NOFOLLOW`, `S_IFREG`, capped at
+  `MAX_FILE_BYTES`) and then decodes UTF-8, so a FIFO, device, oversized file or symlink at the
+  target returns an error and never hangs.
 
 ## Rejected
 

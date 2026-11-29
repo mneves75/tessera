@@ -328,19 +328,23 @@ fn field<'a>(config: &'a Config, entry: &str, attr: Option<&str>) -> &'a str {
     config.value(entry, attr).unwrap_or_default()
 }
 
+const MAX_TAB_WIDTH: i64 = 256;
+
+fn clamp_tab_width(width: i64) -> NonZeroU32 {
+    NonZeroU32::new(width.clamp(1, MAX_TAB_WIDTH) as u32).expect("1..=256 is non-zero")
+}
+
 pub(crate) fn tab_settings(config: &Config, tab: Option<TabSettings>) -> npp_core::indent::Tabs {
-    if let Some(tab) = tab
-        && let Some(width) = NonZeroU32::new(u32::from(tab.size))
-    {
+    if let Some(tab) = tab {
         return npp_core::indent::Tabs {
-            width,
+            width: clamp_tab_width(i64::from(tab.size)),
             hard: !tab.replace_by_spaces,
         };
     }
     let width = field(config, "TabSetting", Some("size"))
-        .parse::<u32>()
+        .parse::<i64>()
         .ok()
-        .and_then(NonZeroU32::new)
+        .map(clamp_tab_width)
         .unwrap_or(NonZeroU32::new(4).expect("4"));
     let hard = field(config, "TabSetting", Some("replaceBySpace")) != "yes";
     npp_core::indent::Tabs { width, hard }
@@ -386,9 +390,11 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     // `highlight`'s edge layer), any other a line at each column, Zed's wrap guides.
     let columns = edge_columns(config);
     let lines = !columns.is_empty() && !edge_background(config);
+    // `lsp_store.rs` reads `raw_user_settings().modeline_lines`, not `global_settings`.
+    content.modeline_lines = Some(0);
     let fill = |language: &mut settings::LanguageSettingsContent, tab: Option<TabSettings>| {
         let tabs = tab_settings(config, tab);
-        language.tab_size = Some(tabs.width);
+        language.tab_size = Some(clamp_tab_width(i64::from(tabs.width.get())));
         language.hard_tabs = Some(tabs.hard);
         language.auto_indent = Some(indent);
         language.soft_wrap = Some(wrap);
@@ -1343,6 +1349,63 @@ mod tests {
         assert_eq!(
             mode, 0o600,
             "commit_style_preview must keep config.xml 0600"
+        );
+    }
+
+    #[test]
+    fn tab_width_is_clamped_at_every_entry_point() {
+        let parse_size = |raw: &str| {
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<NotepadPlus><GUIConfigs>\
+                 <GUIConfig name=\"TabSetting\" size=\"{raw}\" replaceBySpace=\"yes\" />\
+                 </GUIConfigs></NotepadPlus>\n"
+            );
+            Config::parse(xml.as_bytes()).expect("parses")
+        };
+
+        let huge = parse_size("2147483647");
+        assert_eq!(tab_settings(&huge, None).width.get(), 256);
+
+        let negative = parse_size("-5");
+        assert_eq!(tab_settings(&negative, None).width.get(), 1);
+
+        let eight = parse_size("8");
+        let zero_lang = TabSettings {
+            size: 0,
+            replace_by_spaces: true,
+        };
+        assert_eq!(tab_settings(&eight, Some(zero_lang)).width.get(), 1);
+
+        let mut langs = shipped_langs();
+        let python = langs
+            .languages
+            .iter_mut()
+            .find(|language| language.lang == LangType::Python)
+            .expect("python");
+        python.tab = Some(zero_lang);
+
+        let huge_zed = mapped(&huge, &langs);
+        assert_eq!(
+            huge_zed.project.all_languages.defaults.tab_size,
+            NonZeroU32::new(256)
+        );
+        assert_eq!(
+            huge_zed.project.all_languages.languages.0["Rust"].tab_size,
+            NonZeroU32::new(256)
+        );
+        assert_eq!(
+            huge_zed.project.all_languages.languages.0["Python"].tab_size,
+            NonZeroU32::new(1)
+        );
+
+        let neg_zed = mapped(&negative, &langs);
+        assert_eq!(
+            neg_zed.project.all_languages.defaults.tab_size,
+            NonZeroU32::new(1)
+        );
+        assert_eq!(
+            neg_zed.project.all_languages.languages.0["Rust"].tab_size,
+            NonZeroU32::new(1)
         );
     }
 }
