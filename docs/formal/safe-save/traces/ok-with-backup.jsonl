@@ -1,0 +1,10 @@
+{"msg":"hand-derived code walk of write_atomically_with_backup_with lib.rs:1187-1255, swap volume, prior backup","state":{"pc":"resolve","docName":"old","bakName":"bakPrior"}}
+{"action":"Resolve"}
+{"action":"Validate"}
+{"action":"Stage","state":{"dStage":{"doc":"new","keep":false}}}
+{"action":"Recheck","state":{"pc":"bakStage"}}
+{"action":"BakStage","state":{"bakCopy":"old","pc":"bakSwap"}}
+{"action":"BakSwap","state":{"bakName":"bakNew","bStage":{"doc":"bakPrior","prior":"none","keep":false},"replacedKnown":true}}
+{"action":"Swap","state":{"docName":"new","displaced":"old"}}
+{"action":"CheckSwap","state":{"pc":"written"}}
+{"action":"Written","state":{"result":"ok","pc":"done","docName":"new","bakName":"bakNew","dStage":{"doc":"none","keep":false},"bStage":{"doc":"none","prior":"none","keep":false}}}

@@ -1,0 +1,45 @@
+#!/bin/sh
+# Runs every model check and trace-conformance check listed in each folder's EXPECT, and compares
+# each exit code with the expected one (everystate: 0 holds, 11 deadlock, 12 invariant violated,
+# 13 liveness violated, 20 trace rejected). EXPECT lines:
+#   <cfg> <spec> <exit>                    model check
+#   conform <trace> <cfg> <spec> <exit>    everystate conform
+# Usage: docs/formal/check.sh [folder…]   (default: every folder under docs/formal with an EXPECT)
+# EVERYSTATE names the binary (default: everystate on PATH). Exit 0 when every line matches.
+set -u
+bin=${EVERYSTATE:-everystate}
+if ! command -v "$bin" >/dev/null 2>&1; then
+  echo "needs everystate (npm package everystate 0.4.1) on PATH, or EVERYSTATE" >&2
+  exit 2
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+[ $# -gt 0 ] || set -- "$here"/*/
+fail=0
+lines=0
+out=$(mktemp "${TMPDIR:-/tmp}/tessera-formal.XXXXXX") || exit 2
+trap 'rm -f "$out"' EXIT
+for dir in "$@"; do
+  dir=${dir%/}
+  [ -f "$dir/EXPECT" ] || continue
+  while read -r first a b c d; do
+    case "$first" in ''|'#'*) continue ;; esac
+    if [ "$first" = conform ]; then
+      label="conform $a"
+      (cd "$dir" && "$bin" conform -json -trace "$a" -config "$b" "$c") >"$out" 2>&1
+      got=$?
+      want=$d
+    else
+      label=$first
+      (cd "$dir" && "$bin" -json -config "$first" "$a") >"$out" 2>&1
+      got=$?
+      want=$b
+    fi
+    lines=$((lines + 1))
+    mark=ok
+    [ "$got" = "$want" ] || { mark=UNEXPECTED; fail=1; }
+    printf '%-18s %-40s exit=%-3s want=%-3s %s\n' "$(basename "$dir")" "$label" "$got" "$want" "$mark"
+  done < "$dir/EXPECT"
+done
+[ "$lines" -gt 0 ] || { echo "no EXPECT lines found" >&2; exit 2; }
+[ "$fail" = 0 ] && echo "$lines model checks match their EXPECT"
+exit $fail
