@@ -15,7 +15,7 @@ use std::{
 use agent_panel::{
     policy::Mode as AcpMode,
     sandbox::{AgentHome, AgentId, HomeLock, SandboxSpec},
-    store::{AgentRun, RunEvent, START_DEADLINE, sandboxed_command},
+    store::{AgentRun, RunError, RunEvent, START_DEADLINE, sandboxed_command},
 };
 use editor::{Anchor, Editor};
 use futures::StreamExt as _;
@@ -24,6 +24,7 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, prelude::*, px,
 };
 use language::Point;
+use project::agent_server_store::AgentServerCommand;
 use ui::{Button, Color, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::{
     Workspace,
@@ -689,8 +690,14 @@ impl AiPanel {
             } else {
                 Vec::new()
             };
-            let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-            let command = match sandboxed_command(&spec, &env, &agent_bin, &extra_args) {
+            let command = match acp_command(
+                &agent_home,
+                &spec,
+                std::env::vars_os(),
+                &dirs,
+                &agent_bin,
+                &extra_args,
+            ) {
                 Ok(cmd) => cmd,
                 Err(error) => {
                     let _ = panel.update(cx, |panel, cx| {
@@ -845,6 +852,25 @@ impl AiPanel {
             });
         });
     }
+}
+
+/// The sandboxed command for one ACP run (KTD8): [`AgentHome::agent_env`]'s allowlist of
+/// `process_env` with the private home and run temp folder, and `PATH` set to `dirs`, the folders
+/// the agent and its runtime were found in. A token the app inherited never reaches the agent,
+/// which has the network.
+fn acp_command(
+    agent_home: &AgentHome,
+    spec: &SandboxSpec,
+    process_env: impl IntoIterator<Item = (OsString, OsString)>,
+    dirs: &[PathBuf],
+    program: &Path,
+    args: &[OsString],
+) -> Result<AgentServerCommand, RunError> {
+    let path = std::env::join_paths(dirs).map_err(|error| RunError::Other(error.into()))?;
+    let mut env = agent_home.agent_env(process_env, &spec.home, &spec.run_tmp);
+    env.retain(|(name, _)| name.to_str() != Some("PATH"));
+    env.push(("PATH".into(), path));
+    sandboxed_command(spec, &env, program, args)
 }
 
 /// pi's command for a request (ADR 0012, 0021): the program, found in `dirs` unless
@@ -1490,5 +1516,72 @@ mod tests {
         let dirs = search_dirs(None, None, Path::new("/Users/u"));
         assert_eq!(dirs.first(), Some(&PathBuf::from("/Users/u/.bun/bin")));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+    }
+
+    /// KTD8: the agent gets the allowlist, the private home and temp folder and the resolved
+    /// `PATH`, never a token the app inherited.
+    #[test]
+    fn acp_launch_carries_only_the_allowlist_and_the_private_home() {
+        let root = tempfile::tempdir().expect("root");
+        let root = root.path().canonicalize().expect("real");
+        let home = AgentHome::new(&root.join("data"), AgentId::Codex);
+        let _lock = home.prepare().expect("prepare");
+        let spec = SandboxSpec {
+            home: root.join("home"),
+            snapshot: root.join("snapshot"),
+            snapshot_writable: false,
+            run_tmp: root.join("tmp"),
+            agent_dir: root.join("agent"),
+            node_dir: root.join("node"),
+            agent: AgentId::Codex,
+            config_dir: home.config_dir().canonicalize().expect("config"),
+            extra_read: Vec::new(),
+        };
+        for dir in [
+            &spec.home,
+            &spec.snapshot,
+            &spec.run_tmp,
+            &spec.agent_dir,
+            &spec.node_dir,
+        ] {
+            std::fs::create_dir_all(dir).expect("folder");
+        }
+        let parent = [
+            ("PATH", "/usr/bin:/bin"),
+            ("LANG", "en_US.UTF-8"),
+            ("ANTHROPIC_API_KEY", "test-not-a-key"),
+            ("GITHUB_TOKEN", "test-not-a-token"),
+            ("HOME", "/elsewhere"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let dirs = [spec.agent_dir.clone(), spec.node_dir.clone()];
+        let command = acp_command(&home, &spec, parent, &dirs, Path::new("/bin/sh"), &[])
+            .expect("command");
+
+        // `env -i NAME=value… <sandbox>`: the pairs come right after `-i`.
+        assert_eq!(command.args[0], "-i");
+        let env: Vec<&str> = command.args[1..]
+            .iter()
+            .take_while(|arg| arg.contains('='))
+            .map(String::as_str)
+            .collect();
+        for secret in ["ANTHROPIC_API_KEY=", "GITHUB_TOKEN="] {
+            assert!(
+                !env.iter().any(|pair| pair.starts_with(secret)),
+                "{secret} reached the agent"
+            );
+        }
+        // `env` keeps the last value a name is given.
+        let value = |name: &str| {
+            env.iter()
+                .rev()
+                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+        };
+        let path = std::env::join_paths(&dirs).expect("PATH");
+        assert_eq!(value("PATH"), path.to_str());
+        assert_eq!(value("HOME"), spec.home.to_str());
+        assert_eq!(value("CODEX_HOME"), home.env_dir().to_str());
+        assert_eq!(value("TMPDIR"), spec.run_tmp.to_str());
+        assert_eq!(value("LANG"), Some("en_US.UTF-8"));
     }
 }
