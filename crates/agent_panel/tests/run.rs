@@ -503,6 +503,7 @@ async fn an_answer_judges_the_call_as_it_is_when_answered(cx: &mut TestAppContex
         r#"respond '{{"sessionId":"s1"}}'
 read_request
 printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending","rawInput":{{"command":"ls"}}}},"options":[{options}]}}}}'
+while [ ! -e {tmp}/update ]; do sleep 0.05; done
 printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"tool_call_update","toolCallId":"t1","kind":"edit","rawInput":{{"file_path":"nota.md","old_string":"a","new_string":"b"}},"locations":[{{"path":"{snapshot}/nota.md"}}]}}}}}}'
 while IFS= read -r reply || exit 4; do
     case "$reply" in *'"id":"p1"'*) break ;; esac
@@ -516,18 +517,26 @@ exec sleep 600
     let (_project, agent) = start_stub(cx, &run, &script).await;
     let agent = agent.expect("start run");
     let turn = agent.update(cx, |agent, cx| agent.send("faça", cx));
-    let id = within(cx, "asked, then changed", async {
+    // The agent changes the call once it is asked about.
+    let id = within(cx, "asked", async {
         loop {
-            let asked = agent.read_with(cx, |a, cx| {
-                let thread = a.thread().read(cx);
-                let edit = thread
-                    .tool_call(&acp::ToolCallId::new("t1"))
-                    .is_some_and(|(_, call)| *call.kind() == acp::ToolKind::Edit);
-                a.asking().first().copied().filter(|_| edit)
-            });
-            if let Some(id) = asked {
+            if let Some(id) = agent.read_with(cx, |a, _| a.asking().first().copied()) {
                 break id;
             }
+            cx.background_executor
+                .timer(Duration::from_millis(20))
+                .await;
+        }
+    })
+    .await;
+    fs::write(run.spec.run_tmp.join("update"), "").expect("update");
+    within(cx, "changed", async {
+        while !agent.read_with(cx, |a, cx| {
+            a.thread()
+                .read(cx)
+                .tool_call(&acp::ToolCallId::new("t1"))
+                .is_some_and(|(_, call)| *call.kind() == acp::ToolKind::Edit)
+        }) {
             cx.background_executor
                 .timer(Duration::from_millis(20))
                 .await;

@@ -114,7 +114,7 @@ fn an_input_key_outside_the_kinds_schema_asks() {
             Mode::Perguntar,
             Some(ToolKind::Read),
             &snap,
-            &[note.clone()],
+            std::slice::from_ref(&note),
             Some(&input)
         ),
         Decision::AskUser
@@ -146,7 +146,7 @@ fn a_known_read_inside_the_snapshot_is_allowed() {
             Mode::Perguntar,
             Some(ToolKind::Read),
             &snap,
-            &[note.clone()],
+            std::slice::from_ref(&note),
             Some(&input)
         ),
         Decision::Allow
@@ -162,7 +162,7 @@ fn a_known_edit_inside_the_snapshot_is_allowed_in_editar() {
             Mode::Editar,
             Some(ToolKind::Edit),
             &snap,
-            &[note.clone()],
+            std::slice::from_ref(&note),
             Some(&input)
         ),
         Decision::Allow
@@ -172,7 +172,7 @@ fn a_known_edit_inside_the_snapshot_is_allowed_in_editar() {
             Mode::Perguntar,
             Some(ToolKind::Edit),
             &snap,
-            &[note.clone()],
+            std::slice::from_ref(&note),
             Some(&input)
         ),
         Decision::Deny

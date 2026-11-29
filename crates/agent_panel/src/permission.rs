@@ -114,6 +114,7 @@ fn escaped(text: &str, bare: bool) -> String {
 }
 
 /// The input as the prompt shows it, whole: see [`escaped`].
+#[cfg(test)]
 pub(crate) fn command_text(input: &serde_json::Value) -> String {
     let (raw, bare) = input_text(input);
     escaped(&raw, bare)
@@ -344,9 +345,9 @@ impl Render for PermissionView {
                                 .style(ButtonStyle::Filled)
                                 .tab_index(0isize)
                                 .disabled(!shown)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.allow_seen(&seen, cx)
-                                })),
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.allow_seen(&seen, cx)),
+                                ),
                         ),
                     ),
             )

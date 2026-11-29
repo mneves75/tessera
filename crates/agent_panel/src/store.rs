@@ -332,7 +332,7 @@ impl AgentRun {
         let request = thread.permission_request(id)?;
         // An action choice runs the tool whatever is picked, and a generic request has no
         // tool call to judge: neither is answered, both are cancelled.
-        Some(match (request.legacy_kind(), request.legacy_tool_call_id()) {
+        let decision = match (request.legacy_kind(), request.legacy_tool_call_id()) {
             (Some(AuthorizationKind::PermissionGrant), Some(call)) => {
                 let call = thread.tool_call(call).map(|(_, call)| call);
                 let paths: Vec<PathBuf> = call
@@ -347,7 +347,8 @@ impl AgentRun {
                 )
             }
             _ => Decision::Deny,
-        })
+        };
+        Some(decision)
     }
 
     fn carry_out(&mut self, id: PermissionRequestId, decision: Decision, cx: &mut Context<Self>) {
