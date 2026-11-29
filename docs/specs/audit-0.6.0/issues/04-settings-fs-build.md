@@ -1,6 +1,6 @@
 # 04 — Settings, Fs and build
 
-Status: open (2026-11-29: fixes and red/green tests in; full-suite and clippy rerun on the final `load` pending, see Result)
+Status: done (2026-11-29)
 Type: security
 Owner: Opus 5.5 executor (settings and Fs); main session (build.sh); review by another model
 
@@ -105,13 +105,20 @@ the sixth alone, `--exact`: 0 passed, 1 failed, 0.12 s. Each
 test stops at its first failing assertion, so the vim modeline case, `/dev/null` and the
 `.editorconfig` tab-width clamp were not seen red on their own.
 
-Commands on the final code (pinned toolchain, kache bypassed, `CARGO_TARGET_DIR` under
-`~/Library/Developer/Tessera`):
+Commands on the final code, `76737501` (pinned toolchain, kache bypassed, `CARGO_TARGET_DIR`
+under `~/Library/Developer/Tessera`):
 
 - `rustup run 1.98.1 cargo test -p tessera -- preferences fs documents main`: 237 passed, 0 failed, 822 filtered out, 165.75 s.
 - `rustup run 1.98.1 cargo clippy -p tessera --all-targets -- -D warnings`: exit 0.
-- `rustup run 1.98.1 cargo fmt --all -- --check`: before merging `feat/v0.6.0` again, it reported only
-  `crates/plugin_rpc/src/{client/tests.rs,folder.rs}` (ticket 02, fixed on feat in `67105411`).
+- `rustup run 1.98.1 cargo fmt --all -- --check`: at `76737501` it reported only
+  `crates/plugin_rpc/src/{client/tests.rs,folder.rs}` (ticket 02, fixed on feat in `67105411`);
+  after merging `feat/v0.6.0` (`004736a0`) again, as `94a3810b` (no conflicts, none of this
+  ticket's files touched), it passes.
+- On `94a3810b`: `vendor_zed.py --check` and `zsh -n build.sh` pass. The four-module run was
+  stopped when the internal disk fell below 15 GB free (other sessions' builds): 235 passed and
+  1 failed, `fs::backup_tests::a_save_backs_up_the_file_it_replaces`, which passed 3/3 alone
+  (2.6-4.1 s) and in the `76737501` run; one test was still running. Clippy was not rerun there;
+  the merge changed only feat's files.
 - `python3 -I tools/vendor_zed.py --check`: pass (all nine crates match, `language` plus
   `language.patch`).
 - `zsh -n build.sh`: pass.
