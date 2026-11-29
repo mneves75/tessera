@@ -6,13 +6,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use editor::{Editor, scroll::Autoscroll};
+use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset, scroll::Autoscroll};
 use gpui::{
-    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Task, WeakEntity, Window,
-    actions, px,
+    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
+    WeakEntity, Window, actions, px,
 };
 use language::Point;
-use npp_core::search::{Direction, Mode, Options, Searcher};
+use npp_core::search::{Direction, Mode, Operation, Options, Searcher};
+
+use crate::text_tools::ReadOnly;
 use theme::ActiveTheme as _;
 use ui::{Button, ButtonStyle, Color, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::{
@@ -24,6 +26,9 @@ actions!(tessera_features, [ToggleFind]);
 
 const MAX_FILE_READ: u64 = 16 * 1024 * 1024;
 const MAX_VAULT_HITS: usize = 500;
+/// Mark All's editor highlight: a `HighlightsTreeView` slot no linked Zed crate writes, above
+/// the ones Tessera's own search features use (0 to 10, 99, and 100 plus a pattern index).
+const MARK_ALL_KEY: HighlightKey = HighlightKey::HighlightsTreeView(0x1_0000);
 
 /// One match inside a file returned by [`find_in_folder`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,32 +131,12 @@ pub fn find_in_folder(root: &Path, query: &str, options: &Options) -> Result<Vec
             let Ok(text) = String::from_utf8(bytes) else {
                 continue;
             };
-            let ranges = find_all_in_text(&text, query, options)?;
-            if ranges.is_empty() {
-                continue;
-            }
             let rel_path = path
                 .strip_prefix(&real_root)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| name_str.into_owned());
-            let mut last_line = None;
-            for range in ranges {
-                if hits.len() >= MAX_VAULT_HITS {
-                    break;
-                }
-                let line = byte_offset_to_line(&text, range.start);
-                if last_line == Some(line) {
-                    continue;
-                }
-                last_line = Some(line);
-                let preview = text
-                    .lines()
-                    .nth(line)
-                    .unwrap_or_default()
-                    .trim()
-                    .chars()
-                    .take(120)
-                    .collect();
+            let room = MAX_VAULT_HITS - hits.len();
+            for (line, preview) in matching_lines(&text, query, options, room)? {
                 hits.push(FileHit {
                     path: path.clone(),
                     rel_path: rel_path.clone(),
@@ -164,12 +149,82 @@ pub fn find_in_folder(root: &Path, query: &str, options: &Options) -> Result<Vec
     Ok(hits)
 }
 
-fn byte_offset_to_line(text: &str, offset: usize) -> usize {
-    let clamped = offset.min(text.len());
-    text.as_bytes()[..clamped]
-        .iter()
-        .filter(|&&b| b == b'\n')
-        .count()
+/// The first `limit` lines of `text` holding a match of `query`, as (zero-based line, trimmed
+/// preview). Each search starts past the line of the previous match, so a line costs one search
+/// however many matches it holds, and the line count walks the text once.
+fn matching_lines(
+    text: &str,
+    query: &str,
+    options: &Options,
+    limit: usize,
+) -> Result<Vec<(usize, String)>, String> {
+    let mut found = Vec::new();
+    let mut searcher = Searcher::new(text);
+    let bytes = text.as_bytes();
+    let (mut from, mut line_start, mut line) = (0, 0, 0);
+    while found.len() < limit && from <= text.len() {
+        let Some(hit) = searcher
+            .find(
+                query,
+                from as isize,
+                text.len() as isize,
+                options,
+                Operation::All,
+            )
+            .map_err(|e| format!("Expressão inválida: {e:?}"))?
+        else {
+            break;
+        };
+        // Lines before the match's: a match never starts before the search start.
+        let start = hit.start.max(line_start);
+        while let Some(nl) = bytes[line_start..start].iter().position(|&b| b == b'\n') {
+            line_start += nl + 1;
+            line += 1;
+        }
+        let line_end = bytes[line_start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(text.len(), |nl| line_start + nl);
+        let preview = text[line_start..line_end]
+            .trim()
+            .chars()
+            .take(120)
+            .collect();
+        found.push((line, preview));
+        if line_end == text.len() {
+            break;
+        }
+        from = hit.end.max(line_end + 1);
+        line_start = line_end + 1;
+        line += 1;
+    }
+    Ok(found)
+}
+
+/// The match Find Next (`Down`, from the selection's end) or Find Previous (`Up`, from its start)
+/// moves to, wrapping around; the selected match itself only when it is the only one, so a
+/// zero-width match never holds the caret.
+fn pick_match<'a>(
+    hits: &'a [Range<usize>],
+    selection: &Range<usize>,
+    direction: Direction,
+) -> Option<&'a Range<usize>> {
+    let other = |r: &&Range<usize>| *r != selection;
+    match direction {
+        Direction::Down => hits
+            .iter()
+            .filter(other)
+            .find(|r| r.start >= selection.end)
+            .or_else(|| hits.iter().find(other))
+            .or(hits.first()),
+        Direction::Up => hits
+            .iter()
+            .rev()
+            .filter(other)
+            .find(|r| r.end <= selection.start)
+            .or_else(|| hits.iter().rev().find(other))
+            .or(hits.last()),
+    }
 }
 
 fn byte_offset_to_point(text: &str, offset: usize) -> Point {
@@ -201,6 +256,8 @@ pub struct FindPanel {
     mode: Mode,
     match_case: bool,
     marks: Vec<Range<usize>>,
+    /// The editor `marks` are painted in, watched so an edit clears them.
+    marked: Option<(WeakEntity<Editor>, Subscription)>,
     file_hits: Vec<FileHit>,
     status: Option<String>,
     searching: Option<Task<()>>,
@@ -239,6 +296,7 @@ impl FindPanel {
             mode: Mode::Normal,
             match_case: false,
             marks: Vec::new(),
+            marked: None,
             file_hits: Vec::new(),
             status: None,
             searching: None,
@@ -273,17 +331,29 @@ impl FindPanel {
         &self.file_hits
     }
 
-    pub fn find_next(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).text(cx);
-        let Some(editor) = self
-            .workspace
+    fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
+        self.workspace
             .upgrade()
             .and_then(|ws| ws.read(cx).active_item_as::<Editor>(cx))
-        else {
+    }
+
+    pub fn find_next(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor(cx) else {
             self.status = Some("Abra uma nota para localizar.".to_owned());
             cx.notify();
             return;
         };
+        self.find_next_in(&editor, direction, window, cx);
+    }
+
+    fn find_next_in(
+        &mut self,
+        editor: &Entity<Editor>,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.query.read(cx).text(cx);
         let text = editor.read(cx).text(cx);
         let opts = self.options(direction);
         match find_all_in_text(&text, &query, &opts) {
@@ -291,27 +361,13 @@ impl FindPanel {
                 self.status = Some("Nenhuma ocorrência encontrada.".to_owned());
             }
             Ok(hits) => {
-                let caret_offset = editor.update(cx, |ed, cx| {
-                    let snap = ed.snapshot(window, cx);
-                    ed.selections
-                        .newest::<editor::MultiBufferOffset>(&snap)
-                        .end
-                        .0
+                let selection = editor.update(cx, |ed, cx| {
+                    let s = ed
+                        .selections
+                        .newest::<MultiBufferOffset>(&ed.display_snapshot(cx));
+                    s.start.0..s.end.0
                 });
-                let picked = match direction {
-                    Direction::Down => hits
-                        .iter()
-                        .find(|r| r.start >= caret_offset)
-                        .or_else(|| hits.first())
-                        .cloned(),
-                    Direction::Up => hits
-                        .iter()
-                        .rev()
-                        .find(|r| r.end <= caret_offset)
-                        .or_else(|| hits.last())
-                        .cloned(),
-                };
-                if let Some(range) = picked {
+                if let Some(range) = pick_match(&hits, &selection, direction).cloned() {
                     let start = byte_offset_to_point(&text, range.start);
                     let end = byte_offset_to_point(&text, range.end);
                     editor.update(cx, |editor, cx| {
@@ -329,49 +385,103 @@ impl FindPanel {
     }
 
     pub fn mark_all(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).text(cx);
-        let Some(editor) = self
-            .workspace
-            .upgrade()
-            .and_then(|ws| ws.read(cx).active_item_as::<Editor>(cx))
-        else {
+        let Some(editor) = self.active_editor(cx) else {
             self.status = Some("Abra uma nota para marcar.".to_owned());
             cx.notify();
             return;
         };
+        self.mark_all_in(&editor, cx);
+    }
+
+    fn mark_all_in(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text(cx);
         let text = editor.read(cx).text(cx);
         match find_all_in_text(&text, &query, &self.options(Direction::Down)) {
             Ok(hits) => {
-                let count = hits.len();
+                self.clear_marks(cx);
+                editor.update(cx, |editor, cx| {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    let ranges: Vec<_> = hits
+                        .iter()
+                        .map(|r| {
+                            snapshot.anchor_after(MultiBufferOffset(r.start))
+                                ..snapshot.anchor_before(MultiBufferOffset(r.end))
+                        })
+                        .collect();
+                    editor.highlight_background(
+                        MARK_ALL_KEY,
+                        &ranges,
+                        |_, theme| theme.colors().search_match_background,
+                        cx,
+                    );
+                });
+                let edited = cx.subscribe(editor, |this, _, event: &EditorEvent, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.clear_marks(cx);
+                        cx.notify();
+                    }
+                });
+                self.marked = Some((editor.downgrade(), edited));
+                self.status = Some(format!("{} marca(s) na nota.", hits.len()));
                 self.marks = hits;
-                self.status = Some(format!("{count} marca(s) na nota."));
             }
             Err(err) => self.status = Some(err),
         }
         cx.notify();
     }
 
+    /// Drops the marks and their paint in the editor they were made in.
+    fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        self.marks.clear();
+        if let Some((editor, _edited)) = self.marked.take()
+            && let Some(editor) = editor.upgrade()
+        {
+            editor.update(cx, |editor, cx| {
+                editor.clear_background_highlights(MARK_ALL_KEY, cx);
+            });
+        }
+    }
+
     pub fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).text(cx);
-        let replacement = self.replacement.read(cx).text(cx);
-        let Some(editor) = self
-            .workspace
-            .upgrade()
-            .and_then(|ws| ws.read(cx).active_item_as::<Editor>(cx))
-        else {
+        let Some(editor) = self.active_editor(cx) else {
             self.status = Some("Abra uma nota para substituir.".to_owned());
             cx.notify();
             return;
         };
+        self.replace_all_in(&editor, window, cx);
+    }
+
+    fn replace_all_in(
+        &mut self,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.query.read(cx).text(cx);
+        let replacement = self.replacement.read(cx).text(cx);
+        if editor.read(cx).read_only(cx) {
+            self.status = Some(ReadOnly.to_string());
+            cx.notify();
+            return;
+        }
         let text = editor.read(cx).text(cx);
-        match replace_all_in_text(&text, &query, &replacement, &self.options(Direction::Down)) {
-            Ok((next, count)) => {
-                if count > 0 {
-                    editor.update(cx, |ed, cx| ed.set_text(next, window, cx));
+        let options = self.options(Direction::Down);
+        match Searcher::new(&text).replace_all(&query, &replacement, &options, 0..text.len()) {
+            Ok(outcome) => {
+                if !outcome.edits.is_empty() {
+                    let edits = outcome.edits.into_iter().map(|(range, with)| {
+                        (
+                            MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                            with,
+                        )
+                    });
+                    editor.update(cx, |ed, cx| {
+                        ed.transact(window, cx, |ed, _, cx| ed.edit(edits, cx));
+                    });
                 }
-                self.status = Some(format!("{count} substituição(ões)."));
+                self.status = Some(format!("{} substituição(ões).", outcome.count));
             }
-            Err(err) => self.status = Some(err),
+            Err(err) => self.status = Some(format!("Expressão inválida: {err:?}")),
         }
         cx.notify();
     }
@@ -596,6 +706,10 @@ impl Panel for FindPanel {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::single_range_in_vec_init,
+    reason = "a one-range slice selects exactly that range"
+)]
 mod tests {
     use super::*;
 
@@ -622,5 +736,181 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rel_path, "Nota.md");
         assert_eq!(found[0].line, 1);
+    }
+
+    use crate::test_support::{editor_with, newest, select};
+    use editor::{MultiBufferOffset, ToOffset as _};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn panel(query: &str, mode: Mode, cx: &mut VisualTestContext) -> Entity<FindPanel> {
+        let panel = cx.update(|window, cx| {
+            cx.new(|cx| FindPanel::new(WeakEntity::new_invalid(), window, cx))
+        });
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_query(query, window, cx);
+            panel.set_mode(mode, cx);
+        });
+        panel
+    }
+
+    fn step(
+        panel: &Entity<FindPanel>,
+        editor: &Entity<Editor>,
+        direction: Direction,
+        cx: &mut VisualTestContext,
+    ) -> Range<usize> {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.find_next_in(editor, direction, window, cx)
+        });
+        newest(editor, cx)
+    }
+
+    /// The offsets Mark All painted in `editor` (read by taking them and putting them back).
+    fn marked(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<Range<usize>> {
+        editor.update(cx, |editor, cx| {
+            let Some((colour, ranges)) = editor.clear_background_highlights(MARK_ALL_KEY, cx)
+            else {
+                return Vec::new();
+            };
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let offsets = ranges
+                .iter()
+                .map(|r| {
+                    let (start, end): (MultiBufferOffset, MultiBufferOffset) =
+                        (r.start.to_offset(&snapshot), r.end.to_offset(&snapshot));
+                    start.0..end.0
+                })
+                .collect();
+            editor.highlight_background(MARK_ALL_KEY, &ranges, move |i, t| colour(i, t), cx);
+            offsets
+        })
+    }
+
+    /// Previous goes to the match before the selected one, never the selected one again.
+    #[gpui::test]
+    fn find_previous_and_next_move_off_the_current_match(cx: &mut TestAppContext) {
+        let (editor, cx) = editor_with("uma dois uma tres uma", cx);
+        let panel = panel("uma", Mode::Normal, cx);
+        select(&editor, &[9..12], cx);
+        assert_eq!(step(&panel, &editor, Direction::Up, cx), 0..3);
+        assert_eq!(step(&panel, &editor, Direction::Down, cx), 9..12);
+        assert_eq!(step(&panel, &editor, Direction::Down, cx), 18..21);
+        assert_eq!(step(&panel, &editor, Direction::Down, cx), 0..3);
+        assert_eq!(step(&panel, &editor, Direction::Up, cx), 18..21);
+    }
+
+    /// A zero-width match is stepped past in both directions.
+    #[gpui::test]
+    fn find_steps_past_a_zero_width_match(cx: &mut TestAppContext) {
+        let (editor, cx) = editor_with("a\nb\nc", cx);
+        let panel = panel("^", Mode::Regex, cx);
+        select(&editor, &[2..2], cx);
+        assert_eq!(step(&panel, &editor, Direction::Down, cx), 4..4);
+        assert_eq!(step(&panel, &editor, Direction::Down, cx), 0..0);
+        assert_eq!(step(&panel, &editor, Direction::Up, cx), 4..4);
+        assert_eq!(step(&panel, &editor, Direction::Up, cx), 2..2);
+    }
+
+    /// Mark All paints each match in the note; editing the note clears the marks and paint.
+    #[gpui::test]
+    fn mark_all_paints_the_note_until_it_changes(cx: &mut TestAppContext) {
+        let (editor, cx) = editor_with("a b a", cx);
+        let panel = panel("a", Mode::Normal, cx);
+        panel.update(cx, |panel, cx| panel.mark_all_in(&editor, cx));
+        assert_eq!(panel.read_with(cx, |p, _| p.marks().to_vec()), [0..1, 4..5]);
+        assert_eq!(marked(&editor, cx), [0..1, 4..5]);
+
+        // Marking again replaces the paint rather than adding to it.
+        panel.update_in(cx, |panel, window, cx| panel.set_query("b", window, cx));
+        panel.update(cx, |panel, cx| panel.mark_all_in(&editor, cx));
+        assert_eq!(marked(&editor, cx), [2..3]);
+
+        editor.update(cx, |editor, cx| {
+            editor.edit([(MultiBufferOffset(0)..MultiBufferOffset(0), "x ")], cx);
+        });
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |p, _| p.marks().is_empty()));
+        assert!(marked(&editor, cx).is_empty());
+    }
+
+    /// Replace All rewrites a writable note in one undo step and refuses a read-only one.
+    #[gpui::test]
+    fn replace_all_edits_through_the_read_only_guard(cx: &mut TestAppContext) {
+        let (editor, cx) = editor_with("a a", cx);
+        let panel = panel("a", Mode::Normal, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            panel
+                .replacement
+                .update(cx, |e, cx| e.set_text("b", window, cx));
+        });
+
+        editor.update(cx, |editor, _| editor.set_read_only(true));
+        panel.update_in(cx, |panel, window, cx| {
+            panel.replace_all_in(&editor, window, cx)
+        });
+        assert_eq!(editor.update(cx, |e, cx| e.text(cx)), "a a");
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.status.clone()).as_deref(),
+            Some("A nota é somente leitura: nada foi alterado.")
+        );
+
+        editor.update(cx, |editor, _| editor.set_read_only(false));
+        panel.update_in(cx, |panel, window, cx| {
+            panel.replace_all_in(&editor, window, cx)
+        });
+        assert_eq!(editor.update(cx, |e, cx| e.text(cx)), "b b");
+        editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&editor::actions::Undo, window, cx);
+        });
+        assert_eq!(editor.update(cx, |e, cx| e.text(cx)), "a a");
+    }
+
+    /// Dense matches on one long line finish in linear time: one hit per line, found once.
+    #[test]
+    fn find_in_folder_is_linear_on_one_dense_line() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut text = "a".repeat(4 * 1024 * 1024);
+        text.push_str("\nsegunda a\n\nquarta a a\n");
+        std::fs::write(dir.path().join("Densa.md"), &text).expect("note");
+        let root = dir.path().to_path_buf();
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let opts = Options::default();
+            let _ = send.send(find_in_folder(&root, "a", &opts));
+        });
+        let found = recv
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("Find in Vault finishes within 30 s")
+            .expect("search");
+        assert_eq!(
+            found
+                .iter()
+                .map(|h| (h.line, h.preview.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (0, "a".repeat(120).as_str()),
+                (1, "segunda a"),
+                (3, "quarta a a"),
+            ]
+        );
+    }
+
+    /// A zero-width pattern lists each line once.
+    #[test]
+    fn find_in_folder_lists_each_line_of_a_zero_width_pattern() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join("Nota.md"), "um\ndois\ntrês").expect("note");
+        let opts = Options {
+            mode: Mode::Regex,
+            ..Options::default()
+        };
+        let found = find_in_folder(dir.path(), "^", &opts).expect("folder");
+        assert_eq!(
+            found
+                .iter()
+                .map(|h| (h.line, h.preview.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "um"), (1, "dois"), (2, "três")]
+        );
     }
 }

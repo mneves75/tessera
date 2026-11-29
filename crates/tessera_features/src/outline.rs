@@ -1,5 +1,5 @@
 //! Shared Outline / Function List panel (plan U6 / U15 / U16, R5): shows Markdown headings as a
-//! live Table of Contents (skipping headings inside fenced code blocks) with search filter, A-Z
+//! live Table of Contents (as the Markdown parser reads them, so never from code) with search filter, A-Z
 //! sort toggle, and click-to-jump to the heading line in the active editor.
 
 use editor::{Editor, EditorEvent, scroll::Autoscroll};
@@ -8,6 +8,7 @@ use gpui::{
     Window, actions, px,
 };
 use language::Point;
+use pulldown_cmark::{Event, Options as MdOptions, Parser, Tag, TagEnd};
 use theme::ActiveTheme as _;
 use ui::{Button, ButtonStyle, Color, IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::{
@@ -26,42 +27,50 @@ pub struct OutlineEntry {
     pub line: usize,
 }
 
-/// Extracts Markdown ATX headings (`#`..`######`) from `text`, ignoring fenced code blocks.
+/// Extracts the Markdown headings of `text` from the parser's heading events, with the options
+/// Agents Notes' preview parses with, so code blocks (fenced or indented) never yield entries.
 pub fn extract_markdown_headings(text: &str) -> Vec<OutlineEntry> {
+    let options = MdOptions::ENABLE_TABLES
+        | MdOptions::ENABLE_FOOTNOTES
+        | MdOptions::ENABLE_STRIKETHROUGH
+        | MdOptions::ENABLE_TASKLISTS
+        | MdOptions::ENABLE_MATH
+        | MdOptions::ENABLE_WIKILINKS
+        | MdOptions::ENABLE_GFM;
     let mut entries = Vec::new();
-    let mut fence: Option<(char, usize)> = None;
-
-    for (line_ix, raw_line) in text.lines().enumerate() {
-        let trimmed_start = raw_line.trim_start();
-        if let Some((fch, flen)) = fence {
-            let count = trimmed_start.chars().take_while(|&c| c == fch).count();
-            if count >= flen && trimmed_start[count..].trim().is_empty() {
-                fence = None;
+    let mut heading: Option<(u8, String, usize)> = None;
+    // Heading offsets only grow, so the line count advances through the text once.
+    let (mut counted_to, mut line) = (0, 0);
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let start = range.start.max(counted_to);
+                line += text.as_bytes()[counted_to..start]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count();
+                counted_to = start;
+                heading = Some((level as u8, String::new(), line));
             }
-            continue;
-        }
-        if let Some(first) = trimmed_start.chars().next()
-            && (first == '`' || first == '~')
-        {
-            let count = trimmed_start.chars().take_while(|&c| c == first).count();
-            if count >= 3 {
-                fence = Some((first, count));
-                continue;
-            }
-        }
-        let hashes = trimmed_start.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) {
-            let rest = &trimmed_start[hashes..];
-            if rest.starts_with(' ') || rest.starts_with('\t') {
-                let title = rest.trim().trim_end_matches('#').trim().to_owned();
-                if !title.is_empty() {
-                    entries.push(OutlineEntry {
-                        level: hashes as u8,
-                        title,
-                        line: line_ix,
-                    });
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((level, title, line)) = heading.take() {
+                    let title = title.trim().to_owned();
+                    if !title.is_empty() {
+                        entries.push(OutlineEntry { level, title, line });
+                    }
                 }
             }
+            Event::Text(part) | Event::Code(part) | Event::InlineMath(part) => {
+                if let Some((_, title, _)) = heading.as_mut() {
+                    title.push_str(&part);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((_, title, _)) = heading.as_mut() {
+                    title.push(' ');
+                }
+            }
+            _ => {}
         }
     }
     entries
@@ -345,6 +354,28 @@ texto
                     level: 3,
                     title: "Subseção".into(),
                     line: 9,
+                },
+            ]
+        );
+    }
+
+    /// A `#` line inside a four-space-indented code block is code, not a heading.
+    #[test]
+    fn an_indented_code_block_yields_no_heading() {
+        let md = "# Título\n\nparágrafo\n\n    # comentário de shell\n    echo oi\n\n## Fim\n";
+        let got = extract_markdown_headings(md);
+        assert_eq!(
+            got,
+            vec![
+                OutlineEntry {
+                    level: 1,
+                    title: "Título".into(),
+                    line: 0,
+                },
+                OutlineEntry {
+                    level: 2,
+                    title: "Fim".into(),
+                    line: 7,
                 },
             ]
         );

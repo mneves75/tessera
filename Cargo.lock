@@ -10981,11 +10981,14 @@ dependencies = [
  "gpui",
  "language",
  "npp_core",
+ "pulldown-cmark",
  "safe_save",
  "settings",
  "tempfile",
  "theme",
+ "theme_settings",
  "ui",
+ "util",
  "workspace",
 ]
 
