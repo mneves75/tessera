@@ -47,6 +47,6 @@ This table records the merges. 0.4.2 adapted `View in IE` as Browser (478/480 co
 Liquid Glass icon, and closed the `gate:audit` pass. 0.5.0 adds the 13 BBEdit-inspired macOS
 power-editor features (`docs/specs/bbedit-features/spec.md`) without altering any Notepad++ format
 or generated command table. The full build proof runs
-`./init.sh --app --archive --advisories` at the release commit with the pinned compiler
+`./init.sh --app --formal --advisories` at the release commit with the pinned compiler
 (`tools/pinned_toolchain.zsh`). Live app verification and the security gate are separate release
 checks.

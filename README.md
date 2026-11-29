@@ -71,8 +71,8 @@ and rustup with Rust 1.98.1 (`rustup toolchain install 1.98.1`).
 ./init.sh             # every check: format, lints, tests, release build, generated tables,
                       # vendored Zed, sign args, diff check; results in tests.json
 ./init.sh --app       # also assemble Tessera.app
-./init.sh --app --archive --advisories
-                      # full release checks, including the Swift archive and offline RustSec scan
+./init.sh --app --formal --advisories
+                      # full release checks, including the TLA+ models and offline RustSec scan
 ./init.sh --print-plan
 ```
 
