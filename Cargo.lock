@@ -9388,6 +9388,7 @@ version = "0.5.0"
 dependencies = [
  "hex",
  "libc",
+ "pulldown-cmark",
  "safe_save",
  "serde",
  "serde_json",

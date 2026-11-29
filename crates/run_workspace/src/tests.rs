@@ -934,6 +934,63 @@ fn note_scope_takes_one_note_and_its_attachments() {
 }
 
 #[test]
+fn a_path_in_prose_carries_no_attachment_into_the_scope() {
+    let fixture = Fixture::new(&[
+        ("proj/a.md", "veja i/outro.png e `i/codigo.png` no texto"),
+        ("proj/b.md", "<!-- ![](i/comentado.png) -->"),
+    ]);
+    for attachment in ["i/outro.png", "i/codigo.png", "i/comentado.png"] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let scope = Scope::Folder(rel("proj"));
+    let (files, _) = scoped(&fixture, &scope, &ExcludeSet::default());
+    assert_eq!(files, vec!["proj/a.md", "proj/b.md"]);
+}
+
+#[test]
+fn a_name_in_prose_keeps_no_attachment_only_an_excluded_note_links_to() {
+    let fixture = Fixture::new(&[
+        ("S.md", "segredo ![](i/cofre.png)"),
+        ("aberta.md", "o arquivo cofre.png e i/cofre.png são antigos"),
+    ]);
+    write(fixture.vault(), "i/cofre.png", "bytes");
+    let (files, report) = scoped(&fixture, &Scope::Vault, &ExcludeSet::new([rel("S.md")]));
+    assert_eq!(files, vec!["aberta.md"]);
+    assert_eq!(report.excluded, vec![rel("S.md"), rel("i/cofre.png")]);
+}
+
+#[test]
+fn markdown_links_resolve_from_the_note_or_the_vault_root() {
+    let fixture = Fixture::new(&[(
+        "proj/sub/b.md",
+        "[pdf][r] e ![foto](<../../i/foto 1.png>) e [raiz](/files/raiz.pdf#p2)\n\n\
+         [r]: ../../files/rel%20a.pdf",
+    )]);
+    for attachment in [
+        "files/rel a.pdf",
+        "i/foto 1.png",
+        "files/raiz.pdf",
+        "i/fora.png",
+    ] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let (files, _) = scoped(
+        &fixture,
+        &Scope::Folder(rel("proj")),
+        &ExcludeSet::default(),
+    );
+    assert_eq!(
+        files,
+        vec![
+            "files/raiz.pdf",
+            "files/rel a.pdf",
+            "i/foto 1.png",
+            "proj/sub/b.md"
+        ]
+    );
+}
+
+#[test]
 fn an_excluded_note_in_scope_sends_nothing() {
     let fixture = scoped_vault();
     let exclude = ExcludeSet::new([rel("proj/segredo.md")]);

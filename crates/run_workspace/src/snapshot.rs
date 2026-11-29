@@ -9,6 +9,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
@@ -288,7 +289,8 @@ fn is_attachment(path: &RelPath) -> bool {
 }
 
 /// Whether `text` names `attachment` by its relative path or its file name (also with spaces as
-/// `%20`), as a whole name: not inside a longer word.
+/// `%20`), as a whole name: not inside a longer word. Loose on purpose, and only asked of notes
+/// that stay out: any mention there leaves more out, never less.
 fn references(text: &str, attachment: &RelPath) -> bool {
     let name = attachment.file_name();
     [
@@ -307,38 +309,85 @@ fn references(text: &str, attachment: &RelPath) -> bool {
     })
 }
 
-/// Whether `note`'s `text` links to `attachment` by its exact path, from the vault's root or
-/// from the note's folder (also with spaces as `%20`). A bare file name is not enough: it
-/// could name a file in any folder.
-fn links_to(text: &str, note: &RelPath, attachment: &RelPath) -> bool {
-    let mut folders: Vec<&str> = note.as_str().split('/').collect();
-    folders.pop();
-    let target: Vec<&str> = attachment.as_str().split('/').collect();
-    let shared = folders
-        .iter()
-        .zip(&target[..target.len() - 1])
-        .take_while(|(a, b)| a == b)
-        .count();
-    let from_note = format!(
-        "{}{}",
-        "../".repeat(folders.len() - shared),
-        target[shared..].join("/")
-    );
-    [attachment.as_str().to_owned(), from_note]
-        .iter()
-        .flat_map(|path| [path.clone(), path.replace(' ', "%20")])
-        .any(|needle| {
-            text.match_indices(needle.as_str()).any(|(at, _)| {
-                let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
-                let before = text[..at].chars().next_back();
-                let rest = text[at + needle.len()..].trim_start_matches('.');
-                !before.is_some_and(part) && !rest.chars().next().is_some_and(part)
-            })
-        })
+/// The vault files `note`'s Markdown links and images point at, as the parser reads them: a path
+/// in prose, code or an HTML comment is text, not a link. Each destination resolves from the
+/// note's folder and from the vault's root (`/`-led ones only from the root); a URL, an anchor or
+/// a path climbing out of the vault points at nothing here.
+fn link_targets(text: &str, note: &RelPath) -> BTreeSet<String> {
+    let mut folder: Vec<&str> = note.as_str().split('/').collect();
+    folder.pop();
+    let mut targets = BTreeSet::new();
+    for event in Parser::new_ext(text, Options::empty()) {
+        let (Event::Start(Tag::Link { dest_url, .. }) | Event::Start(Tag::Image { dest_url, .. })) =
+            event
+        else {
+            continue;
+        };
+        let Some(destination) = local_path(&dest_url) else {
+            continue;
+        };
+        match destination.strip_prefix('/') {
+            Some(rooted) => targets.extend(resolve(&[], rooted)),
+            None => {
+                targets.extend(resolve(&folder, &destination));
+                targets.extend(resolve(&[], &destination));
+            }
+        }
+    }
+    targets
 }
 
-/// Attachments outside `scope` that an in-scope note `exclude` keeps links to by path. Only
-/// files that are not notes come along.
+/// A link destination as a path in the vault, percent-decoded and in NFC, less its `#fragment`
+/// and `?query`; `None` for a URL (a scheme or `//host`), a bare anchor, or bytes that are not
+/// UTF-8.
+fn local_path(destination: &str) -> Option<String> {
+    let path = destination.split(['#', '?']).next().unwrap_or_default();
+    let before_slash = path.split('/').next().unwrap_or_default();
+    if path.is_empty() || path.starts_with("//") || before_slash.contains(':') {
+        return None;
+    }
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[at], hex) {
+            (b'%', Some(byte)) => {
+                decoded.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded)
+        .ok()
+        .map(|path| path.nfc().collect())
+}
+
+/// `destination` from the folder `base`, `.` and `..` applied; `None` when it climbs out of the
+/// vault or names its root.
+fn resolve(base: &[&str], destination: &str) -> Option<String> {
+    let mut parts: Vec<&str> = base.to_vec();
+    for part in destination.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Attachments outside `scope` that an in-scope note `exclude` keeps links to. Only files that
+/// are not notes come along.
 fn scoped_attachments(
     vault: &Path,
     files: &[Walked],
@@ -357,11 +406,11 @@ fn scoped_attachments(
     for note in files.iter().filter(|file| {
         is_note(&file.path) && scope.contains(&file.path) && !left_out(file, exclude)
     }) {
-        let text = note.text(vault)?;
+        let targets = link_targets(&note.text(vault)?, &note.path);
         found.extend(
             candidates
                 .iter()
-                .filter(|attachment| links_to(&text, &note.path, attachment))
+                .filter(|attachment| targets.contains(attachment.as_str()))
                 .map(|attachment| (*attachment).clone()),
         );
     }
@@ -374,7 +423,8 @@ fn left_out(file: &Walked, exclude: &Excluded<'_>) -> bool {
     file.links > 1 || exclude.contains(&file.path)
 }
 
-/// Attachments that only excluded (or hard-linked) notes reference.
+/// Attachments that only notes left out reference: a link or a mention there marks one, and
+/// only a real link from a note the snapshot takes keeps it.
 fn orphaned_attachments(
     vault: &Path,
     files: &[Walked],
@@ -389,13 +439,15 @@ fn orphaned_attachments(
     let mut by_included = vec![false; candidates.len()];
     for note in files.iter().filter(|file| is_note(&file.path)) {
         let text = note.text(vault)?;
-        let flags = if left_out(note, exclude) {
-            &mut by_excluded
-        } else {
-            &mut by_included
-        };
-        for (flag, attachment) in flags.iter_mut().zip(&candidates) {
-            *flag = *flag || references(&text, attachment);
+        let targets = link_targets(&text, &note.path);
+        let left_out = left_out(note, exclude);
+        for (at, attachment) in candidates.iter().enumerate() {
+            let linked = targets.contains(attachment.as_str());
+            if left_out {
+                by_excluded[at] = by_excluded[at] || linked || references(&text, attachment);
+            } else {
+                by_included[at] = by_included[at] || linked;
+            }
         }
     }
     Ok(candidates
@@ -709,19 +761,30 @@ mod tests {
     }
 
     #[test]
-    fn a_scoped_link_names_the_exact_path() {
+    fn link_targets_are_real_links_resolved_in_the_vault() {
         let note = rel("proj/a.md");
-        let attachment = rel("i/foto 1.png");
-        assert!(links_to("![](i/foto%201.png)", &note, &attachment));
-        assert!(links_to("![](../i/foto 1.png).", &note, &attachment));
-        assert!(
-            !links_to("veja foto 1.png", &note, &attachment),
-            "a bare name"
+        let targets = |text: &str| link_targets(text, &note).into_iter().collect::<Vec<_>>();
+        assert_eq!(
+            targets("![](i/foto%201.png)"),
+            vec!["i/foto 1.png", "proj/i/foto 1.png"]
         );
-        assert!(!links_to("![](x/i/foto 1.png)", &note, &attachment));
-        assert!(!links_to("![](../../i/foto 1.png)", &note, &attachment));
-        assert!(!links_to("![](i/foto 1.png.bak)", &note, &attachment));
-        assert!(links_to("![](f.png)", &rel("o/a.md"), &rel("o/f.png")));
+        assert_eq!(targets("![](<../i/foto 1.png>)."), vec!["i/foto 1.png"]);
+        assert_eq!(targets("[x](/files/a.pdf?v=2#p)"), vec!["files/a.pdf"]);
+        assert_eq!(
+            targets("[x](o%CC%82nibus.md)"),
+            vec!["proj/\u{f4}nibus.md", "\u{f4}nibus.md"]
+        );
+        for text in [
+            "veja i/foto 1.png",
+            "`![](i/a.png)`",
+            "[x](https://example.com/i/a.png)",
+            "[x](mailto:a@b.c)",
+            "[x](//host/i/a.png)",
+            "[x](#titulo)",
+            "![](../../i/a.png)",
+        ] {
+            assert!(targets(text).is_empty(), "{text:?}");
+        }
     }
 
     #[test]
