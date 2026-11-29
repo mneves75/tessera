@@ -5,9 +5,16 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, BorrowAppContext as _};
+use editor::Editor;
+use gpui::{
+    App, AppContext as _, BorrowAppContext as _, Context, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, WeakEntity, Window, px,
+};
 use serde::{Deserialize, Serialize};
 use settings::SettingsStore;
+use theme::ActiveTheme as _;
+use ui::{Button, ButtonStyle, Color, Label, LabelSize, h_flex, prelude::*, v_flex};
+use workspace::{ModalView, Workspace};
 
 pub const FILE: &str = "ajustes.json";
 pub const MIN_SIZE: f32 = 10.0;
@@ -155,6 +162,267 @@ fn is_missing(path: &Path) -> bool {
     matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// The modal pane for editing font, size and theme (plan U18).
+pub struct AjustesView {
+    data_dir: PathBuf,
+    ajustes: Ajustes,
+    font_input: Entity<Editor>,
+    vault: Option<String>,
+    error: Option<String>,
+    focus: FocusHandle,
+    workspace: WeakEntity<Workspace>,
+}
+
+impl EventEmitter<DismissEvent> for AjustesView {}
+
+impl Focusable for AjustesView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ModalView for AjustesView {}
+
+impl AjustesView {
+    pub fn toggle(
+        workspace: &mut Workspace,
+        data_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let vault = workspace
+            .panel::<crate::library::Library>(cx)
+            .and_then(|lib| lib.read(cx).vault().map(|p| p.display().to_string()));
+        let weak = cx.entity().downgrade();
+        workspace.toggle_modal(window, cx, |window, cx| {
+            Self::new(data_dir, vault, weak, window, cx)
+        });
+    }
+
+    pub fn new(
+        data_dir: PathBuf,
+        vault: Option<String>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (ajustes, error) = match Ajustes::load(&data_dir) {
+            Ok(a) => (a, None),
+            Err(e) => (Ajustes::default(), Some(e)),
+        };
+        let initial_font = ajustes.fonte.clone().unwrap_or_default();
+        let font_input = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Padrão do sistema", window, cx);
+            if !initial_font.is_empty() {
+                editor.set_text(initial_font, window, cx);
+            }
+            editor
+        });
+        Self {
+            data_dir,
+            ajustes,
+            font_input,
+            vault,
+            error,
+            focus: cx.focus_handle(),
+            workspace,
+        }
+    }
+
+    pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        let next = Ajustes {
+            tema: self.ajustes.tema.next(),
+            ..self.ajustes.clone()
+        };
+        self.commit(next, cx);
+    }
+
+    pub fn bump_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = self.ajustes.resized(delta);
+        self.commit(next, cx);
+    }
+
+    pub fn apply_font(&mut self, cx: &mut Context<Self>) {
+        let raw = self.font_input.read(cx).text(cx);
+        let trimmed = raw.trim();
+        let next = Ajustes {
+            fonte: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+            ..self.ajustes.clone()
+        };
+        self.commit(next, cx);
+    }
+
+    fn commit(&mut self, next: Ajustes, cx: &mut Context<Self>) {
+        match next.checked().and_then(|checked| {
+            checked.apply(cx)?;
+            checked.save(&self.data_dir)?;
+            Ok(checked)
+        }) {
+            Ok(saved) => {
+                self.ajustes = saved;
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for AjustesView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let tamanho = format!("{:.0} pt", self.ajustes.tamanho);
+        let tema = self.ajustes.tema.label();
+        let vault_label = self
+            .vault
+            .clone()
+            .unwrap_or_else(|| "Nenhum cofre aberto".to_owned());
+
+        v_flex()
+            .id("ajustes-modal")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.apply_font(cx)))
+            .w(px(460.0))
+            .p_4()
+            .gap_3()
+            .bg(colors.elevated_surface_background)
+            .border_1()
+            .border_color(colors.border)
+            .rounded_md()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(Label::new("Ajustes").size(LabelSize::Large))
+                    .child(
+                        Button::new("fechar-ajustes", "Fechar")
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new("Fonte do editor")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .px_2()
+                                    .py_1()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .rounded_sm()
+                                    .child(self.font_input.clone()),
+                            )
+                            .child(
+                                Button::new("aplicar-fonte", "Aplicar")
+                                    .on_click(cx.listener(|this, _, _, cx| this.apply_font(cx))),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        Label::new("Tamanho da fonte")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Button::new("tamanho-menor", "−").on_click(
+                                    cx.listener(|this, _, _, cx| this.bump_size(-1.0, cx)),
+                                ),
+                            )
+                            .child(Label::new(tamanho))
+                            .child(
+                                Button::new("tamanho-maior", "+").on_click(
+                                    cx.listener(|this, _, _, cx| this.bump_size(1.0, cx)),
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        Label::new("Tema")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Button::new("alternar-tema", tema)
+                            .on_click(cx.listener(|this, _, _, cx| this.cycle_theme(cx))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(
+                                Label::new("Cofre atual")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .child(Label::new(vault_label).truncate()),
+                    )
+                    .child(
+                        Button::new("trocar-cofre", "Abrir pasta…").on_click(cx.listener(
+                            |_, _, window, cx| {
+                                cx.emit(DismissEvent);
+                                window.dispatch_action(Box::new(crate::app::AbrirPasta), cx);
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        Label::new("Agentes ACP")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Button::new("abrir-agentes", "Abrir painel Agente").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                cx.emit(DismissEvent);
+                                if let Some(ws) = this.workspace.upgrade() {
+                                    ws.update(cx, |ws, cx| {
+                                        ws.toggle_panel_focus::<crate::agent::AgentDock>(
+                                            window, cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )),
+                    ),
+            )
+            .children(
+                self.error
+                    .as_ref()
+                    .map(|e| Label::new(e.clone()).color(Color::Error)),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,7 +438,11 @@ mod tests {
         };
         ajustes.save(dir.path()).expect("save");
         let loaded = Ajustes::load(dir.path()).expect("load");
-        assert_eq!(loaded.fonte.as_deref(), Some("Menlo"), "trimmed once, where it comes in");
+        assert_eq!(
+            loaded.fonte.as_deref(),
+            Some("Menlo"),
+            "trimmed once, where it comes in"
+        );
         assert_eq!((loaded.tamanho, loaded.tema), (18.0, Tema::Escuro));
     }
 

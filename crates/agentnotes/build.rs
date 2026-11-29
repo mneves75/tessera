@@ -11,14 +11,20 @@ fn main() {
     let listed = std::fs::read_to_string(&manifest)
         .unwrap_or_else(|e| panic!("{}: {e}; run tools/vendor_mathjax.py", manifest.display()));
     let mut table = String::from("static MATHJAX_FILES: &[(&str, &str)] = &[\n");
-    for line in listed.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in listed
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
         let (_, path) = line.split_once("  ").expect("sha  path");
         if !path.ends_with(".js") {
             continue;
         }
         let file = vendor.join(path);
         println!("cargo:rerun-if-changed={}", file.display());
-        table.push_str(&format!("    ({path:?}, include_str!({:?})),\n", file.display().to_string()));
+        table.push_str(&format!(
+            "    ({path:?}, include_str!({:?})),\n",
+            file.display().to_string()
+        ));
     }
     table.push_str("];\n");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("out dir")).join("mathjax_files.rs");

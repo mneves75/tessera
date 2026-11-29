@@ -7,12 +7,14 @@
 mod agent;
 mod ajustes;
 mod app;
+mod cli;
 mod conflict;
 mod fs;
 mod library;
 mod ops;
 mod preview;
 mod routes;
+mod versions;
 
 use std::{
     path::{Path, PathBuf},
@@ -51,113 +53,168 @@ fn main() -> anyhow::Result<()> {
     );
     create_private(&data)
         .with_context(|| format!("creating the data folder {}", data.display()))?;
+    let command = cli::parse(std::env::args_os().skip(1)).map_err(anyhow::Error::msg)?;
+    let (vault, notes, initial_routes) = match command {
+        cli::Command::Gui {
+            vault,
+            notes,
+            routes,
+        } => (vault, notes, routes),
+        other => {
+            let mut stdout = std::io::stdout().lock();
+            cli::run_headless(other, &data, &mut stdout).map_err(anyhow::Error::msg)?;
+            return Ok(());
+        }
+    };
     paths::set_custom_data_dir(&data.to_string_lossy());
-    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
-    let vault = args.next();
-    let notes: Vec<PathBuf> = args.collect();
 
-    gpui_platform::application()
-        .with_assets(Assets)
-        .run(move |cx| {
-            let version = release_channel::AppVersion::load(env!("CARGO_PKG_VERSION"), None, None);
-            release_channel::init(version, cx);
-            cx.set_global(db::AppDatabase::new());
-            if let Err(error) = Assets.load_fonts(cx) {
-                log::error!("fonts: {error:#}");
+    let (urls_tx, mut urls_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
+    let application = gpui_platform::application().with_assets(Assets);
+    application.on_open_urls(move |urls| {
+        let links: Vec<String> = urls
+            .into_iter()
+            .filter(|url| url.starts_with("agentnotes://"))
+            .collect();
+        if !links.is_empty() {
+            let _ = urls_tx.unbounded_send(links);
+        }
+    });
+    application.run(move |cx| {
+        let version = release_channel::AppVersion::load(env!("CARGO_PKG_VERSION"), None, None);
+        release_channel::init(version, cx);
+        cx.set_global(db::AppDatabase::new());
+        if let Err(error) = Assets.load_fonts(cx) {
+            log::error!("fonts: {error:#}");
+        }
+        cx.set_http_client(Arc::new(BlockedHttpClient::new()));
+
+        let real = ::fs::RealFs::new(None, cx.background_executor().clone());
+        let notes_fs = fs::NotesFs::new(real, [data.clone()]).with_versions(
+            notes_core::Versions::new(data.join(fs::VERSIONS), notes_core::DEFAULT_CAP),
+        );
+        notes_fs.install(cx);
+        let fs: Arc<dyn ::fs::Fs> = Arc::new(notes_fs);
+        <dyn ::fs::Fs>::set_global(fs.clone(), cx);
+
+        settings::init(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            if let Some(error) = store.set_global_settings(app::SETTINGS, cx).parse_error() {
+                log::error!("Agents Notes default settings: {error}");
             }
-            cx.set_http_client(Arc::new(BlockedHttpClient::new()));
+        });
+        theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
+        // The owner's settings, over the defaults; a bad file is logged and left as it is.
+        if let Err(error) = ajustes::Ajustes::load(&data).and_then(|a| a.apply(cx)) {
+            log::error!("{error}");
+        }
 
-            let real = ::fs::RealFs::new(None, cx.background_executor().clone());
-            let notes_fs = fs::NotesFs::new(real, [data.clone()]).with_versions(
-                notes_core::Versions::new(data.join(fs::VERSIONS), notes_core::DEFAULT_CAP),
-            );
-            notes_fs.install(cx);
-            let fs: Arc<dyn ::fs::Fs> = Arc::new(notes_fs);
-            <dyn ::fs::Fs>::set_global(fs.clone(), cx);
+        let languages = Arc::new(LanguageRegistry::new(cx.background_executor().clone()));
+        // Markdown's grammar for notes and their preview; language servers stay off.
+        languages::init(
+            languages.clone(),
+            fs.clone(),
+            NodeRuntime::unavailable(),
+            cx,
+        );
+        let client = Client::production(cx);
+        let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
+        let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
+        Client::set_global(client.clone(), cx);
+        project::Project::init(&client, cx);
+        project::trusted_worktrees::init(Default::default(), cx);
+        cx.set_global(project::git_store::NoRepositories);
+        client::init(&client, cx);
 
-            settings::init(cx);
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                if let Some(error) = store.set_global_settings(app::SETTINGS, cx).parse_error() {
-                    log::error!("Agents Notes default settings: {error}");
-                }
-            });
-            theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
-            // The owner's settings, over the defaults; a bad file is logged and left as it is.
-            if let Err(error) = ajustes::Ajustes::load(&data).and_then(|a| a.apply(cx)) {
-                log::error!("{error}");
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        let session = cx
+            .foreground_executor()
+            .block_on(Session::new(uuid::Uuid::new_v4().to_string(), kvp));
+        let session = cx.new(|cx| AppSession::new(session, cx));
+        let app_state = Arc::new(AppState {
+            languages,
+            client,
+            user_store,
+            workspace_store,
+            fs,
+            build_window_options: window_options,
+            node_runtime: NodeRuntime::unavailable(),
+            session,
+        });
+        AppState::set_global(app_state.clone(), cx);
+        set_agent_backend(&data, cx);
+        app::init(app_state.clone(), cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
             }
+        })
+        .detach();
 
-            let languages = Arc::new(LanguageRegistry::new(cx.background_executor().clone()));
-            // Markdown's grammar for notes and their preview; language servers stay off.
-            languages::init(
-                languages.clone(),
-                fs.clone(),
-                NodeRuntime::unavailable(),
-                cx,
-            );
-            let client = Client::production(cx);
-            let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
-            let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
-            Client::set_global(client.clone(), cx);
-            project::Project::init(&client, cx);
-            project::trusted_worktrees::init(Default::default(), cx);
-            cx.set_global(project::git_store::NoRepositories);
-            client::init(&client, cx);
-
-            let kvp = db::kvp::KeyValueStore::global(cx);
-            let session = cx
-                .foreground_executor()
-                .block_on(Session::new(uuid::Uuid::new_v4().to_string(), kvp));
-            let session = cx.new(|cx| AppSession::new(session, cx));
-            let app_state = Arc::new(AppState {
-                languages,
-                client,
-                user_store,
-                workspace_store,
-                fs,
-                build_window_options: window_options,
-                node_runtime: NodeRuntime::unavailable(),
-                session,
-            });
-            AppState::set_global(app_state.clone(), cx);
-            set_agent_backend(&data, cx);
-            app::init(app_state.clone(), cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
+        let opening = match (vault.clone(), app::last_vault(&data)) {
+            (Some(vault), _) => {
+                let opening = app::open_vault(vault, notes.clone(), app_state, cx);
+                cx.spawn(async move |_| opening.await.map(|r| Some(r.window)))
+            }
+            // The vault of the last launch (R1); if it no longer opens, an empty window.
+            (None, Some(last)) => {
+                let opening = app::open_vault(last, Vec::new(), app_state.clone(), cx);
+                cx.spawn(async move |cx| match opening.await {
+                    Ok(r) => Ok(Some(r.window)),
+                    Err(error) => {
+                        log::warn!("a última pasta não abriu: {error:#}");
+                        cx.update(|cx| app::open_empty(app_state, cx))
+                            .await
+                            .map(|()| None)
+                    }
+                })
+            }
+            (None, None) => {
+                let empty = app::open_empty(app_state, cx);
+                cx.spawn(async move |_| empty.await.map(|()| None))
+            }
+        };
+        cx.spawn(async move |cx| {
+            match opening.await {
+                Ok(Some(window_handle)) => {
+                    for link in initial_routes {
+                        let _ = window_handle.update(cx, |multi, window, cx| {
+                            multi.workspace().clone().update(cx, |workspace, cx| {
+                                routes::open_link(&link, workspace, window, cx);
+                            });
+                        });
+                    }
                 }
-            })
-            .detach();
-
-            let opening = match (vault.clone(), app::last_vault(&data)) {
-                (Some(vault), _) => {
-                    let opening = app::open_vault(vault, notes.clone(), app_state, cx);
-                    cx.spawn(async move |_| opening.await.map(drop))
-                }
-                // The vault of the last launch (R1); if it no longer opens, an empty window.
-                (None, Some(last)) => {
-                    let opening = app::open_vault(last, Vec::new(), app_state.clone(), cx);
-                    cx.spawn(async move |cx| match opening.await {
-                        Ok(_) => Ok(()),
-                        Err(error) => {
-                            log::warn!("a última pasta não abriu: {error:#}");
-                            cx.update(|cx| app::open_empty(app_state, cx)).await
-                        }
-                    })
-                }
-                (None, None) => app::open_empty(app_state, cx),
-            };
-            cx.spawn(async move |_| {
-                if let Err(error) = opening.await {
+                Ok(None) => {}
+                Err(error) => {
                     // `cx.quit()` would be lost on Linux before the event loop starts; with no
                     // window open, nothing is left to save.
                     log::error!("opening the window: {error:#}");
                     std::process::exit(1);
                 }
-            })
-            .detach();
-            cx.activate(true);
-        });
+            }
+            use futures::StreamExt as _;
+            while let Some(links) = urls_rx.next().await {
+                let _ = cx.update(|cx| {
+                    let Some(window_handle) = cx
+                        .windows()
+                        .into_iter()
+                        .find_map(|w| w.downcast::<workspace::MultiWorkspace>())
+                    else {
+                        return;
+                    };
+                    for link in links {
+                        let _ = window_handle.update(cx, |multi, window, cx| {
+                            multi.workspace().clone().update(cx, |workspace, cx| {
+                                routes::open_link(&link, workspace, window, cx);
+                            });
+                        });
+                    }
+                });
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
     Ok(())
 }
 

@@ -636,6 +636,7 @@ impl Library {
                 .action("Renomear", Box::new(RenomearNota))
                 .action(pin, Box::new(FixarNota))
                 .action(exclude, Box::new(ExcluirDosAgentes))
+                .action("Histórico de versões", Box::new(crate::app::VerVersoes))
                 .separator()
                 .action("Mover para o Lixo", Box::new(MoverParaLixo))
                 .when(can_undo, |menu| {
@@ -908,22 +909,42 @@ impl Render for Library {
         let header = h_flex()
             .justify_between()
             .gap_2()
-            .child(Label::new(if showing_trash { "Lixo".to_owned() } else { name }).truncate())
             .child(
-                Button::new("ver-lixo", if showing_trash { "Notas" } else { "Lixo" })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_trash(cx))),
+                Label::new(if showing_trash {
+                    "Lixo".to_owned()
+                } else {
+                    name
+                })
+                .truncate(),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("ver-lixo", if showing_trash { "Notas" } else { "Lixo" })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_trash(cx))),
+                    )
+                    .child(
+                        Button::new("abrir-ajustes", "Ajustes").on_click(cx.listener(
+                            |_, _, window, cx| {
+                                window.dispatch_action(Box::new(crate::app::AbrirAjustes), cx);
+                            },
+                        )),
+                    ),
             );
         panel
             .child(header)
-            .when(!showing_trash, |panel| panel.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .border_1()
-                    .border_color(colors.border)
-                    .rounded_sm()
-                    .child(self.search.clone()),
-            ))
+            .when(!showing_trash, |panel| {
+                panel.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_1()
+                        .border_color(colors.border)
+                        .rounded_sm()
+                        .child(self.search.clone()),
+                )
+            })
             .child(list)
             .children(self.menu.as_ref().map(|(menu, position, _)| {
                 deferred(anchored().position(*position).child(menu.clone())).with_priority(3)

@@ -47,36 +47,67 @@ pub fn file_name(input: &str) -> Result<String, String> {
 /// Creates an empty note titled `title` in `folder`, refusing a taken name; an empty title takes
 /// the first free "Sem título[ N]".
 pub fn create(fs: &NotesFs, folder: &Path, title: &str) -> Result<PathBuf, String> {
+    create_with_text(fs, folder, title, b"")
+}
+
+/// Creates a note titled `title` in `folder` holding `text`, refusing a taken name; an empty title
+/// takes the first free "Sem título[ N]".
+pub fn create_with_text(
+    fs: &NotesFs,
+    folder: &Path,
+    title: &str,
+    text: &[u8],
+) -> Result<PathBuf, String> {
+    let (path, binding) = create_raw(folder, title, text)?;
+    fs.rebind(None, &path, binding);
+    Ok(path)
+}
+
+/// Same as [`create_with_text`], for headless CLI commands without a `NotesFs`.
+pub fn create_standalone(folder: &Path, title: &str, text: &[u8]) -> Result<PathBuf, String> {
+    create_raw(folder, title, text).map(|(path, _)| path)
+}
+
+fn create_raw(folder: &Path, title: &str, text: &[u8]) -> Result<(PathBuf, FileBinding), String> {
     if !title.trim().is_empty() {
         let path = folder.join(file_name(title)?);
-        return write_new(fs, &path)?.ok_or_else(|| taken(&path));
+        return write_new(&path, text)?.ok_or_else(|| taken(&path));
     }
     for attempt in 1..=100 {
         let title = match attempt {
             1 => UNTITLED.to_owned(),
             n => format!("{UNTITLED} {n}"),
         };
-        if let Some(path) = write_new(fs, &folder.join(file_name(&title)?))? {
-            return Ok(path);
+        if let Some(created) = write_new(&folder.join(file_name(&title)?), text)? {
+            return Ok(created);
         }
     }
     Err("Não há nome livre para uma nota nova.".to_owned())
 }
 
 /// `None` when the name is taken, now or by the time of the write.
-fn write_new(fs: &NotesFs, path: &Path) -> Result<Option<PathBuf>, String> {
+fn write_new(path: &Path, text: &[u8]) -> Result<Option<(PathBuf, FileBinding)>, String> {
     let binding = FileBinding::destination(path).map_err(|error| message(&error))?;
     if matches!(binding, FileBinding::File { .. }) || path.symlink_metadata().is_ok() {
         return Ok(None);
     }
-    match safe_save::write_atomically(path, b"", &binding) {
-        Ok(binding) => {
-            fs.rebind(None, path, binding);
-            Ok(Some(path.to_path_buf()))
-        }
+    match safe_save::write_atomically(path, text, &binding) {
+        Ok(binding) => Ok(Some((path.to_path_buf(), binding))),
         Err(SaveError::FileChangedOnDisk { .. } | SaveError::NameTaken { .. }) => Ok(None),
         Err(error) => Err(message(&error)),
     }
+}
+
+/// Overwrites `path` with `bytes` from a saved version through `safe_save`, checking the bound
+/// revision so an outside edit is never silently lost.
+pub fn restore_version(fs: &NotesFs, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    fs.check_save_place(path).map_err(|e| e.to_string())?;
+    let binding = fs.binding_for(path).map_err(|error| message(&error))?;
+    let revision = binding.revision();
+    let written = safe_save::write_atomically_checking_revision(path, bytes, &binding, revision)
+        .map_err(|error| message(&error))?;
+    fs.rebind(Some(path), path, written);
+    Ok(())
 }
 
 /// Renames the note at `from` to the title `title` in the same folder, keeping its extension.
@@ -313,7 +344,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let vault = dir.path().canonicalize().expect("real");
         let fs = fs(cx);
-        assert_eq!(trashed_notes(&vault), Ok(Vec::new()), "no Trash yet, nothing in it");
+        assert_eq!(
+            trashed_notes(&vault),
+            Ok(Vec::new()),
+            "no Trash yet, nothing in it"
+        );
         std::fs::create_dir(vault.join("Pasta")).expect("folder");
         let note = vault.join("Pasta/Ida.md");
         std::fs::write(&note, "ida").expect("note");
@@ -322,15 +357,28 @@ mod tests {
         std::fs::write(vault.join(TRASH).join("solto.txt"), "x").expect("stray");
 
         let listed = trashed_notes(&vault).expect("list");
-        assert_eq!(listed, vec![trashed.at.clone()], "only notes, never hidden or stray files");
+        assert_eq!(
+            listed,
+            vec![trashed.at.clone()],
+            "only notes, never hidden or stray files"
+        );
 
-        assert!(restore(&fs, &vault, &note).is_err(), "only a note in the Trash");
+        assert!(
+            restore(&fs, &vault, &note).is_err(),
+            "only a note in the Trash"
+        );
         assert!(restore(&fs, &vault, &vault.join("Trash/../Pasta/Ida.md")).is_err());
 
         let name = trashed.at.file_name().expect("name").to_owned();
         std::fs::write(vault.join(&name), "outra").expect("taken");
-        assert!(restore(&fs, &vault, &trashed.at).is_err(), "a taken name is refused");
-        assert_eq!(std::fs::read_to_string(vault.join(&name)).expect("kept"), "outra");
+        assert!(
+            restore(&fs, &vault, &trashed.at).is_err(),
+            "a taken name is refused"
+        );
+        assert_eq!(
+            std::fs::read_to_string(vault.join(&name)).expect("kept"),
+            "outra"
+        );
         std::fs::remove_file(vault.join(&name)).expect("free the name");
 
         let back = restore(&fs, &vault, &trashed.at).expect("restore");

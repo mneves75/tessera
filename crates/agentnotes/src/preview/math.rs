@@ -297,8 +297,8 @@ fn parse(svg: String) -> Result<Rendered, MathError> {
     if svg.contains("data-mjx-error") || svg.contains("<merror") {
         return Err(MathError::Tex("MathJax marcou um erro".into()));
     }
-    let view_box = attribute(&svg, "viewBox=\"")
-        .ok_or_else(|| MathError::Engine("SVG sem viewBox".into()))?;
+    let view_box =
+        attribute(&svg, "viewBox=\"").ok_or_else(|| MathError::Engine("SVG sem viewBox".into()))?;
     let numbers: Vec<f32> = view_box
         .split_whitespace()
         .filter_map(|n| n.parse().ok())
@@ -361,7 +361,10 @@ mod tests {
                 .render(tex, true)
                 .unwrap_or_else(|e| panic!("{tex}: {e}"));
             assert!(rendered.width_em > 0.0 && rendered.height_em > 0.0, "{tex}");
-            assert!(!rendered.colored([1, 2, 3]).contains("currentColor"), "{tex}");
+            assert!(
+                !rendered.colored([1, 2, 3]).contains("currentColor"),
+                "{tex}"
+            );
             assert!(inked(&rendered) > 20, "{tex} is blank");
         }
     }
@@ -389,10 +392,16 @@ mod tests {
             Err(MathError::Tex(reason)) => assert!(reason.contains("naoexiste"), "{reason}"),
             other => panic!("expected a TeX error, got {other:?}"),
         }
-        assert!(matches!(math.render(r"\frac{1}{", true), Err(MathError::Tex(_))));
+        assert!(matches!(
+            math.render(r"\frac{1}{", true),
+            Err(MathError::Tex(_))
+        ));
         // Quotes and code in the formula are TeX text, never script.
         let quoted = math.render(r#"\text{'); throw 1; ("}"#, true);
-        assert!(quoted.is_ok() || matches!(quoted, Err(MathError::Tex(_))), "{quoted:?}");
+        assert!(
+            quoted.is_ok() || matches!(quoted, Err(MathError::Tex(_))),
+            "{quoted:?}"
+        );
         assert!(math.render("a+b", true).is_ok());
     }
 
@@ -407,7 +416,10 @@ mod tests {
             "{result:?}"
         );
         assert!(started.elapsed() < RENDER_LIMIT + Duration::from_secs(5));
-        assert!(math.render("y", true).is_ok(), "the engine answers after it");
+        assert!(
+            math.render("y", true).is_ok(),
+            "the engine answers after it"
+        );
     }
 
     /// The time and memory limits stop runaway work, and the next formula gets a fresh engine.

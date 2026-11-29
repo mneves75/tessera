@@ -16,6 +16,8 @@ actions!(
     agentnotes,
     [
         AbrirPasta,
+        AbrirAjustes,
+        VerVersoes,
         AlternarBiblioteca,
         AlternarAgente,
         AlternarMapa,
@@ -98,6 +100,12 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
                 library.update(cx, |library, cx| library.create_note(window, cx));
             }
         });
+        workspace.register_action(|workspace, _: &AbrirAjustes, window, cx| {
+            crate::ajustes::AjustesView::toggle(workspace, paths::data_dir().clone(), window, cx);
+        });
+        workspace.register_action(|workspace, _: &VerVersoes, window, cx| {
+            crate::versions::VersionsView::open_for_active(workspace, window, cx);
+        });
     })
     .detach();
 }
@@ -114,10 +122,22 @@ fn bind_keys(cx: &mut App) {
         Ok(bindings) => cx.bind_keys(bindings),
         Err(error) => log::error!("keymap: {error:#}"),
     }
-    let [pasta, biblioteca, agente, mapa, sair, nova, desfazer, lixo] = if cfg!(target_os = "macos")
-    {
+    let [
+        pasta,
+        ajustes,
+        versoes,
+        biblioteca,
+        agente,
+        mapa,
+        sair,
+        nova,
+        desfazer,
+        lixo,
+    ] = if cfg!(target_os = "macos") {
         [
             "cmd-shift-o",
+            "cmd-,",
+            "cmd-shift-h",
             "cmd-1",
             "cmd-2",
             "cmd-3",
@@ -129,6 +149,8 @@ fn bind_keys(cx: &mut App) {
     } else {
         [
             "ctrl-shift-o",
+            "ctrl-,",
+            "ctrl-shift-h",
             "ctrl-1",
             "ctrl-2",
             "ctrl-3",
@@ -142,6 +164,8 @@ fn bind_keys(cx: &mut App) {
     // Zed's New File); the library's own keys hold only while it has focus.
     cx.bind_keys([
         KeyBinding::new(pasta, AbrirPasta, None),
+        KeyBinding::new(ajustes, AbrirAjustes, None),
+        KeyBinding::new(versoes, VerVersoes, None),
         KeyBinding::new(biblioteca, AlternarBiblioteca, None),
         KeyBinding::new(agente, AlternarAgente, None),
         KeyBinding::new(mapa, AlternarMapa, None),
@@ -1445,5 +1469,137 @@ pub(crate) mod tests {
             std::fs::read_to_string(&opened.note).expect("read back"),
             "de outro programa\n"
         );
+    }
+
+    /// U18: Ajustes modal updates theme and font size, persists `ajustes.json` and updates Zed.
+    #[gpui::test]
+    async fn ajustes_modal_persists_and_applies(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "# Nota\n").await;
+        let data = opened
+            .note
+            .parent()
+            .expect("vault")
+            .parent()
+            .expect("root")
+            .join("data");
+        opened.cx.update(|window, cx| {
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            opened.workspace.update(cx, |ws, cx| {
+                crate::ajustes::AjustesView::toggle(ws, data.clone(), window, cx);
+            });
+        });
+        let modal = opened
+            .workspace
+            .read_with(&opened.cx, |ws, cx| {
+                ws.active_modal::<crate::ajustes::AjustesView>(cx)
+            })
+            .expect("ajustes modal open");
+        modal.update(&mut opened.cx, |view, cx| {
+            view.cycle_theme(cx);
+            view.bump_size(2.0, cx);
+        });
+        let saved = crate::ajustes::Ajustes::load(&data).expect("saved");
+        assert_eq!(saved.tema, crate::ajustes::Tema::Claro);
+        assert_eq!(saved.tamanho, 17.0);
+    }
+
+    /// U18: Versions modal lists saved snapshots and restores one atomically.
+    #[gpui::test]
+    async fn versions_modal_lists_and_restores_saved_note(cx: &mut TestAppContext) {
+        let mut opened = open_one_note(cx, "versão um\n").await;
+        opened
+            .editor
+            .update_in(&mut opened.cx, |editor, window, cx| {
+                editor.set_text("versão dois\n", window, cx);
+            });
+        save(&mut opened).await.expect("save v2");
+
+        // Write a newer text directly via editor + save? Within 5 min interval no second version
+        // is recorded, so edit the buffer to v3 and restore v2 from the modal.
+        opened
+            .editor
+            .update_in(&mut opened.cx, |editor, window, cx| {
+                editor.set_text("versão tres\n", window, cx);
+            });
+        save(&mut opened).await.expect("save v3");
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("disk"),
+            "versão tres\n"
+        );
+
+        opened.cx.update(|window, cx| {
+            opened.workspace.update(cx, |ws, cx| {
+                crate::versions::VersionsView::open_for_active(ws, window, cx);
+            });
+        });
+        let modal = opened
+            .workspace
+            .read_with(&opened.cx, |ws, cx| {
+                ws.active_modal::<crate::versions::VersionsView>(cx)
+            })
+            .expect("versions modal open");
+        assert!(wait_until(&mut opened.cx, |cx| {
+            modal.read_with(cx, |v, _| v.entries().is_some_and(|e| e.len() == 1))
+        }));
+        let version = modal.read_with(&opened.cx, |v, _| v.entries().expect("entries")[0].clone());
+        modal.update_in(&mut opened.cx, |v, window, cx| {
+            v.restore(version, window, cx);
+        });
+        let note = opened.note.clone();
+        assert!(wait_until(&mut opened.cx, |_| {
+            std::fs::read_to_string(&note).ok().as_deref() == Some("versão dois\n")
+        }));
+    }
+
+    /// U18: `agentnotes://` routes open, create and search inside the active vault.
+    #[gpui::test]
+    async fn routes_abrir_nova_and_buscar_act_on_the_vault(cx: &mut TestAppContext) {
+        let mut opened = open_note_with(cx, "# Primeira\n", &[("Segunda.md", "# Segunda\n")]).await;
+        let vault = opened.note.parent().expect("vault").to_path_buf();
+
+        opened.cx.update(|window, cx| {
+            opened.workspace.update(cx, |ws, cx| {
+                crate::routes::open_link("agentnotes://buscar?q=Segunda", ws, window, cx);
+            });
+        });
+        let library = opened
+            .workspace
+            .read_with(&opened.cx, |ws, cx| ws.panel::<Library>(cx))
+            .expect("library");
+        assert!(wait_until(&mut opened.cx, |cx| {
+            library.read_with(cx, |lib, _| lib.titles() == ["Segunda"])
+        }));
+
+        opened.cx.update(|window, cx| {
+            opened.workspace.update(cx, |ws, cx| {
+                crate::routes::open_link(
+                    "agentnotes://nova?titulo=ViaLink&texto=conteudo%20do%20link",
+                    ws,
+                    window,
+                    cx,
+                );
+            });
+        });
+        let created = vault.join("ViaLink.md");
+        assert!(wait_until(&mut opened.cx, |_| created.exists()));
+        assert_eq!(
+            std::fs::read_to_string(&created).expect("created"),
+            "conteudo do link"
+        );
+
+        opened.cx.update(|window, cx| {
+            opened.workspace.update(cx, |ws, cx| {
+                crate::routes::open_link("agentnotes://abrir?nota=Segunda.md", ws, window, cx);
+            });
+        });
+        let segunda = vault.join("Segunda.md");
+        assert!(wait_until(&mut opened.cx, |cx| {
+            opened.workspace.read_with(cx, |ws, cx| {
+                ws.active_item_as::<Editor>(cx)
+                    .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
+                    .and_then(|b| b.read(cx).file().and_then(|f| f.as_local()))
+                    .is_some_and(|f| f.abs_path(cx) == segunda)
+            })
+        }));
     }
 }

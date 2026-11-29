@@ -95,6 +95,19 @@ impl NotesFs {
         self
     }
 
+    /// The version store attached to this filesystem, if any.
+    pub fn versions(&self) -> Option<Arc<notes_core::Versions>> {
+        self.versions.clone()
+    }
+
+    /// The canonical key under which `versions` stores snapshots for `target`.
+    pub fn version_key(target: &Path) -> Option<String> {
+        target
+            .canonicalize()
+            .ok()
+            .map(|real| real.to_string_lossy().into_owned())
+    }
+
     /// Keeps `bytes`, just saved to `target`, as a version when `target` is a note in a vault.
     /// A version that cannot be kept is logged: the save itself has already succeeded.
     fn record_version(&self, target: &Path, bytes: &[u8]) {

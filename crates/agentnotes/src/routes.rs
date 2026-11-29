@@ -10,6 +10,9 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use gpui::{Context, TaskExt as _, Window};
+use workspace::{OpenOptions, Workspace};
+
 /// The longest text a link may carry into a new note.
 const MAX_TEXT: usize = 64 * 1024;
 /// The longest search a link may carry.
@@ -110,6 +113,78 @@ fn note_path(text: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
+/// Runs a validated [`Route`] against `workspace`, refusing any path that escapes its vault.
+pub fn apply(
+    route: Route,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(vault) = workspace
+        .panel::<crate::library::Library>(cx)
+        .and_then(|lib| lib.read(cx).vault().map(Path::to_path_buf))
+    else {
+        crate::app::show_notice(
+            workspace,
+            "Abra um cofre antes de usar links.".to_owned(),
+            cx,
+        );
+        return;
+    };
+    match route {
+        Route::Abrir { nota } => match crate::cli::confined_note_path(&vault, &nota) {
+            Ok(target) => {
+                workspace
+                    .open_abs_path(target, OpenOptions::default(), window, cx)
+                    .detach_and_log_err(cx);
+            }
+            Err(message) => crate::app::show_notice(workspace, message, cx),
+        },
+        Route::Nova { titulo, texto } => {
+            let Some(fs) = cx.try_global::<crate::fs::NotesFs>().cloned() else {
+                return;
+            };
+            let creating = cx.background_executor().spawn(async move {
+                crate::ops::create_with_text(&fs, &vault, &titulo, texto.as_bytes())
+            });
+            cx.spawn_in(window, async move |workspace, cx| match creating.await {
+                Ok(created) => {
+                    let _ = workspace.update_in(cx, |workspace, window, cx| {
+                        workspace
+                            .open_abs_path(created, OpenOptions::default(), window, cx)
+                            .detach_and_log_err(cx);
+                    });
+                }
+                Err(message) => {
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        crate::app::show_notice(workspace, message, cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        Route::Buscar { q } => {
+            workspace.focus_panel::<crate::library::Library>(window, cx);
+            if let Some(library) = workspace.panel::<crate::library::Library>(cx) {
+                library.update(cx, |library, cx| library.set_query(&q, window, cx));
+            }
+        }
+    }
+}
+
+/// Parses and dispatches a raw `agentnotes://` URL to `workspace`, showing a pt-BR notice on error.
+pub fn open_link(
+    link: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    match parse(link) {
+        Ok(route) => apply(route, workspace, window, cx),
+        Err(message) => crate::app::show_notice(workspace, message, cx),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,7 +218,10 @@ mod tests {
                 q: "reunião".into()
             })
         );
-        assert!(parse("agentnotes://abrir/?nota=a.md").is_ok(), "a trailing slash is fine");
+        assert!(
+            parse("agentnotes://abrir/?nota=a.md").is_ok(),
+            "a trailing slash is fine"
+        );
     }
 
     #[test]
