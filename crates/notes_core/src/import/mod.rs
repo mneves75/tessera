@@ -1824,6 +1824,50 @@ mod tests {
     }
 
     #[test]
+    fn an_import_over_a_damaged_exclusion_list_writes_no_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let list = dir.path().join(".agentnotes/agent-exclude.json");
+        fs::create_dir_all(list.parent().expect("folder")).expect("meta folder");
+        fs::write(&list, "{ danificada").expect("damaged list");
+
+        let result = import_notes(
+            &vault,
+            &[raw_note("dmg-1", "Chaves", "", &secret_body())],
+            ImportOptions::default(),
+        );
+        assert!(result.is_err(), "the import refuses a list it cannot read");
+        assert!(notes_on_disk(dir.path()).is_empty());
+        assert_eq!(fs::read_to_string(&list).expect("read"), "{ danificada");
+    }
+
+    #[test]
+    fn a_list_damaged_during_an_import_stops_it_before_any_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut excluded = PathList::agent_exclude_checked(dir.path()).expect("list");
+        excluded.set("Antiga.md", true);
+        excluded.save(dir.path()).expect("save");
+        let list = dir.path().join(".agentnotes/agent-exclude.json");
+        let damaged = list.clone();
+        seams::set_before_publishing(move || {
+            fs::write(&damaged, r#"["Antiga.md", "Outra.md""#).expect("damage the list");
+        });
+
+        let result = import_notes(
+            &vault,
+            &[raw_note("dmg-2", "Chaves", "", &secret_body())],
+            ImportOptions::default(),
+        );
+        assert!(result.is_err(), "the import refuses a list it cannot read");
+        assert!(notes_on_disk(dir.path()).is_empty());
+        assert_eq!(
+            fs::read_to_string(&list).expect("read"),
+            r#"["Antiga.md", "Outra.md""#
+        );
+    }
+
+    #[test]
     fn a_file_that_appears_where_a_new_note_goes_is_never_replaced() {
         let dir = tempfile::tempdir().expect("tempdir");
         let vault = Vault::open(dir.path()).expect("open vault");
