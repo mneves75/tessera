@@ -35,10 +35,11 @@ fn tessera_entries(directory: &Path) -> Vec<String> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
-    /// ENC-SAVE-1 atomicity (hardening K1-K10): a save that fails at any step before the file is
-    /// in place leaves the old bytes (or no file, for a new one) at the path; a save that fails
-    /// once it is in place, or succeeds, leaves the new bytes; either way no staging entry is
-    /// left in the folder. Guards `swap_staged` (cog 37) on the plain save path, not the backup
+    /// ENC-SAVE-1 atomicity (hardening K1-K10): the chosen seam fires, and an errno there fails
+    /// the save (bar the ENOTSUP fallbacks). A save that fails before the file is in place leaves
+    /// the old bytes (or no file, for a new one) at the path; one that fails once it is in place,
+    /// or succeeds, leaves the new bytes; no staging entry is left in the folder, except the
+    /// empty, unverified staging directory of a failure at StagingCreated. Guards `swap_staged` (cog 37) on the plain save path, not the backup
     /// or Trash paths. Generalizes the staging fixes e9df7a89 (a private staging folder, removed
     /// after the save) and 33c3a1ca (a folder that refuses the staging entry), over every step
     /// seam and errno rather than one.
@@ -58,8 +59,12 @@ proptest! {
         } else {
             FileBinding::destination(&path).expect("a new file's binding")
         };
+        let mut fired = false;
         let mut hook = |step: Step| match fail_at {
-            Some(at) if at == step => Err(errno),
+            Some(at) if at == step => {
+                fired = true;
+                Err(errno)
+            }
             _ => Ok(()),
         };
         let result = write_atomically_with(
@@ -69,15 +74,38 @@ proptest! {
             &mut Seams { step: Some(&mut hook), ..Seams::default() },
         );
         let now = fs::read(&path).ok();
-        if result.is_ok() || fail_at == Some(Step::Written) {
-            prop_assert_eq!(now.as_deref(), Some(&new[..]), "{:?}", result);
+        // Every save passes each listed step; Group only when the staged file's group differs
+        // from the original's, which a fresh temporary folder never makes it.
+        if fail_at.is_some_and(|at| at != Step::Group) {
+            prop_assert!(fired, "the {:?} seam never fired: {:?}", fail_at, result);
+        }
+        // ENOTSUP at Volume is a volume that ignores ownership, at Swap a volume without the
+        // atomic swap, at Group a group the volume will not take: each has its own way through.
+        let tolerated = errno == libc::ENOTSUP
+            && matches!(fail_at, Some(Step::Volume | Step::Swap | Step::Group));
+        if !fired || tolerated {
+            prop_assert!(result.is_ok(), "{:?} fired={}", result, fired);
+            prop_assert_eq!(now.as_deref(), Some(&new[..]));
+        } else if fail_at == Some(Step::Written) {
+            // The file is in place before the failure: the save reports it with the new bytes.
+            prop_assert!(result.is_err(), "{:?}", result);
+            prop_assert_eq!(now.as_deref(), Some(&new[..]));
         } else {
+            prop_assert!(result.is_err(), "{:?}", result);
             prop_assert_eq!(now, exists.then_some(old), "{:?}", result);
         }
-        // Between `mkdirat` and the checks that prove the directory is the save's own, nothing
-        // removes it by name: it may be a racer's (K7.1 F2). A failure there leaves it, empty.
-        if fail_at != Some(Step::StagingCreated) {
-            prop_assert_eq!(tessera_entries(directory.path()), Vec::<String>::new(), "{:?}", result);
+        let left = tessera_entries(directory.path());
+        if fired && fail_at == Some(Step::StagingCreated) {
+            // Between `mkdirat` and the checks that prove the directory is the save's own, nothing
+            // removes it by name: it may be a racer's (K7.1 F2). A failure there leaves it, empty.
+            prop_assert!(left.len() <= 1, "{:?}", left);
+            for name in &left {
+                let entry = directory.path().join(name);
+                prop_assert!(fs::symlink_metadata(&entry).expect("the entry").is_dir(), "{}", name);
+                prop_assert_eq!(fs::read_dir(&entry).expect("it lists").count(), 0, "{}", name);
+            }
+        } else {
+            prop_assert_eq!(left, Vec::<String>::new(), "{:?}", result);
         }
     }
 }

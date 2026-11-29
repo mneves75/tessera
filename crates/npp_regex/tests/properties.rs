@@ -12,11 +12,21 @@ const FIND_NEXT: FindFlags = FindFlags {
     skip_crlf_as_one: true,
 };
 
-/// One piece of a replacement, with what Boost's `format_all` puts for it after a match of `a`
-/// captured as `k`, or `None` for a `\x{…}` escape above FFFF, which must be refused.
-fn token() -> impl Strategy<Value = (String, Option<String>)> {
+/// What `format_all` must give for a piece of a replacement.
+#[derive(Clone, Debug)]
+enum Out {
+    /// Boost's output after a match of `a` captured as `k`.
+    Text(String),
+    /// Formatted, as Boost's own `format_perl` decides (an unterminated `$+{` name).
+    Formatted,
+    /// Refused: a `\x{…}` escape above FFFF, which Boost would put as one wide unit.
+    Refused,
+}
+
+/// One piece of a replacement, with what `format_all` must give for it.
+fn token() -> impl Strategy<Value = (String, Out)> {
     let literal = prop::sample::select(&["a", "x", "{", "}", "1", "F", " "][..])
-        .prop_map(|s| (s.to_owned(), Some(s.to_owned())));
+        .prop_map(|s| (s.to_owned(), Out::Text(s.to_owned())));
     // A unit outside the surrogates (and not NUL, which ends Boost's C string), or a value above
     // FFFF, with optional leading zeros.
     let hex = (
@@ -31,43 +41,53 @@ fn token() -> impl Strategy<Value = (String, Option<String>)> {
                 format!("{value:x}")
             };
             let written = format!("\\x{{{}{digits}}}", "0".repeat(zeros));
-            (
-                written,
-                char::from_u32(value)
-                    .filter(|_| value <= 0xFFFF)
-                    .map(String::from),
-            )
+            let out = match char::from_u32(value).filter(|_| value <= 0xFFFF) {
+                Some(c) => Out::Text(String::from(c)),
+                None => Out::Refused,
+            };
+            (written, out)
         });
     let fixed = prop::sample::select(vec![
-        ("\\\\", "\\"),
-        ("$&", "a"),
-        ("$+{k}", "a"),
-        ("\\n", "\n"),
+        ("\\\\", Out::Text("\\".to_owned())),
+        ("$&", Out::Text("a".to_owned())),
+        ("$+{k}", Out::Text("a".to_owned())),
+        ("\\n", Out::Text("\n".to_owned())),
+        // The `$+{…}` syntax never hides a wide escape from the guard: inside a name, right
+        // after one, after `$$`, or after a name left open.
+        ("$+{\\x{1F600}}", Out::Refused),
+        ("$+{k}\\x{10000}", Out::Refused),
+        ("$$+{\\x{1F600}}", Out::Refused),
+        ("$+{", Out::Formatted),
     ])
-    .prop_map(|(w, out)| (w.to_owned(), Some(out.to_owned())));
-    prop_oneof![3 => literal, 2 => hex, 2 => fixed]
+    .prop_map(|(w, out)| (w.to_owned(), out));
+    prop_oneof![3 => literal, 2 => hex, 3 => fixed]
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     /// A replacement is refused exactly when it holds a `\x{…}` escape above FFFF, which Boost
-    /// would put as one wide unit and overflow its UTF-8 conversion; otherwise the result is the
-    /// one Boost's own formatter gives, an escaped backslash, `$&` and `$+{…}` spans included.
-    /// Guards `wide_hex_escape` (cog 23) against the real formatter. Would have caught 19781a99
-    /// (refuse `\x{…}` wider than one UTF-16 unit), c47161a8 (refuse only what Boost emits above
-    /// FFFF: leading zeros, upper and lower case) and 5c59f3b5 (never skip `$+{…}` spans).
+    /// would put as one wide unit and overflow its UTF-8 conversion, wherever `$+{…}` syntax puts
+    /// it; otherwise the result is the one Boost's own formatter gives, an escaped backslash,
+    /// `$&` and `$+{…}` spans included. Guards `wide_hex_escape` (cog 23) against the real
+    /// formatter. Would have caught 19781a99 (refuse `\x{…}` wider than one UTF-16 unit),
+    /// c47161a8 (refuse only what Boost emits above FFFF: leading zeros, upper and lower case)
+    /// and 5c59f3b5 (never skip `$+{…}` spans).
     #[test]
     fn wide_hex_escapes_are_refused_and_the_rest_formats_as_boost_does(
         tokens in prop::collection::vec(token(), 0..8),
     ) {
         let format: String = tokens.iter().map(|(w, _)| w.as_str()).collect();
-        let expected: Option<String> = tokens.iter().map(|(_, out)| out.clone()).collect();
+        let expected = tokens.iter().try_fold(Some(String::new()), |text, (_, out)| match out {
+            Out::Refused => None,
+            Out::Formatted => Some(None),
+            Out::Text(piece) => Some(text.map(|t| t + piece)),
+        });
         let mut doc = SearchDocument::new("a");
         prop_assert_eq!(doc.find("(?<k>a)", 0, 1, FIND_NEXT), Ok(Some(0..1)));
         match (doc.format_all(&format), expected) {
-            (Ok(out), Some(expected)) => prop_assert_eq!(out, expected, "{:?}", format),
-            (Err(Error::Format(_)), None) => {}
+            (Ok(out), Some(Some(expected))) => prop_assert_eq!(out, expected, "{:?}", format),
+            (Ok(_), Some(None)) | (Err(Error::Format(_)), None) => {}
             (got, expected) => {
                 prop_assert!(false, "{:?}: got {:?}, expected {:?}", format, got, expected);
             }

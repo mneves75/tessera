@@ -103,16 +103,27 @@ proptest! {
     }
 
     /// `list` prints no character a terminal acts on, and two different names never print the
-    /// same (the backslash is escaped too). `text` keeps line feeds and tabs and escapes every
-    /// other such character. Guards `escape_list_name` (cog 8) and `escape_terminal_text`
-    /// (cog 8), the output-spoofing hardening recorded in the ledger for tessera_cli.
+    /// same (the backslash is escaped too), a control character and its own printed escape
+    /// included. `text` keeps every line feed and tab and escapes every other such character.
+    /// Guards `escape_list_name` (cog 8) and `escape_terminal_text` (cog 8), the output-spoofing
+    /// hardening recorded in the ledger for tessera_cli.
     #[test]
-    fn printed_names_and_text_carry_no_terminal_controls(a in names(), b in names()) {
+    fn printed_names_and_text_carry_no_terminal_controls(
+        a in names(),
+        b in names(),
+        control in prop::sample::select(
+            &['\n', '\t', '\r', '\u{1b}', '\u{7f}', '\u{85}', '\u{200b}', '\u{202e}', '\u{feff}'][..],
+        ),
+    ) {
         let (shown_a, shown_b) = (escape_list_name(&a), escape_list_name(&b));
         prop_assert!(!shown_a.chars().any(acts_on_terminal), "{:?}", shown_a);
         prop_assert_eq!(a == b, shown_a == shown_b, "{:?} {:?}", a, b);
+        let real = format!("{a}{control}{b}");
+        let spelled = format!("{a}{}{b}", control.escape_default());
+        prop_assert_ne!(escape_list_name(&real), escape_list_name(&spelled), "{:?}", real);
         let text = escape_terminal_text(&a);
         prop_assert!(!text.chars().any(|c| !matches!(c, '\n' | '\t') && acts_on_terminal(c)));
         prop_assert_eq!(text.matches('\n').count(), a.matches('\n').count());
+        prop_assert_eq!(text.matches('\t').count(), a.matches('\t').count(), "{:?}", a);
     }
 }

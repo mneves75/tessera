@@ -8,7 +8,7 @@ use npp_core::command_line::caret_position;
 use npp_core::doc::{Encoding, decode, encode};
 use npp_core::inspect::parse_editorconfig;
 use npp_core::search::filters::path_match_spec;
-use npp_core::sort::{Columns, SortKind, sort_order};
+use npp_core::sort::{Columns, NotANumber, SortKind, sort_order};
 use npp_core::symbols::in_emoji_tag_sequence;
 use proptest::prelude::*;
 
@@ -172,7 +172,8 @@ proptest! {
     /// EDIT-SORT-1: every sorter returns a permutation ordered by its key, stably. The keys are
     /// the reference: UTF-16 units, `_wcsicmp` up to the first NUL, length, and the numeric value
     /// of plain integers and decimals. Guards `merge_sort_by` (cog 13), `integer_compare`
-    /// (cog 61), `wcstod` (cog 9) and `decimal_order` (cog 6). Would have caught 2a3ded9e and
+    /// (cog 61), `wcstod` (cog 9) and `decimal_order` (cog 6); a decimal key below f64's
+    /// smallest normal stops the sort. Would have caught 2a3ded9e and
     /// 48d1d627 (numeric sorts panicking on an inconsistent comparison), 5f24f2dc (decimal
     /// keys), 2350d808 (the ignore-case key stops at its first NUL).
     #[test]
@@ -180,6 +181,7 @@ proptest! {
         text in lines(&["a", "B", "b", "\u{e9}", "\u{1f600}", "\0", " "]),
         numbers in prop::collection::vec(0u64..100_000, 0..40),
         decimals in prop::collection::vec(-1_000_000i64..1_000_000, 0..40),
+        tiny in (0usize..41, 308usize..340, 1u32..10, any::<bool>()),
         descending: bool,
     ) {
         let refs: Vec<&str> = text.iter().map(String::as_str).collect();
@@ -213,6 +215,20 @@ proptest! {
             let refs: Vec<&str> = written.iter().map(String::as_str).collect();
             ordered_stably(&sort(&refs, kind), &decimals, descending)
                 .map_err(TestCaseError::fail)?;
+            // A key below f64's smallest normal (subnormal, or zero after underflow) is ERANGE
+            // to `stodLocale`: the sort stops at that line.
+            let (at, zeros, digit, negative) = tiny;
+            let at = at.min(written.len());
+            let sign = if negative { "-" } else { "" };
+            let mut with_tiny = written.clone();
+            with_tiny.insert(at, format!("{sign}0{mark}{}{digit}", "0".repeat(zeros)));
+            let refs: Vec<&str> = with_tiny.iter().map(String::as_str).collect();
+            prop_assert_eq!(
+                sort_order(&refs, kind, descending, Columns::default()),
+                Err(NotANumber(at)),
+                "{}",
+                with_tiny[at]
+            );
         }
     }
 }
@@ -244,12 +260,16 @@ fn tag_sequence_bytes(text: &str) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
+fn tag(s: &str) -> String {
+    s.chars()
+        .map(|c| char::from_u32(0xE0000 + c as u32).expect("tag"))
+        .collect()
+}
+
+/// Each of the three RGI flag sequences, whole, in a random order, between runs of pieces that
+/// include malformed sequences (no cancel, a short, long or upper-case code, a stray cancel).
 fn tag_text() -> impl Strategy<Value = String> {
-    let tag = |s: &str| -> String {
-        s.chars()
-            .map(|c| char::from_u32(0xE0000 + c as u32).expect("tag"))
-            .collect()
-    };
+    let flag = |code: &str| format!("\u{1F3F4}{}\u{E007F}", tag(code));
     let pieces = vec![
         "\u{1F3F4}".to_owned(),
         "\u{E007F}".to_owned(),
@@ -260,11 +280,24 @@ fn tag_text() -> impl Strategy<Value = String> {
         tag("eng"),
         tag("abcdef"),
         tag("g"),
+        format!("\u{1F3F4}{}", tag("gbeng")),
+        flag("gben"),
+        flag("gbengx"),
+        flag("GBENG"),
         "a".to_owned(),
         "\u{1F600}".to_owned(),
         "\u{E0001}".to_owned(),
     ];
-    prop::collection::vec(prop::sample::select(pieces), 0..12).prop_map(|v| v.concat())
+    let run = prop::collection::vec(prop::sample::select(pieces), 0..5).prop_map(|v| v.concat());
+    let flags = Just(vec![flag("gbeng"), flag("gbsct"), flag("gbwls")]).prop_shuffle();
+    (flags, prop::collection::vec(run, 4)).prop_map(|(flags, runs)| {
+        let mut text = runs[0].clone();
+        for (flag, run) in flags.iter().zip(&runs[1..]) {
+            text.push_str(flag);
+            text.push_str(run);
+        }
+        text
+    })
 }
 
 proptest! {
@@ -278,6 +311,7 @@ proptest! {
     #[test]
     fn only_rgi_flag_sequences_hide_their_tags(text in tag_text()) {
         let hidden = tag_sequence_bytes(&text);
+        prop_assert!(hidden.len() >= 3, "every run holds the three RGI sequences");
         for offset in 0..=text.len() + 1 {
             let expected = text.is_char_boundary(offset)
                 && hidden.iter().any(|range| range.contains(&offset));
@@ -405,8 +439,10 @@ fn glob(pattern: &[char], name: &[char]) -> bool {
     }
 }
 
-/// The section glob as EditorConfig applies it: a pattern without `/` matches the file name,
-/// one with `/` the whole relative path; `*` and `**` alone match every file.
+/// The section glob as Tessera applies it: a pattern without `/` matches the file name, one
+/// with `/` the whole relative path; `*` and `**` alone match every file; a pattern over 256
+/// bytes or a target over 4096 bytes matches nothing; the first `{a,b}` expands to at most 32
+/// trimmed alternatives. `[` and `]` are literal: Tessera has no character classes.
 fn section_matches(pattern: &str, path: &str) -> bool {
     if pattern == "*" || pattern == "**" {
         return true;
@@ -416,30 +452,97 @@ fn section_matches(pattern: &str, path: &str) -> bool {
     } else {
         path.rsplit('/').next().unwrap_or(path)
     };
-    let pattern: Vec<char> = pattern.trim_start_matches('/').chars().collect();
+    let pattern = pattern.trim_start_matches('/');
+    if pattern.len() > 256 || target.len() > 4096 {
+        return false;
+    }
+    let braces = pattern.find('{').and_then(|open| {
+        pattern[open + 1..]
+            .find('}')
+            .map(|close| (open, open + 1 + close))
+    });
+    let expanded: Vec<String> = match braces {
+        Some((open, close)) => pattern[open + 1..close]
+            .split(',')
+            .take(32)
+            .map(|alt| {
+                format!(
+                    "{}{}{}",
+                    &pattern[..open],
+                    alt.trim(),
+                    &pattern[close + 1..]
+                )
+            })
+            .collect(),
+        None => vec![pattern.to_owned()],
+    };
     let target: Vec<char> = target.chars().collect();
-    glob(&pattern, &target)
+    expanded
+        .iter()
+        .any(|p| glob(&p.chars().collect::<Vec<_>>(), &target))
+}
+
+fn section_applies(pattern: &str, path: &str) -> bool {
+    let config = format!("[{pattern}]\nindent_size = 4\n");
+    parse_editorconfig(&config, path).1.tab_size == Some(4)
+}
+
+/// The caps count bytes, not characters: two-byte `é` takes a pattern or a name over its cap at
+/// half as many characters.
+#[test]
+fn editorconfig_caps_count_bytes() {
+    let e = |n: usize| "\u{e9}".repeat(n);
+    assert!(
+        section_applies(&e(128), &e(128)),
+        "256 bytes is within the pattern cap"
+    );
+    assert!(
+        !section_applies(&e(129), &e(129)),
+        "258 bytes, 129 characters, is over it"
+    );
+    assert!(
+        section_applies(&"?".repeat(128), &e(128)),
+        "? takes one two-byte character"
+    );
+    let one_then_any = format!("{}*", e(1));
+    assert!(
+        section_applies(&one_then_any, &e(2048)),
+        "4096 bytes is within the name cap"
+    );
+    assert!(
+        !section_applies(&one_then_any, &e(2049)),
+        "4098 bytes, 2049 characters, is over it"
+    );
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     /// An `.editorconfig` section applies to a file exactly when its glob matches, `?` taking one
-    /// character, whatever its UTF-8 length. Guards `glob_match_slice` (cog 59),
-    /// `editorconfig_glob_matches` (cog 8) and `parse_editorconfig` (cog 23). Covers the glob
-    /// bounds of 52fab01c and fee2fcbf.
+    /// character, whatever its UTF-8 length, brace alternatives included. Guards
+    /// `glob_match_slice` (cog 59), `editorconfig_glob_matches` (cog 8) and `parse_editorconfig`
+    /// (cog 23). Covers the glob bounds of 52fab01c and fee2fcbf.
     #[test]
     fn editorconfig_sections_match_by_character(
         pattern in prop::collection::vec(
-            prop::sample::select(&["a", ".", "/", "*", "**", "?", "\u{e9}", "\u{1f600}"][..]), 1..7,
+            prop::sample::select(&[
+                "a", ".", "/", "*", "**", "?", "\u{e9}", "\u{1f600}", "[", "]", "[a\u{e9}]",
+                "{", "}", ",", "{\u{e9},\u{1f600}}", "{a, ?}", "{\u{e9}?,a*}",
+            ][..]),
+            1..7,
         ).prop_map(|v| v.concat()),
         path in prop::collection::vec(
-            prop::sample::select(&["a", ".", "/", "\u{e9}", "\u{1f600}"][..]), 1..8,
+            prop::sample::select(&["a", ".", "/", "\u{e9}", "\u{1f600}", "[", "]", "{", "}", ","][..]),
+            1..8,
         ).prop_map(|v| v.concat()),
     ) {
-        let config = format!("[{pattern}]\nindent_size = 4\n");
-        let (_, indent) = parse_editorconfig(&config, &path);
-        prop_assert_eq!(indent.tab_size == Some(4), section_matches(&pattern, &path), "[{}] {:?}", pattern, path);
+        prop_assert_eq!(
+            section_applies(&pattern, &path),
+            section_matches(&pattern, &path),
+            "[{}] {:?}",
+            pattern,
+            path
+        );
     }
 }
 
