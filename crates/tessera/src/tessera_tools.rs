@@ -2672,4 +2672,41 @@ mod tests {
             .expect_err("exit 2");
         assert!(fail.contains("2") && fail.contains("oops"));
     }
+
+    /// FILTER-LEFTOVER (`tessera-formal` FINDINGS-rpc.md §7): a job a filter leaves running in its
+    /// process group is killed once the filter exits normally.
+    #[test]
+    fn a_filter_leaves_no_member_in_its_process_group() {
+        let out = run_unix_filter_command_with_path(
+            "sleep 1000 >/dev/null 2>&1 & echo $$",
+            "",
+            None,
+        )
+        .expect("the filter runs");
+        let group: libc::pid_t = out.trim().parse().expect("the shell's pid, its group");
+        // The killed job is an orphan that launchd reaps, so it may linger a moment.
+        let gone = (0..500).any(|_| {
+            // SAFETY: signal 0 only asks whether the group has a member.
+            let alive = unsafe { libc::killpg(group, 0) } == 0;
+            if alive {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !alive
+        });
+        if !gone {
+            // SAFETY: the group is the filter's, still holding the job this test started.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+        assert!(gone, "the filter's background job outlived the run");
+    }
+
+    /// FILTER-STDERR-CAP (`tessera-formal` FINDINGS-rpc.md §9): stderr past 64 KiB is read and
+    /// dropped, so a filter that keeps writing to it is not killed by SIGPIPE.
+    #[test]
+    fn a_filter_writing_200_kib_to_stderr_succeeds() {
+        let script =
+            "i=0; while [ $i -lt 200 ]; do printf '%1023s\\n' x >&2; i=$((i+1)); done; echo ok";
+        let out = run_unix_filter_command_with_path(script, "", None).expect("the filter succeeds");
+        assert_eq!(out, "ok\n");
+    }
 }
