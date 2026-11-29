@@ -1,6 +1,9 @@
 //! Pure Markdown parsing and safe asset helpers for the MiaoYan-parity note preview (plan U16).
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
 
 use pulldown_cmark::{
     BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
@@ -10,6 +13,10 @@ use crate::preview::math::Rendered;
 
 /// Maximum local image size read from a vault (16 MiB, matching `NotesFs`).
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+/// What every frame of a GIF may take once GPUI decodes it to RGBA, all frames together.
+const MAX_GIF_DECODED_BYTES: u64 = 128 * 1024 * 1024;
+/// The longer side of the bitmap a vault SVG is drawn into.
+const MAX_SVG_PREVIEW_PX: f32 = 2048.0;
 
 /// Maximum rasterized math bitmap edge in pixels to prevent OOM on malformed TeX dimensions.
 const MAX_MATH_BITMAP_PX: f32 = 4096.0;
@@ -890,32 +897,33 @@ pub fn parse_markdown(source: &str) -> PreviewDoc {
     doc
 }
 
-/// Flips the `task_index`-th GFM task list item (`[ ]` <-> `[x]`) in `source`, skipping fenced
-/// and indented code blocks automatically via `pulldown_cmark`.
-pub fn toggle_task_in_markdown(source: &str, task_index: usize) -> Option<String> {
-    let mut seen = 0usize;
-    for (event, range) in Parser::new_ext(source, preview_options()).into_offset_iter() {
-        if let Event::TaskListMarker(checked) = event {
-            if seen == task_index {
-                let slice = source.get(range.clone())?;
-                let rel_bracket = slice.find('[')?;
-                let abs_start = range.start + rel_bracket;
-                let abs_end = abs_start + 3;
-                let existing = source.get(abs_start..abs_end)?;
-                if !existing.starts_with('[') || !existing.ends_with(']') {
-                    return None;
-                }
-                let replacement = if checked { "[ ]" } else { "[x]" };
-                let mut updated = String::with_capacity(source.len());
-                updated.push_str(&source[..abs_start]);
-                updated.push_str(replacement);
-                updated.push_str(&source[abs_end..]);
-                return Some(updated);
-            }
-            seen += 1;
-        }
+/// Flips the rendered task checkbox whose `[` sits at `byte_offset` in `source`, but only while
+/// it still shows `checked`. Markers the preview never draws (in quotes, code or tables) are
+/// never touched.
+pub fn toggle_task_at(source: &str, byte_offset: usize, checked: bool) -> Option<String> {
+    let task = parse_markdown(source)
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::List { items, .. } => Some(items.as_slice()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|item| item.task.as_ref())
+        .find(|task| task.byte_offset == byte_offset)?;
+    if task.checked != checked {
+        return None;
     }
-    None
+    let marker = source.get(byte_offset..byte_offset + 3)?;
+    if !marker.starts_with('[') || !marker.ends_with(']') {
+        return None;
+    }
+    let replacement = if checked { "[ ]" } else { "[x]" };
+    let mut updated = String::with_capacity(source.len());
+    updated.push_str(&source[..byte_offset]);
+    updated.push_str(replacement);
+    updated.push_str(&source[byte_offset + 3..]);
+    Some(updated)
 }
 
 /// Finds every indexed note linking to `current_rel_path` by stem or relative path using
@@ -1089,6 +1097,8 @@ pub fn rasterize_math_png(
 /// Loads a local image referenced by `src` strictly inside `vault`.
 /// Rejects remote URLs, absolute paths, `..` escapes outside `vault`, symlinks at any segment,
 /// unsupported formats, and files exceeding 16 MiB (using `safe_save::read_bound_at_most`).
+/// An SVG comes back drawn as a PNG, with no image it names, so GPUI never reads files for it;
+/// a GIF whose frames would decode past [`MAX_GIF_DECODED_BYTES`] is refused.
 pub fn load_vault_image(
     vault: &Path,
     note_dir: &Path,
@@ -1141,13 +1151,103 @@ pub fn load_vault_image(
 
     let format = image_format_for_path(&current)?;
     let (bytes, _) = safe_save::read_bound_at_most(&current, MAX_IMAGE_BYTES).ok()?;
-    Some((format, bytes))
+    match format {
+        gpui::ImageFormat::Svg => Some((gpui::ImageFormat::Png, rasterize_vault_svg(&bytes)?)),
+        gpui::ImageFormat::Gif if gif_decoded_bytes(&bytes)? > MAX_GIF_DECODED_BYTES => None,
+        _ => Some((format, bytes)),
+    }
+}
+
+/// Draws a vault SVG into a PNG. Every `<image>` is dropped, whether it names a file, a URL or
+/// embeds `data:`: the first would read outside the vault, the last is an undecoded bitmap.
+fn rasterize_vault_svg(bytes: &[u8]) -> Option<Vec<u8>> {
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    let fontdb = FONTS.get_or_init(|| {
+        let mut fonts = resvg::usvg::fontdb::Database::new();
+        fonts.load_system_fonts();
+        Arc::new(fonts)
+    });
+    let options = resvg::usvg::Options {
+        resources_dir: None,
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        fontdb: Arc::clone(fontdb),
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
+    let size = tree.size();
+    let scale = (MAX_SVG_PREVIEW_PX / size.width().max(size.height())).min(2.0);
+    let width = (size.width() * scale).ceil().max(1.0) as u32;
+    let height = (size.height() * scale).ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap.encode_png().ok()
+}
+
+/// The RGBA bytes all frames of the GIF `bytes` take decoded, each frame the size of the larger
+/// of the canvas and itself, read from the block structure without decoding any pixels. `None`
+/// when it is not a well-formed GIF.
+fn gif_decoded_bytes(bytes: &[u8]) -> Option<u64> {
+    let le16 = |at: usize| -> Option<u64> {
+        Some(u64::from(u16::from_le_bytes([
+            *bytes.get(at)?,
+            *bytes.get(at + 1)?,
+        ])))
+    };
+    // Skips the sub-blocks starting at `at`, returning where the terminator ends.
+    let skip_sub_blocks = |mut at: usize| -> Option<usize> {
+        loop {
+            let len = usize::from(*bytes.get(at)?);
+            at += 1;
+            if len == 0 {
+                return Some(at);
+            }
+            at += len;
+        }
+    };
+    let color_table = |packed: u8| {
+        if packed & 0x80 != 0 {
+            3usize << ((packed & 7) + 1)
+        } else {
+            0
+        }
+    };
+    if !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return None;
+    }
+    let (canvas_w, canvas_h) = (le16(6)?, le16(8)?);
+    let mut at = 13 + color_table(*bytes.get(10)?);
+    let mut total = 0u64;
+    loop {
+        match *bytes.get(at)? {
+            0x21 => at = skip_sub_blocks(at + 2)?,
+            0x2C => {
+                let (frame_w, frame_h) = (le16(at + 5)?, le16(at + 7)?);
+                let frame = canvas_w.max(frame_w) * canvas_h.max(frame_h) * 4;
+                total = total.saturating_add(frame);
+                at = skip_sub_blocks(at + 10 + color_table(*bytes.get(at + 9)?) + 1)?;
+            }
+            0x3B => return Some(total),
+            _ => return None,
+        }
+    }
 }
 
 fn strip_note_extension(path: &str) -> &str {
     for ext in [".md", ".markdown", ".txt"] {
-        if path.len() > ext.len() && path[path.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            return &path[..path.len() - ext.len()];
+        // `get` is `None` when the cut would split a character, as in "lá!!".
+        let cut = path.len().saturating_sub(ext.len());
+        if cut > 0
+            && let (Some(stem), Some(tail)) = (path.get(..cut), path.get(cut..))
+            && tail.eq_ignore_ascii_case(ext)
+        {
+            return stem;
         }
     }
     path
@@ -1405,18 +1505,22 @@ $$
 * [x] segunda tarefa
 1. [ ] terceira tarefa
 ";
-        let once = toggle_task_in_markdown(md, 0).expect("toggle 0");
+        let at = |text: &str| md.find(text).expect("task");
+        let fenced = md.find("[ ] tarefa falsa").expect("fenced");
+        assert_eq!(toggle_task_at(md, fenced, false), None);
+
+        let once = toggle_task_at(md, at("[ ] primeira"), false).expect("toggle 0");
         assert!(once.contains("- [ ] tarefa falsa no bloco"));
         assert!(once.contains("- [x] primeira tarefa"));
         assert!(once.contains("* [x] segunda tarefa"));
 
-        let twice = toggle_task_in_markdown(&once, 1).expect("toggle 1");
+        let twice = toggle_task_at(&once, at("[x] segunda"), true).expect("toggle 1");
         assert!(twice.contains("* [ ] segunda tarefa"));
 
-        let third = toggle_task_in_markdown(&twice, 2).expect("toggle 2");
+        let third = toggle_task_at(&twice, at("[ ] terceira"), false).expect("toggle 2");
         assert!(third.contains("1. [x] terceira tarefa"));
 
-        assert_eq!(toggle_task_in_markdown(&third, 3), None);
+        assert_eq!(toggle_task_at(&third, md.len(), false), None);
 
         let doc = parse_markdown(&third);
         // CommonMark starts a distinct list block when the marker changes (`-` vs `*` vs `1.`).
@@ -1505,6 +1609,143 @@ $$
                 .expect("symlink");
             assert!(load_vault_image(&vault, &vault, "link.png").is_none());
         }
+    }
+
+    #[test]
+    fn unicode_wikilink_targets_strip_extensions_without_panicking() {
+        // "lá!!" is 5 bytes: its last 3 start inside "á".
+        assert_eq!(strip_note_extension("lá!!"), "lá!!");
+        assert_eq!(strip_note_extension("éab"), "éab");
+        assert_eq!(strip_note_extension("Ação.MD"), "Ação");
+        assert_eq!(strip_note_extension("Reunião.txt"), "Reunião");
+    }
+
+    fn rendered_tasks(doc: &PreviewDoc) -> Vec<TaskBox> {
+        doc.blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::List { items, .. } => Some(items.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|item| item.task.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_rendered_checkbox_toggles_its_own_task() {
+        let md = "> - [ ] citada\n\n- [ ] visível\n";
+        let tasks = rendered_tasks(&parse_markdown(md));
+        assert_eq!(tasks.len(), 1, "the quoted task renders as quote text");
+        let task = &tasks[0];
+        assert_eq!(
+            toggle_task_at(md, task.byte_offset, task.checked).as_deref(),
+            Some("> - [ ] citada\n\n- [x] visível\n")
+        );
+        assert_eq!(
+            toggle_task_at(md, task.byte_offset, !task.checked),
+            None,
+            "a marker whose state changed since the render is left alone"
+        );
+        assert_eq!(
+            toggle_task_at("- texto sem tarefa\n", task.byte_offset, false),
+            None
+        );
+    }
+
+    fn red_png(size: u32) -> Vec<u8> {
+        let mut red = resvg::tiny_skia::Pixmap::new(size, size).expect("pixmap");
+        red.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        red.encode_png().expect("png")
+    }
+
+    #[test]
+    fn a_vault_svg_never_draws_files_from_outside_the_vault() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        let (vault, outside) = (root.join("vault"), root.join("outside"));
+        std::fs::create_dir_all(&vault).expect("vault");
+        std::fs::create_dir_all(&outside).expect("outside");
+        let secret = outside.join("segredo.png");
+        std::fs::write(&secret, red_png(16)).expect("secret");
+        let embedded = html_base64(&red_png(16));
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16">
+<rect x="0" y="0" width="16" height="16" fill="#0000ff"/>
+<image x="0" y="0" width="16" height="8" href="{0}" xlink:href="{0}"/>
+<image x="0" y="8" width="16" height="8" href="data:image/png;base64,{1}"/>
+</svg>"##,
+            secret.display(),
+            embedded
+        );
+        std::fs::write(vault.join("desenho.svg"), svg).expect("svg");
+
+        let (format, bytes) =
+            load_vault_image(&vault, &vault, "desenho.svg").expect("a vault SVG still previews");
+        // Decode the result the way GPUI's image loader would.
+        let pixmap = match format {
+            gpui::ImageFormat::Svg => {
+                let tree = resvg::usvg::Tree::from_data(&bytes, &Default::default()).expect("svg");
+                let mut pixmap = resvg::tiny_skia::Pixmap::new(16, 16).expect("pixmap");
+                resvg::render(
+                    &tree,
+                    resvg::tiny_skia::Transform::default(),
+                    &mut pixmap.as_mut(),
+                );
+                pixmap
+            }
+            gpui::ImageFormat::Png => resvg::tiny_skia::Pixmap::decode_png(&bytes).expect("a PNG"),
+            _ => panic!("an SVG previews as SVG or PNG"),
+        };
+        let pixels = pixmap.pixels();
+        let red = pixels
+            .iter()
+            .filter(|p| p.red() > 200 && p.blue() < 50 && p.alpha() > 200)
+            .count();
+        let blue = pixels
+            .iter()
+            .filter(|p| p.blue() > 200 && p.red() < 50)
+            .count();
+        assert_eq!(red, 0, "no image the SVG names may be drawn");
+        assert!(blue > 0, "the SVG's own shapes are drawn");
+    }
+
+    fn html_base64(bytes: &[u8]) -> String {
+        crate::export::html::encode_base64(bytes)
+    }
+
+    /// A GIF of `frames` 1×1 frames on a `width`×`height` canvas.
+    fn gif(width: u16, height: u16, frames: usize) -> Vec<u8> {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend(width.to_le_bytes());
+        gif.extend(height.to_le_bytes());
+        gif.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+        for _ in 0..frames {
+            gif.extend([0x21, 0xF9, 4, 0, 1, 0, 0, 0]);
+            gif.push(0x2C);
+            gif.extend([0, 0, 0, 0, 1, 0, 1, 0, 0]);
+            gif.extend([2, 2, 0x44, 0x01, 0]);
+        }
+        gif.push(0x3B);
+        gif
+    }
+
+    #[test]
+    fn a_gif_that_decodes_too_large_is_not_previewed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().canonicalize().expect("canonical");
+        std::fs::write(vault.join("pequeno.gif"), gif(16, 16, 3)).expect("small");
+        // 4000 × 4000 × 4 bytes × 20 frames: 1.28 GB once decoded, from a file of a few hundred.
+        std::fs::write(vault.join("bomba.gif"), gif(4000, 4000, 20)).expect("bomb");
+        let small = load_vault_image(&vault, &vault, "pequeno.gif");
+        assert!(
+            small.is_some_and(|(format, _)| format == gpui::ImageFormat::Gif),
+            "a small GIF still previews"
+        );
+        assert!(
+            load_vault_image(&vault, &vault, "bomba.gif").is_none(),
+            "a GIF past the decoded-size cap is refused"
+        );
     }
 
     #[test]
