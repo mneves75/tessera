@@ -85,8 +85,8 @@ Verdict: run the tracks, gate on evidence.
 
 ## Results so far
 
-- **Models.** 9 machines in `docs/formal/`, 59 checks, every exit code matching its `EXPECT`
-  (`docs/formal/check.sh`, 69 s wall, 12 s CPU). Findings: `FINDINGS-save.md` (R1, S1–S3) and
+- **Models.** 8 machines (TLA specs) in 7 folders of `docs/formal/`, 59 checks, every exit code
+  matching its `EXPECT` (`docs/formal/check.sh`, 69 s wall, 12 s CPU). Findings: `FINDINGS-save.md` (R1, S1–S3) and
   `FINDINGS-rpc.md` (9 items, 5 in the 0.6.0 run's files).
 - **Gate.**
   - Lanes: `init.sh` runs in four lanes. `build` (fmt, clippy, `cargo test --no-run`), `sanitizers`
