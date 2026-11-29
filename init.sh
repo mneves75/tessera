@@ -60,8 +60,8 @@ fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 # Notepad++'s own test oracles (FunctionList, UrlDetection, xmlValidator, the model files) run
 # when the reference clone is in the main checkout; a worktree shares it from there.
-# Git lists the main worktree first, also when its metadata lives elsewhere (--separate-git-dir).
-main_checkout="$(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+main_checkout="${main_checkout:+${main_checkout:h}}"
 if [[ -z "${TESSERA_NPP_ORACLE:-}" && -n "$main_checkout" && -d "$main_checkout/.scratch/upstream/npp" ]]; then
 	export TESSERA_NPP_ORACLE="$main_checkout/.scratch/upstream/npp"
 fi
@@ -208,19 +208,23 @@ start_lane() {
 	( trap - INT TERM; lane_results="${lane_file[$1]}"; "lane_$1"; exit $failed ) &
 	lane_pid[$1]="$!"  # quoted: unquoted, zsh stores the two characters "$!"
 }
-# descendants <pid>: the pid and every process under it, parents first.
-descendants() {
+# freeze <pid>: stops the pid, then every process under it, and prints them. Each process is
+# stopped before its children are listed, so none starts a process the list misses.
+freeze() {
 	local child
+	kill -STOP "$1" 2>/dev/null || return 0
 	print "$1"
-	for child in $(pgrep -P "$1"); do descendants "$child"; done
+	for child in $(pgrep -P "$1"); do freeze "$child"; done
 }
 # Ctrl-C reaches no lane: zsh starts background jobs with SIGINT ignored, and cargo inherits
-# that. So an interrupted run stops every lane's processes itself, parents first so that no
-# lane starts its next check, and leaves no Cargo lock behind.
+# that. So an interrupted run ends every lane's processes itself and leaves no Cargo lock behind.
 stop_lanes() {
 	local pids=() pid
-	for pid in ${(v)lane_pid}; do pids+=($(descendants "$pid")); done
-	(( $#pids )) && kill -TERM $pids 2>/dev/null
+	for pid in ${(v)lane_pid}; do pids+=($(freeze "$pid")); done
+	if (( $#pids )); then
+		kill -TERM $pids 2>/dev/null
+		kill -CONT $pids 2>/dev/null
+	fi
 	wait
 	rm -f ${(v)lane_file}
 	exit 130
