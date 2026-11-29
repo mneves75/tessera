@@ -1,7 +1,7 @@
 # ADR 0010 — No App Sandbox; the hardened runtime is the baseline
 
 Status: accepted, 2026-11-11, by the owner's approval of the hardening pass
-([docs/specs/hardening/spec.md](../../archive/swift/docs/specs/hardening/spec.md), K4; security gate item SEC-17, part).
+([docs/specs/hardening/spec.md](../specs/hardening/spec.md), K4; security gate item SEC-17, part).
 
 ## Decision
 

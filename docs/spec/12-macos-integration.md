@@ -421,7 +421,7 @@ are 0600); `SessionFileTests.aBackupFolderRemovedMidSessionComesBackPrivate`;
 
 Notepad++ compatibility is about files and behavior, so the chrome takes the macOS form wherever
 the effect is the same. These rules cite Notepad++ only where they keep one of its behaviors. The
-exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/swift/docs/specs/ui-chrome/spec.md).
+exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
 
 ### MAC-CHROME-1 — Tab bar (M2a chrome)
 
@@ -525,7 +525,7 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   (`NppNotification.cpp:982–1065`).
 - A narrow window drops fields by measured fit, least needed first: `Length`/`Lines`, `Pos`, the
   language, `Sel`, then the words `Read-Only`, leaving its lock. Two short forms follow (A4,
-  `archive/swift/docs/specs/ui-chrome/a4-extreme-values.md`): the end-of-line field shows `CR LF`, `LF` or `CR`
+  [a4-extreme-values.md](../specs/ui-chrome/a4-extreme-values.md)): the end-of-line field shows `CR LF`, `LF` or `CR`
   instead of `Windows (CR LF)`, `Unix (LF)` or `Macintosh (CR)`, and last the caret drops its words
   (`1,000,001 : 1,000,001`). The end-of-line menu's items keep their full names. Line and column,
   end-of-line format, encoding and the read-only mark always show.

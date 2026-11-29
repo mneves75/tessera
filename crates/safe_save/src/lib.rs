@@ -1,6 +1,6 @@
 //! The save writer of ENC-SAVE-1 (docs/spec/05-encodings.md) and VIEW-EXT-1's safety addition
 //! (docs/spec/03-editing.md), ported from the archived Swift `DocumentIO` (hardening K1, K2, K7,
-//! K7.1, K7.2, K8, K9 and K10 in archive/swift/docs/specs/hardening/spec.md).
+//! K7.1, K7.2, K8, K9 and K10 in docs/specs/hardening/spec.md).
 //!
 //! Notepad++ truncates the target and writes in place. Tessera never does: the bytes are staged in
 //! a private directory beside the file and swapped in, and every save is bound to the file that was

@@ -4,7 +4,8 @@
     python3 -I tools/gen_lexer_goldens.py [--check] [--only NAME...]
 
 Builds tools/gen_lexer_goldens/recorder.cpp with the system clang++ against the archived extract
-(archive/swift/Sources/NppCore: editview, pugixml, compat) and crates/lexilla's Lexilla and bridge.
+(tools/gen_lexer_goldens/oracle: the editview, compat and pugixml files of the Swift build's
+Sources/NppCore at tag v0.5.0, nothing else) and crates/lexilla's Lexilla and bridge.
 Objects go to $CARGO_TARGET_DIR/gen_lexer_goldens (default
 ~/Library/Developer/Tessera/cargo-target/gen_lexer_goldens), outside the repository. Then, for every
 <Language> of crates/npp_core/tests/fixtures/npp/langs.model.xml, it records what
@@ -28,7 +29,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CORE = ROOT / "archive/swift/Sources/NppCore"
+CORE = ROOT / "tools/gen_lexer_goldens/oracle"
 LEXILLA = ROOT / "crates/lexilla"
 FIXTURES = ROOT / "crates/npp_core/tests/fixtures/npp"
 GOLDENS = ROOT / "crates/npp_core/tests/fixtures/lexer_goldens"
@@ -41,7 +42,7 @@ LEXILLA_FLAGS = COMMON + [
     "-I", str(LEXILLA / "upstream/lexilla/lexlib"),
     "-I", str(LEXILLA / "compat"),
 ]
-# The archived NppCore target's settings (archive/swift/Package.swift:109-134), with Scintilla's
+# The archived NppCore target's settings (Package.swift:109-134 at tag v0.5.0), with Scintilla's
 # and Lexilla's headers from crates/lexilla (byte-identical, crates/lexilla/SHA256SUMS).
 EXTRACT_FLAGS = COMMON + [
     "-I", str(CORE / "upstream"),

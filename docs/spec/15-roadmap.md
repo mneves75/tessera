@@ -3,7 +3,7 @@
 Each milestone ships a working app, starts by writing its spec chapters, and ends only when its
 exit checks pass. Who plans, writes and reviews is in [AGENTS.md](../../AGENTS.md). Re-based on
 Rust and Zed on 2026-11-15 ([ADR 0011](../adr/0011-rust-on-zed.md)); the Swift milestones M0–M2,
-M4a are in `archive/swift/` and their behavior chapters stay normative.
+M4a were in `archive/swift/` (removed in 0.6.0; see tag `v0.5.0`) and their behavior chapters stay normative.
 
 "All Notepad++ features" is measured by [command-coverage.md](command-coverage.md): every `IDM_*`
 command of v8.9.9's main menu, performed or shown disabled.

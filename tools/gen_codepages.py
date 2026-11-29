@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Generate crates/npp_core/src/codepage/tables.bin, Notepad++'s 46 code pages (ENC-CP-1).
 
-A port of archive/swift/tools/gen-codepages.swift, reading the same pinned sources in place
-(archive/swift/tools/codepages/sources) and checking every SHA-256 that
-archive/swift/tools/codepages/SOURCES.md records before anything is parsed: a mismatch stops the
-run, because the tables are evidence, not editable data.
+A port of the archived Swift build's tools/gen-codepages.swift (tag v0.5.0), reading the same
+pinned sources (tools/codepages/sources) and checking every SHA-256 that tools/codepages/SOURCES.md
+records before anything is parsed: a mismatch stops the run, because the tables are evidence, not
+editable data.
 
 Input formats (see WindowsBestFit/readme.txt):
 - Microsoft WindowsBestFit/bestfit<cp>.txt: CODEPAGE, CPINFO, MBTABLE, DBCSRANGE + DBCSTABLE per
@@ -32,7 +32,7 @@ import struct
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PINNED = ROOT / "archive/swift/tools/codepages"
+PINNED = ROOT / "tools/codepages"
 SOURCES = PINNED / "sources"
 OUTPUT = ROOT / "crates/npp_core/src/codepage/tables.bin"
 VERSION = 1

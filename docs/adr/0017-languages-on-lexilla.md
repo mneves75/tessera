@@ -55,7 +55,7 @@ reads Notepad++'s user keyword lists. Zed is pinned and is not patched without a
   `language_selector` is removed.
 - **Lexer setup** (keyword-slot remaps, properties, substyles, STYLE-LEX-2..6) is a Rust table in
   `npp_core`, checked against goldens that a recorder dumps from the archived extract
-  (`archive/swift/Sources/NppCore/editview`, linked with Lexilla). This is the reversal of ADR
+  (`tools/gen_lexer_goldens/oracle/editview`, linked with Lexilla). This is the reversal of ADR
   0009: the extract was C++ that ADR 0011 no longer compiles, and a table with goldens keeps its
   behaviour without it.
 - **Themes.** A `stylers.xml` theme's global styles become a `theme::Theme` built in code and
@@ -97,9 +97,11 @@ The goldens that check the Rust lexer-setup table come from `tools/gen_lexer_gol
 - **How it builds.** The system `clang++` (Xcode's command line tools; nothing else outside the
   repository) compiles three groups of sources:
   - Tessera's `tools/gen_lexer_goldens/recorder.cpp`;
-  - the archived extract with the archived NppCore target's flags (`archive/swift/Package.swift`):
-    `archive/swift/Sources/NppCore/{editview/*.cpp, upstream/pugixml/pugixml.cpp,
-    compat/Common.cpp, compat/Win32CodePages.cpp, compat/codepages/CodePageTables.cpp}`;
+  - the archived extract with the archived NppCore target's flags (its `Package.swift`, tag
+    `v0.5.0`, inlined in the script): `tools/gen_lexer_goldens/oracle/{editview/*.cpp,
+    upstream/pugixml/pugixml.cpp, compat/Common.cpp, compat/Win32CodePages.cpp,
+    compat/codepages/CodePageTables.cpp}`, kept in 0.6.0 when the rest of `archive/swift/` was
+    removed (the files these compile and include, nothing else; `oracle/upstream/SHA256SUMS`);
   - `crates/lexilla`'s Lexilla, document and bridge, with that crate's own `compat/windows.h`.
 
   Objects and the binary go to `$CARGO_TARGET_DIR/gen_lexer_goldens` (about 7 MB, not a cargo

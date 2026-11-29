@@ -306,7 +306,7 @@ and discarded untitled recovery. Acceptance on the new signed bundle is pending.
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
 tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).
-The Swift build's own progress log is `archive/swift/progress.md`.
+The Swift build's own progress log was `archive/swift/progress.md` (removed in 0.6.0; see tag `v0.5.0`).
 
 ## What this run ships
 

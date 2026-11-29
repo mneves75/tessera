@@ -5,8 +5,8 @@ writes Notepad++'s configuration and data formats and matches its editing, searc
 behavior. Since 0.3.0 it is a Rust app built on Zed's editor and workspace crates, with AI calls
 through pi ([ADR 0011](docs/adr/0011-rust-on-zed.md), [ADR 0012](docs/adr/0012-pi-over-rpc.md));
 0.5.0 adds opt-in BBEdit-inspired macOS power tools under `Tools › Tessera`.
-The Swift build (0.2.x) is archived in `archive/swift/` and still builds there. The product name
-never contains "Notepad++" (a trademark).
+The Swift build (0.2.x) was archived in `archive/swift/` and removed in 0.6.0; see tag `v0.5.0`.
+The product name never contains "Notepad++" (a trademark).
 
 **No real users yet.** No backward compatibility with earlier Tessera builds is kept: change
 contracts and migrate every caller in the same change. Compatibility with *Notepad++* formats is
@@ -33,9 +33,9 @@ the repository. For a release, run `./init.sh --app --formal --advisories`. The 
 lanes on separate target folders; the real-filesystem ordering checks run serially ahead of the
 remaining Rust tests, which start only after the sanitizer lane ends. `--formal` needs everystate
 0.4.1, installed once with network access by `npm install --prefix .scratch/tools everystate@0.4.1`
-in the main checkout (git-ignored; never a global install); it runs offline after that. If overriding `TMPDIR` for the
-macOS proof, use a directory reached through `/tmp` so the settings-door test exercises a
-symlinked ancestor.
+in the main checkout (git-ignored; never a global install); it runs offline after that. If
+overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
+settings-door test exercises a symlinked ancestor.
 
 ```bash
 ./init.sh [--app] [--formal] [--advisories] [--json PATH] [--print-plan]  # every check; results in tests.json

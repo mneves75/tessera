@@ -17,7 +17,7 @@ calls through pi (ADR 0012).
 | pi | 1.5.2 or later, the user's install | pi.dev (`@earendil-works/pi-coding-agent`) |
 
 The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed in
-`archive/swift/upstream.lock`. Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
+`archive/swift/upstream.lock` (removed in 0.6.0; see tag `v0.5.0`). Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
 
 ## In scope
 
@@ -94,7 +94,7 @@ shipped ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
 | 14-conformance.md · 16-upstream-tracking.md | proof and maintenance |
 | [15-roadmap.md](15-roadmap.md) | milestones and exit criteria |
 | [windows-mapping.md](windows-mapping.md) | every Windows-only surface and its macOS decision |
-| [portability-ledger.csv](portability-ledger.csv) | every upstream file Tessera compiles, ports, generates from or patches (Zed included); the Swift build's is in `archive/swift/docs/` |
+| [portability-ledger.csv](portability-ledger.csv) | every upstream file Tessera compiles, ports, generates from or patches (Zed included); the Swift build's was in `archive/swift/docs/` (removed in 0.6.0; see tag `v0.5.0`) |
 
 Each chapter is written at the start of the milestone that implements it, before its code.
 Behavior entries use one template: requirement id, normative description, upstream source

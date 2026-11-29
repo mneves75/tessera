@@ -39,7 +39,7 @@ Only the latest release gets security fixes.
   [ADR 0020](docs/adr/0020-out-of-process-plugins.md) ("Residual risks") and
   [ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md) ("Accepted after Codex's final M9 pass").
 - Data at rest and in transit: [docs/security/data-at-rest.md](docs/security/data-at-rest.md).
-- The archived Swift build in `archive/swift/` (0.2.x) gets no security fixes: only the latest
+- The Swift build (0.2.x; `archive/swift/`, removed in 0.6.0; see tag `v0.5.0`) gets no security fixes: only the latest
   release does.
 
 ## Disclosure

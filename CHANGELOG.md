@@ -628,12 +628,12 @@ These rules are in VIEW-EXT-1 ([docs/spec/03-editing.md](docs/spec/03-editing.md
   owner-only: the owner's bits of its last mode, the folder's group, no ACL. Before, it came back
   with the mode and group remembered from loading, which lost an ACL entry denying another user
   (G1) and undid a `chmod` narrowing made after loading (G2). Both were Medium findings of the 0.2.0
-  security gate. Hardening K9: [ticket](archive/swift/docs/specs/hardening/k9-recreate-owner-only.md).
+  security gate. Hardening K9: [ticket](docs/specs/hardening/k9-recreate-owner-only.md).
 - A save puts the replaced file's ACL on the new bytes before writing them, not after. On a volume
   set to ignore ownership, macOS still enforces ACLs; before, a user denied by the file's ACL could
   read the bytes while they were staged. This narrows N4; on such volumes the ACL may still not be
   a reliable control (see VIEW-EXT-1 "Limits"). Hardening K10:
-  [ticket](archive/swift/docs/specs/hardening/k10-acl-before-bytes.md).
+  [ticket](docs/specs/hardening/k10-acl-before-bytes.md).
 
 ## 0.2.0 — 2026-11-12
 
@@ -642,7 +642,7 @@ see the verification record.
 
 Window chrome redesign, colours for every language Notepad++ knows (M4a), and the fixes of the
 2026-11-10 audit. Verification record:
-[docs/verification/2026-11-11-ui-m4a-fixes.md](archive/swift/docs/verification/2026-11-11-ui-m4a-fixes.md).
+`archive/swift/docs/verification/2026-11-11-ui-m4a-fixes.md` (removed in 0.6.0; see tag `v0.5.0`).
 
 ### Added
 

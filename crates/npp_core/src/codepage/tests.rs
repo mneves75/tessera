@@ -113,11 +113,11 @@ fn archive_array(source: &str, name: &str) -> Vec<u32> {
 
 #[test]
 fn tables_match_archive() {
-    // The Swift build's generated tables (archive/swift/Sources/NppCore/compat/codepages) came from
+    // The Swift build's generated tables (kept as the golden oracle's compat/codepages) came from
     // the same pinned sources by a different generator: every field must agree.
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../archive/swift/Sources/NppCore/compat/codepages/CodePageTables.cpp"
+        "/../../tools/gen_lexer_goldens/oracle/compat/codepages/CodePageTables.cpp"
     );
     let source = std::fs::read_to_string(path).expect("the archived tables");
     let registry = source

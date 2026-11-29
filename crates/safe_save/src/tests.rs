@@ -1,4 +1,4 @@
-//! The archived writer's tests (`archive/swift/Tests/EditorKitTests/SaveBindingTests.swift` and the
+//! The archived writer's tests (tag v0.5.0's `Tests/EditorKitTests/SaveBindingTests.swift` and the
 //! writer cases of `EncodingTests.swift`), ported to the Rust writer.
 //!
 //! Every case uses real files in a temporary folder: identities are device and inode as `stat`
