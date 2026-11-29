@@ -348,7 +348,9 @@ IFS= read -r _
     let (plugin, calls, exits) = start(&rig.config);
     let (id1, _) = calls.recv_timeout(LONG).expect("first call");
     plugin.respond(id1, Ok(Value::String("a".repeat(65 << 20))));
-    let (id2, call2) = calls.recv_timeout(LONG).expect("second call after oversized reply");
+    let (id2, call2) = calls
+        .recv_timeout(LONG)
+        .expect("second call after oversized reply");
     let HostCall::ShowMessage { text, .. } = call2 else {
         panic!("expected showMessage, got {call2:?}");
     };

@@ -524,10 +524,21 @@ fn is_word(b: u8) -> bool {
 /// `\<prefix[^ \t\n\r.,;:"(){}=<>'+!?\[\]]+` (`AutoCompletion.cpp:477-479`) in Scintilla's
 /// RESearch: `\<` needs a word character not preceded by one, the class run is greedy and stays
 /// in its line, and without match-case only word characters fold.
+/// `prefix` is the non-empty word before the caret; the scan jumps between its first byte's
+/// occurrences, as the whole document is searched on every keystroke.
 fn find_word(bytes: &[u8], prefix: &[u8], from: usize, match_case: bool) -> Option<Range<usize>> {
     const STOP: &[u8] = b" \t\n\r.,;:\"(){}=<>'+!?[]";
     let n = prefix.len();
-    (from..bytes.len().saturating_sub(n)).find_map(|p| {
+    let &first = prefix.first()?;
+    let (lower, upper) = if match_case {
+        (first, first)
+    } else {
+        (first.to_ascii_lowercase(), first.to_ascii_uppercase())
+    };
+    let last = bytes.len().saturating_sub(n);
+    let mut p = from;
+    while p < last {
+        p += memchr::memchr2(lower, upper, &bytes[p..last])?;
         let bow = (p == 0 || !is_word(bytes[p - 1])) && is_word(bytes[p]);
         let candidate = &bytes[p..p + n];
         let same = if match_case {
@@ -535,15 +546,18 @@ fn find_word(bytes: &[u8], prefix: &[u8], from: usize, match_case: bool) -> Opti
         } else {
             candidate.eq_ignore_ascii_case(prefix)
         };
-        if !bow || !same {
-            return None;
+        if bow && same {
+            let run = bytes[p + n..]
+                .iter()
+                .take_while(|b| !STOP.contains(b))
+                .count();
+            if run > 0 {
+                return Some(p..p + n + run);
+            }
         }
-        let run = bytes[p + n..]
-            .iter()
-            .take_while(|b| !STOP.contains(b))
-            .count();
-        (run > 0).then_some(p..p + n + run)
-    })
+        p += 1;
+    }
+    None
 }
 
 /// A call tip: the function the caret is in, which parameter, which overload. It is also
