@@ -310,6 +310,18 @@ fn hidden_entries_and_trash_stay_out_of_the_snapshot() {
 }
 
 #[test]
+fn trash_spelled_in_another_case_stays_out_of_snapshot_and_changeset() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("trash/velha.md", "lixo")]);
+    let run = fixture.run();
+    assert_eq!(
+        tree(&run.snapshot_dir()).into_keys().collect::<Vec<_>>(),
+        vec!["a.md"]
+    );
+    write(&run.snapshot_dir(), "TRASH/nova.md", "escrita no lixo");
+    assert!(ok(run.changeset()).is_empty());
+}
+
+#[test]
 fn agent_files_with_lookalike_names_are_refused() {
     let fixture = Fixture::new(&[("a.md", "A")]);
     let run = fixture.run();
@@ -335,11 +347,11 @@ fn undo_restores_the_vault_when_nothing_changed() {
     write(&snapshot, "X.md", "x do agente");
     let changeset = ok(run.changeset());
     let unsaved = BTreeSet::from([rel("X.md")]);
-    let report = ok(run.apply(&changeset, fixture.vault(), &unsaved));
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &unsaved));
     assert_eq!(report.conflicts.len(), 1);
     assert_eq!(read(fixture.vault(), "novo/c.md"), "C");
 
-    ok(run.undo(report.undo));
+    ok(run.undo(&mut report.undo));
     let mut after = tree(fixture.vault());
     // Files the apply created go to the Trash, never unlinked.
     let trashed: Vec<String> = after
@@ -363,12 +375,12 @@ fn undo_is_refused_once_a_file_changed_since_the_apply() {
     write(&run.snapshot_dir(), "a.md", "A2");
     fs::remove_file(run.snapshot_dir().join("b.md")).unwrap_or_else(|error| panic!("{error}"));
     let changeset = ok(run.changeset());
-    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
     write(fixture.vault(), "a.md", "editado depois");
     write(fixture.vault(), "b.md", "recriado");
 
     assert!(matches!(
-        run.undo(report.undo),
+        run.undo(&mut report.undo),
         Err(Error::UndoRefused(paths)) if paths == vec![rel("a.md"), rel("b.md")]
     ));
     assert_eq!(read(fixture.vault(), "a.md"), "editado depois");
@@ -717,7 +729,7 @@ fn undo_never_writes_into_a_subfolder_swapped_for_a_link() {
     let snapshot = run.snapshot_dir();
     write(&snapshot, "pasta/a.md", "A2");
     let changeset = ok(run.changeset());
-    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
     assert_eq!(report.applied, [rel("pasta/a.md")]);
     let outside = temp();
     write(outside.path(), "x.md", "fora");
@@ -730,7 +742,7 @@ fn undo_never_writes_into_a_subfolder_swapped_for_a_link() {
             swap_for_link(folder, &keep, &target);
         }
     });
-    let result = run.undo(report.undo);
+    let result = run.undo(&mut report.undo);
     no_race();
     assert!(result.is_err(), "the rewrite through the link is refused");
     assert_eq!(tree(outside.path()), before, "nothing written outside");
@@ -745,7 +757,7 @@ fn undo_never_writes_through_a_file_swapped_for_a_link() {
     let mut run = fixture.run();
     write(&run.snapshot_dir(), "a.md", "A2");
     let changeset = ok(run.changeset());
-    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
     assert_eq!(report.applied, [rel("a.md")]);
     let outside = temp();
     write(outside.path(), "canary.md", "CANARY");
@@ -756,7 +768,7 @@ fn undo_never_writes_through_a_file_swapped_for_a_link() {
             symlink(&canary, path).unwrap_or_else(|error| panic!("ln -s: {error}"));
         }
     });
-    let result = run.undo(report.undo);
+    let result = run.undo(&mut report.undo);
     no_race();
     assert!(result.is_err(), "the write at the planted link is refused");
     assert_eq!(
@@ -812,9 +824,9 @@ fn a_snapshot_root_swapped_for_a_link_fails_closed() {
     assert!(through(run.changeset().map(drop)), "changeset");
     assert!(through(run.discard()), "discard");
     // Apply and undo never touch the snapshot's files through the link.
-    let report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
     assert_eq!(report.applied, [rel("a.md")]);
-    ok(run.undo(report.undo));
+    ok(run.undo(&mut report.undo));
     assert_eq!(read(fixture.vault(), "a.md"), "A");
     assert_eq!(
         tree(outside.path()),
@@ -922,6 +934,63 @@ fn note_scope_takes_one_note_and_its_attachments() {
 }
 
 #[test]
+fn a_path_in_prose_carries_no_attachment_into_the_scope() {
+    let fixture = Fixture::new(&[
+        ("proj/a.md", "veja i/outro.png e `i/codigo.png` no texto"),
+        ("proj/b.md", "<!-- ![](i/comentado.png) -->"),
+    ]);
+    for attachment in ["i/outro.png", "i/codigo.png", "i/comentado.png"] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let scope = Scope::Folder(rel("proj"));
+    let (files, _) = scoped(&fixture, &scope, &ExcludeSet::default());
+    assert_eq!(files, vec!["proj/a.md", "proj/b.md"]);
+}
+
+#[test]
+fn a_name_in_prose_keeps_no_attachment_only_an_excluded_note_links_to() {
+    let fixture = Fixture::new(&[
+        ("S.md", "segredo ![](i/cofre.png)"),
+        ("aberta.md", "o arquivo cofre.png e i/cofre.png são antigos"),
+    ]);
+    write(fixture.vault(), "i/cofre.png", "bytes");
+    let (files, report) = scoped(&fixture, &Scope::Vault, &ExcludeSet::new([rel("S.md")]));
+    assert_eq!(files, vec!["aberta.md"]);
+    assert_eq!(report.excluded, vec![rel("S.md"), rel("i/cofre.png")]);
+}
+
+#[test]
+fn markdown_links_resolve_from_the_note_or_the_vault_root() {
+    let fixture = Fixture::new(&[(
+        "proj/sub/b.md",
+        "[pdf][r] e ![foto](<../../i/foto 1.png>) e [raiz](/files/raiz.pdf#p2)\n\n\
+         [r]: ../../files/rel%20a.pdf",
+    )]);
+    for attachment in [
+        "files/rel a.pdf",
+        "i/foto 1.png",
+        "files/raiz.pdf",
+        "i/fora.png",
+    ] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let (files, _) = scoped(
+        &fixture,
+        &Scope::Folder(rel("proj")),
+        &ExcludeSet::default(),
+    );
+    assert_eq!(
+        files,
+        vec![
+            "files/raiz.pdf",
+            "files/rel a.pdf",
+            "i/foto 1.png",
+            "proj/sub/b.md"
+        ]
+    );
+}
+
+#[test]
 fn an_excluded_note_in_scope_sends_nothing() {
     let fixture = scoped_vault();
     let exclude = ExcludeSet::new([rel("proj/segredo.md")]);
@@ -950,5 +1019,407 @@ fn vault_scope_count_matches_the_snapshot() {
     assert_eq!(
         ok(count(fixture.vault(), &Scope::Vault, &exclude)),
         ScopeCount { notes, excluded: 2 }
+    );
+}
+
+#[test]
+fn an_exclusion_covers_every_spelling_the_volume_resolves_to_its_entry() {
+    let fixture = Fixture::new(&[("Trabalho/Chaves.md", "segredo"), ("Outra.md", "ok")]);
+    let alias = "TRABALHO/chaves.md";
+    // A case-insensitive volume (the macOS default) opens the same file by either spelling.
+    let same_entry = fs::metadata(fixture.vault().join(alias)).is_ok();
+    let exclude = ExcludeSet::new([rel(alias)]);
+
+    let (snapshot, report) = scoped(&fixture, &Scope::Vault, &exclude);
+    let counted = ok(count(fixture.vault(), &Scope::Vault, &exclude));
+    if same_entry {
+        assert_eq!(snapshot, vec!["Outra.md"]);
+        assert_eq!(report.excluded, vec![rel("Trabalho/Chaves.md")]);
+        assert_eq!(
+            counted,
+            ScopeCount {
+                notes: 1,
+                excluded: 1
+            }
+        );
+        let folder = ExcludeSet::new([rel("trabalho")]);
+        assert_eq!(
+            ok(count(fixture.vault(), &Scope::Vault, &folder)),
+            ScopeCount {
+                notes: 1,
+                excluded: 1
+            }
+        );
+    } else {
+        assert_eq!(snapshot, vec!["Outra.md", "Trabalho/Chaves.md"]);
+        assert_eq!(
+            counted,
+            ScopeCount {
+                notes: 2,
+                excluded: 0
+            }
+        );
+    }
+}
+
+// MARK: - Someone with access to the vault swaps entries while the snapshot is made.
+
+fn snapshot_of(
+    fixture: &Fixture,
+    exclude: &ExcludeSet,
+) -> Result<(RunWorkspace, SnapshotReport), Error> {
+    let made = RunWorkspace::from_vault(
+        fixture.data.path(),
+        "r1",
+        fixture.vault(),
+        &Scope::Vault,
+        exclude,
+    );
+    no_race();
+    made
+}
+
+fn leaked(root: &Path, canary: &str) -> bool {
+    tree(root)
+        .values()
+        .any(|bytes| String::from_utf8_lossy(bytes).contains(canary))
+}
+
+#[test]
+fn snapshot_copy_never_follows_a_folder_swapped_for_a_link_after_the_walk() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("pasta/b.md", "B")]);
+    let outside = temp();
+    write(outside.path(), "b.md", "CANARY-7f3a");
+    let held = temp();
+    let (target, held_path) = (outside.path().to_path_buf(), held.path().join("pasta"));
+    let mut swapped = false;
+    on_race(move |point, path| {
+        if point == Race::Copy && !swapped && path.ends_with("pasta/b.md") {
+            swapped = true;
+            if let Some(folder) = path.parent() {
+                swap_for_link(folder, &held_path, &target);
+            }
+        }
+    });
+    let made = snapshot_of(&fixture, &ExcludeSet::default());
+    assert!(
+        !leaked(fixture.data.path(), "CANARY"),
+        "nothing outside the vault is read"
+    );
+    let (run, _) = ok(made);
+    assert_eq!(
+        read(&run.snapshot_dir(), "pasta/b.md"),
+        "B",
+        "the file the walk found"
+    );
+}
+
+#[test]
+fn a_hard_link_to_a_note_in_an_excluded_folder_stays_out() {
+    let fixture = Fixture::new(&[("privado/T.md", "SEGREDO-91c2"), ("a.md", "A")]);
+    fs::hard_link(
+        fixture.vault().join("privado/T.md"),
+        fixture.vault().join("copia.md"),
+    )
+    .unwrap_or_else(|error| panic!("ln: {error}"));
+    let (run, report) = ok(snapshot_of(&fixture, &ExcludeSet::new([rel("privado")])));
+    assert_eq!(report.hard_linked, vec![rel("copia.md")]);
+    assert_eq!(
+        tree(&run.snapshot_dir()).into_keys().collect::<Vec<_>>(),
+        vec!["a.md"]
+    );
+}
+
+#[test]
+fn a_note_swapped_for_a_hard_link_after_the_walk_stays_out() {
+    let fixture = Fixture::new(&[("S.md", "SEGREDO-91c2"), ("a.md", "A")]);
+    on_race(move |point, path| {
+        if point == Race::Copy && path.ends_with("a.md") {
+            fs::remove_file(path).unwrap_or_else(|error| panic!("rm: {error}"));
+            fs::hard_link(path.with_file_name("S.md"), path)
+                .unwrap_or_else(|error| panic!("ln: {error}"));
+        }
+    });
+    let made = snapshot_of(&fixture, &ExcludeSet::new([rel("S.md")]));
+    assert!(!leaked(fixture.data.path(), "SEGREDO"));
+    assert!(
+        made.is_err(),
+        "a file replaced since the walk fails the snapshot"
+    );
+}
+
+// MARK: - Memory a changeset holds.
+
+mod peak {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// `System`, counting the bytes each thread holds so a test can bound what one call takes.
+    struct Counting;
+
+    thread_local! {
+        static LIVE: Cell<usize> = const { Cell::new(0) };
+        static PEAK: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn add(size: usize) {
+        let _ = LIVE.try_with(|live| {
+            let now = live.get().saturating_add(size);
+            live.set(now);
+            let _ = PEAK.try_with(|peak| peak.set(peak.get().max(now)));
+        });
+    }
+
+    fn sub(size: usize) {
+        let _ = LIVE.try_with(|live| live.set(live.get().saturating_sub(size)));
+    }
+
+    // SAFETY: every call goes to `System` unchanged; the counters only look at sizes.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller's contract for `alloc` passes on as is.
+            let pointer = unsafe { System.alloc(layout) };
+            if !pointer.is_null() {
+                add(layout.size());
+            }
+            pointer
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: as for `alloc`.
+            let pointer = unsafe { System.alloc_zeroed(layout) };
+            if !pointer.is_null() {
+                add(layout.size());
+            }
+            pointer
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            sub(layout.size());
+            // SAFETY: as for `alloc`.
+            unsafe { System.dealloc(pointer, layout) }
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: as for `alloc`.
+            let moved = unsafe { System.realloc(pointer, layout, new_size) };
+            if !moved.is_null() {
+                sub(layout.size());
+                add(new_size);
+            }
+            moved
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// What `run` returned, and the most bytes this thread held at once meanwhile beyond what it
+    /// held before.
+    pub(super) fn of<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        let before = LIVE.with(Cell::get);
+        PEAK.with(|peak| peak.set(before));
+        let out = run();
+        (out, PEAK.with(Cell::get).saturating_sub(before))
+    }
+}
+
+#[test]
+fn changeset_hashes_a_large_unchanged_file_without_holding_it() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let size = usize::try_from(3 * MAX_CHANGED_BYTES).unwrap_or(usize::MAX);
+    fs::write(fixture.vault().join("grande.pdf"), vec![b'x'; size])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    let (changeset, held) = peak::of(|| run.changeset());
+    assert_eq!(ok(changeset).changes.len(), 1);
+    let cap = usize::try_from(MAX_CHANGED_BYTES).unwrap_or(usize::MAX);
+    assert!(held < cap, "the changeset held {held} bytes at once");
+}
+
+#[test]
+fn a_file_past_both_limits_is_read_no_further_than_them() {
+    use crate::changeset::{Scanned, digest};
+
+    /// Zeros without end, counting what is read: a file still growing as it is hashed.
+    struct Endless(u64);
+
+    impl std::io::Read for Endless {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            // Stops at 256 MiB so a read that is not cut off ends, failing the bound below.
+            let left = (256u64 << 20).saturating_sub(self.0);
+            let read = into.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            into[..read].fill(0);
+            self.0 += read as u64;
+            Ok(read)
+        }
+    }
+
+    let (old, keep, chunk) = (1u64 << 20, 2u64 << 20, 64u64 << 10);
+    let mut source = Endless(0);
+    let scanned = digest(&mut source, 0, keep, old, Some(&hash(b"base")));
+    assert!(matches!(scanned, Ok(Scanned::Over)), "{scanned:?}");
+    assert!(source.0 <= keep + chunk, "read {} bytes", source.0);
+
+    let mut source = Endless(0);
+    let scanned = digest(&mut source, 0, keep / 4, old, Some(&hash(b"base")));
+    assert!(matches!(scanned, Ok(Scanned::Over)), "{scanned:?}");
+    assert!(source.0 <= old + chunk, "read {} bytes", source.0);
+}
+
+// MARK: - Aplicar and Desfazer when the disk or the vault gets in the way.
+
+use std::os::unix::fs::PermissionsExt;
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .unwrap_or_else(|error| panic!("chmod {}: {error}", path.display()));
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::symlink_metadata(path)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[test]
+fn apply_keeps_what_it_wrote_and_its_undo_when_bookkeeping_fails() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    write(&run.snapshot_dir(), "b.md", "B2");
+    let changeset = ok(run.changeset());
+    let baseline = run.baseline_dir();
+    set_mode(&baseline, 0o500);
+    let result = run.apply(&changeset, fixture.vault(), &no_unsaved());
+    set_mode(&baseline, 0o700);
+    let Err(Error::Bookkeeping { report, .. }) = result else {
+        panic!("{result:?}");
+    };
+    let mut report = *report;
+    assert_eq!(report.applied, vec![rel("a.md")], "nothing more is tried");
+    assert_eq!(read(fixture.vault(), "a.md"), "A2");
+    assert_eq!(read(fixture.vault(), "b.md"), "B");
+    ok(run.undo(&mut report.undo));
+    assert_eq!(read(fixture.vault(), "a.md"), "A");
+}
+
+#[test]
+fn undo_is_refused_whole_when_a_trashed_note_is_gone_from_the_trash() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B")]);
+    let mut run = fixture.run();
+    fs::remove_file(run.snapshot_dir().join("a.md")).unwrap_or_else(|error| panic!("{error}"));
+    write(&run.snapshot_dir(), "b.md", "B2");
+    let changeset = ok(run.changeset());
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    fs::remove_file(fixture.vault().join("Trash/a.md")).unwrap_or_else(|error| panic!("{error}"));
+    let result = run.undo(&mut report.undo);
+    assert!(
+        matches!(&result, Err(Error::UndoRefused(paths)) if *paths == vec![rel("a.md")]),
+        "{result:?}"
+    );
+    assert_eq!(read(fixture.vault(), "b.md"), "B2", "nothing was put back");
+}
+
+#[test]
+fn undo_never_writes_over_an_edit_made_after_its_check() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("c.md", "C")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    write(&run.snapshot_dir(), "c.md", "C2");
+    let changeset = ok(run.changeset());
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    on_race(|point, path| {
+        if point == Race::Undo && path.ends_with("a.md") {
+            fs::write(path, "editado").unwrap_or_else(|error| panic!("{error}"));
+        }
+    });
+    let result = run.undo(&mut report.undo);
+    no_race();
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(read(fixture.vault(), "a.md"), "editado");
+    assert_eq!(
+        read(fixture.vault(), "c.md"),
+        "C",
+        "the step before it was put back"
+    );
+    assert!(!report.undo.is_empty(), "what was not put back is kept");
+}
+
+#[test]
+fn a_file_that_became_a_folder_is_refused_before_any_write() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B")]);
+    let mut run = fixture.run();
+    let snapshot = run.snapshot_dir();
+    write(&snapshot, "b.md", "B2");
+    fs::remove_file(snapshot.join("a.md")).unwrap_or_else(|error| panic!("{error}"));
+    write(&snapshot, "a.md/x.md", "X");
+    let changeset = ok(run.changeset());
+    let before = tree(fixture.vault());
+    let result = run.apply(&changeset, fixture.vault(), &no_unsaved());
+    assert_eq!(tree(fixture.vault()), before, "the vault is untouched");
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn deletions_go_into_an_owner_only_trash() {
+    let fixture = Fixture::new(&[("privado/b.md", "B"), ("c.md", "C")]);
+    let mut run = fixture.run();
+    fs::remove_file(run.snapshot_dir().join("privado/b.md"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let changeset = ok(run.changeset());
+    ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert_eq!(
+        mode_of(&fixture.vault().join("Trash")),
+        0o700,
+        "a new Trash"
+    );
+
+    let fixture = Fixture::new(&[("c.md", "C"), ("Trash/velha.md", "x")]);
+    set_mode(&fixture.vault().join("Trash"), 0o755);
+    let mut run = fixture.run();
+    fs::remove_file(run.snapshot_dir().join("c.md")).unwrap_or_else(|error| panic!("{error}"));
+    let changeset = ok(run.changeset());
+    ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert_eq!(
+        mode_of(&fixture.vault().join("Trash")),
+        0o700,
+        "an open Trash"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_acl_on_the_trash_is_dropped_before_a_note_goes_in() {
+    use std::process::Command;
+
+    let has_acl = |path: &Path| {
+        let listed = Command::new("/bin/ls")
+            .arg("-led")
+            .arg(path)
+            .output()
+            .unwrap_or_else(|error| panic!("{error}"));
+        String::from_utf8_lossy(&listed.stdout).lines().count() > 1
+    };
+    let fixture = Fixture::new(&[("c.md", "C"), ("Trash/velha.md", "x")]);
+    let trash = fixture.vault().join("Trash");
+    set_mode(&trash, 0o700);
+    let granted = Command::new("/bin/chmod")
+        .arg("+a")
+        .arg("everyone allow list,search,readattr")
+        .arg(&trash)
+        .status()
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(granted.success() && has_acl(&trash));
+    let mut run = fixture.run();
+    fs::remove_file(run.snapshot_dir().join("c.md")).unwrap_or_else(|error| panic!("{error}"));
+    let changeset = ok(run.changeset());
+    ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert!(
+        !has_acl(&trash),
+        "the Trash still grants access through an ACL"
     );
 }

@@ -4,20 +4,24 @@
 
 pub mod html;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use safe_save::Folder;
+use safe_save::{FileBinding, Folder, SaveError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::{MAX_NAME_BYTES, MetaError, PathList, Vault, check_name, scan_secrets};
+use crate::meta::json_failure;
+use crate::{
+    MAX_NAME_BYTES, MetaError, NOTE_READ_LIMIT, PathList, Vault, check_name, scan_secrets,
+};
 
 pub use html::{ConvertedNote, ExtractedImage, html_to_markdown};
 
@@ -40,6 +44,10 @@ pub struct RawAppleNote {
     pub modified_ms: i64,
     #[serde(default)]
     pub locked: bool,
+    /// Apple Notes could not give this note's body. `body_html` is then empty, which is not the
+    /// note's text, so the note is skipped rather than imported blank.
+    #[serde(default)]
+    pub unreadable: bool,
 }
 
 /// Options controlling an Apple Notes import run.
@@ -53,11 +61,12 @@ pub struct ImportOptions {
 pub struct SkipCounts {
     pub locked: usize,
     pub recently_deleted: usize,
+    pub unreadable: usize,
 }
 
 impl SkipCounts {
     pub fn total(&self) -> usize {
-        self.locked + self.recently_deleted
+        self.locked + self.recently_deleted + self.unreadable
     }
 }
 
@@ -81,6 +90,8 @@ pub struct ImportReport {
     pub written: usize,
     pub updated: usize,
     pub unchanged: usize,
+    /// Notes edited in the vault since their last import: kept as edited, not overwritten.
+    pub conflicts: usize,
     pub skipped: SkipCounts,
     pub flagged_secrets: usize,
     pub images_written: usize,
@@ -97,18 +108,20 @@ impl ImportReport {
         let _ = writeln!(out, "Importação do Apple Notes{mode}:");
         let _ = writeln!(
             out,
-            "  total={}, gravadas={}, atualizadas={}, inalteradas={}, imagens={}, segredos={}",
+            "  total={}, gravadas={}, atualizadas={}, inalteradas={}, conflitos={}, imagens={}, \
+             segredos={}",
             self.total,
             self.written,
             self.updated,
             self.unchanged,
+            self.conflicts,
             self.images_written,
             self.flagged_secrets
         );
         let _ = writeln!(
             out,
-            "  ignoradas: bloqueadas={}, apagadas_recentemente={}",
-            self.skipped.locked, self.skipped.recently_deleted
+            "  ignoradas: bloqueadas={}, apagadas_recentemente={}, ilegíveis={}",
+            self.skipped.locked, self.skipped.recently_deleted, self.skipped.unreadable
         );
         if !self.folder_counts.is_empty() {
             out.push_str("  pastas:\n");
@@ -149,10 +162,12 @@ pub enum ImportError {
     Folder { path: PathBuf, reason: String },
     #[error("erro ao ler ou gravar metadados: {0}")]
     Meta(#[from] MetaError),
-    #[error("erro ao gravar arquivo: {0}")]
-    Save(#[from] safe_save::SaveError),
-    #[error("erro de E/S em “{}”: {reason}", path.display())]
-    Io { path: PathBuf, reason: String },
+    #[error("erro ao gravar o mapa de importação: {0}")]
+    Map(String),
+    /// One note could not be written. It is named by its 1-based place in the input, never by
+    /// its path: the path comes from the note's title.
+    #[error("erro ao gravar a nota nº {position} da importação: {reason}")]
+    Note { position: usize, reason: String },
 }
 
 /// Fetches all notes from Apple Notes via `osascript -l JavaScript`, reading one folder batch at
@@ -216,7 +231,8 @@ function run(argv) {
         body_html: '',
         created_ms: 0,
         modified_ms: 0,
-        locked: false
+        locked: false,
+        unreadable: false
       });
     }
     return JSON.stringify(out);
@@ -236,6 +252,7 @@ function run(argv) {
   for (let i = 0; i < ids.length; i++) {
     const locked = Boolean(lockedFlags[i]);
     let bodyHtml = '';
+    let unreadable = false;
     if (!locked) {
       if (bodies !== null) {
         bodyHtml = String(bodies[i] || '');
@@ -243,7 +260,7 @@ function run(argv) {
         try {
           bodyHtml = String(notes[i].body() || '');
         } catch (e) {
-          bodyHtml = '';
+          unreadable = true;
         }
       }
     }
@@ -256,7 +273,8 @@ function run(argv) {
       body_html: bodyHtml,
       created_ms: cMs,
       modified_ms: mMs,
-      locked: locked
+      locked: locked,
+      unreadable: unreadable
     });
   }
   return JSON.stringify(out);
@@ -268,11 +286,10 @@ function run(argv) {
         .output()
         .map_err(|err| ImportError::Osascript(err.to_string()))?;
     if !folders_out.status.success() {
-        let stderr = String::from_utf8_lossy(&folders_out.stderr);
-        return Err(ImportError::Osascript(stderr.trim().to_owned()));
+        return Err(osascript_failed(folders_out.status, &folders_out.stderr));
     }
     let folders: Vec<JxaFolder> = serde_json::from_slice(&folders_out.stdout)
-        .map_err(|err| ImportError::InvalidPayload(err.to_string()))?;
+        .map_err(|err| ImportError::InvalidPayload(json_failure(&err)))?;
 
     let mut all_notes = Vec::new();
     for folder in folders {
@@ -290,11 +307,10 @@ function run(argv) {
             .output()
             .map_err(|err| ImportError::Osascript(err.to_string()))?;
         if !batch_out.status.success() {
-            let stderr = String::from_utf8_lossy(&batch_out.stderr);
-            return Err(ImportError::Osascript(stderr.trim().to_owned()));
+            return Err(osascript_failed(batch_out.status, &batch_out.stderr));
         }
         let mut batch: Vec<RawAppleNote> = serde_json::from_slice(&batch_out.stdout)
-            .map_err(|err| ImportError::InvalidPayload(err.to_string()))?;
+            .map_err(|err| ImportError::InvalidPayload(json_failure(&err)))?;
         all_notes.append(&mut batch);
     }
 
@@ -302,6 +318,19 @@ function run(argv) {
 }
 
 /// Returns [`ImportError::UnsupportedPlatform`] on non-macOS systems.
+/// An osascript run that failed, as it may be shown: its exit code, or the one refusal it is
+/// told apart by (Automação denied, `-1743`). Its stderr is never kept: Apple Notes' errors can
+/// quote a note.
+#[cfg(any(target_os = "macos", test))]
+fn osascript_failed(status: std::process::ExitStatus, stderr: &[u8]) -> ImportError {
+    let denied = stderr.windows(7).any(|window| window == b"(-1743)");
+    ImportError::Osascript(match (denied, status.code()) {
+        (true, _) => "sem permissão de Automação para controlar o Notes".to_owned(),
+        (false, Some(code)) => format!("saiu com o código {code}"),
+        (false, None) => "encerrado por um sinal".to_owned(),
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn fetch_apple_notes() -> Result<Vec<RawAppleNote>, ImportError> {
     Err(ImportError::UnsupportedPlatform)
@@ -318,6 +347,11 @@ pub fn import_apple_notes(
 
 /// Imports `notes` into `vault` idempotently, preserving folders, dates, checklists, tables,
 /// links, and embedded images, and automatically excluding notes flagged by [`scan_secrets`].
+///
+/// The whole run is planned before anything is written. The exclusion list is then saved first,
+/// so no flagged note is ever on disk unexcluded; each note goes out before the images it shows,
+/// and the import map last. A note edited in the vault since its last import is a conflict: it
+/// keeps the edit and is counted, never overwritten.
 pub fn import_notes(
     vault: &Vault,
     notes: &[RawAppleNote],
@@ -334,17 +368,29 @@ pub fn import_notes(
     };
 
     struct Prepared<'a> {
+        /// 1-based place in `notes`: how errors name the note.
+        position: usize,
         raw: &'a RawAppleNote,
         folder: String,
         stem: String,
         kept_rel_path: Option<String>,
     }
 
+    struct NoteWrite {
+        position: usize,
+        id: String,
+        entry: ImportMapEntry,
+        markdown: String,
+        /// The file this update replaces, as read when it was checked against the map.
+        bound: Option<FileBinding>,
+    }
+
     let mut active: Vec<Prepared<'_>> = Vec::with_capacity(notes.len());
     let mut seen_ids: HashSet<&str> = HashSet::new();
     let mut used_paths: HashSet<String> = HashSet::new();
+    let mut spellings: HashMap<String, String> = HashMap::new();
 
-    for raw in notes {
+    for (index, raw) in notes.iter().enumerate() {
         if raw.locked {
             report.skipped.locked += 1;
             continue;
@@ -353,11 +399,15 @@ pub fn import_notes(
             report.skipped.recently_deleted += 1;
             continue;
         }
+        if raw.unreadable {
+            report.skipped.unreadable += 1;
+            continue;
+        }
         if !seen_ids.insert(raw.id.as_str()) {
             continue;
         }
 
-        let folder = sanitize_folder_path(&raw.folder);
+        let folder = disk_spelling(root, &sanitize_folder_path(&raw.folder), &mut spellings)?;
         let stem = sanitize_title_stem(&raw.title);
         let kept_rel_path = import_map.get(&raw.id).and_then(|entry| {
             if path_matches_folder_and_stem(&entry.rel_path, &folder, &stem)
@@ -371,6 +421,7 @@ pub fn import_notes(
         });
 
         active.push(Prepared {
+            position: index + 1,
             raw,
             folder,
             stem,
@@ -387,13 +438,19 @@ pub fn import_notes(
     }
 
     let mut planned_images: HashSet<String> = HashSet::new();
-    let mut map_changed = false;
+    let mut images: Vec<(usize, ExtractedImage)> = Vec::new();
+    let mut writes: Vec<NoteWrite> = Vec::new();
     let mut exclude_changed = false;
 
     for item in active {
+        let note_error = |reason: String| ImportError::Note {
+            position: item.position,
+            reason,
+        };
         let rel_path = match item.kept_rel_path {
             Some(existing) => existing,
-            None => allocate_rel_path(root, &item.folder, &item.stem, &mut used_paths),
+            None => allocate_rel_path(root, &item.folder, &item.stem, &mut used_paths)
+                .map_err(note_error)?,
         };
 
         let converted = html_to_markdown(&item.raw.body_html, &item.folder);
@@ -401,74 +458,138 @@ pub fn import_notes(
         report.content_hashes.push(content_sha256.clone());
         *report.folder_counts.entry(item.folder.clone()).or_insert(0) += 1;
 
-        if !scan_secrets(&converted.markdown).is_empty() {
+        if has_secret(&converted.markdown) {
             report.flagged_secrets += 1;
-            if agent_exclude.set(&rel_path, true) {
-                exclude_changed = true;
-            }
-        }
-
-        for image in &converted.images {
-            if planned_images.insert(image.rel_path.clone())
-                && !file_exists_no_symlink(&root.join(&image.rel_path))
-            {
-                report.images_written += 1;
-                if !options.dry_run {
-                    write_vault_file(root, &image.rel_path, &image.bytes)?;
-                }
-            }
+            exclude_changed |= agent_exclude.set(&rel_path, true);
         }
 
         let prev = import_map.get(&item.raw.id);
+        if let Some(prev) = prev
+            && prev.rel_path != rel_path
+            && agent_exclude.contains(&prev.rel_path)
+        {
+            // The old copy stays on disk with what it held, so it stays excluded while it is there.
+            exclude_changed |= if is_missing(&root.join(&prev.rel_path)) {
+                agent_exclude.rename(&prev.rel_path, &rel_path)
+            } else {
+                agent_exclude.set(&rel_path, true)
+            };
+        }
+
+        let on_disk = file_exists_no_symlink(&root.join(&rel_path));
         let unchanged = prev.is_some_and(|entry| {
             entry.rel_path == rel_path
                 && entry.content_sha256 == content_sha256
                 && entry.created_ms == item.raw.created_ms
                 && entry.modified_ms == item.raw.modified_ms
-                && file_exists_no_symlink(&root.join(&rel_path))
+                && on_disk
         });
+
+        let mut bound = None;
+        if !unchanged
+            && let Some(prev) = prev
+            && prev.rel_path == rel_path
+            && on_disk
+        {
+            let (bytes, binding) =
+                safe_save::read_bound_at_most(&root.join(&rel_path), NOTE_READ_LIMIT)
+                    .map_err(|error| note_error(save_reason(&error)))?;
+            if sha256_hex(&bytes) != prev.content_sha256 {
+                report.conflicts += 1;
+                continue;
+            }
+            bound = Some(binding);
+        }
+
+        for image in converted.images {
+            if planned_images.insert(image.rel_path.clone())
+                && !file_exists_no_symlink(&root.join(&image.rel_path))
+            {
+                report.images_written += 1;
+                images.push((item.position, image));
+            }
+        }
 
         if unchanged {
             report.unchanged += 1;
             continue;
         }
-
-        if let Some(prev_entry) = prev {
-            if prev_entry.rel_path != rel_path
-                && agent_exclude.rename(&prev_entry.rel_path, &rel_path)
-            {
-                exclude_changed = true;
-            }
+        if prev.is_some() {
             report.updated += 1;
         } else {
             report.written += 1;
         }
+        writes.push(NoteWrite {
+            position: item.position,
+            id: item.raw.id.clone(),
+            entry: ImportMapEntry {
+                rel_path,
+                content_sha256,
+                created_ms: item.raw.created_ms,
+                modified_ms: item.raw.modified_ms,
+            },
+            markdown: converted.markdown,
+            bound,
+        });
+    }
 
-        if !options.dry_run {
-            write_vault_file(root, &rel_path, converted.markdown.as_bytes())?;
-            set_modified_ms(&root.join(&rel_path), item.raw.modified_ms)?;
-            import_map.insert(
-                item.raw.id.clone(),
-                ImportMapEntry {
-                    rel_path,
-                    content_sha256,
-                    created_ms: item.raw.created_ms,
-                    modified_ms: item.raw.modified_ms,
-                },
-            );
-            map_changed = true;
+    if options.dry_run {
+        return Ok(report);
+    }
+    if exclude_changed {
+        agent_exclude.save(root)?;
+    }
+
+    let mut map_changed = false;
+    let mut published = Ok(());
+    for write in writes {
+        let rel_path = write.entry.rel_path.clone();
+        match write_vault_file(
+            root,
+            &rel_path,
+            write.markdown.as_bytes(),
+            write.bound.as_ref(),
+        ) {
+            Ok(()) => {}
+            Err(WriteFailure::Changed) => {
+                // Edited between the check and the write: the edit wins here too.
+                report.updated -= 1;
+                report.conflicts += 1;
+                continue;
+            }
+            Err(failure) => {
+                published = Err(failure.for_note(write.position));
+                break;
+            }
+        }
+        // Mapped as soon as it is written, so a later failure cannot leave it looking edited.
+        let modified_ms = write.entry.modified_ms;
+        import_map.insert(write.id, write.entry);
+        map_changed = true;
+        if let Err(reason) = set_modified_ms(&root.join(&rel_path), modified_ms) {
+            published = Err(ImportError::Note {
+                position: write.position,
+                reason,
+            });
+            break;
+        }
+    }
+    if published.is_ok() {
+        for (position, image) in &images {
+            if let Err(failure) = write_vault_file(root, &image.rel_path, &image.bytes, None) {
+                published = Err(failure.for_note(*position));
+                break;
+            }
         }
     }
 
-    if !options.dry_run {
-        if map_changed {
-            save_import_map(root, &import_map)?;
-        }
-        if exclude_changed {
-            agent_exclude.save(root)?;
-        }
-    }
-
+    let saved = if map_changed {
+        save_import_map(root, &import_map)
+    } else {
+        Ok(())
+    };
+    published?;
+    saved?;
     Ok(report)
 }
 
@@ -601,7 +722,7 @@ fn allocate_rel_path(
     folder: &str,
     stem: &str,
     used_paths: &mut HashSet<String>,
-) -> String {
+) -> Result<String, String> {
     let mut attempt = 1usize;
     loop {
         let suffix = if attempt == 1 {
@@ -611,17 +732,102 @@ fn allocate_rel_path(
         };
         let name = candidate_filename(stem, &suffix);
         let candidate = join_rel(folder, &name);
-        let lower = candidate.to_ascii_lowercase();
-        let disk_free = matches!(
-            fs::symlink_metadata(root.join(&candidate)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound
-        );
-        if !used_paths.contains(&lower) && disk_free {
-            used_paths.insert(lower);
-            return candidate;
+        // Only a name that is taken moves on to the next one; any other failure would fail the
+        // same way for every name in the folder.
+        match fs::symlink_metadata(root.join(&candidate)) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if used_paths.insert(candidate.to_ascii_lowercase()) {
+                    return Ok(candidate);
+                }
+            }
+            Err(err) => return Err(format!("o lugar da nota não pôde ser verificado: {err}")),
         }
         attempt += 1;
     }
+}
+
+/// `folder` spelled as the vault's directory entries spell it: on a volume that ignores case or
+/// Unicode normalization, an existing folder answers to another spelling, and an exclusion must
+/// name the entry a snapshot walk will see. Components that do not exist yet keep their spelling.
+fn disk_spelling(
+    root: &Path,
+    folder: &str,
+    cache: &mut HashMap<String, String>,
+) -> Result<String, ImportError> {
+    if let Some(spelled) = cache.get(folder) {
+        return Ok(spelled.clone());
+    }
+    let mut spelled = String::new();
+    let mut exists = true;
+    for part in folder.split('/').filter(|part| !part.is_empty()) {
+        let name = if exists {
+            entry_spelling(&root.join(&spelled), part)?
+        } else {
+            None
+        };
+        exists = name.is_some();
+        spelled = join_rel(&spelled, name.as_deref().unwrap_or(part));
+    }
+    cache.insert(folder.to_owned(), spelled.clone());
+    Ok(spelled)
+}
+
+/// The name of the entry in `dir` that `name` resolves to, or `None` when nothing is there.
+fn entry_spelling(dir: &Path, name: &str) -> Result<Option<String>, ImportError> {
+    let refused = |path: PathBuf, err: io::Error| ImportError::Folder {
+        path,
+        reason: err.to_string(),
+    };
+    let target = match fs::symlink_metadata(dir.join(name)) {
+        Ok(found) => found,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(err) => return Err(refused(dir.join(name), err)),
+    };
+    let mut alias = None;
+    for entry in fs::read_dir(dir).map_err(|err| refused(dir.to_path_buf(), err))? {
+        let entry = entry.map_err(|err| refused(dir.to_path_buf(), err))?;
+        let Ok(entry_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if entry_name == name {
+            return Ok(Some(entry_name));
+        }
+        if alias.is_none()
+            && entry
+                .metadata()
+                .is_ok_and(|found| found.dev() == target.dev() && found.ino() == target.ino())
+        {
+            alias = Some(entry_name);
+        }
+    }
+    Ok(Some(alias.unwrap_or_else(|| name.to_owned())))
+}
+
+/// Whether `markdown` holds a credential, read as written and with its Markdown escapes undone:
+/// an escape can split a token the scanner looks for.
+fn has_secret(markdown: &str) -> bool {
+    !scan_secrets(markdown).is_empty() || !scan_secrets(&html::unescape(markdown)).is_empty()
+}
+
+/// The Apple Notes creation date of each imported note, by vault path. Empty when nothing was
+/// imported or the map cannot be read; the file's own date then stands.
+pub(crate) fn created_by_path(root: &Path) -> HashMap<String, SystemTime> {
+    load_import_map(root)
+        .map(|map| {
+            map.into_values()
+                .filter(|entry| entry.created_ms != 0)
+                .map(|entry| (entry.rel_path, ms_to_system_time(entry.created_ms)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn load_import_map(root: &Path) -> Result<BTreeMap<String, ImportMapEntry>, ImportError> {
@@ -634,8 +840,10 @@ fn load_import_map(root: &Path) -> Result<BTreeMap<String, ImportMapEntry>, Impo
         path: map_path.clone(),
         reason,
     };
-    let meta = Folder::open(root)?
-        .real_sub_folder(OsStr::new(META_FOLDER))?
+    let meta = Folder::open(root)
+        .map_err(MetaError::from)?
+        .real_sub_folder(OsStr::new(META_FOLDER))
+        .map_err(MetaError::from)?
         .ok_or_else(|| unreadable("“.agentnotes” é um link".to_owned()))?;
     let name = OsStr::new(IMPORT_MAP_FILE);
     let bytes = match meta.read_at_most(name, MAP_READ_LIMIT) {
@@ -644,17 +852,21 @@ fn load_import_map(root: &Path) -> Result<BTreeMap<String, ImportMapEntry>, Impo
         Err(err) => return Err(ImportError::Meta(err.into())),
     };
     let map: BTreeMap<String, ImportMapEntry> =
-        serde_json::from_slice(&bytes).map_err(|err| unreadable(err.to_string()))?;
+        serde_json::from_slice(&bytes).map_err(|err| unreadable(json_failure(&err)))?;
     Ok(map)
 }
 
 fn save_import_map(root: &Path, map: &BTreeMap<String, ImportMapEntry>) -> Result<(), ImportError> {
     ensure_real_dir(root, META_FOLDER)?;
     let mut bytes = serde_json::to_vec_pretty(map)
-        .map_err(|err| ImportError::InvalidPayload(err.to_string()))?;
+        .map_err(|err| ImportError::InvalidPayload(json_failure(&err)))?;
     bytes.push(b'\n');
     let rel = format!("{META_FOLDER}/{IMPORT_MAP_FILE}");
-    write_vault_file(root, &rel, &bytes)
+    write_vault_file(root, &rel, &bytes, None).map_err(|failure| match failure {
+        WriteFailure::Folder(error) => error,
+        WriteFailure::Changed => ImportError::Map(CHANGED_ON_DISK.to_owned()),
+        WriteFailure::Refused(reason) => ImportError::Map(reason),
+    })
 }
 
 fn ensure_real_dir(root: &Path, rel_dir: &str) -> Result<(), ImportError> {
@@ -692,63 +904,120 @@ fn ensure_real_dir(root: &Path, rel_dir: &str) -> Result<(), ImportError> {
     Ok(())
 }
 
-fn write_vault_file(root: &Path, rel_path: &str, bytes: &[u8]) -> Result<(), ImportError> {
-    if let Some((parent, _)) = rel_path.rsplit_once('/') {
-        ensure_real_dir(root, parent)?;
-    }
-    let full_path = root.join(rel_path);
-    match fs::symlink_metadata(&full_path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(ImportError::Io {
-                path: full_path,
-                reason: "destino é um link simbólico".to_owned(),
-            });
-        }
-        Ok(meta) if !meta.is_file() => {
-            return Err(ImportError::Io {
-                path: full_path,
-                reason: "destino não é um arquivo".to_owned(),
-            });
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(ImportError::Io {
-                path: full_path,
-                reason: err.to_string(),
-            });
-        }
-    }
-    let binding = safe_save::FileBinding::destination(&full_path)?;
-    safe_save::write_atomically(&full_path, bytes, &binding)?;
-    Ok(())
+/// A vault write that did not happen. None of these names the path: note paths come from titles.
+enum WriteFailure {
+    /// A folder on the way could not be prepared; folder names are not note titles.
+    Folder(ImportError),
+    /// The file read for the update changed before the write: it is being edited.
+    Changed,
+    Refused(String),
 }
 
-fn set_modified_ms(path: &Path, modified_ms: i64) -> Result<(), ImportError> {
-    let meta = fs::symlink_metadata(path).map_err(|err| ImportError::Io {
-        path: path.to_path_buf(),
-        reason: err.to_string(),
-    })?;
+impl WriteFailure {
+    fn for_note(self, position: usize) -> ImportError {
+        match self {
+            WriteFailure::Folder(error) => error,
+            WriteFailure::Changed => ImportError::Note {
+                position,
+                reason: CHANGED_ON_DISK.to_owned(),
+            },
+            WriteFailure::Refused(reason) => ImportError::Note { position, reason },
+        }
+    }
+}
+
+const CHANGED_ON_DISK: &str = "o arquivo mudou no disco durante a importação";
+
+/// Writes `bytes` at `rel_path`. With `bound`, the file read for this update must still be there
+/// unchanged; without it, the path must hold no link and nothing but a file.
+fn write_vault_file(
+    root: &Path,
+    rel_path: &str,
+    bytes: &[u8],
+    bound: Option<&FileBinding>,
+) -> Result<(), WriteFailure> {
+    if let Some((parent, _)) = rel_path.rsplit_once('/') {
+        ensure_real_dir(root, parent).map_err(WriteFailure::Folder)?;
+    }
+    let full_path = root.join(rel_path);
+    let written = match bound {
+        Some(binding) => safe_save::write_atomically_checking_revision(
+            &full_path,
+            bytes,
+            binding,
+            binding.revision(),
+        ),
+        None => {
+            match fs::symlink_metadata(&full_path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(WriteFailure::Refused(
+                        "o destino é um link simbólico".to_owned(),
+                    ));
+                }
+                Ok(meta) if !meta.is_file() => {
+                    return Err(WriteFailure::Refused(
+                        "o destino não é um arquivo".to_owned(),
+                    ));
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(WriteFailure::Refused(err.to_string())),
+            }
+            FileBinding::destination(&full_path)
+                .and_then(|binding| safe_save::write_atomically(&full_path, bytes, &binding))
+        }
+    };
+    match written {
+        Ok(_) => Ok(()),
+        Err(SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. })
+            if bound.is_some() =>
+        {
+            Err(WriteFailure::Changed)
+        }
+        Err(error) => Err(WriteFailure::Refused(save_reason(&error))),
+    }
+}
+
+/// Why a save failed, without the path it names.
+fn save_reason(error: &SaveError) -> String {
+    match error {
+        SaveError::NotReadable { reason, .. } => {
+            format!("o arquivo não pôde ser lido: {reason}")
+        }
+        SaveError::NotWritable { .. } => "o arquivo é somente leitura".to_owned(),
+        SaveError::NotEnoughRoom {
+            needed, available, ..
+        } => format!("espaço insuficiente: {needed} bytes necessários, {available} livres"),
+        SaveError::DirectoryNotWritable { .. } => {
+            "a pasta não aceita um arquivo temporário".to_owned()
+        }
+        SaveError::WriteFailed { reason, .. } => format!("falha na gravação: {reason}"),
+        SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. } => {
+            CHANGED_ON_DISK.to_owned()
+        }
+        SaveError::FileChangedOnDiskKeptAside { .. } => format!(
+            "{CHANGED_ON_DISK}; o arquivo encontrado no lugar ficou na pasta temporária ao lado"
+        ),
+        SaveError::NotPutBack { reason, .. } => {
+            format!("um arquivo não pôde voltar ao lugar depois de {reason}")
+        }
+        SaveError::NameTaken { .. } => "o nome já existe".to_owned(),
+        SaveError::ThroughLink { .. } => "o caminho passa por um link".to_owned(),
+    }
+}
+
+fn set_modified_ms(path: &Path, modified_ms: i64) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|err| err.to_string())?;
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(ImportError::Io {
-            path: path.to_path_buf(),
-            reason: "não é um arquivo regular".to_owned(),
-        });
+        return Err("não é um arquivo regular".to_owned());
     }
     let time = ms_to_system_time(modified_ms);
     let file = fs::File::options()
         .write(true)
         .open(path)
-        .map_err(|err| ImportError::Io {
-            path: path.to_path_buf(),
-            reason: err.to_string(),
-        })?;
+        .map_err(|err| err.to_string())?;
     file.set_times(fs::FileTimes::new().set_modified(time))
-        .map_err(|err| ImportError::Io {
-            path: path.to_path_buf(),
-            reason: err.to_string(),
-        })?;
-    Ok(())
+        .map_err(|err| err.to_string())
 }
 
 fn ms_to_system_time(ms: i64) -> SystemTime {
@@ -788,6 +1057,49 @@ fn is_missing(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_bad_payload_says_where_it_failed_never_what_it_held() {
+        let error = serde_json::from_slice::<Vec<RawAppleNote>>(
+            br#"[{"id":"1","title":"t","folder":"","body_html":"","created_ms":"Diario secreto","modified_ms":0}]"#,
+        )
+        .expect_err("a string is no timestamp");
+        let message = ImportError::InvalidPayload(json_failure(&error)).to_string();
+        assert!(!message.contains("Diario secreto"), "{message}");
+        assert!(message.contains("linha 1"), "{message}");
+    }
+
+    #[test]
+    fn a_corrupt_import_map_is_reported_without_its_content() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(dir.path().join(META_FOLDER)).expect("meta folder");
+        fs::write(
+            dir.path().join(META_FOLDER).join(IMPORT_MAP_FILE),
+            r#"{"x": "Titulo secreto"}"#,
+        )
+        .expect("map");
+        let message = load_import_map(dir.path())
+            .expect_err("a title is no map entry")
+            .to_string();
+        assert!(!message.contains("Titulo secreto"), "{message}");
+    }
+
+    #[test]
+    fn an_osascript_failure_keeps_its_code_never_its_stderr() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let status = std::process::ExitStatus::from_raw(1 << 8);
+        let message =
+            osascript_failed(status, b"execution error: Nota secreta: Error (-2700)").to_string();
+        assert!(!message.contains("Nota secreta"), "{message}");
+        assert!(message.contains("código 1"), "{message}");
+        let denied = osascript_failed(
+            status,
+            b"execution error: Not authorized to send Apple events to Notes. (-1743)",
+        )
+        .to_string();
+        assert!(denied.contains("Automação"), "{denied}");
+    }
+
     fn raw_note(id: &str, title: &str, folder: &str, body_html: &str) -> RawAppleNote {
         RawAppleNote {
             id: id.to_owned(),
@@ -797,6 +1109,7 @@ mod tests {
             created_ms: 1_700_000_000_000,
             modified_ms: 1_700_000_123_000,
             locked: false,
+            unreadable: false,
         }
     }
 
@@ -917,6 +1230,55 @@ mod tests {
                 .markdown
                 .contains(&format!("![Diagrama](../../i/{filename})"))
         );
+    }
+
+    #[test]
+    fn an_unmatched_angle_bracket_is_literal_text() {
+        let markdown = within(Duration::from_secs(10), || {
+            html_to_markdown("<p>1 &lt; 2</p>3 < 4", "").markdown
+        });
+        assert!(markdown.contains("1 < 2"), "{markdown}");
+        assert!(markdown.contains("3 < 4"), "{markdown}");
+    }
+
+    #[test]
+    fn literal_markdown_syntax_in_note_text_stays_literal() {
+        let html = "<p>[clique](https://exemplo.invalid)</p>\
+            <p>&lt;div&gt;oculto&lt;/div&gt; e &lt;https://exemplo.invalid&gt;</p>\
+            <p># não é título</p>\
+            <p>&gt; não é citação</p>\
+            <p>*não* _ênfase_ ~~nem~~ `nem código` snake_case</p>\
+            <p>- não é lista</p>\
+            <p>2025. Não é lista</p>\
+            <p>&amp;copy; fica literal e A &amp; B também</p>\
+            <p>C:\\pasta</p>\
+            <p><b>negrito</b> e <code>[x](y) *a*</code></p>\
+            <p><a href=\"https://exemplo.invalid/a\">rótulo [1]</a></p>";
+        let md = html_to_markdown(html, "").markdown;
+        for expected in [
+            "\\[clique\\](https://exemplo.invalid)",
+            "\\<div>oculto\\</div> e \\<https://exemplo.invalid>",
+            "\\# não é título",
+            "\\> não é citação",
+            "\\*não\\* \\_ênfase\\_ \\~\\~nem\\~\\~ \\`nem código\\` snake_case",
+            "\\- não é lista",
+            "2025\\. Não é lista",
+            "\\&copy; fica literal e A & B também",
+            "C:\\\\pasta",
+            "**negrito** e `[x](y) *a*`",
+            "[rótulo \\[1\\]](https://exemplo.invalid/a)",
+        ] {
+            assert!(md.contains(expected), "missing {expected:?} in:\n{md}");
+        }
+    }
+
+    #[test]
+    fn a_credential_written_with_markdown_characters_is_still_flagged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let notes = vec![raw_note("cred-1", "Wifi", "", "<p>*senha*: Abc_12345</p>")];
+        let report = import_notes(&vault, &notes, ImportOptions::default()).expect("import");
+        assert_eq!(report.flagged_secrets, 1);
     }
 
     #[test]
@@ -1068,6 +1430,7 @@ mod tests {
             created_ms: 1_650_000_000_000,
             modified_ms: 1_680_000_000_000,
             locked: false,
+            unreadable: false,
         };
 
         import_notes(&vault, &[note], ImportOptions::default()).expect("import");
@@ -1169,6 +1532,278 @@ mod tests {
         assert!(!dir.path().join("Recently Deleted").exists());
         assert!(!dir.path().join("Apagadas Recentemente").exists());
         assert!(dir.path().join("Pessoal/Normal.md").exists());
+    }
+
+    fn synthetic_key() -> String {
+        format!("sk-{}", "aB3dE5gH7jK9mN1pQ2rS4tU6v")
+    }
+
+    fn secret_body() -> String {
+        format!("<p>Chave: <code>{}</code></p>", synthetic_key())
+    }
+
+    /// Every note file under `root` as its directory entries spell it, the way a snapshot walk
+    /// names it.
+    fn notes_on_disk(root: &Path) -> Vec<String> {
+        fn visit(root: &Path, prefix: &str, out: &mut Vec<String>) {
+            for entry in fs::read_dir(root.join(prefix)).expect("read dir") {
+                let entry = entry.expect("entry");
+                let name = entry.file_name().into_string().expect("utf-8 name");
+                if name.starts_with('.') {
+                    continue;
+                }
+                let rel = join_rel(prefix, &name);
+                let kind = entry.file_type().expect("file type");
+                if kind.is_dir() {
+                    visit(root, &rel, out);
+                } else if name.ends_with(".md") {
+                    out.push(rel);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        visit(root, "", &mut out);
+        out.sort();
+        out
+    }
+
+    /// Runs `work` on another thread and fails the test if it has not returned by `limit`, so a
+    /// hang reads as a failure instead of stalling the suite.
+    fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        receiver
+            .recv_timeout(limit)
+            .unwrap_or_else(|_| panic!("did not finish within {limit:?}: it hangs"))
+    }
+
+    #[test]
+    fn reimport_after_a_rename_keeps_the_old_copy_excluded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("ren-1", "Credenciais", "Trabalho", &secret_body());
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+
+        note.title = "Credenciais novas".to_owned();
+        note.modified_ms += 1_000;
+        import_notes(&vault, &[note], ImportOptions::default()).expect("second import");
+
+        assert!(dir.path().join("Trabalho/Credenciais.md").exists());
+        assert!(dir.path().join("Trabalho/Credenciais novas.md").exists());
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        assert!(
+            exclude.contains("Trabalho/Credenciais.md"),
+            "the old copy still holds the secret and must stay excluded"
+        );
+        assert!(exclude.contains("Trabalho/Credenciais novas.md"));
+    }
+
+    #[test]
+    fn a_failed_write_never_leaves_a_flagged_note_unexcluded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        // A file where the image folder goes: the image write fails once notes are going out.
+        fs::write(dir.path().join("i"), "não é pasta").expect("file");
+        let secret = raw_note("sec-1", "Chaves", "Trabalho", &secret_body());
+        let with_image = raw_note(
+            "img-1",
+            "Foto",
+            "",
+            &format!("<img src=\"data:image/png;base64,{}\">", encode_b64(b"PNG")),
+        );
+
+        let result = import_notes(&vault, &[secret, with_image], ImportOptions::default());
+        assert!(result.is_err(), "the file in the way fails the import");
+
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        for path in notes_on_disk(dir.path()) {
+            let text = fs::read_to_string(dir.path().join(&path)).expect("read");
+            if !scan_secrets(&text).is_empty() {
+                assert!(
+                    exclude.contains(&path),
+                    "{path} is on disk without its exclusion"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn exclusions_name_folders_as_the_vault_spells_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        fs::create_dir(dir.path().join("Trabalho")).expect("mkdir");
+        let notes = vec![raw_note("case-1", "Chaves", "trabalho", &secret_body())];
+
+        let report = import_notes(&vault, &notes, ImportOptions::default()).expect("import");
+        assert_eq!(report.flagged_secrets, 1);
+
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        let on_disk = notes_on_disk(dir.path());
+        assert_eq!(on_disk.len(), 1);
+        assert!(
+            exclude.contains(&on_disk[0]),
+            "{:?} must name {}",
+            exclude.paths().collect::<Vec<_>>(),
+            on_disk[0]
+        );
+    }
+
+    #[test]
+    fn reimport_keeps_local_edits_and_reports_a_conflict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("edit-1", "Diario", "", "<p>Original</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+        let path = dir.path().join("Diario.md");
+        fs::write(&path, "Editado no cofre\n").expect("local edit");
+
+        note.body_html = "<p>Mudou no Apple Notes</p>".to_owned();
+        note.modified_ms += 1_000;
+        let report = import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("second import");
+
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            "Editado no cofre\n",
+            "a local edit is never overwritten"
+        );
+        assert_eq!(report.updated, 0);
+        assert!(
+            report.summary().contains("conflitos=1"),
+            "{}",
+            report.summary()
+        );
+
+        // Still diverged on the next run: still a conflict, still not overwritten.
+        let again = import_notes(&vault, &[note], ImportOptions::default()).expect("third import");
+        assert!(
+            again.summary().contains("conflitos=1"),
+            "{}",
+            again.summary()
+        );
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            "Editado no cofre\n"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_body_is_skipped_and_never_erases_the_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let note = raw_note("body-1", "Lista", "", "<p>Texto importante</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+
+        // What the fetch script reports when one note's body cannot be read.
+        let payload = serde_json::json!([{
+            "id": "body-1",
+            "title": "Lista",
+            "folder": "",
+            "body_html": "",
+            "created_ms": note.created_ms,
+            "modified_ms": note.modified_ms + 1_000,
+            "locked": false,
+            "unreadable": true
+        }]);
+        let unreadable: Vec<RawAppleNote> = serde_json::from_value(payload).expect("payload");
+        let report =
+            import_notes(&vault, &unreadable, ImportOptions::default()).expect("second import");
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Lista.md")).expect("read"),
+            "Texto importante\n"
+        );
+        assert!(
+            report.summary().contains("ilegíveis=1"),
+            "{}",
+            report.summary()
+        );
+    }
+
+    #[test]
+    fn a_file_in_place_of_a_folder_fails_the_import_instead_of_hanging() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("Trabalho"), "não é pasta").expect("file");
+        let root = dir.path().to_path_buf();
+        let result = within(Duration::from_secs(10), move || {
+            let vault = Vault::open(&root).expect("open vault");
+            let notes = vec![raw_note(
+                "dir-1",
+                "TITULO_PRIVADO_ABC",
+                "Trabalho",
+                "<p>x</p>",
+            )];
+            import_notes(&vault, &notes, ImportOptions::default()).map_err(|e| e.to_string())
+        });
+        let error = result.expect_err("a file where the folder goes fails the import");
+        assert!(!error.contains("TITULO_PRIVADO_ABC"), "{error}");
+    }
+
+    #[test]
+    fn import_errors_never_name_the_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let title = "TITULO_CONFIDENCIAL_XYZ";
+        let mut note = raw_note("err-1", title, "Pessoal", "<p>a</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+        let target = dir.path().join(format!("Pessoal/{title}.md"));
+        fs::remove_file(&target).expect("remove");
+        fs::create_dir(&target).expect("mkdir");
+        note.body_html = "<p>b</p>".to_owned();
+        note.modified_ms += 1_000;
+
+        let error = import_notes(&vault, &[note], ImportOptions::default())
+            .expect_err("a folder in the note's place fails");
+        let display = error.to_string();
+        let debug = format!("{error:?}");
+        for text in [&display, &debug] {
+            assert!(!text.contains(title), "{text}");
+        }
+    }
+
+    #[test]
+    fn imported_notes_keep_their_apple_notes_creation_date() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("born-1", "Antiga", "Arquivo", "<p>De 2022</p>");
+        note.created_ms = 1_650_000_000_000;
+        import_notes(&vault, &[note], ImportOptions::default()).expect("import");
+
+        let expected = UNIX_EPOCH + Duration::from_millis(1_650_000_000_000);
+        let index = crate::Index::build(&vault).expect("index");
+        let found = index.note("Arquivo/Antiga.md").expect("indexed");
+        assert_eq!(found.created, Some(expected));
+
+        let mut index = index;
+        index.refresh(&vault, "Arquivo/Antiga.md").expect("refresh");
+        let found = index.note("Arquivo/Antiga.md").expect("still indexed");
+        assert_eq!(found.created, Some(expected));
     }
 
     #[test]

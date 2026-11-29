@@ -151,6 +151,7 @@ impl Vault {
         let mut notes = Vec::new();
         let mut skipped = Vec::new();
         let mut folders = vec![String::new()];
+        let imported_created = crate::import::created_by_path(&self.root);
         while let Some(folder) = folders.pop() {
             let entries = match fs::read_dir(self.root.join(&folder)) {
                 Ok(entries) => entries,
@@ -197,7 +198,10 @@ impl Vault {
                         entry
                             .metadata()
                             .map_err(|error| SkipReason::Unreadable(error.to_string()))
-                            .and_then(|found| self.load(&path, &folder, name, &found))
+                            .and_then(|found| {
+                                let created = imported_created.get(&path).copied();
+                                self.load(&path, &folder, name, &found, created)
+                            })
                     };
                     match loaded {
                         Ok(note) => notes.push(note),
@@ -244,7 +248,8 @@ impl Vault {
             return Ok(None);
         };
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        self.load(path, folder, name, &found)
+        let created = crate::import::created_by_path(&self.root).remove(path);
+        self.load(path, folder, name, &found, created)
             .map(Some)
             .map_err(|reason| VaultError::Refused {
                 path: path.to_owned(),
@@ -258,6 +263,8 @@ impl Vault {
         folder: &str,
         name: &str,
         found: &fs::Metadata,
+        // An imported note was born in Apple Notes; its file is only as old as the import.
+        imported_created: Option<SystemTime>,
     ) -> Result<(Note, String), SkipReason> {
         if found.len() > NOTE_READ_LIMIT {
             return Err(SkipReason::TooLarge);
@@ -281,7 +288,7 @@ impl Vault {
             title: title.to_owned(),
             folder: folder.to_owned(),
             modified,
-            created: found.created().ok(),
+            created: imported_created.or_else(|| found.created().ok()),
             size,
         };
         Ok((note, text))

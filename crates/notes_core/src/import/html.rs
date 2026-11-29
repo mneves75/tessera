@@ -46,6 +46,7 @@ pub fn html_to_markdown(html: &str, folder: &str) -> ConvertedNote {
         images: BTreeMap::new(),
         list_depth: 0,
         in_pre: false,
+        in_code: false,
     };
 
     let raw = render_children(&root, &mut ctx, 0);
@@ -143,7 +144,11 @@ fn tokenize(input: &str) -> Vec<Token> {
             }
         }
 
-        let next_lt = input[i..].find('<').map_or(input.len(), |off| i + off);
+        // A `<` that opens no tag is literal text: the next tag is looked for past it.
+        let from = if bytes[i] == b'<' { i + 1 } else { i };
+        let next_lt = input[from..]
+            .find('<')
+            .map_or(input.len(), |off| from + off);
         let text = decode_entities(&input[i..next_lt]);
         if !text.is_empty() {
             tokens.push(Token::Text(text));
@@ -399,6 +404,7 @@ struct RenderCtx {
     images: BTreeMap<String, ExtractedImage>,
     list_depth: usize,
     in_pre: bool,
+    in_code: bool,
 }
 
 fn render_children(nodes: &[Node], ctx: &mut RenderCtx, depth: usize) -> String {
@@ -417,8 +423,10 @@ fn render_node(node: &Node, ctx: &mut RenderCtx, depth: usize) -> String {
         Node::Text(text) => {
             if ctx.in_pre {
                 text.clone()
-            } else {
+            } else if ctx.in_code {
                 collapse_inline_ws(text)
+            } else {
+                escape_text(&collapse_inline_ws(text))
             }
         }
         Node::Element {
@@ -470,7 +478,10 @@ fn render_element(
         }
         "span" if !ctx.in_pre => render_span(attrs, children, ctx, depth),
         "code" | "tt" if !ctx.in_pre => {
+            let was_in_code = ctx.in_code;
+            ctx.in_code = true;
             let inner = render_children(children, ctx, depth + 1);
+            ctx.in_code = was_in_code;
             format_inline_code(&inner)
         }
         "pre" => render_pre(attrs, children, ctx, depth),
@@ -764,10 +775,14 @@ fn render_link(
     if href.is_empty() || is_unsafe_uri(href) {
         return label;
     }
-    let display = if label.is_empty() { href } else { &label };
-    let escaped_label = display.replace('[', "\\[").replace(']', "\\]");
+    // The label is rendered text, already escaped; a bare href is not.
+    let display = if label.is_empty() {
+        href.replace('[', "\\[").replace(']', "\\]")
+    } else {
+        label
+    };
     let safe_href = href.replace(' ', "%20").replace(')', "%29");
-    format!("[{escaped_label}]({safe_href})")
+    format!("[{display}]({safe_href})")
 }
 
 fn is_unsafe_uri(uri: &str) -> bool {
@@ -1030,6 +1045,68 @@ fn max_backtick_run(text: &str) -> usize {
         }
     }
     max_run
+}
+
+/// Note text as Markdown that reads back as the same text. Characters that open inline markup
+/// (code, emphasis, strikethrough, links, raw HTML, entity references, escapes) are escaped
+/// wherever they would act; those that open a block (headings, quotes, lists, setext underlines)
+/// only at the start of the text, where a line may begin.
+fn escape_text(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let start = chars.iter().position(|c| !c.is_whitespace());
+    let mut out = String::with_capacity(text.len() + 8);
+    for (at, &c) in chars.iter().enumerate() {
+        let prev = at.checked_sub(1).map(|before| chars[before]);
+        let next = chars.get(at + 1).copied();
+        let escape = match c {
+            '\\' | '`' | '*' | '[' | ']' | '~' => true,
+            '_' => {
+                !(prev.is_some_and(char::is_alphanumeric)
+                    && next.is_some_and(char::is_alphanumeric))
+            }
+            '<' => next.is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?')),
+            '&' => opens_entity(&chars[at + 1..]),
+            '#' | '>' | '-' | '+' | '=' => Some(at) == start,
+            '.' | ')' => start.is_some_and(|first| {
+                first < at
+                    && at - first <= 9
+                    && chars[first..at].iter().all(char::is_ascii_digit)
+                    && next.is_none_or(char::is_whitespace)
+            }),
+            _ => false,
+        };
+        if escape {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether the text after a `&` reads as an entity reference: `#`, then letters or digits, then `;`.
+fn opens_entity(rest: &[char]) -> bool {
+    let body = rest.strip_prefix(&['#']).unwrap_or(rest);
+    let name = body
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .count();
+    name > 0 && body.get(name) == Some(&';')
+}
+
+/// `markdown` with its backslash escapes undone: the text a reader sees, for the secret scan.
+pub(crate) fn unescape(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut chars = markdown.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek() {
+            Some(&escaped) if c == '\\' && escaped.is_ascii_punctuation() => {
+                out.push(escaped);
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn collapse_inline_ws(text: &str) -> String {

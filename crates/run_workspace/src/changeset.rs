@@ -8,8 +8,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use safe_save::{Folder, SaveError, within};
+use sha2::{Digest, Sha256};
 
-use crate::exclude::TRASH;
+use crate::dir::{Dir, Kind};
+use crate::exclude::is_trash;
 use crate::snapshot::make_parent;
 use crate::{Error, RelPath, RunWorkspace, hash, io_error};
 
@@ -60,6 +62,10 @@ pub(crate) enum Race {
     Restore,
     /// A snapshot file being rewritten, between removing the old entry and writing the new one.
     Rewrite,
+    /// A vault file the walk found, before the snapshot copies it.
+    Copy,
+    /// A vault file Desfazer puts back, after its check and before it is written.
+    Undo,
 }
 
 #[cfg(test)]
@@ -71,7 +77,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn race(point: Race, path: &Path) {
+pub(crate) fn race(point: Race, path: &Path) {
     #[cfg(test)]
     RACE.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -85,8 +91,84 @@ fn race(point: Race, path: &Path) {
 /// A regular file the walk found: the folder descriptor it was listed from and its name there.
 struct Found {
     path: RelPath,
-    folder: Arc<Folder>,
+    folder: Arc<Dir>,
     name: OsString,
+}
+
+/// What reading a snapshot file for the changeset gave.
+#[derive(Debug)]
+pub(crate) enum Scanned {
+    /// Its hash is the baseline's.
+    Unchanged,
+    /// Changed, and no larger than what could be kept.
+    Bytes(Vec<u8>),
+    /// Changed, and larger.
+    Over,
+    /// A link, or not a regular file, now: not a note, as the walk treats it.
+    Skipped,
+}
+
+/// Reads `name` in `folder` once, through the folder's descriptor, as [`digest`] reads it.
+fn scan(
+    folder: &Dir,
+    name: &OsStr,
+    path: &Path,
+    keep: u64,
+    old: u64,
+    expected: Option<&str>,
+) -> Result<Scanned, Error> {
+    let Some((file, found)) = folder.file(name).map_err(io_error(path))? else {
+        return Ok(Scanned::Skipped);
+    };
+    let capacity = usize::try_from(found.len().min(keep)).unwrap_or(0);
+    digest(file, capacity, keep, old, expected).map_err(io_error(path))
+}
+
+/// Hashes `source` as a stream, holding at most `keep` bytes of it, against `expected`, the hash
+/// of an `old`-byte baseline file (`None`: a new file). The read stops once the outcome is known.
+pub(crate) fn digest(
+    mut source: impl io::Read,
+    capacity: usize,
+    keep: u64,
+    old: u64,
+    expected: Option<&str>,
+) -> io::Result<Scanned> {
+    // Past `limit` the file can neither match the baseline (longer than it) nor be kept: a file
+    // still growing as it is read is cut off here too.
+    let limit = match expected {
+        Some(_) => keep.max(old),
+        None => keep,
+    };
+    let mut hasher = Sha256::new();
+    let mut kept = Vec::with_capacity(capacity);
+    let (mut total, mut chunk) = (0u64, vec![0u8; 64 * 1024]);
+    loop {
+        let read = match source.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        total += read as u64;
+        if total > limit {
+            return Ok(Scanned::Over);
+        }
+        if total <= keep {
+            kept.extend_from_slice(&chunk[..read]);
+        } else if !kept.is_empty() {
+            kept = Vec::new();
+        }
+        if expected.is_some() {
+            hasher.update(&chunk[..read]);
+        }
+    }
+    if expected.is_some_and(|expected| hex::encode(hasher.finalize()) == expected) {
+        Ok(Scanned::Unchanged)
+    } else if total > keep {
+        Ok(Scanned::Over)
+    } else {
+        Ok(Scanned::Bytes(kept))
+    }
 }
 
 /// What reading a snapshot file through its folder's descriptor gave.
@@ -143,12 +225,19 @@ impl RunWorkspace {
 
     /// The snapshot's files against the baseline hashes. Links, hidden entries and `Trash/` in
     /// the snapshot are not changes; a file whose name a [`RelPath`] refuses is an error. Every
-    /// file is read once, through the descriptor of the folder it was listed from, never past
-    /// what the byte cap still allows.
+    /// file is read once, through the descriptor of the folder it was listed from, and no more of
+    /// it is held than the byte cap still allows.
     pub fn changeset(&self) -> Result<Changeset, Error> {
         let mut found = Vec::new();
         let mut invalid = Vec::new();
-        walk(&self.open_snapshot()?, "", &mut found, &mut invalid)?;
+        let run = Dir::open(&self.dir).map_err(io_error(&self.dir))?;
+        let snapshot = run
+            .folder(OsStr::new("snapshot"))
+            .map_err(io_error(&self.snapshot_dir()))?
+            .ok_or_else(|| SaveError::ThroughLink {
+                path: self.snapshot_dir(),
+            })?;
+        walk(&Arc::new(snapshot), "", &mut found, &mut invalid)?;
         if let Some(shown) = invalid.into_iter().min() {
             let reason = RelPath::new(&shown)
                 .err()
@@ -163,44 +252,52 @@ impl RunWorkspace {
         let mut pending: Vec<(RelPath, ChangeKind, Option<Vec<u8>>)> = Vec::new();
         let (mut bytes, mut over) = (0u64, false);
         for file in found {
-            race(Race::Read, &self.snapshot_dir().join(file.path.as_str()));
+            let path = self.snapshot_dir().join(file.path.as_str());
+            race(Race::Read, &path);
             let expected = self.manifest.baseline.get(&file.path);
             let old = match expected {
                 Some(_) => self.baseline_len(&file.path)?,
                 None => 0,
             };
             let remaining = MAX_CHANGED_BYTES.saturating_sub(bytes);
-            // Over the cap, a baseline file is still read to learn whether it changed.
-            let limit = match (expected, over) {
+            // Over the cap, a baseline file is still hashed to learn whether it changed.
+            let keep = match (expected, over) {
                 (None, true) => {
                     current.insert(file.path.clone());
                     pending.push((file.path, ChangeKind::Added, None));
                     continue;
                 }
                 (None, false) => remaining,
-                (Some(_), true) => old,
-                (Some(_), false) => old.max(remaining.saturating_sub(old)),
+                (Some(_), true) => 0,
+                (Some(_), false) => remaining.saturating_sub(old),
             };
             let kind = if expected.is_some() {
                 ChangeKind::Modified
             } else {
                 ChangeKind::Added
             };
-            match read_at_most(&file.folder, &file.name, limit)? {
-                Read::Skipped => continue,
-                Read::Over => {
+            match scan(
+                &file.folder,
+                &file.name,
+                &path,
+                keep,
+                old,
+                expected.map(String::as_str),
+            )? {
+                Scanned::Skipped => continue,
+                Scanned::Unchanged => {
+                    current.insert(file.path);
+                }
+                Scanned::Over => {
                     if !over {
-                        bytes += old + limit + 1;
+                        bytes += old + keep + 1;
                         over = true;
                     }
                     current.insert(file.path.clone());
                     pending.push((file.path, kind, None));
                 }
-                Read::Bytes(new) => {
+                Scanned::Bytes(new) => {
                     current.insert(file.path.clone());
-                    if expected.is_some_and(|expected| hash(&new) == *expected) {
-                        continue;
-                    }
                     if !over {
                         bytes += old + new.len() as u64;
                         over = bytes > MAX_CHANGED_BYTES;
@@ -391,17 +488,21 @@ impl RunWorkspace {
     }
 }
 
-/// Lists the regular-file candidates under `folder` through descriptors: links, hidden entries,
-/// the root `Trash` and folders reached through a link are left out; a name a [`RelPath`]
-/// refuses goes to `invalid`.
+/// Lists the regular-file candidates under `folder` through descriptors: links, special files,
+/// hidden entries, the root `Trash` and folders swapped for a link are left out; a name a
+/// [`RelPath`] refuses goes to `invalid`.
 fn walk(
-    folder: &Arc<Folder>,
+    folder: &Arc<Dir>,
     prefix: &str,
     found: &mut Vec<Found>,
     invalid: &mut Vec<String>,
 ) -> Result<(), Error> {
-    for entry in folder.entries_no_follow()? {
-        if entry.link {
+    let entries = folder.entries().map_err(|source| Error::Io {
+        path: prefix.into(),
+        source,
+    })?;
+    for entry in entries {
+        if entry.kind == Kind::Other {
             continue;
         }
         let shown = |name: &str| {
@@ -415,14 +516,18 @@ fn walk(
             invalid.push(shown(&entry.name.to_string_lossy()));
             continue;
         };
-        if name.starts_with('.') || (prefix.is_empty() && name == TRASH) {
+        if name.starts_with('.') || (prefix.is_empty() && is_trash(name)) {
             continue;
         }
         let relative = shown(name);
-        if entry.folder.is_some() {
+        if entry.kind == Kind::Folder {
             // `None`: swapped for a link since the listing, left out unfollowed.
-            if let Some(sub) = folder.real_sub_folder(&entry.name)? {
-                walk(&sub, &relative, found, invalid)?;
+            let sub = folder.folder(&entry.name).map_err(|source| Error::Io {
+                path: relative.clone().into(),
+                source,
+            })?;
+            if let Some(sub) = sub {
+                walk(&Arc::new(sub), &relative, found, invalid)?;
             }
             continue;
         }

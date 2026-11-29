@@ -1,13 +1,27 @@
 //! Relative paths a run may name, and the set of paths a snapshot leaves out.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::{Error, io_error};
+
 /// The vault folder deleted notes move into. Nothing under it enters a snapshot or is written.
 pub(crate) const TRASH: &str = "Trash";
+
+/// Whether a root entry named `name` may be the Trash: a volume that ignores case or Unicode
+/// normalization opens `trash/` as `Trash/`, so every spelling that folds to it is reserved.
+pub(crate) fn is_trash(name: &str) -> bool {
+    name.nfc()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .eq("trash".chars())
+}
 
 /// Why a relative path was refused.
 #[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
@@ -60,7 +74,7 @@ impl RelPath {
                 "" | "." => return Err(PathError::EmptyComponent),
                 ".." => return Err(PathError::Parent),
                 hidden if hidden.starts_with('.') => return Err(PathError::Hidden),
-                TRASH if index == 0 => return Err(PathError::Trash),
+                trash if index == 0 && is_trash(trash) => return Err(PathError::Trash),
                 _ => {}
             }
         }
@@ -138,8 +152,48 @@ impl ExcludeSet {
         ExcludeSet(paths.into_iter().collect())
     }
 
+    /// Whether `path` is an excluded path, or lies under one, as spelled.
     pub fn contains(&self, path: &RelPath) -> bool {
         self.0.iter().any(|excluded| path.is_within(excluded))
+    }
+
+    /// The entries the excluded paths name under `root`, by device and inode. A volume that
+    /// ignores case or Unicode normalization opens one entry under several spellings, and a walk
+    /// reports the entry's own: matching by entry keeps "trabalho/a.md" excluding
+    /// "Trabalho/a.md" there. A path naming nothing adds nothing.
+    pub(crate) fn entries_in(&self, root: &Path) -> Result<HashSet<NodeId>, Error> {
+        let mut entries = HashSet::new();
+        for excluded in &self.0 {
+            let path = root.join(excluded.as_str());
+            match path.symlink_metadata() {
+                Ok(found) => {
+                    entries.insert(NodeId::of(&found));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(io_error(&path)(error)),
+            }
+        }
+        Ok(entries)
+    }
+}
+
+/// A file system entry's device and inode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct NodeId {
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+}
+
+impl NodeId {
+    pub(crate) fn of(found: &std::fs::Metadata) -> NodeId {
+        NodeId {
+            device: found.dev(),
+            inode: found.ino(),
+        }
     }
 }
 
@@ -195,6 +249,14 @@ mod tests {
     fn trash_is_only_refused_at_the_root() {
         assert!(RelPath::new("pasta/Trash/a.md").is_ok());
         assert!(RelPath::new("Trashy.md").is_ok());
+    }
+
+    #[test]
+    fn every_spelling_a_volume_may_fold_to_trash_is_refused() {
+        // U+017F (long s) folds to "s" under Unicode case folding.
+        for path in ["trash/a.md", "TRASH", "tRaSh/x/y.md", "Tra\u{17F}h/a.md"] {
+            assert_eq!(RelPath::new(path), Err(PathError::Trash), "{path:?}");
+        }
     }
 
     #[test]
