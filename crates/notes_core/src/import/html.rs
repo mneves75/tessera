@@ -78,6 +78,7 @@ fn tokenize(input: &str) -> Vec<Token> {
 fn tokenize_counting(input: &str, steps: &mut usize) -> Vec<Token> {
     let mut tokens = Vec::new();
     let bytes = input.as_bytes();
+    let mut seen = vec![0u8; bytes.len()];
     let mut i = 0;
     let mut skip_until: Option<&'static str> = None;
 
@@ -102,7 +103,7 @@ fn tokenize_counting(input: &str, steps: &mut usize) -> Vec<Token> {
                 continue;
             }
             if input[i..].starts_with("<!") || input[i..].starts_with("<?") {
-                if let Some(end) = find_tag_end(bytes, i + 2, steps) {
+                if let Some(end) = find_tag_end(bytes, i + 2, &mut seen, steps) {
                     i = end + 1;
                 } else {
                     break;
@@ -110,7 +111,7 @@ fn tokenize_counting(input: &str, steps: &mut usize) -> Vec<Token> {
                 continue;
             }
 
-            if let Some(tag_end) = find_tag_end(bytes, i + 1, steps) {
+            if let Some(tag_end) = find_tag_end(bytes, i + 1, &mut seen, steps) {
                 let raw_tag = input[i + 1..tag_end].trim();
                 i = tag_end + 1;
                 if let Some(rest) = raw_tag.strip_prefix('/') {
@@ -185,9 +186,25 @@ fn find_end_tag(input: &str, start: usize, end_tag: &str) -> Option<usize> {
     None
 }
 
-fn find_tag_end(bytes: &[u8], mut i: usize, steps: &mut usize) -> Option<usize> {
+/// The `>` that closes the tag opened before `i`, outside quoted values.
+///
+/// `seen` holds, for each byte, the quote states a scan of this input already met it in. Once a
+/// scan finds its `>`, the tokenizer goes on past it, so no later scan reaches what that one
+/// looked at: a byte met again in the same state lies on a scan that failed, and the rest of
+/// this one is the same scan, so it fails too. Each byte is looked at once per state, at most
+/// three times in all, and malformed input stays linear.
+fn find_tag_end(bytes: &[u8], mut i: usize, seen: &mut [u8], steps: &mut usize) -> Option<usize> {
     let mut quote: Option<u8> = None;
     while i < bytes.len() {
+        let state = match quote {
+            None => 1,
+            Some(b'"') => 2,
+            Some(_) => 4,
+        };
+        if seen[i] & state != 0 {
+            return None;
+        }
+        seen[i] |= state;
         *steps += 1;
         match (quote, bytes[i]) {
             (Some(q), b) if q == b => quote = None,
@@ -1054,7 +1071,7 @@ fn max_backtick_run(text: &str) -> usize {
 }
 
 /// Note text as Markdown that reads back as the same text. Characters that open inline markup
-/// (code, emphasis, strikethrough, links, raw HTML, entity references, escapes) are escaped
+/// (code, emphasis, strikethrough, links, raw HTML, entity references, math, escapes) are escaped
 /// wherever they would act; those that open a block (headings, quotes, lists, setext underlines)
 /// only at the start of the text, where a line may begin.
 fn escape_text(text: &str) -> String {
@@ -1065,7 +1082,7 @@ fn escape_text(text: &str) -> String {
         let prev = at.checked_sub(1).map(|before| chars[before]);
         let next = chars.get(at + 1).copied();
         let escape = match c {
-            '\\' | '`' | '*' | '[' | ']' | '~' => true,
+            '\\' | '`' | '*' | '[' | ']' | '~' | '$' => true,
             '_' => {
                 !(prev.is_some_and(char::is_alphanumeric)
                     && next.is_some_and(char::is_alphanumeric))
