@@ -102,6 +102,36 @@ fn every_path_in_a_tool_calls_input_must_be_inside_too() {
 }
 
 #[test]
+fn input_prose_with_a_path_in_it_or_a_control_character_is_judged() {
+    let tmp = tempfile::tempdir().expect("fixture");
+    let snap = tmp.path().join("snap");
+    fs::create_dir_all(snap.join("Pasta X")).expect("fixture");
+    fs::write(snap.join("a.md"), "").expect("fixture");
+    symlink(tmp.path(), snap.join("Pasta X/atalho")).expect("fixture");
+    let here = [snap.join("a.md")];
+    use serde_json::json;
+    for input in [
+        json!({"path": "Pasta X/../../fora.md"}),
+        json!({"path": "a b/../../x"}),
+        json!({"path": "nota .. /../../x"}),
+        json!({"path": "Pasta X/atalho/segredo"}),
+        json!({"path": "a.md\u{0}"}),
+        json!({"path": "\u{1b}[0m/etc/hosts"}),
+        json!({"path": "\u{7f}"}),
+    ] {
+        assert!(!targets_inside(&snap, &here, Some(&input)), "{input}");
+    }
+    // Prose with neither `/` nor `..` is skipped; a path-like one is judged and may be inside.
+    for input in [
+        json!({"path": "a.md", "new_string": "linha um\nlinha dois\tfim\r\n"}),
+        json!({"path": "a.md", "new_string": "veja https://exemplo.test\nmais"}),
+        json!({"path": "Pasta X/nova nota.md"}),
+    ] {
+        assert!(targets_inside(&snap, &here, Some(&input)), "{input}");
+    }
+}
+
+#[test]
 fn inside_means_every_named_path_resolves_into_the_snapshot() {
     let tmp = tempfile::tempdir().expect("fixture");
     let snap = tmp.path().join("snap");

@@ -92,15 +92,25 @@ pub const MAX_INPUT_PATHS: usize = 256;
 const MAX_INPUT_PATH_LEN: usize = 1024;
 
 /// Adds to `paths` every string in `input` (values and object keys) that may name a path: an
-/// absolute or `~` one, or any single token without whitespace, which the agent would take
-/// from the snapshot. Prose is not a path. `false` when one cannot be judged.
+/// absolute or `~` one, one with a `/` or a `..` part (spaces or not), or any single token,
+/// which the agent would take from the snapshot. Only prose with neither `/` nor `..` is not
+/// a path. `false` when one cannot be judged: a control character other than tab, newline or
+/// carriage return (which count as spaces), a `~` path, an overlong one, too many.
 fn input_paths(input: &serde_json::Value, paths: &mut Vec<PathBuf>) -> bool {
     let mut add = |text: &str| {
-        if text.chars().any(char::is_control) {
-            return true;
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return false;
         }
         let rooted = text.starts_with('/') || text.starts_with('~');
-        if !rooted && (text.is_empty() || text.chars().any(char::is_whitespace)) {
+        let path_like = rooted
+            || text.contains('/')
+            || Path::new(text)
+                .components()
+                .any(|part| part == Component::ParentDir);
+        if !path_like && (text.is_empty() || text.chars().any(char::is_whitespace)) {
             return true;
         }
         if text.starts_with('~') || text.len() > MAX_INPUT_PATH_LEN || paths.len() > MAX_INPUT_PATHS
