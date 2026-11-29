@@ -437,6 +437,54 @@ fn prepare_keeps_only_the_login_and_transcripts() {
 }
 
 #[test]
+fn prepare_strips_hooks_settings_and_links_from_kept_transcripts() {
+    for agent in [AgentId::Codex, AgentId::Pi] {
+        let f = fixture(agent, false);
+        let sessions = f.spec.config_dir.join("sessions");
+        let outside = f.root.join("outside.json");
+        write(&outside);
+        for name in [
+            "2026/11/29/rollout.jsonl",
+            "settings.json",
+            "2026/Settings.Local.JSON",
+            "2026/hooks/pre.sh",
+            "2026/11/AGENTS.md",
+            "plugins/p/index.js",
+            "2026/11/29/config.toml",
+            "mcp.json",
+        ] {
+            write(&sessions.join(name));
+        }
+        symlink(&outside, sessions.join("2026/11/linked.jsonl")).expect("symlink");
+        drop(f._lock);
+        let _lock = f.agent_home.prepare().expect("prepare");
+        let mut left = Vec::new();
+        let mut folders = vec![sessions.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).expect("list") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() && !path.is_symlink() {
+                    folders.push(path.clone());
+                }
+                left.push(
+                    path.strip_prefix(&sessions)
+                        .expect("below")
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
+        left.sort();
+        assert_eq!(
+            left,
+            ["2026", "2026/11", "2026/11/29", "2026/11/29/rollout.jsonl"],
+            "{agent:?}"
+        );
+        assert!(outside.is_file(), "a link's target is never touched");
+    }
+}
+
+#[test]
 fn prepare_wipes_claude_memory_and_shell_snapshots() {
     let f = fixture(AgentId::Claude, false);
     let cfg = &f.spec.config_dir;
