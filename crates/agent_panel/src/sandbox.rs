@@ -545,6 +545,33 @@ fn literal(path: &Path) -> String {
     format!("(literal {})", lit(path))
 }
 
+/// What a run may read and run of Node: all of `node_dir` when that is Node's own prefix
+/// (nvm, a Cellar keg, Volta), but only the executable when `node_dir` is a shared root or its
+/// `bin` (`/usr/local` holds every Intel Homebrew formula; the home, the user's files).
+fn node_grant(spec: &SandboxSpec) -> String {
+    const SHARED: [&str; 8] = [
+        "/",
+        "/usr",
+        "/usr/local",
+        "/opt",
+        "/opt/homebrew",
+        "/opt/local",
+        "/Users",
+        "/home",
+    ];
+    let dir = &spec.node_dir;
+    let prefix = if dir.ends_with("bin") {
+        dir.parent().unwrap_or(dir)
+    } else {
+        dir
+    };
+    if prefix == spec.home || SHARED.iter().any(|root| prefix == Path::new(root)) {
+        literal(&prefix.join("bin/node"))
+    } else {
+        subpath(dir)
+    }
+}
+
 fn regex_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -636,7 +663,7 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
     p += &format!(
         "(allow process-exec (subpath \"/System\") (subpath \"/usr/bin\") (subpath \"/usr/sbin\") (subpath \"/usr/libexec\") (subpath \"/bin\") (subpath \"/sbin\") {} {})\n",
         subpath(&spec.agent_dir),
-        subpath(&spec.node_dir)
+        node_grant(spec)
     );
     // Node stats every folder on its module search path and fails on EPERM; metadata
     // shows that a path exists and its size and times, never a listing or contents.
@@ -644,7 +671,7 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
     p += &format!(
         "(allow file-read*\n  {MAC_SYSTEM_READS}\n  {} {} {} {} {})\n",
         subpath(&spec.agent_dir),
-        subpath(&spec.node_dir),
+        node_grant(spec),
         subpath(&spec.snapshot),
         subpath(cfg),
         subpath(&spec.run_tmp),
