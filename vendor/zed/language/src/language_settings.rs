@@ -4,7 +4,10 @@ use crate::{
     Buffer, BufferSnapshot, File, Language, LanguageName, LanguageServerName, ModelineSettings,
 };
 use collections::{FxHashMap, HashMap, HashSet};
-use ec4rs::Properties as EditorconfigProperties;
+use ec4rs::{
+    Properties as EditorconfigProperties,
+    property::{IndentSize, IndentStyle, TabWidth},
+};
 use globset::{Glob, GlobMatcher, GlobSet, GlobSetBuilder};
 use gpui::{App, Modifiers, SharedString};
 use itertools::Itertools;
@@ -768,8 +771,24 @@ fn merge_with_modeline(settings: &mut LanguageSettings, modeline: &ModelineSetti
         .merge_from_option(modeline.ensure_final_newline.as_ref());
 }
 
-fn merge_with_editorconfig(_settings: &mut LanguageSettings, _cfg: &EditorconfigProperties) {
-    // Tessera: Notepad++ reads no .editorconfig, so .editorconfig overrides apply nothing here.
+// Tessera (audit 0.6.0, ticket 04): Notepad++ reads no `.editorconfig`, so nothing from one
+// touches the bytes a save writes (final newline, trailing whitespace, line endings) or the edge
+// column. Only the indentation Tessera's opt-in `honorEditorConfigIndent` feeds in stays, with the
+// width clamped to Tessera's 1..=256 tab-width range.
+fn merge_with_editorconfig(settings: &mut LanguageSettings, cfg: &EditorconfigProperties) {
+    let width = |u: usize| NonZeroU32::new(u.min(256) as u32);
+    let tab_size = cfg.get::<IndentSize>().ok().and_then(|v| match v {
+        IndentSize::Value(u) => width(u),
+        IndentSize::UseTabWidth => cfg.get::<TabWidth>().ok().and_then(|w| match w {
+            TabWidth::Value(u) => width(u),
+        }),
+    });
+    let hard_tabs = cfg
+        .get::<IndentStyle>()
+        .map(|v| v.eq(&IndentStyle::Tabs))
+        .ok();
+    settings.tab_size.merge_from_option(tab_size.as_ref());
+    settings.hard_tabs.merge_from_option(hard_tabs.as_ref());
 }
 
 impl settings::Settings for AllLanguageSettings {

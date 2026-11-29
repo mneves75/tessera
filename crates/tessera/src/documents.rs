@@ -5629,8 +5629,9 @@ mod tests {
         }
     }
 
-    /// v2-16 Case B: an `.editorconfig` with `insert_final_newline = true` in a visible worktree
-    /// does not add a trailing newline on save.
+    /// v2-16 Case B: an `.editorconfig` in a visible worktree changes no saved byte (no final
+    /// newline, no trimming); only its indentation applies, as `honorEditorConfigIndent` needs,
+    /// with the width clamped to 256 (audit 0.6.0 ticket 04).
     #[gpui::test]
     async fn editorconfig_does_not_add_final_newline_on_save(cx: &mut TestAppContext) {
         let (_app_state, window, project) = window(cx).await;
@@ -5641,11 +5642,12 @@ mod tests {
         let root = dir.path().canonicalize().expect("canonical");
         std::fs::write(
             root.join(".editorconfig"),
-            b"[*]\ninsert_final_newline = true\n",
+            b"[*]\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\
+              indent_size = 100000\n",
         )
         .expect("write .editorconfig");
         let file = root.join("a.txt");
-        std::fs::write(&file, b"abc").expect("write a.txt");
+        std::fs::write(&file, b"abc  ").expect("write a.txt");
 
         project
             .update(cx, |project, cx| {
@@ -5686,7 +5688,9 @@ mod tests {
         edit(&buffer, 0, "X", cx);
         cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
         run_until(cx, |cx| !buffer.read_with(cx, |b, _| b.is_dirty()));
-        assert_eq!(std::fs::read(&file).expect("read"), b"Xabc");
+        assert_eq!(std::fs::read(&file).expect("read"), b"Xabc  ");
+        let tab_size = buffer.read_with(cx, |b, cx| b.snapshot().settings_at(0, cx).tab_size.get());
+        assert_eq!(tab_size, 256, ".editorconfig indentation applies, clamped");
     }
 
     /// ENC-EX-7: bytes Rust text cannot hold, or a decode that would not write them back, open

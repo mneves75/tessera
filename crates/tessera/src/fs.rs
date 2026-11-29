@@ -53,7 +53,7 @@ fn in_save_stage(path: &Path) -> bool {
 
 /// Zed's `LocalWorktree::load_file` limit (`worktree.rs:1715-1728`).
 const FILE_SIZE_MAX: u64 = 6 * 1024 * 1024 * 1024;
-/// Maximum bytes `Fs::load` reads (config, `.gitignore`, `.editorconfig`, local settings).
+/// Most bytes `Fs::load` reads: the bound on Notepad++'s own format files.
 const LOAD_SIZE_MAX: u64 = npp_core::formats::MAX_FILE_BYTES as u64;
 /// Largest file that does not require Notepad++'s 2 GB confirmation (`Buffer.cpp:2044-2049`).
 pub(crate) const HUGE_UNAPPROVED_LIMIT: u64 = i32::MAX as u64 - (1 << 20);
@@ -63,32 +63,13 @@ const BACKUP_READ_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 /// Reads `path` (at most `limit` bytes) and binds it to the very file read, which the bytes come
 /// back with: the binding is the reading document's own (hardening K1), never shared by path. A
 /// path Tessera cannot bind (missing, a folder, unreadable) gets the `io::Error` a plain read
-/// gives, whose kind Zed's callers check. Synchronous: `TesseraFs` runs it on a blocking thread.
+/// gives, whose kind Zed's callers check. Synchronous: `load_bytes` runs it on a blocking thread;
+/// `load` runs it in place, since `O_NONBLOCK` never waits on a FIFO.
 fn read_bound_at_most(path: &Path, limit: u64) -> Result<(Vec<u8>, FileBinding)> {
     safe_save::read_bound_at_most(path, limit).map_err(|refused| match std::fs::metadata(path) {
         Err(io) => anyhow::Error::new(io).context(format!("reading {path:?}")),
         Ok(_) => anyhow::Error::new(refused),
     })
-}
-
-/// Reads `path` (at most `limit` bytes) without following a symlink at its final component,
-/// refusing FIFOs, devices, and oversized files before blocking or allocating.
-fn read_bound_no_follow(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    let name = path
-        .file_name()
-        .with_context(|| format!("reading {path:?}"))?;
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let read = safe_save::Folder::open(parent).and_then(|folder| folder.read_at_most(name, limit));
-    match read {
-        Ok((bytes, _)) => Ok(bytes),
-        Err(refused) => match std::fs::symlink_metadata(path) {
-            Err(io) => Err(anyhow::Error::new(io).context(format!("reading {path:?}"))),
-            Ok(_) => Err(anyhow::Error::new(refused)),
-        },
-    }
 }
 
 #[cfg(test)]
@@ -1700,8 +1681,10 @@ impl Fs for TesseraFs {
     async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
         self.inner.open_handle(path).await
     }
+    /// Zed's settings, keymap, `.gitignore` and `.editorconfig` reads: the bound reader
+    /// `load_bytes` uses, so a FIFO, a device or an oversized file is an error, never a hang.
     async fn load(&self, path: &Path) -> Result<String> {
-        let bytes = read_bound_no_follow(path, LOAD_SIZE_MAX)?;
+        let (bytes, _) = read_bound_at_most(path, LOAD_SIZE_MAX)?;
         Ok(String::from_utf8(bytes)?)
     }
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
@@ -2154,105 +2137,76 @@ mod tests {
         ));
     }
 
+    /// Audit 0.6.0 ticket 04: `Fs::load` refuses a FIFO within a second instead of waiting for
+    /// a writer.
     #[gpui::test]
     async fn load_rejects_fifo_without_hanging(cx: &mut gpui::TestAppContext) {
-        use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt as _;
-        use std::sync::{
-            Condvar, Mutex as StdMutex,
-            atomic::{AtomicBool, Ordering},
-        };
-
         crate::tests::isolate_zed_folders();
         cx.executor().allow_parking();
         let dir = folder();
         let fifo = dir.path().canonicalize().expect("canonical").join("pipe");
-        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).expect("cstr");
-        // SAFETY: `c_fifo` is a valid NUL-terminated path for `mkfifo`.
+        let c_fifo = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("C path");
+        // SAFETY: `c_fifo` is a NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
-
-        let fs = TesseraFs::new(RealFs::new(None, cx.executor()));
-        let state = Arc::new((StdMutex::new(false), Condvar::new()));
-        let timed_out = Arc::new(AtomicBool::new(false));
-
-        let state_bg = state.clone();
-        let timed_out_bg = timed_out.clone();
-        let c_fifo_bg = c_fifo.clone();
-        let releaser = std::thread::spawn(move || {
-            let (lock, cv) = &*state_bg;
-            let guard = lock.lock().expect("lock");
-            let (done, _) = cv
-                .wait_timeout_while(guard, Duration::from_millis(250), |done| !*done)
-                .expect("wait");
-            if !*done {
-                timed_out_bg.store(true, Ordering::SeqCst);
-                // Open+close write end non-blocking to release any blocked O_RDONLY reader.
-                // SAFETY: `c_fifo_bg` is a valid NUL-terminated path.
-                let fd = unsafe {
-                    libc::open(
-                        c_fifo_bg.as_ptr(),
-                        libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
-                    )
-                };
+        // A writer that comes and goes ends a blocked read, so a read that waits fails the test
+        // instead of hanging it.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+            // SAFETY: `c_fifo` is a NUL-terminated path; the descriptor is closed at once.
+            unsafe {
+                let fd = libc::open(c_fifo.as_ptr(), flags);
                 if fd >= 0 {
-                    // SAFETY: `fd` was opened above.
-                    unsafe { libc::close(fd) };
+                    libc::close(fd);
                 }
             }
         });
-
+        let fs = TesseraFs::new(RealFs::new(None, cx.executor()));
         let started = std::time::Instant::now();
-        let result = fs.load(&fifo).await;
+        let loaded = fs.load(&fifo).await;
         let elapsed = started.elapsed();
-
-        {
-            let (lock, cv) = &*state;
-            *lock.lock().expect("lock") = true;
-            cv.notify_all();
-        }
-        releaser.join().expect("join");
-
-        assert!(!timed_out.load(Ordering::SeqCst), "Fs::load blocked on FIFO");
-        assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
-        assert!(result.is_err(), "FIFO must return an error: {result:?}");
+        release.join().expect("release");
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(loaded.is_err(), "a FIFO must be refused: {loaded:?}");
     }
 
+    /// Audit 0.6.0 ticket 04: `Fs::load` refuses an oversized file and a device within a second,
+    /// and still reads a regular file, through a link too, as Zed's own read did.
     #[gpui::test]
-    async fn load_rejects_oversized_file_symlink_and_device(cx: &mut gpui::TestAppContext) {
+    async fn load_rejects_oversized_file_and_device(cx: &mut gpui::TestAppContext) {
         crate::tests::isolate_zed_folders();
         cx.executor().allow_parking();
         let fs = TesseraFs::new(RealFs::new(None, cx.executor()));
-
         let dir = folder();
         let root = dir.path().canonicalize().expect("canonical");
-        let outside_dir = folder();
-        let outside = outside_dir.path().canonicalize().expect("canonical");
 
-        let ok_file = root.join("ok.txt");
-        std::fs::write(&ok_file, "hello").expect("write");
-        assert_eq!(fs.load(&ok_file).await.expect("regular UTF-8"), "hello");
-
-        let oversized = root.join("oversized.txt");
-        let big = vec![b'a'; npp_core::formats::MAX_FILE_BYTES + 1];
-        std::fs::write(&oversized, &big).expect("write oversized");
-        let started = std::time::Instant::now();
-        let res_big = fs.load(&oversized).await;
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(
-            res_big.is_err(),
-            "oversized file must fail (len={:?})",
-            res_big.as_ref().map(String::len)
-        );
-
-        let target = outside.join("secret.txt");
-        std::fs::write(&target, "secret").expect("write target");
+        let regular = root.join("settings.json");
+        std::fs::write(&regular, "{}").expect("write");
+        assert_eq!(fs.load(&regular).await.expect("a regular file"), "{}");
         let link = root.join(".editorconfig");
-        std::os::unix::fs::symlink(&target, &link).expect("symlink");
-        let res_link = fs.load(&link).await;
-        assert!(res_link.is_err(), "symlink must fail: {res_link:?}");
+        std::os::unix::fs::symlink(&regular, &link).expect("symlink");
+        assert_eq!(fs.load(&link).await.expect("a link to one"), "{}");
 
-        let res_dev = fs.load(Path::new("/dev/null")).await;
-        assert!(res_dev.is_err(), "device must fail: {res_dev:?}");
+        // Sparse, so writing it costs nothing; its bytes are NULs, valid UTF-8.
+        let oversized = root.join("oversized.json");
+        std::fs::File::create(&oversized)
+            .and_then(|file| file.set_len(LOAD_SIZE_MAX + 1))
+            .expect("oversized file");
+        for path in [oversized.as_path(), Path::new("/dev/null")] {
+            let started = std::time::Instant::now();
+            let loaded = fs.load(path).await;
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(1),
+                "{path:?} took {elapsed:?}"
+            );
+            assert!(
+                loaded.is_err(),
+                "{path:?} must be refused, read {:?} bytes",
+                loaded.as_ref().map(String::len)
+            );
+        }
     }
 }
 

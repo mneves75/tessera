@@ -109,7 +109,6 @@ const TESSERA_SETTINGS: &str = r#"{
   "remove_trailing_whitespace_on_save": false,
   "show_whitespaces": "none",
   "ensure_final_newline_on_save": false,
-  "modeline_lines": 0,
   "restore_on_startup": "none",
   "session": { "restore_unsaved_buffers": false },
   "use_system_path_prompts": false,
@@ -1142,7 +1141,6 @@ mod tests {
     fn saving_keeps_trailing_whitespace_and_a_missing_final_newline() {
         let content: SettingsContent =
             serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
-        assert_eq!(content.modeline_lines, Some(0));
         let defaults = content.project.all_languages.defaults;
         assert_eq!(defaults.remove_trailing_whitespace_on_save, Some(false));
         assert_eq!(defaults.ensure_final_newline_on_save, Some(false));

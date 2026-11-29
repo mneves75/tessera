@@ -34,10 +34,12 @@ It is a `Global`, not a static, because tests share a process.
   way ADR 0016 describes for `language`, and `--check` fails on any difference.
 - `Fs::save` and `Fs::write` refuse a path an open document owns, so a save that bypasses the hook
   is refused, never written raw.
-- `TesseraFs::load` reads through `safe_save`'s bounded, regular-file-only, no-follow door reader
-  (`safe_save::Folder::open` + `read_at_most`, `O_NONBLOCK`, `O_NOFOLLOW`, `S_IFREG`, capped at
-  `MAX_FILE_BYTES`) and then decodes UTF-8, so a FIFO, device, oversized file or symlink at the
-  target returns an error and never hangs.
+- `TesseraFs::load` (Zed's settings, keymap, `.gitignore` and `.editorconfig` reads) uses the
+  bound reader `load_bytes` uses, `safe_save::read_bound_at_most` (`O_NONBLOCK`, regular files
+  only), capped at `npp_core::formats::MAX_FILE_BYTES`, then decodes UTF-8. A FIFO, a device or
+  an oversized file is an error, never a hang; a link is followed, as Zed's own read did. It
+  reads in place, not on a blocking thread: `O_NONBLOCK` never waits, and a thread hop would put
+  the read outside what Zed's test executor waits for.
 
 ## Rejected
 
