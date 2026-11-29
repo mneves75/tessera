@@ -283,6 +283,10 @@ impl AgentPanelView {
         for (path, error) in &report.failed {
             log::warn!("agent_panel: applying {} failed: {error}", path.as_str());
         }
+        let alert = match (alert, unconfirmed_alert("Gravado", &report.unconfirmed)) {
+            (Some(alert), Some(unconfirmed)) => Some(format!("{alert} {unconfirmed}").into()),
+            (alert, unconfirmed) => alert.or(unconfirmed.map(SharedString::from)),
+        };
         let written: Vec<RelPath> = report
             .applied
             .iter()
@@ -308,10 +312,11 @@ impl AgentPanelView {
             return;
         };
         match self.host.workspace.undo(&mut undo) {
-            Ok(()) => {
+            Ok(unconfirmed) => {
                 cx.emit(AgentPanelEvent::Applied(written));
+                let alert = unconfirmed_alert("Desfeito", &unconfirmed).map(SharedString::from);
                 review.update(cx, |review, cx| {
-                    review.set_alert(None, cx);
+                    review.set_alert(alert, cx);
                     review.set_outcome(Outcome::Undone, cx);
                 });
             }
@@ -442,5 +447,35 @@ impl Render for AgentPanelView {
                 .children(running.review.clone())
                 .child(running.composer.clone()),
         }
+    }
+}
+
+/// What the review says after `done` when the system could not confirm `paths` on disk: written,
+/// but a crash could still lose them.
+fn unconfirmed_alert(done: &str, paths: &[RelPath]) -> Option<String> {
+    (!paths.is_empty()).then(|| {
+        format!(
+            "{done}, mas o disco não confirmou: {}.",
+            paths
+                .iter()
+                .map(RelPath::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_alert_names_each_file_the_disk_did_not_confirm() {
+        let paths = ["a.md", "pasta/b.md"].map(|path| RelPath::new(path).expect("path"));
+        assert_eq!(unconfirmed_alert("Gravado", &[]), None);
+        assert_eq!(
+            unconfirmed_alert("Desfeito", &paths).as_deref(),
+            Some("Desfeito, mas o disco não confirmou: a.md, pasta/b.md.")
+        );
     }
 }

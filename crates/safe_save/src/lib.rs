@@ -8,6 +8,8 @@
 //!
 //! The writer receives the final bytes; encoding conversion happens before it.
 
+#[doc(hidden)]
+pub mod fault;
 #[cfg(target_os = "macos")]
 pub mod settings;
 #[cfg(all(test, target_os = "macos"))]
@@ -264,8 +266,13 @@ pub enum SaveError {
     /// The one failure that does not leave the original untouched: the new bytes are in place at
     /// `path` and the original is gone, but syncing the folder after the rename failed, so a crash
     /// could still lose the new entry. Not a failed write: the old contents are not there to keep.
+    /// `binding` is the published file's, as a successful save returns it, for the next save.
     #[error("“{}” was saved, but the system could not confirm the save is on disk: {reason}", path.display())]
-    NotDurable { path: PathBuf, reason: String },
+    NotDurable {
+        path: PathBuf,
+        reason: String,
+        binding: Box<FileBinding>,
+    },
 }
 
 fn write_failed(path: &Path, code: c_int) -> SaveError {
@@ -321,9 +328,12 @@ pub(crate) enum Step {
     Swap,
     /// The swap took out another file and is about to be undone.
     Undoing,
-    /// The file is in place and the folder and the staging directory are about to be fsynced; an
-    /// errno stands in for the first `fsync`'s.
+    /// The file is in place and the folder is about to be fsynced; an errno stands in for its
+    /// `fsync`'s.
     FolderSyncing,
+    /// The folder's sync is done and the staging directory is about to be fsynced; an errno stands
+    /// in for its `fsync`'s.
+    StagingSyncing,
     /// The file is in place; the staging directory is removed right after.
     Written,
     /// A move to the Trash is about to rename the checked entry into the Trash; an errno stands
@@ -347,6 +357,7 @@ pub(crate) struct Seams<'a> {
 
 impl Seams<'_> {
     fn at(&mut self, step: Step) -> Result<(), c_int> {
+        fault::at(step)?;
         match self.step.as_mut() {
             Some(hook) => hook(step),
             None => Ok(()),
@@ -686,6 +697,28 @@ impl Folder {
         bytes: &[u8],
         binding: &FileBinding,
     ) -> Result<FileBinding, SaveError> {
+        self.publish(name, bytes, binding, Publish::Save)
+    }
+
+    /// [`Folder::write`] of a new file at `name`, which never replaces an entry: one there is
+    /// refused as [`Folder::write`] refuses it against [`FileBinding::Absent`], and a volume without
+    /// an exclusive rename with [`NO_EXCLUSIVE_CREATE`], since its fallback could replace an entry
+    /// made after the check.
+    pub fn create(&self, name: &OsStr, bytes: &[u8]) -> Result<FileBinding, SaveError> {
+        let absent = FileBinding::Absent {
+            folder: Some(self.identity),
+            previous: None,
+        };
+        self.publish(name, bytes, &absent, Publish::Create)
+    }
+
+    fn publish(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        binding: &FileBinding,
+        publish: Publish,
+    ) -> Result<FileBinding, SaveError> {
         let path = self.path.join(name);
         entry_name(name).map_err(|reason| write_failed_because(&path, reason))?;
         if self.linked {
@@ -704,6 +737,7 @@ impl Folder {
             binding,
             None,
             None,
+            publish,
             &mut Seams::default(),
         )
     }
@@ -1220,8 +1254,14 @@ fn write_backup_from_open<'b>(
         seams,
     )?;
     let stage_name = staged.stage_name.clone();
-    let (published, stage, replaced_identity, used_fallback_rename) =
-        swap_staged(target_path, backup_folder, None, staged, true, seams)?;
+    let (published, stage, replaced_identity, used_fallback_rename) = swap_staged(
+        target_path,
+        backup_folder,
+        None,
+        staged,
+        Publish::Backup,
+        seams,
+    )?;
     let published_identity = match published {
         FileBinding::File { file, .. } => file,
         FileBinding::Absent { .. } | FileBinding::Unknown => {
@@ -1322,7 +1362,7 @@ fn write_atomically_with_backup_with(
         } else {
             None
         };
-    match swap_staged(path, &folder, revision, staged, false, doc_seams) {
+    match swap_staged(path, &folder, revision, staged, Publish::Save, doc_seams) {
         Ok((written, _stage, _replaced, _fallback)) => Ok(written),
         // The document is in place: the new backup holds the contents it replaced, and stays.
         Err(error @ SaveError::NotDurable { .. }) => Err(WriteWithBackupError::Save(error)),
@@ -1404,6 +1444,7 @@ pub(crate) fn copy_bound_with(
         binding,
         Some(&file),
         None,
+        Publish::Save,
         seams,
     )
 }
@@ -1439,7 +1480,16 @@ fn resolve_and_write(
             write_failed(path, code)
         }
     })?;
-    write_into(path, &folder, bytes, binding, like, revision, seams)
+    write_into(
+        path,
+        &folder,
+        bytes,
+        binding,
+        like,
+        revision,
+        Publish::Save,
+        seams,
+    )
 }
 
 struct ValidatedTarget {
@@ -1547,6 +1597,7 @@ fn validate_write_target(
 /// [`open_folder`] or reached by [`within::within`]'s walk, and nothing is looked up by path again.
 /// `like`, when given, is the open file whose ACL, mode and group the written file takes
 /// ([`copy_bound`]).
+#[allow(clippy::too_many_arguments)]
 fn write_into(
     path: &Path,
     folder: &OpenedFolder,
@@ -1554,12 +1605,16 @@ fn write_into(
     binding: &FileBinding,
     like: Option<&Fd>,
     revision: Option<FileRevision>,
+    publish: Publish,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
     let validated = validate_write_target(path, folder, bytes, binding, revision, seams)?;
-    stage_and_swap(
+    let staged = stage_write(
         path, folder, bytes, binding, like, revision, validated, seams,
-    )
+    )?;
+    let (written, _stage, _replaced, _fallback) =
+        swap_staged(path, folder, revision, staged, publish, seams)?;
+    Ok(written)
 }
 
 struct StagedWrite<'f> {
@@ -1572,25 +1627,6 @@ struct StagedWrite<'f> {
     staged: Fd,
     written: NodeIdentity,
     written_revision: FileRevision,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn stage_and_swap(
-    path: &Path,
-    folder: &OpenedFolder,
-    bytes: &[u8],
-    binding: &FileBinding,
-    like: Option<&Fd>,
-    revision: Option<FileRevision>,
-    validated: ValidatedTarget,
-    seams: &mut Seams<'_>,
-) -> Result<FileBinding, SaveError> {
-    let staged = stage_write(
-        path, folder, bytes, binding, like, revision, validated, seams,
-    )?;
-    let (written, _stage, _replaced, _fallback) =
-        swap_staged(path, folder, revision, staged, false, seams)?;
-    Ok(written)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1720,12 +1756,30 @@ fn stage_write<'f>(
     })
 }
 
+/// How a write may publish its staged file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Publish {
+    /// Over the bound file, or as a new file. A volume without the swap or the exclusive rename
+    /// checks the name once more, then renames over it.
+    Save,
+    /// As [`Publish::Save`], and a backup replaced on a volume without the swap is kept until the
+    /// new one is in place.
+    Backup,
+    /// Only as a new file: refused on a volume without the exclusive rename, whose fallback could
+    /// replace an entry made after the check.
+    Create,
+}
+
+/// What a create-only write ([`Folder::create`]) says on a volume without `RENAME_EXCL`.
+pub const NO_EXCLUSIVE_CREATE: &str =
+    "its volume cannot create it without risking another file there (no exclusive rename)";
+
 fn swap_staged<'f>(
     path: &Path,
     folder: &'f OpenedFolder,
     revision: Option<FileRevision>,
     staged_write: StagedWrite<'f>,
-    preserve_prior: bool,
+    publish: Publish,
     seams: &mut Seams<'_>,
 ) -> Result<(FileBinding, Option<Stage<'f>>, Option<NodeIdentity>, bool), SaveError> {
     let StagedWrite {
@@ -1815,7 +1869,7 @@ fn swap_staged<'f>(
                 stage.removable = Some(expected);
                 swapped_old = Some(expected);
             }
-            libc::ENOTSUP if preserve_prior => {
+            libc::ENOTSUP if publish == Publish::Backup => {
                 verify_target()?;
                 // Preserve the existing backup inside the private staging directory before
                 // publishing the new backup so BackupCommit::restore can put it back if the
@@ -1879,6 +1933,9 @@ fn swap_staged<'f>(
         match rename(sys::RENAME_EXCL, seams) {
             0 => {}
             libc::EEXIST => return Err(changed()),
+            libc::ENOTSUP if publish == Publish::Create => {
+                return Err(write_failed_because(path, NO_EXCLUSIVE_CREATE));
+            }
             libc::ENOTSUP => {
                 checked_rename()?;
                 used_fallback_rename = true;
@@ -1886,29 +1943,6 @@ fn swap_staged<'f>(
             code => return Err(failure(code)),
         }
     }
-    // A rename is durable only once the directories it changed are synced: the folder, and the
-    // staging directory it came from. From here the file is in place and the original is gone, so
-    // a failure is `NotDurable`, not a failed write. A file system that cannot sync a directory
-    // answers EINVAL (as PostgreSQL's `fsync_fname` takes it), and there is nothing more to do.
-    let synced = seams.at(Step::FolderSyncing).and_then(|()| {
-        [folder.fd.raw(), stage_fd]
-            .into_iter()
-            .try_for_each(|directory| {
-                // SAFETY: both descriptors stay open while this runs, borrowed from `folder` and
-                // `stage`, which outlive it; `fsync` takes no pointer.
-                check(unsafe { libc::fsync(directory) })
-            })
-    });
-    match synced {
-        Ok(()) | Err(libc::EINVAL) => {}
-        Err(code) => {
-            return Err(SaveError::NotDurable {
-                path: path.to_path_buf(),
-                reason: strerror(code),
-            });
-        }
-    }
-    seams.at(Step::Written).map_err(failure)?;
     let published = sys::fstat(staged.raw()).map_err(failure)?;
     let binding = FileBinding::File {
         folder: folder.identity,
@@ -1917,6 +1951,36 @@ fn swap_staged<'f>(
         permissions: FilePermissions::of(&published),
         revision: written_revision,
     };
+    // A rename is durable only once the directories it changed are synced: the folder, and the
+    // staging directory it came from, each one tried. From here the file is in place and the
+    // original is gone, so a failure is `NotDurable`, not a failed write. A file system that cannot
+    // sync a directory answers EINVAL (as PostgreSQL's `fsync_fname` takes it): there is nothing
+    // more to do for that one, and the other is still synced.
+    let mut unsynced = None;
+    for (step, directory) in [
+        (Step::FolderSyncing, folder.fd.raw()),
+        (Step::StagingSyncing, stage_fd),
+    ] {
+        let synced = seams.at(step).and_then(|()| {
+            // SAFETY: both descriptors stay open while this runs, borrowed from `folder` and
+            // `stage`, which outlive it; `fsync` takes no pointer.
+            check(unsafe { libc::fsync(directory) })
+        });
+        match synced {
+            Ok(()) | Err(libc::EINVAL) => {}
+            Err(code) => {
+                unsynced.get_or_insert(code);
+            }
+        }
+    }
+    if let Some(code) = unsynced {
+        return Err(SaveError::NotDurable {
+            path: path.to_path_buf(),
+            reason: strerror(code),
+            binding: Box::new(binding),
+        });
+    }
+    seams.at(Step::Written).map_err(failure)?;
     Ok((binding, Some(stage), swapped_old, used_fallback_rename))
 }
 

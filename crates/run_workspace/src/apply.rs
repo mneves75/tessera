@@ -34,11 +34,14 @@ pub struct Conflict {
 }
 
 /// What Aplicar did. Files in `failed` were not touched and stay in the next changeset.
+/// `unconfirmed` names the files written (applied, or an agent copy) whose save the system could
+/// not confirm on disk: in place and in `undo`, but a crash could still lose them.
 #[derive(Debug)]
 pub struct ApplyReport {
     pub applied: Vec<RelPath>,
     pub conflicts: Vec<Conflict>,
     pub failed: Vec<(RelPath, Error)>,
+    pub unconfirmed: Vec<RelPath>,
     pub undo: Undo,
 }
 
@@ -49,11 +52,17 @@ pub struct Undo {
     vault: PathBuf,
     steps: Vec<Step>,
     baselines: Vec<Rebaseline>,
+    /// Desfazer began putting the vault back and has not yet saved its baselines and manifest:
+    /// another try finishes them, even with no step left.
+    pending: bool,
+    /// What Desfazer put back without the system confirming it on disk, so far.
+    unconfirmed: Vec<RelPath>,
 }
 
 impl Undo {
+    /// Nothing for Desfazer to do: no step to put back, and none of its bookkeeping left.
     pub fn is_empty(&self) -> bool {
-        self.steps.is_empty()
+        self.steps.is_empty() && !self.pending
     }
 }
 
@@ -112,6 +121,22 @@ fn raced(error: &SaveError) -> bool {
 
 fn is_race(error: &Error) -> bool {
     matches!(error, Error::Save(error) if raced(error))
+}
+
+/// A write's binding, also when the system could not confirm it on disk: the file is in place
+/// either way, so it is what the vault now holds, and `path` goes to `unconfirmed`.
+fn published(
+    written: Result<FileBinding, SaveError>,
+    path: &RelPath,
+    unconfirmed: &mut Vec<RelPath>,
+) -> Result<FileBinding, SaveError> {
+    match written {
+        Err(SaveError::NotDurable { binding, .. }) => {
+            unconfirmed.push(path.clone());
+            Ok(*binding)
+        }
+        written => written,
+    }
 }
 
 /// Whether the vault has nothing at `path` now.
@@ -204,14 +229,19 @@ fn agent_name(path: &RelPath, attempt: u32) -> Result<RelPath, Error> {
     })
 }
 
-fn write_agent_copy(vault: &Path, path: &RelPath, bytes: &[u8]) -> Result<(RelPath, Step), Error> {
+fn write_agent_copy(
+    vault: &Path,
+    path: &RelPath,
+    bytes: &[u8],
+    unconfirmed: &mut Vec<RelPath>,
+) -> Result<(RelPath, Step), Error> {
     for attempt in 1..=100 {
         let copy = agent_name(path, attempt)?;
         let found = find(vault, &copy, true)?;
         if !matches!(found.binding, FileBinding::Absent { .. }) {
             continue;
         }
-        match found.entry.write(bytes, &found.binding) {
+        match published(found.entry.write(bytes, &found.binding), &copy, unconfirmed) {
             Ok(binding) => {
                 let step = Step::Wrote {
                     path: copy.clone(),
@@ -248,6 +278,7 @@ fn apply_one(
     vault: &Path,
     change: &FileChange,
     unsaved: &BTreeSet<RelPath>,
+    unconfirmed: &mut Vec<RelPath>,
 ) -> Result<Outcome, Error> {
     let path = &change.path;
     let expected = change.old.as_deref().map(hash);
@@ -302,7 +333,7 @@ fn apply_one(
     };
     let cause = match found {
         Some(found) if !unsaved.contains(path) && found.bytes.as_deref().map(hash) == expected => {
-            match found.entry.write(new, &found.binding) {
+            match published(found.entry.write(new, &found.binding), path, unconfirmed) {
                 Ok(binding) => {
                     return Ok(Outcome::Applied(Some(Step::Wrote {
                         path: path.clone(),
@@ -318,7 +349,7 @@ fn apply_one(
         _ if unsaved.contains(path) => ConflictCause::UnsavedEdits,
         _ => ConflictCause::ChangedInVault,
     };
-    let copy = write_agent_copy(vault, path, new)?;
+    let copy = write_agent_copy(vault, path, new, unconfirmed)?;
     Ok(conflict(cause, Some(copy)))
 }
 
@@ -361,14 +392,17 @@ impl RunWorkspace {
             applied: Vec::new(),
             conflicts: Vec::new(),
             failed: Vec::new(),
+            unconfirmed: Vec::new(),
             undo: Undo {
                 vault: vault.clone(),
                 steps: Vec::new(),
                 baselines: Vec::new(),
+                pending: false,
+                unconfirmed: Vec::new(),
             },
         };
         for change in &changeset.changes {
-            let step = match apply_one(&vault, change, unsaved) {
+            let step = match apply_one(&vault, change, unsaved, &mut report.unconfirmed) {
                 Ok(Outcome::Applied(step)) => {
                     report.applied.push(change.path.clone());
                     step
@@ -401,9 +435,10 @@ impl RunWorkspace {
     /// Desfazer: puts back what `undo`'s apply replaced, and that apply's baseline. Refused, with
     /// nothing changed, when any file it wrote, trashed or created changed in the vault since, or
     /// a trashed note is no longer in the Trash as it went. Each write is bound to the file the
-    /// check saw, so an edit made after the check stops Desfazer there; what was not put back
-    /// stays in `undo`, for another try.
-    pub fn undo(&mut self, undo: &mut Undo) -> Result<(), Error> {
+    /// check saw, so an edit made after the check stops Desfazer there; what was not put back,
+    /// its baselines and manifest included, stays in `undo`, for another try. Returns the files
+    /// put back whose save the system could not confirm on disk.
+    pub fn undo(&mut self, undo: &mut Undo) -> Result<Vec<RelPath>, Error> {
         let vault = undo.vault.clone();
         let vault = vault.as_path();
         let mut changed = Vec::new();
@@ -437,6 +472,7 @@ impl RunWorkspace {
         if !changed.is_empty() {
             return Err(Error::UndoRefused(changed));
         }
+        undo.pending = true;
         // Last step first; a step leaves `undo` only once it is put back.
         while let Some(step) = undo.steps.last() {
             let target = vault.join(step.path().as_str());
@@ -448,11 +484,15 @@ impl RunWorkspace {
                     match previous {
                         // The checked revision too: an edit in place since the check is refused.
                         Some(bytes) => {
-                            safe_save::write_atomically_checking_revision(
-                                &target,
-                                bytes,
-                                binding,
-                                binding.revision(),
+                            published(
+                                safe_save::write_atomically_checking_revision(
+                                    &target,
+                                    bytes,
+                                    binding,
+                                    binding.revision(),
+                                ),
+                                step.path(),
+                                &mut undo.unconfirmed,
                             )?;
                         }
                         None => {
@@ -482,6 +522,8 @@ impl RunWorkspace {
             }
             undo.baselines.pop();
         }
-        self.save_manifest()
+        self.save_manifest()?;
+        undo.pending = false;
+        Ok(std::mem::take(&mut undo.unconfirmed))
     }
 }

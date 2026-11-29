@@ -178,6 +178,7 @@ impl Within {
             binding,
             None,
             None,
+            crate::Publish::Save,
             &mut Seams::default(),
         )
     }

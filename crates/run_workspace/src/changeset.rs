@@ -66,6 +66,8 @@ pub(crate) enum Race {
     Copy,
     /// A vault file Desfazer puts back, after its check and before it is written.
     Undo,
+    /// A baseline file Aplicar or Desfazer rewrites, before its new bytes are staged beside it.
+    Baseline,
 }
 
 #[cfg(test)]
@@ -421,22 +423,32 @@ impl RunWorkspace {
     }
 
     /// Makes `file`'s baseline `bytes` (`None`: no such file), in the baseline folder and hashes.
+    /// New bytes are written beside the old ones and renamed over them, so a failure leaves the
+    /// baseline the hashes still name.
     pub(crate) fn set_baseline(
         &mut self,
         file: &RelPath,
         bytes: Option<&[u8]>,
     ) -> Result<(), Error> {
         let target = self.baseline_dir().join(file.as_str());
-        if fs::symlink_metadata(&target).is_ok() {
-            fs::remove_file(&target).map_err(io_error(&target))?;
-        }
         match bytes {
             Some(bytes) => {
                 make_parent(&target)?;
-                fs::write(&target, bytes).map_err(io_error(&target))?;
+                race(Race::Baseline, &target);
+                // A hidden name, which no `RelPath` is: never another file's baseline.
+                let staged = target.with_file_name(".baseline.tmp");
+                if let Err(error) =
+                    fs::write(&staged, bytes).and_then(|()| fs::rename(&staged, &target))
+                {
+                    let _ = fs::remove_file(&staged);
+                    return Err(io_error(&target)(error));
+                }
                 self.manifest.baseline.insert(file.clone(), hash(bytes));
             }
             None => {
+                if fs::symlink_metadata(&target).is_ok() {
+                    fs::remove_file(&target).map_err(io_error(&target))?;
+                }
                 self.manifest.baseline.remove(file);
             }
         }

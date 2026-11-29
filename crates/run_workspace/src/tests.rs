@@ -1423,3 +1423,111 @@ fn an_acl_on_the_trash_is_dropped_before_a_note_goes_in() {
         "the Trash still grants access through an ACL"
     );
 }
+
+// MARK: - A write published but not confirmed on disk (`NotDurable`) is still a write.
+
+use safe_save::fault::{self, Point};
+
+#[test]
+fn apply_keeps_a_write_it_could_not_confirm_on_disk_with_its_undo_and_baseline() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    let changeset = ok(run.changeset());
+    fault::fail_next(Point::FolderSync, libc::EIO);
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    assert_eq!(report.applied, vec![rel("a.md")], "{:?}", report.failed);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        report.unconfirmed,
+        vec![rel("a.md")],
+        "the warning names it"
+    );
+    assert_eq!(read(fixture.vault(), "a.md"), "A2");
+    assert_eq!(run.baseline_hash(&rel("a.md")), Some(&hash(b"A2")));
+    assert!(
+        ok(run.changeset()).is_empty(),
+        "nothing is left to apply again"
+    );
+    ok(run.undo(&mut report.undo));
+    assert_eq!(read(fixture.vault(), "a.md"), "A");
+}
+
+#[test]
+fn undo_finishes_a_put_back_it_could_not_confirm_on_disk() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    let changeset = ok(run.changeset());
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    fault::fail_next(Point::FolderSync, libc::EIO);
+    let result = run.undo(&mut report.undo);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(ok(result), vec![rel("a.md")], "the warning names it");
+    assert!(report.undo.is_empty(), "nothing is left for another try");
+    assert_eq!(read(fixture.vault(), "a.md"), "A");
+    assert_eq!(run.baseline_hash(&rel("a.md")), Some(&hash(b"A")));
+}
+
+// MARK: - Desfazer's bookkeeping: the baselines and the manifest.
+
+#[test]
+fn desfazer_stays_offered_until_its_bookkeeping_is_saved() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    let changeset = ok(run.changeset());
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    let dir = run.dir.clone();
+    let mode = mode_of(&dir);
+    set_mode(&dir, 0o500);
+    let result = run.undo(&mut report.undo);
+    set_mode(&dir, mode);
+    assert!(
+        result.is_err(),
+        "the manifest could not be saved: {result:?}"
+    );
+    assert_eq!(read(fixture.vault(), "a.md"), "A", "the vault was put back");
+    assert!(
+        !report.undo.is_empty(),
+        "Desfazer is still offered for what it has not recorded"
+    );
+    ok(run.undo(&mut report.undo));
+    assert!(report.undo.is_empty());
+    let saved = ok(read_manifest(&dir)).and_then(|saved| saved.baseline.get(&rel("a.md")).cloned());
+    assert_eq!(
+        saved,
+        Some(hash(b"A")),
+        "the saved manifest has the old baseline"
+    );
+}
+
+#[test]
+fn a_baseline_that_cannot_be_rewritten_keeps_the_bytes_its_hash_names() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let mut run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    let changeset = ok(run.changeset());
+    let baseline = run.baseline_dir();
+    let mode = mode_of(&baseline);
+    on_race(|point, path| {
+        if point == Race::Baseline
+            && let Some(folder) = path.parent()
+        {
+            set_mode(folder, 0o500);
+        }
+    });
+    let result = run.apply(&changeset, fixture.vault(), &no_unsaved());
+    no_race();
+    set_mode(&baseline, mode);
+    assert!(
+        matches!(result, Err(Error::Bookkeeping { .. })),
+        "{result:?}"
+    );
+    let kept = fs::read(baseline.join("a.md")).ok();
+    assert_eq!(
+        kept.as_deref().map(hash).as_ref(),
+        run.baseline_hash(&rel("a.md")),
+        "the baseline file holds what its hash names"
+    );
+}

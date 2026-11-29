@@ -2190,18 +2190,18 @@ fn a_folder_sync_that_fails_after_publication_is_not_durable_not_a_failed_write(
                 _ => Ok(()),
             });
 
-            if expected {
-                assert_eq!(
-                    result,
-                    Err(SaveError::NotDurable {
-                        path: document.clone(),
-                        reason: strerror(code),
-                    }),
-                    "{case}"
-                );
-            } else {
-                assert!(result.is_ok(), "{case}: {result:?}");
-            }
+            let published = match result {
+                Err(SaveError::NotDurable {
+                    path,
+                    reason,
+                    binding,
+                }) if expected => {
+                    assert_eq!((path, reason), (document.clone(), strerror(code)), "{case}");
+                    *binding
+                }
+                Ok(binding) if !expected => binding,
+                other => panic!("{case}: {other:?}"),
+            };
             assert_eq!(
                 read(&document),
                 "new\n",
@@ -2212,7 +2212,48 @@ fn a_folder_sync_that_fails_after_publication_is_not_durable_not_a_failed_write(
                 ["doc.txt"],
                 "{case}: no leftovers"
             );
+            assert!(
+                save_hooked(&document, "newer\n", &published, &mut |_| Ok(())).is_ok(),
+                "{case}: the binding returned is the next save's"
+            );
         }
+    }
+}
+
+/// A folder its file system cannot sync (EINVAL at `FolderSyncing`) still leaves the staging
+/// directory's sync to do: the rename changed both, and one that cannot be synced says nothing
+/// of the other. Its failure is `NotDurable`, as the folder's would be.
+#[test]
+fn a_folder_that_cannot_be_synced_still_has_its_staging_directory_synced() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let binding = load(&document);
+    let mut steps = Vec::new();
+
+    let result = save_hooked(&document, "new\n", &binding, &mut |step| {
+        steps.push(step);
+        if step == Step::FolderSyncing {
+            Err(libc::EINVAL)
+        } else {
+            Ok(())
+        }
+    });
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(steps.contains(&Step::StagingSyncing), "{steps:?}");
+    for first in [libc::EINVAL, 0] {
+        let document = write(directory.path(), "doc.txt", "old\n");
+        let binding = load(&document);
+        let result = save_hooked(&document, "new\n", &binding, &mut |step| match step {
+            Step::FolderSyncing if first != 0 => Err(first),
+            Step::StagingSyncing => Err(libc::EIO),
+            _ => Ok(()),
+        });
+        assert!(
+            matches!(&result, Err(SaveError::NotDurable { path, .. }) if *path == document),
+            "{first}: {result:?}"
+        );
+        assert_eq!(read(&document), "new\n");
     }
 }
 
@@ -3397,6 +3438,34 @@ fn a_restore_checks_the_entry_and_the_folder_it_left() {
     assert_eq!(restore_trashed(&trashed, &path), Err(libc::ESTALE));
     assert_eq!(entries(&docs), Vec::<String>::new());
     assert_eq!(read(&trashed.at), "a");
+}
+
+/// A create-only write never replaces: an entry at the name is refused, and so is a volume
+/// without an exclusive rename, whose fallback would rename over an entry made after the check.
+#[test]
+fn a_folder_creates_only_where_nothing_is() {
+    let directory = temp();
+    let folder = Folder::open(directory.path()).expect("the root opens");
+    let made = folder.path().join("new.txt");
+    let other = folder.path().join("other.txt");
+
+    let binding = folder
+        .create(OsStr::new("new.txt"), b"one")
+        .expect("created");
+    assert_eq!(read(&made), "one");
+    assert!(folder.create(OsStr::new("new.txt"), b"two").is_err());
+    assert_eq!(read(&made), "one", "an entry at the name stays");
+    folder
+        .write(OsStr::new("new.txt"), b"three", &binding)
+        .expect("the binding returned is the next write's");
+
+    crate::fault::fail_next(crate::fault::Point::Publish, libc::ENOTSUP);
+    assert_eq!(
+        folder.create(OsStr::new("other.txt"), b"x"),
+        Err(write_failed_because(&other, NO_EXCLUSIVE_CREATE))
+    );
+    assert!(!other.exists());
+    assert_eq!(entries(folder.path()), ["new.txt"], "no leftovers");
 }
 
 /// A `Folder` reads by name from its descriptor and refuses a link at the file's name; a folder
