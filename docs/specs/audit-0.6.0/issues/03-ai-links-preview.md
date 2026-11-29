@@ -1,6 +1,6 @@
 # 03 — AI panel, links and previews
 
-Status: open
+Status: done (2026-11-29)
 Type: security
 Owner: Opus 5.5 executor; review by another model
 
@@ -33,3 +33,66 @@ links (CFG-DEV-8) and AI chapters, and ADR 0021.
 - `rustup run 1.98.1 cargo test -p tessera` passes for `ai_panel`, `agent`, `links`,
   `folder_workspace` and `cli_server`. `cargo clippy -p tessera --all-targets -- -D warnings` is
   clean.
+
+## Result
+
+Branch `fix/a060-03`, `feat/v0.6.0` merged first with `--no-ff` (879d6531, no conflict).
+
+### Records
+
+| Record | Change |
+|---|---|
+| `ai_panel.rs:proposal-diff-shows-format-characters-unencoded` | `proposal_snippet` takes `editor::display_map::is_invisible` (`crates/tessera/src/ai_panel.rs:93`); the chat answer renders through it with a hidden-characters label (`:820`); Replace and Copy still use the raw answer. |
+| `tessera/agent:open_documents:full-text-copy-per-call-and-render` | `agent::open_documents` returns titles and buffer handles, no text (`crates/tessera/src/agent.rs:161`); `agent::decide` (`:38`) copies only the named document, and a read only its 64 KiB slice (`text_for_range`). The cfg(test) twin of the policy is gone: the policy tests run the production `decide` over real buffers. |
+| `faw:context-menu-markdown-svg-preview-bypasses-link-gate-and-read-bounds` | `vendor/zed/project_panel` drops both menu entries (`project_panel.rs:1209`, `:1222`, `.patch` regenerated); `REFUSED` gains `OpenMarkdownPreview` and `OpenSvgPreview` (`panels/folder_workspace.rs:37-38`). `cli_server`'s `run` builds no Zed action by name (only `IDM_*` through `menus::zed_action`), so the previews were already out of reach; the test now asserts the four preview names are refused (`cli_server.rs:1036-1051`). |
+| `tessera/links/refused-predicate-mode-bits-and-extension-only` | `links::checked_file_path` refuses a Finder alias (`NSURLIsAliasFileKey` on the resolved path, failing closed) (`links.rs:334-362`, `is_finder_alias` `:378`); `double_click` runs it before the question and again on the background read after Open. |
+| `zed-editor/hover_links:find_file:cmd-hover-abs-path-stat-ungated-by-NoUrlFinder` | `find_file` returns `None` while `NoUrlFinder` is set, before any stat (`vendor/zed/editor/src/hover_links.rs:955-957`); `editor.patch` and the ledger row updated. |
+| `tessera/keymap:internal-commands-remap-ungated-binds-open-default-viewer-on-active-document` | `IDM_FILE_OPEN_DEFAULT_VIEWER` goes through `open_default_viewer_with` (`commands/file.rs:65-69`, `:108-127`), which classifies with `links::checked_file_path` and refuses with the links' alert (`links::show_refusal_path`). |
+| FINDINGS-rpc §4 PI-STALE-EXITED (added by the coordinator) | A failed dispatch calls `shutdown_client` (`ai_panel.rs:312`): the old pi's events go with it, and its drop leaves the main thread. |
+| FINDINGS-rpc §6 PI-STOP-NO-ESCALATION (added by the coordinator) | `stop` arms a `STOP_GRACE` (3 s) deadline that shuts pi down if the run has not ended (`ai_panel.rs:500-531`, `STOP_GRACE` `:600`); a new request cancels it. |
+
+### Red / green
+
+Each added test was run with its fix hunk reverted (`red1`: 10 failed, 1 passed; `hoverred`), then on
+the final tree (`green`).
+
+| Test | Red (fix reverted) | Green |
+|---|---|---|
+| `ai_panel::tests::proposal_snippets_flag_fillers_invisible_marks_and_non_ascii_spaces` | `<U+3164>` left unencoded (old general-category predicate) | ok |
+| `ai_panel::tests::chat_answer_encodes_hidden_characters_and_replaces_byte_exact` | U+3164, U+2800, U+034F, U+00A0 shown raw | ok |
+| `links::tests::file_links_to_finder_aliases_are_refused` (alias to a `.command`, NSURL bookmark) | "Finder alias must be refused" | ok |
+| `links::tests::a_finder_alias_link_is_refused_before_and_after_confirmation` | "Open this link?" instead of the refusal | ok |
+| `commands::file::tests::default_viewer_refuses_command_document` | reached `open_with_system` (the test platform panics: not implemented) | ok |
+| `commands::file::tests::default_viewer_refuses_executable_and_app_bundle_and_opens_txt` | same; the `.txt` case is the positive control | ok |
+| `panels::folder_workspace::tests::the_context_menu_omits_markdown_and_svg_preview` | "MENU_ITEM-Open SVG Preview must not be offered" | ok |
+| `links::tests::cmd_hover_over_abs_path_runs_no_file_lookup` (counting `FakeFs`) | `metadata` calls 24 against 23: Cmd-hover looked the path up | ok |
+| `ai_panel::tests::a_failed_pi_late_exit_leaves_the_next_start_alone` | the old pi set "pi stopped (exit code 0)." over "Starting pi…" | ok |
+| `ai_panel::tests::stop_shuts_down_a_pi_that_does_not_settle` | "Stop never ended the run" | ok |
+| `cli_server::tests::run_performs_menu_commands_and_refuses_the_rest` | not reproduced: passed, since `run` never built a Zed action by name; kept as a regression guard | ok |
+
+The chat test proves the encoding and the byte-exact Replace; that the panel renders the answer
+through `proposal_snippet` (`ai_panel.rs:820`) is read, not asserted. The hover test hovers a long
+absolute path (`/elsewhere/…/hosts`) rather than `/etc/hosts`, so the pointer lands on it. The agent
+policy tests (`agent::tests`, four) now run the production `decide` over real buffers.
+
+### Commands
+
+Run with `KACHE_DISABLED=1`, the pinned 1.98.1 toolchain and
+`CARGO_TARGET_DIR=~/Library/Developer/Tessera/cargo-target-a060-03`:
+
+- `rustup run 1.98.1 cargo test -p tessera -- ai_panel agent links folder_workspace cli_server file`:
+  264 passed, 0 failed (799 filtered out). The hover test is the vendored `hover_links` proof,
+  since vendored crates carry no dev-dependencies (ADR 0016).
+- `rustup run 1.98.1 cargo clippy -p tessera --all-targets -- -D warnings`: clean.
+- `rustup run 1.98.1 cargo fmt --all -- --check`: clean.
+- `python3 -I tools/vendor_zed.py --check`: exit 0, all nine vendored crates match.
+
+### Notepad++ differences
+
+- Open in Default Viewer: Notepad++ hands every path to `ShellExecute`
+  (`PowerEditor/src/NppCommands.cpp:297-302` at v8.9.9); Tessera refuses an application, a
+  launching type, a folder, an executable or a Finder alias, recorded in CFG-DEV-8
+  (`docs/spec/03-editing.md`).
+- A Finder alias link: Notepad++ opens a clicked link through `ShellExecute`
+  (`PowerEditor/src/NppNotification.cpp:426` at v8.9.9); Tessera refuses an alias, CFG-DEV-8.
+- Previews, the AI panel and Cmd-hover have no Notepad++ counterpart.
