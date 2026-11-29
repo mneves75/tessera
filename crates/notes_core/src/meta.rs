@@ -235,17 +235,30 @@ impl PathList {
 
     /// [`PathList::save`] by the holder of the vault's `lock`. The list is read again first and
     /// this list's changes applied to it, so another writer's are kept; afterwards this list is
-    /// the one on disk. A list that is not valid JSON is replaced, as no one could read it.
+    /// the one on disk. An exclusion list that is not valid JSON is refused and left as it is:
+    /// a snapshot refuses it too, and replacing it would drop what it excluded. The pins, which
+    /// only order the list, are replaced.
     pub fn save_locked(&mut self, lock: &VaultLock) -> Result<(), MetaError> {
         let meta = meta_folder_made(&lock.root)?;
         let name = OsStr::new(self.file);
         let (mut paths, binding) = match meta.read_at_most(name, LIST_READ_LIMIT) {
-            Ok((bytes, binding)) => {
-                let paths = serde_json::from_slice::<Vec<String>>(&bytes)
-                    .map(|found| found.into_iter().filter(|path| is_relative(path)).collect())
-                    .unwrap_or_else(|_| self.paths.clone());
-                (paths, binding)
-            }
+            Ok((bytes, binding)) => match serde_json::from_slice::<Vec<String>>(&bytes) {
+                Ok(found) => (
+                    found.into_iter().filter(|path| is_relative(path)).collect(),
+                    binding,
+                ),
+                Err(error) if self.file == AGENT_EXCLUDE => {
+                    return Err(MetaError::Unreadable {
+                        path: meta.path().join(name),
+                        reason: format!(
+                            "{}; a lista de exclusões está danificada e precisa ser corrigida à \
+                             mão antes de qualquer mudança",
+                            json_failure(&error)
+                        ),
+                    });
+                }
+                Err(_) => (self.paths.clone(), binding),
+            },
             Err(_) if is_missing(&meta.path().join(name)) => (
                 BTreeSet::new(),
                 FileBinding::Absent {
