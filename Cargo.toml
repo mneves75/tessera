@@ -149,6 +149,10 @@ tree-sitter = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
 serde_json = { opt-level = 3 }
+# The engine's linear-time and stall-limit tests have wall-clock budgets that an unoptimized
+# build misses on slower x86 hosts (omarchy); release passes them in seconds.
+npp_core = { opt-level = 3 }
+npp_regex = { opt-level = 3 }
 
 # Zed crates Tessera patches, each with a row in docs/spec/portability-ledger.csv.
 [patch."https://github.com/zed-industries/zed"]
