@@ -1,6 +1,6 @@
 # 06 — macOS Classic theme fork with Liquid Glass variants
 
-Status: open
+Status: done (2026-11-28)
 Type: design
 Owner: frontend executor; review: main session
 Repository: fork of `huacnlee/zed-theme-macos-classic` under `mneves75`. No upstream pull request.
@@ -47,3 +47,28 @@ That work goes on a new branch, `liquid-glass-verified`, so nothing is force-pus
 - Light and dark screenshots are in the fork.
 - The fork is pushed.
 - Tessera itself is unchanged: its look stays Notepad++'s.
+
+## Result (2026-11-28)
+
+Branch `liquid-glass-verified` at `257d6ff` in the fork, pushed. It carries `liquid-glass` up to
+`cecfe23` and the Apple HIG citation commit `37d718f`.
+
+- Schema: `themes/macos-classic.json` validates against `https://zed.dev/schema/themes/v0.2.0.json`
+  with 0 errors (`jsonschema`, Draft 7). Three keys it uses are newer than that schema:
+  `panel.overlay_background`, `panel.overlay_hover` and `search.active_match_background`. Zed reads them
+  (`crates/settings_content/src/theme.rs:768,786,789` at v1.28.1).
+- `python3 -I scripts/build_themes.py --check`: up to date.
+- Colors: all 52 values in the `SYSTEM` table of `scripts/build_themes.py` were rechecked on
+  2026-11-28 against the swatch alt text in Apple's HIG Color JSON
+  (`https://developer.apple.com/tutorials/data/design/human-interface-guidelines/color.json`).
+  That is 12 unified colors (`colors-unified-*` and `colors-unified-accessible-*`), each in
+  light, dark, increased-contrast light and increased-contrast dark, plus systemGray
+  (`ios-default-systemgray*`, `ios-accessible-systemgray*`). There were 0 mismatches.
+- Zed 1.30.2 loaded `macOS Classic Light` and `macOS Classic Dark` in a throwaway
+  `--user-data-dir` with only this theme installed. Each log had 0 ERROR or WARN lines.
+- `screenshots/light.png` and `screenshots/dark.png` were captured from those runs, and the README
+  now shows them in place of the 0.4 images.
+- The README limits row now names what a theme sets: colors with alpha, syntax font style and
+  weight, and `background.appearance` (`opaque`, `transparent` or `blurred`; the Mica values are
+  Windows-only; `gpui/src/platform.rs:2899`).
+- Tessera is unchanged.

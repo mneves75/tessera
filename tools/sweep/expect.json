@@ -1,0 +1,5631 @@
+{
+  "_doc": "Per-command recipes for tools/sweep/sweep.py. Expected text follows Notepad++ v8.9.9 (docs/spec chapters). In family recipes, {n} is the id's trailing digit and {id} the id itself.",
+  "codecs": {
+    "IDM_FORMAT_ISO_8859_6": "iso8859_6",
+    "IDM_FORMAT_DOS_720": "cp720",
+    "IDM_FORMAT_WIN_1256": "cp1256",
+    "IDM_FORMAT_ISO_8859_4": "iso8859_4",
+    "IDM_FORMAT_ISO_8859_13": "iso8859_13",
+    "IDM_FORMAT_DOS_775": "cp775",
+    "IDM_FORMAT_WIN_1257": "cp1257",
+    "IDM_FORMAT_ISO_8859_14": "iso8859_14",
+    "IDM_FORMAT_ISO_8859_5": "iso8859_5",
+    "IDM_FORMAT_KOI8R_CYRILLIC": "koi8_r",
+    "IDM_FORMAT_KOI8U_CYRILLIC": "koi8_u",
+    "IDM_FORMAT_MAC_CYRILLIC": "mac_cyrillic",
+    "IDM_FORMAT_DOS_855": "cp855",
+    "IDM_FORMAT_DOS_866": "cp866",
+    "IDM_FORMAT_WIN_1251": "cp1251",
+    "IDM_FORMAT_DOS_852": "cp852",
+    "IDM_FORMAT_WIN_1250": "cp1250",
+    "IDM_FORMAT_BIG5": "cp950",
+    "IDM_FORMAT_GB2312": "gbk",
+    "IDM_FORMAT_ISO_8859_2": "iso8859_2",
+    "IDM_FORMAT_ISO_8859_7": "iso8859_7",
+    "IDM_FORMAT_DOS_737": "cp737",
+    "IDM_FORMAT_DOS_869": "cp869",
+    "IDM_FORMAT_WIN_1253": "cp1253",
+    "IDM_FORMAT_ISO_8859_8": "iso8859_8",
+    "IDM_FORMAT_DOS_862": "cp862",
+    "IDM_FORMAT_WIN_1255": "cp1255",
+    "IDM_FORMAT_SHIFT_JIS": "cp932",
+    "IDM_FORMAT_KOREAN_WIN": "cp949",
+    "IDM_FORMAT_EUC_KR": "euc_kr",
+    "IDM_FORMAT_DOS_861": "cp861",
+    "IDM_FORMAT_DOS_865": "cp865",
+    "IDM_FORMAT_TIS_620": "cp874",
+    "IDM_FORMAT_ISO_8859_3": "iso8859_3",
+    "IDM_FORMAT_ISO_8859_9": "iso8859_9",
+    "IDM_FORMAT_DOS_857": "cp857",
+    "IDM_FORMAT_WIN_1254": "cp1254",
+    "IDM_FORMAT_ISO_8859_1": "latin_1",
+    "IDM_FORMAT_ISO_8859_15": "iso8859_15",
+    "IDM_FORMAT_DOS_850": "cp850",
+    "IDM_FORMAT_DOS_858": "cp858",
+    "IDM_FORMAT_DOS_860": "cp860",
+    "IDM_FORMAT_DOS_863": "cp863",
+    "IDM_FORMAT_DOS_437": "cp437",
+    "IDM_FORMAT_WIN_1252": "cp1252",
+    "IDM_FORMAT_WIN_1258": "cp1258"
+  },
+  "groups": {
+    "tabs": {
+      "setup": [
+        [
+          "open",
+          "2",
+          {
+            "alias": "t2"
+          }
+        ],
+        [
+          "open",
+          "3",
+          {
+            "alias": "t3"
+          }
+        ],
+        [
+          "open",
+          "4",
+          {
+            "alias": "t4"
+          }
+        ],
+        [
+          "open",
+          "5",
+          {
+            "alias": "t5"
+          }
+        ],
+        [
+          "open",
+          "6",
+          {
+            "alias": "t6"
+          }
+        ],
+        [
+          "open",
+          "7",
+          {
+            "alias": "t7"
+          }
+        ],
+        [
+          "open",
+          "8",
+          {
+            "alias": "t8"
+          }
+        ],
+        [
+          "open",
+          "9",
+          {
+            "alias": "t9"
+          }
+        ],
+        [
+          "open",
+          "10",
+          {
+            "alias": "t10"
+          }
+        ]
+      ]
+    },
+    "winsort": {
+      "setup": [
+        [
+          "open",
+          "1234",
+          {
+            "alias": "a",
+            "ext": ".py",
+            "mtime_ago": 3000
+          }
+        ],
+        [
+          "open",
+          "12345678",
+          {
+            "alias": "b",
+            "ext": ".txt",
+            "mtime_ago": 2000
+          }
+        ],
+        [
+          "open",
+          "1",
+          {
+            "alias": "c",
+            "ext": ".c",
+            "mtime_ago": 1000
+          }
+        ]
+      ]
+    }
+  },
+  "families": [
+    {
+      "match": "IDM_LANG_*",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "x = 1\n",
+            {
+              "ext": ".txt"
+            }
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "pixels",
+            "region": "status"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_FORMAT_*",
+      "recipe": {
+        "setup": [
+          [
+            "open_charset"
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "text",
+            "decode": "$codec"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_SEARCH_MARKALLEXT?",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "foo bar foo bar"
+          ],
+          [
+            "goto",
+            1,
+            2
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "pixels",
+            "region": "editor"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_SEARCH_MARKONEEXT?",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "foo bar foo bar"
+          ],
+          [
+            "goto",
+            1,
+            2
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "pixels",
+            "region": "editor"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_SEARCH_UNMARKALLEXT?",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "foo bar foo bar"
+          ],
+          [
+            "goto",
+            1,
+            2
+          ],
+          [
+            "menu",
+            "IDM_SEARCH_MARKALLEXT{n}"
+          ],
+          [
+            "goto",
+            1,
+            6
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "pixels",
+            "region": "editor"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_SEARCH_GOPREVMARKER?",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "foo\nbar\nfoo\nbar\nfoo"
+          ],
+          [
+            "goto",
+            1,
+            2
+          ],
+          [
+            "menu",
+            "IDM_SEARCH_MARKALLEXT{n}"
+          ],
+          [
+            "goto",
+            5,
+            2
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "caret",
+            "line": 3
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_SEARCH_GONEXTMARKER?",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "foo\nbar\nfoo\nbar\nfoo"
+          ],
+          [
+            "goto",
+            1,
+            2
+          ],
+          [
+            "menu",
+            "IDM_SEARCH_MARKALLEXT{n}"
+          ],
+          [
+            "goto",
+            1,
+            2
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "caret",
+            "line": 3
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_SEARCH_STYLE?TOCLIP",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "foo bar foo bar"
+          ],
+          [
+            "goto",
+            1,
+            2
+          ],
+          [
+            "menu",
+            "IDM_SEARCH_MARKALLEXT{n}"
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "clipboard",
+            "contains": "foo"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_VIEW_TAB?",
+      "recipe": {
+        "group": "tabs",
+        "after": [],
+        "checks": [
+          {
+            "kind": "active",
+            "alias": "t{n}"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_VIEW_TAB_COLOUR_?",
+      "recipe": {
+        "group": "tabs",
+        "setup": [
+          [
+            "activate",
+            "t2"
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "pixels",
+            "region": "tabs"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_VIEW_FOLD_?",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "$nested",
+            {
+              "ext": ".c"
+            }
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "pixels",
+            "region": "editor"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_VIEW_UNFOLD_?",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "$nested",
+            {
+              "ext": ".c"
+            }
+          ],
+          [
+            "menu",
+            "IDM_VIEW_FOLD_{n}"
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "pixels",
+            "region": "editor"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_TOOL_*_GENERATE",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "abc"
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "dialog"
+          }
+        ]
+      }
+    },
+    {
+      "match": "IDM_TOOL_*_GENERATEFROMFILE",
+      "recipe": {
+        "setup": [
+          [
+            "open",
+            "abc"
+          ]
+        ],
+        "checks": [
+          {
+            "kind": "dialog"
+          }
+        ]
+      }
+    }
+  ],
+  "fixtures": {
+    "$nested": "void f(void) {\n  if (a) {\n    if (b) {\n      if (c) {\n        if (d) {\n          if (e) {\n            if (g) {\n              if (h) {\n                x();\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}\nint z;\n",
+    "$long": "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega"
+  },
+  "commands": {
+    "IDM_FILE_NEW": {
+      "checks": [
+        {
+          "kind": "docs",
+          "count_delta": 1
+        }
+      ]
+    },
+    "IDM_FILE_OPEN": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FILE_OPEN_FOLDER": {
+      "excluded": "reveals the file in Finder (another program)"
+    },
+    "IDM_FILE_OPEN_CMD": {
+      "excluded": "opens Terminal (another program)"
+    },
+    "IDM_FILE_OPEN_POWERSHELL": {
+      "excluded": "opens a PowerShell terminal (another program)"
+    },
+    "IDM_FILE_CONTAININGFOLDERASWORKSPACE": {
+      "setup": [
+        [
+          "open",
+          "x\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Folder as Workspace"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_FILE_OPEN_DEFAULT_VIEWER": {
+      "excluded": "opens the file in its default application (another program)"
+    },
+    "IDM_FILE_OPENFOLDERASWORKSPACE": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FILE_RELOAD": {
+      "setup": [
+        [
+          "open",
+          "disk\n"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "cli",
+          "IDM_EDIT_DUP_LINE"
+        ]
+      ],
+      "after": [
+        [
+          "answer",
+          "Yes",
+          "OK",
+          "Reload"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "disk\n"
+        }
+      ]
+    },
+    "IDM_FILE_SAVE": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "cli",
+          "IDM_EDIT_DUP_LINE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "equals": "a\na\n"
+        }
+      ]
+    },
+    "IDM_FILE_SAVEAS": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FILE_SAVECOPYAS": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FILE_SAVEALL": {
+      "setup": [
+        [
+          "open",
+          "a\n",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "cli",
+          "IDM_EDIT_DUP_LINE"
+        ],
+        [
+          "open",
+          "b\n",
+          {
+            "alias": "b"
+          }
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "cli",
+          "IDM_EDIT_DUP_LINE"
+        ]
+      ],
+      "_doc": "two dirty documents: Notepad++ asks to confirm (NppIO.cpp:1958-1970, 1907-1926)",
+      "after": [
+        [
+          "answer",
+          "Yes"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "doc": "a",
+          "equals": "a\na\n"
+        },
+        {
+          "kind": "disk",
+          "doc": "b",
+          "equals": "b\nb\n"
+        }
+      ]
+    },
+    "IDM_FILE_RENAME": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FILE_CLOSE": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "docs",
+          "lacks": [
+            "doc"
+          ]
+        }
+      ]
+    },
+    "IDM_FILE_CLOSEALL": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "docs",
+          "lacks": [
+            "doc",
+            "start"
+          ]
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_FILE_CLOSEALL_BUT_CURRENT": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "b\n",
+          {
+            "alias": "b"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "docs",
+          "lacks": [
+            "a",
+            "start"
+          ],
+          "has": [
+            "b"
+          ]
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_FILE_CLOSEALL_BUT_PINNED": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n",
+          {
+            "alias": "a"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "docs",
+          "lacks": [
+            "a",
+            "start"
+          ]
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_FILE_CLOSEALL_TOLEFT": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "b\n",
+          {
+            "alias": "b"
+          }
+        ],
+        [
+          "open",
+          "c\n",
+          {
+            "alias": "c"
+          }
+        ],
+        [
+          "activate",
+          "b"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "docs",
+          "lacks": [
+            "start",
+            "a"
+          ],
+          "has": [
+            "b",
+            "c"
+          ]
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_FILE_CLOSEALL_TORIGHT": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "b\n",
+          {
+            "alias": "b"
+          }
+        ],
+        [
+          "open",
+          "c\n",
+          {
+            "alias": "c"
+          }
+        ],
+        [
+          "activate",
+          "b"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "docs",
+          "lacks": [
+            "c"
+          ],
+          "has": [
+            "start",
+            "a",
+            "b"
+          ]
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_FILE_CLOSEALL_UNCHANGED": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "b\n",
+          {
+            "alias": "b"
+          }
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "cli",
+          "IDM_EDIT_DUP_LINE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "docs",
+          "lacks": [
+            "start",
+            "a"
+          ],
+          "has": [
+            "b"
+          ]
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_FILE_DELETE": {
+      "excluded": "moves the file to the Trash"
+    },
+    "IDM_FILE_LOADSESSION": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FILE_SAVESESSION": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FILE_PRINT": {
+      "excluded": "printing"
+    },
+    "IDM_FILE_PRINTNOW": {
+      "excluded": "printing"
+    },
+    "IDM_FILE_EXIT": {
+      "excluded": "ends the app; proven by the Exit round trip at the end of the run"
+    },
+    "IDM_EDIT_UNDO": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "cli",
+          "IDM_EDIT_DUP_LINE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\n"
+        }
+      ]
+    },
+    "IDM_EDIT_REDO": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "cli",
+          "IDM_EDIT_DUP_LINE"
+        ],
+        [
+          "menu",
+          "IDM_EDIT_UNDO"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\na\n"
+        }
+      ]
+    },
+    "IDM_EDIT_CUT": {
+      "setup": [
+        [
+          "open",
+          "hello world"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          5
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": " world"
+        },
+        {
+          "kind": "clipboard",
+          "equals": "hello"
+        }
+      ]
+    },
+    "IDM_EDIT_COPY": {
+      "setup": [
+        [
+          "open",
+          "hello world"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          5
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "equals": "hello"
+        },
+        {
+          "kind": "text",
+          "unchanged": true
+        }
+      ]
+    },
+    "IDM_EDIT_PASTE": {
+      "setup": [
+        [
+          "clip",
+          "PASTED"
+        ],
+        [
+          "open",
+          "ab"
+        ],
+        [
+          "goto",
+          1,
+          2
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "aPASTEDb"
+        }
+      ]
+    },
+    "IDM_EDIT_DELETE": {
+      "setup": [
+        [
+          "open",
+          "hello world"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          5
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": " world"
+        }
+      ]
+    },
+    "IDM_EDIT_SELECTALL": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x"
+        }
+      ]
+    },
+    "IDM_EDIT_BEGINENDSELECT": {
+      "setup": [
+        [
+          "open",
+          "hello world"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "keys",
+          "right",
+          5
+        ],
+        [
+          "menu",
+          "IDM_EDIT_BEGINENDSELECT"
+        ],
+        [
+          "type",
+          "X"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "X world"
+        }
+      ]
+    },
+    "IDM_EDIT_BEGINENDSELECT_COLUMNMODE": {
+      "setup": [
+        [
+          "open",
+          "abc\nabc"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "keys",
+          "down",
+          1
+        ],
+        [
+          "keys",
+          "right",
+          2
+        ],
+        [
+          "menu",
+          "IDM_EDIT_BEGINENDSELECT_COLUMNMODE"
+        ],
+        [
+          "type",
+          "X"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Xc\nXc"
+        }
+      ]
+    },
+    "IDM_EDIT_INSERT_DATETIME_SHORT": {
+      "setup": [
+        [
+          "open",
+          ""
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "regex": "\\d"
+        }
+      ]
+    },
+    "IDM_EDIT_INSERT_DATETIME_LONG": {
+      "setup": [
+        [
+          "open",
+          ""
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "regex": "\\d"
+        }
+      ]
+    },
+    "IDM_EDIT_INSERT_DATETIME_CUSTOMIZED": {
+      "setup": [
+        [
+          "open",
+          ""
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "regex": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"
+        }
+      ]
+    },
+    "IDM_EDIT_FULLPATHTOCLIP": {
+      "setup": [
+        [
+          "open",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "equals_path": "doc",
+          "part": "full"
+        }
+      ]
+    },
+    "IDM_EDIT_FILENAMETOCLIP": {
+      "setup": [
+        [
+          "open",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "equals_path": "doc",
+          "part": "name"
+        }
+      ]
+    },
+    "IDM_EDIT_CURRENTDIRTOCLIP": {
+      "setup": [
+        [
+          "open",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "equals_path": "doc",
+          "part": "dir"
+        }
+      ]
+    },
+    "IDM_EDIT_COPY_ALL_NAMES": {
+      "setup": [
+        [
+          "open",
+          "x",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "y",
+          {
+            "alias": "b"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "contains_all": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    "IDM_EDIT_COPY_ALL_PATHS": {
+      "setup": [
+        [
+          "open",
+          "x",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "y",
+          {
+            "alias": "b"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "contains_all": [
+            "a",
+            "b"
+          ],
+          "paths": true
+        }
+      ]
+    },
+    "IDM_EDIT_INS_TAB": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "regex": "^(\\t| {4})a\\n$"
+        }
+      ]
+    },
+    "IDM_EDIT_RMV_TAB": {
+      "setup": [
+        [
+          "open",
+          "\ta\n"
+        ],
+        [
+          "goto",
+          1,
+          2
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\n"
+        }
+      ]
+    },
+    "IDM_EDIT_UPPERCASE": {
+      "setup": [
+        [
+          "open",
+          "Hello wORLD. foo bar"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "HELLO WORLD. FOO BAR"
+        }
+      ]
+    },
+    "IDM_EDIT_LOWERCASE": {
+      "setup": [
+        [
+          "open",
+          "Hello wORLD. foo bar"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "hello world. foo bar"
+        }
+      ]
+    },
+    "IDM_EDIT_PROPERCASE_FORCE": {
+      "setup": [
+        [
+          "open",
+          "Hello wORLD. foo bar"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Hello World. Foo Bar"
+        }
+      ]
+    },
+    "IDM_EDIT_PROPERCASE_BLEND": {
+      "setup": [
+        [
+          "open",
+          "Hello wORLD. foo bar"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Hello WORLD. Foo Bar"
+        }
+      ]
+    },
+    "IDM_EDIT_SENTENCECASE_FORCE": {
+      "setup": [
+        [
+          "open",
+          "Hello wORLD. foo bar"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Hello world. Foo bar"
+        }
+      ]
+    },
+    "IDM_EDIT_SENTENCECASE_BLEND": {
+      "setup": [
+        [
+          "open",
+          "Hello wORLD. foo bar"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Hello wORLD. Foo bar"
+        }
+      ]
+    },
+    "IDM_EDIT_INVERTCASE": {
+      "setup": [
+        [
+          "open",
+          "Hello wORLD. foo bar"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "hELLO World. FOO BAR"
+        }
+      ]
+    },
+    "IDM_EDIT_RANDOMCASE": {
+      "setup": [
+        [
+          "open",
+          "Hello wORLD. foo bar and some more letters"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "casefold_of": "Hello wORLD. foo bar and some more letters"
+        }
+      ]
+    },
+    "IDM_EDIT_DUP_LINE": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nb\nb\nc"
+        }
+      ]
+    },
+    "IDM_EDIT_REMOVE_ANY_DUP_LINES": {
+      "setup": [
+        [
+          "open",
+          "a\nb\na\nc\nb"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nb\nc"
+        }
+      ]
+    },
+    "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES": {
+      "setup": [
+        [
+          "open",
+          "a\na\nb\na"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nb\na"
+        }
+      ]
+    },
+    "IDM_EDIT_SPLIT_LINES": {
+      "setup": [
+        [
+          "open",
+          "$long"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "unwrapped_of": "$long"
+        }
+      ]
+    },
+    "IDM_EDIT_JOIN_LINES": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a b c"
+        }
+      ]
+    },
+    "IDM_EDIT_LINE_UP": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "b\na\nc"
+        }
+      ]
+    },
+    "IDM_EDIT_LINE_DOWN": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nc\nb"
+        }
+      ]
+    },
+    "IDM_EDIT_REMOVEEMPTYLINES": {
+      "setup": [
+        [
+          "open",
+          "a\n\nb\n  \nc"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nb\n  \nc"
+        }
+      ]
+    },
+    "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK": {
+      "setup": [
+        [
+          "open",
+          "a\n\nb\n  \nc"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nb\nc"
+        }
+      ]
+    },
+    "IDM_EDIT_BLANKLINEABOVECURRENT": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\n\nb\nc"
+        }
+      ]
+    },
+    "IDM_EDIT_BLANKLINEBELOWCURRENT": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nb\n\nc"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_REVERSE_ORDER": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "c\nb\na"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_RANDOMLY": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\ne\nf"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "permutation_of": "a\nb\nc\nd\ne\nf"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING": {
+      "setup": [
+        [
+          "open",
+          "banana\nApple\nCherry"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Apple\nCherry\nbanana"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING": {
+      "setup": [
+        [
+          "open",
+          "banana\nApple\nCherry"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Apple\nbanana\nCherry"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_LOCALE_ASCENDING": {
+      "setup": [
+        [
+          "open",
+          "banana\nApple\nCherry"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Apple\nbanana\nCherry"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_INTEGER_ASCENDING": {
+      "setup": [
+        [
+          "open",
+          "10\n9\n-1\n100"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "-1\n9\n10\n100"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING": {
+      "setup": [
+        [
+          "open",
+          "1,5\n-2,25\n1,25"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "-2,25\n1,25\n1,5"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING": {
+      "setup": [
+        [
+          "open",
+          "1.5\n-2.25\n1.25"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "-2.25\n1.25\n1.5"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_LENGTH_ASCENDING": {
+      "setup": [
+        [
+          "open",
+          "ccc\na\nbb"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nbb\nccc"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING": {
+      "setup": [
+        [
+          "open",
+          "banana\nApple\nCherry"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "banana\nCherry\nApple"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING": {
+      "setup": [
+        [
+          "open",
+          "banana\nApple\nCherry"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Cherry\nbanana\nApple"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_LOCALE_DESCENDING": {
+      "setup": [
+        [
+          "open",
+          "banana\nApple\nCherry"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "Cherry\nbanana\nApple"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_INTEGER_DESCENDING": {
+      "setup": [
+        [
+          "open",
+          "10\n9\n-1\n100"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "100\n10\n9\n-1"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING": {
+      "setup": [
+        [
+          "open",
+          "1,5\n-2,25\n1,25"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "1,5\n1,25\n-2,25"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING": {
+      "setup": [
+        [
+          "open",
+          "1.5\n-2.25\n1.25"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "1.5\n1.25\n-2.25"
+        }
+      ]
+    },
+    "IDM_EDIT_SORTLINES_LENGTH_DESCENDING": {
+      "setup": [
+        [
+          "open",
+          "a\nccc\nbb"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "ccc\nbb\na"
+        }
+      ]
+    },
+    "IDM_EDIT_BLOCK_COMMENT": {
+      "setup": [
+        [
+          "open",
+          "int x;",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "// int x;"
+        }
+      ]
+    },
+    "IDM_EDIT_BLOCK_COMMENT_SET": {
+      "setup": [
+        [
+          "open",
+          "int x;",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "// int x;"
+        }
+      ]
+    },
+    "IDM_EDIT_BLOCK_UNCOMMENT": {
+      "setup": [
+        [
+          "open",
+          "// int x;",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "int x;"
+        }
+      ]
+    },
+    "IDM_EDIT_STREAM_COMMENT": {
+      "setup": [
+        [
+          "open",
+          "int x;",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "/* int x; */"
+        }
+      ]
+    },
+    "IDM_EDIT_STREAM_UNCOMMENT": {
+      "setup": [
+        [
+          "open",
+          "/* int x; */",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          1,
+          5
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "int x;"
+        }
+      ]
+    },
+    "IDM_EDIT_AUTOCOMPLETE": {
+      "setup": [
+        [
+          "open",
+          "int main(void) {\n  pri",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          2,
+          6
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE": {
+      "setup": [
+        [
+          "open",
+          "hello help\nhel"
+        ],
+        [
+          "goto",
+          2,
+          4
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_EDIT_FUNCCALLTIP": {
+      "setup": [
+        [
+          "open",
+          "int main(void) {\n  printf(",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          2,
+          10
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_EDIT_FUNCCALLTIP_PREVIOUS": {
+      "setup": [
+        [
+          "open",
+          "int x;",
+          {
+            "ext": ".c"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "alive",
+          "why": "cycles an open call tip; no observable state without an overloaded API entry"
+        }
+      ]
+    },
+    "IDM_EDIT_FUNCCALLTIP_NEXT": {
+      "setup": [
+        [
+          "open",
+          "int x;",
+          {
+            "ext": ".c"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "alive",
+          "why": "cycles an open call tip; no observable state without an overloaded API entry"
+        }
+      ]
+    },
+    "IDM_EDIT_AUTOCOMPLETE_PATH": {
+      "setup": [
+        [
+          "write_file",
+          "pathfile1",
+          "x"
+        ],
+        [
+          "write_file",
+          "pathfile2",
+          "y"
+        ],
+        [
+          "open_path_text",
+          "pathfile1",
+          5
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FORMAT_TODOS": {
+      "setup": [
+        [
+          "open",
+          "a\nb\n"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "hex": "610d0a620d0a"
+        }
+      ]
+    },
+    "IDM_FORMAT_TOUNIX": {
+      "setup": [
+        [
+          "open",
+          "",
+          {
+            "hex": "610d0a620d0a"
+          }
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "hex": "610a620a"
+        }
+      ]
+    },
+    "IDM_FORMAT_TOMAC": {
+      "setup": [
+        [
+          "open",
+          "a\nb\n"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "hex": "610d620d"
+        }
+      ]
+    },
+    "IDM_EDIT_TRIMTRAILING": {
+      "setup": [
+        [
+          "open",
+          "a  \n  b \t"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\n  b"
+        }
+      ]
+    },
+    "IDM_EDIT_TRIMLINEHEAD": {
+      "setup": [
+        [
+          "open",
+          "  a\n\tb "
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nb "
+        }
+      ]
+    },
+    "IDM_EDIT_TRIM_BOTH": {
+      "setup": [
+        [
+          "open",
+          "  a \n\tb "
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nb"
+        }
+      ]
+    },
+    "IDM_EDIT_EOL2WS": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a b c"
+        }
+      ]
+    },
+    "IDM_EDIT_TRIMALL": {
+      "setup": [
+        [
+          "open",
+          " a \n b "
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a b"
+        }
+      ]
+    },
+    "IDM_EDIT_TAB2SW": {
+      "setup": [
+        [
+          "open",
+          "\ta\tb"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "    a   b"
+        }
+      ]
+    },
+    "IDM_EDIT_SW2TAB_ALL": {
+      "setup": [
+        [
+          "open",
+          "    a   b"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "\ta\tb"
+        }
+      ]
+    },
+    "IDM_EDIT_SW2TAB_LEADING": {
+      "setup": [
+        [
+          "open",
+          "    a   b"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "\ta   b"
+        }
+      ]
+    },
+    "IDM_EDIT_PASTE_AS_HTML": {
+      "setup": [
+        [
+          "open",
+          ""
+        ],
+        [
+          "clipflavor",
+          "public.html",
+          "<b>hi</b>"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "<b>hi</b>"
+        }
+      ]
+    },
+    "IDM_EDIT_PASTE_AS_RTF": {
+      "setup": [
+        [
+          "open",
+          ""
+        ],
+        [
+          "clipflavor",
+          "public.rtf",
+          "{\\rtf1 hi}"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "{\\rtf1"
+        }
+      ]
+    },
+    "IDM_EDIT_COPY_BINARY": {
+      "setup": [
+        [
+          "open",
+          "hello world"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          5
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "equals": "hello"
+        }
+      ]
+    },
+    "IDM_EDIT_CUT_BINARY": {
+      "setup": [
+        [
+          "open",
+          "hello world"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          5
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "equals": "hello"
+        },
+        {
+          "kind": "text",
+          "equals": " world"
+        }
+      ]
+    },
+    "IDM_EDIT_PASTE_BINARY": {
+      "setup": [
+        [
+          "clip",
+          "XY"
+        ],
+        [
+          "open",
+          "ab"
+        ],
+        [
+          "goto",
+          1,
+          2
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "aXYb"
+        }
+      ]
+    },
+    "IDM_EDIT_OPENSELECTEDFILETOEDIT": {
+      "setup": [
+        [
+          "write_file",
+          "target",
+          "t\n"
+        ],
+        [
+          "open_path_text",
+          "target",
+          0
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "docs",
+          "has": [
+            "target"
+          ]
+        }
+      ]
+    },
+    "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER": {
+      "excluded": "reveals a folder in Finder (another program)"
+    },
+    "IDM_EDIT_REDACT_SELECTION": {
+      "setup": [
+        [
+          "open",
+          "secret word"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          6
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "██████ word"
+        }
+      ]
+    },
+    "IDM_EDIT_SEARCHONINTERNET": {
+      "excluded": "opens a web search in the browser (network, another program)"
+    },
+    "IDM_EDIT_CHANGESEARCHENGINE": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTALL": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x x x xbar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTALLMATCHCASE": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x Foo x xbar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTALLWHOLEWORD": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x x x foobar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x Foo x foobar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTNEXT": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x x foo foobar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTNEXTMATCHCASE": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x Foo x foobar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTNEXTWHOLEWORD": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x x foo foobar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x Foo x foobar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTUNDO": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_EDIT_MULTISELECTNEXTMATCHCASE"
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x Foo foo foobar"
+        }
+      ]
+    },
+    "IDM_EDIT_MULTISELECTSSKIP": {
+      "setup": [
+        [
+          "open",
+          "foo Foo foo foobar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_EDIT_MULTISELECTNEXTMATCHCASE"
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x Foo foo xbar"
+        }
+      ]
+    },
+    "IDM_EDIT_COLUMNMODETIP": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_EDIT_COLUMNMODE": {
+      "setup": [
+        [
+          "open",
+          "a\nb\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_EDIT_CHAR_PANEL": {
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Character Panel"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_EDIT_CHAR_PANEL"
+        ]
+      ]
+    },
+    "IDM_EDIT_CLIPBOARDHISTORY_PANEL": {
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Clipboard History"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_EDIT_CLIPBOARDHISTORY_PANEL"
+        ]
+      ]
+    },
+    "IDM_EDIT_TOGGLEREADONLY": {
+      "setup": [
+        [
+          "open",
+          "a"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "unchanged": true
+        }
+      ]
+    },
+    "IDM_EDIT_SETREADONLYFORALLDOCS": {
+      "setup": [
+        [
+          "open",
+          "a"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "unchanged": true
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_EDIT_CLEARREADONLYFORALLDOCS": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "menu",
+          "IDM_EDIT_SETREADONLYFORALLDOCS"
+        ]
+      ],
+      "after": [
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "xa"
+        }
+      ]
+    },
+    "IDM_EDIT_TOGGLESYSTEMREADONLY": {
+      "setup": [
+        [
+          "open",
+          "a"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "mode",
+          "write_bit": false
+        }
+      ],
+      "cleanup": [
+        [
+          "chmod_back"
+        ]
+      ]
+    },
+    "IDM_SEARCH_FIND": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SEARCH_FINDINFILES": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SEARCH_FINDNEXT": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar foo"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_SETANDFINDNEXT"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 1,
+          "col_in": [
+            17,
+            20
+          ]
+        }
+      ]
+    },
+    "IDM_SEARCH_FINDPREV": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar foo"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_SETANDFINDNEXT"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 1,
+          "col_in": [
+            1,
+            4
+          ]
+        }
+      ]
+    },
+    "IDM_SEARCH_SETANDFINDNEXT": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar foo"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 1,
+          "col_in": [
+            9,
+            12
+          ]
+        }
+      ]
+    },
+    "IDM_SEARCH_SETANDFINDPREV": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar foo"
+        ],
+        [
+          "goto",
+          1,
+          17
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 1,
+          "col_in": [
+            9,
+            12
+          ]
+        }
+      ]
+    },
+    "IDM_SEARCH_VOLATILE_FINDNEXT": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar foo"
+        ],
+        [
+          "goto",
+          1,
+          2
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 1,
+          "col_in": [
+            9,
+            12
+          ]
+        }
+      ]
+    },
+    "IDM_SEARCH_VOLATILE_FINDPREV": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar foo"
+        ],
+        [
+          "goto",
+          1,
+          18
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 1,
+          "col_in": [
+            9,
+            12
+          ]
+        }
+      ]
+    },
+    "IDM_SEARCH_REPLACE": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SEARCH_FINDINCREMENT": {
+      "setup": [
+        [
+          "open",
+          "foo"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_FOCUS_ON_FOUND_RESULTS": {
+      "fresh": true,
+      "_doc": "without a Finder nothing happens (NppCommands.cpp:1683-1690, FindReplaceDlg.h:371-378): create results, hide the panel, then focus shows it",
+      "setup": [
+        [
+          "open",
+          "foo x\nfoo x\nfoo"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_FIND"
+        ],
+        [
+          "click",
+          "Find All in Current Document"
+        ],
+        [
+          "dismiss"
+        ],
+        [
+          "toolbar",
+          "Search results"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Search results"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_SEARCH_GOTONEXTFOUND": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "foo x\nfoo x\nfoo"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_FIND"
+        ],
+        [
+          "click",
+          "Find All in Current Document"
+        ],
+        [
+          "dismiss"
+        ],
+        [
+          "goto",
+          2,
+          4
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "moved": true
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_SEARCH_GOTOPREVFOUND": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "foo x\nfoo x\nfoo"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_FIND"
+        ],
+        [
+          "click",
+          "Find All in Current Document"
+        ],
+        [
+          "dismiss"
+        ],
+        [
+          "goto",
+          2,
+          4
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "moved": true
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_SEARCH_GOTOLINE": {
+      "setup": [
+        [
+          "open",
+          "a\nb\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SEARCH_GOTOMATCHINGBRACE": {
+      "setup": [
+        [
+          "open",
+          "(abc)"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 1,
+          "col_in": [
+            5,
+            6
+          ]
+        }
+      ]
+    },
+    "IDM_SEARCH_SELECTMATCHINGBRACES": {
+      "_doc": "enabled only with the caret at a matched brace (Notepad_plus.cpp:3246-3248); selects both braces (NppCommands.cpp:1955)",
+      "setup": [
+        [
+          "open",
+          "(abc) d"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "type",
+          "x"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "x d"
+        }
+      ]
+    },
+    "IDM_SEARCH_MARK": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SEARCH_CHANGED_NEXT": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "type",
+          "x"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 4
+        }
+      ]
+    },
+    "IDM_SEARCH_CHANGED_PREV": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "type",
+          "x"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 1
+        }
+      ]
+    },
+    "IDM_SEARCH_CLEAR_CHANGE_HISTORY": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "type",
+          "x"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_SEARCH_UNMARKALLEXT1": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar"
+        ],
+        [
+          "goto",
+          1,
+          2
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_MARKALLEXT1"
+        ],
+        [
+          "goto",
+          1,
+          6
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_SEARCH_CLEARALLMARKS": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar"
+        ],
+        [
+          "goto",
+          1,
+          2
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_MARKALLEXT1"
+        ],
+        [
+          "goto",
+          1,
+          6
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_SEARCH_GOPREVMARKER_DEF": {
+      "setup": [
+        [
+          "open",
+          "foo\nbar\nfoo\nbar\nfoo"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_MARK"
+        ],
+        [
+          "click",
+          "Mark All"
+        ],
+        [
+          "dismiss"
+        ],
+        [
+          "goto",
+          5,
+          2
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 3
+        }
+      ]
+    },
+    "IDM_SEARCH_GONEXTMARKER_DEF": {
+      "setup": [
+        [
+          "open",
+          "foo\nbar\nfoo\nbar\nfoo"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_MARK"
+        ],
+        [
+          "click",
+          "Mark All"
+        ],
+        [
+          "dismiss"
+        ],
+        [
+          "goto",
+          1,
+          2
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 3
+        }
+      ]
+    },
+    "IDM_SEARCH_ALLSTYLESTOCLIP": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar"
+        ],
+        [
+          "goto",
+          1,
+          2
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_MARKALLEXT1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "contains": "foo"
+        }
+      ]
+    },
+    "IDM_SEARCH_MARKEDTOCLIP": {
+      "setup": [
+        [
+          "open",
+          "foo bar foo bar"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "keys",
+          "shift+right",
+          3
+        ],
+        [
+          "menu",
+          "IDM_SEARCH_MARK"
+        ],
+        [
+          "click",
+          "Mark All"
+        ],
+        [
+          "dismiss"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "contains": "foo"
+        }
+      ]
+    },
+    "IDM_SEARCH_TOGGLE_BOOKMARK": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "cli",
+          "IDM_SEARCH_DELETEMARKEDLINES"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nc\nd\n"
+        }
+      ]
+    },
+    "IDM_SEARCH_NEXT_BOOKMARK": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 2
+        }
+      ]
+    },
+    "IDM_SEARCH_PREV_BOOKMARK": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          3,
+          1
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "caret",
+          "line": 2
+        }
+      ]
+    },
+    "IDM_SEARCH_CLEAR_BOOKMARKS": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ]
+      ],
+      "after": [
+        [
+          "cli",
+          "IDM_SEARCH_DELETEMARKEDLINES"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "unchanged": true
+        }
+      ]
+    },
+    "IDM_SEARCH_CUTMARKEDLINES": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nc\n"
+        },
+        {
+          "kind": "clipboard",
+          "regex": "^b\\nd\\n?$"
+        }
+      ]
+    },
+    "IDM_SEARCH_COPYMARKEDLINES": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "clipboard",
+          "regex": "^b\\nd\\n?$"
+        },
+        {
+          "kind": "text",
+          "unchanged": true
+        }
+      ]
+    },
+    "IDM_SEARCH_PASTEMARKEDLINES": {
+      "setup": [
+        [
+          "clip",
+          "X"
+        ],
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "regex": "^a\\nX\\n+c\\nX"
+        }
+      ]
+    },
+    "IDM_SEARCH_DELETEMARKEDLINES": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\nc\n"
+        }
+      ]
+    },
+    "IDM_SEARCH_DELETEUNMARKEDLINES": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "b\nd\n"
+        }
+      ]
+    },
+    "IDM_SEARCH_INVERSEMARKS": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ],
+        [
+          "goto",
+          4,
+          1
+        ],
+        [
+          "cli",
+          "IDM_SEARCH_TOGGLE_BOOKMARK"
+        ]
+      ],
+      "after": [
+        [
+          "cli",
+          "IDM_SEARCH_DELETEMARKEDLINES"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "b\nd"
+        }
+      ]
+    },
+    "IDM_SEARCH_FINDCHARINRANGE": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_VIEW_ALWAYSONTOP": {
+      "fresh": true,
+      "checks": [
+        {
+          "kind": "window"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_FULLSCREENTOGGLE": {
+      "fresh": true,
+      "checks": [
+        {
+          "kind": "window",
+          "wait": 6
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_POSTIT": {
+      "fresh": true,
+      "checks": [
+        {
+          "kind": "window",
+          "wait": 6
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_DISTRACTIONFREE": {
+      "fresh": true,
+      "checks": [
+        {
+          "kind": "window",
+          "wait": 6
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_IN_FIREFOX": {
+      "excluded": "opens a browser (another program)"
+    },
+    "IDM_VIEW_IN_CHROME": {
+      "excluded": "opens a browser (another program)"
+    },
+    "IDM_VIEW_IN_EDGE": {
+      "excluded": "opens a browser (another program)"
+    },
+    "IDM_VIEW_IN_IE": {
+      "excluded": "opens the default browser (another program)"
+    },
+    "IDM_VIEW_TAB_SPACE": {
+      "setup": [
+        [
+          "open",
+          "a\tb c\nd  e\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_TAB_SPACE"
+        ]
+      ]
+    },
+    "IDM_VIEW_EOL": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_EOL"
+        ]
+      ]
+    },
+    "IDM_VIEW_NPC": {
+      "setup": [
+        [
+          "open",
+          "a​b c‍d\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_NPC"
+        ]
+      ]
+    },
+    "IDM_VIEW_NPC_CCUNIEOL": {
+      "setup": [
+        [
+          "open",
+          "a\u0001b cd\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_NPC_CCUNIEOL"
+        ]
+      ]
+    },
+    "IDM_VIEW_ALL_CHARACTERS": {
+      "setup": [
+        [
+          "open",
+          "a\tb\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Show All Characters"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_ALL_CHARACTERS"
+        ]
+      ]
+    },
+    "IDM_VIEW_INDENT_GUIDE": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Show Indent Guide"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_INDENT_GUIDE"
+        ]
+      ]
+    },
+    "IDM_VIEW_WRAP_SYMBOL": {
+      "setup": [
+        [
+          "open",
+          "$long"
+        ],
+        [
+          "menu",
+          "IDM_VIEW_WRAP"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_WRAP_SYMBOL"
+        ],
+        [
+          "menu",
+          "IDM_VIEW_WRAP"
+        ]
+      ]
+    },
+    "IDM_VIEW_ZOOMIN": {
+      "setup": [
+        [
+          "open",
+          "zoom me\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_ZOOMRESTORE"
+        ]
+      ]
+    },
+    "IDM_VIEW_ZOOMOUT": {
+      "setup": [
+        [
+          "open",
+          "zoom me\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_ZOOMRESTORE"
+        ]
+      ]
+    },
+    "IDM_VIEW_ZOOMRESTORE": {
+      "setup": [
+        [
+          "open",
+          "zoom me\n"
+        ],
+        [
+          "menu",
+          "IDM_VIEW_ZOOMIN"
+        ],
+        [
+          "menu",
+          "IDM_VIEW_ZOOMIN"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_VIEW_ZOOM_SYNC": {
+      "fresh": true,
+      "_doc": "enabled only with both views visible (Notepad_plus.cpp:2850, 2866)",
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ],
+        [
+          "menu",
+          "IDM_VIEW_CLONE_TO_ANOTHER_VIEW"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "alive",
+          "why": "toggles zoom sync across views; no AX state"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_GOTO_ANOTHER_VIEW": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "moved\n",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "b\n",
+          {
+            "alias": "b"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_CLONE_TO_ANOTHER_VIEW": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "cloned\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_GOTO_NEW_INSTANCE": {
+      "excluded": "starts a second Tessera process with `open -n`, which would not inherit the throwaway TESSERA_DATA_DIR (harness safety limit)"
+    },
+    "IDM_VIEW_LOAD_IN_NEW_INSTANCE": {
+      "excluded": "starts a second Tessera process with `open -n`, which would not inherit the throwaway TESSERA_DATA_DIR (harness safety limit)"
+    },
+    "IDM_VIEW_TAB1": {
+      "group": "tabs",
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "start"
+        }
+      ]
+    },
+    "IDM_VIEW_TAB_START": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t6"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "start"
+        }
+      ]
+    },
+    "IDM_VIEW_TAB_END": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t3"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "t10"
+        }
+      ]
+    },
+    "IDM_VIEW_TAB_NEXT": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t3"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "t4"
+        }
+      ]
+    },
+    "IDM_VIEW_TAB_PREV": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t4"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "t3"
+        }
+      ]
+    },
+    "IDM_VIEW_GOTO_START": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t5"
+        ],
+        [
+          "remember"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "$remembered"
+        }
+      ]
+    },
+    "IDM_VIEW_GOTO_END": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t6"
+        ],
+        [
+          "remember"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB_END"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "$remembered"
+        }
+      ]
+    },
+    "IDM_VIEW_TAB_MOVEFORWARD": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t7"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB_PREV"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "t8"
+        }
+      ]
+    },
+    "IDM_VIEW_TAB_MOVEBACKWARD": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t9"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB_NEXT"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "t7"
+        }
+      ]
+    },
+    "IDM_VIEW_TAB_COLOUR_NONE": {
+      "group": "tabs",
+      "setup": [
+        [
+          "activate",
+          "t2"
+        ],
+        [
+          "menu",
+          "IDM_VIEW_TAB_COLOUR_1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "tabs"
+        }
+      ]
+    },
+    "IDM_VIEW_WRAP": {
+      "setup": [
+        [
+          "open",
+          "$long"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Word wrap"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_WRAP"
+        ]
+      ]
+    },
+    "IDM_VIEW_SWITCHTO_OTHER_VIEW": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "b\n",
+          {
+            "alias": "b"
+          }
+        ],
+        [
+          "menu",
+          "IDM_VIEW_GOTO_ANOTHER_VIEW"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": [
+            "a",
+            "start"
+          ]
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_HIDELINES": {
+      "setup": [
+        [
+          "open",
+          "a\nb\nc\nd\ne\n"
+        ],
+        [
+          "goto",
+          2,
+          1
+        ],
+        [
+          "keys",
+          "shift+down",
+          2
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_VIEW_FOLDALL": {
+      "setup": [
+        [
+          "open",
+          "$nested",
+          {
+            "ext": ".c"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_VIEW_UNFOLDALL": {
+      "setup": [
+        [
+          "open",
+          "$nested",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "menu",
+          "IDM_VIEW_FOLDALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_VIEW_FOLD_CURRENT": {
+      "setup": [
+        [
+          "open",
+          "$nested",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          3,
+          5
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_VIEW_UNFOLD_CURRENT": {
+      "setup": [
+        [
+          "open",
+          "$nested",
+          {
+            "ext": ".c"
+          }
+        ],
+        [
+          "goto",
+          3,
+          5
+        ],
+        [
+          "menu",
+          "IDM_VIEW_FOLD_CURRENT"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_VIEW_SUMMARY": {
+      "setup": [
+        [
+          "open",
+          "a b\nc\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_VIEW_PROJECT_PANEL_1": {
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Project Panel 1"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_PROJECT_PANEL_1"
+        ]
+      ]
+    },
+    "IDM_VIEW_PROJECT_PANEL_2": {
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Project Panel 2"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_PROJECT_PANEL_2"
+        ]
+      ]
+    },
+    "IDM_VIEW_PROJECT_PANEL_3": {
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Project Panel 3"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_PROJECT_PANEL_3"
+        ]
+      ]
+    },
+    "IDM_VIEW_FILEBROWSER": {
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Folder as Workspace"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_FILEBROWSER"
+        ]
+      ]
+    },
+    "IDM_VIEW_DOC_MAP": {
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Document Map"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_DOC_MAP"
+        ]
+      ]
+    },
+    "IDM_VIEW_DOCLIST": {
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Document List"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_DOCLIST"
+        ]
+      ]
+    },
+    "IDM_VIEW_FUNC_LIST": {
+      "setup": [
+        [
+          "open",
+          "int f(void) { return 0; }\n",
+          {
+            "ext": ".c"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Function List"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_FUNC_LIST"
+        ]
+      ]
+    },
+    "IDM_VIEW_SYNSCROLLV": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ],
+        [
+          "menu",
+          "IDM_VIEW_CLONE_TO_ANOTHER_VIEW"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Synchronize Vertical Scrolling"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_VIEW_SYNSCROLLH": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n"
+        ],
+        [
+          "menu",
+          "IDM_VIEW_CLONE_TO_ANOTHER_VIEW"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Synchronize Horizontal Scrolling"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_EDIT_RTL": {
+      "setup": [
+        [
+          "open",
+          "left to right text\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_EDIT_LTR"
+        ]
+      ]
+    },
+    "IDM_EDIT_LTR": {
+      "setup": [
+        [
+          "open",
+          "left to right text\n"
+        ],
+        [
+          "menu",
+          "IDM_EDIT_RTL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "editor"
+        }
+      ]
+    },
+    "IDM_VIEW_MONITORING": {
+      "setup": [
+        [
+          "open",
+          "log\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "toggle",
+          "label": "Monitoring (tail -f)"
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_VIEW_MONITORING"
+        ]
+      ]
+    },
+    "IDM_FORMAT_ANSI": {
+      "setup": [
+        [
+          "open",
+          "héllo"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "hÃ©llo"
+        }
+      ]
+    },
+    "IDM_FORMAT_AS_UTF_8": {
+      "setup": [
+        [
+          "open",
+          "héllo"
+        ],
+        [
+          "menu",
+          "IDM_FORMAT_ANSI"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "héllo"
+        }
+      ]
+    },
+    "IDM_FORMAT_UTF_8": {
+      "setup": [
+        [
+          "open",
+          "héllo"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "héllo"
+        },
+        {
+          "kind": "disk",
+          "hex": "efbbbf68c3a96c6c6f"
+        }
+      ]
+    },
+    "IDM_FORMAT_UTF_16BE": {
+      "setup": [
+        [
+          "open",
+          "",
+          {
+            "hex": "feff00680069"
+          }
+        ],
+        [
+          "menu",
+          "IDM_FORMAT_ANSI"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "hi"
+        }
+      ]
+    },
+    "IDM_FORMAT_UTF_16LE": {
+      "setup": [
+        [
+          "open",
+          "",
+          {
+            "hex": "fffe68006900"
+          }
+        ],
+        [
+          "menu",
+          "IDM_FORMAT_ANSI"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "hi"
+        }
+      ]
+    },
+    "IDM_FORMAT_CONV2_ANSI": {
+      "setup": [
+        [
+          "open",
+          "héllo"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "hex": "68e96c6c6f"
+        }
+      ]
+    },
+    "IDM_FORMAT_CONV2_AS_UTF_8": {
+      "setup": [
+        [
+          "open",
+          "",
+          {
+            "hex": "fffe6800e9006c006c006f00"
+          }
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "hex": "68c3a96c6c6f"
+        }
+      ]
+    },
+    "IDM_FORMAT_CONV2_UTF_8": {
+      "setup": [
+        [
+          "open",
+          "héllo"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "hex": "efbbbf68c3a96c6c6f"
+        }
+      ]
+    },
+    "IDM_FORMAT_CONV2_UTF_16BE": {
+      "setup": [
+        [
+          "open",
+          "héllo"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "hex": "feff006800e9006c006c006f"
+        }
+      ]
+    },
+    "IDM_FORMAT_CONV2_UTF_16LE": {
+      "setup": [
+        [
+          "open",
+          "héllo"
+        ]
+      ],
+      "after": [
+        [
+          "menu",
+          "IDM_FILE_SAVE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "disk",
+          "hex": "fffe6800e9006c006c006f00"
+        }
+      ]
+    },
+    "IDM_LANG_TEXT": {
+      "setup": [
+        [
+          "open",
+          "x = 1\n",
+          {
+            "ext": ".py"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "status"
+        }
+      ]
+    },
+    "IDM_LANG_USER_DLG": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_LANG_OPENUDLDIR": {
+      "excluded": "reveals a folder in Finder (another program)"
+    },
+    "IDM_LANG_UDLCOLLECTION_PROJECT_SITE": {
+      "excluded": "opens a web page (network)"
+    },
+    "IDM_LANG_USER": {
+      "setup": [
+        [
+          "open",
+          "x\n"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "pixels",
+          "region": "status"
+        }
+      ],
+      "disabled_ok": "the generic User-Defined item stays disabled until a user language exists (Notepad++ behaves the same)"
+    },
+    "IDM_SETTING_PREFERENCE": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ],
+      "menu_paths": [
+        [
+          "Settings",
+          "Preferences..."
+        ],
+        [
+          "Settings",
+          "Settings..."
+        ],
+        [
+          "Tessera",
+          "Settings..."
+        ],
+        [
+          "Tessera",
+          "Preferences..."
+        ]
+      ]
+    },
+    "IDM_LANGSTYLE_CONFIG_DLG": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SETTING_SHORTCUT_MAPPER": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SETTING_IMPORTPLUGIN": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SETTING_IMPORTSTYLETHEMES": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SETTING_EDITCONTEXTMENU": {
+      "checks": [
+        {
+          "kind": "docs",
+          "contains": "contextMenu"
+        }
+      ],
+      "after": [
+        [
+          "answer",
+          "OK"
+        ]
+      ]
+    },
+    "IDM_TOOL_MD5_GENERATEINTOCLIPBOARD": {
+      "setup": [
+        [
+          "open",
+          "abc"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "hash",
+          "algo": "md5",
+          "of": "abc"
+        }
+      ]
+    },
+    "IDM_TOOL_SHA1_GENERATEINTOCLIPBOARD": {
+      "setup": [
+        [
+          "open",
+          "abc"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "hash",
+          "algo": "sha1",
+          "of": "abc"
+        }
+      ]
+    },
+    "IDM_TOOL_SHA256_GENERATEINTOCLIPBOARD": {
+      "setup": [
+        [
+          "open",
+          "abc"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "hash",
+          "algo": "sha256",
+          "of": "abc"
+        }
+      ]
+    },
+    "IDM_TOOL_SHA512_GENERATEINTOCLIPBOARD": {
+      "setup": [
+        [
+          "open",
+          "abc"
+        ],
+        [
+          "cli",
+          "IDM_EDIT_SELECTALL"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "hash",
+          "algo": "sha512",
+          "of": "abc"
+        }
+      ]
+    },
+    "IDM_MACRO_STARTRECORDINGMACRO": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "enabled",
+          "states": {
+            "Stop Recording": true,
+            "Start Recording": false
+          }
+        }
+      ],
+      "cleanup": [
+        [
+          "menu",
+          "IDM_MACRO_STOPRECORDINGMACRO"
+        ]
+      ],
+      "restart_after": true
+    },
+    "IDM_MACRO_STOPRECORDINGMACRO": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "menu",
+          "IDM_MACRO_STARTRECORDINGMACRO"
+        ],
+        [
+          "menu",
+          "IDM_EDIT_DUP_LINE"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "enabled",
+          "states": {
+            "Stop Recording": false,
+            "Start Recording": true,
+            "Playback": true
+          }
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_MACRO_PLAYBACKRECORDEDMACRO": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "menu",
+          "IDM_MACRO_STARTRECORDINGMACRO"
+        ],
+        [
+          "menu",
+          "IDM_EDIT_DUP_LINE"
+        ],
+        [
+          "menu",
+          "IDM_MACRO_STOPRECORDINGMACRO"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "text",
+          "equals": "a\na\na"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_MACRO_SAVECURRENTMACRO": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "menu",
+          "IDM_MACRO_STARTRECORDINGMACRO"
+        ],
+        [
+          "menu",
+          "IDM_EDIT_DUP_LINE"
+        ],
+        [
+          "menu",
+          "IDM_MACRO_STOPRECORDINGMACRO"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_MACRO_RUNMULTIMACRODLG": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a"
+        ],
+        [
+          "goto",
+          1,
+          1
+        ],
+        [
+          "menu",
+          "IDM_MACRO_STARTRECORDINGMACRO"
+        ],
+        [
+          "menu",
+          "IDM_EDIT_DUP_LINE"
+        ],
+        [
+          "menu",
+          "IDM_MACRO_STOPRECORDINGMACRO"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ],
+      "restart_after": true
+    },
+    "IDM_EXECUTE": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_EXECUTE_VALIDATE_SHORTCUTSXML": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_SETTING_OPENPLUGINSDIR": {
+      "excluded": "reveals a folder in Finder (another program)"
+    },
+    "IDM_WINDOW_SORT_FN_ASC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "a"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FN_DSC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "start"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FP_ASC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "start"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FP_DSC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "c"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FT_ASC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "c"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FT_DSC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "a"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FS_ASC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "c"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FS_DSC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "b"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FD_ASC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "a"
+        }
+      ]
+    },
+    "IDM_WINDOW_SORT_FD_DSC": {
+      "group": "winsort",
+      "after": [
+        [
+          "menu",
+          "IDM_VIEW_TAB1"
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "start"
+        }
+      ]
+    },
+    "IDM_WINDOW_WINDOWS": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_WINDOW_MRU_FIRST": {
+      "fresh": true,
+      "setup": [
+        [
+          "open",
+          "a\n",
+          {
+            "alias": "a"
+          }
+        ],
+        [
+          "open",
+          "b\n",
+          {
+            "alias": "b"
+          }
+        ]
+      ],
+      "checks": [
+        {
+          "kind": "active",
+          "alias": "a"
+        }
+      ],
+      "menu_paths": [
+        [
+          "Window",
+          "$a"
+        ]
+      ]
+    },
+    "IDM_CMDLINEARGUMENTS": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_HOMESWEETHOME": {
+      "excluded": "opens a web page (network)"
+    },
+    "IDM_PROJECTPAGE": {
+      "excluded": "opens a web page (network)"
+    },
+    "IDM_ONLINEDOCUMENT": {
+      "excluded": "opens a web page (network)"
+    },
+    "IDM_FORUM": {
+      "excluded": "opens a web page (network)"
+    },
+    "IDM_DEBUGINFO": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    },
+    "IDM_ABOUT": {
+      "checks": [
+        {
+          "kind": "dialog"
+        }
+      ]
+    }
+  }
+}

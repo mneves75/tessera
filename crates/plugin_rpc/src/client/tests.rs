@@ -293,6 +293,71 @@ fn a_plugin_that_does_not_read_is_stopped() {
     );
 }
 
+/// Audit 0.6.0: replies queued for a plugin that does not read are bounded by bytes as well as
+/// by count. Each 3 MiB reply is under the record cap, so it is queued whole; the first one
+/// fills the pipe and blocks the writer. The plugin is stopped once 64 MiB wait, so what is held
+/// stays under that bound plus one reply; unbounded, all 63 replies (189 MiB) were held.
+#[test]
+fn replies_a_plugin_does_not_read_are_bounded_by_bytes() {
+    const REPLY: usize = 3 * 1024 * 1024;
+    let rig = rig(r#"#!/bin/sh
+i=0
+while [ $i -lt 63 ]; do
+  echo "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"getText\"}"
+  i=$((i+1))
+done
+sleep 60
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    let mut queued = 0;
+    while lock(&plugin.shared.killed).is_none() && queued < 63 {
+        let (id, _) = calls.recv_timeout(LONG).expect("a call");
+        plugin.respond(id, Ok(Value::String("a".repeat(REPLY))));
+        queued += 1;
+    }
+    assert!(
+        lock(&plugin.shared.killed).is_some(),
+        "not stopped with {queued} replies ({} MiB) queued",
+        (queued * REPLY) >> 20
+    );
+    assert!(
+        (queued - 1) * REPLY <= 64 << 20,
+        "{queued} replies were queued"
+    );
+    let exit = exits.recv_timeout(LONG).expect("exit");
+    assert!(
+        matches!(exit, Exit::Killed(ref why) if why.contains("MiB")),
+        "{exit:?}"
+    );
+}
+
+/// Review fix: one oversized reply (> MAX_RECORD, even > 64 MiB) returns the RPC error to a
+/// reading plugin instead of tripping the accumulated-queue kill.
+#[test]
+fn an_oversized_single_reply_returns_an_rpc_error_without_killing() {
+    let rig = rig(r#"#!/bin/sh
+echo '{"jsonrpc":"2.0","id":1,"method":"getText"}'
+IFS= read -r reply
+case "$reply" in
+  *'"error"'*'the answer is over 4194304 bytes'*) status="error-received" ;;
+  *) status="unexpected" ;;
+esac
+echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"showMessage\",\"params\":{\"title\":\"seen\",\"text\":\"$status\"}}"
+IFS= read -r _
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    let (id1, _) = calls.recv_timeout(LONG).expect("first call");
+    plugin.respond(id1, Ok(Value::String("a".repeat(65 << 20))));
+    let (id2, call2) = calls.recv_timeout(LONG).expect("second call after oversized reply");
+    let HostCall::ShowMessage { text, .. } = call2 else {
+        panic!("expected showMessage, got {call2:?}");
+    };
+    assert_eq!(text, "error-received");
+    plugin.respond(id2, Ok(Value::Null));
+    let exit = exits.recv_timeout(LONG).expect("exit");
+    assert_eq!(exit, Exit::Ended(Some(0)));
+}
+
 /// A script that reports `$1`-style checks as its name: each check is `label=command`, run in
 /// the sandbox, answering `label=yes` or `label=no`.
 fn reporter(checks: &[(&str, &str)]) -> String {

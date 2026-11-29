@@ -48,19 +48,102 @@ if (( print_sign_args )); then
 fi
 
 repo="${0:A:h}"
+cd "$repo"
 root="${TESSERA_BUILD_ROOT:-$HOME/Library/Developer/Tessera}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
+# Another account that could write a folder this script builds or signs in (or replace an ancestor
+# or pre-existing Cargo profile artifact) could swap what gets signed. Each folder must resolve to
+# a path owned by this user, writable by nobody else, with no write ACL, and with no non-sticky
+# ancestor writable by another account. A volume mounted with ownership ignored (`noowners`) shows
+# every file as the reader's and macOS mounts its root 0775: an accepted residual
+# (docs/specs/audit-0.6.0/spec.md).
+has_write_acl() {
+	ls -Lde "$1" | sed 1d | grep -Eq ' allow .*(write|add_file|add_subdirectory|delete_child|delete)'
+}
+is_noowners_mountpoint() {
+	local target="$1"
+	[[ "$target" != "/" ]] || return 1
+	[[ "$(stat -L -f '%d' "$target")" != "$(stat -L -f '%d' "${target:h}")" ]] || return 1
+	mount | grep -Fq " on $target (" && mount | grep -F " on $target (" | grep -Eq '[(,] *noowners[,)]'
+}
+check_private_dir() {
+	local original="$1" resolved cur owner mode
+	if [[ -L "$original" ]]; then
+		print -u2 "build.sh: $original is a symlink; refusing to build"
+		exit 1
+	fi
+	resolved="${original:A}"
+	read -r owner mode <<<"$(stat -L -f '%u %Mp%Lp' "$resolved")"
+	if [[ "$owner" != "$UID" ]] || (( 8#$mode & 8#022 )) || has_write_acl "$resolved"; then
+		print -u2 "build.sh: $original ($resolved) is owned by another user or writable by others; refusing to build"
+		exit 1
+	fi
+	cur="${resolved:h}"
+	while true; do
+		read -r owner mode <<<"$(stat -L -f '%u %Mp%Lp' "$cur")"
+		if [[ "$owner" != "$UID" && "$owner" != "0" ]]; then
+			print -u2 "build.sh: ancestor $cur of $original is owned by another user; refusing to build"
+			exit 1
+		fi
+		if (( (8#$mode & 8#022) && !(8#$mode & 8#1000) )) && ! is_noowners_mountpoint "$cur"; then
+			print -u2 "build.sh: ancestor $cur of $original is writable by others; refusing to build"
+			exit 1
+		fi
+		if has_write_acl "$cur"; then
+			print -u2 "build.sh: ancestor $cur of $original grants write or delete via ACL; refusing to build"
+			exit 1
+		fi
+		[[ "$cur" == "/" ]] && break
+		cur="${cur:h}"
+	done
+}
+check_private_file() {
+	local target="$1" owner mode
+	if [[ -L "$target" || ! -f "$target" ]]; then
+		print -u2 "build.sh: $target is missing or not a regular file; refusing to build"
+		exit 1
+	fi
+	read -r owner mode <<<"$(stat -f '%u %Mp%Lp' "$target")"
+	if [[ "$owner" != "$UID" ]] || (( 8#$mode & 8#022 )) || has_write_acl "$target"; then
+		print -u2 "build.sh: $target is owned by another user or writable by others; refusing to build"
+		exit 1
+	fi
+}
+mkdir -p "$root/app" "$root/apple" "$CARGO_TARGET_DIR/$profile"
+check_private_dir "$root"
+root="${root:A}"
+app_dir="$root/app"
+apple_dir="$root/apple"
+check_private_dir "$app_dir"
+check_private_dir "$apple_dir"
+check_private_dir "$CARGO_TARGET_DIR"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:A}"
+profile_dir="$CARGO_TARGET_DIR/$profile"
+check_private_dir "$profile_dir"
+for sub in deps build incremental .fingerprint examples; do
+	if [[ -e "$profile_dir/$sub" || -L "$profile_dir/$sub" ]]; then
+		check_private_dir "$profile_dir/$sub"
+	fi
+done
 source "$repo/tools/pinned_toolchain.zsh"
-cd "$repo"
 
 # Write the main app's metadata beside the bundle it will accompany. Link the matching Swift
 # object only for this bundle build, leaving ordinary Cargo builds and tests independent of it.
-built="$root/app/Tessera.app"
-staging="$root/app/.Tessera.app.building.$$"
-mkdir -p "$root/apple"
-main_intents_work="$(mktemp -d "$root/apple/main-intents.XXXXXX")"
-cleanup() { rm -rf -- "$staging" "$main_intents_work"; }
+built="$app_dir/Tessera.app"
+staging="" main_intents_work="" apple_work=""
+cleanup() {
+	local folder
+	for folder in "$staging" "$main_intents_work" "$apple_work"; do
+		[[ -n "$folder" ]] && rm -rf -- "$folder"
+	done
+	return 0
+}
 trap cleanup EXIT INT TERM
+# Created fresh and exclusively, so no folder or file placed in advance can end up in the bundle.
+staging="$(mktemp -d "$app_dir/.Tessera.app.building.XXXXXX")"
+chmod 755 "$staging"
+main_intents_work="$(mktemp -d "$apple_dir/main-intents.XXXXXX")"
+apple_work="$(mktemp -d "$apple_dir/extensions.XXXXXX")"
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
 "$repo/tools/build_front_document_intents.sh" "$main_intents_work" "$staging/Contents/Resources"
 (
@@ -73,6 +156,9 @@ mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
 	rustup run "$toolchain" cargo build --locked "${cargo_profile[@]}" -p tessera -p tessera_cli -p shortcuts_text
 )
 binary="$CARGO_TARGET_DIR/$profile/tessera"
+for artifact in "$binary" "$CARGO_TARGET_DIR/$profile/tessera-cli" "$CARGO_TARGET_DIR/$profile/libshortcuts_text.a"; do
+	check_private_file "$artifact"
+done
 host="$(rustc -vV | sed -n 's/^host: //p')"
 zed_assets_manifest="$(rustup run "$toolchain" cargo metadata --locked --offline --format-version 1 --filter-platform "$host" |
 	python3 -I -c '
@@ -119,7 +205,7 @@ xattr -cr "$staging"
 # The Quick Look preview and the App Intents extension (MAC-QL-1, MAC-INT-1/2), built with swiftc
 # and signed with their sandbox entitlements; nothing registers them here.
 TESSERA_SIGN_ARGS="${(F)sign_args}" "$repo/tools/build_apple.sh" "$staging/Contents" \
-	"$version" "$build_number" "$root/apple" "$CARGO_TARGET_DIR/$profile/libshortcuts_text.a"
+	"$version" "$build_number" "$apple_work" "$CARGO_TARGET_DIR/$profile/libshortcuts_text.a"
 # A nested executable is signed before the bundle that seals it.
 codesign "${sign_args[@]}" "$staging/Contents/MacOS/tessera-cli"
 codesign "${sign_args[@]}" "$staging"
