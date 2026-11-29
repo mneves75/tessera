@@ -70,7 +70,7 @@ In production this needs `fstat` on an open descriptor to fail. No test covers i
 
 **Fix:** never return `Err` after the rename succeeds; take the identity before publishing.
 
-**Status: fixed** in `fix(safe_save)` be6f63e0. `swap_staged` takes the written file's `stat`
+**Status: fixed** in a436e516. `swap_staged` takes the written file's `stat`
 before the rename and, once published, only re-reads it as a best effort. The test
 `a_failure_after_publication_never_loses_the_old_bytes` fails on the parent: the old bytes are
 gone and the caller is told `WriteFailed`.
@@ -83,7 +83,7 @@ file (`:1575`), while `settings.rs` does fsync its folder (`:599-600`, `:870-872
 **Fix:** fsync the folder after publishing the document and the backup. The `SafeSavePowerFixed`
 config confirms this fix.
 
-**Status: fixed** in be6f63e0. `swap_staged`, which publishes both, fsyncs the folder after the
+**Status: fixed** in a436e516. `swap_staged`, which publishes both, fsyncs the folder after the
 rename. That narrows the window and is no guarantee: a plain `fsync` can leave the rename in
 the drive's cache, an SMB client reports success without sending it, and the error is ignored
 because nothing could undo the rename (ENC-SAVE-1 step 5).
@@ -98,7 +98,7 @@ because nothing could undo the rename (ENC-SAVE-1 step 5).
 
 **Fix:** report the kept stage in those errors.
 
-**Status: fixed** in be6f63e0 and d603471c. A failed put-back returns
+**Status: fixed** in a436e516 and c45e3b32. A failed put-back returns
 `SaveError::NotPutBack { kept_at }`, and `BackupCommit::restore` names the entry the stage keeps,
 recorded from the park rename's own result rather than looked up afterward. The crash case keeps
 the prior backup in `.tessera-*/prior`, as before. Codex reviewed it in two rounds; round 2
