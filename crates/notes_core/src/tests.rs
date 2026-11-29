@@ -171,6 +171,31 @@ fn the_checked_exclusions_fail_closed() {
 }
 
 #[test]
+fn two_exclusion_writers_keep_each_others_changes() {
+    let (dir, _vault) = vault_with(&[("a.md", "a"), ("b.md", "b"), ("c.md", "c")]);
+    let checked = || PathList::agent_exclude_checked(dir.path()).expect("the list");
+    let mut first = checked();
+    let mut second = checked();
+    assert!(first.set("a.md", true));
+    first.save(dir.path()).expect("the first save");
+    assert!(second.set("b.md", true));
+    second.save(dir.path()).expect("the second save");
+    assert_eq!(
+        checked().paths().collect::<Vec<_>>(),
+        ["a.md", "b.md"],
+        "the second writer kept the first one's entry"
+    );
+
+    // A removal holds too: a writer that read the entry before it went does not bring it back.
+    let mut third = checked();
+    assert!(second.set("a.md", false));
+    second.save(dir.path()).expect("the removal");
+    assert!(third.set("c.md", true));
+    third.save(dir.path()).expect("the third save");
+    assert_eq!(checked().paths().collect::<Vec<_>>(), ["b.md", "c.md"]);
+}
+
+#[test]
 fn corrupt_or_missing_lists_are_empty() {
     let (dir, _vault) = vault_with(&[(".agentnotes/pins.json", "{ not json")]);
     assert_eq!(PathList::pins(dir.path()).paths().count(), 0);

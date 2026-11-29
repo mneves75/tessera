@@ -838,10 +838,10 @@ fn a_snapshot_root_swapped_for_a_link_fails_closed() {
 fn scoped_vault() -> Fixture {
     let fixture = Fixture::new(&[
         ("raiz.md", "raiz ![](i/comum.png)"),
-        ("proj/a.md", "a ![](i/comum.png) ![](i/proj.png)"),
+        ("proj/a.md", "a ![](../i/comum.png) ![](../i/proj.png)"),
         ("proj/sub/b.md", "b"),
-        ("proj/segredo.md", "s ![](i/so-segredo.png)"),
-        ("outro/c.md", "c ![](i/outro.png)"),
+        ("proj/segredo.md", "s ![](../i/so-segredo.png)"),
+        ("outro/c.md", "c ![](../i/outro.png)"),
     ]);
     for attachment in [
         "i/comum.png",
@@ -960,7 +960,7 @@ fn a_name_in_prose_keeps_no_attachment_only_an_excluded_note_links_to() {
 }
 
 #[test]
-fn markdown_links_resolve_from_the_note_or_the_vault_root() {
+fn markdown_links_resolve_from_the_note_only() {
     let fixture = Fixture::new(&[(
         "proj/sub/b.md",
         "[pdf][r] e ![foto](<../../i/foto 1.png>) e [raiz](/files/raiz.pdf#p2)\n\n\
@@ -979,15 +979,37 @@ fn markdown_links_resolve_from_the_note_or_the_vault_root() {
         &Scope::Folder(rel("proj")),
         &ExcludeSet::default(),
     );
+    // A `/`-led link names no file, as in the preview.
     assert_eq!(
         files,
-        vec![
-            "files/raiz.pdf",
-            "files/rel a.pdf",
-            "i/foto 1.png",
-            "proj/sub/b.md"
-        ]
+        vec!["files/rel a.pdf", "i/foto 1.png", "proj/sub/b.md"]
     );
+}
+
+#[test]
+fn a_link_carries_only_the_file_the_preview_shows() {
+    let fixture = Fixture::new(&[("Pasta/Nota.md", "![](i/Foto.png)")]);
+    for attachment in ["Pasta/i/Foto.png", "i/Foto.png"] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let scope = Scope::Note(rel("Pasta/Nota.md"));
+    let (files, _) = scoped(&fixture, &scope, &ExcludeSet::default());
+    assert_eq!(files, vec!["Pasta/Nota.md", "Pasta/i/Foto.png"]);
+}
+
+#[test]
+fn a_link_to_another_file_keeps_no_attachment_only_an_excluded_note_uses() {
+    let fixture = Fixture::new(&[
+        ("Pasta/Nota.md", "![](i/Foto.png)"),
+        ("Segredo.md", "![](i/Foto.png)"),
+    ]);
+    for attachment in ["Pasta/i/Foto.png", "i/Foto.png"] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let exclude = ExcludeSet::new([rel("Segredo.md")]);
+    let (files, report) = scoped(&fixture, &Scope::Vault, &exclude);
+    assert_eq!(files, vec!["Pasta/Nota.md", "Pasta/i/Foto.png"]);
+    assert_eq!(report.excluded, vec![rel("Segredo.md"), rel("i/Foto.png")]);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,10 @@ const LIST_READ_LIMIT: u64 = 4 * 1024 * 1024;
 pub struct PathList {
     file: &'static str,
     paths: BTreeSet<String>,
+    /// What [`PathList::set`] and [`PathList::rename`] did since the last save: each path, listed
+    /// or not. A save applies these to the list as it is on disk then, so a change another
+    /// writer saved in between is kept.
+    changes: BTreeMap<String, bool>,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -27,8 +31,102 @@ pub enum MetaError {
     Folder { path: PathBuf, reason: String },
     #[error("A lista “{}” não pôde ser lida: {reason}", path.display())]
     Unreadable { path: PathBuf, reason: String },
+    #[error("O cofre está ocupado com outra operação; tente de novo em instantes.")]
+    Busy,
     #[error(transparent)]
     Save(#[from] SaveError),
+}
+
+/// The vault's own lock, an OS file lock (`flock`) on the vault's folder itself. Whoever decides
+/// what is excluded from agents and acts on it holds it from the reading of the list to the last
+/// file that decision covers: a snapshot from loading the exclusions to its last copy, an import
+/// from saving the exclusions to its last note, a list save from its re-read to its write. Every
+/// process that opens the vault, by any path to it, locks the same folder, and taking the lock
+/// writes nothing, so a read-only vault can be locked too. Dropping it unlocks.
+#[derive(Debug)]
+pub struct VaultLock {
+    root: PathBuf,
+    _folder: fs::File,
+}
+
+impl VaultLock {
+    /// Waits for the vault's lock.
+    pub fn acquire(root: &Path) -> Result<VaultLock, MetaError> {
+        let folder = open_root(root)?;
+        match folder.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(hook) = LOCK_WAIT.with(|wait| wait.borrow_mut().take()) {
+                    hook();
+                }
+                folder.lock().map_err(|error| lock_failure(root, &error))?;
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(lock_failure(root, &error)),
+        }
+        Ok(VaultLock {
+            root: root.to_path_buf(),
+            _folder: folder,
+        })
+    }
+
+    /// The vault's lock when no one holds it, else [`MetaError::Busy`].
+    pub fn try_acquire(root: &Path) -> Result<VaultLock, MetaError> {
+        let folder = open_root(root)?;
+        match folder.try_lock() {
+            Ok(()) => Ok(VaultLock {
+                root: root.to_path_buf(),
+                _folder: folder,
+            }),
+            Err(fs::TryLockError::WouldBlock) => Err(MetaError::Busy),
+            Err(fs::TryLockError::Error(error)) => Err(lock_failure(root, &error)),
+        }
+    }
+}
+
+/// The vault's folder, opened read-only to be locked.
+fn open_root(root: &Path) -> Result<fs::File, MetaError> {
+    let folder = fs::File::open(root).map_err(|error| lock_failure(root, &error))?;
+    let found = folder
+        .metadata()
+        .map_err(|error| lock_failure(root, &error))?;
+    if !found.is_dir() {
+        return Err(MetaError::Folder {
+            path: root.to_path_buf(),
+            reason: "não é uma pasta".to_owned(),
+        });
+    }
+    Ok(folder)
+}
+
+fn lock_failure(root: &Path, error: &std::io::Error) -> MetaError {
+    MetaError::Folder {
+        path: root.to_path_buf(),
+        reason: format!("o cofre não pôde ser travado: {error}"),
+    }
+}
+
+/// `.agentnotes` at `root`, made when missing; a link or a file there is refused.
+fn meta_folder_made(root: &Path) -> Result<Arc<Folder>, MetaError> {
+    let folder = root.join(META_FOLDER);
+    let refused = |reason: String| MetaError::Folder {
+        path: folder.clone(),
+        reason,
+    };
+    match fs::symlink_metadata(&folder) {
+        Ok(found) if found.is_dir() => {}
+        Ok(_) => return Err(refused("não é uma pasta".to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match fs::create_dir(&folder) {
+                Ok(()) => {}
+                // Another writer made it first.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(refused(error.to_string())),
+            }
+        }
+        Err(error) => return Err(refused(error.to_string())),
+    }
+    meta_folder(root).ok_or_else(|| refused("não é uma pasta".to_owned()))
 }
 
 impl PathList {
@@ -48,6 +146,7 @@ impl PathList {
         PathList::read(root, file).unwrap_or(PathList {
             file,
             paths: BTreeSet::new(),
+            changes: BTreeMap::new(),
         })
     }
 
@@ -58,6 +157,7 @@ impl PathList {
         let empty = PathList {
             file,
             paths: BTreeSet::new(),
+            changes: BTreeMap::new(),
         };
         let folder = root.join(META_FOLDER);
         if is_missing(&folder) {
@@ -81,7 +181,11 @@ impl PathList {
             .into_iter()
             .filter(|path| is_relative(path))
             .collect();
-        Ok(PathList { file, paths })
+        Ok(PathList {
+            file,
+            paths,
+            changes: BTreeMap::new(),
+        })
     }
 
     pub fn contains(&self, path: &str) -> bool {
@@ -90,8 +194,12 @@ impl PathList {
 
     /// Adds or removes `path`; returns whether the list changed.
     pub fn set(&mut self, path: &str, listed: bool) -> bool {
+        if listed && !is_relative(path) {
+            return false;
+        }
+        self.changes.insert(path.to_owned(), listed);
         if listed {
-            is_relative(path) && self.paths.insert(path.to_owned())
+            self.paths.insert(path.to_owned())
         } else {
             self.paths.remove(path)
         }
@@ -99,48 +207,69 @@ impl PathList {
 
     /// Follows a note's rename; returns whether the list changed.
     pub fn rename(&mut self, from: &str, to: &str) -> bool {
-        let moved = self.paths.remove(from);
+        let moved = self.contains(from);
         if moved {
+            self.set(from, false);
             self.set(to, true);
         }
         moved
+    }
+
+    /// Whether [`PathList::set`] or [`PathList::rename`] ran since the last save.
+    pub fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.paths.iter().map(String::as_str)
     }
 
-    /// Writes the list through `safe_save`, creating `.agentnotes/` when needed. A link at
-    /// `.agentnotes` or at the file is refused, never written through: a vault can come from
-    /// anyone, and a link there could name any file of the user's.
-    pub fn save(&self, root: &Path) -> Result<(), MetaError> {
-        let folder = root.join(META_FOLDER);
-        let refused = |reason: String| MetaError::Folder {
-            path: folder.clone(),
-            reason,
-        };
-        match fs::symlink_metadata(&folder) {
-            Ok(found) if found.is_dir() => {}
-            Ok(_) => return Err(refused("não é uma pasta".to_owned())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&folder).map_err(|error| refused(error.to_string()))?;
-            }
-            Err(error) => return Err(refused(error.to_string())),
-        }
-        let mut bytes = serde_json::to_vec_pretty(&self.paths)
-            .map_err(|error| refused(json_failure(&error)))?;
-        bytes.push(b'\n');
-        let meta = meta_folder(root).ok_or_else(|| refused("não é uma pasta".to_owned()))?;
+    /// Writes the list through `safe_save`, creating `.agentnotes/` when needed, under the
+    /// vault's lock ([`MetaError::Busy`] while another holds it). A link at `.agentnotes` or at
+    /// the file is refused, never written through: a vault can come from anyone, and a link there
+    /// could name any file of the user's.
+    pub fn save(&mut self, root: &Path) -> Result<(), MetaError> {
+        let lock = VaultLock::try_acquire(root)?;
+        self.save_locked(&lock)
+    }
+
+    /// [`PathList::save`] by the holder of the vault's `lock`. The list is read again first and
+    /// this list's changes applied to it, so another writer's are kept; afterwards this list is
+    /// the one on disk. A list that is not valid JSON is replaced, as no one could read it.
+    pub fn save_locked(&mut self, lock: &VaultLock) -> Result<(), MetaError> {
+        let meta = meta_folder_made(&lock.root)?;
         let name = OsStr::new(self.file);
-        let binding = match meta.read_at_most(name, LIST_READ_LIMIT) {
-            Ok((_, binding)) => binding,
-            Err(_) if is_missing(&meta.path().join(name)) => FileBinding::Absent {
-                folder: Some(meta.identity()),
-                previous: None,
-            },
+        let (mut paths, binding) = match meta.read_at_most(name, LIST_READ_LIMIT) {
+            Ok((bytes, binding)) => {
+                let paths = serde_json::from_slice::<Vec<String>>(&bytes)
+                    .map(|found| found.into_iter().filter(|path| is_relative(path)).collect())
+                    .unwrap_or_else(|_| self.paths.clone());
+                (paths, binding)
+            }
+            Err(_) if is_missing(&meta.path().join(name)) => (
+                BTreeSet::new(),
+                FileBinding::Absent {
+                    folder: Some(meta.identity()),
+                    previous: None,
+                },
+            ),
             Err(error) => return Err(error.into()),
         };
+        for (path, &listed) in &self.changes {
+            if listed {
+                paths.insert(path.clone());
+            } else {
+                paths.remove(path);
+            }
+        }
+        let mut bytes = serde_json::to_vec_pretty(&paths).map_err(|error| MetaError::Folder {
+            path: meta.path().to_path_buf(),
+            reason: json_failure(&error),
+        })?;
+        bytes.push(b'\n');
         meta.write(name, &bytes, &binding)?;
+        self.paths = paths;
+        self.changes.clear();
         Ok(())
     }
 }
@@ -167,6 +296,19 @@ fn meta_folder(root: &Path) -> Option<Arc<Folder>> {
         .real_sub_folder(OsStr::new(META_FOLDER))
         .ok()
         .flatten()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static LOCK_WAIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+/// Test seam: `hook` runs once, on this thread, when its next vault lock finds the lock held
+/// and is about to wait for it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn on_vault_lock_wait(hook: impl FnOnce() + 'static) {
+    LOCK_WAIT.with(|wait| *wait.borrow_mut() = Some(Box::new(hook)));
 }
 
 fn is_missing(path: &Path) -> bool {

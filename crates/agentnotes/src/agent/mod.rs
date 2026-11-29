@@ -223,9 +223,7 @@ impl AgentDock {
         let snapshot = cx.background_spawn({
             let (data, id, vault, scope) = (data.clone(), id.clone(), vault.clone(), scope.clone());
             async move {
-                let exclude = excluded(&vault, listed)?;
-                let (run, _report) =
-                    RunWorkspace::from_vault(&data, &id, &vault, &scope, &exclude)?;
+                let run = take_snapshot(&data, &id, &vault, &scope, listed)?;
                 let tmp = data.join("run-tmp").join(&id);
                 std::fs::create_dir_all(&tmp)?;
                 let tmp = RunTmp(std::fs::canonicalize(&tmp)?);
@@ -404,6 +402,24 @@ fn excluded(vault: &Path, listed: Vec<String>) -> anyhow::Result<ExcludeSet> {
         .map(|path| RelPath::new(&path).map_err(|e| anyhow!("{path}: {e}")))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(ExcludeSet::new(paths))
+}
+
+/// The run `id`'s snapshot of `vault`'s `scope`, less the notes [`excluded`] names. The vault's
+/// lock is held from reading the exclusions to the last copy, so an import or a list save cannot
+/// put a note in the vault that the list read here does not yet cover.
+fn take_snapshot(
+    data: &Path,
+    id: &str,
+    vault: &Path,
+    scope: &Scope,
+    listed: Vec<String>,
+) -> anyhow::Result<RunWorkspace> {
+    let _lock = notes_core::VaultLock::acquire(vault)?;
+    let exclude = excluded(vault, listed)?;
+    #[cfg(test)]
+    tests::after_exclusions();
+    let (run, _report) = RunWorkspace::from_vault(data, id, vault, scope, &exclude)?;
+    Ok(run)
 }
 
 fn scope_label(scope: &Scope) -> String {
