@@ -13,3 +13,6 @@ workspace = true
 [build-dependencies]
 # Already in the lock through Zed; the only build input besides the vendored sources (ADR 0013).
 cc = "1.4.3"
+
+[dev-dependencies]
+proptest.workspace = true
