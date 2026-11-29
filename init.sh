@@ -5,7 +5,7 @@
 #                           release build, menu and shortcut tables, vendored Zed, sign args,
 #                           diff check
 #   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
-#   ./init.sh --formal      also the TLA+ models in docs/formal (needs everystate on PATH, or EVERYSTATE)
+#   ./init.sh --formal      also the TLA+ models in docs/formal (everystate 0.4.1, docs/formal/check.sh)
 #   ./init.sh --advisories  also cargo-audit on Cargo.lock, cached database only (tools/check-advisories.sh)
 #   ./init.sh --json PATH   writes the results to PATH instead of the default
 #   ./init.sh --print-plan  prints the commands it would run and runs nothing
@@ -63,6 +63,10 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
 if [[ -z "${TESSERA_NPP_ORACLE:-}" && -n "$main_checkout" && -d "${main_checkout:h}/.scratch/upstream/npp" ]]; then
 	export TESSERA_NPP_ORACLE="${main_checkout:h}/.scratch/upstream/npp"
+fi
+# The model checker is a local npm install in the main checkout's git-ignored .scratch/tools.
+if [[ -z "${EVERYSTATE:-}" && -n "$main_checkout" && -x "${main_checkout:h}/.scratch/tools/node_modules/.bin/everystate" ]]; then
+	export EVERYSTATE="${main_checkout:h}/.scratch/tools/node_modules/.bin/everystate"
 fi
 source "$repo/tools/pinned_toolchain.zsh" || exit 1
 cargo=(rustup run "$toolchain" cargo)
@@ -135,6 +139,7 @@ if (( print_plan )); then
 	print "results $json"
 	print "env CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
 	print "env TESSERA_NPP_ORACLE=${TESSERA_NPP_ORACLE:-}"
+	(( with_formal )) && print "env EVERYSTATE=${EVERYSTATE:-}"
 else
 	mkdir -p "$root" || exit 1
 	commit="$(git rev-parse HEAD)"

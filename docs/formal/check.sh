@@ -5,11 +5,20 @@
 #   <cfg> <spec> <exit>                    model check
 #   conform <trace> <cfg> <spec> <exit>    everystate conform
 # Usage: docs/formal/check.sh [folder…]   (default: every folder under docs/formal with an EXPECT)
-# EVERYSTATE names the binary (default: everystate on PATH). Exit 0 when every line matches.
+# EVERYSTATE names the binary (default: everystate on PATH); it must be version 0.4.1. Install it
+# once, with network access, into the git-ignored .scratch/tools of the main checkout:
+#   npm install --prefix .scratch/tools everystate@0.4.1
+# It runs a prebuilt native binary and needs no network after that. Exit 0 when every line matches.
 set -u
 bin=${EVERYSTATE:-everystate}
+want_version="everystate 0.4.1"
 if ! command -v "$bin" >/dev/null 2>&1; then
-  echo "needs everystate (npm package everystate 0.4.1) on PATH, or EVERYSTATE" >&2
+  echo "needs $want_version: npm install --prefix .scratch/tools everystate@0.4.1, or set EVERYSTATE" >&2
+  exit 2
+fi
+got_version=$("$bin" -version 2>&1)
+if [ "$got_version" != "$want_version" ]; then
+  echo "needs $want_version, found: $got_version" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
