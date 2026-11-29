@@ -252,6 +252,7 @@ dependencies = [
  "gpui_platform",
  "http_client",
  "imara-diff",
+ "libc",
  "linkify",
  "log",
  "node_runtime",

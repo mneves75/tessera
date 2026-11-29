@@ -25,7 +25,7 @@ use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace, Scope};
 use serde_json::Value;
 
 mod support;
-use support::{log_line, run_dirs};
+use support::{HOLD, Liveness, data_dir_once, log_line, run_dirs};
 
 const ALLOW_ONCE: &str = r#"{"optionId":"go","name":"Permitir","kind":"allow_once"}"#;
 const ALLOW_ALWAYS: &str = r#"{"optionId":"always","name":"Sempre","kind":"allow_always"}"#;
@@ -65,19 +65,9 @@ fn outcome(log: &str) -> Option<String> {
     }
 }
 
-fn alive(pid: &str) -> bool {
-    std::process::Command::new("/bin/kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("kill -0")
-        .success()
-}
-
 /// The test app: settings, the theme, the editor, and the panel's key bindings.
-fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
-    let data = tempfile::tempdir().expect("data dir");
-    paths::set_custom_data_dir(data.path().to_str().expect("utf-8 data dir"));
+fn setup(cx: &mut TestAppContext) {
+    data_dir_once();
     cx.update(|cx| {
         let store = settings::SettingsStore::test(cx);
         cx.set_global(store);
@@ -86,7 +76,6 @@ fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
         agent_panel::panel::init(cx);
     });
     cx.executor().allow_parking();
-    data
 }
 
 /// A vault of `a.md` and `c.md`, its run workspace, and the run's dirs on its snapshot.
@@ -274,7 +263,7 @@ async fn wait_turn_end(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView
 
 #[gpui::test]
 async fn an_ask_streams_into_the_thread_view(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    setup(cx);
     let fixture = fixture(false);
     let script = format!(
         "{}respond '{{\"sessionId\":\"s1\"}}'\nread_request\n{}{}respond '{{\"stopReason\":\"end_turn\"}}'\nexec sleep 600\n",
@@ -341,7 +330,7 @@ async fn an_ask_streams_into_the_thread_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn negar_refuses_the_waiting_request(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    setup(cx);
     let fixture = fixture(true);
     let tmp = fixture.run.spec.run_tmp.clone();
     let options = [ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE].join(",");
@@ -391,29 +380,24 @@ exec sleep 600
 
 /// The agent answers `initialize`, then never answers `session/new`.
 fn silent_script() -> String {
-    format!("echo $$ > \"$TMPDIR/pid\"\n{}exec sleep 600\n", handshake())
+    format!("{HOLD}{}exec sleep 600\n", handshake())
 }
 
-async fn wait_pid(cx: &mut VisualTestContext, tmp: &Path) -> String {
-    let file = tmp.join("pid");
-    wait(cx, "pid", |_| {
-        fs::read_to_string(&file).is_ok_and(|pid| pid.ends_with('\n'))
-    })
-    .await;
-    fs::read_to_string(&file).expect("pid").trim().to_owned()
+async fn wait_up(cx: &mut VisualTestContext, liveness: &Liveness) {
+    wait(cx, "agent up", |_| liveness.is_up()).await;
 }
 
-async fn wait_gone(cx: &mut VisualTestContext, pid: &str) {
+async fn wait_gone(cx: &mut VisualTestContext, liveness: &Liveness) {
     // An entity's state drops when the app next flushes effects, at the end of an update.
     cx.update(|_, _| {});
-    wait(cx, "agent exit", |_| !alive(pid)).await;
+    wait(cx, "agent exit", |_| !liveness.alive()).await;
 }
 
 #[gpui::test]
 async fn cancelar_while_starting_leaves_no_agent(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    setup(cx);
     let fixture = fixture(false);
-    let tmp = fixture.run.spec.run_tmp.clone();
+    let liveness = Liveness::new(&fixture.run.spec.run_tmp);
     let start = stub_starter(
         cx,
         &fixture.run,
@@ -424,20 +408,20 @@ async fn cancelar_while_starting_leaves_no_agent(cx: &mut TestAppContext) {
     .await;
     let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
     press_start(cx, &panel);
-    let pid = wait_pid(cx, &tmp).await;
+    wait_up(cx, &liveness).await;
     assert_eq!(phase(cx, &panel), Phase::Starting);
-    assert!(alive(&pid), "the agent is up while Starting");
+    assert!(liveness.alive(), "the agent is up while Starting");
     draw(cx);
 
     panel.update(cx, |panel, cx| panel.cancel_start(cx));
     assert_eq!(phase(cx, &panel), Phase::Idle);
-    wait_gone(cx, &pid).await;
+    wait_gone(cx, &liveness).await;
     draw(cx);
 }
 
 #[gpui::test]
 async fn a_missing_agent_shows_its_own_message(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    setup(cx);
     let fixture = fixture(false);
     let spec = fixture.run.spec.clone();
     let missing = spec.agent_dir.join("bin/claude-agent-acp");
@@ -463,21 +447,21 @@ async fn a_missing_agent_shows_its_own_message(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_silent_agent_shows_the_deadline(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    setup(cx);
     let fixture = fixture(false);
-    let tmp = fixture.run.spec.run_tmp.clone();
+    let liveness = Liveness::new(&fixture.run.spec.run_tmp);
     let deadline = Duration::from_secs(2);
     let start = stub_starter(cx, &fixture.run, silent_script(), Mode::Perguntar, deadline).await;
     let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
     press_start(cx, &panel);
-    let pid = wait_pid(cx, &tmp).await;
+    wait_up(cx, &liveness).await;
     wait(cx, "failed", |cx| panel.read(cx).phase() == Phase::Failed).await;
     draw(cx);
     let error = cx
         .update(|_, cx| panel.read(cx).error().cloned())
         .expect("error");
     assert_eq!(error.as_ref(), "o agente não respondeu em 2 s");
-    wait_gone(cx, &pid).await;
+    wait_gone(cx, &liveness).await;
 }
 
 /// Turn one edits `a.md` and adds `b.md` with a link; turn two rewrites `b.md`.
@@ -516,7 +500,7 @@ fn files(
 
 #[gpui::test]
 async fn the_review_gates_aplicar_across_turns(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    setup(cx);
     let fixture = fixture(true);
     let script = editing_script(&fixture.run.spec.snapshot);
     let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
@@ -609,7 +593,7 @@ async fn the_review_gates_aplicar_across_turns(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn aplicar_writes_the_vault_and_names_each_conflict(cx: &mut TestAppContext) {
-    let _data = setup(cx);
+    setup(cx);
     let fixture = fixture(true);
     let script = editing_script(&fixture.run.spec.snapshot);
     let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
