@@ -174,6 +174,8 @@ lane_other() {
 	check char-category  generated_table gen_char_category.py "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"
 	check udl-expected   generated_table gen_udl_expected.py "expected Markdown UDL model matches the shipped fixture"
 	check search-tables  generated_table gen_search_tables.py "search tables match Scintilla v8.9.9"
+	check codepages      python3 -I tools/gen_codepages.py --check
+	check lexer-goldens  python3 -I tools/gen_lexer_goldens.py --check
 	check vendor-zed     python3 -I tools/vendor_zed.py --check
 	check vendor-zed-test python3 -I tools/vendor_zed_test.py
 	check perf-tools     python3 -I tools/perf/perf_test.py

@@ -98,7 +98,9 @@ def compile_all(build: Path) -> Path:
         for src in sorted((LEXILLA / "upstream/lexilla" / sub).glob("*.cxx")):
             units.append((src, LEXILLA_FLAGS))
     for src in ("src/document.cxx", "src/bridge.cxx"):
-        units.append((LEXILLA / src, LEXILLA_FLAGS + ["-I", str(LEXILLA / "src")]))
+        # As crates/lexilla/build.rs: the mirror uses Scintilla's SplitVector and Partitioning.
+        units.append((LEXILLA / src, LEXILLA_FLAGS + [
+            "-I", str(LEXILLA / "upstream/scintilla/src"), "-I", str(LEXILLA / "src")]))
     for src in sorted((CORE / "editview").glob("*.cpp")):
         units.append((src, EXTRACT_FLAGS))
     units.append((CORE / "upstream/pugixml/pugixml.cpp", EXTRACT_FLAGS))
