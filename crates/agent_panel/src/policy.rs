@@ -130,15 +130,25 @@ impl Schema {
     }
 }
 
+/// Whether a glob can only match below the folder it is searched from: every character one
+/// of `A-Z a-z 0-9 _ . * ? / -` and space, no `..` anywhere, and no leading `/`. Braces,
+/// classes and escapes are left out, since a glob engine expands them (`{..,x}`, `\.\.`).
+fn plain_glob(glob: &str) -> bool {
+    glob.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_.*?/- ".contains(c))
+        && !glob.contains("..")
+        && !glob.starts_with('/')
+}
+
 /// The most paths one tool call's input may name and still be judged.
 pub const MAX_INPUT_PATHS: usize = 256;
 
 /// Whether a tool call may run unasked as far as its targets go: its kind has a [`Schema`],
 /// its `raw_input` is an object with only that schema's keys, every path key holds a string or
 /// an array of strings (none starting with `~`; with the locations, fewer than
-/// [`MAX_INPUT_PATHS`]), every glob key a
-/// relative glob with no `..`, and those paths and every ACP location lie inside `snapshot`.
-/// A call that names no path at all is not verified.
+/// [`MAX_INPUT_PATHS`]), every glob key a [`plain_glob`] (Grep's regex `pattern` too), and
+/// those paths and every ACP location lie inside `snapshot`. A call that names no path at all
+/// is not verified.
 pub fn verified(
     snapshot: &Path,
     kind: ToolKind,
@@ -177,11 +187,7 @@ pub fn verified(
             let Value::String(glob) = value else {
                 return false;
             };
-            let glob = Path::new(glob);
-            if glob.to_string_lossy().starts_with('~')
-                || glob.has_root()
-                || glob.components().any(|part| part == Component::ParentDir)
-            {
+            if !plain_glob(glob) {
                 return false;
             }
         } else if !schema.other.contains(&key) {
