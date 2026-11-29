@@ -103,6 +103,21 @@ generated_table() {
 	python3 -I "tools/$1" --check --npp "$npp" && print "$2"
 }
 
+# The release binary carries none of the lag probe (`perf-probe` feature, src/perf_probe.rs).
+perf_probe_off() {
+	local binary="$CARGO_TARGET_DIR/release/tessera"
+	if [[ ! -x "$binary" ]]; then
+		print "no release binary at $binary"
+		return 1
+	fi
+	# No -q: grep reads every line, so strings never dies of SIGPIPE and the pipe's status is grep's.
+	if strings -a "$binary" | grep -F -e TESSERA_PERF_SCRIPT -e TESSERA_PERF_INJECT_US >/dev/null; then
+		print "$binary contains the perf probe"
+		return 1
+	fi
+	print "the release binary has no perf probe"
+}
+
 if (( print_plan )); then
 	print "results $json"
 	print "env CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
@@ -123,6 +138,7 @@ check test           "${cargo[@]}" test --locked --workspace -- --skip "$save_or
 # code under AddressSanitizer and UndefinedBehaviorSanitizer, in its own target folder.
 check sanitizers     tools/native_sanitizers.sh
 check release-build  "${cargo[@]}" build --locked --release -p tessera
+check perf-probe-off perf_probe_off
 check menu-table     generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
 check shortcut-table generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
 check char-category  generated_table gen_char_category.py "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"
@@ -130,6 +146,7 @@ check udl-expected   generated_table gen_udl_expected.py "expected Markdown UDL 
 check search-tables  generated_table gen_search_tables.py "search tables match Scintilla v8.9.9"
 check vendor-zed     python3 -I tools/vendor_zed.py --check
 check vendor-zed-test python3 -I tools/vendor_zed_test.py
+check perf-tools     python3 -I tools/perf/perf_test.py
 check sign-args      ./build.sh --print-sign-args
 check scripts        python3 -I tests/scripts_test.py
 check apple-tests    tools/apple_tests.sh

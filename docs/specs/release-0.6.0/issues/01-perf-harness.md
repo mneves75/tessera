@@ -1,8 +1,8 @@
 # 01 — Perf harness: typing and scrolling lag, instruction counts, interleaving
 
-Status: open
+Status: done (2026-11-28)
 Type: build
-Owner: Opus executor (review: Codex)
+Owner: Opus executor (verified and closed by main session; review: Codex)
 
 ## Why
 

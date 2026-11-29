@@ -33,6 +33,8 @@ mod menus;
 #[cfg(test)]
 mod open_order_tests;
 mod panels;
+#[cfg(feature = "perf-probe")]
+mod perf_probe;
 mod playback;
 mod plugins;
 mod preferences;
@@ -373,6 +375,8 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
+        #[cfg(feature = "perf-probe")]
+        perf_probe::start(cx);
         if !commands::launch_flags::hidden(cx) {
             cx.activate(true);
         }
