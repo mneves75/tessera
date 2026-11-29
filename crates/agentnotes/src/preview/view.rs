@@ -24,7 +24,7 @@ use crate::preview::{
     math::MathRenderer,
     parse::{
         AlertKind, BacklinkEntry, Block, Inline, PreviewDoc, find_backlinks, load_vault_image,
-        parse_markdown, rasterize_math_png, resolve_wikilink_path, toggle_task_in_markdown,
+        parse_markdown, rasterize_math_png, resolve_wikilink_path, toggle_task_at,
     },
 };
 
@@ -161,6 +161,8 @@ pub struct NotePreviewView {
     note_rel_path: Option<String>,
     math: MathRenderer,
     doc: PreviewDoc,
+    /// Buffer revision `doc` was parsed from; a checkbox click on an older revision is ignored.
+    doc_snapshot: Option<text::BufferSnapshot>,
     toc_open: bool,
     index: Option<Arc<Index>>,
     backlinks: Vec<BacklinkEntry>,
@@ -261,11 +263,10 @@ impl NotePreviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_text = editor
+        let (doc, doc_snapshot) = editor
             .upgrade()
-            .map(|ed| ed.read(cx).text(cx))
-            .unwrap_or_default();
-        let doc = parse_markdown(&initial_text);
+            .map(|ed| parse_editor(&ed, cx))
+            .unwrap_or_else(|| (parse_markdown(""), None));
         let note_rel_path = compute_rel_path(vault.as_deref(), note_path.as_deref());
 
         let mut subscriptions = Vec::new();
@@ -275,8 +276,7 @@ impl NotePreviewView {
                 window,
                 |this, editor_entity, event: &EditorEvent, window, cx| match event {
                     EditorEvent::BufferEdited => {
-                        let text = editor_entity.read(cx).text(cx);
-                        this.doc = parse_markdown(&text);
+                        (this.doc, this.doc_snapshot) = parse_editor(editor_entity, cx);
                         this.reload_index(cx);
                         cx.notify();
                     }
@@ -313,6 +313,7 @@ impl NotePreviewView {
             note_rel_path,
             math,
             doc,
+            doc_snapshot,
             toc_open: false,
             index: None,
             backlinks: Vec::new(),
@@ -357,24 +358,39 @@ impl NotePreviewView {
         self.last_synced_block
     }
 
-    /// Flips the `task_index`-th task list checkbox and writes the updated Markdown back into
-    /// the bound `Editor` buffer.
-    pub fn toggle_task(&mut self, task_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Flips the checkbox whose `[` sits at `byte_offset` in the revision the preview shows.
+    /// A click on an older revision only refreshes the preview; a read-only editor is left alone.
+    pub fn toggle_task(&mut self, byte_offset: usize, checked: bool, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        let is_singleton = editor.read(cx).buffer().read(cx).as_singleton().is_some();
-        if !is_singleton {
+        if editor.read(cx).read_only(cx) {
             return;
         }
-        let current = editor.read(cx).text(cx);
-        let Some(updated) = toggle_task_in_markdown(&current, task_index) else {
+        let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
             return;
         };
-        editor.update(cx, |editor, cx| {
-            editor.set_text(updated.clone(), window, cx);
+        let current = buffer.read(cx).version();
+        let shown = self
+            .doc_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.version());
+        if shown != Some(&current) {
+            (self.doc, self.doc_snapshot) = parse_editor(&editor, cx);
+            cx.notify();
+            return;
+        }
+        let text = buffer.read(cx).text();
+        let Some(updated) = toggle_task_at(&text, byte_offset, checked) else {
+            return;
+        };
+        // The marker keeps its three bytes, so only `[ ]`/`[x]` itself is replaced.
+        let marker = byte_offset..byte_offset + 3;
+        let replacement = updated[marker.clone()].to_string();
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(marker, replacement)], None, cx);
         });
-        self.doc = parse_markdown(&updated);
+        (self.doc, self.doc_snapshot) = parse_editor(&editor, cx);
         cx.notify();
     }
 
@@ -1083,6 +1099,7 @@ impl Render for NotePreviewView {
                         let row = if let Some(task) = &item.task {
                             let current_task_ix = task_counter;
                             task_counter += 1;
+                            let (byte_offset, checked) = (task.byte_offset, task.checked);
                             let state = if task.checked {
                                 ToggleState::Selected
                             } else {
@@ -1094,8 +1111,8 @@ impl Render for NotePreviewView {
                                 .gap_2()
                                 .child(
                                     Checkbox::new(("preview-task", current_task_ix), state)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.toggle_task(current_task_ix, window, cx);
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_task(byte_offset, checked, cx);
                                         })),
                                 )
                                 .child(div().flex_1().min_w_0().child(inline_el))
@@ -1436,6 +1453,18 @@ fn build_text_segment(
     }
 }
 
+/// Parses the editor's text, remembering the buffer revision when it edits a single buffer.
+fn parse_editor(editor: &Entity<Editor>, cx: &App) -> (PreviewDoc, Option<text::BufferSnapshot>) {
+    let editor = editor.read(cx);
+    match editor.buffer().read(cx).as_singleton() {
+        Some(buffer) => {
+            let snapshot = buffer.read(cx).text_snapshot();
+            (parse_markdown(&snapshot.text()), Some(snapshot))
+        }
+        None => (parse_markdown(&editor.text(cx)), None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,10 +1509,11 @@ Parágrafo final.
         });
         opened.cx.run_until_parked();
 
-        // Toggle task 0 -> writes back `[x]` into the bound editor buffer.
-        opened.cx.update(|window, cx| {
+        // Toggling the first task writes back `[x]` into the bound editor buffer.
+        let first = initial.find("[ ] primeira").expect("first task");
+        opened.cx.update(|_, cx| {
             preview.update(cx, |view, cx| {
-                view.toggle_task(0, window, cx);
+                view.toggle_task(first, false, cx);
             });
         });
         opened.cx.run_until_parked();

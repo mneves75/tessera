@@ -6,10 +6,11 @@
 use std::{
     io::ErrorKind,
     os::unix::fs::DirBuilderExt as _,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
-use safe_save::{FileBinding, RenameTarget, SaveError, Trashed};
+use safe_save::{FileBinding, Folder, RenameTarget, SaveError, Trashed};
 
 use crate::fs::NotesFs;
 
@@ -42,6 +43,25 @@ pub fn file_name(input: &str) -> Result<String, String> {
     let name = format!("{title}.{EXTENSION}");
     notes_core::check_name(&name).map_err(|_| "O nome é longo demais.".to_owned())?;
     Ok(name)
+}
+
+/// The folder `relative` names inside `vault`, opened one step at a time: every step a visible
+/// folder of its own, never a link, `..` or a hidden name.
+pub fn vault_folder(vault: &Path, relative: &Path) -> Result<Arc<Folder>, String> {
+    let mut folder = Folder::open(vault).map_err(|error| message(&error))?;
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            return Err("O caminho precisa ser relativo dentro do cofre.".to_owned());
+        };
+        if name.as_encoded_bytes().starts_with(b".") {
+            return Err("O caminho passa por uma pasta oculta.".to_owned());
+        }
+        folder = folder
+            .real_sub_folder(name)
+            .map_err(|error| message(&error))?
+            .ok_or_else(|| "O caminho passa por um link simbólico.".to_owned())?;
+    }
+    Ok(folder)
 }
 
 /// Creates an empty note titled `title` in `folder`, refusing a taken name; an empty title takes

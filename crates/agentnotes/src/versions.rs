@@ -121,13 +121,15 @@ impl VersionsView {
         let workspace = self.workspace.clone();
         let task = cx.background_executor().spawn(async move {
             let bytes = store.read(&version).map_err(|e| e.to_string())?;
-            crate::ops::restore_version(&fs, &note, &bytes)?;
-            String::from_utf8(bytes).map_err(|_| "A versão não está em UTF-8.".to_owned())
+            // Checked before the write, so a version the editor cannot show never replaces the note.
+            let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+            std::str::from_utf8(text).map_err(|_| "A versão não está em UTF-8.".to_owned())?;
+            crate::ops::restore_version(&fs, &note, &bytes)
         });
         cx.spawn_in(window, async move |this, cx| match task.await {
-            Ok(restored_text) => {
-                let _ = workspace.update_in(cx, |workspace, window, cx| {
-                    sync_open_editor(workspace, &this, &restored_text, window, cx);
+            Ok(()) => {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    reload_open_editors(workspace, &this, cx);
                     crate::app::show_notice(workspace, "Versão restaurada.".to_owned(), cx);
                 });
                 let _ = this.update(cx, |_, cx| cx.emit(DismissEvent));
@@ -143,11 +145,11 @@ impl VersionsView {
     }
 }
 
-fn sync_open_editor(
+/// Reloads the buffers open on the restored note from disk, through their bound file: the bytes
+/// are adopted as written, BOM and line endings included, and the buffer matches the file again.
+fn reload_open_editors(
     workspace: &mut Workspace,
     view: &WeakEntity<VersionsView>,
-    text: &str,
-    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     let Some(target) = view.upgrade().map(|v| v.read(cx).note.clone()) else {
@@ -167,9 +169,10 @@ fn sync_open_editor(
                     let abs = local.abs_path(cx);
                     abs.canonicalize().unwrap_or(abs) == target_real
                 });
-            if matches {
-                editor.update(cx, |editor, cx| {
-                    editor.set_text(text.to_owned(), window, cx);
+            if matches && let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() {
+                buffer.update(cx, |buffer, cx| {
+                    // The reload runs on the buffer's own task; nothing waits on its result.
+                    drop(buffer.reload(cx));
                 });
             }
         }

@@ -245,11 +245,7 @@ fn export_active_note(
         ExportKind::Pdf => "pdf",
         ExportKind::Png => "png",
     };
-    let target = note_path
-        .as_ref()
-        .map(|p| p.with_extension(ext))
-        .or_else(|| vault.as_ref().map(|v| v.join(format!("{title}.{ext}"))));
-    let Some(target) = target else {
+    let Some(vault) = vault else {
         show_notice(
             workspace,
             "Salve a nota em um cofre antes de exportar.".to_owned(),
@@ -257,31 +253,45 @@ fn export_active_note(
         );
         return;
     };
+    let target = note_path
+        .as_ref()
+        .map(|p| p.with_extension(ext))
+        .unwrap_or_else(|| vault.join(format!("{title}.{ext}")));
     let note_dir = note_path
         .as_ref()
         .and_then(|p| p.parent())
         .map(Path::to_path_buf);
     let math = crate::preview::view::shared_math_renderer();
     let task = cx.background_executor().spawn(async move {
+        let mut unsupported = Vec::new();
         let bytes = match kind {
             ExportKind::Html => crate::export::html::export_html(
                 &markdown,
                 &title,
-                vault.as_deref(),
+                Some(vault.as_path()),
                 note_dir.as_deref(),
                 Some(&math),
             )
             .into_bytes(),
-            ExportKind::Pdf => crate::export::pdf::export_pdf(&markdown, &title),
+            ExportKind::Pdf => {
+                let pdf = crate::export::pdf::export_pdf(&markdown, &title);
+                unsupported = pdf.unsupported;
+                pdf.bytes
+            }
             ExportKind::Png => crate::export::png::export_png(&markdown, &title, Some(&math))?,
         };
-        crate::export::save_export(&target, &bytes)?;
-        Ok::<PathBuf, String>(target)
+        let path = crate::export::save_new_export(&vault, &target, &bytes)?;
+        Ok::<_, String>((path, unsupported))
     });
     cx.spawn_in(window, async move |workspace, cx| match task.await {
-        Ok(path) => {
+        Ok((path, unsupported)) => {
+            let mut notice = format!("Exportado em {}", path.display());
+            if !unsupported.is_empty() {
+                let shown: String = unsupported.iter().collect();
+                notice.push_str(&format!(". Sem suporte no PDF, saiu como “?”: {shown}"));
+            }
             let _ = workspace.update(cx, |workspace, cx| {
-                show_notice(workspace, format!("Exportado em {}", path.display()), cx);
+                show_notice(workspace, notice, cx);
             });
         }
         Err(err) => {
@@ -1785,6 +1795,88 @@ pub(crate) mod tests {
         assert!(wait_until(&mut opened.cx, |_| {
             std::fs::read_to_string(&note).ok().as_deref() == Some("versão dois\n")
         }));
+    }
+
+    /// A restored version reaches the open editor as a reload would: the note's BOM stays the
+    /// file's, never a character of the text, so the next save writes one BOM, not two.
+    #[gpui::test]
+    async fn restoring_a_version_of_a_bom_note_keeps_one_bom(cx: &mut TestAppContext) {
+        const BOM: &str = "\u{FEFF}";
+        let mut opened = open_one_note(cx, &format!("{BOM}versão um\n")).await;
+        for text in ["versão dois\n", "versão tres\n"] {
+            opened
+                .editor
+                .update_in(&mut opened.cx, |editor, window, cx| {
+                    editor.set_text(text, window, cx);
+                });
+            save(&mut opened).await.expect("save");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("disk"),
+            format!("{BOM}versão tres\n")
+        );
+
+        opened.cx.update(|window, cx| {
+            opened.workspace.update(cx, |ws, cx| {
+                crate::versions::VersionsView::open_for_active(ws, window, cx);
+            });
+        });
+        let modal = opened
+            .workspace
+            .read_with(&opened.cx, |ws, cx| {
+                ws.active_modal::<crate::versions::VersionsView>(cx)
+            })
+            .expect("versions modal open");
+        assert!(wait_until(&mut opened.cx, |cx| {
+            modal.read_with(cx, |v, _| v.entries().is_some_and(|e| e.len() == 1))
+        }));
+        let version = modal.read_with(&opened.cx, |v, _| v.entries().expect("entries")[0].clone());
+        modal.update_in(&mut opened.cx, |v, window, cx| {
+            v.restore(version, window, cx);
+        });
+        let editor = opened.editor.clone();
+        assert!(
+            wait_until(&mut opened.cx, |cx| {
+                editor.read_with(cx, |e, cx| e.text(cx)) == "versão dois\n"
+            }),
+            "the editor shows the restored text, its BOM not part of it: {:?}",
+            editor.read_with(&opened.cx, |e, cx| e.text(cx))
+        );
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("disk"),
+            format!("{BOM}versão dois\n")
+        );
+
+        let buffer = opened.editor.read_with(&opened.cx, |e, cx| {
+            e.buffer().read(cx).as_singleton().expect("one buffer")
+        });
+        // The worktree scanner runs on the test clock: edit only once the buffer has adopted the
+        // restored file's mtime, or the save rightly sees a conflict and asks.
+        let restored = std::fs::metadata(&opened.note)
+            .and_then(|meta| meta.modified())
+            .expect("mtime");
+        assert!(
+            wait_until(&mut opened.cx, |cx| {
+                buffer.read_with(cx, |b, _| {
+                    b.saved_mtime().map(|mtime| mtime.timestamp_for_user()) == Some(restored)
+                })
+            }),
+            "the buffer adopts the restored file"
+        );
+        buffer.update(&mut opened.cx, |b, cx| {
+            let end = b.len();
+            b.edit([(end..end, "fim\n")], None, cx);
+        });
+        assert!(
+            !buffer.read_with(&opened.cx, |b, _| b.has_conflict()),
+            "a conflict would leave the save waiting on a prompt"
+        );
+        save(&mut opened).await.expect("save after restore");
+        assert_eq!(
+            std::fs::read_to_string(&opened.note).expect("disk"),
+            format!("{BOM}versão dois\nfim\n"),
+            "one BOM after the next save"
+        );
     }
 
     /// U18: `agentnotes://` routes open, create and search inside the active vault.
