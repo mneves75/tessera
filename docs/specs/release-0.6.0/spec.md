@@ -93,3 +93,8 @@ Verdict: build the harness first, then ship.
 - 2026-11-28: one map for the whole release. Perf round 2 results also extend
   `docs/specs/perf-hillclimb/spec.md`, and audit findings get their own tickets under
   `docs/specs/audit-0.6.0/` once run 2 confirms them.
+- 2026-11-29: the orchestrating session stopped on a usage quota with audit tickets 01, 03, 04
+  and 05 mid-flight. Their uncommitted work was saved as WIP commits (`a252dba0`, `bfb8c86c`,
+  `8daca586`, `1c5f1ccf`) on the pushed `fix/a060-NN` branches, and fresh executors resumed each
+  from those. Red-first evidence is re-shown on each branch. Ticket 05's perf before/after is
+  measured by the main session after the merge, as the first C1/C2 rows of ticket 02.

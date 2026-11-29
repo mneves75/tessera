@@ -87,22 +87,36 @@ user's, so an interpreter there is refused like any outside them),
 - Environment cleared, then `PATH` (the login shell's, ADR 0012, keeping only its folders inside
   the system roots), `HOME`, `LANG`, `TESSERA_PLUGIN_DIR` (the private copy); working folder the
   private copy; its own process group, so a kill takes its children too. A child the plugin is
-  forking as the group is killed can miss the signal, so once killed the group is killed again
-  every 10 ms until it is empty (`kill_group_again`; such a child held the output open and the
-  exit never came, the `plugin_rpc` flake of 2026-11-19).
+  forking as the group is killed can miss the signal, so the host repeats the kill every 10 ms
+  until only the exited leader remains. The host also cleans up the group when the leader exits
+  on its own. It observes the leader's exit with `waitid(WNOWAIT)` and keeps the process group
+  ID reserved while it drains. The exit report waits for stdout to close and for the leader to
+  be the only member left. After two seconds of group cleanup, the host logs a sample of the
+  remaining members and reaps the leader. It sends no more group signals after the reap.
 - A plugin that closes its stdout but keeps running is killed two seconds later.
 - Stderr is drained and only its byte count is logged. Debug logs for malformed protocol records
   and rejected shortcut keys omit the submitted text.
 - Started when the first window opens (Notepad++ loads plugins at startup, `Notepad_plus.cpp:540`),
-  or when enabled; stopped at Disable (stdin closed, killed after 100 ms) and at quit after
-  NPPN_SHUTDOWN.
+  or when enabled. Disable closes stdin and kills the group if it is still alive after 100 ms.
+  At quit, running plugins receive NPPN_SHUTDOWN and pending launches are cancelled. All spawned
+  plugins, including those in the handshake, have their stdin closed and share one 100 ms grace
+  period. After that grace the host kills every remaining group.
 
 Tests: `the_sandbox_denies_writes_home_reads_and_network` (with its unsandboxed positive control),
 `a_home_path_folder_is_not_readable`, `reads_outside_the_allowlist_are_denied` (with its
 unsandboxed positive control), `a_linked_config_folder_is_refused`,
 `a_plugin_inherits_only_its_three_pipes`, `no_sandbox_no_start`,
 `a_plugin_that_closes_its_output_is_killed`,
-`a_stuck_plugin_is_killed_at_its_deadline`.
+`a_stuck_plugin_is_killed_at_its_deadline`,
+`a_reaped_leader_does_not_stop_request_deadlines`,
+`a_stopped_leader_is_not_an_exit_report`,
+`shutdown_removes_the_group_when_the_leader_exits_on_eof`,
+`no_group_kill_follows_the_reap`,
+`an_unreapable_member_only_delays_exit_for_the_group_grace`,
+`shutdown_preserves_a_clean_exit_while_the_group_drains`,
+`disable_cancels_the_spawn_of_a_pending_launch`,
+`quit_gives_running_plugins_one_shared_grace`,
+`quit_stops_a_plugin_waiting_in_initialize`.
 
 ## PLUG-RPC-1 — Records and the handshake
 
@@ -117,17 +131,21 @@ plugin. Tessera's requests, in order at start:
 | `runCommand` | `{index}` | anything | `_pFunc`, `runPluginCommand` (`PluginsManager.cpp:644`) |
 | `messageProc` | `{message}` | anything | `messageProc` (`PluginInterface.h:69`) |
 
+A host call dispatched before its run becomes Running receives a JSON-RPC error (`-32000`).
+
 An item is `{"separator": true}` (a null `_pFunc`, `PluginsManager.cpp:582-586`) or `{name,
 shortcut?, checked?}` (`FuncItem`, `PluginInterface.h:53-60`); `shortcut` is `{ctrl, alt, shift,
 key}` (`ShortcutKey`, `:43-49`) with `key` one letter or digit or `F1`–`F24`, else ignored. A
 name's control characters become spaces and it is cut to 63 bytes. Tests:
 `hello_reads_the_name_and_items_and_shutdown_ends_it`, `another_protocol_is_refused_and_killed`,
+`a_host_call_during_initialize_gets_an_rpc_error`,
 `func_items_follow_the_func_item_rules`.
 
 ## PLUG-RPC-2 — Deadlines
 
-Every request has a deadline (5 s); past it the plugin's process group is killed and every pending
-request fails. Notepad++ has none: a hung DLL hangs the editor. While the plugin waits on a
+Every request has a deadline (5 s); past it the plugin's process group is killed if its leader
+is still unreaped, and every pending request fails. Deadlines still apply while stdout remains
+open after the reap. Notepad++ has none: a hung DLL hangs the editor. While the plugin waits on a
 Tessera prompt it caused (openFile's), the deadlines of the requests pending when the prompt was
 shown pause; when the user answers they resume, each moved later by the time the prompt was
 open. A request sent meanwhile keeps its own deadline. One such prompt per run at a time; after

@@ -1007,7 +1007,7 @@ mod tests {
     }
 
     /// `run` performs a menu command through the funnel and refuses one Tessera shows disabled or
-    /// that is no Notepad++ command.
+    /// that is no Notepad++ command, a Zed action name included.
     #[gpui::test]
     async fn run_performs_menu_commands_and_refuses_the_rest(cx: &mut TestAppContext) {
         let (_folder, _path, _window, buffer) =
@@ -1033,6 +1033,22 @@ mod tests {
         )
         .await;
         assert!(r.error.is_some());
+        // FAW-MENU-1: `run` builds no Zed action by name, so Zed's previews stay out of reach.
+        for preview in [
+            "project_panel::OpenMarkdownPreview",
+            "project_panel::OpenSvgPreview",
+            "markdown::OpenPreview",
+            "svg::OpenPreview",
+        ] {
+            let r = reply(
+                Request::Run {
+                    command: preview.into(),
+                },
+                cx,
+            )
+            .await;
+            assert!(r.error.is_some(), "{preview} is refused");
+        }
         let missing = npp_core::menu::commands()
             .into_iter()
             .map(|(_, _, id)| id)

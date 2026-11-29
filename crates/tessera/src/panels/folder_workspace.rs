@@ -34,6 +34,8 @@ pub(crate) const REFUSED: &[&str] = &[
     "project_panel::Delete",
     "project_panel::Undo",
     "project_panel::Redo",
+    "project_panel::OpenMarkdownPreview",
+    "project_panel::OpenSvgPreview",
     "git::RestoreFile",
     "git::AddToGitignore",
     "git::AddToGitInfoExclude",
@@ -1776,6 +1778,78 @@ mod tests {
             cx.debug_bounds("MENU_ITEM-Remove All").is_none(),
             "a folder is no root"
         );
+    }
+
+    #[gpui::test]
+    async fn the_context_menu_omits_markdown_and_svg_preview(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("root");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let md = root.join("README.md");
+        let svg = root.join("icon.svg");
+        std::fs::write(&md, "# hi\n").expect("write");
+        std::fs::write(&svg, "<svg/>\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &svg).await;
+        let cx = &mut cx;
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FolderPanel>(cx))
+            .expect("the panel is registered");
+        let inner = panel.read_with(cx, |p, _| p.inner().clone());
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        // The app registers Zed's Markdown (`languages::init` in `main`), and Zed offers its
+        // Markdown preview only for a file it knows as Markdown; the test's registry starts empty.
+        let markdown = std::sync::Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "Markdown".into(),
+                matcher: std::sync::Arc::new(language::LanguageMatcher {
+                    path_suffixes: vec!["md".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        ));
+        project.read_with(cx, |project, _| project.languages().add(markdown));
+        for (path, forbidden) in [
+            (&md, "MENU_ITEM-Open Markdown Preview"),
+            (&svg, "MENU_ITEM-Open SVG Preview"),
+        ] {
+            let mut at = None;
+            for _ in 0..300 {
+                cx.run_until_parked();
+                at = project.read_with(cx, |p, cx| p.find_project_path(path, cx));
+                if at.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let at = at.expect("listed");
+            inner.update_in(cx, |inner, window, cx| {
+                inner.select_path_for_test(at, cx);
+                window.focus(&inner.focus_handle(cx), cx);
+            });
+            cx.update(|window, cx| {
+                window.dispatch_action(Box::new(project_panel::OpenContextMenu), cx)
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                cx.debug_bounds("MENU_ITEM-Copy Path").is_some(),
+                "the menu is open for {}",
+                path.display()
+            );
+            assert!(
+                cx.debug_bounds(forbidden).is_none(),
+                "{forbidden} must not be offered"
+            );
+            cx.update(|window, cx| window.dispatch_action(Box::new(menu::Cancel), cx));
+            cx.run_until_parked();
+        }
     }
 
     /// FAW-GIT-1: a folder that is a git repository adds no repository to Zed's git store, so no

@@ -1713,6 +1713,139 @@ while read l; do :; done
     std::fs::write(dir.join("lib.sh"), format!("NAME={name}\n")).expect("lib");
 }
 
+#[gpui::test]
+async fn a_host_call_during_initialize_gets_an_rpc_error(cx: &mut TestAppContext) {
+    let mut booted = boot(&[], cx).await;
+    install_script(&booted.root, "script", "unused");
+    std::fs::write(
+        booted.root.join("script/run"),
+        r#"#!/bin/sh
+read -r init || exit 1
+echo '{"jsonrpc":"2.0","id":41,"method":"getText"}'
+read -r answer || exit 2
+case "$answer" in *'"id":41'*) ;; *) exit 3 ;; esac
+case "$answer" in *'"error":{"code":-32000,'*) ;; *) exit 4 ;; esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocol":"tessera-plugin/1"}}'
+read -r name || exit 5
+echo '{"jsonrpc":"2.0","id":2,"result":{"name":"Handshake"}}'
+read -r items || exit 6
+echo '{"jsonrpc":"2.0","id":3,"result":{"items":[]}}'
+while read -r line; do :; done
+"#,
+    )
+    .expect("plugin script");
+    let cx = &mut booted.cx;
+    enable_now(cx, "script").expect("enabled");
+    until(cx, "the handshake to finish", |cx| {
+        cx.update(|_, app| {
+            app.global::<Plugins>().slots.iter().any(|slot| {
+                slot.folder == "script" && matches!(slot.run, Run::Running(_) | Run::Failed(_))
+            })
+        })
+    });
+    assert!(
+        running(cx, "script").is_some(),
+        "initialize never got its error reply"
+    );
+}
+
+fn group_is_gone(pgid: libc::pid_t) -> bool {
+    // SAFETY: signal zero only checks whether the group exists.
+    (unsafe { libc::kill(-pgid, 0) == -1 })
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+fn wait_for_groups_to_stop(groups: &[libc::pid_t]) {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !groups.iter().copied().all(group_is_gone) {
+        assert!(Instant::now() < deadline, "quit left a plugin group alive");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn disable_cancels_the_spawn_of_a_pending_launch() {
+    let launch = Arc::new(Mutex::new(Launch::Pending));
+    let mut run = Run::Starting(launch.clone());
+    assert!(run.stop().is_none());
+    assert!(matches!(run, Run::Stopped));
+    let result = launch
+        .lock()
+        .expect("launch lock")
+        .spawn(|| panic!("the cancelled launch called spawn"));
+    assert!(matches!(result, Err(plugin_rpc::Error::Closed)));
+}
+
+#[gpui::test]
+async fn quit_gives_running_plugins_one_shared_grace(cx: &mut TestAppContext) {
+    use std::io::Write as _;
+
+    let mut booted = boot(&[], cx).await;
+    let mut groups = Vec::new();
+    for folder in [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ] {
+        install_script(&booted.root, folder, folder);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(booted.root.join(folder).join("run"))
+            .expect("plugin script")
+            .write_all(b"sleep 5\n")
+            .expect("make plugin linger after EOF");
+        enable_now(&mut booted.cx, folder).expect("enabled");
+        until(&mut booted.cx, "the plugin to start", |cx| {
+            running(cx, folder).is_some()
+        });
+        let pid = running(&mut booted.cx, folder).expect("running").pid();
+        groups.push(libc::pid_t::try_from(pid).expect("pid"));
+    }
+    cx.executor().set_block_on_ticks(1000..=1000);
+    let begin = Instant::now();
+    cx.quit();
+    let elapsed = begin.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "quit waited serially: {elapsed:?}"
+    );
+    wait_for_groups_to_stop(&groups);
+}
+
+#[gpui::test]
+async fn quit_stops_a_plugin_waiting_in_initialize(cx: &mut TestAppContext) {
+    let mut booted = boot(&[], cx).await;
+    install_script(&booted.root, "script", "unused");
+    std::fs::write(
+        booted.root.join("script/run"),
+        r#"#!/bin/sh
+read -r init || exit 1
+echo "{\"jsonrpc\":\"2.0\",\"id\":$$,\"method\":\"getText\"}"
+sleep 5
+"#,
+    )
+    .expect("plugin script");
+    let (tx, mut events) = mpsc::unbounded();
+    booted.cx.update(|_, app| {
+        app.update_global::<Plugins, _>(|plugins, _| plugins.events = tx);
+    });
+    enable_now(&mut booted.cx, "script").expect("enabled");
+    let mut pgid = None;
+    until(&mut booted.cx, "initialize to reach the plugin", |_| {
+        if let Ok(Event::Call { id, .. }) = events.try_recv() {
+            pgid = id.as_i64().and_then(|pid| libc::pid_t::try_from(pid).ok());
+        }
+        pgid.is_some()
+    });
+    let pgid = pgid.expect("plugin reported its pid");
+    assert!(pgid > 0, "invalid process group");
+    assert!(
+        !group_is_gone(pgid),
+        "the starting group exited before quit"
+    );
+    cx.executor().set_block_on_ticks(1000..=1000);
+    cx.quit();
+    wait_for_groups_to_stop(&[pgid]);
+}
+
 /// Red team P2 (approval binds the code): what the user enabled is what runs. Code changed in
 /// the plugin's folder after Enable, even a file the executable imports, never runs; a changed
 /// private copy does not start.

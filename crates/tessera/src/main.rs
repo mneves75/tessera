@@ -193,10 +193,10 @@ fn main() -> anyhow::Result<()> {
         }
         cx.set_http_client(Arc::new(BlockedHttpClient::new()));
 
-        let tessera_fs = fs::TesseraFs::new(::fs::RealFs::new(
-            None,
+        let tessera_fs = fs::TesseraFs::new(
+            ::fs::RealFs::new(None, cx.background_executor().clone()),
             cx.background_executor().clone(),
-        ));
+        );
         let registry = tessera_fs.documents();
         documents::init(registry.clone(), cx);
         tessera_fs.install(cx);
@@ -1637,7 +1637,7 @@ mod tests {
                 assert!(result.parse_error().is_none(), "Tessera's settings parse");
             });
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
-            let tessera_fs = crate::fs::TesseraFs::new(real);
+            let tessera_fs = crate::fs::TesseraFs::new(real, cx.background_executor().clone());
             crate::documents::init(tessera_fs.documents(), cx);
             // By its real path: the settings door refuses `/var`, a link.
             let settings = tempfile::tempdir()
