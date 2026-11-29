@@ -220,7 +220,8 @@ freeze() {
 # that. So an interrupted run ends every lane's processes itself and leaves no Cargo lock behind.
 stop_lanes() {
 	local pids=() pid
-	for pid in ${(v)lane_pid}; do pids+=($(freeze "$pid")); done
+	# Every child of this shell, so a lane started just before the signal is covered too.
+	for pid in $(pgrep -P $$); do pids+=($(freeze "$pid")); done
 	if (( $#pids )); then
 		kill -TERM $pids 2>/dev/null
 		kill -CONT $pids 2>/dev/null
