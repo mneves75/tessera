@@ -293,6 +293,44 @@ fn a_plugin_that_does_not_read_is_stopped() {
     );
 }
 
+/// Audit 0.6.0: replies queued for a plugin that does not read are bounded by bytes as well as
+/// by count. Each 3 MiB reply is under the record cap, so it is queued whole; the first one
+/// fills the pipe and blocks the writer. The plugin is stopped once 64 MiB wait, so what is held
+/// stays under that bound plus one reply; unbounded, all 63 replies (189 MiB) were held.
+#[test]
+fn replies_a_plugin_does_not_read_are_bounded_by_bytes() {
+    const REPLY: usize = 3 * 1024 * 1024;
+    let rig = rig(r#"#!/bin/sh
+i=0
+while [ $i -lt 63 ]; do
+  echo "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"getText\"}"
+  i=$((i+1))
+done
+sleep 60
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    let mut queued = 0;
+    while lock(&plugin.shared.killed).is_none() && queued < 63 {
+        let (id, _) = calls.recv_timeout(LONG).expect("a call");
+        plugin.respond(id, Ok(Value::String("a".repeat(REPLY))));
+        queued += 1;
+    }
+    assert!(
+        lock(&plugin.shared.killed).is_some(),
+        "not stopped with {queued} replies ({} MiB) queued",
+        queued * REPLY >> 20
+    );
+    assert!(
+        (queued - 1) * REPLY <= 64 << 20,
+        "{queued} replies were queued"
+    );
+    let exit = exits.recv_timeout(LONG).expect("exit");
+    assert!(
+        matches!(exit, Exit::Killed(ref why) if why.contains("MiB")),
+        "{exit:?}"
+    );
+}
+
 /// A script that reports `$1`-style checks as its name: each check is `label=command`, run in
 /// the sandbox, answering `label=yes` or `label=no`.
 fn reporter(checks: &[(&str, &str)]) -> String {

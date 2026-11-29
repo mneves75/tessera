@@ -81,13 +81,91 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> FolderError + '_ {
 fn open_no_follow(path: &Path) -> Result<File, FolderError> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .map_err(io_error(path))?;
+    regular(file, path)
+}
+
+/// `file` when it is a regular file, made blocking again. It was opened with `O_NONBLOCK`, so a
+/// FIFO or device at its path answers at once instead of waiting for a writer on the UI thread.
+fn regular(file: File, path: &Path) -> Result<File, FolderError> {
+    use std::os::fd::AsRawFd as _;
     if !file.metadata().map_err(io_error(path))?.is_file() {
         return Err(FolderError::NotFile(path.to_owned()));
     }
+    let fd = file.as_raw_fd();
+    // SAFETY: fcntl(2) on the open descriptor `file` owns.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(io_error(path)(io::Error::last_os_error()));
+    }
     Ok(file)
+}
+
+/// Opens `name` in the folder open as `parent`, never following a link at it (`O_NOFOLLOW`);
+/// `shown` names it in errors.
+fn open_at(
+    parent: &File,
+    name: &std::ffi::OsStr,
+    flags: libc::c_int,
+    shown: &Path,
+) -> Result<File, FolderError> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    let name = std::ffi::CString::new(name.as_bytes())
+        .map_err(|_| tree_error(shown, "the name holds a NUL byte"))?;
+    // SAFETY: `parent` is an open descriptor and `name` a NUL-terminated string.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io_error(shown)(io::Error::last_os_error()));
+    }
+    // SAFETY: `fd` was just opened here and nothing else owns it.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// The names in the folder open as `dir`, sorted, listed through a descriptor of their own.
+fn names_at(dir: &File, shown: &Path) -> Result<Vec<std::ffi::OsString>, FolderError> {
+    use std::os::fd::{AsRawFd as _, IntoRawFd as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    let listing = open_at(
+        dir,
+        std::ffi::OsStr::new("."),
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        shown,
+    )?;
+    // SAFETY: `listing` is an open directory descriptor; on success the stream owns it.
+    let stream = unsafe { libc::fdopendir(listing.as_raw_fd()) };
+    if stream.is_null() {
+        return Err(io_error(shown)(io::Error::last_os_error()));
+    }
+    // The stream owns the descriptor now and `closedir` closes it.
+    let _ = listing.into_raw_fd();
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: `entry` is `stream`'s current entry, valid until the next `readdir`; `d_name`
+        // is NUL-terminated and is copied before that call.
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name != c"." && name != c".." {
+            names.push(std::ffi::OsStr::from_bytes(name.to_bytes()).to_os_string());
+        }
+    }
+    // SAFETY: `stream` is the open stream from `fdopendir`, closed once here, with its descriptor.
+    unsafe { libc::closedir(stream) };
+    names.sort();
+    Ok(names)
 }
 
 /// Opens the plugins folder `root` with no link anywhere in its path (`O_NOFOLLOW_ANY`): the
@@ -410,28 +488,53 @@ pub enum TreeEntry {
 /// link or special file anywhere, `dir` itself included, is refused; nothing is followed.
 pub fn read_tree(dir: &Path) -> Result<Vec<TreeEntry>, FolderError> {
     real_dir(dir)?;
+    let root = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(io_error(dir))?;
     let mut found = Vec::new();
-    read_tree_into(dir, Path::new(""), &mut found, &mut Budget::default())?;
+    read_tree_into(&root, dir, Path::new(""), &mut found, &mut Budget::default())?;
     Ok(found)
 }
 
+/// Reads the folder open as `folder`, `dir`/`rel`, into `found`. Each entry is opened by
+/// descriptor from its folder with no link followed and judged by what was opened, so a folder
+/// swapped for a link after its listing is refused (the walk Find in Files takes, 04-search.md).
 fn read_tree_into(
+    folder: &File,
     dir: &Path,
     rel: &Path,
     found: &mut Vec<TreeEntry>,
     budget: &mut Budget,
 ) -> Result<(), FolderError> {
     use std::os::unix::fs::PermissionsExt as _;
-    for (name, is_dir) in tree_entries(&dir.join(rel))? {
+    let names = names_at(folder, &dir.join(rel))?;
+    #[cfg(test)]
+    tests::after_listing(&dir.join(rel));
+    for name in names {
         let path = rel.join(&name);
         let source = dir.join(&path);
-        if is_dir {
+        // No deeper than a path can name, as the copy that enables it needs: one descriptor
+        // stays open per level.
+        if source.as_os_str().len() >= libc::PATH_MAX as usize {
+            return Err(io_error(&source)(io::Error::from_raw_os_error(
+                libc::ENAMETOOLONG,
+            )));
+        }
+        let entry = open_at(
+            folder,
+            &name,
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY,
+            &source,
+        )?;
+        if entry.metadata().map_err(io_error(&source))?.is_dir() {
             budget.take(&source, 0)?;
             found.push(TreeEntry::Folder(path.clone()));
-            read_tree_into(dir, &path, found, budget)?;
+            read_tree_into(&entry, dir, &path, found, budget)?;
             continue;
         }
-        let file = open_no_follow(&source)?;
+        let file = regular(entry, &source)?;
         let meta = file.metadata().map_err(io_error(&source))?;
         budget.take(&source, meta.len())?;
         let mut bytes = Vec::new();
@@ -767,6 +870,96 @@ mod tests {
 
     const GOOD: &str = "protocol = \"tessera-plugin/1\"\nexecutable = \"run\"\n";
 
+    type Hook = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        /// Runs after `read_tree` lists a folder and before it reads what the listing named.
+        static AFTER_LISTING: std::cell::RefCell<Option<Hook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_listing(dir: &Path) {
+        AFTER_LISTING.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(dir);
+            }
+        });
+    }
+
+    fn mkfifo(path: &Path) {
+        use std::os::unix::ffi::OsStrExt as _;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL");
+        // SAFETY: `name` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
+    }
+
+    /// Audit 0.6.0 (import runs on the UI thread): a FIFO where the manifest or the executable
+    /// should be is refused at once. Opened without `O_NONBLOCK`, it blocked until a writer came.
+    #[test]
+    fn a_fifo_in_a_plugin_folder_is_refused_without_blocking() {
+        let root = tempfile::tempdir().expect("tmp");
+        let manifest = plugin(root.path(), "manifest", GOOD);
+        fs::remove_file(manifest.join("plugin.toml")).expect("rm");
+        mkfifo(&manifest.join("plugin.toml"));
+        let executable = plugin(root.path(), "executable", GOOD);
+        fs::remove_file(executable.join("run")).expect("rm");
+        mkfifo(&executable.join("run"));
+        for (dir, fifo) in [
+            (manifest.clone(), manifest.join("plugin.toml")),
+            (executable.clone(), executable.join("run")),
+        ] {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                sender.send(read_plugin(&dir).map(|_| ())).ok();
+            });
+            let read = receiver.recv_timeout(std::time::Duration::from_secs(2));
+            if read.is_err() {
+                // Lets the blocked open go: a writer comes and goes.
+                drop(OpenOptions::new().write(true).open(&fifo));
+            }
+            assert!(
+                matches!(read, Ok(Err(FolderError::NotFile(_)))),
+                "{}: {read:?}",
+                fifo.display()
+            );
+        }
+    }
+
+    /// Audit 0.6.0: a subfolder swapped for a link to a folder outside, between its parent's
+    /// listing and the descent into it, is refused. Walked by path, the descent followed the link
+    /// and returned the outside folder's file as the plugin's.
+    #[test]
+    fn a_subfolder_swapped_for_a_link_after_its_listing_is_refused() {
+        let root = tempfile::tempdir().expect("tmp");
+        let base = fs::canonicalize(root.path()).expect("real");
+        let dir = plugin(&base, "p", GOOD);
+        fs::create_dir(dir.join("zsub")).expect("zsub");
+        fs::write(dir.join("zsub/file"), "mine").expect("file");
+        let outside = base.join("outside");
+        fs::create_dir(&outside).expect("outside");
+        fs::write(outside.join("marker"), "TESSERA-DUMMY").expect("marker");
+        let parked = base.join("parked");
+        let (top, sub) = (dir.clone(), dir.join("zsub"));
+        AFTER_LISTING.with_borrow_mut(|hook| {
+            *hook = Some(Box::new(move |listed: &Path| {
+                if listed == top && !parked.exists() {
+                    fs::rename(&sub, &parked).expect("park");
+                    symlink(&outside, &sub).expect("link");
+                }
+            }));
+        });
+        let read = read_tree(&dir);
+        AFTER_LISTING.with_borrow_mut(|hook| *hook = None);
+        assert!(
+            fs::symlink_metadata(dir.join("zsub"))
+                .expect("swapped")
+                .file_type()
+                .is_symlink(),
+            "the swap ran"
+        );
+        assert!(matches!(read, Err(FolderError::Link(_))), "{read:?}");
+    }
+
     /// PLUG-DIR-1, import: a folder is read whole, each folder before its entries, with the
     /// executable bit; a link anywhere in it, or the folder itself a link, is refused.
     #[test]
@@ -1029,7 +1222,8 @@ mod tests {
             let dir = plugin(&home, "s", GOOD);
             fs::write(dir.join("run"), &line).expect("script");
             let installed = read_plugin(&dir).expect("valid");
-            let approved = approve(&installed, &store, &[Path::new("/bin"), Path::new("/usr")]);
+            let roots: Vec<&Path> = crate::SYSTEM_ROOTS.iter().map(Path::new).collect();
+            let approved = approve(&installed, &store, &roots);
             assert_eq!(approved.is_ok(), ok, "{line:?}: {approved:?}");
         }
         let dir = plugin(&home, "linked", GOOD);

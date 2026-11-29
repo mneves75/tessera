@@ -24,12 +24,20 @@ const POLL: Duration = Duration::from_millis(10);
 /// The most records queued for a plugin's stdin; a plugin that lets more pile up is not reading
 /// and is stopped (red team P2).
 const QUEUE_MAX: usize = 256;
+/// The most bytes queued for a plugin's stdin, by [`weight`]; past it the plugin is stopped as a
+/// full queue stops it (audit 0.6.0).
+const QUEUE_BYTES_MAX: usize = 64 << 20;
 
 /// The system folders a plugin may read and run programs from (main session decision 2,
-/// 2026-11-19); a script's interpreter must be inside one ([`crate::folder::approve`]).
+/// 2026-11-19); a script's interpreter must be inside one ([`crate::folder::approve`]). `/usr`
+/// by its system folders only: `/usr/local` is Homebrew's and the user's (audit 0.6.0).
 pub const SYSTEM_ROOTS: &[&str] = &[
     "/System",
-    "/usr",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/usr/sbin",
+    "/usr/share",
     "/bin",
     "/sbin",
     "/Library/Frameworks",
@@ -133,12 +141,32 @@ enum Out {
     Reply(Value, Result<Value, (i64, String)>),
 }
 
+/// The bytes `out` holds until it is written: a line's, or a reply's strings and values.
+fn weight(out: &Out) -> usize {
+    fn value(held: &Value) -> usize {
+        size_of::<Value>()
+            + match held {
+                Value::String(text) => text.len(),
+                Value::Array(items) => items.iter().map(value).sum(),
+                Value::Object(map) => map.iter().map(|(key, item)| key.len() + value(item)).sum(),
+                Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+            }
+    }
+    match out {
+        Out::Line(line) => line.len(),
+        Out::Reply(id, Ok(result)) => value(id) + value(result),
+        Out::Reply(id, Err((_, message))) => value(id) + message.len(),
+    }
+}
+
 struct Shared {
     stdin: Mutex<Option<mpsc::SyncSender<Out>>>,
     child: Mutex<Child>,
     pending: Mutex<Pending>,
     killed: Mutex<Option<String>>,
     calls: AtomicUsize,
+    /// The [`weight`] of every record queued and not yet written.
+    queued: AtomicUsize,
     done: AtomicBool,
     /// The open [`Hold`], if any: since when, and the requests it pauses.
     held: Mutex<Option<(Instant, HashSet<u64>)>>,
@@ -162,21 +190,31 @@ impl Shared {
         self.queue(Out::Line(line))
     }
 
-    /// Queues `out` for stdin; a full queue stops the plugin, which is not reading.
+    /// Queues `out` for stdin; a full queue, by records or by bytes, stops the plugin, which is
+    /// not reading.
     fn queue(&self, out: Out) -> Result<(), Error> {
+        let weight = weight(&out);
         let full = {
             let guard = lock(&self.stdin);
             let queue = guard.as_ref().ok_or(Error::Closed)?;
-            match queue.try_send(out) {
-                Ok(()) => return Ok(()),
-                Err(mpsc::TrySendError::Full(_)) => true,
-                Err(mpsc::TrySendError::Disconnected(_)) => false,
+            if self.queued.fetch_add(weight, Ordering::SeqCst) + weight > QUEUE_BYTES_MAX {
+                Some(format!(
+                    "it stopped reading its input (over {} MiB were waiting)",
+                    QUEUE_BYTES_MAX >> 20
+                ))
+            } else {
+                match queue.try_send(out) {
+                    Ok(()) => return Ok(()),
+                    Err(mpsc::TrySendError::Full(_)) => Some(format!(
+                        "it stopped reading its input ({QUEUE_MAX} records were waiting)"
+                    )),
+                    Err(mpsc::TrySendError::Disconnected(_)) => None,
+                }
             }
         };
-        if full {
-            self.kill(format!(
-                "it stopped reading its input ({QUEUE_MAX} records were waiting)"
-            ));
+        self.queued.fetch_sub(weight, Ordering::SeqCst);
+        if let Some(why) = full {
+            self.kill(why);
         }
         Err(Error::Closed)
     }
@@ -294,6 +332,7 @@ impl Plugin {
             pending: Mutex::new(HashMap::new()),
             killed: Mutex::new(None),
             calls: AtomicUsize::new(0),
+            queued: AtomicUsize::new(0),
             done: AtomicBool::new(false),
             held: Mutex::new(None),
             hold_max: config.hold_max,
@@ -515,11 +554,13 @@ fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
 
 fn write_stdin(mut pipe: File, queue: mpsc::Receiver<Out>, shared: &Shared) {
     for out in queue {
+        let weight = weight(&out);
         let (line, reply) = match out {
             Out::Line(line) => (line, false),
             Out::Reply(id, answer) => (reply_line(&id, answer), true),
         };
         let written = pipe.write_all(&line).and_then(|()| pipe.flush());
+        shared.queued.fetch_sub(weight, Ordering::SeqCst);
         if reply {
             // Written, or never will be: either way no longer unanswered.
             shared
