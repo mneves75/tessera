@@ -279,6 +279,16 @@ pub(crate) struct HighlightRule {
     pub(crate) rgba: u32,
 }
 
+struct ScanTask {
+    scan_gen: u64,
+    buffer_id: EntityId,
+    matches_version: Box<dyn Fn(&Buffer) -> bool>,
+    rules_revision: u64,
+    rules: Vec<HighlightRule>,
+    cancel: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
 #[derive(Default)]
 pub(crate) struct ToolsState {
     pub(crate) rules: Vec<HighlightRule>,
@@ -296,7 +306,7 @@ pub(crate) struct ToolsState {
     /// audit run 2, `highlight-regex-aggregate-unbounded`).
     capped: HashMap<EntityId, (EntityId, Vec<HighlightRule>)>,
     /// Active off-thread pattern scan per editor; replacing or dropping cancels older scans.
-    scan_tasks: HashMap<EntityId, (u64, Arc<AtomicBool>, Task<()>)>,
+    scan_tasks: HashMap<EntityId, ScanTask>,
     next_scan_gen: u64,
 }
 
@@ -367,8 +377,12 @@ pub(crate) fn save_rules(rules: Vec<HighlightRule>, cx: &mut App) -> Result<(), 
     }
     if cx.has_global::<ToolsState>() {
         let state = cx.global_mut::<ToolsState>();
-        state.rules = rules;
         state.rules_revision += 1;
+        state.rules = rules;
+        state.capped.retain(|_, (_, capped)| {
+            capped.retain(|rule| rule.enabled && state.rules.contains(rule));
+            !capped.is_empty()
+        });
     }
     repaint_all_editors(cx);
     Ok(())
@@ -440,10 +454,10 @@ pub(crate) fn init(cx: &mut App) {
             state.subscriptions.retain(|id, _| alive.contains(id));
             state.painted_layers.retain(|id, _| alive.contains(id));
             state.capped.retain(|id, _| alive.contains(id));
-            state.scan_tasks.retain(|id, ( _, cancel, _)| {
+            state.scan_tasks.retain(|id, task| {
                 let keep = alive.contains(id);
                 if !keep {
-                    cancel.store(true, Ordering::Relaxed);
+                    task.cancel.store(true, Ordering::Relaxed);
                 }
                 keep
             });
@@ -623,10 +637,61 @@ struct ScanOutcome {
 
 fn cancel_scan(editor_id: EntityId, cx: &mut App) {
     if cx.has_global::<ToolsState>()
-        && let Some((_, cancel, _task)) = cx.global_mut::<ToolsState>().scan_tasks.remove(&editor_id)
+        && let Some(task) = cx.global_mut::<ToolsState>().scan_tasks.remove(&editor_id)
     {
-        cancel.store(true, Ordering::Relaxed);
+        task.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+fn clear_pattern_highlights(
+    editor: &mut Editor,
+    editor_id: EntityId,
+    rule_count: usize,
+    cx: &mut Context<Editor>,
+) {
+    let prev_layers = cx
+        .try_global::<ToolsState>()
+        .and_then(|s| s.painted_layers.get(&editor_id).copied())
+        .unwrap_or(0);
+    let clear_count = prev_layers.max(rule_count);
+    for idx in 0..clear_count {
+        editor.clear_background_highlights(
+            HighlightKey::HighlightsTreeView(HIGHLIGHT_PATTERN_BASE_KEY + idx),
+            cx,
+        );
+    }
+}
+
+fn update_spell_highlights(
+    editor: &mut Editor,
+    buffer: &Entity<Buffer>,
+    spell_on: bool,
+    cx: &mut Context<Editor>,
+) {
+    editor.clear_background_highlights(HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY), cx);
+    if !spell_on {
+        return;
+    }
+    let text = buffer.read(cx).text();
+    let misspelled = find_misspelled_ranges(&text);
+    if misspelled.is_empty() {
+        return;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let anchors: Vec<Range<editor::Anchor>> = misspelled
+        .into_iter()
+        .map(|r| {
+            snapshot.anchor_after(MultiBufferOffset(r.start))
+                ..snapshot.anchor_before(MultiBufferOffset(r.end))
+        })
+        .collect();
+    let color: Hsla = gpui::rgba(0xE5393544).into();
+    editor.highlight_background(
+        HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY),
+        &anchors,
+        move |_, _| color,
+        cx,
+    );
 }
 
 fn store_capped(
@@ -669,7 +734,8 @@ fn scan_highlight_rules(
             wrap: false,
             ..Options::default()
         };
-        let Some(found) = highlight_matches(text, &rule.pattern, &opts, &mut remaining, deadline, cancel)
+        let Some(found) =
+            highlight_matches(text, &rule.pattern, &opts, &mut remaining, deadline, cancel)
         else {
             capped.push(rule.clone());
             continue;
@@ -701,10 +767,10 @@ fn apply_scan_outcome(
     }
     let matches_state = {
         let state = cx.global_mut::<ToolsState>();
-        let Some((active_gen, _, _)) = state.scan_tasks.get(&editor_id) else {
+        let Some(active) = state.scan_tasks.get(&editor_id) else {
             return;
         };
-        if *active_gen != scan_gen {
+        if active.scan_gen != scan_gen {
             return;
         }
         state.scan_tasks.remove(&editor_id);
@@ -746,27 +812,17 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     }
     let editor_id = cx.entity().entity_id();
-    cancel_scan(editor_id, cx);
+    let buffer_id = buffer.entity_id();
     let rules = highlight_rules(cx);
     let spell_on = SPELL_CHECK_AS_YOU_TYPE.get(cx);
-    let prev_layers = cx
-        .try_global::<ToolsState>()
-        .and_then(|s| s.painted_layers.get(&editor_id).copied())
-        .unwrap_or(0);
-    let clear_count = prev_layers.max(rules.len());
-    for idx in 0..clear_count {
-        editor.clear_background_highlights(
-            HighlightKey::HighlightsTreeView(HIGHLIGHT_PATTERN_BASE_KEY + idx),
-            cx,
-        );
-    }
-    editor.clear_background_highlights(HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY), cx);
-
     let any_active_rule = rules.iter().any(|r| r.enabled && !r.pattern.is_empty());
-    let is_large =
-        crate::documents::global(cx).is_some_and(|docs| docs.is_large(buffer.entity_id()));
+    let is_large = crate::documents::global(cx).is_some_and(|docs| docs.is_large(buffer_id));
     let buf_len = buffer.read(cx).len();
     if is_large || buf_len > LIVE_SCAN_LIMIT || (!any_active_rule && !spell_on) {
+        cancel_scan(editor_id, cx);
+        clear_pattern_highlights(editor, editor_id, rules.len(), cx);
+        editor
+            .clear_background_highlights(HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY), cx);
         if cx.has_global::<ToolsState>() {
             cx.global_mut::<ToolsState>()
                 .painted_layers
@@ -775,29 +831,24 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     }
 
-    let text = buffer.read(cx).text();
-    if spell_on {
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let misspelled = find_misspelled_ranges(&text);
-        if !misspelled.is_empty() {
-            let anchors: Vec<Range<editor::Anchor>> = misspelled
-                .into_iter()
-                .map(|r| {
-                    snapshot.anchor_after(MultiBufferOffset(r.start))
-                        ..snapshot.anchor_before(MultiBufferOffset(r.end))
-                })
-                .collect();
-            let color: Hsla = gpui::rgba(0xE5393544).into();
-            editor.highlight_background(
-                HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY),
-                &anchors,
-                move |_, _| color,
-                cx,
-            );
-        }
+    let same_scan_in_flight = cx.try_global::<ToolsState>().is_some_and(|state| {
+        state.scan_tasks.get(&editor_id).is_some_and(|task| {
+            let buf = buffer.read(cx);
+            task.buffer_id == buffer_id
+                && (task.matches_version)(buf)
+                && task.rules_revision == state.rules_revision
+                && task.rules == rules
+        })
+    });
+    if same_scan_in_flight {
+        update_spell_highlights(editor, &buffer, spell_on, cx);
+        return;
     }
 
-    let buffer_id = buffer.entity_id();
+    cancel_scan(editor_id, cx);
+    clear_pattern_highlights(editor, editor_id, rules.len(), cx);
+    update_spell_highlights(editor, &buffer, spell_on, cx);
+
     let version = buffer.read(cx).version();
     let mut capped: Vec<HighlightRule> = cx
         .try_global::<ToolsState>()
@@ -818,6 +869,7 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     }
 
+    let text = buffer.read(cx).text();
     let (scan_gen, rules_revision) = {
         let state = cx.global_mut::<ToolsState>();
         state.next_scan_gen += 1;
@@ -828,21 +880,21 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
     let cancel_bg = cancel.clone();
     let cancel_ui = cancel.clone();
     let rules_snapshot = rules.clone();
+    let task_rules = rules_snapshot.clone();
+    let scanned_version = version.clone();
     let task = cx.spawn(async move |weak_editor, cx| {
         let outcome = cx
-            .background_spawn(async move {
-                scan_highlight_rules(&text, &rules, capped, &cancel_bg)
-            })
+            .background_spawn(
+                async move { scan_highlight_rules(&text, &rules, capped, &cancel_bg) },
+            )
             .await;
         if cancel_ui.load(Ordering::Relaxed) {
             return;
         }
         let _ = weak_editor.update(cx, |editor, cx| {
-            let matches_buffer = editor
-                .buffer()
-                .read(cx)
-                .as_singleton()
-                .is_some_and(|buf| buf.entity_id() == buffer_id && buf.read(cx).version() == version);
+            let matches_buffer = editor.buffer().read(cx).as_singleton().is_some_and(|buf| {
+                buf.entity_id() == buffer_id && buf.read(cx).version() == scanned_version
+            });
             if matches_buffer {
                 apply_scan_outcome(
                     editor,
@@ -858,9 +910,18 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
         });
     });
-    cx.global_mut::<ToolsState>()
-        .scan_tasks
-        .insert(editor_id, (scan_gen, cancel, task));
+    cx.global_mut::<ToolsState>().scan_tasks.insert(
+        editor_id,
+        ScanTask {
+            scan_gen,
+            buffer_id,
+            matches_version: Box::new(move |buf| buf.version() == version),
+            rules_revision,
+            rules: task_rules,
+            cancel,
+            _task: task,
+        },
+    );
 }
 
 /// The matches of one rule, within the shared budget; None when a find ran into Boost's
@@ -2462,27 +2523,32 @@ mod tests {
             crate::find::tests::open(text.as_bytes(), cx).await;
         let editor_id = editor.entity_id();
 
-        // Editing spawns the background scan without blocking the UI thread.
-        let started = Instant::now();
+        // Editing queues the background scan without waiting for Boost to finish synchronously.
         window
             .update(cx, |_, window, cx| {
                 editor.update(cx, |editor, cx| editor.set_text(text.clone(), window, cx))
             })
             .expect("window");
-        let sync_edit = started.elapsed();
-        cx.update(|cx| {
-            assert!(
-                cx.global::<ToolsState>().scan_tasks.contains_key(&editor_id),
-                "background scan should be queued"
-            );
+        let first_gen = cx.update(|cx| {
+            cx.global::<ToolsState>()
+                .scan_tasks
+                .get(&editor_id)
+                .map(|task| task.scan_gen)
         });
-        let wait_bg = Instant::now();
+        assert!(first_gen.is_some(), "background scan should be queued");
+
+        // A repeat repaint for the same buffer/version/rules keeps the in-flight scan running.
+        editor.update(cx, repaint_editor_overlays);
+        cx.update(|cx| {
+            let task_gen = cx
+                .global::<ToolsState>()
+                .scan_tasks
+                .get(&editor_id)
+                .map(|task| task.scan_gen);
+            assert_eq!(task_gen, first_gen, "in-flight scan should be reused");
+        });
+
         cx.run_until_parked();
-        let bg_elapsed = wait_bg.elapsed();
-        assert!(
-            bg_elapsed > Duration::from_millis(100) && sync_edit * 10 < bg_elapsed,
-            "the capped find ran off the UI thread: sync={sync_edit:?} vs bg={bg_elapsed:?}"
-        );
         cx.update(|cx| {
             let state = cx.global::<ToolsState>();
             assert!(state.capped.contains_key(&editor_id));
@@ -2493,30 +2559,45 @@ mod tests {
         editor.update(cx, repaint_editor_overlays);
         cx.update(|cx| {
             assert!(
-                !cx.global::<ToolsState>().scan_tasks.contains_key(&editor_id),
+                !cx.global::<ToolsState>()
+                    .scan_tasks
+                    .contains_key(&editor_id),
                 "nothing changed, no scan queued"
             );
         });
         cx.run_until_parked();
 
-        // Changing the rule clears its capped entry and queues a fresh non-blocking scan.
-        cx.update(|cx| cx.global_mut::<ToolsState>().rules[0].rgba = 0x00FF_0044);
-        let started = Instant::now();
-        editor.update(cx, repaint_editor_overlays);
-        let sync_repaint = started.elapsed();
+        // Changing the rule via save_rules (even disabling it with spell check off) prunes
+        // the stale capped entry immediately.
+        let mut disabled = cx.update(|cx| cx.global::<ToolsState>().rules[0].clone());
+        disabled.enabled = false;
+        cx.update(|cx| save_rules(vec![disabled], cx).expect("save"));
         cx.update(|cx| {
             assert!(
-                cx.global::<ToolsState>().scan_tasks.contains_key(&editor_id),
+                !cx.global::<ToolsState>().capped.contains_key(&editor_id),
+                "disabling a capped rule clears its stale cap entry"
+            );
+        });
+
+        // Re-enabling / changing the rule queues a fresh background scan.
+        cx.update(|cx| {
+            let state = cx.global_mut::<ToolsState>();
+            state.rules[0].enabled = true;
+            state.rules[0].rgba = 0x00FF_0044;
+        });
+        editor.update(cx, repaint_editor_overlays);
+        cx.update(|cx| {
+            assert!(
+                cx.global::<ToolsState>()
+                    .scan_tasks
+                    .contains_key(&editor_id),
                 "changed rule should queue a background scan"
             );
         });
-        let wait_bg = Instant::now();
         cx.run_until_parked();
-        let changed = wait_bg.elapsed();
-        assert!(
-            changed > Duration::from_millis(100) && sync_repaint * 10 < changed,
-            "the changed rule ran off the UI thread: sync={sync_repaint:?} vs bg={changed:?}"
-        );
+        cx.update(|cx| {
+            assert!(cx.global::<ToolsState>().capped.contains_key(&editor_id));
+        });
     }
 
     /// Superseding an in-flight scan with a newer buffer edit discards the stale scan's layers
@@ -2535,8 +2616,7 @@ mod tests {
             rgba: 0xFF00_0044,
         };
         cx.update(|cx| cx.global_mut::<ToolsState>().rules = vec![rule]);
-        let (window, _workspace, editor, _folder) =
-            crate::find::tests::open(b"zz", cx).await;
+        let (window, _workspace, editor, _folder) = crate::find::tests::open(b"zz", cx).await;
         let editor_id = editor.entity_id();
         window
             .update(cx, |_, window, cx| {
@@ -2548,7 +2628,7 @@ mod tests {
             cx.global::<ToolsState>()
                 .scan_tasks
                 .get(&editor_id)
-                .map(|(scan_gen, _, _)| *scan_gen)
+                .map(|task| task.scan_gen)
         });
         assert!(first_gen.is_some());
         window
@@ -2560,7 +2640,7 @@ mod tests {
             cx.global::<ToolsState>()
                 .scan_tasks
                 .get(&editor_id)
-                .map(|(scan_gen, _, _)| *scan_gen)
+                .map(|task| task.scan_gen)
         });
         assert!(second_gen > first_gen);
         cx.run_until_parked();

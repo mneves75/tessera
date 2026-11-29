@@ -675,7 +675,10 @@ impl Host for System {
 
     fn checked_document(&self, path: &Path) -> Result<PathBuf, &'static str> {
         let unverified = "a file whose location could not be verified";
-        let link = ::url::Url::from_file_path(path).map_err(|()| unverified)?;
+        // Canonicalize the filesystem path first so `link/../target` resolves through the OS link
+        // rather than URL lexical dot-dot normalization.
+        let resolved = std::fs::canonicalize(path).map_err(|_| unverified)?;
+        let link = ::url::Url::from_file_path(&resolved).map_err(|()| unverified)?;
         crate::links::checked_file_target(link.as_str())?.ok_or(unverified)
     }
 

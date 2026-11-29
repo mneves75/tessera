@@ -204,10 +204,22 @@ pub fn finder_block_with(
         match file.source {
             FileSource::View(view) => {
                 let extracted = HitLines::extract(view, file.hits);
-                add_file(&mut body, &mut lines, &extracted, file.hits, one_entry_per_line);
+                add_file(
+                    &mut body,
+                    &mut lines,
+                    &extracted,
+                    file.hits,
+                    one_entry_per_line,
+                );
             }
             FileSource::Lines(extracted) => {
-                add_file(&mut body, &mut lines, extracted, file.hits, one_entry_per_line);
+                add_file(
+                    &mut body,
+                    &mut lines,
+                    extracted,
+                    file.hits,
+                    one_entry_per_line,
+                );
             }
         }
         count += file.hits.len();

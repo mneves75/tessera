@@ -38,10 +38,14 @@ pub fn search(
     let loaded = doc::load(bytes, load).ok()?;
     let view = doc::view(&loaded.text, &loaded.format).ok()?;
     let mut searcher = Searcher::new(view.text());
-    Some(searcher.find_all(query, &entire(options), 0..0).map(|hits| {
-        let lines = HitLines::extract(view.text(), &hits);
-        Found { lines, hits }
-    }))
+    Some(
+        searcher
+            .find_all(query, &entire(options), 0..0)
+            .map(|hits| {
+                let lines = HitLines::extract(view.text(), &hits);
+                Found { lines, hits }
+            }),
+    )
 }
 
 /// What Replace in Files does to one file.

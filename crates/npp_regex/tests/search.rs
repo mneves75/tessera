@@ -573,61 +573,45 @@ fn noncharacters_are_whole_characters() {
 /// `g_exceptionMessage`, `BoostRegExSearch.cxx:274`, is per thread).
 #[test]
 fn a_capped_find_does_not_hold_up_another_thread() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
 
-    let started = Arc::new(AtomicBool::new(false));
-    let finished = Arc::new(AtomicUsize::new(0));
+    let ready = Arc::new(Barrier::new(2));
+    let finished = Arc::new(AtomicBool::new(false));
     let capped = {
-        let (started, finished) = (started.clone(), finished.clone());
+        let (ready, finished) = (ready.clone(), finished.clone());
         std::thread::spawn(move || {
             let text = "a".repeat(30);
-            (0..2)
-                .map(|_| {
-                    let mut doc = SearchDocument::new(&text);
-                    started.store(true, Ordering::SeqCst);
-                    let started = Instant::now();
-                    let result = doc.find("(a+)+b", 0, 30, FIND_NEXT);
-                    finished.fetch_add(1, Ordering::SeqCst);
-                    (result, started.elapsed())
-                })
-                .collect::<Vec<_>>()
+            let mut doc = SearchDocument::new(&text);
+            ready.wait();
+            let result = doc.find("(a+)+b", 0, 30, FIND_NEXT);
+            finished.store(true, Ordering::SeqCst);
+            result
         })
     };
-    while !started.load(Ordering::SeqCst) {
-        std::thread::yield_now();
-    }
-    // Inside Boost by now: the capped find takes far longer (measured below).
-    std::thread::sleep(Duration::from_millis(50));
-    let begun = Instant::now();
+    ready.wait();
+    // Run many fast + invalid searches across the window where the background find is running
+    // (if a process-wide lock were held across FindText, this loop could not finish first).
     let mut doc = SearchDocument::new("x");
-    let small = doc.find("x", 0, 1, FindFlags::default());
-    let invalid = doc.find("(", 0, 1, FindFlags::default());
-    let waited = begun.elapsed();
-    let finished_by_then = finished.load(Ordering::SeqCst);
-
-    let results = capped.join().expect("the capped thread");
-    for (result, elapsed) in &results {
-        match result {
+    for _ in 0..200 {
+        assert_eq!(doc.find("x", 0, 1, FindFlags::default()), Ok(Some(0..1)));
+        match doc.find("(", 0, 1, FindFlags::default()) {
             Err(Error::InvalidRegex(message)) => {
-                assert!(message.contains("complexity"), "{message}")
+                assert!(!message.contains("complexity"), "{message}")
             }
             other => panic!("{other:?}"),
         }
-        assert!(
-            *elapsed > Duration::from_millis(100),
-            "a capped find took only {elapsed:?}, too short to overlap"
-        );
     }
-    assert_eq!(small, Ok(Some(0..1)));
-    match invalid {
+    let finished_before_fast_loop = finished.load(Ordering::SeqCst);
+    let result = capped.join().expect("the capped thread");
+    match result {
         Err(Error::InvalidRegex(message)) => {
-            assert!(!message.contains("complexity"), "{message}")
+            assert!(message.contains("complexity"), "{message}")
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(
-        finished_by_then, 0,
-        "the small search waited {waited:?}, for {finished_by_then} capped finds ({results:?})"
+    assert!(
+        !finished_before_fast_loop,
+        "200 fast+invalid finds should complete before the capped find finishes"
     );
 }

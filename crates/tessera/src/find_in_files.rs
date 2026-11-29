@@ -375,7 +375,11 @@ impl OpenSnapshot {
         })
     }
 
-    fn search(self, query: &str, options: &Options) -> Option<(Result<files::Found, Error>, Document)> {
+    fn search(
+        self,
+        query: &str,
+        options: &Options,
+    ) -> Option<(Result<files::Found, Error>, Document)> {
         let view = doc::view(&self.text.to_string(), &self.format).ok()?;
         let found = Searcher::new(view.text())
             .find_all(query, options, 0..0)
@@ -446,19 +450,39 @@ fn walk(
             }
         }
         // A link to a file is searched at its target, as Notepad++ opens it; nothing here
-        // writes.
-        let search = |listed: &Listed| {
-            listed
-                .folder
-                .read_followed_at_most(&listed.name, crate::fs::HUGE_UNAPPROVED_LIMIT)
-                .ok()
-                .and_then(|(bytes, _)| files::search(&bytes, query.load, query.text, query.options))
-                .filter(|result| !matches!(result, Ok(found) if found.hits.is_empty()))
-                .map(Arc::new)
+        // writes. Key the cache by the opened fd's binding (`fstat`), never the pre-open stat.
+        if let Some(file) = identity
+            && let Some(cached) = read.get(&file)
+        {
+            if let Some(result) = cached {
+                walked
+                    .found
+                    .push((listed.path, Source::Disk(result.clone())));
+            }
+            return;
+        }
+        let Ok((bytes, binding)) = listed
+            .folder
+            .read_followed_at_most(&listed.name, crate::fs::HUGE_UNAPPROVED_LIMIT)
+        else {
+            return;
         };
-        let result = match identity {
-            Some(file) => read.entry(file).or_insert_with(|| search(&listed)).clone(),
-            None => search(&listed),
+        let actual = match binding {
+            safe_save::FileBinding::File { file, .. } => Some(file),
+            _ => None,
+        };
+        let result = if let Some(file) = actual
+            && let Some(cached) = read.get(&file)
+        {
+            cached.clone()
+        } else {
+            let searched = files::search(&bytes, query.load, query.text, query.options)
+                .filter(|result| !matches!(result, Ok(found) if found.hits.is_empty()))
+                .map(Arc::new);
+            if let Some(file) = actual {
+                read.insert(file, searched.clone());
+            }
+            searched
         };
         if let Some(result) = result {
             walked.found.push((listed.path, Source::Disk(result)));
