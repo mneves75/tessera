@@ -99,10 +99,12 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
 - One find cannot be cut short: a regular expression that runs into Boost's complexity cap
   (`error_complexity`) has run its whole state budget first. Such a rule paints nothing and is
   switched off for that editor's buffer until the buffer is edited or the rule changes, so a
-  repaint with neither does not run it again (security audit run 2,
-  `highlight-regex-aggregate-unbounded`; test
-  `a_rule_at_the_complexity_cap_is_off_until_the_buffer_or_the_rule_changes`). Each edit still
-  runs it once on the UI thread.
+  repaint with neither does not run it again; the pattern scan runs off the UI thread on a
+  background task that supersedes any older in-flight scan for the editor and applies highlights
+  only if the buffer ID, buffer version, and rules still match (security audit run 2,
+  `highlight-regex-aggregate-unbounded`; tests
+  `a_rule_at_the_complexity_cap_is_off_until_the_buffer_or_the_rule_changes`,
+  `superseded_highlight_scan_does_not_apply_stale_highlights`).
 - Managed via `Tools › Tessera › Highlight Patterns…` modal.
 
 ### 10. Native macOS Spell Checking (`MAC-SPELL-1`)
