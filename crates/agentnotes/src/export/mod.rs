@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use safe_save::{FileBinding, SaveError};
+use safe_save::SaveError;
 
 /// Writes exported bytes atomically to `path` via `safe_save::write_atomically`.
 pub fn save_export(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -27,8 +27,9 @@ pub fn save_export(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Writes an export the user did not pick a place for as a new file beside `wanted`, inside
 /// `vault`: `Nota.html`, else the first free `Nota 2.html`... Nothing there is replaced or
-/// followed, and a folder outside the vault, hidden or reached through a link is refused.
-/// Returns where it was written.
+/// followed, and a folder outside the vault, hidden or reached through a link is refused, as is
+/// a volume that cannot create a file without risking replacing one. Returns where it was
+/// written, also when the system could not confirm the save on disk: the export is there.
 pub fn save_new_export(vault: &Path, wanted: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let root = safe_save::Folder::open(vault)
         .map_err(|e| format!("Não foi possível abrir o cofre: {e}"))?;
@@ -44,11 +45,6 @@ pub fn save_new_export(vault: &Path, wanted: &Path, bytes: &[u8]) -> Result<Path
         return Err("O nome da exportação não pode começar com ponto.".to_owned());
     }
     let folder = crate::ops::vault_folder(vault, relative.parent().unwrap_or(Path::new("")))?;
-    // Bound to the folder and to no file: the write only creates, never replaces.
-    let absent = FileBinding::Absent {
-        folder: Some(folder.identity()),
-        previous: None,
-    };
     for attempt in 1..=100 {
         let mut name = OsString::from(stem);
         if attempt > 1 {
@@ -56,13 +52,29 @@ pub fn save_new_export(vault: &Path, wanted: &Path, bytes: &[u8]) -> Result<Path
         }
         name.push(".");
         name.push(ext);
-        match folder.write(&name, bytes, &absent) {
-            Ok(_) => return Ok(folder.path().join(name)),
+        let path = folder.path().join(&name);
+        match folder.create(&name, bytes) {
+            Ok(_) => return Ok(path),
+            // In place, only its sync unconfirmed: a retry would number a copy of it.
+            Err(SaveError::NotDurable { reason, .. }) => {
+                log::warn!(
+                    "export: {} was written, but the system did not confirm it on disk: {reason}",
+                    path.display()
+                );
+                return Ok(path);
+            }
             Err(
                 SaveError::FileChangedOnDisk { .. }
                 | SaveError::NameTaken { .. }
                 | SaveError::ThroughLink { .. },
             ) => {}
+            Err(SaveError::WriteFailed { reason, .. })
+                if reason == safe_save::NO_EXCLUSIVE_CREATE =>
+            {
+                return Err("Este volume não permite criar a exportação sem arriscar \
+                    substituir outro arquivo."
+                    .to_owned());
+            }
             Err(e) => return Err(format!("Não foi possível gravar a exportação: {e}")),
         }
     }
