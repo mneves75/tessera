@@ -76,14 +76,15 @@ Complexity (`cccc --no-cache --min 0`, function with its closures): `join_runs` 
 `styled_text` 7, `listing` 8, `show` 7. The smart-highlight paint path in `tessera` is 1; its
 test is the one this ticket lists.
 
-Commands (pinned toolchain 1.98.1, kache bypassed):
+Commands (pinned toolchain 1.98.1, kache bypassed), on the branch with `origin/feat/v0.6.0` at
+3f397b24 merged in:
 
 - `cargo test -p tessera -- highlight links smart_highlight change_history edge marks print path_completion`:
-  97 passed, 0 failed, 1 ignored (`million_lines_first_paint_at_the_end`, a release measure), and 1
-  passed in the second binary.
-- `cargo test -p npp_core`: 635 passed, 0 failed (25 binaries).
-- `cargo clippy -p npp_core -p tessera --all-targets -- -D warnings`: CLIPPY_RESULT.
-- `cargo fmt --all -- --check`: FMT_RESULT.
+  104 passed, 0 failed, 1 ignored (`million_lines_first_paint_at_the_end`, a release measure), and 1
+  passed in the second binary. Before the merges: 97 passed, 0 failed, 1 ignored.
+- `cargo test -p npp_core`: 637 passed, 0 failed (25 binaries).
+- `cargo clippy -p npp_core -p tessera --all-targets -- -D warnings`: clean.
+- `cargo fmt --all -- --check`: clean.
 
 Perf passes to move in `tools/perf/lag.py`: large-type covers the mixed-font highlight refresh and
 link marking per edit; large-scroll covers smart highlight, edge, change history and link marking
