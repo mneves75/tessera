@@ -1237,3 +1237,33 @@ fn changeset_hashes_a_large_unchanged_file_without_holding_it() {
     let cap = usize::try_from(MAX_CHANGED_BYTES).unwrap_or(usize::MAX);
     assert!(held < cap, "the changeset held {held} bytes at once");
 }
+
+#[test]
+fn a_file_past_both_limits_is_read_no_further_than_them() {
+    use crate::changeset::{Scanned, digest};
+
+    /// Zeros without end, counting what is read: a file still growing as it is hashed.
+    struct Endless(u64);
+
+    impl std::io::Read for Endless {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            // Stops at 256 MiB so a read that is not cut off ends, failing the bound below.
+            let left = (256u64 << 20).saturating_sub(self.0);
+            let read = into.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            into[..read].fill(0);
+            self.0 += read as u64;
+            Ok(read)
+        }
+    }
+
+    let (old, keep, chunk) = (1u64 << 20, 2u64 << 20, 64u64 << 10);
+    let mut source = Endless(0);
+    let scanned = digest(&mut source, 0, keep, old, Some(&hash(b"base")));
+    assert!(matches!(scanned, Ok(Scanned::Over)), "{scanned:?}");
+    assert!(source.0 <= keep + chunk, "read {} bytes", source.0);
+
+    let mut source = Endless(0);
+    let scanned = digest(&mut source, 0, keep / 4, old, Some(&hash(b"base")));
+    assert!(matches!(scanned, Ok(Scanned::Over)), "{scanned:?}");
+    assert!(source.0 <= old + chunk, "read {} bytes", source.0);
+}

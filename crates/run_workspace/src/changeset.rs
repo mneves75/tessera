@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read as _};
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -94,7 +94,8 @@ struct Found {
 }
 
 /// What reading a snapshot file for the changeset gave.
-enum Scanned {
+#[derive(Debug)]
+pub(crate) enum Scanned {
     /// Its hash is the baseline's.
     Unchanged,
     /// Changed, and no larger than what could be kept.
@@ -105,34 +106,53 @@ enum Scanned {
     Skipped,
 }
 
-/// Reads `name` in `folder` once, through the folder's descriptor, hashing it as a stream and
-/// holding at most `keep` bytes: a large file the baseline already has is hashed, never held.
-/// Without `expected` (a new file) the read stops at the first byte past `keep`.
+/// Reads `name` in `folder` once, through the folder's descriptor, as [`digest`] reads it.
 fn scan(
     folder: &Dir,
     name: &OsStr,
     path: &Path,
     keep: u64,
+    old: u64,
     expected: Option<&str>,
 ) -> Result<Scanned, Error> {
-    let Some((mut file, found)) = folder.file(name).map_err(io_error(path))? else {
+    let Some((file, found)) = folder.file(name).map_err(io_error(path))? else {
         return Ok(Scanned::Skipped);
     };
+    let capacity = usize::try_from(found.len().min(keep)).unwrap_or(0);
+    digest(file, capacity, keep, old, expected).map_err(io_error(path))
+}
+
+/// Hashes `source` as a stream, holding at most `keep` bytes of it, against `expected`, the hash
+/// of an `old`-byte baseline file (`None`: a new file). The read stops once the outcome is known.
+pub(crate) fn digest(
+    mut source: impl io::Read,
+    capacity: usize,
+    keep: u64,
+    old: u64,
+    expected: Option<&str>,
+) -> io::Result<Scanned> {
+    // Past `limit` the file can neither match the baseline (longer than it) nor be kept: a file
+    // still growing as it is read is cut off here too.
+    let limit = match expected {
+        Some(_) => keep.max(old),
+        None => keep,
+    };
     let mut hasher = Sha256::new();
-    let mut kept = Vec::with_capacity(usize::try_from(found.len().min(keep)).unwrap_or(0));
+    let mut kept = Vec::with_capacity(capacity);
     let (mut total, mut chunk) = (0u64, vec![0u8; 64 * 1024]);
     loop {
-        let read = match file.read(&mut chunk) {
+        let read = match source.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(io_error(path)(error)),
+            Err(error) => return Err(error),
         };
         total += read as u64;
+        if total > limit {
+            return Ok(Scanned::Over);
+        }
         if total <= keep {
             kept.extend_from_slice(&chunk[..read]);
-        } else if expected.is_none() {
-            return Ok(Scanned::Over);
         } else if !kept.is_empty() {
             kept = Vec::new();
         }
@@ -259,6 +279,7 @@ impl RunWorkspace {
                 &file.name,
                 &path,
                 keep,
+                old,
                 expected.map(String::as_str),
             )? {
                 Scanned::Skipped => continue,
