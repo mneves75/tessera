@@ -73,7 +73,10 @@ impl Versions {
             .recursive(true)
             .mode(0o700)
             .create(&folder)?;
-        let millis = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let millis = now
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
         let path = folder.join(format!("{millis}.md"));
         let binding = safe_save::FileBinding::destination(&path)?;
         safe_save::write_atomically(&path, text, &binding)?;
@@ -88,7 +91,7 @@ impl Versions {
     /// The note's versions, newest first.
     pub fn list(&self, note: &str) -> Result<Vec<Version>, VersionError> {
         let mut found = read_folder(&self.folder(note))?;
-        found.sort_by(|a, b| b.saved.cmp(&a.saved));
+        found.sort_by_key(|v| std::cmp::Reverse(v.saved));
         Ok(found)
     }
 
@@ -112,7 +115,7 @@ impl Versions {
             }
         }
         let mut total: u64 = all.iter().map(|v| v.bytes).sum();
-        all.sort_by(|a, b| a.saved.cmp(&b.saved));
+        all.sort_by_key(|v| v.saved);
         for old in all {
             if total <= self.cap {
                 break;
@@ -177,16 +180,51 @@ mod tests {
     fn a_version_every_five_minutes_and_none_unchanged() {
         let (_scratch, versions) = store(DEFAULT_CAP);
         let note = "Pasta/Primeira.md";
-        assert!(versions.record(note, b"um", at(0)).expect("record").is_some());
-        assert!(versions.record(note, b"dois", at(4)).expect("record").is_none(), "too soon");
-        assert!(versions.record(note, b"um", at(6)).expect("record").is_none(), "unchanged");
-        assert!(versions.record(note, b"dois", at(6)).expect("record").is_some());
-        assert!(versions.record(note, b"tres", at(1)).expect("record").is_none(), "clock went back");
+        assert!(
+            versions
+                .record(note, b"um", at(0))
+                .expect("record")
+                .is_some()
+        );
+        assert!(
+            versions
+                .record(note, b"dois", at(4))
+                .expect("record")
+                .is_none(),
+            "too soon"
+        );
+        assert!(
+            versions
+                .record(note, b"um", at(6))
+                .expect("record")
+                .is_none(),
+            "unchanged"
+        );
+        assert!(
+            versions
+                .record(note, b"dois", at(6))
+                .expect("record")
+                .is_some()
+        );
+        assert!(
+            versions
+                .record(note, b"tres", at(1))
+                .expect("record")
+                .is_none(),
+            "clock went back"
+        );
         let kept = versions.list(note).expect("list");
         assert_eq!(kept.len(), 2);
-        assert_eq!(versions.read(&kept[0]).expect("read"), b"dois", "newest first");
+        assert_eq!(
+            versions.read(&kept[0]).expect("read"),
+            b"dois",
+            "newest first"
+        );
         assert_eq!(versions.read(&kept[1]).expect("read"), b"um");
-        assert!(versions.list("Outra.md").expect("list").is_empty(), "notes keep apart");
+        assert!(
+            versions.list("Outra.md").expect("list").is_empty(),
+            "notes keep apart"
+        );
     }
 
     #[test]
@@ -195,9 +233,22 @@ mod tests {
         versions.record("a.md", &[b'a'; 10], at(0)).expect("a0");
         versions.record("b.md", &[b'b'; 10], at(1)).expect("b1");
         versions.record("a.md", &[b'A'; 10], at(10)).expect("a10");
-        assert_eq!(versions.list("a.md").expect("a").len(), 1, "a's first version went");
-        assert_eq!(versions.list("b.md").expect("b").len(), 1, "b's newer one stays");
-        assert_eq!(versions.read(&versions.list("a.md").expect("a")[0]).expect("read"), [b'A'; 10]);
+        assert_eq!(
+            versions.list("a.md").expect("a").len(),
+            1,
+            "a's first version went"
+        );
+        assert_eq!(
+            versions.list("b.md").expect("b").len(),
+            1,
+            "b's newer one stays"
+        );
+        assert_eq!(
+            versions
+                .read(&versions.list("a.md").expect("a")[0])
+                .expect("read"),
+            [b'A'; 10]
+        );
     }
 
     #[test]
@@ -210,14 +261,24 @@ mod tests {
         assert_eq!(versions.list("a.md").expect("list").len(), 1);
         let outside = scratch.path().join("segredo.md");
         std::fs::write(&outside, "segredo").expect("outside");
-        let forged = Version { saved: at(0), bytes: 7, path: outside };
+        let forged = Version {
+            saved: at(0),
+            bytes: 7,
+            path: outside,
+        };
         assert!(versions.read(&forged).is_err());
-        let dotted = Version { path: folder.join("../../segredo.md"), ..forged };
+        let dotted = Version {
+            path: folder.join("../../segredo.md"),
+            ..forged
+        };
         assert!(versions.read(&dotted).is_err(), "`..` stays out");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&folder).expect("folder").permissions().mode();
+            let mode = std::fs::metadata(&folder)
+                .expect("folder")
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o700, "the store stays private");
         }
     }
