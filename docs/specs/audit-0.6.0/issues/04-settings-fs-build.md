@@ -63,46 +63,55 @@ Records:
   (not in the decision table): covered by the above (no modeline is read; an `.editorconfig`
   width is clamped to 256).
 - `tessera-fs:load-passthrough-unbounded-worktree-config-reads`: `crates/tessera/src/fs.rs:57`,
-  `:1684-1689`. `TesseraFs::load` reads through `read_bound_at_most`, the reader `load_bytes`
-  uses (`O_NONBLOCK`, regular files only), capped at `MAX_FILE_BYTES` (64 MiB), in place, then
-  decodes UTF-8. A link is followed, as Zed's read did. A `smol::unblock` hop was tried and
-  dropped: it made `documents::interleave_tests::save_as_that_never_writes_leaves_nothing` fail
-  3/3 alone (`waiting_claims()` 1, want 0), since the test executor does not wait for that
-  thread; in place, the test passes, and `O_NONBLOCK` means the read never waits. The first
-  worker's no-follow variant was dropped: it refused symlinked settings files, a behaviour change
-  the decision did not ask for. ADR 0018 records it
-  (`docs/adr/0018-vendored-project-save-identity.md:37-42`).
+  `:951-957`, `:1687-1698`. `TesseraFs::load` reads through `read_bound_at_most`, the reader
+  `load_bytes` uses (`O_NONBLOCK`, regular files only), capped at `MAX_FILE_BYTES` (64 MiB), on
+  Zed's background executor as `RealFs::load` does (`crates/fs/src/fs.rs:962-970` at v1.28.1),
+  then decodes UTF-8. A link is followed, as Zed's read did. `TesseraFs::new` takes that
+  executor; its callers (`main.rs:196-199`, `main.rs:1640`, `one_rule_checker.rs:1636`, the
+  `fs` tests) pass the one they hand `RealFs`. The first worker's no-follow variant was dropped:
+  it refused symlinked settings files, a behaviour change the decision did not ask for. ADR 0018
+  records it (`docs/adr/0018-vendored-project-save-identity.md:37-43`).
+
+Review (Codex, `84fdd2b9..6b950fec`), both findings decided by the main session:
+
+- P2 accepted, `fs.rs` `load` read synchronously on the UI thread (Zed's settings observer
+  awaits it in a foreground task). Fixed above. Why the earlier `smol::unblock` attempt failed
+  `documents::interleave_tests::save_as_that_never_writes_leaves_nothing` (3/3 alone,
+  `waiting_claims()` 1, want 0): a test-only print showed the claim left was B's Save As onto
+  `locked/x.txt`, whose bytes had landed but whose Zed save task had not finished. With a wait
+  loop added it released after 12 more `run_until_parked` + 100 ms rounds (1.35 s): each `load`
+  the task awaits ran on a smol thread, which GPUI's test dispatcher does not drive, so each one
+  cost a whole round of `settle_answering`'s five. The test was right to expect the save to
+  finish once the executor is parked; the cause was a read outside the executor. On the
+  background executor the dispatcher runs the read, and the test passes unchanged.
+- P2 rejected, a project `.zed/settings.json` raising `tab_size` past 256: no folder is
+  trusted (`crates/tessera/src/main.rs:834-843`, `trusted_worktrees::init(Default::default())`),
+  so project settings never apply.
 
 Tests (cognitive complexity: `tab_settings` 2, `TesseraFs::load` 0, `merge_with_editorconfig` 0,
-`zed_settings` 17; the four are required by this ticket's Done-when):
+`zed_settings` 17; the tests are required by this ticket's Done-when and the review):
 
 | Test | Red on unfixed code (fix hunks reverted, tests kept) | Green |
 |---|---|---|
-| `preferences::tests::tab_width_is_clamped_at_every_entry_point` | FAILED: `TabSetting size 2147483647` gave `2147483647`, want 256 | ok (suite run A) |
-| `fs::tests::load_rejects_fifo_without_hanging` | FAILED: `took 1.575542291s` (blocked until the test's writer came) | ok (run A and run B) |
-| `fs::tests::load_rejects_oversized_file_and_device` | FAILED: oversized file read `Ok(67108865)` bytes | ok (run A and run B) |
-| `documents::tests::modeline_does_not_add_final_newline_on_save` (cases control, emacs, vim) | FAILED: emacs `require-final-newline: t` saved `…abc\n`, want `…abc` | ok (suite run A) |
-| `documents::tests::editorconfig_does_not_add_final_newline_on_save` (Case B) | FAILED: saved `Xabc\n` (trimmed, newline added), want `Xabc  ` | ok (suite run A) |
+| `preferences::tests::tab_width_is_clamped_at_every_entry_point` | FAILED: `TabSetting size 2147483647` gave `2147483647`, want 256 | ok |
+| `fs::tests::load_rejects_fifo_without_hanging` | FAILED: `took 1.575542291s` (blocked until the test's writer came) | ok |
+| `fs::tests::load_rejects_oversized_file_and_device` | FAILED: oversized file read `Ok(67108865)` bytes | ok |
+| `fs::tests::load_reads_on_the_background_executor` | FAILED on the in-place `load` (`6b950fec`'s body): "the read ran in the caller's poll" | ok |
+| `documents::tests::modeline_does_not_add_final_newline_on_save` (cases control, emacs, vim) | FAILED: emacs `require-final-newline: t` saved `…abc\n`, want `…abc` | ok |
+| `documents::tests::editorconfig_does_not_add_final_newline_on_save` (Case B) | FAILED: saved `Xabc\n` (trimmed, newline added), want `Xabc  ` | ok |
 
-Red run: `tessera-7533315828b97ad8 <the five names> --test-threads=1`: 0 passed, 5 failed, 250 s. Each
+Red run: `tessera-7533315828b97ad8 <the five names> --test-threads=1`: 0 passed, 5 failed, 250 s;
+the sixth alone, `--exact`: 0 passed, 1 failed, 0.12 s. Each
 test stops at its first failing assertion, so the vim modeline case, `/dev/null` and the
 `.editorconfig` tab-width clamp were not seen red on their own.
 
-Commands (pinned toolchain, `KACHE_DISABLED=1`, `CARGO_TARGET_DIR` on MARCUS_S7):
+Commands on the final code (pinned toolchain, kache bypassed, `CARGO_TARGET_DIR` under
+`~/Library/Developer/Tessera`):
 
-- `rustup run 1.98.1 cargo test -p tessera -- preferences fs documents main`, run A (`load` with
-  the `smol::unblock` hop): 235 passed, 1 failed (`save_as_that_never_writes_leaves_nothing`,
-  then 3/3 alone), 106 s. Run B, after `load` moved in place: `--exact` on that test and the two
-  `fs` tests, 3 passed, 0 failed, 4.6 s. **Not done:** the full four-module run on the final
-  `load` body. A cold rebuild stalled twice (MARCUS_S7 in uninterruptible I/O from other
-  sessions; the internal disk then fell below 20 GB free), so it was stopped. The two versions
-  differ only in `load`'s body and doc comments.
-- `rustup run 1.98.1 cargo clippy -p tessera --all-targets -- -D warnings`: exit 0 on run A's
-  code. Not rerun on the final `load` body, which removes two lines and adds no import
-  (`smol` stays in use in `fs.rs`).
-- `rustup run 1.98.1 cargo fmt --all -- --check`: this ticket's files are clean. It still reports
-  `crates/plugin_rpc/src/{client/tests.rs,folder.rs}`, which came unformatted from `feat/v0.6.0`
-  (ticket 02) and are outside this ticket.
+- `rustup run 1.98.1 cargo test -p tessera -- preferences fs documents main`: 237 passed, 0 failed, 822 filtered out, 165.75 s.
+- `rustup run 1.98.1 cargo clippy -p tessera --all-targets -- -D warnings`: exit 0.
+- `rustup run 1.98.1 cargo fmt --all -- --check`: before merging `feat/v0.6.0` again, it reported only
+  `crates/plugin_rpc/src/{client/tests.rs,folder.rs}` (ticket 02, fixed on feat in `67105411`).
 - `python3 -I tools/vendor_zed.py --check`: pass (all nine crates match, `language` plus
   `language.patch`).
 - `zsh -n build.sh`: pass.

@@ -63,8 +63,8 @@ const BACKUP_READ_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 /// Reads `path` (at most `limit` bytes) and binds it to the very file read, which the bytes come
 /// back with: the binding is the reading document's own (hardening K1), never shared by path. A
 /// path Tessera cannot bind (missing, a folder, unreadable) gets the `io::Error` a plain read
-/// gives, whose kind Zed's callers check. Synchronous: `load_bytes` runs it on a blocking thread;
-/// `load` runs it in place, since `O_NONBLOCK` never waits on a FIFO.
+/// gives, whose kind Zed's callers check. Synchronous: `load_bytes` runs it on a blocking thread,
+/// `load` on Zed's background executor.
 fn read_bound_at_most(path: &Path, limit: u64) -> Result<(Vec<u8>, FileBinding)> {
     safe_save::read_bound_at_most(path, limit).map_err(|refused| match std::fs::metadata(path) {
         Err(io) => anyhow::Error::new(io).context(format!("reading {path:?}")),
@@ -162,6 +162,8 @@ fn is_entry(mine: &FileBinding, source: &Path, destination: &FileBinding, path: 
 
 pub struct TesseraFs {
     inner: Arc<RealFs>,
+    /// Zed's background executor, which `load` reads on, as `RealFs::load` does.
+    executor: gpui::BackgroundExecutor,
     door: Door,
 }
 
@@ -947,9 +949,10 @@ enum ReadDoor {
 }
 
 impl TesseraFs {
-    pub fn new(inner: Arc<RealFs>) -> Self {
+    pub fn new(inner: Arc<RealFs>, executor: gpui::BackgroundExecutor) -> Self {
         Self {
             inner,
+            executor,
             door: Door::default(),
         }
     }
@@ -1682,9 +1685,15 @@ impl Fs for TesseraFs {
         self.inner.open_handle(path).await
     }
     /// Zed's settings, keymap, `.gitignore` and `.editorconfig` reads: the bound reader
-    /// `load_bytes` uses, so a FIFO, a device or an oversized file is an error, never a hang.
+    /// `load_bytes` uses, so a FIFO, a device or an oversized file is an error, never a hang. It
+    /// reads on Zed's background executor, as `RealFs::load` does (`fs.rs:962-970` at v1.28.1):
+    /// Zed awaits it on the UI thread, and the test executor drives that executor's tasks.
     async fn load(&self, path: &Path) -> Result<String> {
-        let (bytes, _) = read_bound_at_most(path, LOAD_SIZE_MAX)?;
+        let path = path.to_path_buf();
+        let read = self
+            .executor
+            .spawn(async move { read_bound_at_most(&path, LOAD_SIZE_MAX) });
+        let (bytes, _) = read.await?;
         Ok(String::from_utf8(bytes)?)
     }
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
@@ -2010,8 +2019,8 @@ mod tests {
         let dir = folder();
         let path = dir.path().join("a.txt");
         std::fs::write(&path, b"old").expect("seed");
-        let one = TesseraFs::new(RealFs::new(None, cx.executor()));
-        let other = TesseraFs::new(RealFs::new(None, cx.executor()));
+        let one = TesseraFs::new(RealFs::new(None, cx.executor()), cx.executor());
+        let other = TesseraFs::new(RealFs::new(None, cx.executor()), cx.executor());
         one.read_bytes(&path, ReadDoor::Open(None))
             .await
             .expect("read");
@@ -2162,7 +2171,7 @@ mod tests {
                 }
             }
         });
-        let fs = TesseraFs::new(RealFs::new(None, cx.executor()));
+        let fs = TesseraFs::new(RealFs::new(None, cx.executor()), cx.executor());
         let started = std::time::Instant::now();
         let loaded = fs.load(&fifo).await;
         let elapsed = started.elapsed();
@@ -2171,13 +2180,34 @@ mod tests {
         assert!(loaded.is_err(), "a FIFO must be refused: {loaded:?}");
     }
 
+    /// Codex review of 6b950fec (P2): Zed awaits `Fs::load` on the UI thread, so the read runs
+    /// on the background executor, as `RealFs::load` does, never inside the caller's poll.
+    #[gpui::test]
+    async fn load_reads_on_the_background_executor(cx: &mut gpui::TestAppContext) {
+        crate::tests::isolate_zed_folders();
+        let fs = TesseraFs::new(RealFs::new(None, cx.executor()), cx.executor());
+        let dir = folder();
+        let path = dir
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("settings.json");
+        std::fs::write(&path, "{}").expect("write");
+        let mut load = fs.load(&path);
+        assert!(
+            futures::FutureExt::now_or_never(&mut load).is_none(),
+            "the read ran in the caller's poll"
+        );
+        assert_eq!(load.await.expect("read"), "{}");
+    }
+
     /// Audit 0.6.0 ticket 04: `Fs::load` refuses an oversized file and a device within a second,
     /// and still reads a regular file, through a link too, as Zed's own read did.
     #[gpui::test]
     async fn load_rejects_oversized_file_and_device(cx: &mut gpui::TestAppContext) {
         crate::tests::isolate_zed_folders();
         cx.executor().allow_parking();
-        let fs = TesseraFs::new(RealFs::new(None, cx.executor()));
+        let fs = TesseraFs::new(RealFs::new(None, cx.executor()), cx.executor());
         let dir = folder();
         let root = dir.path().canonicalize().expect("canonical");
 
