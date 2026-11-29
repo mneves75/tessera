@@ -1028,14 +1028,8 @@ impl BackupCommit<'_> {
     /// restoration did not succeed and the prior backup was kept intact in its staging directory.
     fn restore(mut self) -> Option<(PathBuf, PathBuf)> {
         let mut stage = self.stage.take()?;
-        if stage.keep {
-            // `swap_staged` could not park the prior backup as `doc` (finding S3): it is still in
-            // the stage, as `prior` when the park's rename was not made.
-            let kept = if identity_at(stage.fd.raw(), c"prior").is_some() {
-                "prior"
-            } else {
-                "doc"
-            };
+        if let Some(kept) = stage.kept {
+            // `swap_staged` could not park the prior backup for the undo (finding S3).
             return Some((
                 self.folder.path.join(&self.folder.name),
                 self.folder.path.join(&self.stage_name).join(kept),
@@ -1086,7 +1080,7 @@ impl BackupCommit<'_> {
             // Never delete a parked prior backup when rollback fails or the destination changed:
             // keep the staging directory intact and report its exact recovery path to the caller.
             stage.removable = None;
-            stage.keep = true;
+            stage.kept = Some("doc");
             return Some((
                 self.folder.path.join(&self.folder.name),
                 self.folder.path.join(&self.stage_name).join("doc"),
@@ -1722,7 +1716,7 @@ fn swap_staged<'f>(
                     if undone && identity_at(stage_fd, doc) == Some(written) {
                         return Err(problem);
                     }
-                    stage.keep = true;
+                    stage.kept = Some("doc");
                     return Err(SaveError::FileChangedOnDiskKeptAside {
                         path: path.to_path_buf(),
                         kept_at: folder.path.join(&stage_name).join("doc"),
@@ -1752,7 +1746,7 @@ fn swap_staged<'f>(
                             libc::renameat(stage_fd, prior.as_ptr(), folder.fd.raw(), name.as_ptr())
                         } == 0;
                     if !put_back {
-                        stage.keep = true;
+                        stage.kept = Some("prior");
                         return Err(SaveError::FileChangedOnDiskKeptAside {
                             path: path.to_path_buf(),
                             kept_at: folder.path.join(&stage_name).join("prior"),
@@ -1770,7 +1764,7 @@ fn swap_staged<'f>(
                         libc::renameat(stage_fd, prior.as_ptr(), folder.fd.raw(), name.as_ptr())
                     } == 0;
                     if !restored {
-                        stage.keep = true;
+                        stage.kept = Some("prior");
                         return Err(SaveError::NotPutBack {
                             path: path.to_path_buf(),
                             kept_at: folder.path.join(&stage_name).join("prior"),
@@ -1787,7 +1781,9 @@ fn swap_staged<'f>(
                     stage.removable = Some(expected);
                     swapped_old = Some(expected);
                 } else {
-                    stage.keep = true;
+                    // Where the prior backup is: renamed to `doc` but not recognized there (a
+                    // volume that renumbers a renamed file), or still `prior`.
+                    stage.kept = Some(if parked { "doc" } else { "prior" });
                 }
                 used_fallback_rename = true;
             }
@@ -1810,8 +1806,10 @@ fn swap_staged<'f>(
     }
     // The bytes are published: from here on nothing fails the save, or the stage would remove
     // the old file and `BackupCommit::restore` the backup holding its bytes (finding S1). The
-    // rename is made durable as `settings.rs` makes its own; a failed `fsync` leaves it to the
-    // file system's flush, which no error could undo (finding S2).
+    // folder is fsynced as `settings.rs` fsyncs its own, which narrows the window in which a
+    // power cut undoes the save (finding S2). It is no guarantee: a plain `fsync` can leave the
+    // rename in the drive's cache, the SMB client reports success without sending it, and its
+    // error is ignored because no error could undo the rename.
     // SAFETY: `folder.fd` is the folder's descriptor, open for this call; `fsync` takes no pointer.
     unsafe { libc::fsync(folder.fd.raw()) };
     // A FAT volume renumbers a renamed file, so the published file is read again; the staged
@@ -2496,18 +2494,18 @@ fn identity_at(directory: c_int, name: &CStr) -> Option<NodeIdentity> {
 
 /// The save's private directory. Dropped, it removes the entry cleanup may remove (the one the save
 /// expects in it) and then itself, by name, only while the name is still this directory; unless
-/// `keep` is set, because it holds a file that is not the save's own.
+/// it keeps an entry, named by `kept`, that is not the save's own.
 struct Stage<'f> {
     fd: Fd,
     folder: &'f Fd,
     name: CString,
     removable: Option<NodeIdentity>,
-    keep: bool,
+    kept: Option<&'static str>,
 }
 
 impl Drop for Stage<'_> {
     fn drop(&mut self) {
-        if self.keep {
+        if self.kept.is_some() {
             return;
         }
         if let Some(removable) = self.removable
@@ -2586,7 +2584,7 @@ fn make_staging_directory<'f>(
         folder,
         name: c_name,
         removable: None,
-        keep: false,
+        kept: None,
     };
     clear_inherited_acl(stage.fd.raw(), &path, &sys::set_acl_fd)?;
     // `mkdirat` masks the mode with the umask; the directory must be exactly 0700.

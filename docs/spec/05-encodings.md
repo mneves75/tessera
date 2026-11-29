@@ -162,9 +162,11 @@ place. Tessera never does:
    folder's group and keeps only the owner's permission bits), permission bits, ACL
    (inherited entries included), extended attributes, hidden and no-dump flags, and creation date. Its modification time is the
    save's own.
-5. Swap it in with `renameatx_np(RENAME_SWAP)`, `fsync` the folder so the rename survives a power
-   cut, and remove the old file and the staging directory; an entry there that is not the save's
-   own is never removed (VIEW-EXT-1). Once the rename succeeds the save succeeds: nothing after it
+5. Swap it in with `renameatx_np(RENAME_SWAP)`, `fsync` the folder as the settings door does, and
+   remove the old file and the staging directory; an entry there that is not the save's own is
+   never removed (VIEW-EXT-1). The `fsync` narrows the window in which a power cut can undo the
+   save. It is no guarantee: a plain `fsync` can leave the rename in the drive's cache, the macOS
+   SMB client reports success for a folder's `fsync` without sending it, and its error is ignored. Once the rename succeeds the save succeeds: nothing after it
    reports a failure, which would discard the old file while the new bytes stand.
    A new file is renamed in with `RENAME_EXCL` and gets mode `0666 & ~umask`; created inside the
    staging directory, it does not take the folder's inheritable ACL entries. A kept deletion goes

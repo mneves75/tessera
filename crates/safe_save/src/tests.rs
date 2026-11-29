@@ -3248,39 +3248,66 @@ fn a_backup_neither_published_nor_put_back_names_where_the_prior_one_is_kept() {
     assert_eq!(read(&document), "old\n");
 }
 
-/// Without the swap, a prior backup that cannot be parked for `BackupCommit::restore` (an errno
-/// at `Parking`) stays in the staging directory; when the document then fails to save, the error
-/// says where it is (finding S3).
+/// Without the swap, a prior backup that cannot be parked for `BackupCommit::restore` stays in the
+/// staging directory; when the document then fails to save, the error names the exact entry that
+/// holds it (finding S3). Either the park's rename is not made (an errno at `Parking`), and it is
+/// still `prior`; or the rename is made but the volume renumbers the file (a copy put in its place
+/// at `Parking` stands in for that), and it is `doc`. In the second case another entry then
+/// appears at `prior`, so only the park's own result, not a later look, names the right one.
 #[test]
 fn a_prior_backup_that_could_not_be_parked_is_named_when_the_save_fails() {
-    let directory = temp();
-    let document = write(directory.path(), "doc.txt", "old\n");
-    let backup = write(directory.path(), "doc.txt.bak", "prior\n");
+    for renumbered in [false, true] {
+        let directory = temp();
+        let document = write(directory.path(), "doc.txt", "old\n");
+        let backup = write(directory.path(), "doc.txt.bak", "prior\n");
+        let stage = std::cell::OnceCell::new();
 
-    let result = save_with_backup(
-        &document,
-        "new\n",
-        &BackupDestination::Sibling {
-            name: OsString::from("doc.txt.bak"),
-        },
-        &mut |step| {
-            if step == Step::Swap {
+        let result = save_with_backup(
+            &document,
+            "new\n",
+            &BackupDestination::Sibling {
+                name: OsString::from("doc.txt.bak"),
+            },
+            &mut |step| {
+                if step != Step::Swap {
+                    return Ok(());
+                }
+                if renumbered {
+                    let stage: &PathBuf = stage.get().expect("the backup was parked first");
+                    write(stage, "prior", "another\n");
+                }
                 Err(libc::EIO)
-            } else {
-                Ok(())
-            }
-        },
-        &mut |step| match step {
-            Step::Swap => Err(libc::ENOTSUP),
-            Step::Parking => Err(libc::EIO),
-            _ => Ok(()),
-        },
-    );
+            },
+            &mut |step| match step {
+                Step::Swap => Err(libc::ENOTSUP),
+                Step::Parking => {
+                    let folder = real_path(directory.path());
+                    let found = own_entries(&folder)
+                        .into_iter()
+                        .map(|name| folder.join(name))
+                        .find(|candidate| candidate.join("prior").exists())
+                        .expect("the prior backup is in the backup's stage");
+                    if !renumbered {
+                        stage.set(found).expect("one park");
+                        return Err(libc::EIO);
+                    }
+                    fs::copy(found.join("prior"), found.join("copy")).expect("copy");
+                    rename(&found.join("copy"), &found.join("prior"));
+                    stage.set(found).expect("one park");
+                    Ok(())
+                }
+                _ => Ok(()),
+            },
+        );
 
-    let Err(WriteWithBackupError::SaveWithKeptBackup { kept_at, .. }) = &result else {
-        panic!("the error must name the kept prior backup: {result:?}");
-    };
-    assert_eq!(read(kept_at), "prior\n");
-    assert_eq!(read(&document), "old\n");
-    assert_eq!(read(&backup), "old\n");
+        let Err(WriteWithBackupError::SaveWithKeptBackup { kept_at, .. }) = &result else {
+            panic!("the error must name the kept prior backup: {result:?}");
+        };
+        let stage = stage.get().expect("parked");
+        let expected = stage.join(if renumbered { "doc" } else { "prior" });
+        assert_eq!(kept_at, &expected, "renumbered: {renumbered}");
+        assert_eq!(read(kept_at), "prior\n");
+        assert_eq!(read(&document), "old\n");
+        assert_eq!(read(&backup), "old\n");
+    }
 }
