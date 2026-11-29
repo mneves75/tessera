@@ -19,7 +19,7 @@ use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace, Scope};
 use serde_json::Value;
 
 mod support;
-use support::{log_line, run_dirs};
+use support::{HOLD, Liveness, data_dir_once, log_line, run_dirs};
 
 const ALLOW_ONCE: &str = r#"{"optionId":"go","name":"Permitir","kind":"allow_once"}"#;
 const ALLOW_ALWAYS: &str = r#"{"optionId":"always","name":"Sempre","kind":"allow_always"}"#;
@@ -27,17 +27,6 @@ const REJECT_ONCE: &str = r#"{"optionId":"no","name":"Negar","kind":"reject_once
 
 /// The agent: one prompt, one permission request for a `kind` tool call offering
 /// `options`. It logs the reply and touches `ran` only on the allow-once option.
-/// Once per process: `set_custom_data_dir` panics after anything has read the data dir,
-/// and tests share the process.
-fn data_dir_once() {
-    static DATA: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| {
-        let data = tempfile::tempdir().expect("data dir").keep();
-        paths::set_custom_data_dir(data.to_str().expect("utf-8 data dir"));
-        data
-    });
-}
-
 /// `path`, when given, is the one location the tool call names.
 fn stub_script(run_tmp: &Path, kind: &str, options: &str, path: Option<&Path>) -> String {
     let tmp = run_tmp.display();
@@ -47,7 +36,6 @@ fn stub_script(run_tmp: &Path, kind: &str, options: &str, path: Option<&Path>) -
     format!(
         r#"
 LOG={tmp}/log
-echo $$ > {tmp}/pid
 read_request() {{
     IFS= read -r request || exit 2
     request_id=$(printf '%s' "$request" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
@@ -310,7 +298,11 @@ async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut Te
     let login = [("PATH".into(), "/usr/bin:/bin".into())];
     let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
     let options = [ALLOW_ONCE, REJECT_ONCE].join(",");
-    let script = stub_script(&spec.run_tmp, "execute", &options, None);
+    let script = format!(
+        "{HOLD}{}",
+        stub_script(&spec.run_tmp, "execute", &options, None)
+    );
+    let liveness = Liveness::new(&spec.run_tmp);
     let command = sandboxed_command(
         spec,
         &env,
@@ -357,23 +349,13 @@ async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut Te
     assert!(!spec.run_tmp.join("ran").exists(), "the tool never ran");
     assert!(agent.read_with(cx, |a, _| a.asking().is_empty()));
 
-    let pid = fs::read_to_string(spec.run_tmp.join("pid")).expect("pid");
-    let pid = pid.trim().to_owned();
-    let alive = |pid: &str| {
-        std::process::Command::new("/bin/kill")
-            .args(["-0", pid])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("kill -0")
-            .success()
-    };
-    assert!(alive(&pid), "the agent lives until the run is dropped");
+    assert!(liveness.alive(), "the agent lives until the run is dropped");
     drop(agent);
     drop(project);
     // An entity's state drops when the app next flushes effects, at the end of an update.
     cx.update(|_| {});
     within(cx, "agent exit", async {
-        while alive(&pid) {
+        while liveness.alive() {
             cx.background_executor
                 .timer(Duration::from_millis(50))
                 .await;
@@ -565,15 +547,6 @@ async fn an_edit_shows_a_review_of_two_files(cx: &mut TestAppContext) {
     );
 }
 
-fn alive(pid: &str) -> bool {
-    std::process::Command::new("/bin/kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("kill -0")
-        .success()
-}
-
 /// A malformed frame never answers the pending `session/new`; the deadline turns that
 /// into a typed error, and the dropped connection kills the agent.
 #[gpui::test]
@@ -581,12 +554,15 @@ async fn a_malformed_frame_becomes_a_typed_error(cx: &mut TestAppContext) {
     data_dir_once();
     setup(cx);
     let run = run_dirs(false);
-    let script = r#"echo $$ > "$TMPDIR/pid"
-printf 'isto não é json {\n'
+    let script = format!(
+        "{HOLD}{}",
+        r#"printf 'isto não é json {\n'
 exec sleep 600
-"#;
+"#
+    );
     let deadline = Duration::from_secs(2);
-    let (_project, agent) = start_stub_with(cx, &run, "{}", script, None, deadline).await;
+    let liveness = Liveness::new(&run.spec.run_tmp);
+    let (_project, agent) = start_stub_with(cx, &run, "{}", &script, None, deadline).await;
     let error = agent.expect_err("no answer");
     assert!(
         matches!(error, RunError::NoResponse(d) if d == deadline),
@@ -594,10 +570,8 @@ exec sleep 600
     );
     assert!(error.to_string().contains("não respondeu"), "{error}");
     cx.update(|_| {});
-    let pid = fs::read_to_string(run.spec.run_tmp.join("pid")).expect("pid");
-    let pid = pid.trim();
     let gone = within(cx, "agent exit", async {
-        while alive(pid) {
+        while liveness.alive() {
             cx.background_executor
                 .timer(Duration::from_millis(50))
                 .await;

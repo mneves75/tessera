@@ -3,8 +3,9 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::io::{ErrorKind, Read as _};
+use std::os::unix::fs::{OpenOptionsExt as _, symlink};
+use std::path::{Path, PathBuf};
 
 use agent_panel::sandbox::{AgentHome, AgentId, SandboxSpec, agents_root};
 
@@ -55,6 +56,66 @@ pub fn run_dirs(writable: bool) -> Run {
         spec,
         canary,
         agent_home,
+    }
+}
+
+/// Once per process: `set_custom_data_dir` panics after anything has read the data dir,
+/// and a suite's tests share the process.
+pub fn data_dir_once() {
+    static DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        let data = tempfile::tempdir().expect("data dir").keep();
+        paths::set_custom_data_dir(data.to_str().expect("utf-8 data dir"));
+        data
+    });
+}
+
+/// A stub agent's first lines: every process of the agent holds `$TMPDIR/alive` open, and
+/// `up` says it does.
+pub const HOLD: &str = "exec 9>\"$TMPDIR/alive\"\n: > \"$TMPDIR/up\"\n";
+
+/// Whether a stub agent that starts with [`HOLD`] still runs, seen from the host: the read
+/// end of the FIFO its processes hold. Not a pid: under bwrap's PID namespace the stub's
+/// `$$` names another process on the host.
+pub struct Liveness {
+    fifo: fs::File,
+    up: PathBuf,
+}
+
+impl Liveness {
+    /// Before the agent starts: its `HOLD` waits for this reader.
+    pub fn new(run_tmp: &Path) -> Self {
+        let path = run_tmp.join("alive");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success(), "mkfifo {}", path.display());
+        let fifo = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .expect("open the liveness FIFO");
+        Self {
+            fifo,
+            up: run_tmp.join("up"),
+        }
+    }
+
+    /// The agent ran its `HOLD`.
+    pub fn is_up(&self) -> bool {
+        self.up.exists()
+    }
+
+    /// Some process of the agent still holds the FIFO.
+    pub fn alive(&self) -> bool {
+        assert!(self.is_up(), "the agent never held its liveness FIFO");
+        match (&self.fifo).read(&mut [0; 1]) {
+            Ok(0) => false,
+            Ok(_) => panic!("the agent wrote to its liveness FIFO"),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => true,
+            Err(error) => panic!("liveness FIFO: {error}"),
+        }
     }
 }
 
