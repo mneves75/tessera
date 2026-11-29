@@ -64,6 +64,48 @@ fn clear_errno() {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+unsafe extern "C" {
+    fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+    fn acl_set_fd(descriptor: libc::c_int, acl: *mut libc::c_void) -> libc::c_int;
+    fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+}
+
+/// Puts an empty ACL on `descriptor` (`chmod -N`). A volume without ACLs has none to drop.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn clear_acl(descriptor: libc::c_int) -> io::Result<()> {
+    // SAFETY: `acl_init` takes no pointer; it returns a new ACL this function owns, or NULL.
+    let empty = unsafe { acl_init(0) };
+    if empty.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `empty` is the live ACL from `acl_init`; `acl_set_fd` only reads it.
+    let set = unsafe { acl_set_fd(descriptor, empty) };
+    let error = io::Error::last_os_error();
+    // SAFETY: `empty` came from `acl_init`, is freed once here and not used after.
+    unsafe { acl_free(empty) };
+    match set {
+        0 => Ok(()),
+        _ if error.raw_os_error() == Some(libc::ENOTSUP) => Ok(()),
+        _ => Err(error),
+    }
+}
+
+/// Removes the access ACL and the default ACL a folder's new entries would inherit.
+#[cfg(target_os = "linux")]
+fn clear_acl(descriptor: libc::c_int) -> io::Result<()> {
+    for name in [c"system.posix_acl_access", c"system.posix_acl_default"] {
+        // SAFETY: `name` is a NUL-terminated static string.
+        if unsafe { libc::fremovexattr(descriptor, name.as_ptr()) } != 0 {
+            let error = io::Error::last_os_error();
+            if !matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The node and link count `stat` reports. Field types differ by platform (`dev_t` is signed on
 /// macOS), so they widen with `as`, as `std::os::unix::fs::MetadataExt` does.
 #[allow(clippy::unnecessary_cast)]
@@ -93,6 +135,39 @@ impl Dir {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The folder `name` here, made `0700` when missing, as only this user may open it: opened
+    /// without following a link, refused (EPERM) unless this user owns it, then set to `0700` with
+    /// no ACL entry, which could grant access beside the mode.
+    pub(crate) fn private_folder(&self, name: &OsStr) -> io::Result<Dir> {
+        let c_name = c_name(name)?;
+        // SAFETY: `c_name` is NUL-terminated and lives across the call; `mkdirat` only reads it.
+        if unsafe { libc::mkdirat(self.fd.as_raw_fd(), c_name.as_ptr(), 0o700) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EEXIST) {
+                return Err(error);
+            }
+        }
+        let refused = || io::Error::from_raw_os_error(libc::EPERM);
+        let folder = self.folder(name)?.ok_or_else(refused)?;
+        let mut info = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `info` is writable and filled in full on success.
+        if unsafe { libc::fstat(folder.fd.as_raw_fd(), info.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fstat` succeeded, so it wrote the whole struct.
+        let info = unsafe { info.assume_init() };
+        // SAFETY: `geteuid` takes no arguments and cannot fail.
+        if info.st_uid != unsafe { libc::geteuid() } {
+            return Err(refused());
+        }
+        // SAFETY: `fchmod` takes no pointer; the descriptor is open for the call.
+        if unsafe { libc::fchmod(folder.fd.as_raw_fd(), 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        clear_acl(folder.fd.as_raw_fd())?;
+        Ok(folder)
     }
 
     /// The regular file `name` here, opened without following a link and without blocking on a

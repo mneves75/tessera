@@ -64,6 +64,8 @@ pub(crate) enum Race {
     Rewrite,
     /// A vault file the walk found, before the snapshot copies it.
     Copy,
+    /// A vault file Desfazer puts back, after its check and before it is written.
+    Undo,
 }
 
 #[cfg(test)]

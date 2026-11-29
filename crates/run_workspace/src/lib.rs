@@ -74,6 +74,15 @@ pub enum Error {
     UndoRefused(Vec<RelPath>),
     #[error("{} could not be restored from the Trash (errno {code})", path.display())]
     NotRestored { path: PathBuf, code: i32 },
+    #[error("{0} turns a file into a folder or a folder into a file, which Desfazer cannot undo")]
+    KindChanged(RelPath),
+    /// The vault was written but the run's record of it was not: `report` holds what was applied
+    /// and the undo for it. Nothing after the failure was tried.
+    #[error("the vault was written, but the run could not record it: {source}")]
+    Bookkeeping {
+        source: Box<Error>,
+        report: Box<ApplyReport>,
+    },
     #[error("{0} changed while the snapshot was made; nothing was kept")]
     ChangedDuringSnapshot(RelPath),
     #[error("run.json: {0}")]
