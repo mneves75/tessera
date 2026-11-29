@@ -77,7 +77,7 @@ impl PathList {
             Err(error) => return Err(error.into()),
         };
         let paths = serde_json::from_slice::<Vec<String>>(&bytes)
-            .map_err(|error| unreadable(error.to_string()))?
+            .map_err(|error| unreadable(json_failure(&error)))?
             .into_iter()
             .filter(|path| is_relative(path))
             .collect();
@@ -127,8 +127,8 @@ impl PathList {
             }
             Err(error) => return Err(refused(error.to_string())),
         }
-        let mut bytes =
-            serde_json::to_vec_pretty(&self.paths).map_err(|error| refused(error.to_string()))?;
+        let mut bytes = serde_json::to_vec_pretty(&self.paths)
+            .map_err(|error| refused(json_failure(&error)))?;
         bytes.push(b'\n');
         let meta = meta_folder(root).ok_or_else(|| refused("não é uma pasta".to_owned()))?;
         let name = OsStr::new(self.file);
@@ -146,6 +146,21 @@ impl PathList {
 }
 
 /// `.agentnotes` in the vault at `root`, opened without following a link there.
+/// A JSON error as it may be shown: what failed and where, never the value it met.
+pub(crate) fn json_failure(error: &serde_json::Error) -> String {
+    let what = match error.classify() {
+        serde_json::error::Category::Io => "erro de leitura",
+        serde_json::error::Category::Syntax => "JSON malformado",
+        serde_json::error::Category::Data => "valor de tipo ou campo inesperado",
+        serde_json::error::Category::Eof => "JSON incompleto",
+    };
+    format!(
+        "{what} na linha {}, coluna {}",
+        error.line(),
+        error.column()
+    )
+}
+
 fn meta_folder(root: &Path) -> Option<Arc<Folder>> {
     Folder::open(root)
         .ok()?

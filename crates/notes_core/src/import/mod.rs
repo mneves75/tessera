@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 
+use crate::meta::json_failure;
 use crate::{
     MAX_NAME_BYTES, MetaError, NOTE_READ_LIMIT, PathList, Vault, check_name, scan_secrets,
 };
@@ -285,11 +286,10 @@ function run(argv) {
         .output()
         .map_err(|err| ImportError::Osascript(err.to_string()))?;
     if !folders_out.status.success() {
-        let stderr = String::from_utf8_lossy(&folders_out.stderr);
-        return Err(ImportError::Osascript(stderr.trim().to_owned()));
+        return Err(osascript_failed(folders_out.status, &folders_out.stderr));
     }
     let folders: Vec<JxaFolder> = serde_json::from_slice(&folders_out.stdout)
-        .map_err(|err| ImportError::InvalidPayload(err.to_string()))?;
+        .map_err(|err| ImportError::InvalidPayload(json_failure(&err)))?;
 
     let mut all_notes = Vec::new();
     for folder in folders {
@@ -307,11 +307,10 @@ function run(argv) {
             .output()
             .map_err(|err| ImportError::Osascript(err.to_string()))?;
         if !batch_out.status.success() {
-            let stderr = String::from_utf8_lossy(&batch_out.stderr);
-            return Err(ImportError::Osascript(stderr.trim().to_owned()));
+            return Err(osascript_failed(batch_out.status, &batch_out.stderr));
         }
         let mut batch: Vec<RawAppleNote> = serde_json::from_slice(&batch_out.stdout)
-            .map_err(|err| ImportError::InvalidPayload(err.to_string()))?;
+            .map_err(|err| ImportError::InvalidPayload(json_failure(&err)))?;
         all_notes.append(&mut batch);
     }
 
@@ -319,6 +318,19 @@ function run(argv) {
 }
 
 /// Returns [`ImportError::UnsupportedPlatform`] on non-macOS systems.
+/// An osascript run that failed, as it may be shown: its exit code, or the one refusal it is
+/// told apart by (Automação denied, `-1743`). Its stderr is never kept: Apple Notes' errors can
+/// quote a note.
+#[cfg(any(target_os = "macos", test))]
+fn osascript_failed(status: std::process::ExitStatus, stderr: &[u8]) -> ImportError {
+    let denied = stderr.windows(7).any(|window| window == b"(-1743)");
+    ImportError::Osascript(match (denied, status.code()) {
+        (true, _) => "sem permissão de Automação para controlar o Notes".to_owned(),
+        (false, Some(code)) => format!("saiu com o código {code}"),
+        (false, None) => "encerrado por um sinal".to_owned(),
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn fetch_apple_notes() -> Result<Vec<RawAppleNote>, ImportError> {
     Err(ImportError::UnsupportedPlatform)
@@ -840,14 +852,14 @@ fn load_import_map(root: &Path) -> Result<BTreeMap<String, ImportMapEntry>, Impo
         Err(err) => return Err(ImportError::Meta(err.into())),
     };
     let map: BTreeMap<String, ImportMapEntry> =
-        serde_json::from_slice(&bytes).map_err(|err| unreadable(err.to_string()))?;
+        serde_json::from_slice(&bytes).map_err(|err| unreadable(json_failure(&err)))?;
     Ok(map)
 }
 
 fn save_import_map(root: &Path, map: &BTreeMap<String, ImportMapEntry>) -> Result<(), ImportError> {
     ensure_real_dir(root, META_FOLDER)?;
     let mut bytes = serde_json::to_vec_pretty(map)
-        .map_err(|err| ImportError::InvalidPayload(err.to_string()))?;
+        .map_err(|err| ImportError::InvalidPayload(json_failure(&err)))?;
     bytes.push(b'\n');
     let rel = format!("{META_FOLDER}/{IMPORT_MAP_FILE}");
     write_vault_file(root, &rel, &bytes, None).map_err(|failure| match failure {
@@ -1044,6 +1056,49 @@ fn is_missing(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bad_payload_says_where_it_failed_never_what_it_held() {
+        let error = serde_json::from_slice::<Vec<RawAppleNote>>(
+            br#"[{"id":"1","title":"t","folder":"","body_html":"","created_ms":"Diario secreto","modified_ms":0}]"#,
+        )
+        .expect_err("a string is no timestamp");
+        let message = ImportError::InvalidPayload(json_failure(&error)).to_string();
+        assert!(!message.contains("Diario secreto"), "{message}");
+        assert!(message.contains("linha 1"), "{message}");
+    }
+
+    #[test]
+    fn a_corrupt_import_map_is_reported_without_its_content() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(dir.path().join(META_FOLDER)).expect("meta folder");
+        fs::write(
+            dir.path().join(META_FOLDER).join(IMPORT_MAP_FILE),
+            r#"{"x": "Titulo secreto"}"#,
+        )
+        .expect("map");
+        let message = load_import_map(dir.path())
+            .expect_err("a title is no map entry")
+            .to_string();
+        assert!(!message.contains("Titulo secreto"), "{message}");
+    }
+
+    #[test]
+    fn an_osascript_failure_keeps_its_code_never_its_stderr() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let status = std::process::ExitStatus::from_raw(1 << 8);
+        let message =
+            osascript_failed(status, b"execution error: Nota secreta: Error (-2700)").to_string();
+        assert!(!message.contains("Nota secreta"), "{message}");
+        assert!(message.contains("código 1"), "{message}");
+        let denied = osascript_failed(
+            status,
+            b"execution error: Not authorized to send Apple events to Notes. (-1743)",
+        )
+        .to_string();
+        assert!(denied.contains("Automação"), "{denied}");
+    }
 
     fn raw_note(id: &str, title: &str, folder: &str, body_html: &str) -> RawAppleNote {
         RawAppleNote {
