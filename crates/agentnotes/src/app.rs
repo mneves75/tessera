@@ -317,9 +317,12 @@ fn run_text_tool(
         );
         return;
     };
-    editor.update(cx, |editor, cx| {
-        tessera_features::text_tools::apply_to_editor(editor, transform, window, cx);
+    let applied = editor.update(cx, |editor, cx| {
+        tessera_features::text_tools::apply_to_editor(editor, transform, window, cx)
     });
+    if let Err(refused) = applied {
+        show_notice(workspace, refused.to_string(), cx);
+    }
 }
 
 /// A notice in the window's corner, in pt-BR, until dismissed.
