@@ -27,3 +27,5 @@ gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 theme_settings.workspace = true
+# Embeds Zed's assets (settings/default.json) in test builds; see the workspace `util` entry.
+util.workspace = true
