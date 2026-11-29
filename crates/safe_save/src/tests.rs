@@ -3787,3 +3787,76 @@ fn folder_read_at_most_refuses_over_the_limit_and_never_follows_a_link() {
         })
     );
 }
+
+/// Every `Folder` entry that takes a name takes exactly one entry of the folder itself: never an
+/// empty name, `.`, `..`, a nested or absolute path, or one with a NUL, any of which would reach
+/// past the folder. Each is refused before anything is opened, and a name that only looks like
+/// one (`..x`, `.x`) is still a name.
+#[test]
+fn a_folder_takes_only_a_single_name_at_every_entry() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let directory = temp();
+    let root = directory.path().canonicalize().expect("canonical");
+    let inner = root.join("inner");
+    fs::create_dir(&inner).expect("mkdir");
+    fs::create_dir(inner.join("sub")).expect("mkdir");
+    fs::create_dir(root.join("d")).expect("mkdir");
+    let outside = write(&root, "x", "outside\n");
+    write(&inner, "..x", "dots\n");
+    write(&inner, ".x", "hidden\n");
+    let folder = Folder::open(&inner).expect("the folder opens");
+    let reason = "it is not a single name in its folder";
+    let absolute = outside.clone().into_os_string();
+    let bad: [&OsStr; 11] = [
+        OsStr::new("../x"),
+        OsStr::new(""),
+        OsStr::new("."),
+        OsStr::new(".."),
+        OsStr::new("../d"),
+        OsStr::new("sub/"),
+        OsStr::new("sub/.."),
+        OsStr::new("/"),
+        &absolute,
+        OsStr::from_bytes(b"x\0"),
+        OsStr::from_bytes(b"sub\0/../x"),
+    ];
+
+    fn refused<T>(result: &Result<T, SaveError>, reason: &str) -> bool {
+        matches!(result, Err(SaveError::NotReadable { reason: found, .. }) if found == reason)
+    }
+    for name in bad {
+        let got = folder.read(name);
+        assert!(refused(&got, reason), "read {name:?}: {got:?}");
+        let got = folder.read_at_most(name, 1 << 20);
+        assert!(refused(&got, reason), "read_at_most {name:?}: {got:?}");
+        let got = folder.read_followed(name);
+        assert!(refused(&got, reason), "read_followed {name:?}: {got:?}");
+        let got = folder.read_followed_at_most(name, 1 << 20);
+        assert!(
+            refused(&got, reason),
+            "read_followed_at_most {name:?}: {got:?}"
+        );
+        let got = folder.sub_folder(name).map(|_| ());
+        assert!(refused(&got, reason), "sub_folder {name:?}: {got:?}");
+        let got = folder.real_sub_folder(name).map(|_| ());
+        assert!(refused(&got, reason), "real_sub_folder {name:?}: {got:?}");
+        assert_eq!(folder.file_identity(name), None, "file_identity {name:?}");
+        let got = folder.write(name, b"escaped\n", &FileBinding::Unknown);
+        assert!(
+            matches!(&got, Err(SaveError::WriteFailed { reason: found, .. }) if found == reason),
+            "write {name:?}: {got:?}"
+        );
+    }
+
+    assert_eq!(read(&outside), "outside\n", "nothing outside was written");
+    assert_eq!(entries(&root), ["d", "inner", "x"]);
+    assert_eq!(entries(&root.join("d")), Vec::<String>::new());
+    assert_eq!(entries(&inner), ["..x", ".x", "sub"]);
+    assert_eq!(folder.read(OsStr::new("..x")).expect("a name").0, b"dots\n");
+    assert_eq!(
+        folder.read(OsStr::new(".x")).expect("a name").0,
+        b"hidden\n"
+    );
+    assert!(folder.file_identity(OsStr::new("..x")).is_some());
+}

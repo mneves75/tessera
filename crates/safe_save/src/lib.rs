@@ -430,6 +430,19 @@ pub struct FolderEntry {
     pub flags: u32,
 }
 
+/// Why a [`Folder`] refuses a name that is not one entry of the folder itself.
+const NOT_A_NAME: &str = "it is not a single name in its folder";
+
+/// `name` as one entry of a folder, for the `*at` calls: not empty, `.` or `..`, and without a `/`
+/// (an absolute or nested path would leave the folder) or a NUL.
+fn entry_name(name: &OsStr) -> Result<CString, &'static str> {
+    let bytes = name.as_bytes();
+    if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') {
+        return Err(NOT_A_NAME);
+    }
+    sys::c_bytes(bytes).map_err(|_| NOT_A_NAME)
+}
+
 impl Folder {
     /// Opens the folder at `path`, following any link in it, once: the walk never resolves a path
     /// again.
@@ -536,7 +549,10 @@ impl Folder {
             path: path.clone(),
             reason: strerror(code),
         };
-        let c_name = sys::c_bytes(name.as_bytes()).map_err(failure)?;
+        let c_name = entry_name(name).map_err(|reason| SaveError::NotReadable {
+            path: path.clone(),
+            reason: reason.to_owned(),
+        })?;
         let is_link = || {
             sys::lstat_at(self.fd.raw(), &c_name)
                 .map(|info| info.st_mode & libc::S_IFMT == libc::S_IFLNK)
@@ -569,7 +585,7 @@ impl Folder {
 
     /// The file `name` here leads to, a link there followed: what an open document is matched by.
     pub fn file_identity(&self, name: &OsStr) -> Option<NodeIdentity> {
-        let c_name = sys::c_bytes(name.as_bytes()).ok()?;
+        let c_name = entry_name(name).ok()?;
         sys::stat_at(self.fd.raw(), &c_name)
             .ok()
             .map(|info| NodeIdentity::of(&info))
@@ -651,6 +667,10 @@ impl Folder {
                 }
             }
         };
+        entry_name(name).map_err(|reason| SaveError::NotReadable {
+            path: path.clone(),
+            reason: reason.to_owned(),
+        })?;
         let folder = self.opened(name).map_err(failure)?;
         read_in(&path, folder, nofollow, limit, failure, seams)
             .map(|(bytes, binding, _)| (bytes, binding))
@@ -667,6 +687,7 @@ impl Folder {
         binding: &FileBinding,
     ) -> Result<FileBinding, SaveError> {
         let path = self.path.join(name);
+        entry_name(name).map_err(|reason| write_failed_because(&path, reason))?;
         if self.linked {
             return Err(SaveError::ThroughLink { path });
         }
