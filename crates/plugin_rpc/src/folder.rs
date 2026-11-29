@@ -506,7 +506,13 @@ pub fn read_tree(dir: &Path) -> Result<Vec<TreeEntry>, FolderError> {
         .open(dir)
         .map_err(io_error(dir))?;
     let mut found = Vec::new();
-    read_tree_into(&root, dir, Path::new(""), &mut found, &mut Budget::default())?;
+    read_tree_into(
+        &root,
+        dir,
+        Path::new(""),
+        &mut found,
+        &mut Budget::default(),
+    )?;
     Ok(found)
 }
 
