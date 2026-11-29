@@ -4,8 +4,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::policy::{
-    Decision, MAX_INPUT_PATHS, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
-    targets_inside,
+    Decision, MAX_INPUT_PATHS, Mode, OptionKind, PermOption, ToolKind, decide, inside, judge,
+    pick_option, targets_inside,
 };
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
@@ -63,6 +63,205 @@ fn a_dangling_link_or_an_unreadable_lookup_is_not_inside() {
     assert!(
         inside(&snap, &[snap.join("nova/pasta/b.md")]),
         "new folders"
+    );
+}
+
+/// A snapshot holding `a.md`, beside a file outside it.
+fn judged() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().expect("fixture");
+    let root = fs::canonicalize(tmp.path()).expect("fixture");
+    let snap = root.join("snap");
+    fs::create_dir_all(&snap).expect("fixture");
+    fs::write(snap.join("a.md"), "").expect("fixture");
+    fs::write(root.join("segredo"), "").expect("fixture");
+    let note = snap.join("a.md");
+    let outside = root.join("segredo");
+    (tmp, snap, note, outside)
+}
+
+#[test]
+fn a_tool_call_without_raw_input_asks() {
+    let (_tmp, snap, note, _) = judged();
+    let here = [note];
+    assert_eq!(
+        judge(Mode::Perguntar, Some(ToolKind::Read), &snap, &here, None),
+        Decision::AskUser
+    );
+    assert_eq!(
+        judge(Mode::Editar, Some(ToolKind::Edit), &snap, &here, None),
+        Decision::AskUser
+    );
+}
+
+#[test]
+fn a_think_call_asks() {
+    let (_tmp, snap, ..) = judged();
+    let input = serde_json::json!({"thought": "x"});
+    for mode in [Mode::Perguntar, Mode::Editar] {
+        assert_eq!(
+            judge(mode, Some(ToolKind::Think), &snap, &[], Some(&input)),
+            Decision::AskUser
+        );
+    }
+}
+
+#[test]
+fn an_input_key_outside_the_kinds_schema_asks() {
+    let (_tmp, snap, note, _) = judged();
+    let input = serde_json::json!({"file_path": note, "destination": "x"});
+    assert_eq!(
+        judge(
+            Mode::Perguntar,
+            Some(ToolKind::Read),
+            &snap,
+            &[note.clone()],
+            Some(&input)
+        ),
+        Decision::AskUser
+    );
+}
+
+#[test]
+fn a_path_key_outside_the_snapshot_asks() {
+    let (_tmp, snap, note, outside) = judged();
+    let input = serde_json::json!({"file_path": outside});
+    assert_eq!(
+        judge(
+            Mode::Perguntar,
+            Some(ToolKind::Read),
+            &snap,
+            &[note],
+            Some(&input)
+        ),
+        Decision::AskUser
+    );
+}
+
+#[test]
+fn a_known_read_inside_the_snapshot_is_allowed() {
+    let (_tmp, snap, note, _) = judged();
+    let input = serde_json::json!({"file_path": note, "offset": 1, "limit": 10});
+    assert_eq!(
+        judge(
+            Mode::Perguntar,
+            Some(ToolKind::Read),
+            &snap,
+            &[note.clone()],
+            Some(&input)
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn a_known_edit_inside_the_snapshot_is_allowed_in_editar() {
+    let (_tmp, snap, note, _) = judged();
+    let input = serde_json::json!({"file_path": note, "old_string": "x", "new_string": "y"});
+    assert_eq!(
+        judge(
+            Mode::Editar,
+            Some(ToolKind::Edit),
+            &snap,
+            &[note.clone()],
+            Some(&input)
+        ),
+        Decision::Allow
+    );
+    assert_eq!(
+        judge(
+            Mode::Perguntar,
+            Some(ToolKind::Edit),
+            &snap,
+            &[note.clone()],
+            Some(&input)
+        ),
+        Decision::Deny
+    );
+}
+
+#[test]
+fn any_other_input_shape_asks() {
+    let (_tmp, snap, note, _) = judged();
+    let here = [note.clone()];
+    use serde_json::json;
+    let ask = |mode, kind, locations: &[PathBuf], input: serde_json::Value| {
+        assert_eq!(
+            judge(mode, Some(kind), &snap, locations, Some(&input)),
+            Decision::AskUser,
+            "{kind:?} {input}"
+        );
+    };
+    ask(Mode::Perguntar, ToolKind::Read, &here, json!(["a.md"]));
+    ask(Mode::Perguntar, ToolKind::Read, &here, json!("a.md"));
+    ask(
+        Mode::Perguntar,
+        ToolKind::Read,
+        &here,
+        json!({"file_path": 7}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Read,
+        &here,
+        json!({"file_path": "~/a.md"}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Search,
+        &[],
+        json!({"pattern": "x"}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Search,
+        &here,
+        json!({"pattern": "/etc/*", "path": snap}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Search,
+        &here,
+        json!({"pattern": "../*", "path": snap}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Delete,
+        &here,
+        json!({"file_path": note}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Move,
+        &here,
+        json!({"file_path": note}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Other,
+        &here,
+        json!({"file_path": note}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Fetch,
+        &here,
+        json!({"url": "https://x.test"}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Execute,
+        &here,
+        json!({"command": "ls"}),
+    );
+    assert_eq!(
+        judge(
+            Mode::Editar,
+            None,
+            &snap,
+            &here,
+            Some(&json!({"file_path": note}))
+        ),
+        Decision::AskUser
     );
 }
 
@@ -738,6 +937,43 @@ fn agent_env_keeps_only_the_allowlist() {
     assert!(!is_kept_env("LC") && is_kept_env("Http_Proxy") && !is_kept_env("path"));
 }
 
+/// A proxy variable rides along only as a plain proxy URL: credentials in it, or a value that
+/// is not one, never reach an agent. A kept value is passed as it was.
+#[test]
+fn a_proxy_with_credentials_or_no_url_never_reaches_an_agent() {
+    let f = fixture(AgentId::Claude, false);
+    let login = [
+        ("HTTPS_PROXY", "http://user:senha@proxy.test:3128"),
+        ("http_proxy", "http://senha@proxy.test:3128"),
+        ("ALL_PROXY", "user:senha@proxy.test:1080"),
+        ("https_proxy", "não é uma url senha"),
+        ("Http_Proxy", "file:///senha"),
+        ("HTTP_PROXY", "http://proxy.test:3128"),
+        ("all_proxy", "socks5h://proxy.test:1080"),
+        ("NO_PROXY", "localhost,.corp.test"),
+    ]
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+    let env = f.agent_home.agent_env(login, &f.spec.home, &f.spec.run_tmp);
+    let proxies: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_str().expect("utf-8"),
+                value.to_str().expect("utf-8"),
+            )
+        })
+        .filter(|(name, _)| name.to_ascii_uppercase().ends_with("_PROXY"))
+        .collect();
+    assert_eq!(
+        proxies,
+        [
+            ("HTTP_PROXY", "http://proxy.test:3128"),
+            ("all_proxy", "socks5h://proxy.test:1080"),
+            ("NO_PROXY", "localhost,.corp.test"),
+        ]
+    );
+}
+
 #[test]
 fn only_claude_reads_its_managed_settings() {
     let claude = macos_profile(&fixture(AgentId::Claude, false).spec).expect("profile");
@@ -859,6 +1095,37 @@ fn profile_reads_and_runs_only_the_systems_own_usr_folders() {
         assert!(
             profile.contains(&format!("(subpath {})", lit(root))),
             "{root:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_node_prefix_grants_only_the_node_executable() {
+    // `/usr/local/bin/node`: agentnotes passes the prefix, Tessera the bin folder.
+    for node_dir in ["/usr/local", "/usr/local/bin"] {
+        let mut f = fixture(AgentId::Codex, false);
+        f.spec.node_dir = PathBuf::from(node_dir);
+        let profile = macos_profile(&f.spec).expect("profile");
+        assert!(
+            !profile.contains(&format!("(subpath \"{node_dir}\")")),
+            "{node_dir}: the whole shared prefix is granted"
+        );
+        assert!(
+            profile.contains("(literal \"/usr/local/bin/node\")"),
+            "{node_dir}: Node itself is not granted"
+        );
+    }
+    // Node's own prefix (nvm, a Cellar keg, Volta) is granted whole.
+    let f = fixture(AgentId::Codex, false);
+    let nvm = f.root.join("nvm/versions/node/v22.1.0");
+    fs::create_dir_all(nvm.join("bin")).expect("fixture");
+    for node_dir in [nvm.clone(), nvm.join("bin")] {
+        let mut f = fixture(AgentId::Codex, false);
+        f.spec.node_dir = node_dir.clone();
+        let profile = macos_profile(&f.spec).expect("profile");
+        assert!(
+            profile.contains(&format!("(subpath {})", lit(&node_dir))),
+            "{node_dir:?}"
         );
     }
 }
@@ -1280,4 +1547,86 @@ fn a_prompt_lists_outside_paths_first_and_counts_hidden_ones() {
         .collect();
     let (_, more, outside) = shown_locations(many_outside);
     assert_eq!((more, outside), (3, 3), "hidden outside paths are counted");
+}
+
+// ---- egress proxy ----
+
+/// A stand-in for the registry: it accepts every connection and holds it open.
+fn held_upstream() -> crate::install::Connect {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("upstream");
+    let addr = listener.local_addr().expect("upstream");
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    std::sync::Arc::new(move |_: &str| std::net::TcpStream::connect(addr).ok())
+}
+
+/// Opens a tunnel through `proxy` to the registry and reads the proxy's answer.
+fn open_tunnel(proxy: &crate::install::EgressProxy) -> (std::net::TcpStream, String) {
+    use std::io::{Read as _, Write as _};
+    let addr = proxy.url().trim_start_matches("http://").to_owned();
+    let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .expect("timeout");
+    stream
+        .write_all(b"CONNECT registry.npmjs.org:443 HTTP/1.1\r\n\r\n")
+        .expect("send");
+    let mut head = Vec::new();
+    let mut byte = [0u8];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+        head.push(byte[0]);
+    }
+    (stream, String::from_utf8_lossy(&head).into_owned())
+}
+
+#[test]
+fn dropping_the_proxy_closes_its_open_tunnels() {
+    use std::io::Read as _;
+    let proxy =
+        crate::install::EgressProxy::start_with(["registry.npmjs.org".to_owned()], held_upstream())
+            .expect("proxy");
+    let (mut stream, answer) = open_tunnel(&proxy);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer:?}");
+    drop(proxy);
+    let mut byte = [0u8];
+    let read = stream.read(&mut byte);
+    assert!(
+        matches!(read, Ok(0))
+            || read
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset),
+        "the tunnel is still open after the proxy was dropped: {read:?}"
+    );
+}
+
+#[test]
+fn the_proxy_refuses_a_connection_over_its_limit() {
+    use std::io::Read as _;
+    let proxy =
+        crate::install::EgressProxy::start_with(["registry.npmjs.org".to_owned()], held_upstream())
+            .expect("proxy");
+    let open: Vec<_> = (0..crate::install::MAX_TUNNELS)
+        .map(|_| {
+            let (stream, answer) = open_tunnel(&proxy);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer:?}");
+            stream
+        })
+        .collect();
+    let addr = proxy.url().trim_start_matches("http://").to_owned();
+    let mut extra = std::net::TcpStream::connect(addr).expect("connect");
+    extra
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .expect("timeout");
+    let mut answer = Vec::new();
+    let _ = extra.read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(
+        answer.starts_with("HTTP/1.1 503"),
+        "a connection over the limit was not refused: {answer:?}"
+    );
+    drop(open);
 }

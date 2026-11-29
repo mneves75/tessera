@@ -322,14 +322,12 @@ impl AgentRun {
                 let paths: Vec<PathBuf> = call
                     .map(|call| call.locations.iter().map(|l| l.path.clone()).collect())
                     .unwrap_or_default();
-                policy::decide(
+                policy::judge(
                     self.mode,
                     call.and_then(|call| tool_kind(call.kind())),
-                    policy::targets_inside(
-                        &self.snapshot,
-                        &paths,
-                        call.and_then(|call| call.raw_input.as_ref()),
-                    ),
+                    &self.snapshot,
+                    &paths,
+                    call.and_then(|call| call.raw_input.as_ref()),
                 )
             }
             _ => Decision::Deny,

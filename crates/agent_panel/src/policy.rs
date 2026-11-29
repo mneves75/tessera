@@ -53,6 +53,18 @@ pub fn decide(mode: Mode, kind: Option<ToolKind>, inside: bool) -> Decision {
     }
 }
 
+/// Decides a permission request from the tool call itself: its kind, its ACP `locations` and
+/// its `raw_input`.
+pub fn judge(
+    mode: Mode,
+    kind: Option<ToolKind>,
+    snapshot: &Path,
+    locations: &[PathBuf],
+    raw_input: Option<&serde_json::Value>,
+) -> Decision {
+    decide(mode, kind, targets_inside(snapshot, locations, raw_input))
+}
+
 /// Whether every one of `paths` (relative ones taken from `snapshot`) lies inside
 /// `snapshot` once `..` and symlinks are resolved. No paths is not inside.
 pub fn inside(snapshot: &Path, paths: &[PathBuf]) -> bool {

@@ -126,8 +126,30 @@ pub struct EgressProxy {
 const HEAD_LIMIT: usize = 8 * 1024;
 const PROXY_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The most connections a proxy holds open at once; npm opens at most 15 to one registry.
+pub const MAX_TUNNELS: usize = 16;
+
+/// Opens the upstream connection for a tunnel to `host`.
+pub(crate) type Connect = Arc<dyn Fn(&str) -> Option<TcpStream> + Send + Sync>;
+
+/// `host` on port 443, the first of its addresses that answers.
+fn connect_443(host: &str) -> Option<TcpStream> {
+    (host, 443)
+        .to_socket_addrs()
+        .ok()?
+        .find_map(|addr| TcpStream::connect_timeout(&addr, PROXY_TIMEOUT).ok())
+}
+
 impl EgressProxy {
     pub fn start(hosts: impl IntoIterator<Item = String>) -> io::Result<Self> {
+        Self::start_with(hosts, Arc::new(connect_443))
+    }
+
+    /// [`Self::start`] with the upstream connection made by `connect`.
+    pub(crate) fn start_with(
+        hosts: impl IntoIterator<Item = String>,
+        connect: Connect,
+    ) -> io::Result<Self> {
         let hosts: Arc<BTreeSet<String>> = Arc::new(
             hosts
                 .into_iter()
@@ -148,7 +170,8 @@ impl EgressProxy {
                         }
                         let Ok(client) = client else { continue };
                         let hosts = hosts.clone();
-                        std::thread::spawn(move || tunnel(client, &hosts));
+                        let connect = connect.clone();
+                        std::thread::spawn(move || tunnel(client, &hosts, &*connect));
                     }
                 }
             })?;
@@ -204,7 +227,11 @@ fn read_head(client: &mut TcpStream) -> Option<String> {
     String::from_utf8(head).ok()
 }
 
-fn tunnel(mut client: TcpStream, hosts: &BTreeSet<String>) {
+fn tunnel(
+    mut client: TcpStream,
+    hosts: &BTreeSet<String>,
+    connect: &(dyn Fn(&str) -> Option<TcpStream> + Send + Sync),
+) {
     let _ = client.set_read_timeout(Some(PROXY_TIMEOUT));
     let Some(head) = read_head(&mut client) else {
         return;
@@ -213,15 +240,7 @@ fn tunnel(mut client: TcpStream, hosts: &BTreeSet<String>) {
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
         return;
     };
-    let upstream = (host.as_str(), 443)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|addrs| {
-            addrs
-                .into_iter()
-                .find_map(|addr| TcpStream::connect_timeout(&addr, PROXY_TIMEOUT).ok())
-        });
-    let Some(mut upstream) = upstream else {
+    let Some(mut upstream) = connect(&host) else {
         let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         return;
     };
