@@ -83,6 +83,8 @@ cargo by hand, set the same environment as [AGENTS.md](AGENTS.md) shows. `TESSER
 moves the build products; the generated-table checks and Notepad++'s oracle tests need the
 Notepad++ v8.9.9 clone in the main checkout's `.scratch/upstream/npp`.
 `init.sh` retains failed check logs in the build root and prints their paths.
+`build.sh` refuses a build root, `app`, `apple` or Cargo target folder that another user owns or
+can write, and stages each bundle in a fresh `mktemp -d` folder.
 
 ## AI
 

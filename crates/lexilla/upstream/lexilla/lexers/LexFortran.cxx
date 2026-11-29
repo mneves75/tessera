@@ -50,12 +50,15 @@ inline bool IsALineEnd(char ch) {
 }
 /***************************************/
 Sci_PositionU GetContinuedPos(Sci_PositionU pos, Accessor &styler) {
-	while (!IsALineEnd(styler.SafeGetCharAt(pos++))) continue;
+	// Tessera: every scan stops at the end of the document. SafeGetCharAt answers ' ' there,
+	// which IsABlank takes and IsALineEnd refuses, so the scans never ended (portability ledger).
+	const Sci_PositionU length = static_cast<Sci_PositionU>(styler.Length());
+	while (pos < length && !IsALineEnd(styler.SafeGetCharAt(pos++))) continue;
 	if (styler.SafeGetCharAt(pos) == '\n') pos++;
-	while (IsABlank(styler.SafeGetCharAt(pos++))) continue;
+	while (pos < length && IsABlank(styler.SafeGetCharAt(pos++))) continue;
 	char chCur = styler.SafeGetCharAt(pos);
 	if (chCur == '&') {
-		while (IsABlank(styler.SafeGetCharAt(++pos))) continue;
+		while (pos < length && IsABlank(styler.SafeGetCharAt(++pos))) continue;
 		return pos;
 	} else {
 		return pos;

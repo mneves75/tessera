@@ -126,6 +126,65 @@ class ScriptReview(unittest.TestCase):
             self.assertEqual(len(asked), 1, asked)
             self.assertTrue(asked[0].endswith("tools/check-advisories.sh --no-fetch"), asked)
 
+    def test_build_refuses_a_build_folder_another_account_could_write(self):
+        # Audit run 2, v2-01: another account that can write the build root, Cargo target, its
+        # profile directory, a symlink destination, or a non-sticky ancestor could swap what gets
+        # signed. The refusal comes before any toolchain step, so the failing `rustup` stub only
+        # matters on unfixed code, where it stops the real build.
+        for case in ("root", "target", "symlink", "ancestor", "profile", "deps", "relative"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+                base = Path(directory)
+                stub(base / "bin" / "rustup", "exit 1")
+                root, target = base / "build-root", base / "target"
+                root.mkdir()
+                target.mkdir()
+                cwd = REPO
+                root_arg = str(root)
+                expected_msg = "writable by others; refusing to build"
+                if case == "root":
+                    root.chmod(0o777)
+                elif case == "target":
+                    target.chmod(0o777)
+                elif case == "symlink":
+                    real = base / "writable-real"
+                    real.mkdir()
+                    real.chmod(0o777)
+                    link = base / "root-link"
+                    link.symlink_to(real)
+                    root_arg = str(link)
+                    expected_msg = "is a symlink; refusing to build"
+                elif case == "ancestor":
+                    parent = base / "shared-parent"
+                    parent.mkdir()
+                    nested = parent / "private-root"
+                    nested.mkdir(mode=0o755)
+                    parent.chmod(0o777)
+                    root_arg = str(nested)
+                elif case == "profile":
+                    prof = target / "debug"
+                    prof.mkdir()
+                    prof.chmod(0o777)
+                elif case == "deps":
+                    deps = target / "debug" / "deps"
+                    deps.mkdir(parents=True)
+                    deps.chmod(0o777)
+                elif case == "relative":
+                    root.chmod(0o777)
+                    cwd = base
+                    root_arg = os.path.relpath(root, REPO)
+                env = dict(os.environ)
+                env["PATH"] = str(base / "bin") + os.pathsep + env["PATH"]
+                env["TESSERA_BUILD_ROOT"] = root_arg
+                env["CARGO_TARGET_DIR"] = str(target)
+                env.pop("TESSERA_SIGN_IDENTITY", None)
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "build.sh"), "--debug"],
+                    cwd=cwd, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(expected_msg, result.stderr)
+                self.assertEqual(list((root / "app").glob(".Tessera.app.building.*")), [])
+
     def test_install_failure_restores_valid_app_with_existing_previous(self):
         # Execute the actual install block, changing only its destination to a fixture.
         source = (REPO / "build.sh").read_text()
