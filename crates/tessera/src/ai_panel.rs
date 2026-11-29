@@ -98,12 +98,25 @@ impl BackendChoice {
     }
 }
 
-struct AcpSession {
-    _run: Entity<AgentRun>,
+/// What an ACP run holds besides the agent: its snapshot, the agent home's lock and its temp
+/// folder, which goes with it.
+struct RunFiles {
     workspace: run_workspace::RunWorkspace,
     docs: Vec<crate::agent::SnapshotDoc>,
     _lock: HomeLock,
-    _tmp: PathBuf,
+    tmp: PathBuf,
+}
+
+impl Drop for RunFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.tmp);
+    }
+}
+
+/// One prompt's run. Dropping it kills the agent and frees its home for the next run.
+struct AcpSession {
+    run: Entity<AgentRun>,
+    files: RunFiles,
     _events: Subscription,
 }
 
@@ -549,8 +562,7 @@ impl AiPanel {
     }
 
     fn stop(&mut self) {
-        if let Some(session) = self.acp_session.take() {
-            let _ = std::fs::remove_dir_all(&session._tmp);
+        if self.acp_session.take().is_some() {
             self.starting = None;
             self.running = false;
             self.status = Some("ACP run stopped.".into());
@@ -759,33 +771,14 @@ impl AiPanel {
             let Some(started) = started else { return };
             match started.await {
                 Ok(run) => {
+                    let files = RunFiles {
+                        workspace: run_ws,
+                        docs: snapshot_docs,
+                        _lock: lock,
+                        tmp,
+                    };
                     let _ = panel.update(cx, |panel, cx| {
-                        let sub = cx.subscribe(&run, |panel, run, event: &RunEvent, cx| {
-                            if matches!(event, RunEvent::TurnEnded) {
-                                panel.finish_acp_turn(run, cx);
-                            }
-                        });
-                        panel.acp_session = Some(AcpSession {
-                            _run: run.clone(),
-                            workspace: run_ws,
-                            docs: snapshot_docs,
-                            _lock: lock,
-                            _tmp: tmp,
-                            _events: sub,
-                        });
-                        panel.status = Some(format!("{} running…", panel.backend.label()));
-                        let prompt_task = run.update(cx, |r, cx| r.send(&instruction, cx));
-                        cx.spawn(async move |panel, cx| {
-                            if let Err(error) = prompt_task.await {
-                                let _ = panel.update(cx, |panel, cx| {
-                                    panel.running = false;
-                                    panel.status = Some(format!("ACP prompt failed: {error}"));
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .detach();
-                        cx.notify();
+                        panel.begin_acp_turn(run, files, &instruction, cx);
                     });
                 }
                 Err(error) => {
@@ -799,27 +792,67 @@ impl AiPanel {
         }));
     }
 
+    /// Hands a started run its prompt; the turn's end, or the prompt failing, ends the run.
+    fn begin_acp_turn(
+        &mut self,
+        run: Entity<AgentRun>,
+        files: RunFiles,
+        instruction: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let events = cx.subscribe(&run, |panel, run, event: &RunEvent, cx| {
+            if matches!(event, RunEvent::TurnEnded) {
+                panel.finish_acp_turn(run, cx);
+            }
+        });
+        self.acp_session = Some(AcpSession {
+            run: run.clone(),
+            files,
+            _events: events,
+        });
+        self.status = Some(format!("{} running…", self.backend.label()));
+        let prompt_task = run.update(cx, |r, cx| r.send(instruction, cx));
+        cx.spawn(async move |panel, cx| {
+            if let Err(error) = prompt_task.await {
+                let _ = panel.update(cx, |panel, cx| {
+                    if panel.acp_session.as_ref().is_some_and(|s| s.run == run) {
+                        panel.acp_session = None;
+                        panel.running = false;
+                        panel.status = Some(format!("ACP prompt failed: {error}"));
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A turn's end ends its run: the answer and, in Editar, the proposals stay; the agent, its
+    /// home's lock and its temp folder go, so the next prompt to the same agent can start.
     fn finish_acp_turn(&mut self, run: Entity<AgentRun>, cx: &mut Context<Self>) {
+        let Some(session) = self
+            .acp_session
+            .take_if(|session| session.run == run)
+        else {
+            return;
+        };
         self.running = false;
         let text = run.read(cx).assistant_text(cx);
         if !text.is_empty() {
             self.answer = text;
         }
-        if self.agent_mode {
-            self.collect_acp_proposals();
-        }
         self.status = Some(format!("{} finished.", self.backend.label()));
+        if self.agent_mode {
+            self.collect_acp_proposals(&session.files);
+        }
         cx.notify();
     }
 
-    fn collect_acp_proposals(&mut self) {
-        let Some(session) = self.acp_session.as_ref() else {
-            return;
-        };
-        match session.workspace.changeset() {
+    fn collect_acp_proposals(&mut self, files: &RunFiles) {
+        match files.workspace.changeset() {
             Ok(changeset) => {
-                let queued = crate::agent::proposals_from_changeset(&changeset, &session.docs);
-                for proposal in queued {
+                for proposal in crate::agent::proposals_from_changeset(&changeset, &files.docs) {
                     if self.proposals.len() >= MAX_PROPOSALS {
                         break;
                     }
@@ -1583,5 +1616,161 @@ mod tests {
         assert_eq!(value("CODEX_HOME"), home.env_dir().to_str());
         assert_eq!(value("TMPDIR"), spec.run_tmp.to_str());
         assert_eq!(value("LANG"), Some("en_US.UTF-8"));
+    }
+
+    /// An ACP agent in `/bin/sh` (no sandbox: the launch is `acp_command`'s test): it answers
+    /// `initialize` and `session/new`, reads the prompt, then runs `turn`.
+    fn stub_agent(turn: &str) -> project::agent_server_store::AgentServerCommand {
+        let script = format!(
+            r#"
+read_request() {{
+    IFS= read -r request || exit 2
+    request_id=$(printf '%s' "$request" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+}}
+respond() {{
+    printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$request_id" "$1"
+}}
+read_request
+respond '{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}'
+read_request
+respond '{{"sessionId":"s1"}}'
+read_request
+{turn}
+respond '{{"stopReason":"end_turn"}}'
+exec sleep 600
+"#
+        );
+        project::agent_server_store::AgentServerCommand {
+            path: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            env: None,
+        }
+    }
+
+    struct StubRun {
+        _folder: tempfile::TempDir,
+        _data: tempfile::TempDir,
+        panel: Entity<AiPanel>,
+        home: AgentHome,
+        tmp: PathBuf,
+        log: PathBuf,
+    }
+
+    /// One open document, its run snapshot and a locked Codex home, and the panel running the
+    /// stub agent `turn(snapshot file, log folder)` in Editar on them, as `send_acp` would.
+    async fn stub_run(
+        cx: &mut gpui::TestAppContext,
+        turn: impl FnOnce(&Path, &Path) -> String,
+    ) -> StubRun {
+        let (folder, _, window, _) = crate::tests::one_document("doc.txt", b"text\n", cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let panel = window
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().downgrade();
+                cx.new(|cx| AiPanel::new(workspace, window, cx))
+            })
+            .expect("window");
+        let data = tempfile::tempdir().expect("data");
+        let root = data.path().canonicalize().expect("real");
+        let (run_ws, docs) = cx.update(|cx| {
+            let open = crate::agent::open_documents(&workspace, cx);
+            crate::agent::snapshot_open_documents(&root, "stub", &open, cx).expect("snapshot")
+        });
+        let snapshot = run_ws.snapshot_dir();
+        let snapshot_file = snapshot.join(docs[0].rel_path.as_str());
+        let home = AgentHome::new(&root, AgentId::Codex);
+        let lock = home.prepare().expect("prepare");
+        let (tmp, log) = (root.join("run-tmp"), root.join("log"));
+        std::fs::create_dir_all(&tmp).expect("tmp");
+        std::fs::create_dir_all(&log).expect("log");
+        let command = stub_agent(&turn(&snapshot_file, &log));
+        let project = project::Project::example([snapshot.as_path()], &mut cx.to_async()).await;
+        let store = project.read_with(cx, |project, _| project.agent_server_store().downgrade());
+        let start = cx.update(|cx| {
+            AgentRun::start(
+                project::AgentId::new("stub"),
+                command,
+                project,
+                store,
+                snapshot,
+                AcpMode::Editar,
+                None,
+                None,
+                START_DEADLINE,
+                cx,
+            )
+        });
+        let run = within(cx, "the stub starts", start).await.expect("start");
+        panel.update(cx, |panel, cx| {
+            panel.backend = BackendChoice::CodexAcp;
+            panel.agent_mode = true;
+            panel.running = true;
+            let files = RunFiles {
+                workspace: run_ws,
+                docs,
+                _lock: lock,
+                tmp: tmp.clone(),
+            };
+            panel.begin_acp_turn(run, files, "edit it", cx);
+        });
+        StubRun {
+            _folder: folder,
+            _data: data,
+            panel,
+            home,
+            tmp,
+            log,
+        }
+    }
+
+    async fn within<T>(
+        cx: &gpui::TestAppContext,
+        what: &str,
+        fut: impl std::future::Future<Output = T>,
+    ) -> T {
+        use futures::FutureExt as _;
+        let timeout = cx.background_executor.timer(Duration::from_secs(30)).fuse();
+        let fut = fut.fuse();
+        futures::pin_mut!(fut, timeout);
+        futures::select! {
+            value = fut => value,
+            _ = timeout => panic!("timed out: {what}"),
+        }
+    }
+
+    async fn until(cx: &mut gpui::TestAppContext, what: &str, cond: impl Fn(&mut App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            cx.run_until_parked();
+            if cx.update(|cx| cond(cx)) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A finished run lets go of its agent home and temp folder, so the next prompt to the same
+    /// agent starts, and its proposals stay to review.
+    #[gpui::test]
+    async fn a_finished_acp_run_frees_its_home_and_keeps_its_proposals(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stub = stub_run(cx, |file, _| {
+            format!("printf 'TEXT\\n' > '{}'", file.display())
+        })
+        .await;
+        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running).await;
+
+        let next = stub.home.prepare();
+        assert!(next.is_ok(), "the next run may lock the home: {next:?}");
+        assert!(!stub.tmp.exists(), "the run's temp folder went with it");
+        stub.panel.read_with(cx, |panel, _| {
+            assert!(panel.acp_session.is_none(), "the finished session is gone");
+            assert_eq!(panel.proposals.len(), 1, "{:?}", panel.status);
+            assert_eq!(panel.proposals[0].proposal.edit.new_text, "TEXT");
+        });
     }
 }
