@@ -69,6 +69,8 @@ fn main() -> anyhow::Result<()> {
         }
     };
     paths::set_custom_data_dir(&data.to_string_lossy());
+    // Notes named on the command line are relative to the folder the shell launched from.
+    let cwd = std::env::current_dir().unwrap_or_default();
 
     let (urls_tx, mut urls_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
     let application = gpui_platform::application().with_assets(Assets);
@@ -152,14 +154,24 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
 
-        let opening = match (vault.clone(), app::last_vault(&data)) {
-            (Some(vault), _) => {
-                let opening = app::open_vault(vault, notes.clone(), app_state, cx);
+        let explicit = vault.is_some();
+        let startup = cli::resolve_startup(
+            vault.clone(),
+            app::last_vault(&data),
+            notes.clone(),
+            &cwd,
+        );
+        for problem in &startup.problems {
+            log::warn!("{problem}");
+        }
+        let opening = match startup.vault {
+            Some(vault) if explicit => {
+                let opening = app::open_vault(vault, startup.notes, app_state, cx);
                 cx.spawn(async move |_| opening.await.map(|r| Some(r.window)))
             }
             // The vault of the last launch (R1); if it no longer opens, an empty window.
-            (None, Some(last)) => {
-                let opening = app::open_vault(last, Vec::new(), app_state.clone(), cx);
+            Some(last) => {
+                let opening = app::open_vault(last, startup.notes, app_state.clone(), cx);
                 cx.spawn(async move |cx| match opening.await {
                     Ok(r) => Ok(Some(r.window)),
                     Err(error) => {
@@ -170,7 +182,7 @@ fn main() -> anyhow::Result<()> {
                     }
                 })
             }
-            (None, None) => {
+            None => {
                 let empty = app::open_empty(app_state, cx);
                 cx.spawn(async move |_| empty.await.map(|()| None))
             }
@@ -196,28 +208,64 @@ fn main() -> anyhow::Result<()> {
             }
             use futures::StreamExt as _;
             while let Some(links) = urls_rx.next().await {
-                cx.update(|cx| {
-                    let Some(window_handle) = cx
-                        .windows()
-                        .into_iter()
-                        .find_map(|w| w.downcast::<workspace::MultiWorkspace>())
-                    else {
-                        return;
-                    };
-                    for link in links {
-                        let _ = window_handle.update(cx, |multi, window, cx| {
-                            multi.workspace().clone().update(cx, |workspace, cx| {
-                                routes::open_link(&link, workspace, window, cx);
-                            });
-                        });
-                    }
-                });
+                cx.update(|cx| open_links(links, cx));
             }
         })
         .detach();
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Opens incoming `agentnotes://` links in the vault window [`routes::link_window`] picks; when
+/// none fits, says why in a window if there is one.
+fn open_links(links: Vec<String>, cx: &mut gpui::App) {
+    let windows: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<workspace::MultiWorkspace>())
+        .collect();
+    let with_vault: Vec<_> = windows
+        .iter()
+        .copied()
+        .filter(|window| {
+            window.read(cx).is_ok_and(|multi| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .panel::<library::Library>(cx)
+                    .is_some_and(|library| library.read(cx).vault().is_some())
+            })
+        })
+        .collect();
+    let active = cx.active_window().and_then(|w| w.downcast());
+    let front_to_back: Vec<_> = cx
+        .window_stack()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|w| w.downcast())
+        .collect();
+    match routes::link_window(active, &front_to_back, &with_vault) {
+        Ok(window_handle) => {
+            for link in links {
+                let _ = window_handle.update(cx, |multi, window, cx| {
+                    multi.workspace().clone().update(cx, |workspace, cx| {
+                        routes::open_link(&link, workspace, window, cx);
+                    });
+                });
+            }
+        }
+        Err(message) => {
+            log::warn!("{message}");
+            if let Some(window_handle) = active.or(windows.first().copied()) {
+                let _ = window_handle.update(cx, |multi, _, cx| {
+                    multi.workspace().clone().update(cx, |workspace, cx| {
+                        app::show_notice(workspace, message, cx);
+                    });
+                });
+            }
+        }
+    }
 }
 
 /// The agents' setup: installs from the registry's CDN only, and the login shell's `PATH`, read

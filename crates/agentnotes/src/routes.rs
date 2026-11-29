@@ -185,9 +185,49 @@ pub fn open_link(
     }
 }
 
+/// The window an incoming link goes to, among the windows `with_vault` that have a vault open:
+/// the active one, else the frontmost in `front_to_back`, else the only one. With none, or with
+/// several and no order to tell them apart, the error says so.
+pub fn link_window<W: Copy + PartialEq>(
+    active: Option<W>,
+    front_to_back: &[W],
+    with_vault: &[W],
+) -> Result<W, String> {
+    if let Some(window) = active.filter(|window| with_vault.contains(window)) {
+        return Ok(window);
+    }
+    if let Some(window) = front_to_back
+        .iter()
+        .find(|window| with_vault.contains(window))
+    {
+        return Ok(*window);
+    }
+    match with_vault {
+        [] => Err("Abra um cofre antes de usar links.".to_owned()),
+        [only] => Ok(*only),
+        _ => {
+            Err("Há mais de um cofre aberto: traga à frente a janela do cofre do link.".to_owned())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_goes_to_the_vault_window_in_front() {
+        // Windows 1 and 2 show vaults; 3 is an empty window.
+        assert_eq!(link_window(Some(2), &[2, 1], &[1, 2]), Ok(2));
+        assert_eq!(link_window(Some(3), &[3, 2, 1], &[1, 2]), Ok(2));
+        assert_eq!(link_window(None, &[2, 3, 1], &[1, 2]), Ok(2));
+        assert_eq!(link_window(None, &[], &[2]), Ok(2));
+        assert!(
+            link_window(None, &[], &[1, 2]).is_err(),
+            "with no window in front, two vaults are not guessed between"
+        );
+        assert!(link_window(Some(3), &[3], &[]).is_err());
+    }
 
     #[test]
     fn the_three_routes_read_their_parameters() {

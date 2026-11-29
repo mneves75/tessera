@@ -292,30 +292,100 @@ pub fn run_headless(command: Command, data_dir: &Path, out: &mut dyn Write) -> R
     }
 }
 
-/// Ensures `rel` is a normal vault-relative path whose canonical target stays inside `vault`.
+/// What a GUI launch opens: the vault, the notes named for it, and what could not be opened.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Startup {
+    pub vault: Option<PathBuf>,
+    pub notes: Vec<PathBuf>,
+    pub problems: Vec<String>,
+}
+
+/// The vault a GUI launch opens (`--vault`, else the last one) and the notes named for it. A
+/// relative note is the shell's, from `cwd`; each must land inside that vault, checked by
+/// [`confined_note_path`]. A note refused, or named with no vault to open it in, is a problem to
+/// report, never dropped quietly.
+pub fn resolve_startup(
+    explicit: Option<PathBuf>,
+    last: Option<PathBuf>,
+    notes: Vec<PathBuf>,
+    cwd: &Path,
+) -> Startup {
+    let Some(vault) = explicit.or(last) else {
+        let problems = notes
+            .iter()
+            .map(|note| {
+                format!(
+                    "{}: não há cofre para abrir a nota; use --vault.",
+                    note.display()
+                )
+            })
+            .collect();
+        return Startup {
+            vault: None,
+            notes: Vec::new(),
+            problems,
+        };
+    };
+    let real_vault = vault.canonicalize().ok();
+    let mut opened = Vec::new();
+    let mut problems = Vec::new();
+    for note in notes {
+        let found = real_vault
+            .as_deref()
+            .ok_or_else(|| "O cofre não abre.".to_owned())
+            .and_then(|real_vault| inside_vault(real_vault, &cwd.join(&note)))
+            .and_then(|relative| confined_note_path(&vault, &relative));
+        match found {
+            Ok(path) => opened.push(path),
+            Err(problem) => problems.push(format!("{}: {problem}", note.display())),
+        }
+    }
+    Startup {
+        vault: Some(vault),
+        notes: opened,
+        problems,
+    }
+}
+
+/// `path` relative to `real_vault`, its folder resolved the way the shell would (`..` and links
+/// followed); `confined_note_path` then checks every step of what is left.
+fn inside_vault(real_vault: &Path, path: &Path) -> Result<PathBuf, String> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("O caminho não é uma nota.".to_owned());
+    };
+    let folder = folder
+        .canonicalize()
+        .map_err(|e| format!("Pasta não encontrada: {e}"))?;
+    folder
+        .join(name)
+        .strip_prefix(real_vault)
+        .map(Path::to_path_buf)
+        .map_err(|_| "O caminho sai do cofre.".to_owned())
+}
+
+/// The note `rel` names inside `vault`: a visible file of its own, reached through visible
+/// folders, never through a link, `..` or a hidden name. Returns its real path.
 pub fn confined_note_path(vault: &Path, rel: &Path) -> Result<PathBuf, String> {
-    if rel.as_os_str().is_empty()
-        || !rel
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
+    let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
+        return Err("O caminho precisa ser relativo dentro do cofre.".to_owned());
+    };
+    if !rel
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
     {
         return Err("O caminho precisa ser relativo dentro do cofre.".to_owned());
     }
-    let joined = vault.join(rel);
-    if joined
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_symlink())
-    {
-        return Err("A nota não pode ser um link simbólico.".to_owned());
+    if name.as_encoded_bytes().starts_with(b".") {
+        return Err("A nota não pode ser oculta.".to_owned());
     }
-    let real_vault = vault.canonicalize().map_err(|e| e.to_string())?;
-    let real_note = joined
-        .canonicalize()
-        .map_err(|e| format!("Nota não encontrada: {e}"))?;
-    if !real_note.starts_with(&real_vault) {
-        return Err("O caminho sai do cofre.".to_owned());
+    let folder = ops::vault_folder(vault, parent)?;
+    let note = folder.path().join(name);
+    match note.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_file() => Ok(note),
+        Ok(meta) if meta.is_symlink() => Err("A nota não pode ser um link simbólico.".to_owned()),
+        Ok(_) => Err("O caminho não é uma nota.".to_owned()),
+        Err(e) => Err(format!("Nota não encontrada: {e}")),
     }
-    Ok(real_note)
 }
 
 #[cfg(test)]
@@ -367,6 +437,89 @@ mod tests {
                 routes: vec!["agentnotes://buscar?q=teste".into()],
             })
         );
+    }
+
+    #[test]
+    fn a_visible_link_never_reaches_a_hidden_or_outside_folder() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().canonicalize().expect("real");
+        let vault = root.join("vault");
+        std::fs::create_dir_all(vault.join(".oculta")).expect("hidden");
+        std::fs::create_dir_all(vault.join("Pasta")).expect("folder");
+        std::fs::create_dir_all(root.join("fora")).expect("outside");
+        std::fs::write(vault.join(".oculta/segredo.md"), "segredo").expect("secret");
+        std::fs::write(vault.join("Pasta/Nota.md"), "nota").expect("note");
+        std::fs::write(root.join("fora/x.md"), "fora").expect("outside note");
+        std::os::unix::fs::symlink(".oculta", vault.join("visivel")).expect("link");
+        std::os::unix::fs::symlink(root.join("fora"), vault.join("atalho")).expect("link");
+
+        for refused in [
+            "visivel/segredo.md",
+            ".oculta/segredo.md",
+            "atalho/x.md",
+            "Pasta",
+        ] {
+            assert!(
+                confined_note_path(&vault, Path::new(refused)).is_err(),
+                "{refused} must be refused"
+            );
+        }
+        assert_eq!(
+            confined_note_path(&vault, Path::new("Pasta/Nota.md")),
+            Ok(vault.join("Pasta/Nota.md"))
+        );
+    }
+
+    #[test]
+    fn notes_named_at_launch_open_in_the_vault_that_opens() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().canonicalize().expect("real");
+        let vault = root.join("vault");
+        std::fs::create_dir_all(vault.join("Pasta")).expect("vault");
+        std::fs::write(vault.join("Nota.md"), "um").expect("note");
+        std::fs::write(vault.join("Pasta/Outra.md"), "dois").expect("note");
+        std::fs::write(root.join("fora.md"), "fora").expect("outside");
+        std::fs::write(root.join("Nota.md"), "homônima fora").expect("outside twin");
+
+        // `agentnotes open Nota.md` from inside the last vault, no `--vault`: the notes open.
+        let last = resolve_startup(
+            None,
+            Some(vault.clone()),
+            vec!["Nota.md".into(), "Pasta/../Pasta/Outra.md".into()],
+            &vault,
+        );
+        assert_eq!(
+            last,
+            Startup {
+                vault: Some(vault.clone()),
+                notes: vec![vault.join("Nota.md"), vault.join("Pasta/Outra.md")],
+                problems: Vec::new(),
+            }
+        );
+
+        // A relative path is the shell's, from the launch folder: `Nota.md` from `root` is
+        // `root/Nota.md`, outside the vault, and is reported, not swapped for the vault's own.
+        let explicit = resolve_startup(
+            Some(vault.clone()),
+            Some(root.clone()),
+            vec![
+                root.join("fora.md"),
+                "Nota.md".into(),
+                "vault/Nota.md".into(),
+                "vault/Falta.md".into(),
+            ],
+            &root,
+        );
+        assert_eq!(explicit.vault, Some(vault.clone()));
+        assert_eq!(explicit.notes, vec![vault.join("Nota.md")]);
+        assert_eq!(explicit.problems.len(), 3, "{:?}", explicit.problems);
+
+        // No vault to open the note in: said, not dropped.
+        let none = resolve_startup(None, None, vec!["Nota.md".into()], &root);
+        assert_eq!(none.vault, None);
+        assert!(none.notes.is_empty());
+        assert_eq!(none.problems.len(), 1);
+        assert!(resolve_startup(None, None, Vec::new(), &root).problems.is_empty());
     }
 
     #[test]
