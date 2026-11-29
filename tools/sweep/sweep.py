@@ -286,6 +286,8 @@ class App:
     def docs(self) -> list[str]:
         """Open document paths; `tessera-cli list` marks unsaved ones with a trailing `*`."""
         r = self.cli("list")
+        if r.returncode != 0:  # a failed or timed-out listing is not an empty one
+            raise DriverError(f"tessera-cli list failed (code {r.returncode}): {r.stderr.strip()[:200]}")
         return [l.rstrip().rstrip("*") for l in r.stdout.splitlines() if l.strip()]
 
     def text(self, path: Path) -> str | None:
@@ -1095,7 +1097,10 @@ class Sweep:
             if app.alive():
                 shot = app.shot(self.shots / "rt-exit-fail.png")
                 return "fail", f"File › Exit with only a clean document: still running after 15 s ({msg}) shot={shot}"
-            return "pass", f"File › Exit with only a clean document: process exited with code {app.proc.returncode}"
+            code = app.proc.returncode  # negative: killed by that signal
+            if not ok or code != 0:
+                return "fail", f"File › Exit with only a clean document: menu ok={ok} ({msg}), exit code {code}"
+            return "pass", f"File › Exit with only a clean document: process exited with code {code}"
         return self._rt("File › Exit on a clean throwaway document", run)
 
 
@@ -1105,7 +1110,10 @@ class Sweep:
 
 def charset_fixture(codec: str) -> bytes:
     """ASCII around high bytes that `codec` decodes strictly; never valid UTF-8."""
-    multi = codec in ("big5", "gb2312", "shift_jis", "cp949", "euc_kr")
+    try:  # a double-byte codec (Big5, GBK, Korean) reads B0 A1 as one character, whatever its alias
+        multi = len(b"\xb0\xa1".decode(codec)) == 1
+    except UnicodeDecodeError:
+        multi = False
     if multi:
         for cand in (b"x\xb0\xa1y\xc4\xe3z\n", b"x\xb1\xa1y\n"):
             try:
@@ -1123,6 +1131,8 @@ def charset_fixture(codec: str) -> bytes:
             picks.append(b)
         if len(picks) == 4:
             break
+    if not picks:  # an ASCII fixture would equal the buffer whether or not the command reinterprets it
+        raise HarnessGap(f"no non-ASCII fixture for codec {codec}")
     body = b"x"
     for b in picks:
         body += bytes([b]) + b"y"
@@ -1279,7 +1289,14 @@ def main() -> int:
         print(f"no Tessera binary in {args.app}", file=sys.stderr)
         return 2
     run_dir = args.root / args.run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
+    out_json = args.root / "results" / f"{args.run_id}.json"
+    out_md = args.root / "results" / f"{args.run_id}.md"
+    taken = [p for p in (run_dir, out_json, out_md) if p.exists()]
+    if taken:
+        print(f"run id {args.run_id!r} already used under {args.root}: {', '.join(map(str, taken))}; "
+              "pick another --run-id", file=sys.stderr)
+        return 2
+    run_dir.mkdir(parents=True)
     log_path = run_dir / "sweep.log"
 
     def log(msg: str) -> None:
@@ -1294,8 +1311,6 @@ def main() -> int:
     meta = {"run_id": args.run_id, "app": str(args.app), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
             "clipboard": "overwritten by the sweep (sentinels and fixture values)"}
     results: list[dict] = []
-    out_json = args.root / "results" / f"{args.run_id}.json"
-    out_md = args.root / "results" / f"{args.run_id}.md"
     try:
         app.start("initial")
         if not args.roundtrips_only:
