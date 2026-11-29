@@ -952,3 +952,28 @@ fn vault_scope_count_matches_the_snapshot() {
         ScopeCount { notes, excluded: 2 }
     );
 }
+
+#[test]
+fn an_exclusion_covers_every_spelling_the_volume_resolves_to_its_entry() {
+    let fixture = Fixture::new(&[("Trabalho/Chaves.md", "segredo"), ("Outra.md", "ok")]);
+    let alias = "TRABALHO/chaves.md";
+    // A case-insensitive volume (the macOS default) opens the same file by either spelling.
+    let same_entry = fs::metadata(fixture.vault().join(alias)).is_ok();
+    let exclude = ExcludeSet::new([rel(alias)]);
+
+    let (snapshot, report) = scoped(&fixture, &Scope::Vault, &exclude);
+    let counted = ok(count(fixture.vault(), &Scope::Vault, &exclude));
+    if same_entry {
+        assert_eq!(snapshot, vec!["Outra.md"]);
+        assert_eq!(report.excluded, vec![rel("Trabalho/Chaves.md")]);
+        assert_eq!(counted, ScopeCount { notes: 1, excluded: 1 });
+        let folder = ExcludeSet::new([rel("trabalho")]);
+        assert_eq!(
+            ok(count(fixture.vault(), &Scope::Vault, &folder)),
+            ScopeCount { notes: 1, excluded: 1 }
+        );
+    } else {
+        assert_eq!(snapshot, vec!["Outra.md", "Trabalho/Chaves.md"]);
+        assert_eq!(counted, ScopeCount { notes: 2, excluded: 0 });
+    }
+}

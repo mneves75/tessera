@@ -1,10 +1,15 @@
 //! Relative paths a run may name, and the set of paths a snapshot leaves out.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
+
+use crate::{Error, io_error};
 
 /// The vault folder deleted notes move into. Nothing under it enters a snapshot or is written.
 pub(crate) const TRASH: &str = "Trash";
@@ -138,8 +143,48 @@ impl ExcludeSet {
         ExcludeSet(paths.into_iter().collect())
     }
 
+    /// Whether `path` is an excluded path, or lies under one, as spelled.
     pub fn contains(&self, path: &RelPath) -> bool {
         self.0.iter().any(|excluded| path.is_within(excluded))
+    }
+
+    /// The entries the excluded paths name under `root`, by device and inode. A volume that
+    /// ignores case or Unicode normalization opens one entry under several spellings, and a walk
+    /// reports the entry's own: matching by entry keeps "trabalho/a.md" excluding
+    /// "Trabalho/a.md" there. A path naming nothing adds nothing.
+    pub(crate) fn entries_in(&self, root: &Path) -> Result<HashSet<NodeId>, Error> {
+        let mut entries = HashSet::new();
+        for excluded in &self.0 {
+            let path = root.join(excluded.as_str());
+            match path.symlink_metadata() {
+                Ok(found) => {
+                    entries.insert(NodeId::of(&found));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(io_error(&path)(error)),
+            }
+        }
+        Ok(entries)
+    }
+}
+
+/// A file system entry's device and inode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct NodeId {
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+}
+
+impl NodeId {
+    pub(crate) fn of(found: &std::fs::Metadata) -> NodeId {
+        NodeId {
+            device: found.dev(),
+            inode: found.ino(),
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! Making a run's snapshot: a filtered clone of the vault (Agents Notes), or the text of open
 //! documents (Tessera), plus the baseline copy and hashes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::exclude::{TRASH, is_disallowed};
+use crate::exclude::{NodeId, TRASH, is_disallowed};
 use crate::{Error, ExcludeSet, RelPath, RunWorkspace, hash, io_error};
 
 /// How a scope splits the vault's files.
@@ -21,8 +21,42 @@ struct Plan {
     skipped: Vec<PathBuf>,
 }
 
+/// An exclusion as one walk sees it: a file is excluded when it, or a folder it lies in, is
+/// spelled as an excluded path or is the entry an excluded path names on disk.
+struct Excluded<'a> {
+    set: &'a ExcludeSet,
+    entries: HashSet<NodeId>,
+    nodes: &'a HashMap<String, NodeId>,
+}
+
+impl Excluded<'_> {
+    fn contains(&self, path: &RelPath) -> bool {
+        if self.set.contains(path) {
+            return true;
+        }
+        if self.entries.is_empty() {
+            return false;
+        }
+        let path = path.as_str();
+        path.match_indices('/')
+            .map(|(at, _)| &path[..at])
+            .chain([path])
+            .any(|prefix| {
+                self.nodes
+                    .get(prefix)
+                    .is_some_and(|node| self.entries.contains(node))
+            })
+    }
+}
+
 fn plan(vault: &Path, scope: &Scope, exclude: &ExcludeSet) -> Result<Plan, Error> {
     let found = walk(vault)?;
+    let exclude = Excluded {
+        set: exclude,
+        entries: exclude.entries_in(vault)?,
+        nodes: &found.nodes,
+    };
+    let exclude = &exclude;
     let orphans = orphaned_attachments(vault, &found.files, exclude)?;
     let carried = scoped_attachments(vault, &found.files, scope, exclude)?;
     let mut plan = Plan {
@@ -125,6 +159,8 @@ pub(crate) enum CopyMethod {
 pub(crate) struct Walk {
     pub(crate) files: Vec<RelPath>,
     pub(crate) invalid: Vec<PathBuf>,
+    /// Every folder and file walked, by relative path.
+    pub(crate) nodes: HashMap<String, NodeId>,
 }
 
 pub(crate) fn walk(root: &Path) -> Result<Walk, Error> {
@@ -157,8 +193,12 @@ fn walk_into(root: &Path, prefix: &str, found: &mut Walk) -> Result<(), Error> {
         } else {
             format!("{prefix}/{name}")
         };
-        // `DirEntry::file_type` does not follow a link.
+        // `DirEntry::file_type` and `DirEntry::metadata` do not follow a link.
         let kind = entry.file_type().map_err(io_error(&path))?;
+        if kind.is_dir() || kind.is_file() {
+            let node = NodeId::of(&entry.metadata().map_err(io_error(&path))?);
+            found.nodes.insert(relative.clone(), node);
+        }
         if kind.is_dir() {
             walk_into(root, &relative, found)?;
         } else if kind.is_file() {
@@ -240,7 +280,7 @@ fn scoped_attachments(
     vault: &Path,
     files: &[RelPath],
     scope: &Scope,
-    exclude: &ExcludeSet,
+    exclude: &Excluded<'_>,
 ) -> Result<BTreeSet<RelPath>, Error> {
     if *scope == Scope::Vault {
         return Ok(BTreeSet::new());
@@ -270,7 +310,7 @@ fn scoped_attachments(
 fn orphaned_attachments(
     vault: &Path,
     files: &[RelPath],
-    exclude: &ExcludeSet,
+    exclude: &Excluded<'_>,
 ) -> Result<BTreeSet<RelPath>, Error> {
     let candidates: Vec<&RelPath> = files
         .iter()
