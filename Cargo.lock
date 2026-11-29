@@ -358,6 +358,7 @@ dependencies = [
  "notes_core",
  "paths",
  "project",
+ "pulldown-cmark",
  "release_channel",
  "reqwest_client",
  "resvg",
@@ -10974,7 +10975,14 @@ version = "0.5.0"
 dependencies = [
  "editor",
  "gpui",
+ "language",
+ "npp_core",
+ "safe_save",
  "settings",
+ "tempfile",
+ "theme",
+ "ui",
+ "workspace",
 ]
 
 [[package]]
