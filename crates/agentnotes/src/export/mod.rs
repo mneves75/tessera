@@ -297,6 +297,43 @@ mod tests {
         assert!(!vault.join(".oculta/Nota.html").exists());
     }
 
+    /// A save the system could not confirm on disk is still the export, in place: a retry would
+    /// make a numbered copy of it.
+    #[cfg(unix)]
+    #[test]
+    fn an_implicit_export_not_confirmed_on_disk_is_still_written() {
+        use safe_save::fault::{self, Point};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().canonicalize().expect("real path");
+        let wanted = vault.join("Nota.html");
+
+        fault::fail_next(Point::FolderSync, libc::EIO);
+        let written = save_new_export(&vault, &wanted, b"<html>um</html>").expect("written");
+
+        assert_eq!(written, wanted);
+        assert_eq!(std::fs::read(&wanted).expect("export"), b"<html>um</html>");
+    }
+
+    /// On a volume without an exclusive rename, the name checked free could be taken before the
+    /// export lands on it: the export is refused rather than replace what took it.
+    #[cfg(unix)]
+    #[test]
+    fn an_implicit_export_is_refused_where_it_cannot_be_created_exclusively() {
+        use safe_save::fault::{self, Point};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().canonicalize().expect("real path");
+        let wanted = vault.join("Nota.html");
+
+        fault::fail_next(Point::Publish, libc::ENOTSUP);
+        let result = save_new_export(&vault, &wanted, b"<html>um</html>");
+
+        assert!(
+            matches!(&result, Err(message) if message.contains("volume")),
+            "{result:?}"
+        );
+        assert!(!wanted.exists(), "nothing was written");
+    }
+
     #[test]
     fn a_note_taller_than_the_png_limit_is_refused_not_cut() {
         let md: String = (1..=400)

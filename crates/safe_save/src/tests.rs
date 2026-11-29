@@ -2216,6 +2216,43 @@ fn a_folder_sync_that_fails_after_publication_is_not_durable_not_a_failed_write(
     }
 }
 
+/// A folder its file system cannot sync (EINVAL at `FolderSyncing`) still leaves the staging
+/// directory's sync to do: the rename changed both, and one that cannot be synced says nothing
+/// of the other. Its failure is `NotDurable`, as the folder's would be.
+#[test]
+fn a_folder_that_cannot_be_synced_still_has_its_staging_directory_synced() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let binding = load(&document);
+    let mut steps = Vec::new();
+
+    let result = save_hooked(&document, "new\n", &binding, &mut |step| {
+        steps.push(step);
+        if step == Step::FolderSyncing {
+            Err(libc::EINVAL)
+        } else {
+            Ok(())
+        }
+    });
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(steps.contains(&Step::StagingSyncing), "{steps:?}");
+    for first in [libc::EINVAL, 0] {
+        let document = write(directory.path(), "doc.txt", "old\n");
+        let binding = load(&document);
+        let result = save_hooked(&document, "new\n", &binding, &mut |step| match step {
+            Step::FolderSyncing if first != 0 => Err(first),
+            Step::StagingSyncing => Err(libc::EIO),
+            _ => Ok(()),
+        });
+        assert!(
+            matches!(&result, Err(SaveError::NotDurable { path, .. }) if *path == document),
+            "{first}: {result:?}"
+        );
+        assert_eq!(read(&document), "new\n");
+    }
+}
+
 // MARK: - ENC-SAVE-1 / ENC-EX-3: the atomic save (EncodingTests)
 
 /// ENC-SAVE-1 step 4: the original's permission bits, group, extended attributes and, on macOS,

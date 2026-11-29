@@ -9,6 +9,8 @@
 //! The writer receives the final bytes; encoding conversion happens before it.
 
 #[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod fault;
 pub mod settings;
 #[cfg(all(test, target_os = "macos"))]
 mod settings_checker;
@@ -324,6 +326,9 @@ pub(crate) enum Step {
     /// The file is in place and the folder and the staging directory are about to be fsynced; an
     /// errno stands in for the first `fsync`'s.
     FolderSyncing,
+    /// The folder's sync is done and the staging directory is about to be fsynced; an errno stands
+    /// in for its `fsync`'s.
+    StagingSyncing,
     /// The file is in place; the staging directory is removed right after.
     Written,
     /// A move to the Trash is about to rename the checked entry into the Trash; an errno stands
@@ -347,6 +352,7 @@ pub(crate) struct Seams<'a> {
 
 impl Seams<'_> {
     fn at(&mut self, step: Step) -> Result<(), c_int> {
+        fault::at(step)?;
         match self.step.as_mut() {
             Some(hook) => hook(step),
             None => Ok(()),

@@ -66,6 +66,8 @@ pub(crate) enum Race {
     Copy,
     /// A vault file Desfazer puts back, after its check and before it is written.
     Undo,
+    /// A baseline file Aplicar or Desfazer rewrites, before its new bytes are written.
+    Baseline,
 }
 
 #[cfg(test)]
@@ -432,6 +434,7 @@ impl RunWorkspace {
         }
         match bytes {
             Some(bytes) => {
+                race(Race::Baseline, &target);
                 make_parent(&target)?;
                 fs::write(&target, bytes).map_err(io_error(&target))?;
                 self.manifest.baseline.insert(file.clone(), hash(bytes));
