@@ -850,10 +850,7 @@ impl AiPanel {
     /// A turn's end ends its run: the answer and, in Editar, the proposals stay; the agent, its
     /// home's lock and its temp folder go, so the next prompt to the same agent can start.
     fn finish_acp_turn(&mut self, run: Entity<AgentRun>, cx: &mut Context<Self>) {
-        let Some(session) = self
-            .acp_session
-            .take_if(|session| session.run == run)
-        else {
+        let Some(session) = self.acp_session.take_if(|session| session.run == run) else {
             return;
         };
         self.running = false;
@@ -1612,8 +1609,8 @@ mod tests {
         ]
         .map(|(name, value)| (OsString::from(name), OsString::from(value)));
         let dirs = [spec.agent_dir.clone(), spec.node_dir.clone()];
-        let command = acp_command(&home, &spec, parent, &dirs, Path::new("/bin/sh"), &[])
-            .expect("command");
+        let command =
+            acp_command(&home, &spec, parent, &dirs, Path::new("/bin/sh"), &[]).expect("command");
 
         // `env -i NAME=value… <sandbox>`: the pairs come right after `-i`.
         assert_eq!(command.args[0], "-i");
