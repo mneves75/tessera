@@ -37,7 +37,8 @@ actions!(
         FixarNota,
         ExcluirDosAgentes,
         MoverParaLixo,
-        DesfazerOperacao
+        DesfazerOperacao,
+        VerLixo
     ]
 );
 
@@ -62,6 +63,8 @@ pub struct Library {
     renaming: Option<(String, Entity<Editor>)>,
     menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     undo: Vec<Step>,
+    /// The notes in the vault's Trash, while the library shows them instead of the notes.
+    trash: Option<Vec<PathBuf>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -174,6 +177,7 @@ impl Library {
             renaming: None,
             menu: None,
             undo: Vec::new(),
+            trash: None,
             _subscriptions: subscriptions,
         };
         library.load(cx);
@@ -208,6 +212,10 @@ impl Library {
 
     /// Opens the note listed at `ix` in the window's active pane.
     pub fn open_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trash.is_some() {
+            self.restore_row(ix, window, cx);
+            return;
+        }
         let (Some(row), Some(root)) = (self.rows.get(ix), self.vault.as_ref()) else {
             return;
         };
@@ -392,6 +400,41 @@ impl Library {
                 }),
                 changed: vec![path],
                 close: true,
+                ..Done::default()
+            })
+        });
+    }
+
+    /// Shows the vault's Trash in place of the notes, or the notes again.
+    pub fn toggle_trash(&mut self, cx: &mut Context<Self>) {
+        if self.trash.take().is_none() {
+            let Some(vault) = self.vault.clone() else {
+                return;
+            };
+            match ops::trashed_notes(&vault) {
+                Ok(trashed) => self.trash = Some(trashed),
+                Err(message) => self.notice(message, cx),
+            }
+        }
+        self.update_rows(cx);
+    }
+
+    /// Whether the library shows the Trash.
+    pub fn is_showing_trash(&self) -> bool {
+        self.trash.is_some()
+    }
+
+    /// Restores the trashed note listed at `ix` to the vault's top folder, and opens it.
+    fn restore_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.trash.as_ref().and_then(|trash| trash.get(ix)).cloned() else {
+            return;
+        };
+        self.trash = None;
+        self.perform(None, window, cx, move |fs, vault| {
+            let to = ops::restore(fs, vault, &from)?;
+            Ok(Done {
+                changed: vec![to.clone()],
+                open: Some(to),
                 ..Done::default()
             })
         });
@@ -646,7 +689,7 @@ impl Library {
         }));
     }
 
-    /// Takes in what changed on disk, from Agent Notes or any other program.
+    /// Takes in what changed on disk, from Agents Notes or any other program.
     fn refresh(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         if self.loading.is_some() {
             self.stale = true;
@@ -668,6 +711,23 @@ impl Library {
     }
 
     fn update_rows(&mut self, cx: &mut Context<Self>) {
+        if let Some(trash) = &self.trash {
+            self.rows = trash
+                .iter()
+                .map(|path| Row {
+                    path: path.to_string_lossy().into_owned(),
+                    title: path
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .into(),
+                    pinned: false,
+                    excluded: false,
+                })
+                .collect();
+            cx.notify();
+            return;
+        }
         let query = self.search.read(cx).text(cx);
         self.rows = match &self.notes {
             Some(notes) => notes
@@ -718,6 +778,9 @@ impl Library {
                         .on_secondary_mouse_down(cx.listener(
                             move |this, event: &gpui::MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
+                                if this.trash.is_some() {
+                                    return;
+                                }
                                 this.deploy_menu(ix, event.position, window, cx);
                             },
                         )),
@@ -800,6 +863,7 @@ impl Render for Library {
             .on_action(cx.listener(|this, _: &DesfazerOperacao, window, cx| {
                 this.undo_last(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &VerLixo, _, cx| this.toggle_trash(cx)))
             .size_full()
             .gap_2()
             .p_2()
@@ -822,6 +886,10 @@ impl Render for Library {
             Label::new("Carregando…")
                 .color(Color::Muted)
                 .into_any_element()
+        } else if self.rows.is_empty() && self.trash.is_some() {
+            Label::new("O Lixo está vazio")
+                .color(Color::Muted)
+                .into_any_element()
         } else if self.rows.is_empty() {
             Label::new("Nenhuma nota")
                 .color(Color::Muted)
@@ -836,9 +904,18 @@ impl Render for Library {
             .flex_1()
             .into_any_element()
         };
-        panel
-            .child(Label::new(name).truncate())
+        let showing_trash = self.trash.is_some();
+        let header = h_flex()
+            .justify_between()
+            .gap_2()
+            .child(Label::new(if showing_trash { "Lixo".to_owned() } else { name }).truncate())
             .child(
+                Button::new("ver-lixo", if showing_trash { "Notas" } else { "Lixo" })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_trash(cx))),
+            );
+        panel
+            .child(header)
+            .when(!showing_trash, |panel| panel.child(
                 div()
                     .px_2()
                     .py_1()
@@ -846,7 +923,7 @@ impl Render for Library {
                     .border_color(colors.border)
                     .rounded_sm()
                     .child(self.search.clone()),
-            )
+            ))
             .child(list)
             .children(self.menu.as_ref().map(|(menu, position, _)| {
                 deferred(anchored().position(*position).child(menu.clone())).with_priority(3)

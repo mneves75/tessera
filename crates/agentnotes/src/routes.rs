@@ -1,0 +1,198 @@
+//! `agentnotes://` routes (plan U18, Appendix A): the CLI's `open`, `new` and `search` as links
+//! another app can hand the system. A link comes from outside, so every part is checked here,
+//! once, and the rest of the app trusts a [`Route`]:
+//!
+//! - `agentnotes://abrir?nota=Pasta/Nota.md` opens a note by its vault-relative path;
+//! - `agentnotes://nova?titulo=Ideia&texto=...` creates a note;
+//! - `agentnotes://buscar?q=termo` searches the library.
+//!
+//! An unknown route, an unknown or repeated parameter, or a path that leaves the vault is refused.
+
+use std::path::{Component, Path, PathBuf};
+
+/// The longest text a link may carry into a new note.
+const MAX_TEXT: usize = 64 * 1024;
+/// The longest search a link may carry.
+const MAX_QUERY: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    Abrir { nota: PathBuf },
+    Nova { titulo: String, texto: String },
+    Buscar { q: String },
+}
+
+/// Reads `link` as a route, or says in pt-BR why it is refused.
+pub fn parse(link: &str) -> Result<Route, String> {
+    let url = url::Url::parse(link).map_err(|_| "O link não é um endereço válido.".to_owned())?;
+    if url.scheme() != "agentnotes" {
+        return Err("O link não é do Agents Notes.".to_owned());
+    }
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return Err("O link tem partes que o Agents Notes não usa.".to_owned());
+    }
+    if !matches!(url.path(), "" | "/") || url.fragment().is_some() {
+        return Err("O link tem partes que o Agents Notes não usa.".to_owned());
+    }
+    let route = url.host_str().unwrap_or_default();
+    let allowed: &[&str] = match route {
+        "abrir" => &["nota"],
+        "nova" => &["titulo", "texto"],
+        "buscar" => &["q"],
+        _ => return Err(format!("O Agents Notes não conhece a rota “{route}”.")),
+    };
+    let mut params: Vec<(String, String)> = Vec::new();
+    for (key, value) in url.query_pairs() {
+        if !allowed.contains(&key.as_ref()) {
+            return Err(format!("A rota “{route}” não aceita “{key}”."));
+        }
+        if params.iter().any(|(k, _)| *k == key) {
+            return Err(format!("“{key}” aparece mais de uma vez."));
+        }
+        if value.contains('\0') {
+            return Err(format!("“{key}” tem um caractere nulo."));
+        }
+        params.push((key.into_owned(), value.into_owned()));
+    }
+    let take = |name: &str| {
+        params
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+    match route {
+        "abrir" => {
+            let nota = take("nota").ok_or("Falta “nota”.")?;
+            Ok(Route::Abrir {
+                nota: note_path(&nota)?,
+            })
+        }
+        "nova" => {
+            let titulo = take("titulo").unwrap_or_default();
+            if !titulo.trim().is_empty() {
+                crate::ops::file_name(&titulo)?;
+            }
+            let texto = take("texto").unwrap_or_default();
+            if texto.len() > MAX_TEXT {
+                return Err("O texto do link é longo demais.".to_owned());
+            }
+            Ok(Route::Nova { titulo, texto })
+        }
+        _ => {
+            let q = take("q").ok_or("Falta “q”.")?;
+            if q.trim().is_empty() || q.len() > MAX_QUERY {
+                return Err("A busca do link está vazia ou longa demais.".to_owned());
+            }
+            Ok(Route::Buscar { q })
+        }
+    }
+}
+
+/// A vault-relative Markdown path with no way out of the vault.
+fn note_path(text: &str) -> Result<PathBuf, String> {
+    let path = Path::new(text);
+    let inside = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    if text.is_empty() || !inside {
+        return Err("A nota do link tem de ser um caminho dentro do cofre.".to_owned());
+    }
+    if path.extension().is_none_or(|e| e != "md") {
+        return Err("A nota do link tem de ser um arquivo .md.".to_owned());
+    }
+    for part in path.components() {
+        let name = part.as_os_str().to_string_lossy();
+        if name.starts_with('.') {
+            return Err("A nota do link não pode estar numa pasta oculta.".to_owned());
+        }
+        notes_core::check_name(&name).map_err(|_| "Um nome no link é longo demais.".to_owned())?;
+    }
+    Ok(path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_three_routes_read_their_parameters() {
+        assert_eq!(
+            parse("agentnotes://abrir?nota=Pasta%20A/Nota%20%C3%A9.md"),
+            Ok(Route::Abrir {
+                nota: PathBuf::from("Pasta A/Nota é.md")
+            })
+        );
+        assert_eq!(
+            parse("agentnotes://nova?titulo=Ideia&texto=linha%201%0Alinha%202"),
+            Ok(Route::Nova {
+                titulo: "Ideia".into(),
+                texto: "linha 1\nlinha 2".into()
+            })
+        );
+        assert_eq!(
+            parse("agentnotes://nova"),
+            Ok(Route::Nova {
+                titulo: String::new(),
+                texto: String::new()
+            }),
+            "an empty title takes the next free “Sem título”"
+        );
+        assert_eq!(
+            parse("agentnotes://buscar?q=reuni%C3%A3o"),
+            Ok(Route::Buscar {
+                q: "reunião".into()
+            })
+        );
+        assert!(parse("agentnotes://abrir/?nota=a.md").is_ok(), "a trailing slash is fine");
+    }
+
+    #[test]
+    fn paths_that_leave_the_vault_are_refused() {
+        for nota in [
+            "../fora.md",
+            "Pasta/../../fora.md",
+            "/etc/passwd.md",
+            "%2Fetc%2Fhosts.md",
+            "./a.md",
+            ".git/config.md",
+            "Pasta/.oculta.md",
+            "nota.txt",
+            "Pasta/",
+            "",
+        ] {
+            let link = format!("agentnotes://abrir?nota={nota}");
+            assert!(parse(&link).is_err(), "{link} must be refused");
+        }
+        let long = "a".repeat(300);
+        assert!(parse(&format!("agentnotes://abrir?nota={long}.md")).is_err());
+    }
+
+    #[test]
+    fn unknown_parts_and_bad_values_are_refused() {
+        for link in [
+            "https://abrir?nota=a.md",
+            "agentnotes://apagar?nota=a.md",
+            "agentnotes://abrir?nota=a.md&nota=b.md",
+            "agentnotes://abrir?nota=a.md&extra=1",
+            "agentnotes://abrir",
+            "agentnotes://abrir/caminho?nota=a.md",
+            "agentnotes://abrir?nota=a.md#frag",
+            "agentnotes://user:pw@abrir?nota=a.md",
+            "agentnotes://abrir:80?nota=a.md",
+            "agentnotes://abrir?nota=a%00.md",
+            "agentnotes://nova?titulo=a%2Fb",
+            "agentnotes://nova?titulo=.oculto",
+            "agentnotes://buscar?q=",
+            "agentnotes://buscar?q=%20%20",
+            "não é um link",
+        ] {
+            assert!(parse(link).is_err(), "{link} must be refused");
+        }
+        let big = "x".repeat(MAX_TEXT + 1);
+        assert!(parse(&format!("agentnotes://nova?texto={big}")).is_err());
+        let fits = "x".repeat(MAX_TEXT);
+        assert!(parse(&format!("agentnotes://nova?texto={fits}")).is_ok());
+        let query = "q".repeat(MAX_QUERY + 1);
+        assert!(parse(&format!("agentnotes://buscar?q={query}")).is_err());
+    }
+}

@@ -1,0 +1,40 @@
+\frac{a}{b} + \frac{1}{2}
+\dfrac{x^2+1}{x-1} = \tfrac{3}{4}
+\frac{1}{1+\frac{1}{1+\frac{1}{x}}}
+\sqrt{2} + \sqrt[3]{x+y}
+\sqrt{\frac{a^2+b^2}{c}}
+\sum_{i=1}^{n} i = \frac{n(n+1)}{2}
+\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}
+\prod_{k=1}^{N} \left(1 - \frac{1}{k^2}\right)
+\lim_{x \to 0} \frac{\sin x}{x} = 1
+\oint_{\partial \Omega} \mathbf{F} \cdot d\mathbf{s} = \iint_\Omega \nabla \times \mathbf{F}\, dA
+\begin{pmatrix} a & b \\ c & d \end{pmatrix}
+\begin{bmatrix} 1 & 0 & 0 \\ 0 & 1 & 0 \\ 0 & 0 & 1 \end{bmatrix}
+\det \begin{vmatrix} x & y \\ z & w \end{vmatrix} = xw - yz
+f(x) = \begin{cases} x^2 & \text{if } x \ge 0 \\ -x & \text{otherwise} \end{cases}
+\begin{aligned} a &= b + c \\ d &= e + f + g \end{aligned}
+\begin{aligned} (x+1)^2 &= x^2 + 2x + 1 \\ &\le 2x^2 + 2 \end{aligned}
+\hat{x} + \bar{y} + \tilde{z} + \vec{v} + \dot{a} + \ddot{b}
+\widehat{ABC} + \overline{x+y} + \underline{z}
+\mathbb{R}^n \subset \mathbb{C}^n, \quad \mathbb{N} \subseteq \mathbb{Z}
+\mathcal{L}(\theta) = \mathcal{O}(n \log n)
+\mathfrak{g} \oplus \mathscr{H}
+\text{area} = \pi r^2 \text{ for all } r > 0
+\left( \frac{a}{b} \right) \left[ x \right] \left\{ y \right\}
+\left| \sum_{i} x_i \right| \le \left\| x \right\|_1
+\left\langle \psi \middle| \phi \right\rangle
+x_1^2 + x_{i,j}^{k+1} + a_{b_{c_d}}
+e^{x^{y^{z}}} + {}_{n}C_{k}
+\operatorname{argmax}_{\theta} \operatorname{tr}(A^\top B)
+\sin^2\theta + \cos^2\theta = 1
+\alpha \beta \gamma \delta \epsilon \varepsilon \zeta \eta \theta \vartheta \lambda \mu
+\Gamma \Delta \Theta \Lambda \Xi \Pi \Sigma \Phi \Psi \Omega
+\overbrace{1 + 2 + \cdots + n}^{n \text{ terms}}
+\underbrace{a + a + \cdots + a}_{k \text{ times}}
+{\color{red} x} + {\color{blue} y} = \textcolor{green}{z}
+\binom{n}{k} = \frac{n!}{k!(n-k)!}
+a \equiv b \pmod{m}
+\nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}
+\forall \epsilon > 0\ \exists \delta > 0 : |x - a| < \delta \Rightarrow |f(x) - f(a)| < \epsilon
+P(A \mid B) = \frac{P(B \mid A)\,P(A)}{P(B)}
+\xrightarrow[\text{under}]{\text{over}} \quad A \xleftarrow{f} B

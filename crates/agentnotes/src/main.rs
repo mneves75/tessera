@@ -1,15 +1,18 @@
-//! Agent Notes: Markdown notes on Tessera's engine, for macOS and Linux.
+//! Agents Notes: Markdown notes on Tessera's engine, for macOS and Linux.
 //!
 //! One window per vault (`docs/specs/agentnotes/plan.md`, U12): Zed's workspace over the vault's
 //! folder, the library in the left dock, notes as editor items. Every byte of a note is read and
 //! written through `safe_save` ([`fs::NotesFs`]).
 
 mod agent;
+mod ajustes;
 mod app;
 mod conflict;
 mod fs;
 mod library;
 mod ops;
+mod preview;
+mod routes;
 
 use std::{
     path::{Path, PathBuf},
@@ -73,10 +76,14 @@ fn main() -> anyhow::Result<()> {
             settings::init(cx);
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 if let Some(error) = store.set_global_settings(app::SETTINGS, cx).parse_error() {
-                    log::error!("Agent Notes default settings: {error}");
+                    log::error!("Agents Notes default settings: {error}");
                 }
             });
             theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
+            // The owner's settings, over the defaults; a bad file is logged and left as it is.
+            if let Err(error) = ajustes::Ajustes::load(&data).and_then(|a| a.apply(cx)) {
+                log::error!("{error}");
+            }
 
             let languages = Arc::new(LanguageRegistry::new(cx.background_executor().clone()));
             // Markdown's grammar for notes and their preview; language servers stay off.

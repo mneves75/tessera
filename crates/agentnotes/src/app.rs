@@ -649,6 +649,55 @@ pub(crate) mod tests {
         false
     }
 
+    /// The library shows the Trash on request, and a click on a trashed note puts it back at the
+    /// vault's top and opens it.
+    #[gpui::test]
+    async fn the_library_shows_the_trash_and_restores_a_note(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(vault.join("Trash")).expect("trash");
+        std::fs::write(vault.join("Fica.md"), "fica\n").expect("note");
+        std::fs::write(vault.join("Trash/Volta.md"), "volta\n").expect("trashed");
+        std::fs::write(vault.join("Trash/.oculta.md"), "x").expect("hidden");
+        let app_state = app_state(cx, &data);
+        let opened = cx
+            .update(|cx| open_vault(vault.clone(), Vec::new(), app_state, cx))
+            .await
+            .expect("the vault opens");
+        let workspace = opened.workspace.clone();
+        let mut cx = gpui::VisualTestContext::from_window(opened.window.into(), cx);
+        let library = workspace
+            .read_with(&cx, |w, cx| w.panel::<Library>(cx))
+            .expect("the library is docked");
+        let titles = |cx: &mut gpui::VisualTestContext| {
+            library.read_with(cx, |library, _| {
+                library.titles().into_iter().map(str::to_owned).collect::<Vec<_>>()
+            })
+        };
+        assert!(wait_until(&mut cx, |cx| library
+            .read_with(cx, |library, _| library.is_loaded())));
+        assert_eq!(titles(&mut cx), ["Fica"], "trashed notes stay out of the list");
+
+        library.update(&mut cx, |library, cx| library.toggle_trash(cx));
+        assert!(library.read_with(&cx, |library, _| library.is_showing_trash()));
+        assert_eq!(titles(&mut cx), ["Volta"], "only notes, never hidden files");
+
+        library.update_in(&mut cx, |library, window, cx| library.open_row(0, window, cx));
+        let back = vault.join("Volta.md");
+        assert!(wait_until(&mut cx, |cx| back.exists()
+            && workspace.read_with(cx, |w, cx| w
+                .active_item_as::<Editor>(cx)
+                .is_some_and(|editor| editor.read(cx).text(cx) == "volta\n"))));
+        assert!(!vault.join("Trash/Volta.md").exists());
+        assert!(!library.read_with(&cx, |library, _| library.is_showing_trash()));
+        assert!(wait_until(&mut cx, |cx| titles(cx).contains(&"Volta".to_owned())));
+
+        library.update(&mut cx, |library, cx| library.toggle_trash(cx));
+        assert!(titles(&mut cx).is_empty(), "the Trash is empty now");
+    }
+
     /// The library lists the vault's notes, the most recently changed first; the search ignores
     /// case and accents; a click opens the note; a note another program adds shows up.
     #[gpui::test]

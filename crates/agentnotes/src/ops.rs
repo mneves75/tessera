@@ -153,12 +153,50 @@ fn display_title(path: &Path) -> String {
 fn message(error: &SaveError) -> String {
     match error {
         SaveError::FileChangedOnDisk { path } | SaveError::FileModifiedOnDisk { path } => format!(
-            "“{}” mudou fora do Agent Notes; nada foi feito.",
+            "“{}” mudou fora do Agents Notes; nada foi feito.",
             display_title(path)
         ),
         SaveError::NameTaken { path } => taken(path),
         error => format!("A operação falhou: {error}"),
     }
+}
+
+/// The notes in the vault's Trash, by name, for the Lixo list.
+pub fn trashed_notes(vault: &Path) -> Result<Vec<PathBuf>, String> {
+    let folder = vault.join(TRASH);
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("O Lixo não pôde ser lido ({error}).")),
+    };
+    let mut notes = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_note = entry.file_type().is_ok_and(|kind| kind.is_file())
+            && path.extension().is_some_and(|e| e == EXTENSION)
+            && !entry.file_name().to_string_lossy().starts_with('.');
+        if is_note {
+            notes.push(path);
+        }
+    }
+    notes.sort();
+    Ok(notes)
+}
+
+/// Moves `trashed` (a note in the vault's Trash) back to the vault's top folder under its own
+/// name, refusing a taken name. The Trash keeps no record of the old folder, so a note restored
+/// after its undo is gone lands at the top; undo still puts it back where it was.
+pub fn restore(fs: &NotesFs, vault: &Path, trashed: &Path) -> Result<PathBuf, String> {
+    let folder = vault.join(TRASH);
+    if trashed.parent() != Some(folder.as_path()) {
+        return Err("Só uma nota do Lixo pode ser restaurada.".to_owned());
+    }
+    let name = trashed
+        .file_name()
+        .ok_or_else(|| "A nota do Lixo não tem nome.".to_owned())?;
+    let to = vault.join(name);
+    move_note(fs, trashed, &to)?;
+    Ok(to)
 }
 
 #[cfg(test)]
@@ -268,5 +306,36 @@ mod tests {
         assert!(rename(&fs, &note, "Outro nome").is_err());
         assert!(trash(&fs, &vault, &note).is_err());
         assert_eq!(std::fs::read_to_string(&note).expect("kept"), "de fora");
+    }
+
+    #[gpui::test]
+    fn a_trashed_note_is_listed_and_restored_to_the_top(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real");
+        let fs = fs(cx);
+        assert_eq!(trashed_notes(&vault), Ok(Vec::new()), "no Trash yet, nothing in it");
+        std::fs::create_dir(vault.join("Pasta")).expect("folder");
+        let note = vault.join("Pasta/Ida.md");
+        std::fs::write(&note, "ida").expect("note");
+        let trashed = trash(&fs, &vault, &note).expect("trash");
+        std::fs::write(vault.join(TRASH).join(".oculta.md"), "x").expect("hidden");
+        std::fs::write(vault.join(TRASH).join("solto.txt"), "x").expect("stray");
+
+        let listed = trashed_notes(&vault).expect("list");
+        assert_eq!(listed, vec![trashed.at.clone()], "only notes, never hidden or stray files");
+
+        assert!(restore(&fs, &vault, &note).is_err(), "only a note in the Trash");
+        assert!(restore(&fs, &vault, &vault.join("Trash/../Pasta/Ida.md")).is_err());
+
+        let name = trashed.at.file_name().expect("name").to_owned();
+        std::fs::write(vault.join(&name), "outra").expect("taken");
+        assert!(restore(&fs, &vault, &trashed.at).is_err(), "a taken name is refused");
+        assert_eq!(std::fs::read_to_string(vault.join(&name)).expect("kept"), "outra");
+        std::fs::remove_file(vault.join(&name)).expect("free the name");
+
+        let back = restore(&fs, &vault, &trashed.at).expect("restore");
+        assert_eq!(back, vault.join(&name));
+        assert_eq!(std::fs::read_to_string(&back).expect("restored"), "ida");
+        assert_eq!(trashed_notes(&vault), Ok(Vec::new()));
     }
 }

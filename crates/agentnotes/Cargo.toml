@@ -23,6 +23,10 @@ notes_core.workspace = true
 run_workspace.workspace = true
 serde_json.workspace = true
 safe_save.workspace = true
+rquickjs.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+url.workspace = true
 smol.workspace = true
 tessera_features.workspace = true
 uuid.workspace = true
@@ -61,6 +65,7 @@ workspace.workspace = true
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
+resvg.workspace = true
 http_client = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 notes_core = { workspace = true, features = ["test-support"] }
