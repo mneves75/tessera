@@ -10,13 +10,15 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use editor::display_map::{DisplayRow, HighlightKey};
 use editor::hover_links::{DoubleClickHook, NoUrlFinder};
 use editor::{DisplayPoint, Editor, EditorEvent, MultiBufferOffset};
-use gpui::{App, Context, EntityId, Global, HighlightStyle, PromptLevel, UnderlineStyle, Window, px};
+use gpui::{
+    App, Context, EntityId, Global, HighlightStyle, PromptLevel, UnderlineStyle, Window, px,
+};
 use npp_core::url::{self, UrlMode};
 use text::{Bias, BufferSnapshot, Point};
 
 /// The underline's layer: above the 256 keys the lexer styles own (`highlight.rs` clears only
 /// those), numbered after `URL_INDIC` (8).
-const URL_KEY: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0x1_0008);
+pub(crate) const URL_KEY: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0x1_0008);
 
 /// The rows marked past the last one shown when the editor has not been laid out yet.
 const UNLAID_ROWS: f64 = 100.;
@@ -248,7 +250,9 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
     editor.clear_highlights(URL_KEY, cx);
     let mut ranges = Vec::new();
     for (scan, min_start) in &scan_ranges {
-        let text: String = buffer.text_for_range(MultiBufferOffset(scan.start)..MultiBufferOffset(scan.end)).collect();
+        let text: String = buffer
+            .text_for_range(MultiBufferOffset(scan.start)..MultiBufferOffset(scan.end))
+            .collect();
         #[cfg(test)]
         {
             SCAN_CALLS.with(|c| c.set(c.get() + 1));
@@ -1083,7 +1087,7 @@ mod tests {
     }
 
     /// Scrolling inside the same visible lines hits the mark cache without rescanning, and a line
-    /// longer than 64 KiB scans only the viewport columns plus 2 KiB each side.
+    /// longer than 64 KiB scans only its visible part plus 2 KiB each side.
     #[gpui::test]
     async fn scroll_in_same_lines_uses_cache_and_long_line_scans_window_only(
         cx: &mut TestAppContext,
@@ -1110,33 +1114,47 @@ mod tests {
         );
         let mut opened = line_document(&long_line, "2", cx).await;
         let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
-        cx.update(|window, cx| {
-            editor.update(cx, |editor, cx| {
-                editor.set_soft_wrap_mode(language::language_settings::SoftWrap::None, cx);
-                editor.set_scroll_position(gpui::point(0.2, 0.), window, cx);
-            })
-        });
-        cx.run_until_parked();
-        super::SCANNED_BYTES.with(|b| b.set(0));
-        cx.update(|window, cx| {
-            editor.update(cx, |editor, cx| {
-                editor.set_scroll_position(gpui::point(1.0, 0.), window, cx);
-            })
-        });
-        cx.run_until_parked();
-        let bytes = super::SCANNED_BYTES.with(|b| b.get());
-        assert!(
-            bytes <= 8_192,
-            "a >64 KiB line scans only viewport columns + 2 KiB each side, scanned {bytes} bytes"
-        );
         assert_eq!(underlined(&editor, cx), ["http://start.example/"]);
-
-        cx.update(|window, cx| {
+        // Zed folds a long line into display rows of a bounded width, so the screen shows
+        // `rows` of them; the scan may cover those, the pads, and one probe character.
+        let (rows, drows) = cx.update(|_, cx| {
             editor.update(cx, |editor, cx| {
-                editor.set_scroll_position(gpui::point(99_980., 0.), window, cx);
+                let rows = editor.visible_line_count().expect("laid out");
+                (rows, editor.display_snapshot(cx).max_point().row().0 + 1)
             })
         });
-        cx.run_until_parked();
-        assert_eq!(underlined(&editor, cx), ["https://end.example/"]);
+        assert!(drows > 20, "the line spans many display rows");
+        // The two short rows after the long line are its last two display rows.
+        let long_rows = drows - 2;
+        let per_row = long_line.len().div_ceil(long_rows as usize);
+        let bound = (rows.ceil() as usize + 2) * per_row + 2 * super::LONG_LINE_PAD + 8;
+        assert!(
+            bound < long_line.len() / 2,
+            "the bound is far below the line"
+        );
+        for (top, expected) in [
+            (f64::from(long_rows / 2), &[][..]),
+            // The long line's last rows at the top of the screen, its end link on screen.
+            (f64::from(long_rows - 2), &["https://end.example/"][..]),
+        ] {
+            super::SCANNED_BYTES.with(|b| b.set(0));
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., top), window, cx);
+                })
+            });
+            cx.run_until_parked();
+            let bytes = super::SCANNED_BYTES.with(|b| b.get());
+            let scrolled =
+                cx.update(|_, cx| editor.update(cx, |editor, cx| editor.scroll_position(cx)));
+            assert!(
+                0 < bytes && bytes <= bound,
+                "a >64 KiB line scans only the visible part and 2 KiB each side: \
+                 scanned {bytes} of {} bytes, bound {bound}, at {top} of {drows} display rows \
+                 ({rows} shown), scrolled to {scrolled:?}",
+                long_line.len()
+            );
+            assert_eq!(underlined(&editor, cx), expected, "at display row {top}");
+        }
     }
 }

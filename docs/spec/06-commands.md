@@ -798,6 +798,10 @@ Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
   starts with it, no menu opens, as Scintilla's auto-hide box cancels itself
   (`AutoComplete::Select`). It never matches fuzzily. Test `the_menu_opens_on_the_first_prefix_match`.
 - It reads one directory listing and the kind of the typed path; nothing reaches the network.
+  Both run off the main thread, reading at most 4,096 entries, and the menu opens when they
+  return within 250 ms, on the same text and caret; otherwise nothing opens, so a FIFO or an
+  automounted path never holds the window (ADR 0021). Test
+  `fifo_and_large_folder_do_not_block_ui_and_cap_entries`.
 - Departures: entries are sorted without case, since APFS lists them in no order. Characters typed
   after the menu opens filter it as Zed's menu does, where Scintilla moves the selection. A listing over 2000 entries
   takes the first 2000 the system returns. The menu replaces the editor's completion provider with
@@ -919,6 +923,12 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
 - macOS prints through AppKit's `NSPrintOperation`, which GPUI does not wrap, on an off-screen
   `NSTextView` in the editor's buffer font and size, fitted to the paper's width. The panel is a
   sheet on the window. The job is titled with the file name, "Untitled" for an untitled tab.
+- The fonts come from AppKit's font manager on the main thread. The printed text, its styles and
+  their attributed string are built off it; the main thread then gives the string to the view and
+  runs the panel. The string is made from the text's UTF-16 units, so a leading U+FEFF prints as
+  the editor shows it, and the style ranges count on that string and are cut to its length.
+  Adjacent stretches that print alike are one range. Test
+  `leading_bom_styles_without_range_exception_and_merges_adjacent_paints`.
 - Departures: long lines wrap at the paper's width, where Scintilla wraps by the view's wrap
   mode; a style's background covers its characters, not the rest of their line; the line numbers
   take the widest printed number's width, not Scintilla's five digits.

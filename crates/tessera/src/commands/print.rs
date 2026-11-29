@@ -15,7 +15,7 @@ use settings::Settings as _;
 use workspace::Workspace;
 
 #[cfg(not(test))]
-use appkit::print;
+use appkit::{Faces, print};
 
 /// The `IDM_*` names this module performs that act only on the editor and its open documents
 /// (ADR 0021; `tessera-cli run` performs them).
@@ -34,6 +34,9 @@ pub(crate) struct Paint {
     pub italic: bool,
     pub underline: bool,
 }
+
+/// Paint ranges, in text order.
+type Paints = Vec<(Range<usize>, Paint)>;
 
 /// One print job.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,12 +96,17 @@ pub(crate) fn run(
     let Some(input) = capture_input(name, workspace, cx) else {
         return super::done();
     };
-    let task = cx
-        .background_executor()
-        .spawn(async move { build_job(input) });
+    // FILE-PRINT-1: the fonts come from AppKit's font manager on the main thread; the job and
+    // its attributed string are built off it, and only the print panel runs back on it.
+    let faces = Faces::for_input(&input);
+    let task = cx.background_executor().spawn(async move {
+        let job = build_job(input);
+        let styled = faces.style(&job);
+        (job, styled)
+    });
     cx.spawn_in(window, async move |_, cx| {
-        let job = task.await;
-        let _ = cx.update(|window, _| print(Some(window), job));
+        let (job, styled) = task.await;
+        let _ = cx.update(|window, _| print(Some(window), job, styled));
         Ok(())
     })
 }
@@ -108,7 +116,10 @@ pub(crate) fn run(
 /// Notepad++'s `filePrint(false)` does before the File > Exit it posts next.
 pub(crate) fn print_now_and_wait(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     if let Some(input) = capture_input("IDM_FILE_PRINTNOW", workspace, cx) {
-        print(None, build_job(input));
+        let faces = Faces::for_input(&input);
+        let job = build_job(input);
+        let styled = faces.style(&job);
+        print(None, job, styled);
     }
 }
 
@@ -154,8 +165,8 @@ fn capture_input(
         let (defaults, dark) = crate::highlight::current(cx);
         let default_colours = crate::highlight::default_colours(cx);
         let large = crate::documents::global(cx).is_some_and(|documents| documents.is_large(id));
-        let lang = crate::highlight::document_language(id, cx)
-            .unwrap_or((LangType::Text, String::new()));
+        let lang =
+            crate::highlight::document_language(id, cx).unwrap_or((LangType::Text, String::new()));
         Some(PrintInput {
             title,
             document: buffer.text(),
@@ -314,10 +325,7 @@ fn paints(printed: &Printed, input: &PrintInput) -> (Vec<(Range<usize>, Paint)>,
 
 /// `paints`, `printed.breaks`, and `printed.text` as UTF-16 code units matching AppKit's
 /// `initWithCharacters:length:`.
-fn in_utf16(
-    printed: &Printed,
-    paints: Vec<(Range<usize>, Paint)>,
-) -> (Vec<(Range<usize>, Paint)>, Vec<usize>, Vec<u16>) {
+fn in_utf16(printed: &Printed, paints: Paints) -> (Paints, Vec<usize>, Vec<u16>) {
     let mut offsets: Vec<usize> = paints
         .iter()
         .flat_map(|(range, _)| [range.start, range.end])
@@ -379,13 +387,32 @@ fn header_and_footer(
     (header.each_ref().map(expand), footer.each_ref().map(expand))
 }
 
+/// The tests print no page: they take the job, and test AppKit's half on its own.
 #[cfg(test)]
-fn print(_: Option<&Window>, job: Job) {
+struct Faces;
+
+#[cfg(test)]
+struct Styled;
+
+#[cfg(test)]
+impl Faces {
+    fn for_input(_: &PrintInput) -> Self {
+        Self
+    }
+
+    fn style(&self, _: &Job) -> Styled {
+        Styled
+    }
+}
+
+#[cfg(test)]
+fn print(_: Option<&Window>, job: Job, _: Styled) {
     PRINTED.with(|printed| printed.borrow_mut().push(job));
 }
 
 #[cfg_attr(test, allow(dead_code))]
 mod appkit {
+    use std::collections::HashMap;
     use std::ffi::c_void;
 
     use gpui::Window;
@@ -394,7 +421,7 @@ mod appkit {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
 
-    use super::Job;
+    use super::{Job, Paint, PrintInput};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -652,7 +679,7 @@ mod appkit {
     /// An NSDictionary of `pairs`.
     ///
     /// # Safety
-    /// Keys and values are live objects; call on the main thread.
+    /// Keys and values are live objects that no other thread mutates.
     unsafe fn dictionary(pairs: &[(&AnyObject, &AnyObject)]) -> Option<Retained<AnyObject>> {
         let keys: Vec<*const AnyObject> = pairs.iter().map(|(key, _)| *key as *const _).collect();
         let values: Vec<*const AnyObject> =
@@ -706,10 +733,10 @@ mod appkit {
         }
     }
 
-    /// An NSColor of `[r, g, b]` in sRGB.
+    /// An NSColor of `[r, g, b]` in sRGB, an immutable object.
     ///
     /// # Safety
-    /// Call on the main thread.
+    /// AppKit is loaded.
     unsafe fn colour([r, g, b]: [u8; 3]) -> Option<Retained<AnyObject>> {
         let channel = |c: u8| f64::from(c) / 255.0;
         // SAFETY: as the function's contract says.
@@ -778,7 +805,162 @@ mod appkit {
         }
     }
 
-    pub(super) fn print(window: Option<&Window>, job: Job) {
+    /// A font a job may print in, and its regular, bold, italic and bold italic faces (index
+    /// `bold | italic << 1`).
+    struct Face {
+        name: String,
+        base: Retained<AnyObject>,
+        variants: [Option<Retained<AnyObject>>; 4],
+    }
+
+    /// The faces of the fonts a job may print in, made by AppKit's font manager on the main
+    /// thread, which [`super::build_job`] chooses between off it.
+    pub(super) struct Faces(Vec<Face>);
+
+    // SAFETY: NSFont objects are immutable and Retained's retain and release are atomic; once
+    // made, the faces are only read, by one thread at a time.
+    unsafe impl Send for Faces {}
+
+    /// A job's text with its styles, an `NSMutableAttributedString` that no thread but its
+    /// holder's touches.
+    pub(super) struct Styled(Option<Retained<AnyObject>>);
+
+    // SAFETY: the string is built on one thread and handed whole to another; neither keeps a
+    // reference.
+    unsafe impl Send for Styled {}
+
+    impl Faces {
+        /// Call on the main thread: `NSFontManager` is not thread-safe.
+        pub(super) fn for_input(input: &PrintInput) -> Self {
+            let mut names = vec![input.font_regular.as_str()];
+            if input.font_plain_bold != input.font_regular {
+                names.push(&input.font_plain_bold);
+            }
+            autoreleasepool(|_| {
+                // SAFETY: on the main thread, as the method's contract says.
+                Self(
+                    names
+                        .into_iter()
+                        .filter_map(|name| unsafe { face(name, input.size, true) })
+                        .collect(),
+                )
+            })
+        }
+
+        /// The test rig's faces, made without the font manager: every variant is the base font.
+        #[cfg(test)]
+        pub(super) fn plain(name: &str, size: f64) -> Self {
+            // SAFETY: NSFont's constructors, on any thread.
+            autoreleasepool(|_| Self(unsafe { face(name, size, false) }.into_iter().collect()))
+        }
+
+        /// `job`'s attributed string, off the main thread.
+        pub(super) fn style(&self, job: &Job) -> Styled {
+            let face = self.0.iter().find(|face| face.name == job.font);
+            // SAFETY: the faces are live and only read; the string is new.
+            Styled(autoreleasepool(|_| unsafe { styled_text(job, face) }))
+        }
+    }
+
+    /// The font named `name` at `size`, the user's fixed-pitch font when there is none, and its
+    /// variants through the font manager when `traits`, else the font itself.
+    ///
+    /// # Safety
+    /// With `traits`, call on the main thread.
+    unsafe fn face(name: &str, size: f64, traits: bool) -> Option<Face> {
+        // SAFETY: AppKit calls with the argument types their selectors declare.
+        unsafe {
+            let named: Option<Retained<AnyObject>> = match ns_string(name) {
+                Some(name) => msg_send![class!(NSFont), fontWithName: &*name, size: size],
+                None => None,
+            };
+            let base: Option<Retained<AnyObject>> = match named {
+                Some(font) => Some(font),
+                None => msg_send![class!(NSFont), userFixedPitchFontOfSize: size],
+            };
+            let base = base?;
+            let variants = if traits {
+                let actual: Retained<AnyObject> = msg_send![&*base, fontName];
+                let utf8: *const std::ffi::c_char = msg_send![&*actual, UTF8String];
+                let actual = std::ffi::CStr::from_ptr(utf8).to_string_lossy();
+                [0u8, 1, 2, 3].map(|bits| styled_font(&actual, size, bits & 1 != 0, bits & 2 != 0))
+            } else {
+                [0u8; 4].map(|_| Some(base.clone()))
+            };
+            Some(Face {
+                name: name.to_owned(),
+                base,
+                variants,
+            })
+        }
+    }
+
+    /// `job.utf16` in black and `face`, then each paint's colours, face and underline over its
+    /// range, clamped to the string's own length (FILE-PRINT-1). Without a face the text is
+    /// only black.
+    ///
+    /// # Safety
+    /// `face`'s objects are live and no other thread mutates them.
+    unsafe fn styled_text(job: &Job, face: Option<&Face>) -> Option<Retained<AnyObject>> {
+        // SAFETY: Foundation and AppKit calls with the argument types their selectors declare,
+        // on objects this function made or `face` holds.
+        unsafe {
+            let text = ns_string_utf16(&job.utf16)?;
+            let black: Option<Retained<AnyObject>> = msg_send![class!(NSColor), blackColor];
+            let black = black?;
+            let mut base = vec![(NSForegroundColorAttributeName, &*black)];
+            if let Some(face) = face {
+                base.push((NSFontAttributeName, &*face.base));
+            }
+            let base = dictionary(&base)?;
+            let string: Allocated<AnyObject> = msg_send![class!(NSMutableAttributedString), alloc];
+            let string: Option<Retained<AnyObject>> =
+                msg_send![string, initWithString: &*text, attributes: &*base];
+            let string = string?;
+            let Some(face) = face else {
+                return Some(string);
+            };
+            let len: usize = msg_send![&*string, length];
+            let single: Retained<AnyObject> =
+                msg_send![class!(NSNumber), numberWithInteger: 1isize];
+            let mut colours: HashMap<[u8; 3], Option<Retained<AnyObject>>> = HashMap::new();
+            let mut attributes: HashMap<Paint, Option<Retained<AnyObject>>> = HashMap::new();
+            let _: () = msg_send![&*string, beginEditing];
+            for (range, paint) in &job.paints {
+                let (start, end) = (range.start.min(len), range.end.min(len));
+                if start >= end {
+                    continue;
+                }
+                let made = attributes.entry(*paint).or_insert_with(|| {
+                    let variant = usize::from(paint.bold) | usize::from(paint.italic) << 1;
+                    let face = face.variants[variant].as_ref()?;
+                    let mut colour_of =
+                        |rgb: [u8; 3]| colours.entry(rgb).or_insert_with(|| colour(rgb)).clone();
+                    let (fore, back) = (colour_of(paint.fore)?, colour_of(paint.back)?);
+                    let mut pairs = vec![
+                        (NSForegroundColorAttributeName, &*fore),
+                        (NSBackgroundColorAttributeName, &*back),
+                        (NSFontAttributeName, &**face),
+                    ];
+                    if paint.underline {
+                        pairs.push((NSUnderlineStyleAttributeName, &*single));
+                    }
+                    dictionary(&pairs)
+                });
+                if let Some(made) = made {
+                    let range = TextRange {
+                        location: start,
+                        length: end - start,
+                    };
+                    let _: () = msg_send![&*string, addAttributes: &**made, range: range];
+                }
+            }
+            let _: () = msg_send![&*string, endEditing];
+            Some(string)
+        }
+    }
+
+    pub(super) fn print(window: Option<&Window>, job: Job, styled: Styled) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let handle = window.map(HasWindowHandle::window_handle);
         let ns_view = match handle.and_then(Result::ok).map(|handle| handle.as_raw()) {
@@ -790,20 +972,12 @@ mod appkit {
             // declare; `ns_view` is GPUI's live view for `window`, or null. The print operation retains the
             // text view until it finishes.
             unsafe {
-                let Some(text) = ns_string_utf16(&job.utf16) else {
+                let Some(styled) = styled.0 else {
                     return;
                 };
-                let text_len: usize = msg_send![&*text, length];
+                let text_len: usize = msg_send![&*styled, length];
                 let Some(title) = ns_string(&job.title) else {
                     return;
-                };
-                let font: Option<Retained<AnyObject>> = match ns_string(&job.font) {
-                    Some(name) => msg_send![class!(NSFont), fontWithName: &*name, size: job.size],
-                    None => None,
-                };
-                let font: Option<Retained<AnyObject>> = match font {
-                    Some(font) => Some(font),
-                    None => msg_send![class!(NSFont), userFixedPitchFontOfSize: job.size],
                 };
                 let shared: Option<Retained<AnyObject>> =
                     msg_send![class!(NSPrintInfo), sharedPrintInfo];
@@ -902,89 +1076,10 @@ mod appkit {
                     length: std::mem::size_of_val(clamped_breaks.as_slice())
                 ];
                 associate(&BREAKS, breaks);
-                let _: () = msg_send![&*view, setString: &*text];
-                if let Some(font) = &font {
-                    let _: () = msg_send![&*view, setFont: &**font];
-                }
-                let black: Option<Retained<AnyObject>> = msg_send![class!(NSColor), blackColor];
-                if let Some(black) = &black {
-                    let _: () = msg_send![&*view, setTextColor: &**black];
-                }
-                // `printOption`'s colours, and the styles' bold, italic and underline.
-                if let Some(base) = &font {
-                    let storage: *mut AnyObject = msg_send![&*view, textStorage];
-                    if let Some(storage) = storage.as_ref() {
-                        let storage_len: usize = msg_send![storage, length];
-                        let name: Retained<AnyObject> = msg_send![&**base, fontName];
-                        let name = {
-                            let utf8: *const std::ffi::c_char = msg_send![&*name, UTF8String];
-                            std::ffi::CStr::from_ptr(utf8)
-                                .to_string_lossy()
-                                .into_owned()
-                        };
-                        let variants: Vec<Option<Retained<AnyObject>>> = (0..4)
-                            .map(|bits| styled_font(&name, job.size, bits & 1 != 0, bits & 2 != 0))
-                            .collect();
-                        let single: Retained<AnyObject> =
-                            msg_send![class!(NSNumber), numberWithInteger: 1isize];
-                        let mut colours: std::collections::HashMap<[u8; 3], Retained<AnyObject>> =
-                            std::collections::HashMap::new();
-                        let mut cached_attrs: std::collections::HashMap<
-                            super::Paint,
-                            Retained<AnyObject>,
-                        > = std::collections::HashMap::new();
-                        let _: () = msg_send![storage, beginEditing];
-                        for (range, paint) in &job.paints {
-                            let start = range.start.min(storage_len);
-                            let end = range.end.min(storage_len);
-                            if start >= end {
-                                continue;
-                            }
-                            let range = TextRange {
-                                location: start,
-                                length: end - start,
-                            };
-                            let attributes = if let Some(attrs) = cached_attrs.get(paint) {
-                                attrs
-                            } else {
-                                let variant =
-                                    usize::from(paint.bold) | usize::from(paint.italic) << 1;
-                                let Some(Some(face)) = variants.get(variant) else {
-                                    continue;
-                                };
-                                if !colours.contains_key(&paint.fore)
-                                    && let Some(c) = colour(paint.fore)
-                                {
-                                    colours.insert(paint.fore, c);
-                                }
-                                if !colours.contains_key(&paint.back)
-                                    && let Some(c) = colour(paint.back)
-                                {
-                                    colours.insert(paint.back, c);
-                                }
-                                let (Some(fore), Some(back)) =
-                                    (colours.get(&paint.fore), colours.get(&paint.back))
-                                else {
-                                    continue;
-                                };
-                                let mut pairs = vec![
-                                    (NSForegroundColorAttributeName, &**fore),
-                                    (NSBackgroundColorAttributeName, &**back),
-                                    (NSFontAttributeName, &**face),
-                                ];
-                                if paint.underline {
-                                    pairs.push((NSUnderlineStyleAttributeName, &*single));
-                                }
-                                let Some(attrs) = dictionary(&pairs) else {
-                                    continue;
-                                };
-                                cached_attrs.entry(*paint).or_insert(attrs)
-                            };
-                            let _: () =
-                                msg_send![storage, addAttributes: &**attributes, range: range];
-                        }
-                        let _: () = msg_send![storage, endEditing];
-                    }
+                // The text and its styles, built off the main thread.
+                let storage: *mut AnyObject = msg_send![&*view, textStorage];
+                if let Some(storage) = storage.as_ref() {
+                    let _: () = msg_send![storage, setAttributedString: &*styled];
                 }
                 let _: () = msg_send![&*view, setDrawsBackground: false];
                 let _: () = msg_send![&*view, setHorizontallyResizable: false];
@@ -1025,24 +1120,27 @@ mod appkit {
         });
     }
 
+    /// The styled string's length, its first unit, and the job's paint ranges past that length.
     #[cfg(test)]
-    pub(super) fn inspect_ns_string_and_ranges(job: &Job) -> (usize, Option<u16>, usize) {
-        autoreleasepool(|_| unsafe {
-            let Some(text) = ns_string_utf16(&job.utf16) else {
-                return (0, None, job.paints.len());
-            };
-            let len: usize = msg_send![&*text, length];
+    pub(super) fn inspect(styled: &Styled, job: &Job) -> (usize, Option<u16>, usize) {
+        let Some(string) = &styled.0 else {
+            return (0, None, job.paints.len());
+        };
+        // SAFETY: Foundation calls on a live attributed string.
+        unsafe {
+            let len: usize = msg_send![&**string, length];
+            let text: Retained<AnyObject> = msg_send![&**string, string];
             let first = (len > 0).then(|| {
-                let ch: u16 = msg_send![&*text, characterAtIndex: 0usize];
-                ch
+                let unit: u16 = msg_send![&*text, characterAtIndex: 0usize];
+                unit
             });
-            let out_of_bounds = job
+            let past = job
                 .paints
                 .iter()
-                .filter(|(range, _)| range.end.min(len) > len)
+                .filter(|(range, _)| range.end > len)
                 .count();
-            (len, first, out_of_bounds)
-        })
+            (len, first, past)
+        }
     }
 }
 
@@ -1230,9 +1328,9 @@ mod tests {
         assert!(!time.is_empty() && !time.contains("$("), "{time}");
     }
 
-    /// Leading U+FEFF prints as in the editor and every paint range stays within the styled
-    /// `NSString` length without an AppKit range exception; adjacent runs with identical `Paint`
-    /// merge before calling AppKit.
+    /// A leading U+FEFF prints as in the editor, and every range print styles is within the
+    /// string it styles, so AppKit raises no range exception; adjacent runs that print alike
+    /// reach AppKit as one.
     #[gpui::test]
     async fn leading_bom_styles_without_range_exception_and_merges_adjacent_paints(
         cx: &mut gpui::TestAppContext,
@@ -1253,23 +1351,23 @@ mod tests {
         });
         send("IDM_FILE_PRINTNOW", &workspace, cx);
         let job = PRINTED.with(|printed| printed.take()).pop().expect("a job");
-        let (ns_len, first_char, out_of_bounds) = appkit::inspect_ns_string_and_ranges(&job);
+        let styled = appkit::Faces::plain(&job.font, job.size).style(&job);
+        let (len, first, past) = appkit::inspect(&styled, &job);
+        assert_eq!(first, Some(0xFEFF), "the string keeps the leading U+FEFF");
         assert_eq!(
-            first_char,
-            Some(0xFEFF),
-            "NSString must preserve leading U+FEFF"
+            len,
+            job.utf16.len(),
+            "the paints count on the string they style"
         );
+        assert_eq!(past, 0, "every paint range is within the string");
         assert_eq!(
-            ns_len,
-            job.text.encode_utf16().count(),
-            "NSString UTF-16 length must match text"
-        );
-        assert_eq!(
-            out_of_bounds, 0,
-            "every paint range must fit within NSString length"
+            job.paints.last().map(|(range, _)| range.end),
+            Some(len),
+            "the last paint ends at the string's end"
         );
 
-        set_marked(&editor, "ˇ1+2+3+", cx);
+        // NUMBER and Default Style, both black on white and regular under `printOption` 2.
+        set_marked(&editor, "ˇ1 2 3", cx);
         cx.update(|_, cx| {
             cx.global_mut::<crate::preferences::Preferences>().change(
                 "Print",

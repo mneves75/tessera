@@ -28,7 +28,7 @@ const COLOURS: [u32; LAYERS] = [
     0xFF000064, 0x00FFFF64, 0xFF800064, 0xFFFF0064, 0x8000FF64, 0x00800064,
 ];
 
-fn colour(layer: usize) -> Hsla {
+pub(crate) fn colour(layer: usize) -> Hsla {
     gpui::rgba(COLOURS[layer]).into()
 }
 

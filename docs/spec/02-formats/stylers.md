@@ -198,7 +198,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   Split panes share the buffer's document.
 - STYLE-PAINT-2. A run is painted where an overlay, font face or size differs from Default Style's
   (style 32). An underlined Default Style also paints runs that inherit its underline. Foreground
-  and background matching Default Style's use the editor theme. Each style byte is one overlay key.
+  and background matching Default Style's use the editor theme. Each style byte is one overlay key;
+  adjacent runs whose overlay, face and size are the same are one run, under the first one's key.
 - STYLE-PAINT-3. An editor paints its visible rows and one screen above and below (display rows:
   a window's edge may fall inside a soft-wrapped line, and the range starts and ends there), styled first
   up to the window's end, as Scintilla styles what it shows (`Editor::StyleToPositionInView`,

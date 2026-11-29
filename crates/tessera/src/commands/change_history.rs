@@ -46,8 +46,7 @@ struct PaintedMargin {
     origin: Option<BufferSnapshot>,
     rows: Option<RangeInclusive<u32>>,
 }
-/// decoded (Zed builds a buffer before its text arrives, so its first version is not the text
-/// opened).
+
 /// Each document's origin is its text when an editor first shows it, once it is loaded and
 /// decoded (Zed builds a buffer before its text arrives, so its first version is not the text
 /// opened).
@@ -533,8 +532,9 @@ mod tests {
     #[gpui::test]
     async fn margin_paints_visible_rows_only_and_skips_large_files(cx: &mut TestAppContext) {
         let text: String = (0..500).map(|i| format!("l{i}\n")).collect();
-        let (window, workspace) = window_with_files(cx, &[("a.txt", &text)]).await;
-        let editor = active_editor(cx, &workspace);
+        // Large-file mode belongs to documents opened through Tessera's own load door.
+        let (window, _workspace, editor, _folder) =
+            crate::find::tests::open(text.as_bytes(), cx).await;
         edit_line(cx, window, &editor, 0);
         edit_line(cx, window, &editor, 450);
 

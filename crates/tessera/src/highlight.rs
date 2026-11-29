@@ -211,9 +211,7 @@ impl Lexed {
             return true;
         }
         let (sa, sb) = (self.view.style(a), self.view.style(b));
-        self.view.highlight(a) == self.view.highlight(b)
-            && sa.font == sb.font
-            && sa.size == sb.size
+        self.view.highlight(a) == self.view.highlight(b) && sa.font == sb.font && sa.size == sb.size
     }
 
     /// How far the document is styled.
@@ -399,11 +397,13 @@ pub(crate) fn comment_symbols(
     )
 }
 
-/// Cached mixed-font runs for a document at one buffer snapshot and default face state.
+/// A mixed-font document's whole-document runs and the style bytes they were built from: runs
+/// are a function of the style bytes alone, so the next refresh rebuilds only the bytes whose
+/// style changed.
 struct MixedCache {
     default_face_weight: FontWeight,
     default_face_italic: bool,
-    snapshot: BufferSnapshot,
+    styles: Vec<u8>,
     runs: Vec<Run>,
 }
 
@@ -1609,7 +1609,7 @@ impl Highlighter {
                         if cache.default_face_weight == default_face_weight
                             && cache.default_face_italic == default_face_italic =>
                     {
-                        mirror.lexed.update_mixed_runs(cache, &mirror.synced)?;
+                        mirror.lexed.update_mixed_runs(cache)?;
                         cache.runs.clone()
                     }
                     _ => {
@@ -1623,7 +1623,7 @@ impl Highlighter {
                         mirror.mixed = Some(MixedCache {
                             default_face_weight,
                             default_face_italic,
-                            snapshot: mirror.synced.clone(),
+                            styles: mirror.lexed.document.styles(0..len)?,
                             runs: runs.clone(),
                         });
                         runs
@@ -1652,155 +1652,65 @@ impl Highlighter {
 }
 
 impl Lexed {
-    fn kept_style_at(&self, pos: usize) -> Result<Option<u8>, lexilla::Error> {
-        let styles = self.document.styles(pos..pos + 1)?;
-        let style = styles[0];
-        let default = self.view.highlight(STYLE_DEFAULT);
-        let default_font = self.view.style(STYLE_DEFAULT);
-        let font = self.view.style(style);
-        let keeps = default.underline
-            || self.view.highlight(style) != default
-            || font.font != default_font.font
-            || font.size != default_font.size;
-        Ok(keeps.then_some(style))
-    }
-
-    fn update_mixed_runs(
-        &self,
-        cache: &mut MixedCache,
-        new_snapshot: &BufferSnapshot,
-    ) -> Result<(), lexilla::Error> {
-        let edits: Vec<_> = new_snapshot
-            .edits_since::<usize>(cache.snapshot.version())
-            .collect();
-        if edits.is_empty() {
+    /// Brings `cache` to the current styles (STYLE-PAINT-3). Runs depend only on the style
+    /// bytes, so the runs before the first changed byte and after the last one are kept (the
+    /// latter shifted), and only the bytes between are rebuilt. The result equals a fresh
+    /// whole-document [`Lexed::paint_runs`]: pieces rejoin wherever that pass would merge them.
+    fn update_mixed_runs(&self, cache: &mut MixedCache) -> Result<(), lexilla::Error> {
+        let styles = self.document.styles(0..self.text().len())?;
+        let old = std::mem::take(&mut cache.styles);
+        let prefix = old.iter().zip(&styles).take_while(|(a, b)| a == b).count();
+        if prefix == old.len() && prefix == styles.len() {
+            cache.styles = styles;
             return Ok(());
         }
-        let line_span = |snap: &BufferSnapshot, range: Range<usize>| {
-            let start_row = snap.offset_to_point(range.start).row;
-            let end_row = snap.offset_to_point(range.end).row;
-            let start = snap.point_to_offset(text::Point::new(start_row, 0));
-            let end = if end_row < snap.max_point().row {
-                snap.point_to_offset(text::Point::new(end_row + 1, 0))
-            } else {
-                snap.len()
-            };
-            start..end
-        };
-        let mut spans: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-        for edit in edits {
-            let old_span = line_span(&cache.snapshot, edit.old);
-            let new_span = line_span(new_snapshot, edit.new);
-            match spans.last_mut() {
-                Some((prev_old, prev_new))
-                    if old_span.start <= prev_old.end || new_span.start <= prev_new.end =>
-                {
-                    prev_old.end = prev_old.end.max(old_span.end);
-                    prev_new.end = prev_new.end.max(new_span.end);
-                }
-                _ => spans.push((old_span, new_span)),
-            }
-        }
-        let cached_at = |runs: &[Run], pos: usize| -> Option<u8> {
-            let idx = runs.partition_point(|run| run.range.end <= pos);
-            runs.get(idx)
-                .filter(|run| run.range.start <= pos)
-                .map(|run| run.style)
-        };
-        let boundary_matches = |old_pos: usize, new_pos: usize| -> Result<bool, lexilla::Error> {
-            let old_style = cached_at(&cache.runs, old_pos);
-            let new_style = self.kept_style_at(new_pos)?;
-            Ok(match (old_style, new_style) {
-                (None, None) => true,
-                (Some(a), Some(b)) => self.same_paint(a, b),
-                _ => false,
-            })
-        };
-        let next_row_end = |snap: &BufferSnapshot, after: usize| {
-            let row = snap.offset_to_point(after).row;
-            if row < snap.max_point().row {
-                snap.point_to_offset(text::Point::new(row + 1, 0))
-            } else {
-                snap.len()
-            }
-        };
-        let new_len = new_snapshot.len();
-        let mut merged: Vec<(Range<usize>, Range<usize>)> = Vec::with_capacity(spans.len());
-        let mut i = 0;
-        while i < spans.len() {
-            let (mut old_span, mut new_span) = spans[i].clone();
-            while new_span.end < new_len {
-                let tail_same = old_span.end > 0
-                    && new_span.end > 0
-                    && boundary_matches(old_span.end - 1, new_span.end - 1)?;
-                let next_same = boundary_matches(old_span.end, new_span.end)?;
-                if tail_same && next_same {
-                    break;
-                }
-                old_span.end = next_row_end(&cache.snapshot, old_span.end);
-                new_span.end = next_row_end(new_snapshot, new_span.end);
-                while i + 1 < spans.len()
-                    && (old_span.end >= spans[i + 1].0.start
-                        || new_span.end >= spans[i + 1].1.start)
-                {
-                    i += 1;
-                    old_span.end = old_span.end.max(spans[i].0.end);
-                    new_span.end = new_span.end.max(spans[i].1.end);
-                }
-            }
-            merged.push((old_span, new_span));
-            i += 1;
-        }
-        let mut old_runs = std::mem::take(&mut cache.runs);
-        let mut out: Vec<Run> = Vec::with_capacity(old_runs.len());
-        let push_merged = |out: &mut Vec<Run>, run: Run| {
-            if let Some(last) = out.last_mut()
-                && last.range.end == run.range.start
-                && self.same_paint(last.style, run.style)
+        let suffix = old[prefix..]
+            .iter()
+            .rev()
+            .zip(styles[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let (old_end, new_end) = (old.len() - suffix, styles.len() - suffix);
+        let shift = |at: usize| at - old_end + new_end;
+        let runs = std::mem::take(&mut cache.runs);
+        let heads = runs.partition_point(|run| run.range.start < prefix);
+        let tails = runs.partition_point(|run| run.range.end <= old_end);
+        let mut out: Vec<Run> = Vec::with_capacity(runs.len());
+        let push = |out: &mut Vec<Run>, run: Run| match out.last_mut() {
+            Some(last)
+                if last.range.end == run.range.start && self.same_paint(last.style, run.style) =>
             {
                 last.range.end = run.range.end;
-                return;
             }
-            out.push(run);
+            _ => out.push(run),
         };
-        let shift = |at: usize, delta: isize| -> usize { at.saturating_add_signed(delta) };
-        let mut idx = 0usize;
-        let mut delta = 0isize;
-        for (old_span, new_span) in merged {
-            while idx < old_runs.len() && old_runs[idx].range.end <= old_span.start {
-                let mut run = old_runs[idx].clone();
-                run.range = shift(run.range.start, delta)..shift(run.range.end, delta);
-                push_merged(&mut out, run);
-                idx += 1;
-            }
-            if idx < old_runs.len() && old_runs[idx].range.start < old_span.start {
-                let mut prefix = old_runs[idx].clone();
-                prefix.range = shift(prefix.range.start, delta)..shift(old_span.start, delta);
-                push_merged(&mut out, prefix);
-            }
-            #[cfg(test)]
-            MIXED_REBUILT_BYTES.with(|b| b.set(b.get() + new_span.len()));
+        for run in &runs[..heads] {
+            let mut head = run.clone();
+            head.range.end = head.range.end.min(prefix);
+            push(&mut out, head);
+        }
+        #[cfg(test)]
+        MIXED_REBUILT_BYTES.with(|b| b.set(b.get() + (new_end - prefix)));
+        if prefix < new_end {
             for run in self.paint_runs(
-                new_span.clone(),
+                prefix..new_end,
                 cache.default_face_weight,
                 cache.default_face_italic,
             )? {
-                push_merged(&mut out, run);
-            }
-            delta += new_span.len() as isize - old_span.len() as isize;
-            while idx < old_runs.len() && old_runs[idx].range.end <= old_span.end {
-                idx += 1;
-            }
-            if idx < old_runs.len() && old_runs[idx].range.start < old_span.end {
-                old_runs[idx].range.start = old_span.end;
+                push(&mut out, run);
             }
         }
-        for run in &old_runs[idx..] {
-            let mut run = run.clone();
-            run.range = shift(run.range.start, delta)..shift(run.range.end, delta);
-            push_merged(&mut out, run);
+        for run in &runs[tails..] {
+            let mut tail = run.clone();
+            let start = tail.range.start.max(old_end);
+            tail.range = shift(start)..shift(tail.range.end);
+            // A run cut here starts its own group, which takes its first byte's style.
+            if start != run.range.start {
+                tail.style = styles[tail.range.start];
+            }
+            push(&mut out, tail);
         }
-        cache.snapshot = new_snapshot.clone();
+        cache.styles = styles;
         cache.runs = out;
         Ok(())
     }
@@ -2969,6 +2879,13 @@ pub(crate) mod tests {
             painted(&editor, cx).contains(&(13..19, 5)),
             "return is an instruction word"
         );
+        // The number paints as the space before it does, so the two share one merged run.
+        let number_at = text.find('0').expect("the number");
+        let number_key = painted(&editor, cx)
+            .into_iter()
+            .find(|(range, _)| range.contains(&number_at))
+            .map(|(_, style)| usize::from(style))
+            .expect("an inherited underline makes the run visible");
         let keyword_style = editor.update(cx, |editor, cx| {
             assert_eq!(editor.style(cx).text.font_style, FontStyle::Italic);
             let editor_style = editor.style(cx).clone();
@@ -2994,8 +2911,8 @@ pub(crate) mod tests {
             };
             assert_eq!(face.as_deref(), Some(expected));
             let number = editor
-                .text_highlights(HighlightKey::ConsoleAnsiHighlight(4), cx)
-                .expect("an inherited underline makes the run visible")
+                .text_highlights(HighlightKey::ConsoleAnsiHighlight(number_key), cx)
+                .expect("the number's run is painted")
                 .0;
             assert_eq!(number.color, None);
             assert!(number.underline.is_some());
@@ -3590,8 +3507,8 @@ pub(crate) mod tests {
         assert_eq!(runs[0].range, 0..6);
     }
 
-    /// Mixed-font refresh after an edit rebuilds only the edited rows' runs, keeping screen
-    /// highlights and wrapping identical to a fresh whole-document pass.
+    /// STYLE-PAINT-3: after an edit the mixed-font refresh rebuilds only the bytes whose style
+    /// changed, and its runs equal a fresh whole-document pass.
     #[gpui::test]
     async fn mixed_font_edit_rebuilds_only_edited_rows(cx: &mut TestAppContext) {
         let line = "int x = 123;\n";
@@ -3615,34 +3532,90 @@ pub(crate) mod tests {
         cx.update(|cx| set_styles(defaults, cx));
         cx.run_until_parked();
 
-        MIXED_REBUILT_BYTES.with(|b| b.set(0));
-        let edit_at = line.len() * 250 + 8;
-        buffer.update(cx, |buffer, cx| {
-            buffer.edit([(edit_at..edit_at + 3, "456")], None, cx)
-        });
-        cx.run_until_parked();
-        let rebuilt = MIXED_REBUILT_BYTES.with(|b| b.get());
-        assert!(
-            rebuilt > 0 && rebuilt <= line.len() * 4,
-            "mixed-font edit must rebuild only edited rows, rebuilt {rebuilt} bytes"
-        );
+        // The cached runs, and a fresh whole-document pass over the same styles.
+        let compare = |cx: &mut TestAppContext| {
+            let id = buffer.entity_id();
+            cx.update(|cx| {
+                let highlighter = cx.global::<Highlighter>();
+                let mirror = highlighter.mirrors.get(&id).expect("mirror");
+                let cache = mirror.mixed.as_ref().expect("mixed-font cache");
+                let len = mirror.lexed.text().len();
+                assert_eq!(
+                    cache.styles,
+                    mirror.lexed.document.styles(0..len).expect("styles"),
+                    "the cache is current"
+                );
+                let fresh = mirror
+                    .lexed
+                    .paint_runs(0..len, cache.default_face_weight, cache.default_face_italic)
+                    .expect("runs");
+                let key = |runs: &[Run]| {
+                    runs.iter()
+                        .map(|run| {
+                            (
+                                run.range.clone(),
+                                run.style,
+                                run.highlight,
+                                run.bold,
+                                run.face.clone(),
+                                run.size_delta,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(key(&cache.runs), key(&fresh), "identical to a whole pass");
+            });
+        };
+        compare(cx);
+        let row = |n: usize| line.len() * n;
+        // A same-length edit that restyles a number as an identifier; a comment opener that
+        // restyles every row after it; and its removal.
+        for (range, insert) in [
+            (row(250) + 8..row(250) + 11, "abc"),
+            (row(300)..row(300), "/*"),
+            (row(300)..row(300) + 2, ""),
+        ] {
+            MIXED_REBUILT_BYTES.with(|b| b.set(0));
+            // Inserting or removing the opener restyles rows 300..500, and only those.
+            let changed_to_end = range.start == row(300);
+            buffer.update(cx, |buffer, cx| buffer.edit([(range, insert)], None, cx));
+            cx.run_until_parked();
+            let rebuilt = MIXED_REBUILT_BYTES.with(|b| b.get());
+            if changed_to_end {
+                assert!(
+                    rebuilt > line.len() * 100 && rebuilt <= line.len() * 200 + 2,
+                    "only the tail the comment restyles is rebuilt, rebuilt {rebuilt} bytes"
+                );
+            } else {
+                assert!(
+                    rebuilt > 0 && rebuilt <= line.len(),
+                    "only the restyled bytes are rebuilt, rebuilt {rebuilt} bytes"
+                );
+            }
+            compare(cx);
+        }
     }
 
-    /// Ticket 05 equivalence: in a 2,000-line mixed document, visible-row paint output for
-    /// highlight runs, link marks, smart highlight, change history, edge, and marks matches at
-    /// top, middle, and end.
+    /// Ticket 05, nothing on screen changes: with the viewport at the top, the middle and the
+    /// end of a 2,000-line C++ document, the rows on screen paint what whole-document passes
+    /// paint there. Each byte has the lexer paint of its own style (STYLE-PAINT-2); every link,
+    /// smart-highlight and Mark All occurrence of those rows is painted; the edge starts at
+    /// `edge_start` (EDIT-EDGE-1); and the edited rows carry their change-history colour.
     #[gpui::test]
-    async fn visible_row_paint_equivalence_at_top_middle_and_end_of_2000_line_doc(
-        cx: &mut TestAppContext,
-    ) {
+    async fn rows_on_screen_paint_what_whole_document_passes_paint(cx: &mut TestAppContext) {
+        use editor::ToPoint as _;
+
         let mut text = String::new();
         for i in 0..2_000 {
-            text.push_str(&format!(
-                "int val_{i:04} = {i}; // token https://example.com/{i} padding\n"
-            ));
+            text.push_str(&match i % 4 {
+                0 => format!("int val_{i} = {i}; // token https://example.com/{i} x\n"),
+                1 => format!("    return \"token {i}\" + 0x{i:x};\n"),
+                2 => format!("/* token */ for (int j = 0; j < {i}; j++) {{}}\n"),
+                _ => "\tshort\n".to_owned(),
+            });
         }
-        let (_folder, path) = file("mixed2k.cpp", &text);
-        let (window, workspace, editor) = window_with(path, cx).await;
+        let (_folder, path) = file("mixed.cpp", &text);
+        let (window, _workspace, editor) = window_with(path, cx).await;
         let buffer = buffer_of(&editor, cx);
         cx.update(|cx| {
             let preferences = cx.global_mut::<crate::preferences::Preferences>();
@@ -3651,9 +3624,7 @@ pub(crate) mod tests {
             crate::preferences::apply(cx);
         });
         cx.run_until_parked();
-
-        // Edit one line near top, middle, and end for change history, saving after top & middle.
-        for row in [5u32, 1005u32] {
+        let insert_at = |row: u32, cx: &mut TestAppContext| {
             window
                 .update(cx, |_, window, cx| {
                     editor.update(cx, |editor, cx| {
@@ -3666,154 +3637,219 @@ pub(crate) mod tests {
                 })
                 .expect("window");
             cx.run_until_parked();
-        }
+        };
+        // Two saved rows and one modified row.
+        insert_at(5, cx);
+        insert_at(1005, cx);
         buffer.update(cx, |buffer, cx| {
             let version = buffer.version();
             buffer.did_save(version, None, cx);
         });
+        insert_at(1990, cx);
+        // `token` on the first row, selected for smart highlighting and marked in style 1.
+        let column = text.find("token").expect("token") as u32;
         window
             .update(cx, |_, window, cx| {
                 editor.update(cx, |editor, cx| {
-                    let at = text::Point::new(1990, 0);
+                    let (start, end) =
+                        (text::Point::new(0, column), text::Point::new(0, column + 5));
                     editor.change_selections(Default::default(), window, cx, |s| {
-                        s.select_ranges([at..at])
-                    });
-                    editor.insert(" ", window, cx);
-                })
-            })
-            .expect("window");
-        cx.run_until_parked();
-
-        // Mark `token` on layer 0 via Find Mark All, and select `token` on line 0 for Smart Highlight.
-        let tok_start = text.find("token").expect("token");
-        let _ = (workspace, tok_start);
-        window
-            .update(cx, |_, window, cx| {
-                editor.update(cx, |editor, cx| {
-                    let at = text::Point::new(0, 22);
-                    let end = text::Point::new(0, 27);
-                    editor.change_selections(Default::default(), window, cx, |s| {
-                        s.select_ranges([at..end])
+                        s.select_ranges([start..end])
                     });
                 })
             })
             .expect("window");
         cx.run_until_parked();
+        crate::find::tests::send(
+            window,
+            crate::find::tests::command("IDM_SEARCH_MARKALLEXT1"),
+            cx,
+        );
 
-        let full_text = buffer.read_with(cx, |buffer, _| buffer.text());
-        for scroll_row in [0.0f64, 1000.0, 1980.0] {
+        let now = buffer.read_with(cx, |buffer, _| buffer.text());
+        let lines: Vec<&str> = now.split('\n').collect();
+        let line_starts: Vec<usize> = lines
+            .iter()
+            .scan(0, |at, line| {
+                let start = *at;
+                *at += line.len() + 1;
+                Some(start)
+            })
+            .collect();
+        let defaults = Defaults::shipped();
+        let mut fresh = Lexed::new(
+            LangType::Cpp,
+            now.as_bytes(),
+            &defaults.langs,
+            &defaults.light,
+            None,
+            Params::default(),
+        )
+        .expect("a lexer");
+        fresh.document.style_to(now.len()).expect("styled");
+        let paint = |style: u8| {
+            let view = fresh.view.style(style);
+            (fresh.view.highlight(style), view.font.clone(), view.size)
+        };
+        let plain = paint(STYLE_DEFAULT);
+        let keeps = |style: u8| plain.0.underline || paint(style) != plain;
+        let point = |p: text::Point| (p.row, p.column);
+        type Spans = Vec<Range<(u32, u32)>>;
+        let on = |rows: &std::ops::RangeInclusive<u32>, spans: Spans| -> Spans {
+            spans
+                .into_iter()
+                .filter(|span| rows.contains(&span.start.0))
+                .collect()
+        };
+        let occurrences = |rows: &std::ops::RangeInclusive<u32>, needle: &str| -> Spans {
+            rows.clone()
+                .flat_map(|row| {
+                    lines[row as usize]
+                        .match_indices(needle)
+                        .map(move |(at, found)| (row, at as u32)..(row, (at + found.len()) as u32))
+                })
+                .collect()
+        };
+
+        for top in [0., 1000., 1985.] {
             window
                 .update(cx, |_, window, cx| {
                     editor.update(cx, |editor, cx| {
-                        editor.set_scroll_position(gpui::point(0., scroll_row), window, cx);
+                        editor.set_scroll_position(gpui::point(0., top), window, cx);
                     })
                 })
                 .expect("window");
             cx.run_until_parked();
-
-            let (first_row, last_row, vis_range, edge_hits, smart_hits, link_hits, chg_hits) =
-                window
-                    .update(cx, |_, window, cx| {
-                        let edge_col = crate::edge::colour(cx);
-                        let smart_col = crate::smart_highlight::colour(cx);
-                        let mod_col: gpui::Hsla = gpui::rgb(0xFF8000).into();
-                        let sav_col: gpui::Hsla = gpui::rgb(0x00A000).into();
-                        editor.update(cx, |editor, cx| {
-                            let display = editor.display_snapshot(cx);
-                            let top = editor.scroll_position(cx).y.max(0.);
-                            let rows = editor.visible_line_count().unwrap_or(100.);
-                            let last_drow = display.max_point().row().0;
-                            let first_row = DisplayPoint::new(
-                                DisplayRow((top.floor() as u32).min(last_drow)),
-                                0,
-                            )
-                            .to_point(&display)
-                            .row;
-                            let last_row = DisplayPoint::new(
-                                DisplayRow(((top + rows).ceil() as u32).min(last_drow)),
-                                0,
-                            )
-                            .to_point(&display)
-                            .row;
-                            let snap = editor.buffer().read(cx).snapshot(cx);
-                            let vis_start = snap.point_to_offset(text::Point::new(first_row, 0)).0;
-                            let vis_end = snap
-                                .point_to_offset(
-                                    snap.clip_point(text::Point::new(last_row, u32::MAX), Bias::Left),
-                                )
-                                .0;
-                            let bgs = editor.all_text_background_highlights(window, cx);
-                            let edge_hits: Vec<_> = bgs
-                                .iter()
-                                .filter(|(_, c)| *c == edge_col)
-                                .map(|(r, _)| r.start.row().0)
-                                .collect();
-                            let smart_hits: Vec<_> = bgs
-                                .iter()
-                                .filter(|(_, c)| *c == smart_col)
-                                .map(|(r, _)| r.start.row().0)
-                                .collect();
-                            let link_hits: Vec<String> = editor
-                                .text_highlights(HighlightKey::ConsoleAnsiHighlight(0x1_0008), cx)
-                                .map(|(_, ranges)| {
-                                    ranges
-                                        .iter()
-                                        .map(|r| snap.text_for_range(r.clone()).collect())
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let all = snap.anchor_before(MultiBufferOffset(vis_start))
-                                ..snap.anchor_after(MultiBufferOffset(vis_end));
-                            let chg_hits: Vec<(u32, bool)> = editor
-                                .gutter_highlights_in_range(all, &display, cx)
-                                .into_iter()
-                                .filter_map(|(r, c)| {
-                                    if c == mod_col {
-                                        Some((r.start.row().0, true))
-                                    } else if c == sav_col {
-                                        Some((r.start.row().0, false))
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect();
-                            (first_row, last_row, vis_start..vis_end, edge_hits, smart_hits, link_hits, chg_hits)
-                        })
+            let (rows, tab, backgrounds, links, margin) = window
+                .update(cx, |_, window, cx| {
+                    let tab = buffer.read(cx).snapshot().settings_at(0, cx).tab_size.get();
+                    let colours = [
+                        crate::smart_highlight::colour(cx),
+                        crate::marks::colour(1),
+                        crate::edge::colour(cx),
+                    ];
+                    // "Change History modified" and "saved" (stylers.model.xml:1994-1997).
+                    let margin_colours: [gpui::Hsla; 2] =
+                        [gpui::rgb(0xFF8000).into(), gpui::rgb(0x00A000).into()];
+                    editor.update(cx, |editor, cx| {
+                        let display = editor.display_snapshot(cx);
+                        let scroll = editor.scroll_position(cx).y.max(0.);
+                        let shown = editor.visible_line_count().expect("laid out");
+                        let last = display.max_point().row().0;
+                        let row_of = |row: f64| {
+                            DisplayPoint::new(DisplayRow((row as u32).min(last)), 0)
+                                .to_point(&display)
+                                .row
+                        };
+                        // The rows wholly or partly on screen.
+                        let rows = row_of(scroll.floor())..=row_of((scroll + shown).ceil() - 1.);
+                        let mut backgrounds: [Spans; 3] = Default::default();
+                        for (range, colour) in editor.all_text_background_highlights(window, cx) {
+                            if let Some(i) = colours.iter().position(|c| *c == colour) {
+                                backgrounds[i].push(
+                                    point(range.start.to_point(&display))
+                                        ..point(range.end.to_point(&display)),
+                                );
+                            }
+                        }
+                        let snapshot = editor.buffer().read(cx).snapshot(cx);
+                        let links: Spans = editor
+                            .text_highlights(crate::links::URL_KEY, cx)
+                            .map(|(_, ranges)| {
+                                ranges
+                                    .iter()
+                                    .map(|range| {
+                                        point(range.start.to_point(&snapshot))
+                                            ..point(range.end.to_point(&snapshot))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let everything = snapshot.anchor_before(MultiBufferOffset(0))
+                            ..snapshot.anchor_after(snapshot.len());
+                        let mut margin: Vec<(u32, usize)> = Vec::new();
+                        for (range, colour) in
+                            editor.gutter_highlights_in_range(everything, &display, cx)
+                        {
+                            if let Some(i) = margin_colours.iter().position(|c| *c == colour) {
+                                let (start, end) = (
+                                    range.start.to_point(&display).row,
+                                    range.end.to_point(&display).row,
+                                );
+                                margin.extend((start..=end).map(|row| (row, i)));
+                            }
+                        }
+                        (rows, tab, backgrounds, links, margin)
                     })
-                    .expect("window");
+                })
+                .expect("window");
+            assert!(
+                rows.end() - rows.start() > 10,
+                "a screenful of rows at {top}"
+            );
+            let [smart, marked, edge] = backgrounds;
 
-            // 1. Highlight runs cover visible rows identically to whole-document oracle.
-            let actual_hl = painted(&editor, cx);
-            let oracle_hl = whole(LangType::Cpp, &full_text, vis_range.clone());
-            let actual_in_vis: Vec<_> = actual_hl
-                .into_iter()
-                .map(|(r, s)| (r.start.max(vis_range.start)..r.end.min(vis_range.end), s))
-                .filter(|(r, _)| r.start < r.end)
-                .collect();
-            assert_eq!(actual_in_vis, oracle_hl, "highlight mismatch at scroll {scroll_row}");
-
-            // 2. Link marks cover every URL on visible rows.
-            let expected_links: Vec<String> = (first_row..=last_row)
-                .map(|r| format!("https://example.com/{r}"))
-                .collect();
-            assert_eq!(link_hits, expected_links, "links mismatch at scroll {scroll_row}");
-
-            // 3. Smart highlight covers every visible row's `token`.
-            let expected_rows: Vec<u32> = (first_row..=last_row).collect();
-            assert_eq!(smart_hits, expected_rows, "smart highlight mismatch at scroll {scroll_row}");
-
-            // 4. Edge marks every visible row past column 12.
-            assert_eq!(edge_hits, expected_rows, "edge mismatch at scroll {scroll_row}");
-
-            // 5. Change history marks the edited/saved rows when visible.
-            for (row, is_mod) in [(5u32, false), (1005u32, false), (1990u32, true)] {
-                if (first_row..=last_row).contains(&row) {
-                    assert!(
-                        chg_hits.contains(&(row, is_mod)),
-                        "missing change history ({row}, {is_mod}) at scroll {scroll_row}: {chg_hits:?}"
-                    );
-                }
+            // The lexer's paint of each byte on screen.
+            let start = line_starts[*rows.start() as usize];
+            let end = line_starts[*rows.end() as usize] + lines[*rows.end() as usize].len();
+            let runs = painted(&editor, cx);
+            let styles = fresh.document.styles(start..end).expect("styles");
+            for (at, &style) in (start..end).zip(&styles) {
+                let shown = runs
+                    .iter()
+                    .find(|(range, _)| range.contains(&at))
+                    .map(|&(_, key)| paint(key));
+                let expected = keeps(style).then(|| paint(style));
+                assert_eq!(shown, expected, "byte {at} at {top}");
             }
+            // Links, as Notepad++ finds them on whole visible lines.
+            let expected_links: Spans = rows
+                .clone()
+                .flat_map(|row| {
+                    npp_core::url::find(
+                        lines[row as usize],
+                        npp_core::formats::config::DEFAULT_URI_SCHEMES,
+                    )
+                    .into_iter()
+                    .map(move |range| (row, range.start as u32)..(row, range.end as u32))
+                })
+                .collect();
+            assert!(!expected_links.is_empty());
+            assert_eq!(on(&rows, links), expected_links, "links at {top}");
+            // Every occurrence of the smart-highlighted and the marked word.
+            let tokens = occurrences(&rows, "token");
+            assert_eq!(on(&rows, smart), tokens, "smart highlighting at {top}");
+            assert_eq!(on(&rows, marked), tokens, "style 1 at {top}");
+            // The edge, from its column to each line's end.
+            let expected_edge: Spans = rows
+                .clone()
+                .filter_map(|row| {
+                    let line = lines[row as usize];
+                    let at = npp_core::view_style::edge_start(line, 12, tab as usize)?;
+                    Some((row, at as u32)..(row, line.len() as u32))
+                })
+                .collect();
+            assert!(
+                expected_edge.len() < rows.clone().count(),
+                "short lines have no edge"
+            );
+            assert_eq!(on(&rows, edge), expected_edge, "edge at {top}");
+            // Change history: 0 modified, 1 saved.
+            let mut margin: Vec<(u32, usize)> = margin
+                .into_iter()
+                .filter(|(row, _)| rows.contains(row))
+                .collect();
+            margin.sort_unstable();
+            margin.dedup();
+            let expected_margin: Vec<(u32, usize)> = [(5, 1), (1005, 1), (1990, 0)]
+                .into_iter()
+                .filter(|(row, _)| rows.contains(row))
+                .collect();
+            assert!(
+                !expected_margin.is_empty(),
+                "an edited row on screen at {top}"
+            );
+            assert_eq!(margin, expected_margin, "change history at {top}");
         }
     }
 }

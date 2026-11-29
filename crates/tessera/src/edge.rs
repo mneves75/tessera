@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
-use editor::{DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow};
+use editor::{
+    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow,
+};
 use gpui::{App, Context, Entity, EntityId, Global, Hsla};
 use npp_core::search::marks::LAYERS;
 use text::{Bias, BufferSnapshot, Point};

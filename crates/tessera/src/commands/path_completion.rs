@@ -68,6 +68,20 @@ fn kind(path: &str) -> Option<Kind> {
 thread_local! {
     static TEST_LISTING_DELAY_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TEST_DIR_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_LISTINGS_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The limit the tests run under: wide, so a loaded machine does not time out a listing,
+    /// except where a test sets [`LISTING_LIMIT`] to exercise it.
+    static TEST_LISTING_LIMIT: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(Duration::from_secs(60)) };
+}
+
+/// [`LISTING_LIMIT`], or in the tests the limit they set.
+fn listing_limit() -> Duration {
+    #[cfg(test)]
+    let limit = TEST_LISTING_LIMIT.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let limit = LISTING_LIMIT;
+    limit
 }
 
 /// `folder`'s entries, each with whether it is a folder; `None` when it cannot be read, where
@@ -108,7 +122,9 @@ fn listing(folder: &str, deadline: Instant) -> Option<Vec<(String, bool)>> {
 
 /// Resolves `raw`'s directory listing off the UI thread within [`LISTING_LIMIT`].
 fn resolve_listing(raw: &str) -> Option<(String, Vec<String>, usize)> {
-    let deadline = Instant::now() + LISTING_LIMIT;
+    #[cfg(test)]
+    TEST_LISTINGS_STARTED.with(|c| c.set(c.get() + 1));
+    let deadline = Instant::now() + listing_limit();
     let folder = folder_to_list(raw, kind)?;
     if Instant::now() >= deadline {
         return None;
@@ -150,7 +166,7 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> s
     let lookup = cx
         .background_executor()
         .spawn(async move { resolve_listing(&raw) });
-    let limit = cx.background_executor().timer(LISTING_LIMIT);
+    let limit = cx.background_executor().timer(listing_limit());
     cx.spawn_in(window, async move |editor, cx| {
         let found = smol::future::or(lookup, async {
             limit.await;
@@ -209,16 +225,17 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> s
             let watch: Rc<RefCell<Option<gpui::Subscription>>> = Rc::default();
             let slot = watch.clone();
             let this = cx.entity();
-            *watch.borrow_mut() = Some(cx.observe_in(&this, window, move |editor, _, window, cx| {
-                if !editor.has_visible_completions_menu() {
-                    return;
-                }
-                if slot.borrow_mut().take().is_some() {
-                    for _ in 0..chosen {
-                        editor.context_menu_next(&editor::actions::ContextMenuNext, window, cx);
+            *watch.borrow_mut() =
+                Some(cx.observe_in(&this, window, move |editor, _, window, cx| {
+                    if !editor.has_visible_completions_menu() {
+                        return;
                     }
-                }
-            }));
+                    if slot.borrow_mut().take().is_some() {
+                        for _ in 0..chosen {
+                            editor.context_menu_next(&editor::actions::ContextMenuNext, window, cx);
+                        }
+                    }
+                }));
         });
         Ok(())
     })
@@ -470,11 +487,10 @@ mod tests {
     }
 
     /// Path Completion of a FIFO path, a stalled directory (> 250 ms), or a >4,096-entry folder
-    /// returns to the run loop within 250 ms and caps the menu at <= 4,096 entries.
+    /// returns to the run loop before any file-system call, and caps the menu at <= 4,096
+    /// entries.
     #[gpui::test]
-    async fn fifo_and_large_folder_do_not_block_ui_and_cap_entries(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    async fn fifo_and_large_folder_do_not_block_ui_and_cap_entries(cx: &mut gpui::TestAppContext) {
         let (window, workspace, editor) = editor_window(cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         let folder = tempfile::tempdir().expect("folder");
@@ -486,75 +502,66 @@ mod tests {
             .expect("mkfifo");
         assert!(status.success());
 
-        // 1. FIFO path returns to run loop promptly and does not block.
-        let typed = format!("open {}", fifo.display());
-        editor.update_in(cx, |editor, window, cx| {
-            editor.set_text(typed, window, cx);
-            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
-        });
-        let started = std::time::Instant::now();
-        workspace.update_in(cx, |workspace, window, cx| {
-            crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
-                .expect("performed")
-                .detach();
-        });
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
-            "FIFO path blocked UI thread for {:?}",
-            started.elapsed()
-        );
-        cx.run_until_parked();
+        // Each request returns to the run loop before anything reads the file system: the
+        // stat and the listing start only once the main thread is idle, off it. Wall time is
+        // not measured, as a shared machine's load would decide it.
+        let request = |typed: String, cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_text(typed, window, cx);
+                editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+            });
+            super::TEST_LISTINGS_STARTED.with(|c| c.set(0));
+            workspace.update_in(cx, |workspace, window, cx| {
+                crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
+                    .expect("performed")
+                    .detach();
+            });
+            assert_eq!(
+                super::TEST_LISTINGS_STARTED.with(|c| c.get()),
+                0,
+                "the request returned before touching the file system"
+            );
+            cx.run_until_parked();
+            assert_eq!(super::TEST_LISTINGS_STARTED.with(|c| c.get()), 1);
+        };
+
+        // 1. A FIFO: its stat and listing run off the main thread, and no menu opens.
+        request(format!("open {}", fifo.display()), cx);
         assert!(!editor.read_with(cx, |editor, _| editor.has_visible_completions_menu()));
 
-        // 2. Stalled listing (>250 ms) returns to run loop immediately without blocking UI.
+        // 2. A listing that stalls past the 250 ms limit shows nothing.
         std::fs::write(root.join("alpha.txt"), b"x").expect("write");
-        let dir_typed = format!("open {}/", root.display());
-        editor.update_in(cx, |editor, window, cx| {
-            editor.set_text(dir_typed, window, cx);
-            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
-        });
+        super::TEST_LISTING_LIMIT.with(|l| l.set(super::LISTING_LIMIT));
         super::TEST_LISTING_DELAY_MS.with(|d| d.set(400));
-        let started = std::time::Instant::now();
-        workspace.update_in(cx, |workspace, window, cx| {
-            crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
-                .expect("performed")
-                .detach();
-        });
-        let ui_elapsed = started.elapsed();
+        request(format!("open {}/", root.display()), cx);
         super::TEST_LISTING_DELAY_MS.with(|d| d.set(0));
+        super::TEST_LISTING_LIMIT.with(|l| l.set(std::time::Duration::from_secs(60)));
         assert!(
-            ui_elapsed < std::time::Duration::from_millis(50),
-            "commands::run must return immediately without waiting for slow listing: {ui_elapsed:?}"
+            !editor.read_with(cx, |editor, _| editor.has_visible_completions_menu()),
+            "a listing past the limit opens no menu"
         );
-        cx.run_until_parked();
 
-        // 3. Large folder (>4,096 entries) caps menu at <=4,096 and returns promptly.
+        // 3. A folder of 100,000 entries reads at most 4,096 of them.
         let big = root.join("many");
         std::fs::create_dir(&big).expect("mkdir");
-        for i in 0..5_000 {
-            std::fs::write(big.join(format!("f{i:05}")), b"").expect("seed");
+        for i in 0..100_000 {
+            std::fs::write(big.join(format!("f{i:06}")), b"").expect("seed");
         }
-        let big_typed = format!("open {}/", big.display());
-        editor.update_in(cx, |editor, window, cx| {
-            editor.set_text(big_typed, window, cx);
-            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
-        });
         super::TEST_DIR_ENTRIES_READ.with(|c| c.set(0));
-        let started = std::time::Instant::now();
-        workspace.update_in(cx, |workspace, window, cx| {
-            crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
-                .expect("performed")
-                .detach();
-        });
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
-        cx.run_until_parked();
+        request(format!("open {}/", big.display()), cx);
         let read = super::TEST_DIR_ENTRIES_READ.with(|c| c.get());
-        assert!(read <= 4_096, "read_dir must stop at <= 4,096 entries, read {read}");
+        assert!(
+            read <= 4_096,
+            "read_dir must stop at <= 4,096 entries, read {read}"
+        );
         let count = editor.read_with(cx, |editor, _| {
             editor
                 .current_completions()
                 .map_or(0, |completions| completions.len())
         });
-        assert!(count > 0 && count <= 4_096, "menu count {count} out of range");
+        assert!(
+            count > 0 && count <= 4_096,
+            "menu count {count} out of range"
+        );
     }
 }
