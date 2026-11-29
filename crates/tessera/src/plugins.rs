@@ -178,15 +178,26 @@ enum Launch {
 }
 
 impl Launch {
+    /// Runs `start` outside the lock, so a stop on the UI thread never waits on a slow start (a
+    /// login-`PATH` folder on a stalled mount). The lock covers only the check and the
+    /// publication: whichever of the start and the stop takes it second sees the other, and a
+    /// start that finds its launch cancelled kills the group it made.
     fn spawn(
-        &mut self,
+        launch: &Mutex<Self>,
         start: impl FnOnce() -> Result<Plugin, plugin_rpc::Error>,
     ) -> Result<Arc<Plugin>, plugin_rpc::Error> {
-        if matches!(self, Self::Cancelled) {
+        let cancelled = |state: &Self| matches!(state, Self::Cancelled);
+        if cancelled(&launch.lock().unwrap_or_else(PoisonError::into_inner)) {
             return Err(plugin_rpc::Error::Closed);
         }
         let plugin = Arc::new(start()?);
-        *self = Self::Spawned(plugin.clone());
+        let mut state = launch.lock().unwrap_or_else(PoisonError::into_inner);
+        if cancelled(&state) {
+            drop(state);
+            plugin.kill("it was stopped while it started");
+            return Err(plugin_rpc::Error::Closed);
+        }
+        *state = Self::Spawned(plugin.clone());
         Ok(plugin)
     }
 }
@@ -1039,12 +1050,7 @@ fn start(folder: &str, cx: &mut App) {
                         })
                         .ok();
                 };
-                let plugin = {
-                    // Teardown can cancel verification in flight. Serialize it with spawn
-                    // and publication so it cannot miss a newly started group.
-                    let mut state = launch.lock().unwrap_or_else(PoisonError::into_inner);
-                    state.spawn(|| Plugin::start(&config, on_call, on_exit))?
-                };
+                let plugin = Launch::spawn(&launch, || Plugin::start(&config, on_call, on_exit))?;
                 drop(store_held);
                 let hello = plugin
                     .hello(timeout)

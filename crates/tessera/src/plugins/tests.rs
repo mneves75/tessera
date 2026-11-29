@@ -1769,11 +1769,39 @@ fn disable_cancels_the_spawn_of_a_pending_launch() {
     let mut run = Run::Starting(launch.clone());
     assert!(run.stop().is_none());
     assert!(matches!(run, Run::Stopped));
-    let result = launch
-        .lock()
-        .expect("launch lock")
-        .spawn(|| panic!("the cancelled launch called spawn"));
+    let result = Launch::spawn(&launch, || panic!("the cancelled launch called spawn"));
     assert!(matches!(result, Err(plugin_rpc::Error::Closed)));
+}
+
+/// Quit, Disable and a rescan stop a run on the UI thread: a start still in `Plugin::start` (a
+/// login-`PATH` folder on a stalled mount) never makes them wait.
+#[test]
+fn a_stop_does_not_wait_for_a_start_in_progress() {
+    let launch = Arc::new(Mutex::new(Launch::Pending));
+    let (entered, began) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let starting = {
+        let launch = launch.clone();
+        std::thread::spawn(move || {
+            Launch::spawn(&launch, || {
+                entered.send(()).ok();
+                released.recv().ok();
+                Err(plugin_rpc::Error::Spawn("released".into()))
+            })
+            .map(drop)
+        })
+    };
+    began.recv().expect("the start began");
+    let (stopped, answer) = std::sync::mpsc::channel();
+    let stopper = std::thread::spawn(move || {
+        let mut run = Run::Starting(launch);
+        stopped.send(run.stop().is_none()).ok();
+    });
+    let answer = answer.recv_timeout(Duration::from_secs(2));
+    release.send(()).ok();
+    stopper.join().expect("the stop finished");
+    assert!(starting.join().expect("the start finished").is_err());
+    assert_eq!(answer, Ok(true), "the stop returned while the start ran");
 }
 
 #[gpui::test]
