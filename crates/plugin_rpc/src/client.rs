@@ -492,16 +492,34 @@ impl Plugin {
 
     /// Closes stdin and waits up to `grace` for the plugin to exit, then kills it.
     pub fn shutdown(&self, grace: Duration) {
-        drop(lock(&self.shared.stdin).take());
+        Self::shutdown_all([self], grace);
+    }
+
+    /// Closes every stdin before giving the plugins one shared grace period. Forces the remaining
+    /// groups to stop, then polls briefly for their reaps while the caller is still alive.
+    pub fn shutdown_all<'a>(plugins: impl IntoIterator<Item = &'a Self>, grace: Duration) {
+        let mut plugins: Vec<_> = plugins.into_iter().collect();
+        for plugin in &plugins {
+            drop(lock(&plugin.shared.stdin).take());
+        }
+        Self::wait_for_groups(&mut plugins, grace);
+        for plugin in &plugins {
+            plugin.kill(&format!("it did not exit within {grace:?} of shutdown"));
+        }
+        // Leave room in Tessera's 200 ms quit budget after its 100 ms grace.
+        Self::wait_for_groups(&mut plugins, Duration::from_millis(50));
+    }
+
+    fn wait_for_groups(plugins: &mut Vec<&Self>, grace: Duration) {
         let deadline = Instant::now() + grace;
-        while Instant::now() < deadline {
-            if !matches!(self.shared.finish(), Ok(None)) {
+        loop {
+            plugins.retain(|plugin| matches!(plugin.shared.finish(), Ok(None)));
+            let left = deadline.saturating_duration_since(Instant::now());
+            if plugins.is_empty() || left.is_zero() {
                 return;
             }
-            thread::sleep(POLL);
+            thread::sleep(POLL.min(left));
         }
-        self.shared
-            .kill(format!("it did not exit within {grace:?} of shutdown"));
     }
 }
 
@@ -526,7 +544,9 @@ impl Drop for Hold {
 
 impl Drop for Plugin {
     fn drop(&mut self) {
-        self.shutdown(Duration::from_millis(200));
+        if lock(&self.shared.killed).is_none() {
+            self.shutdown(Duration::from_millis(200));
+        }
     }
 }
 

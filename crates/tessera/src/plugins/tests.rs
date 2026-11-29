@@ -1749,6 +1749,83 @@ while read -r line; do :; done
     );
 }
 
+fn group_is_gone(pgid: libc::pid_t) -> bool {
+    // SAFETY: signal zero only checks whether the group exists.
+    (unsafe { libc::kill(-pgid, 0) == -1 })
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[gpui::test]
+async fn quit_gives_running_plugins_one_shared_grace(cx: &mut TestAppContext) {
+    use std::io::Write as _;
+
+    let mut booted = boot(&[], cx).await;
+    let mut groups = Vec::new();
+    for folder in ["one", "two", "three", "four"] {
+        install_script(&booted.root, folder, folder);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(booted.root.join(folder).join("run"))
+            .expect("plugin script")
+            .write_all(b"sleep 5\n")
+            .expect("make plugin linger after EOF");
+        enable_now(&mut booted.cx, folder).expect("enabled");
+        until(&mut booted.cx, "the plugin to start", |cx| {
+            running(cx, folder).is_some()
+        });
+        let pid = running(&mut booted.cx, folder).expect("running").pid();
+        groups.push(libc::pid_t::try_from(pid).expect("pid"));
+    }
+    cx.executor().set_block_on_ticks(1000..=1000);
+    let begin = Instant::now();
+    cx.quit();
+    let elapsed = begin.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(350),
+        "quit waited serially: {elapsed:?}"
+    );
+    assert!(
+        groups.into_iter().all(group_is_gone),
+        "quit left a running group"
+    );
+}
+
+#[gpui::test]
+async fn quit_stops_a_plugin_waiting_in_initialize(cx: &mut TestAppContext) {
+    let mut booted = boot(&[], cx).await;
+    install_script(&booted.root, "script", "unused");
+    std::fs::write(
+        booted.root.join("script/run"),
+        r#"#!/bin/sh
+read -r init || exit 1
+echo "{\"jsonrpc\":\"2.0\",\"id\":$$,\"method\":\"getText\"}"
+while read -r line; do :; done
+"#,
+    )
+    .expect("plugin script");
+    let (tx, mut events) = mpsc::unbounded();
+    booted.cx.update(|_, app| {
+        app.update_global::<Plugins, _>(|plugins, _| plugins.events = tx);
+    });
+    enable_now(&mut booted.cx, "script").expect("enabled");
+    let mut pgid = None;
+    until(&mut booted.cx, "initialize to reach the plugin", |_| {
+        if let Ok(Event::Call { id, .. }) = events.try_recv() {
+            pgid = id.as_i64().and_then(|pid| libc::pid_t::try_from(pid).ok());
+        }
+        pgid.is_some()
+    });
+    let pgid = pgid.expect("plugin reported its pid");
+    assert!(pgid > 0, "invalid process group");
+    assert!(
+        !group_is_gone(pgid),
+        "the starting group exited before quit"
+    );
+    cx.executor().set_block_on_ticks(1000..=1000);
+    cx.quit();
+    assert!(group_is_gone(pgid), "quit left the starting plugin alive");
+}
+
 /// Red team P2 (approval binds the code): what the user enabled is what runs. Code changed in
 /// the plugin's folder after Enable, even a file the executable imports, never runs; a changed
 /// private copy does not start.

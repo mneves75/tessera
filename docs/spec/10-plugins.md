@@ -95,8 +95,10 @@ user's, so an interpreter there is refused like any outside them),
 - Stderr is drained and only its byte count is logged. Debug logs for malformed protocol records
   and rejected shortcut keys omit the submitted text.
 - Started when the first window opens (Notepad++ loads plugins at startup, `Notepad_plus.cpp:540`),
-  or when enabled; stopped at Disable (stdin closed, killed after 100 ms) and at quit after
-  NPPN_SHUTDOWN.
+  or when enabled. Disable closes stdin and kills the group if it is still alive after 100 ms.
+  At quit, running plugins receive NPPN_SHUTDOWN and pending launches are cancelled. All spawned
+  plugins, including those in the handshake, have their stdin closed and share one 100 ms grace
+  period. After that grace the host kills every remaining group.
 
 Tests: `the_sandbox_denies_writes_home_reads_and_network` (with its unsandboxed positive control),
 `a_home_path_folder_is_not_readable`, `reads_outside_the_allowlist_are_denied` (with its
