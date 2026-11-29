@@ -6,14 +6,14 @@
 
 use std::ops::Range;
 
+use super::finder::HitLines;
 use super::{Error, Options, Searcher};
 use crate::doc::{self, Format, LoadOptions};
 
-/// One file's Find in Files result.
+/// One file's Find in Files result: only the hit-bearing lines, never the whole view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
-    /// The view text the hits are in.
-    pub view: String,
+    pub lines: HitLines,
     pub hits: Vec<Range<usize>>,
 }
 
@@ -41,9 +41,9 @@ pub fn search(
     Some(
         searcher
             .find_all(query, &entire(options), 0..0)
-            .map(|hits| Found {
-                view: view.text().to_owned(),
-                hits,
+            .map(|hits| {
+                let lines = HitLines::extract(view.text(), &hits);
+                Found { lines, hits }
             }),
     )
 }

@@ -14,6 +14,17 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   preference changes (CFG-DEV-3).
 - The fields Tessera honors are applied to Zed's user settings at start-up and after each change
   (CFG-APPLY-1); the mapping is in 02-formats/config.md.
+- **Tab width hardening.** No tab width above 256 reaches the editor: `config.xml` `TabSetting`,
+  a `langs.xml` `tabSettings` and the `tab_size` written to Zed all pass through
+  `preferences::tab_settings`, which clamps a larger width to 256. Notepad++ maps only `0` and
+  `-1` to 4 (`Parameters.cpp:6428-6430`), draws any width below 1 at 4
+  (`ScintillaEditView.cpp:4447`), and keeps a `tabSettings` width to 7 bits
+  (`Parameters.h:997-1004`); the upper clamp is Tessera's, the rest is Notepad++'s.
+- **No modeline, no `.editorconfig` save rules.** Notepad++ reads neither. Tessera's user settings
+  set Zed's `modeline_lines` to 0, and the vendored `language` crate's `merge_with_editorconfig`
+  keeps only an `.editorconfig`'s indentation (width clamped to 256), for the opt-in
+  `honorEditorConfigIndent` (MAC-ERG-1); its final-newline, trimming, line-ending and line-length
+  rules apply nothing, so a save writes no byte Tessera did not ask for.
 
 ## The dialog (PREF-PAGE-1, PREF-CTRL-1..3)
 

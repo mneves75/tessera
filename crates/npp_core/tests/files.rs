@@ -6,6 +6,7 @@
 use npp_core::codepage::CodePage;
 use npp_core::doc::{Encoding, LoadOptions};
 use npp_core::search::files::{Rewrite, replace, search};
+use npp_core::search::finder::{HitLine, HitLines};
 use npp_core::search::{Direction, Mode, Options};
 
 fn load() -> LoadOptions {
@@ -25,11 +26,33 @@ fn cp1252_file_is_found() {
         in_selection: true,
         ..Options::default()
     };
-    let found = search(b"caf\xE9 au lait\r\ncaf\xE9\r\n", &load(), "café", &options)
-        .expect("the file loads")
-        .expect("the search runs");
-    assert_eq!(found.view, "café au lait\r\ncafé\r\n");
-    assert_eq!(found.hits, [0..5, 15..20]);
+    let found = search(
+        b"caf\xE9 au lait\r\nnot here\r\ncaf\xE9\r\n",
+        &load(),
+        "café",
+        &options,
+    )
+    .expect("the file loads")
+    .expect("the search runs");
+    assert_eq!(
+        found.lines,
+        HitLines {
+            total_lines: 4,
+            lines: vec![
+                HitLine {
+                    number: 1,
+                    start: 0,
+                    bytes: b"caf\xc3\xa9 au lait".to_vec(),
+                },
+                HitLine {
+                    number: 3,
+                    start: 25,
+                    bytes: b"caf\xc3\xa9".to_vec(),
+                },
+            ],
+        }
+    );
+    assert_eq!(found.hits, [0..5, 25..30]);
 }
 
 /// Replace in Files writes the replacement in the file's code page with its breaks where they

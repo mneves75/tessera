@@ -39,6 +39,19 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
   local shell command or executable script from `<settings>/Text Filters/`, bounded at 16 MiB stdout
   and a 15 s timeout, and replaces the target range in one undo step (`O3` user-initiated action).
   Non-zero exit status surfaces stderr and leaves the buffer untouched.
+  The filter runs in its own process group, and one thread drives its pipes without blocking.
+  As soon as the shell exits, while it is still unreaped (so its ID cannot have been reused), the
+  group is killed once and the shell reaped. A job it left behind, such as `cmd >/dev/null &`,
+  can neither outlive the run nor hold a pipe open. Nothing is signalled after the reap or after
+  a failed wait. A success is complete at stdout's end of file. A failure is complete at
+  stderr's end of file, or at the deadline, and is reported with its exit status and the first
+  64 KiB of stderr, even while a helper outside the group holds stdout. The rest of stderr is
+  read and dropped, so a filter writing more is not killed by `SIGPIPE`. A shell still running at
+  the deadline is killed with its group and reported as timed out. A shell that exited with
+  success but whose stdout has not ended by the deadline reports an output timeout. Input is
+  written at most 8 KiB per pass, so a large selection never holds up the deadline. At the deadline every pipe end the run
+  holds is closed, so a helper outside the group cannot keep a reader waiting (`tessera-formal`
+  FINDINGS-rpc.md §7, §9).
 
 ### 4. Expanded Shortcuts App Intents (`MAC-INT-1` parity with BBEdit 16)
 - Sandboxed `TesseraIntents.appex` (`crates/shortcuts_text` + `apple/Intents/TextActions.{h,swift}`)
@@ -96,6 +109,17 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
 - Each repaint shares 4096 matches across all patterns, including empty matches which advance
   one Unicode character. Scanning checks an 8 ms deadline between matches and retains the
   highlights already found.
+- One find cannot be cut short: a regular expression that runs into Boost's complexity cap
+  (`error_complexity`) has run its whole state budget first. Such a rule paints nothing and is
+  switched off for that editor's buffer until the buffer is edited or the rule changes, so a
+  repaint with neither does not run it again. Saving the rules drops that state for every rule
+  that changed or was removed. The pattern scan runs off the UI thread on a background task. A
+  repaint with the same buffer, buffer version and rules keeps the scan in flight; any other
+  repaint supersedes it. Highlights are applied only if the buffer ID, buffer version, and rules
+  still match (one capped find took 0.56–20.6 s in release on a loaded machine, 2026-11-29; security audit run 2,
+  `highlight-regex-aggregate-unbounded`; tests
+  `a_rule_at_the_complexity_cap_is_off_until_the_buffer_or_the_rule_changes`,
+  `superseded_highlight_scan_does_not_apply_stale_highlights`).
 - Managed via `Tools › Tessera › Highlight Patterns…` modal.
 
 ### 10. Native macOS Spell Checking (`MAC-SPELL-1`)

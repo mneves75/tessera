@@ -42,11 +42,15 @@ pub(crate) fn run(
 }
 
 /// What a Run command's outcome shows: nothing for one that ran or opened, and Notepad++'s
-/// failure text for a Windows-only program (`RunDlg.cpp:244-257`).
+/// failure text (`RunDlg.cpp:244-257`) for a Windows-only program or a refused document.
 fn failure(line: &str, outcome: &Outcome) -> Option<String> {
+    let rule = "----------------------------------------------------------";
     match outcome {
         Outcome::WindowsOnly(program) => Some(format!(
-            "{program} is a Windows program, so it was not run.\n----------------------------------------------------------\nCommand: {line}\n----------------------------------------------------------"
+            "{program} is a Windows program, so it was not run.\n{rule}\nCommand: {line}\n{rule}"
+        )),
+        Outcome::Refused(target, what) => Some(format!(
+            "{target} was not opened: it is {what}.\n{rule}\nCommand: {line}\n{rule}"
         )),
         Outcome::Opened(_) | Outcome::Ran => None,
     }
@@ -419,6 +423,10 @@ pub(crate) trait Host {
     /// An existing document (a folder, such as an app bundle, or a file without execute
     /// permission): opened, where a program is run.
     fn document(&self, path: &Path) -> bool;
+    /// The document `path` resolves to, or why it is not opened: CFG-DEV-8's file-link check
+    /// (`links::checked_file_target`), which refuses a folder, an application, a program and a
+    /// file macOS runs or follows when it is opened.
+    fn checked_document(&self, path: &Path) -> Result<PathBuf, &'static str>;
     /// `NPP_FULL_FILE_PATH`: the app bundle.
     fn app_path(&self) -> String;
     fn home(&self) -> PathBuf;
@@ -534,6 +542,8 @@ pub(crate) fn open_terminal(workspace: &Workspace, cx: &mut Context<Workspace>, 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Opened(String),
+    /// A document path the file-link check refused, and why (ADR 0019).
+    Refused(String, &'static str),
     /// A Windows-only program, reported and not run.
     WindowsOnly(String),
     Ran,
@@ -551,8 +561,8 @@ pub(crate) fn run_line(
     let env = |name: &str| host.env(name);
     // Expanded as text in Notepad++'s order: split, `%NAME%`, then `$(NAME)` (RunDlg.cpp:219-233).
     let rules::Split { program, arguments } = rules::expand_command(line, env, &values);
-    // The active document's folder, else the home folder (ADR 0019); a relative program is
-    // looked for there.
+    // The active document's folder, else the home folder (ADR 0019); a relative path with a `/`
+    // is looked for there, a bare name only on `PATH`.
     let cwd = Path::new(&values.path)
         .parent()
         .filter(|dir| dir.is_absolute())
@@ -563,9 +573,15 @@ pub(crate) fn run_line(
             Outcome::Opened(target)
         }
         Launch::Open(target) => {
-            let target = cwd.join(target).to_string_lossy().into_owned();
-            host.open(&target, true, cx);
-            Outcome::Opened(target)
+            let target = cwd.join(target);
+            match host.checked_document(&target) {
+                Ok(document) => {
+                    let document = document.to_string_lossy().into_owned();
+                    host.open(&document, true, cx);
+                    Outcome::Opened(document)
+                }
+                Err(what) => Outcome::Refused(target.to_string_lossy().into_owned(), what),
+            }
         }
         Launch::WindowsOnly(program) => {
             log::warn!("Run: Windows-only program was not started");
@@ -655,6 +671,15 @@ impl Host for System {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::metadata(path)
             .is_ok_and(|meta| meta.is_dir() || meta.permissions().mode() & 0o111 == 0)
+    }
+
+    fn checked_document(&self, path: &Path) -> Result<PathBuf, &'static str> {
+        let unverified = "a file whose location could not be verified";
+        // Canonicalize the filesystem path first so `link/../target` resolves through the OS link
+        // rather than URL lexical dot-dot normalization.
+        let resolved = std::fs::canonicalize(path).map_err(|_| unverified)?;
+        let link = ::url::Url::from_file_path(&resolved).map_err(|()| unverified)?;
+        crate::links::checked_file_target(link.as_str())?.ok_or(unverified)
     }
 
     fn app_path(&self) -> String {
@@ -855,6 +880,13 @@ mod tests {
             .iter()
             .any(|document| path == Path::new(document))
         }
+        fn checked_document(&self, path: &Path) -> Result<PathBuf, &'static str> {
+            if path.extension().is_some_and(|extension| extension == "app") {
+                Err("an application")
+            } else {
+                Ok(path.into())
+            }
+        }
         fn app_path(&self) -> String {
             "/Applications/Tessera.app".into()
         }
@@ -1016,25 +1048,31 @@ mod tests {
         // The shipped commands (NppConstants.h:447-449).
         let php = "https://www.php.net/$(CURRENT_WORD)";
         assert_eq!(run(php), Outcome::Opened("https://www.php.net/word".into()));
+        // A document path passes the file-link check first: an application is not opened.
         let multi = "$(NPP_FULL_FILE_PATH) $(CURRENT_WORD) -nosession -multiInst";
         assert_eq!(
             run(multi),
-            Outcome::Opened("/Applications/Tessera.app".into())
+            Outcome::Refused("/Applications/Tessera.app".into(), "an application")
         );
         assert_eq!(run("cmd /c dir"), Outcome::WindowsOnly("cmd".into()));
-        // A relative document is found in the folder the child would get.
-        assert_eq!(run("notes.txt"), Outcome::Opened("/root/notes.txt".into()));
+        // A relative path is found in the folder the child would get; a bare name is a program
+        // on `PATH`, even when the document's folder holds a document of that name.
+        assert_eq!(
+            run("./notes.txt"),
+            Outcome::Opened("/root/./notes.txt".into())
+        );
+        assert_eq!(run("notes.txt"), Outcome::Ran);
         // An existing program is run, not opened.
         assert_eq!(run("/usr/bin/wc -l \"$(FULL_CURRENT_PATH)\""), Outcome::Ran);
         assert_eq!(
             *host.opened.borrow(),
             [
                 ("https://www.php.net/word".into(), false),
-                ("/Applications/Tessera.app".into(), true),
-                ("/root/notes.txt".into(), true)
+                ("/root/./notes.txt".into(), true)
             ]
         );
-        let child = host.spawned.borrow()[0].clone();
+        assert_eq!(host.spawned.borrow()[0].program, "notes.txt");
+        let child = host.spawned.borrow()[1].clone();
         assert_eq!(child.program, "/usr/bin/wc");
         assert_eq!(
             child.args,

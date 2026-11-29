@@ -271,7 +271,9 @@ RegexSearchBase *CreateRegexSearch(CharClassify* /* charClassTable */)
 #endif
 }
 
-std::string g_exceptionMessage;
+// Tessera: one message per thread, so a find on one thread neither waits for nor overwrites
+// another thread's (security audit run 2, g_findLock).
+thread_local std::string g_exceptionMessage;
 
 /**
  * Find text in document, supporting both forward and backward

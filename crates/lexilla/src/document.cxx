@@ -1,5 +1,5 @@
 // Tessera's IDocument (document.h). Sources are scintilla/src at Notepad++ v8.9.9: CellBuffer.cxx,
-// PerLine.cxx, Document.cxx, UniConversion.cxx. The Unicode line-end and line character index
+// PerLine.cxx, Document.cxx, UniConversion.cxx, over the vendored SplitVector.h and Partitioning.h. The Unicode line-end and line character index
 // branches are left out: Notepad++ never sets SCI_SETLINEENDTYPESALLOWED.
 
 #include <cstddef>
@@ -130,10 +130,7 @@ int UnicodeFromUTF8(const unsigned char *us) noexcept {
 
 // SplitVector::ValueAt: 0 outside the text.
 unsigned char Document::UCharAt(Sci_Position position) const noexcept {
-	if (position < 0 || position >= Length()) {
-		return 0;
-	}
-	return static_cast<unsigned char>(text[position]);
+	return static_cast<unsigned char>(text.ValueAt(position));
 }
 
 // Document.cxx:802-826.
@@ -198,17 +195,15 @@ Sci_Position Document::NextPosition(Sci_Position pos, int moveDir) const noexcep
 	return pos;
 }
 
-// LineVector::InsertText over Partitioning::InsertText: the lines after `line` move by delta.
+// LineVector::InsertText (CellBuffer.cxx:194-196): the lines after `line` move by delta.
 void Document::InsertText(Sci_Position line, Sci_Position delta) noexcept {
-	for (size_t i = static_cast<size_t>(line) + 1; i < starts.size(); i++) {
-		starts[i] += delta;
-	}
+	starts.InsertText(line, delta);
 }
 
 // LineVector::InsertLine (CellBuffer.cxx:197-213): a line inserted at a line start gives its
 // per-line data to the line before (line--).
 void Document::InsertLine(Sci_Position line, Sci_Position position, bool lineStart) {
-	starts.insert(starts.begin() + line, position);
+	starts.InsertPartition(line, position);
 	if ((line > 0) && lineStart)
 		line--;
 	PerLineInsertLines(line, 1);
@@ -216,22 +211,20 @@ void Document::InsertLine(Sci_Position line, Sci_Position position, bool lineSta
 
 // LineVector::InsertLines (CellBuffer.cxx:214-234).
 void Document::InsertLines(Sci_Position line, const Sci_Position *positions, size_t lines, bool lineStart) {
-	starts.insert(starts.begin() + line, positions, positions + lines);
+	starts.InsertPartitions(line, positions, lines);
 	if ((line > 0) && lineStart)
 		line--;
 	PerLineInsertLines(line, static_cast<Sci_Position>(lines));
 }
 
-// LineVector::SetLineStart over Partitioning::SetPartitionStartPosition.
+// LineVector::SetLineStart (CellBuffer.cxx:235-237).
 void Document::SetLineStart(Sci_Position line, Sci_Position position) noexcept {
-	if (line >= 0 && static_cast<size_t>(line) < starts.size()) {
-		starts[line] = position;
-	}
+	starts.SetPartitionStartPosition(line, position);
 }
 
 // LineVector::RemoveLine (CellBuffer.cxx:238-249).
 void Document::RemoveLine(Sci_Position line) {
-	starts.erase(starts.begin() + line);
+	starts.RemovePartition(line);
 	PerLineRemoveLine(line);
 }
 
@@ -282,8 +275,8 @@ void Document::BasicInsertString(Sci_Position position, const char *s, Sci_Posit
 	const Sci_Position linePosition = LineFromPosition(position);
 	Sci_Position lineInsert = linePosition + 1;
 
-	text.insert(static_cast<size_t>(position), s, static_cast<size_t>(insertLength));
-	styles.insert(static_cast<size_t>(position), static_cast<size_t>(insertLength), '\0');
+	text.InsertFromArray(position, s, 0, insertLength);
+	styles.InsertValue(position, insertLength, '\0');
 
 	const bool atLineStart = LineStart(lineInsert - 1) == position;
 	// Point all the lines after the insertion point further along in the buffer
@@ -360,7 +353,7 @@ void Document::BasicDeleteChars(Sci_Position position, Sci_Position deleteLength
 
 	if ((position == 0) && (deleteLength == Length())) {
 		// LineVector::Init (CellBuffer.cxx:183-190): lines and their data start over.
-		starts.assign(1, 0);
+		starts.DeleteAll();
 		lineStates.clear();
 		levels.clear();
 	} else {
@@ -405,8 +398,8 @@ void Document::BasicDeleteChars(Sci_Position position, Sci_Position deleteLength
 			SetLineStart(lineRemove - 1, position + 1);
 		}
 	}
-	text.erase(static_cast<size_t>(position), static_cast<size_t>(deleteLength));
-	styles.erase(static_cast<size_t>(position), static_cast<size_t>(deleteLength));
+	text.DeleteRange(position, deleteLength);
+	styles.DeleteRange(position, deleteLength);
 }
 
 // Document::InsertString (Document.cxx:1519-1574): the insertion, then ModifiedAt(position).
@@ -439,7 +432,7 @@ Sci_Position Document::EndStyled() const noexcept {
 }
 
 Sci_Position Document::LinesTotal() const noexcept {
-	return static_cast<Sci_Position>(starts.size());
+	return starts.Partitions();
 }
 
 int SCI_METHOD Document::Version() const {
@@ -452,7 +445,7 @@ void SCI_METHOD Document::SetErrorStatus(int) {
 }
 
 Sci_Position SCI_METHOD Document::Length() const {
-	return static_cast<Sci_Position>(text.size());
+	return text.Length();
 }
 
 // CellBuffer::GetCharRange (CellBuffer.cxx:353-366): an out-of-range request copies nothing.
@@ -463,25 +456,17 @@ void SCI_METHOD Document::GetCharRange(char *buffer, Sci_Position position, Sci_
 		return;
 	if ((position + lengthRetrieve) > Length())
 		return;
-	std::memcpy(buffer, text.data() + position, static_cast<size_t>(lengthRetrieve));
+	text.GetRange(buffer, position, lengthRetrieve);
 }
 
 // CellBuffer::StyleAt (CellBuffer.cxx:368-370): 0 outside the text.
 char SCI_METHOD Document::StyleAt(Sci_Position position) const {
-	if (position < 0 || position >= Length()) {
-		return 0;
-	}
-	return styles[position];
+	return styles.ValueAt(position);
 }
 
 // Partitioning::PartitionFromPosition: the last line at or past the end, line 0 before the start.
 Sci_Position SCI_METHOD Document::LineFromPosition(Sci_Position position) const {
-	if (starts.size() <= 1 || position < 0)
-		return 0;
-	if (position >= Length())
-		return LinesTotal() - 1;
-	const auto it = std::upper_bound(starts.begin(), starts.end(), position);
-	return static_cast<Sci_Position>(it - starts.begin()) - 1;
+	return starts.PartitionFromPosition(position);
 }
 
 // CellBuffer::LineStart (CellBuffer.cxx:621-627).
@@ -490,7 +475,7 @@ Sci_Position SCI_METHOD Document::LineStart(Sci_Position line) const {
 		return 0;
 	if (line >= LinesTotal())
 		return Length();
-	return starts[line];
+	return starts.PositionFromPartition(line);
 }
 
 // LineLevels::GetLevel (PerLine.cxx:269-274).
@@ -551,7 +536,7 @@ bool SCI_METHOD Document::SetStyleFor(Sci_Position length, char style) {
 	for (Sci_Position i = 0; i < length; i++) {
 		const Sci_Position position = endStyled + i;
 		if (position >= 0 && position < Length()) {
-			styles[position] = style;
+			styles.SetValueAt(position, style);
 		}
 	}
 	endStyled += length;
@@ -562,7 +547,7 @@ bool SCI_METHOD Document::SetStyles(Sci_Position length, const char *stylesIn) {
 	for (Sci_Position i = 0; i < length; i++) {
 		const Sci_Position position = endStyled + i;
 		if (position >= 0 && position < Length()) {
-			styles[position] = stylesIn[i];
+			styles.SetValueAt(position, stylesIn[i]);
 		}
 	}
 	endStyled += length;
@@ -587,7 +572,7 @@ bool SCI_METHOD Document::IsDBCSLeadByte(char) const {
 }
 
 const char *SCI_METHOD Document::BufferPointer() {
-	return text.c_str();
+	return text.BufferPointer();
 }
 
 // Document::GetLineIndentation (Document.cxx:1788-1803).
@@ -597,7 +582,7 @@ int SCI_METHOD Document::GetLineIndentation(Sci_Position line) {
 		const Sci_Position lineStart = LineStart(line);
 		const Sci_Position length = Length();
 		for (Sci_Position i = lineStart; i < length; i++) {
-			const char ch = text[i];
+			const char ch = text.ValueAt(i);
 			if (ch == ' ')
 				indent++;
 			else if (ch == '\t')

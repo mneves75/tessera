@@ -438,11 +438,13 @@ pub fn completions(
     {
         let match_case = !ignore_case || (api.is_none() && settings.normal_text);
         let exclude = &bytes[start..end];
+        // A word met again makes the same entry, which `push` drops: skip it before allocating.
+        let mut met: HashSet<&[u8]> = HashSet::new();
         let mut pos = 0;
         while let Some(found) = find_word(bytes, prefix, pos, match_case) {
             pos = found.end;
             let w = &bytes[found];
-            if w.len() >= BUF_SIZE || w == exclude {
+            if w.len() >= BUF_SIZE || w == exclude || !met.insert(w) {
                 continue;
             }
             let word = String::from_utf8_lossy(w).into_owned();
@@ -524,10 +526,31 @@ fn is_word(b: u8) -> bool {
 /// `\<prefix[^ \t\n\r.,;:"(){}=<>'+!?\[\]]+` (`AutoCompletion.cpp:477-479`) in Scintilla's
 /// RESearch: `\<` needs a word character not preceded by one, the class run is greedy and stays
 /// in its line, and without match-case only word characters fold.
+/// `prefix` is the non-empty word before the caret; the scan jumps between its first byte's
+/// occurrences, as the whole document is searched on every keystroke.
 fn find_word(bytes: &[u8], prefix: &[u8], from: usize, match_case: bool) -> Option<Range<usize>> {
-    const STOP: &[u8] = b" \t\n\r.,;:\"(){}=<>'+!?[]";
+    // `[^ \t\n\r.,;:"(){}=<>'+!?\[\]]` as a byte table.
+    const STOP: [bool; 256] = {
+        let mut table = [false; 256];
+        let set = b" \t\n\r.,;:\"(){}=<>'+!?[]";
+        let mut i = 0;
+        while i < set.len() {
+            table[set[i] as usize] = true;
+            i += 1;
+        }
+        table
+    };
     let n = prefix.len();
-    (from..bytes.len().saturating_sub(n)).find_map(|p| {
+    let &first = prefix.first()?;
+    let (lower, upper) = if match_case {
+        (first, first)
+    } else {
+        (first.to_ascii_lowercase(), first.to_ascii_uppercase())
+    };
+    let last = bytes.len().saturating_sub(n);
+    let mut p = from;
+    while p < last {
+        p += memchr::memchr2(lower, upper, &bytes[p..last])?;
         let bow = (p == 0 || !is_word(bytes[p - 1])) && is_word(bytes[p]);
         let candidate = &bytes[p..p + n];
         let same = if match_case {
@@ -535,15 +558,18 @@ fn find_word(bytes: &[u8], prefix: &[u8], from: usize, match_case: bool) -> Opti
         } else {
             candidate.eq_ignore_ascii_case(prefix)
         };
-        if !bow || !same {
-            return None;
+        if bow && same {
+            let run = bytes[p + n..]
+                .iter()
+                .take_while(|&&b| !STOP[usize::from(b)])
+                .count();
+            if run > 0 {
+                return Some(p..p + n + run);
+            }
         }
-        let run = bytes[p + n..]
-            .iter()
-            .take_while(|b| !STOP.contains(b))
-            .count();
-        (run > 0).then_some(p..p + n + run)
-    })
+        p += 1;
+    }
+    None
 }
 
 /// A call tip: the function the caret is in, which parameter, which overload. It is also

@@ -81,9 +81,13 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   formatting an unmatched result throws `logic_error` (`match_results.hpp:113–114`). The bridge
   refuses before that (next point) and still returns any throw as `Error::Format`.
 - **Safety.**
-  - `g_exceptionMessage` is a process global that every `FindText` clears
-    (`BoostRegExSearch.cxx:274`, `:284`). One lock covers each `FindText` and the copy of the
-    message, so searches in different documents run one at a time.
+  - `g_exceptionMessage`, which every `FindText` clears (`BoostRegExSearch.cxx:274`, `:284`),
+    is `thread_local` in the vendored copy (a ledger row), so each thread reads its own find's
+    message. Searches in different documents run at once: no lock spans a find. (Revised
+    2026-11-28: one process-wide lock covered each `FindText`, so a capped find on one thread
+    held every other search for its whole run; security audit run 2, `g_findLock`. The other
+    mutable state the engine reaches, Boost's object and memory-block caches and the traits'
+    message catalog, is guarded inside Boost, `BOOST_HAS_THREADS` being set on macOS.)
   - `SubstituteByPosition` frees its last buffer before formatting (`:467–471`). An exception
     after an earlier success would leave that pointer to be freed again. Only an allocation
     failure can throw then, and the bridge aborts, as a failed Rust allocation does.
@@ -178,8 +182,6 @@ The 2026-11-15 table listed `(?<=ab|c)d` as "same" without checking Boost. Boost
 - A pattern escape above FFFF, such as `\x{1F600}`, compiles to one 32-bit unit that no
   document unit can equal. Windows' 16-bit `wchar_t` handles it differently. Unverified until a
   Windows capture runs.
-- The lock serializes all searches in the process. Find in Files workers search one at a time
-  inside the engine.
 - A match that ends between the two units of a supplementary character is empty, as in
   Notepad++: the iterator's `==` ignores which unit it is on (`UTF8DocumentIterator.h:45–48`), so
   `$&` after `.` on U+1F600 copies nothing. When a lone surrogate does reach the formatter,

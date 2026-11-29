@@ -365,6 +365,16 @@ const char *tl_text(TesseraLexilla *handle) noexcept {
 	return handle->doc.BufferPointer();
 }
 
+// CellBuffer::CharAt: the byte at position, or -1 outside the text. Unlike tl_text it leaves the
+// gap where the last edit put it.
+int tl_byte(const TesseraLexilla *handle, Sci_Position position) noexcept {
+	if (position < 0 || position >= handle->doc.Length())
+		return -1;
+	char ch = 0;
+	handle->doc.GetCharRange(&ch, position, 1);
+	return static_cast<unsigned char>(ch);
+}
+
 Sci_Position tl_lines(const TesseraLexilla *handle) noexcept {
 	return handle->doc.LinesTotal();
 }

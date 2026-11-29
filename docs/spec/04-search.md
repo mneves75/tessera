@@ -703,7 +703,14 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   Find All starts. The walk matches them by device and inode and searches the first usable
   snapshot on the worker. If the same file appears under several paths, each path gets its
   own result block from the same search. With no usable snapshot, the worker reads the file
-  from disk. Regex searches use the open buffer's existing
+  from disk, once per device and inode for the whole search, every path of it sharing that
+  read's result. The result is kept under the device and inode of the file the read opened, never
+  those of the listing's earlier look, so a name swapped in between cannot file one file's hits
+  under another. A file without a hit is dropped as soon as it is searched, as the panel shows
+  none (`finder_block`), and a file with hits keeps only the lines its hits name, never the whole
+  view (`HitLines::extract`). So what a search holds grows with its hits, not with the files or the
+  names a folder lists (security audit run 2, `every-view-retained-without-aggregate-bound`;
+  `find_in_files::tests::the_walk_keeps_no_file_without_a_hit_and_reads_each_file_once`). Regex searches use the open buffer's existing
   search engine to retain Scintilla's empty-match continuation
   (`scintilla/src/Document.cxx:2358–2367`, `boostregex/BoostRegExSearch.cxx:319–326`).
 - Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2170`), after "Are you sure?"

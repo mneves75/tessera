@@ -2,25 +2,42 @@
 // and its styles (CellBuffer), line starts kept the way CellBuffer and LineVector keep them (LF, CR
 // and CR LF end a line; Unicode line ends are off, as Notepad++ never enables them), the
 // per-line states and fold levels that move with their lines (PerLine.cxx), and the end-styled
-// mark (Document). Not vendored: ported from scintilla/src at v8.9.9, each part citing its source.
+// mark (Document). Ported from scintilla/src at v8.9.9, each part citing its source, over
+// Scintilla's own SplitVector and Partitioning (vendored in upstream/scintilla/src), so an edit
+// costs what it costs in Scintilla rather than a move of the whole text.
 // Code page 65001 only; no undo, watchers, decorations or line character index.
 
 #ifndef TESSERA_DOCUMENT_H
 #define TESSERA_DOCUMENT_H
 
+#include <cassert>
+#include <cstddef>
+
+#include <algorithm>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "ILexer.h"
 
+// Debugging.h's assertion, which the vendored headers call; NDEBUG compiles it out as upstream's
+// release builds do.
+#ifndef PLATFORM_ASSERT
+#define PLATFORM_ASSERT(c) assert(c)
+#endif
+
+#include "SplitVector.h"
+#include "Partitioning.h"
+
 namespace Tessera {
 
 class Document : public Scintilla::IDocument {
-	std::string text;
-	std::string styles;
-	// LineVector::starts without its end sentinel: starts[0] == 0, one entry per line.
-	std::vector<Sci_Position> starts{0};
+	// CellBuffer::substance and CellBuffer::style (CellBuffer.h:102-103).
+	Scintilla::Internal::SplitVector<char> text;
+	Scintilla::Internal::SplitVector<char> styles;
+	// LineVector::starts (CellBuffer.cxx:159): one partition per line.
+	Scintilla::Internal::Partitioning<Sci_Position> starts{256};
 	// LineState::lineStates and LineLevels::levels. Reading a line state grows lineStates
 	// (LineState::GetLineState, PerLine.cxx:329-334), so they are mutable.
 	mutable std::vector<int> lineStates;
