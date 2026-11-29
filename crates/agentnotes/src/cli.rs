@@ -347,20 +347,45 @@ pub fn resolve_startup(
     }
 }
 
-/// `path` relative to `real_vault`, its folder resolved the way the shell would (`..` and links
-/// followed); `confined_note_path` then checks every step of what is left.
+/// `path` relative to `real_vault`, under the rule a URL open follows: the shortest leading part
+/// of `path` that is the vault, however it is reached, comes off, and the rest is walked as
+/// written, never through a link. A `..` steps back only over a real folder, since past a link
+/// it would name the target's parent. `confined_note_path` then checks every step left.
 fn inside_vault(real_vault: &Path, path: &Path) -> Result<PathBuf, String> {
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err("O caminho não é uma nota.".to_owned());
-    };
-    let folder = folder
-        .canonicalize()
-        .map_err(|e| format!("Pasta não encontrada: {e}"))?;
-    folder
-        .join(name)
-        .strip_prefix(real_vault)
-        .map(Path::to_path_buf)
-        .map_err(|_| "O caminho sai do cofre.".to_owned())
+    let parts: Vec<Component> = path.components().collect();
+    let below_vault = (1..=parts.len())
+        .find(|&len| {
+            let lead: PathBuf = parts[..len].iter().collect();
+            lead.canonicalize().is_ok_and(|real| real == real_vault)
+        })
+        .ok_or_else(|| "O caminho sai do cofre.".to_owned())?;
+    let mut folder = real_vault.to_path_buf();
+    let mut relative = PathBuf::new();
+    for part in &parts[below_vault..] {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(name) => {
+                folder.push(name);
+                relative.push(name);
+            }
+            Component::ParentDir => {
+                let meta = folder.symlink_metadata();
+                if !relative.pop() {
+                    return Err("O caminho sai do cofre.".to_owned());
+                }
+                match meta {
+                    Ok(meta) if meta.is_dir() => {}
+                    Ok(meta) if meta.is_symlink() => {
+                        return Err("O caminho passa por um link simbólico.".to_owned());
+                    }
+                    _ => return Err("Pasta não encontrada.".to_owned()),
+                }
+                folder.pop();
+            }
+            _ => return Err("O caminho sai do cofre.".to_owned()),
+        }
+    }
+    Ok(relative)
 }
 
 /// The note `rel` names inside `vault`: a visible file of its own, reached through visible
