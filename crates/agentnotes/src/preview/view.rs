@@ -151,11 +151,13 @@ impl Render for ImageZoomModal {
     }
 }
 
-/// What a rendered task checkbox was drawn from: its marker's offset and state.
-#[derive(Clone, Copy)]
+/// What a rendered task checkbox was drawn from: its marker's offset and state, and the buffer
+/// revision they were read in.
+#[derive(Clone)]
 pub struct TaskClick {
     byte_offset: usize,
     checked: bool,
+    shown: Option<Arc<text::BufferSnapshot>>,
 }
 
 /// Live Markdown preview bound to an open `Editor` tab, implementing `workspace::Item` so it
@@ -168,8 +170,8 @@ pub struct NotePreviewView {
     note_rel_path: Option<String>,
     math: MathRenderer,
     doc: PreviewDoc,
-    /// Buffer revision `doc` was parsed from; a checkbox click on an older revision is ignored.
-    doc_snapshot: Option<text::BufferSnapshot>,
+    /// Buffer revision `doc` was parsed from, captured by each checkbox drawn from it.
+    doc_snapshot: Option<Arc<text::BufferSnapshot>>,
     toc_open: bool,
     index: Option<Arc<Index>>,
     backlinks: Vec<BacklinkEntry>,
@@ -370,16 +372,14 @@ impl NotePreviewView {
         TaskClick {
             byte_offset,
             checked,
+            shown: self.doc_snapshot.clone(),
         }
     }
 
-    /// Flips the checkbox `click` was drawn for, in the revision the preview shows.
-    /// A click on an older revision only refreshes the preview; a read-only editor is left alone.
+    /// Flips the checkbox `click` was drawn for. A click drawn from another buffer or an older
+    /// revision only refreshes the preview; a read-only editor is left alone.
     pub fn toggle_task(&mut self, click: &TaskClick, cx: &mut Context<Self>) {
-        let TaskClick {
-            byte_offset,
-            checked,
-        } = *click;
+        let (byte_offset, checked) = (click.byte_offset, click.checked);
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
@@ -389,12 +389,11 @@ impl NotePreviewView {
         let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
             return;
         };
-        let current = buffer.read(cx).version();
-        let shown = self
-            .doc_snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.version());
-        if shown != Some(&current) {
+        let drawn_from_current = click.shown.as_ref().is_some_and(|shown| {
+            let current = buffer.read(cx);
+            shown.remote_id() == current.remote_id() && *shown.version() == current.version()
+        });
+        if !drawn_from_current {
             (self.doc, self.doc_snapshot) = parse_editor(&editor, cx);
             cx.notify();
             return;
@@ -1473,12 +1472,15 @@ fn build_text_segment(
 }
 
 /// Parses the editor's text, remembering the buffer revision when it edits a single buffer.
-fn parse_editor(editor: &Entity<Editor>, cx: &App) -> (PreviewDoc, Option<text::BufferSnapshot>) {
+fn parse_editor(
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> (PreviewDoc, Option<Arc<text::BufferSnapshot>>) {
     let editor = editor.read(cx);
     match editor.buffer().read(cx).as_singleton() {
         Some(buffer) => {
             let snapshot = buffer.read(cx).text_snapshot();
-            (parse_markdown(&snapshot.text()), Some(snapshot))
+            (parse_markdown(&snapshot.text()), Some(Arc::new(snapshot)))
         }
         None => (parse_markdown(&editor.text(cx)), None),
     }
