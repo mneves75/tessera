@@ -1566,6 +1566,33 @@ fn blank_lines_cannot_push_a_command_out_of_view() {
     );
 }
 
+/// A brace glob names `/etc/hosts` beside `a.md`, and one string can hold two paths split by
+/// a space or a line break: none is known to stay inside the snapshot, so each asks.
+#[test]
+fn an_absolute_path_in_a_brace_glob_or_after_a_break_asks() {
+    let (_tmp, snap, note, _) = judged();
+    for input in [
+        serde_json::json!({"path": "a.md", "pattern": "{a.md,/etc/hosts}"}),
+        serde_json::json!({"path": "a.md", "paths": "a.md /etc/hosts"}),
+        serde_json::json!({"path": "a.md", "paths": "a.md\n/etc/hosts"}),
+        serde_json::json!({"path": "a.md", "pattern": "a.md /etc/hosts"}),
+        serde_json::json!({"path": "a.md", "pattern": "a.md\n/etc/hosts"}),
+        serde_json::json!({"path": "a.md", "glob": "*.md ~/x"}),
+    ] {
+        assert_eq!(
+            judge(
+                Mode::Perguntar,
+                Some(ToolKind::Search),
+                &snap,
+                std::slice::from_ref(&note),
+                Some(&input)
+            ),
+            Decision::AskUser,
+            "{input}"
+        );
+    }
+}
+
 #[test]
 fn a_typed_escape_never_passes_for_the_character_it_names() {
     use crate::permission::command_text;

@@ -375,6 +375,11 @@ fn npm_runs_with_none_of_the_users_npm_setup() {
         !dir.join(".npm-run").exists(),
         "the private npm folder is removed"
     );
+    assert_ne!(
+        value("userconfig"),
+        value("globalconfig"),
+        "npm refuses to load one file as both the user and the global config"
+    );
     for config in ["userconfig", "globalconfig"] {
         let size = fs::read_to_string(record.join(config)).expect("size");
         assert_eq!(size.trim(), "0", "--{config} names a blank file");
@@ -483,4 +488,43 @@ fn an_install_is_the_pinned_version_or_an_error() {
 
     package(dir, serde_json::json!({ "version": "1.2.3" }));
     assert!(resolve(dir, &agent).is_err(), "no bin");
+}
+
+/// Live, opt in: the real npm, given every pinned flag and only the egress proxy, reaches
+/// the registry, knows each flag, and installs no tarball from another host. Runs only with
+/// `AN_REV_NODE` and `AN_REV_NPM` naming a Node and an npm; it needs the network.
+#[test]
+fn live_real_npm_goes_out_only_through_the_proxy() {
+    let (Some(node), Some(npm)) = (
+        std::env::var_os("AN_REV_NODE"),
+        std::env::var_os("AN_REV_NPM"),
+    ) else {
+        return;
+    };
+    let npm = Npm {
+        node: node.into(),
+        npm: npm.into(),
+    };
+    let tmp = tempfile::tempdir().expect("tmp");
+    let dir = fs::canonicalize(tmp.path()).expect("canonical").join("run");
+    let out = futures::executor::block_on(npm.run(&dir, &["view", "is-number@7.0.0", "version"]))
+        .expect("npm view through the proxy");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7.0.0");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    assert!(
+        !stderr.contains("unknown"),
+        "npm does not know a pinned flag: {stderr}"
+    );
+    let other_host = futures::executor::block_on(npm.run(
+        &dir,
+        &[
+            "install",
+            "https://registry.yarnpkg.com/is-number/-/is-number-7.0.0.tgz",
+        ],
+    ));
+    assert!(
+        other_host.is_err(),
+        "a tarball from another host must be refused"
+    );
+    assert!(!dir.join("node_modules/is-number").exists());
 }
