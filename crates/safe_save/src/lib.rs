@@ -201,7 +201,8 @@ impl FileBinding {
     }
 }
 
-/// File-level failures. Every one of them leaves the original file untouched.
+/// File-level failures. Every one of them but [`SaveError::NotDurable`] leaves the original file
+/// untouched.
 #[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
 pub enum SaveError {
     #[error("“{}” could not be read: {reason}", path.display())]
@@ -260,6 +261,11 @@ pub enum SaveError {
     /// A [`Folder`] met a link: at the file's name, or as the folder a write goes to.
     #[error("“{}” is reached through a link.", path.display())]
     ThroughLink { path: PathBuf },
+    /// The one failure that does not leave the original untouched: the new bytes are in place at
+    /// `path` and the original is gone, but syncing the folder after the rename failed, so a crash
+    /// could still lose the new entry. Not a failed write: the old contents are not there to keep.
+    #[error("“{}” was saved, but the system could not confirm the save is on disk: {reason}", path.display())]
+    NotDurable { path: PathBuf, reason: String },
 }
 
 fn write_failed(path: &Path, code: c_int) -> SaveError {
@@ -307,11 +313,17 @@ pub(crate) enum Step {
     /// Immediately before the original's group is given to the staged file; an errno stands in for
     /// `fchown`'s.
     Group,
+    /// The original's metadata is on the staged file, which is about to be fsynced again; an errno
+    /// stands in for `fsync`'s.
+    MetadataSyncing,
     /// Immediately before the swap, or the exclusive rename of a new file; an errno stands in for
     /// the rename's, and the rename is then not made.
     Swap,
     /// The swap took out another file and is about to be undone.
     Undoing,
+    /// The file is in place and the folder and the staging directory are about to be fsynced; an
+    /// errno stands in for the first `fsync`'s.
+    FolderSyncing,
     /// The file is in place; the staging directory is removed right after.
     Written,
     /// A move to the Trash is about to rename the checked entry into the Trash; an errno stands
@@ -416,6 +428,19 @@ pub struct FolderEntry {
     pub link: bool,
     /// `st_flags` (`UF_HIDDEN` and the rest).
     pub flags: u32,
+}
+
+/// Why a [`Folder`] refuses a name that is not one entry of the folder itself.
+const NOT_A_NAME: &str = "it is not a single name in its folder";
+
+/// `name` as one entry of a folder, for the `*at` calls: not empty, `.` or `..`, and without a `/`
+/// (an absolute or nested path would leave the folder) or a NUL.
+fn entry_name(name: &OsStr) -> Result<CString, &'static str> {
+    let bytes = name.as_bytes();
+    if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') {
+        return Err(NOT_A_NAME);
+    }
+    sys::c_bytes(bytes).map_err(|_| NOT_A_NAME)
 }
 
 impl Folder {
@@ -524,7 +549,10 @@ impl Folder {
             path: path.clone(),
             reason: strerror(code),
         };
-        let c_name = sys::c_bytes(name.as_bytes()).map_err(failure)?;
+        let c_name = entry_name(name).map_err(|reason| SaveError::NotReadable {
+            path: path.clone(),
+            reason: reason.to_owned(),
+        })?;
         let is_link = || {
             sys::lstat_at(self.fd.raw(), &c_name)
                 .map(|info| info.st_mode & libc::S_IFMT == libc::S_IFLNK)
@@ -557,7 +585,7 @@ impl Folder {
 
     /// The file `name` here leads to, a link there followed: what an open document is matched by.
     pub fn file_identity(&self, name: &OsStr) -> Option<NodeIdentity> {
-        let c_name = sys::c_bytes(name.as_bytes()).ok()?;
+        let c_name = entry_name(name).ok()?;
         sys::stat_at(self.fd.raw(), &c_name)
             .ok()
             .map(|info| NodeIdentity::of(&info))
@@ -639,6 +667,10 @@ impl Folder {
                 }
             }
         };
+        entry_name(name).map_err(|reason| SaveError::NotReadable {
+            path: path.clone(),
+            reason: reason.to_owned(),
+        })?;
         let folder = self.opened(name).map_err(failure)?;
         read_in(&path, folder, nofollow, limit, failure, seams)
             .map(|(bytes, binding, _)| (bytes, binding))
@@ -655,6 +687,7 @@ impl Folder {
         binding: &FileBinding,
     ) -> Result<FileBinding, SaveError> {
         let path = self.path.join(name);
+        entry_name(name).map_err(|reason| write_failed_because(&path, reason))?;
         if self.linked {
             return Err(SaveError::ThroughLink { path });
         }
@@ -814,11 +847,12 @@ fn read_in(
 /// 3. The bytes go into `doc` inside a private staging directory (0700, this user's, empty when
 ///    opened, ACL cleared before anything is created in it), with the original's ACL set before
 ///    any byte (K10), and are fsynced; then the file gets the original's group, mode, extended
-///    attributes, flags and creation date.
+///    attributes, flags and creation date, and it is fsynced again.
 /// 4. `renameatx_np(RENAME_SWAP)` swaps it in; the entry swapped out must be the bound file, or the
 ///    swap is undone and nothing the racer put there is lost. A new file goes in with
 ///    `RENAME_EXCL`. A volume without either (ENOTSUP), or one that ignores ownership, gets one
-///    more check, then `renameat`.
+///    more check, then `renameat`. The folder and the staging directory are then fsynced; a
+///    failure there is [`SaveError::NotDurable`]: the file is in place, its durability unconfirmed.
 /// 5. Cleanup removes `doc` only when it is the entry the save expects there. Anything else stays,
 ///    with the staging directory, and the error names it.
 pub fn write_atomically(
@@ -1290,6 +1324,8 @@ fn write_atomically_with_backup_with(
         };
     match swap_staged(path, &folder, revision, staged, false, doc_seams) {
         Ok((written, _stage, _replaced, _fallback)) => Ok(written),
+        // The document is in place: the new backup holds the contents it replaced, and stays.
+        Err(error @ SaveError::NotDurable { .. }) => Err(WriteWithBackupError::Save(error)),
         Err(error) => {
             if let Some(commit) = backup_commit
                 && let Some((backup_path, kept_at)) = commit.restore()
@@ -1661,6 +1697,14 @@ fn stage_write<'f>(
     {
         return Err(modified());
     }
+    // The group, mode, extended attributes and flags went on after the bytes were synced: the
+    // staged file is synced again, so a crash after publication cannot bring back its old metadata.
+    match seams.at(Step::MetadataSyncing) {
+        Err(code) => return Err(failure(code)),
+        // SAFETY: `staged` is the staged file's descriptor, open and owned until it drops at
+        // the end of this function; `fsync` takes no pointer.
+        Ok(()) => check(unsafe { libc::fsync(staged.raw()) }).map_err(failure)?,
+    }
     // A later edit to the published entry must not advance the saved revision.
     let written_revision = FileRevision::of(&sys::fstat(staged.raw()).map_err(failure)?);
     Ok(StagedWrite {
@@ -1840,6 +1884,28 @@ fn swap_staged<'f>(
                 used_fallback_rename = true;
             }
             code => return Err(failure(code)),
+        }
+    }
+    // A rename is durable only once the directories it changed are synced: the folder, and the
+    // staging directory it came from. From here the file is in place and the original is gone, so
+    // a failure is `NotDurable`, not a failed write. A file system that cannot sync a directory
+    // answers EINVAL (as PostgreSQL's `fsync_fname` takes it), and there is nothing more to do.
+    let synced = seams.at(Step::FolderSyncing).and_then(|()| {
+        [folder.fd.raw(), stage_fd]
+            .into_iter()
+            .try_for_each(|directory| {
+                // SAFETY: both descriptors stay open while this runs, borrowed from `folder` and
+                // `stage`, which outlive it; `fsync` takes no pointer.
+                check(unsafe { libc::fsync(directory) })
+            })
+    });
+    match synced {
+        Ok(()) | Err(libc::EINVAL) => {}
+        Err(code) => {
+            return Err(SaveError::NotDurable {
+                path: path.to_path_buf(),
+                reason: strerror(code),
+            });
         }
     }
     seams.at(Step::Written).map_err(failure)?;
@@ -3094,5 +3160,61 @@ mod regression_tests {
             2,
             "no staging directory may remain after rollback: {leftovers:?}"
         );
+    }
+
+    /// The document is published but its folder's sync fails: the save is `NotDurable`, and the
+    /// new backup stays, since it holds the contents the document had. Putting the prior backup
+    /// back would leave no copy of them.
+    #[test]
+    fn write_atomically_with_backup_keeps_the_new_backup_when_the_save_is_not_durable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("real");
+        let file = root.join("doc.txt");
+        let bak = root.join("doc.txt.bak");
+        std::fs::write(&file, b"current-doc").expect("seed doc");
+        std::fs::write(&bak, b"prior-backup").expect("seed bak");
+        let (_, binding) = read_bound(&file).expect("read");
+
+        let mut doc_hook = |step: Step| -> Result<(), c_int> {
+            if step == Step::FolderSyncing {
+                Err(libc::EIO)
+            } else {
+                Ok(())
+            }
+        };
+        let mut doc_seams = Seams {
+            step: Some(&mut doc_hook),
+            ..Seams::default()
+        };
+
+        let result = write_atomically_with_backup_with(
+            &file,
+            b"new-doc-bytes",
+            &binding,
+            None,
+            Some(&BackupDestination::Sibling {
+                name: OsString::from("doc.txt.bak"),
+            }),
+            1 << 20,
+            |_| Ok(()),
+            &mut doc_seams,
+            &mut Seams::default(),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(WriteWithBackupError::Save(SaveError::NotDurable { .. }))
+            ),
+            "a folder sync failure after publication is NotDurable: {result:?}"
+        );
+        assert_eq!(std::fs::read(&file).expect("doc"), b"new-doc-bytes");
+        assert_eq!(std::fs::read(&bak).expect("bak"), b"current-doc");
+        let mut leftovers: Vec<_> = std::fs::read_dir(&root)
+            .expect("list root")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .collect();
+        leftovers.sort();
+        assert_eq!(leftovers, ["doc.txt", "doc.txt.bak"]);
     }
 }

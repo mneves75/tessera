@@ -2107,6 +2107,115 @@ fn k7_3g_a_sync_that_fails_refuses_the_save_and_keeps_the_original() {
     assert_eq!(entries(directory.path()), ["doc.txt"]);
 }
 
+/// The staged file is fsynced again once the original's group, mode, extended attributes and
+/// flags are on it, before it is published; and once it is in place its folder is fsynced, before
+/// the save reports success. Without both a crash after success could lose the metadata or the
+/// new entry.
+#[test]
+fn a_save_syncs_the_staged_metadata_before_the_swap_and_the_folder_after_it() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let binding = load(&document);
+    let mut steps = Vec::new();
+
+    save_hooked(&document, "new\n", &binding, &mut |step| {
+        steps.push(step);
+        Ok(())
+    })
+    .expect("the save succeeds");
+
+    let at = |wanted: Step| steps.iter().position(|step| *step == wanted);
+    let order = [
+        Step::Syncing,
+        Step::Staged,
+        Step::MetadataSyncing,
+        Step::Swap,
+        Step::FolderSyncing,
+        Step::Written,
+    ]
+    .map(|step| (step, at(step)));
+    assert!(
+        order.iter().all(|(_, position)| position.is_some())
+            && order.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "every sync happens, in this order: {order:?} in {steps:?}"
+    );
+    assert_eq!(read(&document), "new\n");
+}
+
+/// A failing `fsync` after the metadata is copied (an errno at `MetadataSyncing`) refuses the save
+/// before anything is published.
+#[test]
+fn a_metadata_sync_that_fails_refuses_the_save_and_keeps_the_original() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let binding = load(&document);
+
+    let result = save_hooked(&document, "new\n", &binding, &mut |step| {
+        if step == Step::MetadataSyncing {
+            Err(libc::EIO)
+        } else {
+            Ok(())
+        }
+    });
+
+    assert_eq!(result, Err(write_failed(&document, libc::EIO)));
+    assert_eq!(read(&document), "old\n");
+    assert_eq!(entries(directory.path()), ["doc.txt"]);
+}
+
+/// A failing `fsync` of the folder after the rename (an errno at `FolderSyncing`) is
+/// `NotDurable`, never a failed write: the new bytes are in place, through the swap, the exclusive
+/// rename of a new file and the plain rename of a volume without the swap. A file system that
+/// cannot sync a directory (EINVAL) has nothing more to do, and the save succeeds.
+#[test]
+fn a_folder_sync_that_fails_after_publication_is_not_durable_not_a_failed_write() {
+    for (case, swap) in [
+        ("swap", None),
+        ("new file", None),
+        ("no swap", Some(libc::ENOTSUP)),
+    ] {
+        for (code, expected) in [(libc::EIO, true), (libc::EINVAL, false)] {
+            let directory = temp();
+            let document = directory.path().join("doc.txt");
+            let binding = if case == "new file" {
+                FileBinding::destination(&document).expect("the destination binds")
+            } else {
+                fs::write(&document, "old\n").expect("the fixture is written");
+                load(&document)
+            };
+
+            let result = save_hooked(&document, "new\n", &binding, &mut |step| match step {
+                Step::Swap => swap.map_or(Ok(()), Err),
+                Step::FolderSyncing => Err(code),
+                _ => Ok(()),
+            });
+
+            if expected {
+                assert_eq!(
+                    result,
+                    Err(SaveError::NotDurable {
+                        path: document.clone(),
+                        reason: strerror(code),
+                    }),
+                    "{case}"
+                );
+            } else {
+                assert!(result.is_ok(), "{case}: {result:?}");
+            }
+            assert_eq!(
+                read(&document),
+                "new\n",
+                "{case}: the new bytes are in place"
+            );
+            assert_eq!(
+                entries(directory.path()),
+                ["doc.txt"],
+                "{case}: no leftovers"
+            );
+        }
+    }
+}
+
 // MARK: - ENC-SAVE-1 / ENC-EX-3: the atomic save (EncodingTests)
 
 /// ENC-SAVE-1 step 4: the original's permission bits, group, extended attributes and, on macOS,
@@ -3677,4 +3786,77 @@ fn folder_read_at_most_refuses_over_the_limit_and_never_follows_a_link() {
             path: root.join("link.txt")
         })
     );
+}
+
+/// Every `Folder` entry that takes a name takes exactly one entry of the folder itself: never an
+/// empty name, `.`, `..`, a nested or absolute path, or one with a NUL, any of which would reach
+/// past the folder. Each is refused before anything is opened, and a name that only looks like
+/// one (`..x`, `.x`) is still a name.
+#[test]
+fn a_folder_takes_only_a_single_name_at_every_entry() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let directory = temp();
+    let root = directory.path().canonicalize().expect("canonical");
+    let inner = root.join("inner");
+    fs::create_dir(&inner).expect("mkdir");
+    fs::create_dir(inner.join("sub")).expect("mkdir");
+    fs::create_dir(root.join("d")).expect("mkdir");
+    let outside = write(&root, "x", "outside\n");
+    write(&inner, "..x", "dots\n");
+    write(&inner, ".x", "hidden\n");
+    let folder = Folder::open(&inner).expect("the folder opens");
+    let reason = "it is not a single name in its folder";
+    let absolute = outside.clone().into_os_string();
+    let bad: [&OsStr; 11] = [
+        OsStr::new("../x"),
+        OsStr::new(""),
+        OsStr::new("."),
+        OsStr::new(".."),
+        OsStr::new("../d"),
+        OsStr::new("sub/"),
+        OsStr::new("sub/.."),
+        OsStr::new("/"),
+        &absolute,
+        OsStr::from_bytes(b"x\0"),
+        OsStr::from_bytes(b"sub\0/../x"),
+    ];
+
+    fn refused<T>(result: &Result<T, SaveError>, reason: &str) -> bool {
+        matches!(result, Err(SaveError::NotReadable { reason: found, .. }) if found == reason)
+    }
+    for name in bad {
+        let got = folder.read(name);
+        assert!(refused(&got, reason), "read {name:?}: {got:?}");
+        let got = folder.read_at_most(name, 1 << 20);
+        assert!(refused(&got, reason), "read_at_most {name:?}: {got:?}");
+        let got = folder.read_followed(name);
+        assert!(refused(&got, reason), "read_followed {name:?}: {got:?}");
+        let got = folder.read_followed_at_most(name, 1 << 20);
+        assert!(
+            refused(&got, reason),
+            "read_followed_at_most {name:?}: {got:?}"
+        );
+        let got = folder.sub_folder(name).map(|_| ());
+        assert!(refused(&got, reason), "sub_folder {name:?}: {got:?}");
+        let got = folder.real_sub_folder(name).map(|_| ());
+        assert!(refused(&got, reason), "real_sub_folder {name:?}: {got:?}");
+        assert_eq!(folder.file_identity(name), None, "file_identity {name:?}");
+        let got = folder.write(name, b"escaped\n", &FileBinding::Unknown);
+        assert!(
+            matches!(&got, Err(SaveError::WriteFailed { reason: found, .. }) if found == reason),
+            "write {name:?}: {got:?}"
+        );
+    }
+
+    assert_eq!(read(&outside), "outside\n", "nothing outside was written");
+    assert_eq!(entries(&root), ["d", "inner", "x"]);
+    assert_eq!(entries(&root.join("d")), Vec::<String>::new());
+    assert_eq!(entries(&inner), ["..x", ".x", "sub"]);
+    assert_eq!(folder.read(OsStr::new("..x")).expect("a name").0, b"dots\n");
+    assert_eq!(
+        folder.read(OsStr::new(".x")).expect("a name").0,
+        b"hidden\n"
+    );
+    assert!(folder.file_identity(OsStr::new("..x")).is_some());
 }
