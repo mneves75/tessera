@@ -1713,6 +1713,42 @@ while read l; do :; done
     std::fs::write(dir.join("lib.sh"), format!("NAME={name}\n")).expect("lib");
 }
 
+#[gpui::test]
+async fn a_host_call_during_initialize_gets_an_rpc_error(cx: &mut TestAppContext) {
+    let mut booted = boot(&[], cx).await;
+    install_script(&booted.root, "script", "unused");
+    std::fs::write(
+        booted.root.join("script/run"),
+        r#"#!/bin/sh
+read -r init || exit 1
+echo '{"jsonrpc":"2.0","id":41,"method":"getText"}'
+read -r answer || exit 2
+case "$answer" in *'"id":41'*) ;; *) exit 3 ;; esac
+case "$answer" in *'"error":{"code":-32000,'*) ;; *) exit 4 ;; esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocol":"tessera-plugin/1"}}'
+read -r name || exit 5
+echo '{"jsonrpc":"2.0","id":2,"result":{"name":"Handshake"}}'
+read -r items || exit 6
+echo '{"jsonrpc":"2.0","id":3,"result":{"items":[]}}'
+while read -r line; do :; done
+"#,
+    )
+    .expect("plugin script");
+    let cx = &mut booted.cx;
+    enable_now(cx, "script").expect("enabled");
+    until(cx, "the handshake to finish", |cx| {
+        cx.update(|_, app| {
+            app.global::<Plugins>().slots.iter().any(|slot| {
+                slot.folder == "script" && matches!(slot.run, Run::Running(_) | Run::Failed(_))
+            })
+        })
+    });
+    assert!(
+        running(cx, "script").is_some(),
+        "initialize never got its error reply"
+    );
+}
+
 /// Red team P2 (approval binds the code): what the user enabled is what runs. Code changed in
 /// the plugin's folder after Enable, even a file the executable imports, never runs; a changed
 /// private copy does not start.

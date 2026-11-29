@@ -49,7 +49,7 @@ fn start(config: &Config) -> (Plugin, Calls, Receiver<Exit>) {
     let (exit_tx, exits) = mpsc::channel();
     let plugin = Plugin::start(
         config,
-        move |id, call| {
+        move |id, call, _| {
             call_tx.send((id, call)).ok();
         },
         move |exit| {
@@ -162,7 +162,7 @@ fn an_oversized_record_kills_the_plugin() {
 fn no_sandbox_no_start() {
     let mut rig = rig(HELLO);
     rig.config.sandbox = rig.home.join("no-sandbox-exec");
-    let started = Plugin::start(&rig.config, |_, _| {}, |_| {});
+    let started = Plugin::start(&rig.config, |_, _, _| {}, |_| {});
     assert!(matches!(started, Err(Error::NoSandbox)));
 }
 
@@ -410,7 +410,7 @@ fn a_linked_config_folder_is_refused() {
     let linked = rig.home.join("plugins").join("Config-link");
     std::os::unix::fs::symlink(&rig.home, &linked).expect("link");
     rig.config.config_dir = linked;
-    let started = Plugin::start(&rig.config, |_, _| {}, |_| {});
+    let started = Plugin::start(&rig.config, |_, _, _| {}, |_| {});
     assert!(
         matches!(started, Err(Error::Spawn(ref why)) if why.contains("link")),
         "{:?}",

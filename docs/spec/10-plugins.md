@@ -118,6 +118,8 @@ plugin. Tessera's requests, in order at start:
 | `runCommand` | `{index}` | anything | `_pFunc`, `runPluginCommand` (`PluginsManager.cpp:644`) |
 | `messageProc` | `{message}` | anything | `messageProc` (`PluginInterface.h:69`) |
 
+A host call dispatched before its run becomes Running receives a JSON-RPC error (`-32000`).
+
 An item is `{"separator": true}` (a null `_pFunc`, `PluginsManager.cpp:582-586`) or `{name,
 shortcut?, checked?}` (`FuncItem`, `PluginInterface.h:53-60`); `shortcut` is `{ctrl, alt, shift,
 key}` (`ShortcutKey`, `:43-49`) with `key` one letter or digit or `F1`–`F24`, else ignored. A

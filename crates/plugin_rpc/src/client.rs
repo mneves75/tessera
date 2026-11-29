@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -263,12 +263,24 @@ pub struct Plugin {
     pid: u32,
 }
 
+/// Replies to a host call from its originating process, including during the handshake.
+#[derive(Clone)]
+pub struct Responder(Weak<Shared>);
+
+impl Responder {
+    pub fn respond(&self, id: Value, answer: Result<Value, String>) {
+        if let Some(shared) = self.0.upgrade() {
+            respond(&shared, id, answer);
+        }
+    }
+}
+
 impl Plugin {
-    /// Starts the plugin under the sandbox; `on_call` gets each host call (answer it with
-    /// [`Plugin::respond`]) and `on_exit` the end of the process, both on the reader thread.
+    /// Starts the plugin under the sandbox; `on_call` gets each host call with its responder
+    /// and `on_exit` the end of the process, both on the reader thread.
     pub fn start(
         config: &Config,
-        on_call: impl FnMut(Value, HostCall) + Send + 'static,
+        mut on_call: impl FnMut(Value, HostCall, Responder) + Send + 'static,
         on_exit: impl FnOnce(Exit) + Send + 'static,
     ) -> Result<Plugin, Error> {
         if !config.sandbox.is_file() {
@@ -340,9 +352,17 @@ impl Plugin {
         )?;
         spawn("plugin-stderr", Box::new(move || drain_stderr(stderr)))?;
         let reader = Arc::clone(&shared);
+        let responder = Responder(Arc::downgrade(&shared));
         spawn(
             "plugin-reader",
-            Box::new(move || read_stdout(stdout, &reader, on_call, on_exit)),
+            Box::new(move || {
+                read_stdout(
+                    stdout,
+                    &reader,
+                    |id, call| on_call(id, call, responder.clone()),
+                    on_exit,
+                )
+            }),
         )?;
         let watchdog = Arc::clone(&shared);
         spawn("plugin-watchdog", Box::new(move || watch(&watchdog)))?;

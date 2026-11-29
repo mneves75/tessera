@@ -22,7 +22,7 @@ use language::{Buffer, BufferEvent};
 use npp_core::doc::{Applied, Eol, lf_offset};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use plugin_rpc::folder::{self, Enabled, Installed};
-use plugin_rpc::{Exit, FuncItem, Hello, HostCall, Notification, Plugin};
+use plugin_rpc::{Exit, FuncItem, Hello, HostCall, Notification, Plugin, Responder};
 use safe_save::settings::Root;
 use safe_save::{FileBinding, NodeIdentity};
 use serde_json::{Value, json};
@@ -196,6 +196,7 @@ enum Event {
         generation: u64,
         id: Value,
         call: HostCall,
+        responder: Responder,
     },
     Exited {
         folder: String,
@@ -978,13 +979,14 @@ fn start(folder: &str, cx: &mut App) {
                 };
                 let plugin = Plugin::start(
                     &config,
-                    move |id, call| {
+                    move |id, call, responder| {
                         calls
                             .unbounded_send(Event::Call {
                                 folder: call_folder.clone(),
                                 generation,
                                 id,
                                 call,
+                                responder,
                             })
                             .ok();
                     },
@@ -1222,11 +1224,13 @@ fn handle(event: Event, cx: &mut App) {
             generation,
             id,
             call,
+            responder,
         } => {
             let Some(plugin) = cx
                 .try_global::<Plugins>()
                 .and_then(|plugins| plugins.running(&folder, generation))
             else {
+                responder.respond(id, Err("The plugin is not running".into()));
                 return;
             };
             let answered = with_window(cx, |workspace, window, cx| {
