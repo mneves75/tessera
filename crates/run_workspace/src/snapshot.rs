@@ -309,10 +309,10 @@ fn references(text: &str, attachment: &RelPath) -> bool {
     })
 }
 
-/// The vault files `note`'s Markdown links and images point at, as the parser reads them: a path
-/// in prose, code or an HTML comment is text, not a link. Each destination resolves from the
-/// note's folder and from the vault's root (`/`-led ones only from the root); a URL, an anchor or
-/// a path climbing out of the vault points at nothing here.
+/// The vault paths `note`'s Markdown links and images point at, as the parser reads them: a path
+/// in prose, code or an HTML comment is text, not a link. Each destination resolves once, from
+/// the note's folder, as the preview resolves an image (`load_vault_image` in agentnotes): a
+/// `/`-led path, a URL, an anchor or a path climbing out of the vault points at nothing here.
 fn link_targets(text: &str, note: &RelPath) -> BTreeSet<String> {
     let mut folder: Vec<&str> = note.as_str().split('/').collect();
     folder.pop();
@@ -326,15 +326,48 @@ fn link_targets(text: &str, note: &RelPath) -> BTreeSet<String> {
         let Some(destination) = local_path(&dest_url) else {
             continue;
         };
-        match destination.strip_prefix('/') {
-            Some(rooted) => targets.extend(resolve(&[], rooted)),
-            None => {
-                targets.extend(resolve(&folder, &destination));
-                targets.extend(resolve(&[], &destination));
-            }
+        if !destination.starts_with(['/', '\\']) {
+            targets.extend(resolve(&folder, &destination));
         }
     }
     targets
+}
+
+/// The files `note`'s links open, by identity: a target the walk met by that spelling, else the
+/// entry the file system opens for it, looked up a name at a time and never through a link. On a
+/// volume that ignores case, "i/foto.png" is then the "i/Foto.png" the walk listed.
+fn linked_files(
+    vault: &Path,
+    text: &str,
+    note: &RelPath,
+    nodes: &HashMap<String, NodeId>,
+) -> HashSet<NodeId> {
+    link_targets(text, note)
+        .into_iter()
+        .filter_map(|target| {
+            nodes
+                .get(&target)
+                .copied()
+                .or_else(|| file_at(vault, &target))
+        })
+        .collect()
+}
+
+/// The regular file at `rel` under `vault`, with no link on the way.
+fn file_at(vault: &Path, rel: &str) -> Option<NodeId> {
+    let mut current = vault.to_path_buf();
+    let mut found = None;
+    for part in rel.split('/') {
+        current.push(part);
+        let entry = fs::symlink_metadata(&current).ok()?;
+        if entry.file_type().is_symlink() {
+            return None;
+        }
+        found = Some(entry);
+    }
+    found
+        .filter(fs::Metadata::is_file)
+        .map(|entry| NodeId::of(&entry))
 }
 
 /// A link destination as a path in the vault, percent-decoded and in NFC, less its `#fragment`
@@ -397,21 +430,22 @@ fn scoped_attachments(
     if *scope == Scope::Vault {
         return Ok(BTreeSet::new());
     }
-    let candidates: Vec<&RelPath> = files
+    let candidates: Vec<&Walked> = files
         .iter()
-        .map(|file| &file.path)
-        .filter(|file| is_attachment(file) && !is_note(file) && !scope.contains(file))
+        .filter(|file| {
+            is_attachment(&file.path) && !is_note(&file.path) && !scope.contains(&file.path)
+        })
         .collect();
     let mut found = BTreeSet::new();
     for note in files.iter().filter(|file| {
         is_note(&file.path) && scope.contains(&file.path) && !left_out(file, exclude)
     }) {
-        let targets = link_targets(&note.text(vault)?, &note.path);
+        let targets = linked_files(vault, &note.text(vault)?, &note.path, exclude.nodes);
         found.extend(
             candidates
                 .iter()
-                .filter(|attachment| targets.contains(attachment.as_str()))
-                .map(|attachment| (*attachment).clone()),
+                .filter(|attachment| targets.contains(&attachment.node))
+                .map(|attachment| attachment.path.clone()),
         );
     }
     Ok(found)
@@ -430,21 +464,21 @@ fn orphaned_attachments(
     files: &[Walked],
     exclude: &Excluded<'_>,
 ) -> Result<BTreeSet<RelPath>, Error> {
-    let candidates: Vec<&RelPath> = files
+    let candidates: Vec<&Walked> = files
         .iter()
-        .map(|file| &file.path)
-        .filter(|file| is_attachment(file) && !exclude.contains(file))
+        .filter(|file| is_attachment(&file.path) && !exclude.contains(&file.path))
         .collect();
     let mut by_excluded = vec![false; candidates.len()];
     let mut by_included = vec![false; candidates.len()];
     for note in files.iter().filter(|file| is_note(&file.path)) {
         let text = note.text(vault)?;
-        let targets = link_targets(&text, &note.path);
+        let targets = linked_files(vault, &text, &note.path, exclude.nodes);
         let left_out = left_out(note, exclude);
         for (at, attachment) in candidates.iter().enumerate() {
-            let linked = targets.contains(attachment.as_str());
+            let linked = targets.contains(&attachment.node);
             if left_out {
-                by_excluded[at] = by_excluded[at] || linked || references(&text, attachment);
+                by_excluded[at] =
+                    by_excluded[at] || linked || references(&text, &attachment.path);
             } else {
                 by_included[at] = by_included[at] || linked;
             }
@@ -454,7 +488,7 @@ fn orphaned_attachments(
         .into_iter()
         .zip(by_excluded.iter().zip(&by_included))
         .filter(|(_, (excluded, included))| **excluded && !**included)
-        .map(|(attachment, _)| attachment.clone())
+        .map(|(attachment, _)| attachment.path.clone())
         .collect())
 }
 
@@ -764,17 +798,13 @@ mod tests {
     fn link_targets_are_real_links_resolved_in_the_vault() {
         let note = rel("proj/a.md");
         let targets = |text: &str| link_targets(text, &note).into_iter().collect::<Vec<_>>();
-        assert_eq!(
-            targets("![](i/foto%201.png)"),
-            vec!["i/foto 1.png", "proj/i/foto 1.png"]
-        );
+        assert_eq!(targets("![](i/foto%201.png)"), vec!["proj/i/foto 1.png"]);
         assert_eq!(targets("![](<../i/foto 1.png>)."), vec!["i/foto 1.png"]);
-        assert_eq!(targets("[x](/files/a.pdf?v=2#p)"), vec!["files/a.pdf"]);
-        assert_eq!(
-            targets("[x](o%CC%82nibus.md)"),
-            vec!["proj/\u{f4}nibus.md", "\u{f4}nibus.md"]
-        );
+        assert_eq!(targets("[x](a.pdf?v=2#p)"), vec!["proj/a.pdf"]);
+        assert_eq!(targets("[x](o%CC%82nibus.md)"), vec!["proj/\u{f4}nibus.md"]);
         for text in [
+            "[x](/files/a.pdf)",
+            "[x](\\files\\a.pdf)",
             "veja i/foto 1.png",
             "`![](i/a.png)`",
             "[x](https://example.com/i/a.png)",

@@ -838,10 +838,10 @@ fn a_snapshot_root_swapped_for_a_link_fails_closed() {
 fn scoped_vault() -> Fixture {
     let fixture = Fixture::new(&[
         ("raiz.md", "raiz ![](i/comum.png)"),
-        ("proj/a.md", "a ![](i/comum.png) ![](i/proj.png)"),
+        ("proj/a.md", "a ![](../i/comum.png) ![](../i/proj.png)"),
         ("proj/sub/b.md", "b"),
-        ("proj/segredo.md", "s ![](i/so-segredo.png)"),
-        ("outro/c.md", "c ![](i/outro.png)"),
+        ("proj/segredo.md", "s ![](../i/so-segredo.png)"),
+        ("outro/c.md", "c ![](../i/outro.png)"),
     ]);
     for attachment in [
         "i/comum.png",
@@ -960,7 +960,7 @@ fn a_name_in_prose_keeps_no_attachment_only_an_excluded_note_links_to() {
 }
 
 #[test]
-fn markdown_links_resolve_from_the_note_or_the_vault_root() {
+fn markdown_links_resolve_from_the_note_only() {
     let fixture = Fixture::new(&[(
         "proj/sub/b.md",
         "[pdf][r] e ![foto](<../../i/foto 1.png>) e [raiz](/files/raiz.pdf#p2)\n\n\
@@ -979,15 +979,8 @@ fn markdown_links_resolve_from_the_note_or_the_vault_root() {
         &Scope::Folder(rel("proj")),
         &ExcludeSet::default(),
     );
-    assert_eq!(
-        files,
-        vec![
-            "files/raiz.pdf",
-            "files/rel a.pdf",
-            "i/foto 1.png",
-            "proj/sub/b.md"
-        ]
-    );
+    // A `/`-led link names no file, as in the preview.
+    assert_eq!(files, vec!["files/rel a.pdf", "i/foto 1.png", "proj/sub/b.md"]);
 }
 
 #[test]
