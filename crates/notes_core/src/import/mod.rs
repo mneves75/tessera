@@ -1209,9 +1209,10 @@ mod seams {
     ) -> Result<FileBinding, SaveError> {
         let hit = UNCONFIRMED.with(|slot| slot.borrow().as_deref() == Some(rel_path));
         match written {
-            Ok(_) if hit => Err(SaveError::NotDurable {
+            Ok(binding) if hit => Err(SaveError::NotDurable {
                 path: full_path.to_path_buf(),
                 reason: "fsync injetado".to_owned(),
+                binding: Box::new(binding),
             }),
             other => other,
         }
