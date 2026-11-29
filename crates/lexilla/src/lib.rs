@@ -490,7 +490,7 @@ impl Document {
     /// `range.start` (Scintilla's `Document::ModifiedAt`, Document.cxx:1446-1449), or one
     /// character before it when the deletion reaches the end of the text (Document.cxx:1501-1504).
     /// It is Scintilla's delete then insert, lines and per-line data moving as CellBuffer and
-    /// PerLine move them. The cost is linear in the text. Callers editing UTF-8 keep the range on character boundaries.
+    /// PerLine move them, in Scintilla's gap buffers: an edit near the last one moves little. Callers editing UTF-8 keep the range on character boundaries.
     pub fn edit(&mut self, range: Range<usize>, insertion: &[u8]) -> Result<(), Error> {
         self.check_range(&range)?;
         // SAFETY: the range is inside the text; `insertion` is valid for its length and copied

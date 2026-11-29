@@ -35,6 +35,7 @@ fn main() {
         // The archived build's cxxLanguageStandard (archive/swift/Package.swift).
         .std("c++20")
         .include("upstream/scintilla/include")
+        .include("upstream/scintilla/src")
         .include(lexilla.join("include"))
         .include(lexilla.join("lexlib"))
         // `<windows.h>` for LexUser.cxx: the archived shim that supplies `_itoa` and nothing else.
