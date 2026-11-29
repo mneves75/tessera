@@ -266,6 +266,37 @@ fn any_other_input_shape_asks() {
 }
 
 #[test]
+fn a_glob_that_braces_escapes_or_climbs_can_hide_asks() {
+    let (_tmp, snap, note, _) = judged();
+    let here = [note];
+    for glob in [
+        "{..,x}/*",
+        "a/{..}/b",
+        "\\.\\./x",
+        "a/..*/b",
+        "x..y",
+        "[.][.]/x",
+        "*.{md,txt}",
+        "~x",
+        "/x",
+        "a\u{0}",
+    ] {
+        let input = serde_json::json!({"pattern": glob, "path": snap});
+        assert!(
+            !verified(&snap, ToolKind::Search, &here, Some(&input)),
+            "{glob:?}"
+        );
+    }
+    for glob in ["*.md", "notas/**/a b-c_1.?d"] {
+        let input = serde_json::json!({"pattern": glob, "path": snap});
+        assert!(
+            verified(&snap, ToolKind::Search, &here, Some(&input)),
+            "{glob:?}"
+        );
+    }
+}
+
+#[test]
 fn every_path_an_input_names_must_resolve_inside() {
     let tmp = tempfile::tempdir().expect("fixture");
     let root = fs::canonicalize(tmp.path()).expect("fixture");
@@ -1517,6 +1548,19 @@ fn a_command_prompt_shows_every_argument_whole() {
     // Bidi overrides, zero-width and control characters show as escapes.
     let hidden = command_text(&json!({"command": "ls\u{202E}fdp.exe\u{200B}\u{7}x"}));
     assert_eq!(hidden, "ls\\u{202E}fdp.exe\\u{200B}\\u{0007}x");
+}
+
+#[test]
+fn blank_lines_cannot_push_a_command_out_of_view() {
+    use crate::permission::command_text;
+    let command = format!("{}cat segredo", "\n".repeat(200));
+    let shown = command_text(&serde_json::json!({ "command": command }));
+    assert!(!shown.contains('\n'), "a newline is shown, not followed");
+    assert_eq!(shown, format!("{}cat segredo", "⏎".repeat(200)));
+    assert_eq!(
+        command_text(&serde_json::json!({"command": "a\tb\rc\u{00A0}d\u{202E}e"})),
+        "a\\tb\\rc\\u{00A0}d\\u{202E}e"
+    );
 }
 
 #[test]
