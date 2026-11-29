@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::exclude::{NodeId, TRASH, is_disallowed};
+use crate::exclude::{NodeId, is_disallowed, is_trash};
 use crate::{Error, ExcludeSet, RelPath, RunWorkspace, hash, io_error};
 
 /// How a scope splits the vault's files.
@@ -185,7 +185,7 @@ fn walk_into(root: &Path, prefix: &str, found: &mut Walk) -> Result<(), Error> {
             found.invalid.push(path);
             continue;
         };
-        if name.starts_with('.') || (prefix.is_empty() && name == TRASH) {
+        if name.starts_with('.') || (prefix.is_empty() && is_trash(name)) {
             continue;
         }
         let relative = if prefix.is_empty() {
@@ -487,9 +487,7 @@ fn clean_name(name: &str) -> String {
         .map(|c| if c == '/' || is_disallowed(c) { '_' } else { c })
         .collect();
     let cleaned = cleaned.trim();
-    let reserved = ["untitled", TRASH]
-        .iter()
-        .any(|reserved| cleaned.eq_ignore_ascii_case(reserved));
+    let reserved = cleaned.eq_ignore_ascii_case("untitled") || is_trash(cleaned);
     if cleaned.is_empty() || cleaned.chars().all(|c| c == '.') {
         "document".to_owned()
     } else if cleaned.starts_with('.') || reserved {
@@ -676,6 +674,7 @@ mod tests {
         assert_eq!(clean_name("a/b"), "a_b");
         assert_eq!(clean_name(".."), "document");
         assert_eq!(clean_name("untitled"), "_untitled");
+        assert_eq!(clean_name("Tra\u{17F}h"), "_Tra\u{17F}h");
         let taken = vec![rel("a.txt"), rel("a 2.txt")];
         assert_eq!(unique_name("a.txt", &taken).ok(), Some(rel("a 3.txt")));
         assert_eq!(

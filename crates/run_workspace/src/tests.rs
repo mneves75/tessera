@@ -310,6 +310,18 @@ fn hidden_entries_and_trash_stay_out_of_the_snapshot() {
 }
 
 #[test]
+fn trash_spelled_in_another_case_stays_out_of_snapshot_and_changeset() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("trash/velha.md", "lixo")]);
+    let run = fixture.run();
+    assert_eq!(
+        tree(&run.snapshot_dir()).into_keys().collect::<Vec<_>>(),
+        vec!["a.md"]
+    );
+    write(&run.snapshot_dir(), "TRASH/nova.md", "escrita no lixo");
+    assert!(ok(run.changeset()).is_empty());
+}
+
+#[test]
 fn agent_files_with_lookalike_names_are_refused() {
     let fixture = Fixture::new(&[("a.md", "A")]);
     let run = fixture.run();

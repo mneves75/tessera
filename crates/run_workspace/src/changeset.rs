@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use safe_save::{Folder, SaveError, within};
 
-use crate::exclude::TRASH;
+use crate::exclude::is_trash;
 use crate::snapshot::make_parent;
 use crate::{Error, RelPath, RunWorkspace, hash, io_error};
 
@@ -415,7 +415,7 @@ fn walk(
             invalid.push(shown(&entry.name.to_string_lossy()));
             continue;
         };
-        if name.starts_with('.') || (prefix.is_empty() && name == TRASH) {
+        if name.starts_with('.') || (prefix.is_empty() && is_trash(name)) {
             continue;
         }
         let relative = shown(name);

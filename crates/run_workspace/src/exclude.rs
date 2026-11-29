@@ -14,6 +14,15 @@ use crate::{Error, io_error};
 /// The vault folder deleted notes move into. Nothing under it enters a snapshot or is written.
 pub(crate) const TRASH: &str = "Trash";
 
+/// Whether a root entry named `name` may be the Trash: a volume that ignores case or Unicode
+/// normalization opens `trash/` as `Trash/`, so every spelling that folds to it is reserved.
+pub(crate) fn is_trash(name: &str) -> bool {
+    name.nfc()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .eq("trash".chars())
+}
+
 /// Why a relative path was refused.
 #[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
 pub enum PathError {
@@ -65,7 +74,7 @@ impl RelPath {
                 "" | "." => return Err(PathError::EmptyComponent),
                 ".." => return Err(PathError::Parent),
                 hidden if hidden.starts_with('.') => return Err(PathError::Hidden),
-                TRASH if index == 0 => return Err(PathError::Trash),
+                trash if index == 0 && is_trash(trash) => return Err(PathError::Trash),
                 _ => {}
             }
         }
@@ -240,6 +249,14 @@ mod tests {
     fn trash_is_only_refused_at_the_root() {
         assert!(RelPath::new("pasta/Trash/a.md").is_ok());
         assert!(RelPath::new("Trashy.md").is_ok());
+    }
+
+    #[test]
+    fn every_spelling_a_volume_may_fold_to_trash_is_refused() {
+        // U+017F (long s) folds to "s" under Unicode case folding.
+        for path in ["trash/a.md", "TRASH", "tRaSh/x/y.md", "Tra\u{17F}h/a.md"] {
+            assert_eq!(RelPath::new(path), Err(PathError::Trash), "{path:?}");
+        }
     }
 
     #[test]
