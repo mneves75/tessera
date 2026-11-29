@@ -567,16 +567,15 @@ pub(crate) fn run_line(
         .parent()
         .filter(|dir| dir.is_absolute())
         .map_or_else(|| host.home(), Path::to_path_buf);
-    let open_document = |target: PathBuf, cx: &mut Context<Workspace>| match host
-        .checked_document(&target)
-    {
-        Ok(document) => {
-            let document = document.to_string_lossy().into_owned();
-            host.open(&document, true, cx);
-            Outcome::Opened(document)
-        }
-        Err(what) => Outcome::Refused(target.to_string_lossy().into_owned(), what),
-    };
+    let open_document =
+        |target: PathBuf, cx: &mut Context<Workspace>| match host.checked_document(&target) {
+            Ok(document) => {
+                let document = document.to_string_lossy().into_owned();
+                host.open(&document, true, cx);
+                Outcome::Opened(document)
+            }
+            Err(what) => Outcome::Refused(target.to_string_lossy().into_owned(), what),
+        };
     match rules::launch(&program, |path| host.document(&cwd.join(path))) {
         // A `file:` URL names a path: it passes the same check, and one naming no local path is
         // refused rather than handed to Launch Services.
@@ -1114,10 +1113,7 @@ mod tests {
         // A file URL that names no local path is refused, never handed over as a URL.
         assert_eq!(
             run("file://server/share/x.app"),
-            Outcome::Refused(
-                "file://server/share/x.app".into(),
-                crate::links::UNVERIFIED
-            )
+            Outcome::Refused("file://server/share/x.app".into(), crate::links::UNVERIFIED)
         );
         assert_eq!(*host.opened.borrow(), [("/root/notes.txt".into(), true)]);
     }
