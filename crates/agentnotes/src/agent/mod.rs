@@ -404,7 +404,9 @@ fn excluded(vault: &Path, listed: Vec<String>) -> anyhow::Result<ExcludeSet> {
     Ok(ExcludeSet::new(paths))
 }
 
-/// The run `id`'s snapshot of `vault`'s `scope`, less the notes [`excluded`] names.
+/// The run `id`'s snapshot of `vault`'s `scope`, less the notes [`excluded`] names. The vault's
+/// lock is held from reading the exclusions to the last copy, so an import or a list save cannot
+/// put a note in the vault that the list read here does not yet cover.
 fn take_snapshot(
     data: &Path,
     id: &str,
@@ -412,6 +414,7 @@ fn take_snapshot(
     scope: &Scope,
     listed: Vec<String>,
 ) -> anyhow::Result<RunWorkspace> {
+    let _lock = notes_core::VaultLock::acquire(vault)?;
     let exclude = excluded(vault, listed)?;
     #[cfg(test)]
     tests::after_exclusions();

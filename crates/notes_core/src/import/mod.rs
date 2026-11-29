@@ -20,7 +20,8 @@ use unicode_normalization::UnicodeNormalization as _;
 
 use crate::meta::json_failure;
 use crate::{
-    MAX_NAME_BYTES, MetaError, NOTE_READ_LIMIT, PathList, Vault, check_name, scan_secrets,
+    MAX_NAME_BYTES, MetaError, NOTE_READ_LIMIT, PathList, Vault, VaultLock, check_name,
+    scan_secrets,
 };
 
 pub use html::{ConvertedNote, ExtractedImage, html_to_markdown};
@@ -95,6 +96,9 @@ pub struct ImportReport {
     pub skipped: SkipCounts,
     pub flagged_secrets: usize,
     pub images_written: usize,
+    /// Files written whose place on disk the system did not confirm (a failed folder sync): in
+    /// the vault and mapped, but a crash now could still lose them.
+    pub warnings: usize,
     pub folder_counts: BTreeMap<String, usize>,
     pub content_hashes: Vec<String>,
 }
@@ -109,14 +113,15 @@ impl ImportReport {
         let _ = writeln!(
             out,
             "  total={}, gravadas={}, atualizadas={}, inalteradas={}, conflitos={}, imagens={}, \
-             segredos={}",
+             segredos={}, avisos={}",
             self.total,
             self.written,
             self.updated,
             self.unchanged,
             self.conflicts,
             self.images_written,
-            self.flagged_secrets
+            self.flagged_secrets,
+            self.warnings
         );
         let _ = writeln!(
             out,
@@ -381,8 +386,11 @@ pub fn import_notes(
         id: String,
         entry: ImportMapEntry,
         markdown: String,
-        /// The file this update replaces, as read when it was checked against the map.
+        /// The file this update replaces, as read when it was checked against the map. Without
+        /// it the note goes where nothing was when planned, and is only ever created there.
         bound: Option<FileBinding>,
+        folder: String,
+        stem: String,
     }
 
     let mut active: Vec<Prepared<'_>> = Vec::with_capacity(notes.len());
@@ -413,7 +421,7 @@ pub fn import_notes(
             if path_matches_folder_and_stem(&entry.rel_path, &folder, &stem)
                 && !has_symlink_component(root, &entry.rel_path)
             {
-                used_paths.insert(entry.rel_path.to_ascii_lowercase());
+                used_paths.insert(path_key(&entry.rel_path));
                 Some(entry.rel_path.clone())
             } else {
                 None
@@ -431,7 +439,7 @@ pub fn import_notes(
 
     // Reserve paths already owned by other previously-imported notes still on disk.
     for entry in import_map.values() {
-        let lower = entry.rel_path.to_ascii_lowercase();
+        let lower = path_key(&entry.rel_path);
         if !used_paths.contains(&lower) && file_exists_no_symlink(&root.join(&entry.rel_path)) {
             used_paths.insert(lower);
         }
@@ -440,7 +448,6 @@ pub fn import_notes(
     let mut planned_images: HashSet<String> = HashSet::new();
     let mut images: Vec<(usize, ExtractedImage)> = Vec::new();
     let mut writes: Vec<NoteWrite> = Vec::new();
-    let mut exclude_changed = false;
 
     for item in active {
         let note_error = |reason: String| ImportError::Note {
@@ -460,20 +467,23 @@ pub fn import_notes(
 
         if has_secret(&converted.markdown) {
             report.flagged_secrets += 1;
-            exclude_changed |= agent_exclude.set(&rel_path, true);
+            agent_exclude.set(&rel_path, true);
         }
 
         let prev = import_map.get(&item.raw.id);
         if let Some(prev) = prev
             && prev.rel_path != rel_path
-            && agent_exclude.contains(&prev.rel_path)
         {
             // The old copy stays on disk with what it held, so it stays excluded while it is there.
-            exclude_changed |= if is_missing(&root.join(&prev.rel_path)) {
-                agent_exclude.rename(&prev.rel_path, &rel_path)
-            } else {
-                agent_exclude.set(&rel_path, true)
-            };
+            if agent_exclude.contains(&prev.rel_path) {
+                if is_missing(&root.join(&prev.rel_path)) {
+                    agent_exclude.rename(&prev.rel_path, &rel_path);
+                } else {
+                    agent_exclude.set(&rel_path, true);
+                }
+            } else if excluded_as_another_name(root, &agent_exclude, &prev.rel_path) {
+                agent_exclude.set(&rel_path, true);
+            }
         }
 
         let on_disk = file_exists_no_symlink(&root.join(&rel_path));
@@ -530,29 +540,63 @@ pub fn import_notes(
             },
             markdown: converted.markdown,
             bound,
+            folder: item.folder,
+            stem: item.stem,
         });
     }
 
     if options.dry_run {
         return Ok(report);
     }
+    // Held to the last write: a snapshot reads the exclusions either before any of this run's
+    // notes is in the vault or after every one of them is excluded.
+    let lock = VaultLock::acquire(root)?;
     #[cfg(test)]
     seams::before_publishing();
-    if exclude_changed {
-        agent_exclude.save(root)?;
+    if agent_exclude.has_changes() {
+        agent_exclude.save_locked(&lock)?;
     }
 
     let mut map_changed = false;
     let mut published = Ok(());
-    for write in writes {
+    'notes: for mut write in writes {
+        let mut moves = 0;
+        let written = loop {
+            let mode = match &write.bound {
+                Some(binding) => Write::Update(binding),
+                None => Write::Create,
+            };
+            match write_vault_file(root, &write.entry.rel_path, write.markdown.as_bytes(), mode) {
+                Err(WriteFailure::Taken) if write.bound.is_none() && moves < MAX_MOVES => {
+                    // Something appeared where the note was to go: it is someone else's, and
+                    // the note takes the next free name, with the exclusion the old name had.
+                    moves += 1;
+                    let next =
+                        match allocate_rel_path(root, &write.folder, &write.stem, &mut used_paths) {
+                            Ok(next) => next,
+                            Err(reason) => {
+                                published = Err(ImportError::Note {
+                                    position: write.position,
+                                    reason,
+                                });
+                                break 'notes;
+                            }
+                        };
+                    if agent_exclude.contains(&write.entry.rel_path) {
+                        agent_exclude.set(&next, true);
+                        if let Err(error) = agent_exclude.save_locked(&lock) {
+                            published = Err(error.into());
+                            break 'notes;
+                        }
+                    }
+                    write.entry.rel_path = next;
+                }
+                other => break other,
+            }
+        };
         let rel_path = write.entry.rel_path.clone();
-        match write_vault_file(
-            root,
-            &rel_path,
-            write.markdown.as_bytes(),
-            write.bound.as_ref(),
-        ) {
-            Ok(()) => {}
+        match written {
+            Ok(confirmed) => report.warnings += usize::from(!confirmed),
             Err(WriteFailure::Changed) => {
                 // Edited between the check and the write: the edit wins here too.
                 report.updated -= 1;
@@ -578,9 +622,14 @@ pub fn import_notes(
     }
     if published.is_ok() {
         for (position, image) in &images {
-            if let Err(failure) = write_vault_file(root, &image.rel_path, &image.bytes, None) {
-                published = Err(failure.for_note(*position));
-                break;
+            match write_vault_file(root, &image.rel_path, &image.bytes, Write::Create) {
+                Ok(confirmed) => report.warnings += usize::from(!confirmed),
+                // Images are named by their bytes' hash: what is there is kept.
+                Err(WriteFailure::Taken) => report.images_written -= 1,
+                Err(failure) => {
+                    published = Err(failure.for_note(*position));
+                    break;
+                }
             }
         }
     }
@@ -590,9 +639,36 @@ pub fn import_notes(
     } else {
         Ok(())
     };
+    drop(lock);
     published?;
     saved?;
     Ok(report)
+}
+
+/// How many times a new note moves on to the next name when another file takes its place first.
+const MAX_MOVES: usize = 100;
+
+/// A vault path as a reservation compares it: a volume that ignores case and Unicode
+/// normalization (APFS, by default) opens two spellings that differ only there as one file.
+fn path_key(rel_path: &str) -> String {
+    rel_path.to_lowercase().nfc().collect()
+}
+
+/// Whether an entry of `exclude` names the file at `rel_path` under another spelling: on a
+/// volume that ignores case, "diario.md" in the list is the "Diario.md" an import wrote. Both are
+/// looked up without following links, and only a regular file at `rel_path` counts.
+fn excluded_as_another_name(root: &Path, exclude: &PathList, rel_path: &str) -> bool {
+    let identity = |rel: &str| {
+        fs::symlink_metadata(root.join(rel))
+            .ok()
+            .map(|found| (found.dev(), found.ino(), found.is_file()))
+    };
+    let Some((dev, ino, true)) = identity(rel_path) else {
+        return false;
+    };
+    exclude
+        .paths()
+        .any(|listed| identity(listed).is_some_and(|(d, i, _)| (d, i) == (dev, ino)))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -739,7 +815,7 @@ fn allocate_rel_path(
         match fs::symlink_metadata(root.join(&candidate)) {
             Ok(_) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if used_paths.insert(candidate.to_ascii_lowercase()) {
+                if used_paths.insert(path_key(&candidate)) {
                     return Ok(candidate);
                 }
             }
@@ -864,11 +940,15 @@ fn save_import_map(root: &Path, map: &BTreeMap<String, ImportMapEntry>) -> Resul
         .map_err(|err| ImportError::InvalidPayload(json_failure(&err)))?;
     bytes.push(b'\n');
     let rel = format!("{META_FOLDER}/{IMPORT_MAP_FILE}");
-    write_vault_file(root, &rel, &bytes, None).map_err(|failure| match failure {
-        WriteFailure::Folder(error) => error,
-        WriteFailure::Changed => ImportError::Map(CHANGED_ON_DISK.to_owned()),
-        WriteFailure::Refused(reason) => ImportError::Map(reason),
-    })
+    write_vault_file(root, &rel, &bytes, Write::Replace)
+        .map(|_| ())
+        .map_err(|failure| match failure {
+            WriteFailure::Folder(error) => error,
+            WriteFailure::Changed | WriteFailure::Taken => {
+                ImportError::Map(CHANGED_ON_DISK.to_owned())
+            }
+            WriteFailure::Refused(reason) => ImportError::Map(reason),
+        })
 }
 
 fn ensure_real_dir(root: &Path, rel_dir: &str) -> Result<(), ImportError> {
@@ -912,6 +992,8 @@ enum WriteFailure {
     Folder(ImportError),
     /// The file read for the update changed before the write: it is being edited.
     Changed,
+    /// A file is where a new one was to be created.
+    Taken,
     Refused(String),
 }
 
@@ -923,6 +1005,10 @@ impl WriteFailure {
                 position,
                 reason: CHANGED_ON_DISK.to_owned(),
             },
+            WriteFailure::Taken => ImportError::Note {
+                position,
+                reason: "outro arquivo ocupou o lugar da nota".to_owned(),
+            },
             WriteFailure::Refused(reason) => ImportError::Note { position, reason },
         }
     }
@@ -930,26 +1016,38 @@ impl WriteFailure {
 
 const CHANGED_ON_DISK: &str = "o arquivo mudou no disco durante a importação";
 
-/// Writes `bytes` at `rel_path`. With `bound`, the file read for this update must still be there
-/// unchanged; without it, the path must hold no link and nothing but a file.
+/// How [`write_vault_file`] may treat what is at the path.
+#[derive(Clone, Copy)]
+enum Write<'a> {
+    /// Replace the file read for this update, only if it is still there unchanged.
+    Update(&'a FileBinding),
+    /// Create the file; whatever is there already is kept ([`WriteFailure::Taken`]).
+    Create,
+    /// Write the file, replacing a regular file there: for the import's own map only.
+    Replace,
+}
+
+/// Writes `bytes` at `rel_path` as `mode` allows. A link or anything but a regular file at the
+/// path is refused. `Ok(false)`: the bytes are in place, but the system did not confirm the
+/// folder holds them durably.
 fn write_vault_file(
     root: &Path,
     rel_path: &str,
     bytes: &[u8],
-    bound: Option<&FileBinding>,
-) -> Result<(), WriteFailure> {
+    mode: Write<'_>,
+) -> Result<bool, WriteFailure> {
     if let Some((parent, _)) = rel_path.rsplit_once('/') {
         ensure_real_dir(root, parent).map_err(WriteFailure::Folder)?;
     }
     let full_path = root.join(rel_path);
-    let written = match bound {
-        Some(binding) => safe_save::write_atomically_checking_revision(
+    let written = match mode {
+        Write::Update(binding) => safe_save::write_atomically_checking_revision(
             &full_path,
             bytes,
             binding,
             binding.revision(),
         ),
-        None => {
+        Write::Create | Write::Replace => {
             match fs::symlink_metadata(&full_path) {
                 Ok(meta) if meta.file_type().is_symlink() => {
                     return Err(WriteFailure::Refused(
@@ -961,22 +1059,32 @@ fn write_vault_file(
                         "o destino não é um arquivo".to_owned(),
                     ));
                 }
+                Ok(_) if matches!(mode, Write::Create) => return Err(WriteFailure::Taken),
                 Ok(_) => {}
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => return Err(WriteFailure::Refused(err.to_string())),
             }
-            FileBinding::destination(&full_path)
-                .and_then(|binding| safe_save::write_atomically(&full_path, bytes, &binding))
+            // Bound to the folder and to no file, the write only creates: a file that appears
+            // in the meantime fails it instead of being replaced.
+            match (mode, FileBinding::destination(&full_path)) {
+                (Write::Create, Ok(FileBinding::File { .. })) => return Err(WriteFailure::Taken),
+                (_, Ok(binding)) => safe_save::write_atomically(&full_path, bytes, &binding),
+                (_, Err(error)) => Err(error),
+            }
         }
     };
     #[cfg(test)]
     let written = seams::unconfirmed(rel_path, &full_path, written);
     match written {
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(true),
+        Err(SaveError::NotDurable { .. }) => Ok(false),
         Err(SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. })
-            if bound.is_some() =>
+            if matches!(mode, Write::Update(_)) =>
         {
             Err(WriteFailure::Changed)
+        }
+        Err(SaveError::FileChangedOnDisk { .. } | SaveError::NameTaken { .. }) => {
+            Err(WriteFailure::Taken)
         }
         Err(error) => Err(WriteFailure::Refused(save_reason(&error))),
     }
