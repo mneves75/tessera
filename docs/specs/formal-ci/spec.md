@@ -97,6 +97,13 @@ Verdict: run the tracks, gate on evidence.
   - Proof: `tests/scripts_test.py` breaks one check in each lane under stubs and asserts the exit
     status and every `tests.json` row. It caught the first draft storing the literal `$!` as the
     pid, so the lanes neither waited nor reported.
+  - Interrupt: zsh starts background lanes with SIGINT ignored, so Ctrl-C used to leave them
+    building. `stop_lanes` stops every child of `init.sh`, and each process is stopped before its
+    children are listed, then all get TERM and CONT, and the run exits 130. A stub run in which
+    `cargo clippy` keeps starting processes every 2 ms left 100–200 running with the earlier
+    list-then-kill and none with this (3 runs each).
+  - Model checker: `EVERYSTATE` names everystate's prebuilt `native/darwin-<arch>/everystate`
+    binary; the npm launcher needs Node 20.11 or later just to find it.
 
 ## Decisions
 
