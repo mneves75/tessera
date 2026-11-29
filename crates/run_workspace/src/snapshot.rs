@@ -2,22 +2,27 @@
 //! documents (Tessera), plus the baseline copy and hashes.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, Read as _};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::changeset::{Race, race};
+use crate::dir::{Dir, Kind};
 use crate::exclude::{NodeId, is_disallowed, is_trash};
 use crate::{Error, ExcludeSet, RelPath, RunWorkspace, hash, io_error};
 
 /// How a scope splits the vault's files.
 struct Plan {
-    kept: Vec<RelPath>,
+    kept: Vec<Walked>,
     excluded: Vec<RelPath>,
     out_of_scope: Vec<RelPath>,
+    hard_linked: Vec<RelPath>,
     skipped: Vec<PathBuf>,
 }
 
@@ -63,13 +68,16 @@ fn plan(vault: &Path, scope: &Scope, exclude: &ExcludeSet) -> Result<Plan, Error
         kept: Vec::new(),
         excluded: Vec::new(),
         out_of_scope: Vec::new(),
+        hard_linked: Vec::new(),
         skipped: found.invalid,
     };
     for file in found.files {
-        if !scope.contains(&file) && !carried.contains(&file) {
-            plan.out_of_scope.push(file);
-        } else if exclude.contains(&file) || orphans.contains(&file) {
-            plan.excluded.push(file);
+        if !scope.contains(&file.path) && !carried.contains(&file.path) {
+            plan.out_of_scope.push(file.path);
+        } else if exclude.contains(&file.path) || orphans.contains(&file.path) {
+            plan.excluded.push(file.path);
+        } else if file.links > 1 {
+            plan.hard_linked.push(file.path);
         } else {
             plan.kept.push(file);
         }
@@ -77,7 +85,8 @@ fn plan(vault: &Path, scope: &Scope, exclude: &ExcludeSet) -> Result<Plan, Error
     Ok(plan)
 }
 
-/// The notes a run on `scope` would send and the excluded notes it would leave out.
+/// The notes a run on `scope` would send and the excluded notes it would leave out, hard-linked
+/// ones (see [`SnapshotReport::hard_linked`]) among them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScopeCount {
     pub notes: usize,
@@ -88,8 +97,13 @@ pub struct ScopeCount {
 pub fn count(vault: &Path, scope: &Scope, exclude: &ExcludeSet) -> Result<ScopeCount, Error> {
     let plan = plan(vault, scope, exclude)?;
     Ok(ScopeCount {
-        notes: plan.kept.iter().filter(|file| is_note(file)).count(),
-        excluded: plan.excluded.iter().filter(|file| is_note(file)).count(),
+        notes: plan.kept.iter().filter(|file| is_note(&file.path)).count(),
+        excluded: plan
+            .excluded
+            .iter()
+            .chain(&plan.hard_linked)
+            .filter(|file| is_note(file))
+            .count(),
     })
 }
 
@@ -103,6 +117,9 @@ pub struct SnapshotReport {
     /// Files the scope left out: outside the folder or not the note, less the attachments
     /// an in-scope note references.
     pub out_of_scope: Vec<RelPath>,
+    /// Files another name also links to (`st_nlink` above one), left out: the other name may be
+    /// an excluded note, anywhere on the volume.
+    pub hard_linked: Vec<RelPath>,
     /// Files whose names a run cannot carry (not UTF-8, not NFC, lookalike characters).
     pub skipped: Vec<PathBuf>,
     /// Files cloned (`clonefile`, `FICLONE`) and files copied byte by byte.
@@ -153,35 +170,72 @@ pub(crate) enum CopyMethod {
     Copied,
 }
 
-/// The files under `root` a run may carry. Hidden entries, the root's `Trash/`, links and
-/// special files are passed over and never followed; names a [`RelPath`] refuses go to `invalid`.
-#[derive(Default)]
-pub(crate) struct Walk {
-    pub(crate) files: Vec<RelPath>,
-    pub(crate) invalid: Vec<PathBuf>,
-    /// Every folder and file walked, by relative path.
-    pub(crate) nodes: HashMap<String, NodeId>,
+/// A vault file the walk found: the folder it was listed in, its name there, and the node and
+/// link count the listing gave.
+struct Walked {
+    path: RelPath,
+    folder: Arc<Dir>,
+    name: OsString,
+    node: NodeId,
+    links: u64,
 }
 
-pub(crate) fn walk(root: &Path) -> Result<Walk, Error> {
+impl Walked {
+    /// The file, opened from its folder's descriptor, when it is still the node the walk found;
+    /// with `alone`, also when no other name links to it.
+    fn open(&self, vault: &Path, alone: bool) -> Result<File, Error> {
+        let path = vault.join(self.path.as_str());
+        let changed = || Error::ChangedDuringSnapshot(self.path.clone());
+        let (file, found) = self
+            .folder
+            .file(&self.name)
+            .map_err(io_error(&path))?
+            .ok_or_else(changed)?;
+        if NodeId::of(&found) != self.node || (alone && found.nlink() > 1) {
+            return Err(changed());
+        }
+        Ok(file)
+    }
+
+    fn text(&self, vault: &Path) -> Result<String, Error> {
+        let mut bytes = Vec::new();
+        self.open(vault, false)?
+            .read_to_end(&mut bytes)
+            .map_err(io_error(&vault.join(self.path.as_str())))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// The files under `root` a run may carry, listed and opened through descriptors from `root`'s.
+/// Hidden entries, the root's `Trash/`, links and special files are passed over and never
+/// followed; names a [`RelPath`] refuses go to `invalid`.
+#[derive(Default)]
+struct Walk {
+    files: Vec<Walked>,
+    invalid: Vec<PathBuf>,
+    /// Every folder and file walked, by relative path.
+    nodes: HashMap<String, NodeId>,
+}
+
+fn walk(root: &Path) -> Result<Walk, Error> {
     let mut found = Walk::default();
-    walk_into(root, "", &mut found)?;
-    found.files.sort();
+    let folder = Arc::new(Dir::open(root).map_err(io_error(root))?);
+    walk_into(root, &folder, "", &mut found)?;
+    found.files.sort_by(|a, b| a.path.cmp(&b.path));
     found.invalid.sort();
     Ok(found)
 }
 
-fn walk_into(root: &Path, prefix: &str, found: &mut Walk) -> Result<(), Error> {
-    let folder = if prefix.is_empty() {
+fn walk_into(root: &Path, folder: &Arc<Dir>, prefix: &str, found: &mut Walk) -> Result<(), Error> {
+    // For messages only: nothing is opened by this path.
+    let place = if prefix.is_empty() {
         root.to_path_buf()
     } else {
         root.join(prefix)
     };
-    for entry in fs::read_dir(&folder).map_err(io_error(&folder))? {
-        let entry = entry.map_err(io_error(&folder))?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
+    for entry in folder.entries().map_err(io_error(&place))? {
+        let path = place.join(&entry.name);
+        let Some(name) = entry.name.to_str() else {
             found.invalid.push(path);
             continue;
         };
@@ -193,18 +247,27 @@ fn walk_into(root: &Path, prefix: &str, found: &mut Walk) -> Result<(), Error> {
         } else {
             format!("{prefix}/{name}")
         };
-        // `DirEntry::file_type` and `DirEntry::metadata` do not follow a link.
-        let kind = entry.file_type().map_err(io_error(&path))?;
-        if kind.is_dir() || kind.is_file() {
-            let node = NodeId::of(&entry.metadata().map_err(io_error(&path))?);
-            found.nodes.insert(relative.clone(), node);
-        }
-        if kind.is_dir() {
-            walk_into(root, &relative, found)?;
-        } else if kind.is_file() {
-            match RelPath::new(&relative) {
-                Ok(file) => found.files.push(file),
-                Err(_) => found.invalid.push(path),
+        match entry.kind {
+            Kind::Other => {}
+            Kind::Folder => {
+                found.nodes.insert(relative.clone(), entry.node);
+                // `None`: swapped for a link since the listing, left out unfollowed.
+                if let Some(sub) = folder.folder(&entry.name).map_err(io_error(&path))? {
+                    walk_into(root, &Arc::new(sub), &relative, found)?;
+                }
+            }
+            Kind::File => {
+                found.nodes.insert(relative.clone(), entry.node);
+                match RelPath::new(&relative) {
+                    Ok(file) => found.files.push(Walked {
+                        path: file,
+                        folder: Arc::clone(folder),
+                        name: entry.name,
+                        node: entry.node,
+                        links: entry.links,
+                    }),
+                    Err(_) => found.invalid.push(path),
+                }
             }
         }
     }
@@ -278,7 +341,7 @@ fn links_to(text: &str, note: &RelPath, attachment: &RelPath) -> bool {
 /// files that are not notes come along.
 fn scoped_attachments(
     vault: &Path,
-    files: &[RelPath],
+    files: &[Walked],
     scope: &Scope,
     exclude: &Excluded<'_>,
 ) -> Result<BTreeSet<RelPath>, Error> {
@@ -287,41 +350,46 @@ fn scoped_attachments(
     }
     let candidates: Vec<&RelPath> = files
         .iter()
+        .map(|file| &file.path)
         .filter(|file| is_attachment(file) && !is_note(file) && !scope.contains(file))
         .collect();
     let mut found = BTreeSet::new();
-    for note in files
-        .iter()
-        .filter(|file| is_note(file) && scope.contains(file) && !exclude.contains(file))
-    {
-        let path = vault.join(note.as_str());
-        let text = String::from_utf8_lossy(&fs::read(&path).map_err(io_error(&path))?).into_owned();
+    for note in files.iter().filter(|file| {
+        is_note(&file.path) && scope.contains(&file.path) && !left_out(file, exclude)
+    }) {
+        let text = note.text(vault)?;
         found.extend(
             candidates
                 .iter()
-                .filter(|attachment| links_to(&text, note, attachment))
+                .filter(|attachment| links_to(&text, &note.path, attachment))
                 .map(|attachment| (*attachment).clone()),
         );
     }
     Ok(found)
 }
 
-/// Attachments that only excluded notes reference.
+/// Whether `file` stays out of the snapshot whatever the scope: excluded, or hard-linked, so
+/// possibly an excluded note under another name.
+fn left_out(file: &Walked, exclude: &Excluded<'_>) -> bool {
+    file.links > 1 || exclude.contains(&file.path)
+}
+
+/// Attachments that only excluded (or hard-linked) notes reference.
 fn orphaned_attachments(
     vault: &Path,
-    files: &[RelPath],
+    files: &[Walked],
     exclude: &Excluded<'_>,
 ) -> Result<BTreeSet<RelPath>, Error> {
     let candidates: Vec<&RelPath> = files
         .iter()
+        .map(|file| &file.path)
         .filter(|file| is_attachment(file) && !exclude.contains(file))
         .collect();
     let mut by_excluded = vec![false; candidates.len()];
     let mut by_included = vec![false; candidates.len()];
-    for note in files.iter().filter(|file| is_note(file)) {
-        let path = vault.join(note.as_str());
-        let text = String::from_utf8_lossy(&fs::read(&path).map_err(io_error(&path))?).into_owned();
-        let flags = if exclude.contains(note) {
+    for note in files.iter().filter(|file| is_note(&file.path)) {
+        let text = note.text(vault)?;
+        let flags = if left_out(note, exclude) {
             &mut by_excluded
         } else {
             &mut by_included
@@ -390,18 +458,22 @@ impl RunWorkspace {
             skipped: plan.skipped,
             excluded: plan.excluded,
             out_of_scope: plan.out_of_scope,
+            hard_linked: plan.hard_linked,
             ..SnapshotReport::default()
         };
         let snapshot = self.snapshot_dir();
         let mut kept = Vec::new();
         for file in plan.kept {
-            let target = snapshot.join(file.as_str());
+            let source = vault.join(file.path.as_str());
+            let target = snapshot.join(file.path.as_str());
             make_parent(&target)?;
-            match copy_file(&vault.join(file.as_str()), &target, allow_clone)? {
+            race(Race::Copy, &source);
+            let from = file.open(vault, true)?;
+            match copy_from(&from, &source, &target, allow_clone)? {
                 CopyMethod::Cloned => report.cloned += 1,
                 CopyMethod::Copied => report.copied += 1,
             }
-            kept.push(file);
+            kept.push(file.path);
         }
         report.files = kept.len();
         self.record_baseline(&kept, allow_clone)?;
@@ -530,42 +602,42 @@ pub(crate) fn make_parent(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Copies `source` (never through a link) to the new file `target`: a clone when `allow_clone`
-/// and the file system can, else a plain copy. Clone failures that mean "not here" (another
-/// volume, a file system without clones) fall back; others are errors.
+/// Copies `source` (never through a link) to the new file `target`, as [`copy_from`] does.
 pub(crate) fn copy_file(
     source: &Path,
     target: &Path,
     allow_clone: bool,
 ) -> Result<CopyMethod, Error> {
-    if allow_clone {
-        match clone_file(source, target) {
-            Ok(()) => {
-                // CLONE_NOFOLLOW clones a link as a link: one swapped in meanwhile is dropped.
-                if fs::symlink_metadata(target).is_ok_and(|found| found.is_file()) {
-                    return Ok(CopyMethod::Cloned);
-                }
-                let _ = fs::remove_file(target);
-                return Err(Error::Io {
-                    path: source.to_path_buf(),
-                    source: io::Error::from_raw_os_error(libc::ELOOP),
-                });
-            }
-            Err(error) if clone_unsupported(&error) => {}
-            Err(error) => return Err(io_error(source)(error)),
-        }
-    }
-    let mut from = File::options()
+    let from = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(source)
         .map_err(io_error(source))?;
+    copy_from(&from, source, target, allow_clone)
+}
+
+/// Copies the open file `from` (`source` names it in messages) to the new file `target`: a
+/// clone when `allow_clone` and the file system can, else a plain copy. Clone failures that mean
+/// "not here" (another volume, a file system without clones) fall back; others are errors.
+fn copy_from(
+    from: &File,
+    source: &Path,
+    target: &Path,
+    allow_clone: bool,
+) -> Result<CopyMethod, Error> {
+    if allow_clone {
+        match clone_file(from, target) {
+            Ok(()) => return Ok(CopyMethod::Cloned),
+            Err(error) if clone_unsupported(&error) => {}
+            Err(error) => return Err(io_error(source)(error)),
+        }
+    }
     let mut to = File::options()
         .write(true)
         .create_new(true)
         .open(target)
         .map_err(io_error(target))?;
-    io::copy(&mut from, &mut to).map_err(io_error(target))?;
+    io::copy(&mut &*from, &mut to).map_err(io_error(target))?;
     to.sync_all().map_err(io_error(target))?;
     Ok(CopyMethod::Copied)
 }
@@ -577,21 +649,17 @@ fn clone_unsupported(error: &io::Error) -> bool {
     ) || error.raw_os_error() == Some(libc::EOPNOTSUPP)
 }
 
+/// APFS: `fclonefileat(2)` from the open source, so no path to it is resolved again.
 #[cfg(target_os = "macos")]
-fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+fn clone_file(from: &File, target: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-}
-
-/// APFS: `clonefile(2)`, which never follows a link at `source` (`CLONE_NOFOLLOW`).
-#[cfg(target_os = "macos")]
-fn clone_file(source: &Path, target: &Path) -> io::Result<()> {
-    const CLONE_NOFOLLOW: u32 = 0x0001;
-    let (source, target) = (c_path(source)?, c_path(target)?);
-    // SAFETY: both pointers come from NUL-terminated `CString`s alive for the whole call;
-    // `clonefile` only reads them.
-    let status = unsafe { libc::clonefile(source.as_ptr(), target.as_ptr(), CLONE_NOFOLLOW) };
+    let target = std::ffi::CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: `from` owns an open descriptor for the whole call, and `target` is a NUL-terminated
+    // `CString` alive across it; `fclonefileat` only reads them.
+    let status =
+        unsafe { libc::fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, target.as_ptr(), 0) };
     if status == 0 {
         Ok(())
     } else {
@@ -599,14 +667,10 @@ fn clone_file(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
-/// btrfs (and XFS with reflinks): `ioctl(FICLONE)` from a source opened without following.
+/// btrfs (and XFS with reflinks): `ioctl(FICLONE)` from the open source.
 #[cfg(target_os = "linux")]
-fn clone_file(source: &Path, target: &Path) -> io::Result<()> {
+fn clone_file(from: &File, target: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    let from = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(source)?;
     let to = File::options().write(true).create_new(true).open(target)?;
     // SAFETY: both descriptors are open and owned by `from` and `to` for the whole call;
     // FICLONE takes the source descriptor by value and touches no memory of ours.
@@ -622,7 +686,7 @@ fn clone_file(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn clone_file(_source: &Path, _target: &Path) -> io::Result<()> {
+fn clone_file(_from: &File, _target: &Path) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(libc::ENOTSUP))
 }
 

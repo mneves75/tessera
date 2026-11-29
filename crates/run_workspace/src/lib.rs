@@ -12,6 +12,7 @@
 
 mod apply;
 mod changeset;
+mod dir;
 mod exclude;
 mod secrets;
 mod snapshot;
@@ -73,6 +74,8 @@ pub enum Error {
     UndoRefused(Vec<RelPath>),
     #[error("{} could not be restored from the Trash (errno {code})", path.display())]
     NotRestored { path: PathBuf, code: i32 },
+    #[error("{0} changed while the snapshot was made; nothing was kept")]
+    ChangedDuringSnapshot(RelPath),
     #[error("run.json: {0}")]
     Manifest(String),
 }

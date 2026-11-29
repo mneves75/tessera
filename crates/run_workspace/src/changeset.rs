@@ -60,6 +60,8 @@ pub(crate) enum Race {
     Restore,
     /// A snapshot file being rewritten, between removing the old entry and writing the new one.
     Rewrite,
+    /// A vault file the walk found, before the snapshot copies it.
+    Copy,
 }
 
 #[cfg(test)]
@@ -71,7 +73,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn race(point: Race, path: &Path) {
+pub(crate) fn race(point: Race, path: &Path) {
     #[cfg(test)]
     RACE.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {

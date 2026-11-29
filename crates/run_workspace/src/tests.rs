@@ -1004,3 +1004,89 @@ fn an_exclusion_covers_every_spelling_the_volume_resolves_to_its_entry() {
         );
     }
 }
+
+// MARK: - Someone with access to the vault swaps entries while the snapshot is made.
+
+fn snapshot_of(
+    fixture: &Fixture,
+    exclude: &ExcludeSet,
+) -> Result<(RunWorkspace, SnapshotReport), Error> {
+    let made = RunWorkspace::from_vault(
+        fixture.data.path(),
+        "r1",
+        fixture.vault(),
+        &Scope::Vault,
+        exclude,
+    );
+    no_race();
+    made
+}
+
+fn leaked(root: &Path, canary: &str) -> bool {
+    tree(root)
+        .values()
+        .any(|bytes| String::from_utf8_lossy(bytes).contains(canary))
+}
+
+#[test]
+fn snapshot_copy_never_follows_a_folder_swapped_for_a_link_after_the_walk() {
+    let fixture = Fixture::new(&[("a.md", "A"), ("pasta/b.md", "B")]);
+    let outside = temp();
+    write(outside.path(), "b.md", "CANARY-7f3a");
+    let held = temp();
+    let (target, held_path) = (outside.path().to_path_buf(), held.path().join("pasta"));
+    let mut swapped = false;
+    on_race(move |point, path| {
+        if point == Race::Copy && !swapped && path.ends_with("pasta/b.md") {
+            swapped = true;
+            if let Some(folder) = path.parent() {
+                swap_for_link(folder, &held_path, &target);
+            }
+        }
+    });
+    let made = snapshot_of(&fixture, &ExcludeSet::default());
+    assert!(
+        !leaked(fixture.data.path(), "CANARY"),
+        "nothing outside the vault is read"
+    );
+    let (run, _) = ok(made);
+    assert_eq!(
+        read(&run.snapshot_dir(), "pasta/b.md"),
+        "B",
+        "the file the walk found"
+    );
+}
+
+#[test]
+fn a_hard_link_to_a_note_in_an_excluded_folder_stays_out() {
+    let fixture = Fixture::new(&[("privado/T.md", "SEGREDO-91c2"), ("a.md", "A")]);
+    fs::hard_link(
+        fixture.vault().join("privado/T.md"),
+        fixture.vault().join("copia.md"),
+    )
+    .unwrap_or_else(|error| panic!("ln: {error}"));
+    let (run, report) = ok(snapshot_of(&fixture, &ExcludeSet::new([rel("privado")])));
+    assert_eq!(report.hard_linked, vec![rel("copia.md")]);
+    assert_eq!(
+        tree(&run.snapshot_dir()).into_keys().collect::<Vec<_>>(),
+        vec!["a.md"]
+    );
+}
+
+#[test]
+fn a_note_swapped_for_a_hard_link_after_the_walk_stays_out() {
+    let fixture = Fixture::new(&[("S.md", "SEGREDO-91c2"), ("a.md", "A")]);
+    on_race(move |point, path| {
+        if point == Race::Copy && path.ends_with("a.md") {
+            fs::remove_file(path).unwrap_or_else(|error| panic!("rm: {error}"));
+            fs::hard_link(path.with_file_name("S.md"), path)
+                .unwrap_or_else(|error| panic!("ln: {error}"));
+        }
+    });
+    let made = snapshot_of(&fixture, &ExcludeSet::new([rel("S.md")]));
+    assert!(!leaked(fixture.data.path(), "SEGREDO"));
+    assert!(
+        made.is_err(),
+        "a file replaced since the walk fails the snapshot"
+    );
+}
