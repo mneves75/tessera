@@ -992,6 +992,9 @@ fn save_reason(error: &SaveError) -> String {
             "a pasta não aceita um arquivo temporário".to_owned()
         }
         SaveError::WriteFailed { reason, .. } => format!("falha na gravação: {reason}"),
+        SaveError::NotDurable { reason, .. } => {
+            format!("gravado, mas o sistema não confirmou que está no disco: {reason}")
+        }
         SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. } => {
             CHANGED_ON_DISK.to_owned()
         }
