@@ -245,11 +245,7 @@ fn export_active_note(
         ExportKind::Pdf => "pdf",
         ExportKind::Png => "png",
     };
-    let target = note_path
-        .as_ref()
-        .map(|p| p.with_extension(ext))
-        .or_else(|| vault.as_ref().map(|v| v.join(format!("{title}.{ext}"))));
-    let Some(target) = target else {
+    let Some(vault) = vault else {
         show_notice(
             workspace,
             "Salve a nota em um cofre antes de exportar.".to_owned(),
@@ -257,31 +253,45 @@ fn export_active_note(
         );
         return;
     };
+    let target = note_path
+        .as_ref()
+        .map(|p| p.with_extension(ext))
+        .unwrap_or_else(|| vault.join(format!("{title}.{ext}")));
     let note_dir = note_path
         .as_ref()
         .and_then(|p| p.parent())
         .map(Path::to_path_buf);
     let math = crate::preview::view::shared_math_renderer();
     let task = cx.background_executor().spawn(async move {
+        let mut unsupported = Vec::new();
         let bytes = match kind {
             ExportKind::Html => crate::export::html::export_html(
                 &markdown,
                 &title,
-                vault.as_deref(),
+                Some(vault.as_path()),
                 note_dir.as_deref(),
                 Some(&math),
             )
             .into_bytes(),
-            ExportKind::Pdf => crate::export::pdf::export_pdf(&markdown, &title),
+            ExportKind::Pdf => {
+                let pdf = crate::export::pdf::export_pdf(&markdown, &title);
+                unsupported = pdf.unsupported;
+                pdf.bytes
+            }
             ExportKind::Png => crate::export::png::export_png(&markdown, &title, Some(&math))?,
         };
-        crate::export::save_export(&target, &bytes)?;
-        Ok::<PathBuf, String>(target)
+        let path = crate::export::save_new_export(&vault, &target, &bytes)?;
+        Ok::<_, String>((path, unsupported))
     });
     cx.spawn_in(window, async move |workspace, cx| match task.await {
-        Ok(path) => {
+        Ok((path, unsupported)) => {
+            let mut notice = format!("Exportado em {}", path.display());
+            if !unsupported.is_empty() {
+                let shown: String = unsupported.iter().collect();
+                notice.push_str(&format!(". Sem suporte no PDF, saiu como “?”: {shown}"));
+            }
             let _ = workspace.update(cx, |workspace, cx| {
-                show_notice(workspace, format!("Exportado em {}", path.display()), cx);
+                show_notice(workspace, notice, cx);
             });
         }
         Err(err) => {

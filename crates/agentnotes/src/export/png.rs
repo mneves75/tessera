@@ -24,7 +24,7 @@ pub fn export_png(
     title: &str,
     math: Option<&MathRenderer>,
 ) -> Result<Vec<u8>, String> {
-    let svg = build_svg(markdown, title, math);
+    let svg = build_svg(markdown, title, math)?;
     let mut options = resvg::usvg::Options::default();
     options.fontdb_mut().load_system_fonts();
 
@@ -213,7 +213,8 @@ impl ParseState {
     }
 }
 
-fn build_svg(markdown: &str, title: &str, math: Option<&MathRenderer>) -> String {
+/// Lays the note out as one SVG card; a note taller than the card limit is refused, not cut.
+fn build_svg(markdown: &str, title: &str, math: Option<&MathRenderer>) -> Result<String, String> {
     let mut svg = SvgBuilder::new(math);
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -471,12 +472,16 @@ fn build_svg(markdown: &str, title: &str, math: Option<&MathRenderer>) -> String
         }
         flush_block(&mut svg, &mut st);
     }
+    // Drawing stops once the limit is reached, so reaching it means content may be missing.
+    if svg.at_limit() {
+        return Err("A nota é longa demais para uma imagem PNG; exporte em PDF.".to_owned());
+    }
 
-    let total_height = (svg.y + INNER_PAD + OUTER_PAD).clamp(240.0, MAX_SVG_HEIGHT);
+    let total_height = (svg.y + INNER_PAD + OUTER_PAD).max(240.0);
     let card_h = total_height - 2.0 * OUTER_PAD;
     let card_w = CARD_WIDTH - 2.0 * OUTER_PAD;
 
-    format!(
+    Ok(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{CARD_WIDTH:.0}\" height=\"{total_height:.0}\" viewBox=\"0 0 {CARD_WIDTH:.0} {total_height:.0}\">\n\
          <rect x=\"0\" y=\"0\" width=\"{CARD_WIDTH:.0}\" height=\"{total_height:.0}\" fill=\"#f3f4f6\"/>\n\
          <rect x=\"{OUTER_PAD:.0}\" y=\"{OUTER_PAD:.0}\" width=\"{card_w:.0}\" height=\"{card_h:.0}\" rx=\"8\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"1\"/>\n\
@@ -484,7 +489,7 @@ fn build_svg(markdown: &str, title: &str, math: Option<&MathRenderer>) -> String
          {}\
          </svg>\n",
         svg.elements
-    )
+    ))
 }
 
 fn flush_block(svg: &mut SvgBuilder<'_>, st: &mut ParseState) {

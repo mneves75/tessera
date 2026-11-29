@@ -2,13 +2,19 @@
 //! - self-contained, zero-network HTML ([`html`])
 //! - pure-Rust multi-page PDF 1.4 with selectable WinAnsi text layer ([`pdf`])
 //! - PNG image rasterization via SVG + `resvg` ([`png`])
-//! - atomic file persistence via `safe_save` ([`save_export`])
+//! - atomic file persistence via `safe_save`: [`save_export`] for a destination the user chose,
+//!   [`save_new_export`] for the one picked beside the note
 
 pub mod html;
 pub mod pdf;
 pub mod png;
 
-use std::path::Path;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+use safe_save::{FileBinding, SaveError};
 
 /// Writes exported bytes atomically to `path` via `safe_save::write_atomically`.
 pub fn save_export(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -17,6 +23,50 @@ pub fn save_export(path: &Path, bytes: &[u8]) -> Result<(), String> {
     safe_save::write_atomically(path, bytes, &binding)
         .map_err(|e| format!("Não foi possível gravar a exportação: {e}"))?;
     Ok(())
+}
+
+/// Writes an export the user did not pick a place for as a new file beside `wanted`, inside
+/// `vault`: `Nota.html`, else the first free `Nota 2.html`... Nothing there is replaced or
+/// followed, and a folder outside the vault, hidden or reached through a link is refused.
+/// Returns where it was written.
+pub fn save_new_export(vault: &Path, wanted: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let root = safe_save::Folder::open(vault)
+        .map_err(|e| format!("Não foi possível abrir o cofre: {e}"))?;
+    let outside = || "A exportação precisa ficar dentro do cofre.".to_owned();
+    let relative = wanted
+        .strip_prefix(vault)
+        .or_else(|_| wanted.strip_prefix(root.path()))
+        .map_err(|_| outside())?;
+    let (Some(stem), Some(ext)) = (relative.file_stem(), relative.extension()) else {
+        return Err(outside());
+    };
+    if stem.as_encoded_bytes().starts_with(b".") {
+        return Err("O nome da exportação não pode começar com ponto.".to_owned());
+    }
+    let folder = crate::ops::vault_folder(vault, relative.parent().unwrap_or(Path::new("")))?;
+    // Bound to the folder and to no file: the write only creates, never replaces.
+    let absent = FileBinding::Absent {
+        folder: Some(folder.identity()),
+        previous: None,
+    };
+    for attempt in 1..=100 {
+        let mut name = OsString::from(stem);
+        if attempt > 1 {
+            name.push(format!(" {attempt}"));
+        }
+        name.push(".");
+        name.push(ext);
+        match folder.write(&name, bytes, &absent) {
+            Ok(_) => return Ok(folder.path().join(name)),
+            Err(
+                SaveError::FileChangedOnDisk { .. }
+                | SaveError::NameTaken { .. }
+                | SaveError::ThroughLink { .. },
+            ) => {}
+            Err(e) => return Err(format!("Não foi possível gravar a exportação: {e}")),
+        }
+    }
+    Err("Não há nome livre para a exportação.".to_owned())
 }
 
 #[cfg(test)]
@@ -132,7 +182,7 @@ mod tests {
             ));
         }
 
-        let pdf_bytes = pdf::export_pdf(&md, "Apresentação de Ação");
+        let pdf_bytes = pdf::export_pdf(&md, "Apresentação de Ação").bytes;
         assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
         let tail = String::from_utf8_lossy(&pdf_bytes[pdf_bytes.len().saturating_sub(32)..]);
         assert!(tail.contains("%%EOF"), "PDF must end with %%EOF: {tail:?}");
@@ -156,7 +206,7 @@ mod tests {
         let slides = split_slides(md);
         assert_eq!(slides.len(), 2);
 
-        let pdf_bytes = pdf::export_slides_pdf(&slides, "Deck");
+        let pdf_bytes = pdf::export_slides_pdf(&slides, "Deck").bytes;
         assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
         assert_eq!(pdf::page_count(&pdf_bytes), Some(2));
 
@@ -195,6 +245,82 @@ mod tests {
             })
             .count();
         assert!(inked > 100, "PNG looks blank: only {inked} inked pixels");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_implicit_export_never_follows_or_replaces_what_is_there() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("real path");
+        let vault = root.join("vault");
+        std::fs::create_dir_all(vault.join("Pasta")).expect("folder");
+        std::fs::create_dir_all(vault.join(".oculta")).expect("hidden folder");
+        std::fs::write(vault.join("Pasta/Nota.md"), "# Nota\n").expect("note");
+        let wanted = vault.join("Pasta/Nota.html");
+        let outside = root.join("alvo.txt");
+        std::fs::write(&outside, "intocado").expect("outside");
+        std::os::unix::fs::symlink(&outside, &wanted).expect("link");
+
+        let first = save_new_export(&vault, &wanted, b"<html>um</html>").expect("exported");
+        assert_eq!(
+            std::fs::read_to_string(&outside).expect("outside"),
+            "intocado",
+            "a link at the implicit name is never followed"
+        );
+        assert_eq!(first, vault.join("Pasta/Nota 2.html"));
+        assert_eq!(std::fs::read(&first).expect("first"), b"<html>um</html>");
+
+        let second = save_new_export(&vault, &wanted, b"<html>dois</html>").expect("again");
+        assert_eq!(second, vault.join("Pasta/Nota 3.html"));
+        assert_eq!(
+            std::fs::read(&first).expect("first"),
+            b"<html>um</html>",
+            "an existing export is never replaced implicitly"
+        );
+
+        let unsaved = save_new_export(&vault, &vault.join("Nota.pdf"), b"%PDF").expect("unsaved");
+        assert_eq!(unsaved, vault.join("Nota.pdf"));
+
+        std::os::unix::fs::symlink(vault.join(".oculta"), vault.join("visivel")).expect("link");
+        for refused in [
+            root.join("fora.html"),
+            vault.join(".oculta/Nota.html"),
+            vault.join("visivel/Nota.html"),
+        ] {
+            assert!(
+                save_new_export(&vault, &refused, b"x").is_err(),
+                "{} must be refused",
+                refused.display()
+            );
+        }
+        assert!(!root.join("fora.html").exists());
+        assert!(!vault.join(".oculta/Nota.html").exists());
+    }
+
+    #[test]
+    fn a_note_taller_than_the_png_limit_is_refused_not_cut() {
+        let md: String = (1..=400)
+            .map(|i| format!("Parágrafo {i} de uma nota longa.\n\n"))
+            .collect();
+        let result = png::export_png(&md, "Longa", None);
+        assert!(
+            result.is_err(),
+            "a PNG that would drop the end of the note must be refused"
+        );
+        assert!(png::export_png("Curta.\n", "Curta", None).is_ok());
+    }
+
+    #[test]
+    fn pdf_export_composes_decomposed_accents_and_reports_the_rest() {
+        let md = "Ac\u{327}a\u{303}o e emoji \u{1F600} e seta \u{2192} e \u{1F600}\n";
+        let exported = pdf::export_pdf(md, "Nota");
+        let text = pdf::extract_text_layer(&exported.bytes);
+        assert!(text.contains("Ação"), "decomposed accents compose: {text}");
+        assert_eq!(exported.unsupported, vec!['\u{1F600}', '\u{2192}']);
+
+        let deck = pdf::export_slides_pdf(&split_slides("# Te\u{301}cnica\n\nfim \u{2603}\n"), "D");
+        assert!(pdf::extract_text_layer(&deck.bytes).contains("Técnica"));
+        assert_eq!(deck.unsupported, vec!['\u{2603}']);
     }
 
     #[test]

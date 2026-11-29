@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::slides::Slide;
 
@@ -165,8 +166,62 @@ impl PageBuilder {
     }
 }
 
+/// A PDF and the characters its WinAnsi fonts could not show.
+pub struct PdfExport {
+    pub bytes: Vec<u8>,
+    pub unsupported: Vec<char>,
+}
+
+/// Exports `markdown` as a PDF. Text is composed (NFC) first, so decomposed accents such as
+/// `c` + U+0327 print as `ç`; characters WinAnsi still lacks print as `?` and are reported.
+pub fn export_pdf(markdown: &str, title: &str) -> PdfExport {
+    let markdown: String = markdown.nfc().collect();
+    let title: String = title.nfc().collect();
+    PdfExport {
+        bytes: render_pdf(&markdown, &title),
+        unsupported: unsupported_chars([markdown.as_str(), title.as_str()]),
+    }
+}
+
+/// Exports `slides` as a PDF deck, composed and reported like [`export_pdf`]. Speaker notes are
+/// not part of the deck.
+pub fn export_slides_pdf(slides: &[Slide], title: &str) -> PdfExport {
+    let slides: Vec<Slide> = slides
+        .iter()
+        .map(|slide| Slide {
+            title: slide.title.as_deref().map(|t| t.nfc().collect()),
+            body: slide.body.nfc().collect(),
+            notes: slide.notes.clone(),
+        })
+        .collect();
+    let title: String = title.nfc().collect();
+    let shown = slides
+        .iter()
+        .flat_map(|slide| [slide.title.as_deref().unwrap_or(""), slide.body.as_str()])
+        .chain([title.as_str()]);
+    PdfExport {
+        unsupported: unsupported_chars(shown),
+        bytes: render_slides_pdf(&slides, &title),
+    }
+}
+
+/// Distinct characters, in first-seen order, that [`unicode_to_winansi`] turns into `?`.
+fn unsupported_chars<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<char> {
+    let mut unsupported = Vec::new();
+    for ch in texts.into_iter().flat_map(str::chars) {
+        if ch != '?'
+            && !ch.is_control()
+            && unicode_to_winansi(ch) == b'?'
+            && !unsupported.contains(&ch)
+        {
+            unsupported.push(ch);
+        }
+    }
+    unsupported
+}
+
 /// Exports `markdown` to a multi-page A4 portrait PDF 1.4 with selectable text.
-pub fn export_pdf(markdown: &str, title: &str) -> Vec<u8> {
+fn render_pdf(markdown: &str, title: &str) -> Vec<u8> {
     let mut builder = PageBuilder::new(A4_WIDTH, A4_HEIGHT, 54.0, 56.0, 56.0);
     if markdown.trim().is_empty() && !title.trim().is_empty() {
         let y = builder.y - 20.0;
@@ -203,7 +258,7 @@ pub fn export_pdf(markdown: &str, title: &str) -> Vec<u8> {
 }
 
 /// Exports a slice of [`Slide`]s to a 16:9 landscape PDF 1.4 deck (one slide per page).
-pub fn export_slides_pdf(slides: &[Slide], title: &str) -> Vec<u8> {
+fn render_slides_pdf(slides: &[Slide], title: &str) -> Vec<u8> {
     if slides.is_empty() {
         let mut builder = PageBuilder::new(SLIDE_WIDTH, SLIDE_HEIGHT, 56.0, 48.0, 52.0);
         builder.draw_rect(

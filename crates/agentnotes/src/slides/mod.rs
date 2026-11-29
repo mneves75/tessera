@@ -41,9 +41,23 @@ pub fn split_slides(markdown: &str) -> Vec<Slide> {
     let mut raw_chunks: Vec<Vec<&str>> = Vec::new();
     let mut current: Vec<&str> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
+    // Inside a multi-line `<!-- notes:` comment, `---` and fences belong to the notes.
+    let mut in_notes = false;
 
     for line in markdown.lines() {
         let trimmed_end = line.trim_end_matches('\r');
+        if in_notes {
+            in_notes = !trimmed_end.contains("-->");
+            current.push(trimmed_end);
+            continue;
+        }
+        if fence.is_none()
+            && let Some(rest) = strip_notes_comment_start(trimmed_end)
+        {
+            in_notes = !rest.contains("-->");
+            current.push(trimmed_end);
+            continue;
+        }
         update_fence_state(trimmed_end, &mut fence);
         if fence.is_none() && trimmed_end.trim() == "---" {
             raw_chunks.push(std::mem::take(&mut current));
@@ -405,23 +419,24 @@ impl SlidesView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = crate::export::pdf::export_slides_pdf(&slides, &title);
-                    crate::export::save_export(&save_path, &bytes)
+                    let pdf = crate::export::pdf::export_slides_pdf(&slides, &title);
+                    crate::export::save_export(&save_path, &pdf.bytes).map(|()| pdf.unsupported)
                 })
                 .await;
 
             match result {
-                Ok(()) => {
+                Ok(unsupported) => {
                     let _ = this.update(cx, |this, cx| {
                         this.error = None;
                         cx.notify();
                     });
+                    let mut notice = format!("Slides exportados para {}.", dest.display());
+                    if !unsupported.is_empty() {
+                        let shown: String = unsupported.iter().collect();
+                        notice.push_str(&format!(" Sem suporte no PDF, saiu como “?”: {shown}"));
+                    }
                     let _ = workspace.update(cx, |ws, cx| {
-                        crate::app::show_notice(
-                            ws,
-                            format!("Slides exportados para {}.", dest.display()),
-                            cx,
-                        );
+                        crate::app::show_notice(ws, notice, cx);
                     });
                 }
                 Err(message) => {
@@ -797,6 +812,22 @@ mod tests {
         assert!(slides[0].body.contains("---"));
         assert!(slides[0].body.contains("Note: não é nota do apresentador"));
         assert_eq!(slides[1].title.as_deref(), Some("Fim"));
+    }
+
+    #[test]
+    fn a_rule_inside_speaker_notes_keeps_them_off_the_slides() {
+        let md = "# Um\n\nCorpo\n\n<!-- notes:\nsegredo um\n---\nsegredo dois\n-->\n\n---\n\n# Dois\n\nFim\n";
+        let slides = split_slides(md);
+        assert_eq!(slides.len(), 2, "{slides:?}");
+        assert!(
+            slides.iter().all(|s| !s.body.contains("segredo")),
+            "{slides:?}"
+        );
+        assert_eq!(
+            slides[0].notes.as_deref(),
+            Some("segredo um\n---\nsegredo dois")
+        );
+        assert_eq!(slides[1].title.as_deref(), Some("Dois"));
     }
 
     #[test]

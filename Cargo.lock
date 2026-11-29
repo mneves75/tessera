@@ -378,6 +378,7 @@ dependencies = [
  "theme_settings",
  "thiserror 2.0.17",
  "ui",
+ "unicode-normalization",
  "url",
  "util",
  "uuid",
