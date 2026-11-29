@@ -153,6 +153,27 @@ Complexity (`cccc --no-cache --min 0`, with closures): `history` 16, `shown_rows
 `visible_segments` 6, `links::mark` 70, `path_completion::show` 14, `change_history::paint` 8,
 `edited_rows` 3, `on_rows` 1, `menu_shown` 2.
 
+Round 3 follow-up (the Codex review of round 3; tests only, sets R8 and R9 in the same script,
+`git diff -- crates` hashed the same before and after, 0d1bfb5a):
+
+| Finding | Test | Red (mutation) | Green |
+| --- | --- | --- | --- |
+| P3 timed-out workers keep their slots | `a_stuck_lookup_stops_blocking_path_completion_after_two_seconds` :969 runs with the 250 ms UI wait (`LISTING_LIMIT`); each held lookup's request stops waiting (`Probe.settled`, :1004) with its gate closed, and 4 of them refuse a fifth (:1039) | R8, the slot freed when the UI stops waiting: "4 stuck threads, no longer waited for, start no fifth, left: 6, right: 5" | ok |
+| P3 a menu replaced without a dismiss | lookup test :720, step 3 (:878): with the word `al` and incomplete menus, a shown menu replaced at the same caret while the lookup is held, through `show_completions`, and then one whose id changes at once, as Zed's snippet choices swap menus (`editor.rs:5008`); both keep the answer out | R9, no menu id (only the visibility watch): "a menu swapped at once keeps the answer out, left: None, right: Some(alias)" | ok |
+
+The replacement through `show_completions` alone stays green under R9: Zed takes the old menu
+(`completions.rs:767`) and notifies while none shows (`code_context_menus.rs:659`) before it
+installs the new one (:799), so the visibility watch sees it. Only a swap made at once (snippet
+choices) needs the id; reaching Zed's own snippet path takes the `snippet` crate, so the test
+changes the shown menu's id in place.
+
+Before the swap case asserted that the menu shows when the request is made, one of the first
+full-set runs failed there ("a menu swapped at once keeps the answer out, left: None"), which is
+what an answer let through looks like. That needs the menu to have been hidden at the request,
+and the cause is not known. With the assertion in place, 92 further runs passed: 16 full-set
+runs, 60 runs of the test alone, four copies at a time, and 16 full-set runs, two processes at a
+time.
+
 Residuals after round 3:
 
 - Every mixed-font refresh anchors every run again and hands Zed the whole set (measured above);
@@ -160,7 +181,9 @@ Residuals after round 3:
 - The mixed-font refresh still reads and compares every style byte (round 2's measure).
 - `highlight.rs` `painted_range` spans the rows a fold hides (lexer paint was not in the finding).
 - An edit, a save or Clear Change History walks every edit since the origin and the save, once
-  per editor showing the document.
+  per editor showing the document: after a bulk edit, each keystroke walks the off-screen history
+  once per editor (the Codex round 3 P2, accepted; 0.5.0 walked it on every paint). The follow-up
+  is an incremental row cache that updates the kept runs from the edit alone.
 - A dock or panel resize without a window resize waits for the next notify.
 - A refused path request shows nothing; a lookup thread stuck in the file system lives until the
   call returns (at most 4).

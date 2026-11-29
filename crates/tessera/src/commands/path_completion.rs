@@ -714,8 +714,8 @@ mod tests {
     /// The lookup runs on its own thread and the command returns while it is held before the
     /// file system; a second request while it runs starts no other; an answer shows only for its
     /// editor's latest request with the completion menu unchanged since, not after a menu opened,
-    /// opened and closed, or dismissed and opened again; a FIFO shows nothing, and a request
-    /// stops waiting at the 250 ms limit while its thread is still held.
+    /// opened and closed, dismissed and opened again, or replaced while it showed; a FIFO shows
+    /// nothing, and a request stops waiting at the 250 ms limit while its thread is still held.
     #[gpui::test]
     async fn a_lookup_runs_alone_off_the_ui_thread_and_answers_only_its_request(
         cx: &mut gpui::TestAppContext,
@@ -765,19 +765,27 @@ mod tests {
                     .map(|completions| completions.len())
             })
         };
+        let first = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor
+                    .current_completions()
+                    .filter(|_| editor.has_visible_completions_menu())
+                    .map(|completions| completions[0].label.text.clone())
+            })
+        };
         // Another completion menu, of one entry, at the caret.
-        let open_other = |cx: &mut VisualTestContext| {
+        let open_other = |entry: &str, cx: &mut VisualTestContext| {
             editor.update_in(cx, |editor, window, cx| {
                 let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
                 let at = buffer.read(cx).snapshot().anchor_before(0usize);
                 let other = vec![project::Completion {
                     replace_range: at..at,
                     label: language::CodeLabel {
-                        filter_range: 0..5,
-                        text: "other".into(),
+                        filter_range: 0..entry.len(),
+                        text: entry.into(),
                         runs: Vec::new(),
                     },
-                    new_text: "other".into(),
+                    new_text: entry.into(),
                     documentation: None,
                     source: project::CompletionSource::Custom,
                     icon_path: None,
@@ -830,7 +838,7 @@ mod tests {
         probe.hold(true);
         request(&listed, cx);
         probe.wait_started(4);
-        open_other(cx);
+        open_other("other", cx);
         assert_eq!(menu(cx), Some(1), "the other menu is open");
         probe.hold(false);
         settle(cx);
@@ -840,7 +848,7 @@ mod tests {
         probe.hold(true);
         request(&listed, cx);
         probe.wait_started(5);
-        open_other(cx);
+        open_other("other", cx);
         dismiss(cx);
         probe.hold(false);
         settle(cx);
@@ -852,12 +860,12 @@ mod tests {
 
         request(&listed, cx);
         settle(cx);
-        open_other(cx);
+        open_other("other", cx);
         probe.hold(true);
         again(cx);
         probe.wait_started(7);
         dismiss(cx);
-        open_other(cx);
+        open_other("other", cx);
         assert_eq!(menu(cx), Some(1), "the other menu is open again");
         probe.hold(false);
         settle(cx);
@@ -865,6 +873,64 @@ mod tests {
             menu(cx),
             Some(1),
             "a menu opened again meanwhile keeps the answer out"
+        );
+
+        // A shown menu replaced at the same caret. Zed keeps a complete menu for the same word
+        // and hides any menu where no word precedes the caret, so the word is `al` and the menus
+        // are incomplete, as a language server's list can be. Zed notifies while it swaps the
+        // menus (`completions.rs:767`, `code_context_menus.rs:659`), which the visibility watch
+        // sees; its snippet choices swap them at once (`editor.rs:5008`), with only a new id.
+        let incomplete = |cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, _| {
+                if let Some(editor::code_context_menus::CodeContextMenu::Completions(menu)) =
+                    editor.context_menu().borrow_mut().as_mut()
+                {
+                    menu.is_incomplete = true;
+                }
+            });
+        };
+        dismiss(cx);
+        request(&format!("{listed}al"), cx);
+        settle(cx);
+        dismiss(cx);
+        open_other("alias", cx);
+        incomplete(cx);
+        probe.hold(true);
+        again(cx);
+        probe.wait_started(9);
+        assert_eq!(first(cx).as_deref(), Some("alias"), "the menu shows");
+        open_other("alibi", cx);
+        incomplete(cx);
+        assert_eq!(first(cx).as_deref(), Some("alibi"), "the menu is replaced");
+        probe.hold(false);
+        settle(cx);
+        assert_eq!(
+            first(cx).as_deref(),
+            Some("alibi"),
+            "a menu replaced meanwhile keeps the answer out"
+        );
+
+        dismiss(cx);
+        open_other("alias", cx);
+        incomplete(cx);
+        probe.hold(true);
+        again(cx);
+        probe.wait_started(10);
+        assert_eq!(first(cx).as_deref(), Some("alias"), "the menu shows again");
+        editor.update(cx, |editor, cx| {
+            if let Some(editor::code_context_menus::CodeContextMenu::Completions(menu)) =
+                editor.context_menu().borrow_mut().as_mut()
+            {
+                menu.id += 1_000;
+            }
+            cx.notify();
+        });
+        probe.hold(false);
+        settle(cx);
+        assert_eq!(
+            first(cx).as_deref(),
+            Some("alias"),
+            "a menu swapped at once keeps the answer out"
         );
 
         // 4. A FIFO's stat and listing run on the lookup's thread, and no menu opens.
@@ -878,7 +944,7 @@ mod tests {
         super::TEST_LISTING_LIMIT.with(|limit| limit.set(super::LISTING_LIMIT));
         probe.hold(true);
         request(&listed, cx);
-        probe.wait_started(9);
+        probe.wait_started(12);
         let settled = probe.settled.load(Ordering::SeqCst);
         cx.executor().advance_clock(super::LISTING_LIMIT);
         cx.run_until_parked();
@@ -887,8 +953,8 @@ mod tests {
             settled + 1,
             "the request no longer waits"
         );
-        assert_eq!(probe.started.load(Ordering::SeqCst), 9);
-        probe.wait_ended(8);
+        assert_eq!(probe.started.load(Ordering::SeqCst), 12);
+        probe.wait_ended(11);
         probe.hold(false);
         settle(cx);
         super::TEST_LISTING_LIMIT.with(|limit| limit.set(std::time::Duration::from_secs(60)));
@@ -897,7 +963,8 @@ mod tests {
 
     /// A lookup stuck in the file system (an unresponsive mount) counts as running for 2 s: a
     /// request then lists another folder on a thread of its own; at most 4 threads live, stuck
-    /// ones included, and past them a request starts none.
+    /// ones included once their request stopped waiting at 250 ms, and past them a request
+    /// starts none.
     #[gpui::test]
     async fn a_stuck_lookup_stops_blocking_path_completion_after_two_seconds(
         cx: &mut gpui::TestAppContext,
@@ -931,13 +998,23 @@ mod tests {
             })
         };
         let stuck = format!("open {}/", stuck_folder.path().display());
+        super::TEST_LISTING_LIMIT.with(|limit| limit.set(super::LISTING_LIMIT));
         let mut gates = Vec::new();
+        // A lookup held in the file system, its request past the 250 ms wait.
         let stick = |cx: &mut VisualTestContext, gates: &mut Vec<_>| {
             probe.hold(true);
             request(&stuck, cx);
             probe.wait_started(spawned());
             gates.push(probe.keep_held());
             cx.run_until_parked();
+            let settled = probe.settled.load(Ordering::SeqCst);
+            cx.executor().advance_clock(super::LISTING_LIMIT);
+            cx.run_until_parked();
+            assert_eq!(
+                probe.settled.load(Ordering::SeqCst),
+                settled + 1,
+                "the request stops waiting"
+            );
         };
 
         stick(cx, &mut gates);
@@ -959,13 +1036,14 @@ mod tests {
         assert_eq!(
             spawned(),
             1 + super::MAX_THREADS,
-            "4 stuck threads start no fifth"
+            "4 stuck threads, no longer waited for, start no fifth"
         );
         for gate in &gates {
             super::Probe::open(gate);
         }
         probe.wait_ended(1 + super::MAX_THREADS);
         cx.run_until_parked();
+        super::TEST_LISTING_LIMIT.with(|limit| limit.set(std::time::Duration::from_secs(60)));
     }
 
     /// The 4,096-entry inspection cap stops a listing whose entries mostly fail, well before the
