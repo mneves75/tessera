@@ -131,13 +131,14 @@ impl Schema {
 }
 
 /// Whether a glob can only match below the folder it is searched from: every character one
-/// of `A-Z a-z 0-9 _ . * ? / -` and space, no `..` anywhere, and no leading `/`. Braces,
-/// classes and escapes are left out, since a glob engine expands them (`{..,x}`, `\.\.`).
+/// of `A-Z a-z 0-9 _ . * ? / -` and space, no `..` anywhere, and no word (split at a space,
+/// as a tool may split it) that starts with `/`. Braces, classes and escapes are left out,
+/// since a glob engine expands them (`{..,x}`, `\.\.`).
 fn plain_glob(glob: &str) -> bool {
     glob.chars()
         .all(|c| c.is_ascii_alphanumeric() || "_.*?/- ".contains(c))
         && !glob.contains("..")
-        && !glob.starts_with('/')
+        && !glob.split(' ').any(|word| word.starts_with('/'))
 }
 
 /// The most paths one tool call's input may name and still be judged.

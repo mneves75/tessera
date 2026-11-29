@@ -344,8 +344,11 @@ impl Npm {
             std::fs::remove_dir_all(&state)?;
         }
         std::fs::create_dir_all(state.join("home"))?;
-        let blank = state.join("npmrc");
-        std::fs::write(&blank, "")?;
+        // Two files: npm refuses to load one file as both the user and the global config.
+        let blank = [state.join("npmrc-user"), state.join("npmrc-global")];
+        for config in &blank {
+            std::fs::write(config, "")?;
+        }
         let output = self.run_in(dir, &state, &blank, args).await;
         let removed = std::fs::remove_dir_all(&state);
         let output = output?;
@@ -357,7 +360,7 @@ impl Npm {
         &self,
         dir: &Path,
         state: &Path,
-        blank: &Path,
+        [user, global]: &[PathBuf; 2],
         args: &[&str],
     ) -> Result<Output> {
         let registry = Url::parse(NPM_REGISTRY)?;
@@ -369,8 +372,8 @@ impl Npm {
             .args(args)
             .arg(flag("prefix", dir))
             .arg(format!("--registry={NPM_REGISTRY}"))
-            .arg(flag("userconfig", blank))
-            .arg(flag("globalconfig", blank))
+            .arg(flag("userconfig", user))
+            .arg(flag("globalconfig", global))
             .arg(flag("cache", &state.join("cache")))
             .arg(format!("--https-proxy={}", proxy.url()))
             .arg(format!("--proxy={}", proxy.url()))
