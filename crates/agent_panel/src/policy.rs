@@ -33,23 +33,21 @@ pub enum Decision {
     AskUser,
 }
 
-/// Decides a permission request. `inside` says every path the tool call names lies in the
-/// snapshot; the sandbox also lets the agent read system paths and its own config (its
-/// login), so a read, search or edit is allowed unasked only when `inside` holds. A tool
-/// call that names no path is not known to be inside. A missing kind is unknown and asks.
-pub fn decide(mode: Mode, kind: Option<ToolKind>, inside: bool) -> Decision {
+/// Decides a permission request. `verified` says the call's input matches its kind's schema
+/// and every path it names lies in the snapshot ([`verified`]); the sandbox also lets the agent
+/// read system paths and its own config (its login), so a read, search or edit is allowed
+/// unasked only when `verified` holds. Everything else asks, a missing kind included; a mode
+/// switch, and any change in Perguntar, is refused.
+pub fn decide(mode: Mode, kind: Option<ToolKind>, verified: bool) -> Decision {
     match kind {
-        Some(ToolKind::Think) => Decision::Allow,
-        Some(ToolKind::Read | ToolKind::Search) if inside => Decision::Allow,
-        Some(ToolKind::Read | ToolKind::Search) => Decision::AskUser,
-        Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move) => match mode {
-            Mode::Perguntar => Decision::Deny,
-            Mode::Editar if inside => Decision::Allow,
-            Mode::Editar => Decision::AskUser,
-        },
+        Some(ToolKind::Read | ToolKind::Search) if verified => Decision::Allow,
+        Some(ToolKind::Edit) if mode == Mode::Editar && verified => Decision::Allow,
+        Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move) if mode == Mode::Perguntar => {
+            Decision::Deny
+        }
         // The agent must not leave the mode the user picked.
         Some(ToolKind::SwitchMode) => Decision::Deny,
-        Some(ToolKind::Execute | ToolKind::Fetch | ToolKind::Other) | None => Decision::AskUser,
+        _ => Decision::AskUser,
     }
 }
 
@@ -62,7 +60,8 @@ pub fn judge(
     locations: &[PathBuf],
     raw_input: Option<&serde_json::Value>,
 ) -> Decision {
-    decide(mode, kind, targets_inside(snapshot, locations, raw_input))
+    let verified = kind.is_some_and(|kind| verified(snapshot, kind, locations, raw_input));
+    decide(mode, kind, verified)
 }
 
 /// Whether every one of `paths` (relative ones taken from `snapshot`) lies inside
@@ -77,82 +76,119 @@ pub fn inside(snapshot: &Path, paths: &[PathBuf]) -> bool {
             .all(|path| resolve(&snapshot.join(path)).is_some_and(|p| p.starts_with(&root)))
 }
 
-/// Whether every target of a tool call lies inside `snapshot`: each of its ACP `locations`,
-/// and each path its `raw_input` names, since a call's locations can leave a target out. A
-/// call with no location is not inside, nor is one whose input names a path that cannot be
-/// checked (`~`, too long) or more paths than [`MAX_INPUT_PATHS`].
-pub fn targets_inside(
-    snapshot: &Path,
-    locations: &[PathBuf],
-    raw_input: Option<&serde_json::Value>,
-) -> bool {
-    if locations.is_empty() {
-        return false;
+/// The `raw_input` keys a kind may carry and still be allowed unasked: each names a path, a
+/// glob relative to one, or neither. They are the keys of the tools that the pinned adapters
+/// send as those kinds with their input. Only claude-agent-acp 0.110.0 does: its `rawInput`
+/// is the Claude SDK's tool input (`src/tool-calls/renderer.ts` `permissionToolCall`), typed
+/// in `@anthropic-ai/claude-agent-sdk` 0.3.330 `sdk-tools.d.ts`. codex-acp 2.12.0 sends a
+/// command's `{command, cwd}` (`CommandReporter.permission`) and no input for a file change
+/// (`FileChangeReporter.permission`); gemini-cli 0.71.1 sends no `rawInput` at all
+/// (`packages/cli/src/acp/acpSession.ts`). Theirs always ask.
+struct Schema {
+    paths: &'static [&'static str],
+    globs: &'static [&'static str],
+    other: &'static [&'static str],
+}
+
+impl Schema {
+    fn of(kind: ToolKind) -> Option<Self> {
+        match kind {
+            // `Read` (FileReadInput).
+            ToolKind::Read => Some(Self {
+                paths: &["file_path"],
+                globs: &[],
+                other: &["offset", "limit", "pages", "allow_large"],
+            }),
+            // `Glob` (GlobInput) and `Grep` (GrepInput; `file_path` as Grep's path is read by
+            // `src/tool-calls/reporters/search.ts`).
+            ToolKind::Search => Some(Self {
+                paths: &["path", "file_path"],
+                globs: &["pattern", "glob"],
+                other: &[
+                    "output_mode",
+                    "-B",
+                    "-A",
+                    "-C",
+                    "context",
+                    "-n",
+                    "-i",
+                    "-o",
+                    "type",
+                    "head_limit",
+                    "offset",
+                    "multiline",
+                ],
+            }),
+            // `Edit` (FileEditInput) and `Write` (FileWriteInput).
+            ToolKind::Edit => Some(Self {
+                paths: &["file_path"],
+                globs: &[],
+                other: &["old_string", "new_string", "replace_all", "content"],
+            }),
+            _ => None,
+        }
     }
-    let mut paths = locations.to_vec();
-    if let Some(input) = raw_input
-        && !input_paths(input, &mut paths)
-    {
-        return false;
-    }
-    inside(snapshot, &paths)
 }
 
 /// The most paths one tool call's input may name and still be judged.
 pub const MAX_INPUT_PATHS: usize = 256;
-/// Longer than this, a path in the input is not judged.
-const MAX_INPUT_PATH_LEN: usize = 1024;
 
-/// Adds to `paths` every string in `input` (values and object keys) that may name a path: an
-/// absolute or `~` one, one with a `/` or a `..` part (spaces or not), or any single token,
-/// which the agent would take from the snapshot. Only prose with neither `/` nor `..` is not
-/// a path. `false` when one cannot be judged: a control character other than tab, newline or
-/// carriage return (which count as spaces), a `~` path, an overlong one, too many.
-fn input_paths(input: &serde_json::Value, paths: &mut Vec<PathBuf>) -> bool {
-    let mut add = |text: &str| {
-        if text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-        {
-            return false;
-        }
-        let rooted = text.starts_with('/') || text.starts_with('~');
-        let path_like = rooted
-            || text.contains('/')
-            || Path::new(text)
-                .components()
-                .any(|part| part == Component::ParentDir);
-        if !path_like && (text.is_empty() || text.chars().any(char::is_whitespace)) {
-            return true;
-        }
-        if text.starts_with('~') || text.len() > MAX_INPUT_PATH_LEN || paths.len() > MAX_INPUT_PATHS
-        {
-            return false;
-        }
-        paths.push(PathBuf::from(text));
-        true
+/// Whether a tool call may run unasked as far as its targets go: its kind has a [`Schema`],
+/// its `raw_input` is an object with only that schema's keys, every path key holds a string or
+/// an array of strings (none starting with `~`; with the locations, fewer than
+/// [`MAX_INPUT_PATHS`]), every glob key a
+/// relative glob with no `..`, and those paths and every ACP location lie inside `snapshot`.
+/// A call that names no path at all is not verified.
+pub fn verified(
+    snapshot: &Path,
+    kind: ToolKind,
+    locations: &[PathBuf],
+    raw_input: Option<&serde_json::Value>,
+) -> bool {
+    use serde_json::Value;
+    let (Some(schema), Some(Value::Object(fields))) = (Schema::of(kind), raw_input) else {
+        return false;
     };
-    let mut values = vec![input];
-    while let Some(value) = values.pop() {
-        match value {
-            serde_json::Value::String(text) => {
-                if !add(text) {
+    let mut paths = locations.to_vec();
+    for (key, value) in fields {
+        let key = key.as_str();
+        if schema.paths.contains(&key) {
+            let named = match value {
+                Value::String(path) => vec![path],
+                Value::Array(items) => {
+                    let mut named = Vec::with_capacity(items.len());
+                    for item in items {
+                        let Value::String(path) = item else {
+                            return false;
+                        };
+                        named.push(path);
+                    }
+                    named
+                }
+                _ => return false,
+            };
+            for path in named {
+                if path.starts_with('~') || paths.len() >= MAX_INPUT_PATHS {
                     return false;
                 }
+                paths.push(PathBuf::from(path));
             }
-            serde_json::Value::Array(items) => values.extend(items),
-            serde_json::Value::Object(fields) => {
-                for (key, value) in fields {
-                    if !add(key) {
-                        return false;
-                    }
-                    values.push(value);
-                }
+        } else if schema.globs.contains(&key) {
+            let Value::String(glob) = value else {
+                return false;
+            };
+            let glob = Path::new(glob);
+            if glob.to_string_lossy().starts_with('~')
+                || glob.has_root()
+                || glob.components().any(|part| part == Component::ParentDir)
+            {
+                return false;
             }
-            _ => {}
+        } else if !schema.other.contains(&key) {
+            return false;
         }
     }
-    true
+    inside(snapshot, &paths)
 }
 
 /// `path` with its deepest existing ancestor's symlinks resolved; `None` if it has a `..`

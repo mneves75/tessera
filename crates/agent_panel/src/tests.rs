@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::policy::{
     Decision, MAX_INPUT_PATHS, Mode, OptionKind, PermOption, ToolKind, decide, inside, judge,
-    pick_option, targets_inside,
+    pick_option, verified,
 };
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
@@ -17,14 +17,14 @@ use crate::sandbox::{
 #[test]
 fn decide_covers_every_kind_in_both_modes() {
     use Decision::{Allow, AskUser, Deny};
-    // (kind, Perguntar inside, Editar inside, Perguntar outside, Editar outside)
+    // (kind, Perguntar verified, Editar verified, Perguntar not, Editar not)
     let rows: [(Option<ToolKind>, [Decision; 4]); 11] = [
         (Some(ToolKind::Read), [Allow, Allow, AskUser, AskUser]),
         (Some(ToolKind::Search), [Allow, Allow, AskUser, AskUser]),
-        (Some(ToolKind::Think), [Allow, Allow, Allow, Allow]),
+        (Some(ToolKind::Think), [AskUser; 4]),
         (Some(ToolKind::Edit), [Deny, Allow, Deny, AskUser]),
-        (Some(ToolKind::Delete), [Deny, Allow, Deny, AskUser]),
-        (Some(ToolKind::Move), [Deny, Allow, Deny, AskUser]),
+        (Some(ToolKind::Delete), [Deny, AskUser, Deny, AskUser]),
+        (Some(ToolKind::Move), [Deny, AskUser, Deny, AskUser]),
         (Some(ToolKind::Execute), [AskUser; 4]),
         (Some(ToolKind::Fetch), [AskUser; 4]),
         (Some(ToolKind::Other), [AskUser; 4]),
@@ -266,68 +266,58 @@ fn any_other_input_shape_asks() {
 }
 
 #[test]
-fn every_path_in_a_tool_calls_input_must_be_inside_too() {
+fn every_path_an_input_names_must_resolve_inside() {
     let tmp = tempfile::tempdir().expect("fixture");
-    let snap = tmp.path().join("snap");
-    fs::create_dir_all(&snap).expect("fixture");
-    fs::write(snap.join("a.md"), "").expect("fixture");
-    fs::write(tmp.path().join("segredo"), "").expect("fixture");
-    let here = [snap.join("a.md")];
-    let outside = tmp.path().join("segredo").display().to_string();
-    use serde_json::json;
-
-    assert!(targets_inside(&snap, &here, None));
-    assert!(targets_inside(
-        &snap,
-        &here,
-        Some(&json!({"path": "a.md", "old_string": "uma frase", "limit": 10}))
-    ));
-    assert!(
-        !targets_inside(&snap, &[], Some(&json!({"path": "a.md"}))),
-        "no location"
-    );
-    for input in [
-        json!({"path": "a.md", "paths": ["a.md", outside]}),
-        json!({"edits": [{"file": {"name": outside}}]}),
-        json!({ outside.clone(): true }),
-        json!({"path": "~/.ssh/id_ed25519"}),
-        json!({"path": "../segredo"}),
-        json!({"path": "/etc/hosts"}),
-        json!({"path": format!("/{}", "x".repeat(2000))}),
-        json!(vec!["a.md"; MAX_INPUT_PATHS + 2]),
-    ] {
-        assert!(!targets_inside(&snap, &here, Some(&input)), "{input}");
-    }
-}
-
-#[test]
-fn input_prose_with_a_path_in_it_or_a_control_character_is_judged() {
-    let tmp = tempfile::tempdir().expect("fixture");
-    let snap = tmp.path().join("snap");
+    let root = fs::canonicalize(tmp.path()).expect("fixture");
+    let snap = root.join("snap");
     fs::create_dir_all(snap.join("Pasta X")).expect("fixture");
     fs::write(snap.join("a.md"), "").expect("fixture");
-    symlink(tmp.path(), snap.join("Pasta X/atalho")).expect("fixture");
+    fs::write(root.join("segredo"), "").expect("fixture");
+    symlink(&root, snap.join("Pasta X/atalho")).expect("fixture");
     let here = [snap.join("a.md")];
+    let outside = root.join("segredo").display().to_string();
+    let read = |input: serde_json::Value| verified(&snap, ToolKind::Read, &here, Some(&input));
     use serde_json::json;
-    for input in [
-        json!({"path": "Pasta X/../../fora.md"}),
-        json!({"path": "a b/../../x"}),
-        json!({"path": "nota .. /../../x"}),
-        json!({"path": "Pasta X/atalho/segredo"}),
-        json!({"path": "a.md\u{0}"}),
-        json!({"path": "\u{1b}[0m/etc/hosts"}),
-        json!({"path": "\u{7f}"}),
+    for path in [
+        json!(outside),
+        json!(["a.md", outside]),
+        json!("~/.ssh/id_ed25519"),
+        json!("../segredo"),
+        json!("/etc/hosts"),
+        json!(format!("/{}", "x".repeat(2000))),
+        json!("Pasta X/../../fora.md"),
+        json!("Pasta X/atalho/segredo"),
+        json!("a.md\u{0}"),
+        json!(vec!["a.md"; MAX_INPUT_PATHS]),
+        json!(["a.md", 1]),
+        json!({"name": "a.md"}),
+        json!(null),
     ] {
-        assert!(!targets_inside(&snap, &here, Some(&input)), "{input}");
+        assert!(!read(json!({ "file_path": path.clone() })), "{path}");
     }
-    // Prose with neither `/` nor `..` is skipped; a path-like one is judged and may be inside.
-    for input in [
-        json!({"path": "a.md", "new_string": "linha um\nlinha dois\tfim\r\n"}),
-        json!({"path": "a.md", "new_string": "veja https://exemplo.test\nmais"}),
-        json!({"path": "Pasta X/nova nota.md"}),
+    for path in [
+        json!("a.md"),
+        json!("Pasta X/nova nota.md"),
+        json!(["a.md"]),
     ] {
-        assert!(targets_inside(&snap, &here, Some(&input)), "{input}");
+        assert!(read(json!({ "file_path": path.clone() })), "{path}");
     }
+    // Text that is no path key is not a path, whatever it says.
+    let edit = json!({"file_path": "a.md", "old_string": "/etc/hosts", "new_string": "../x\n~"});
+    assert!(verified(&snap, ToolKind::Edit, &here, Some(&edit)));
+    assert!(
+        !verified(&snap, ToolKind::Read, &[], Some(&json!({}))),
+        "no path"
+    );
+    assert!(
+        !verified(
+            &snap,
+            ToolKind::Read,
+            &[root.join("segredo")],
+            Some(&json!({}))
+        ),
+        "a location outside"
+    );
 }
 
 #[test]
