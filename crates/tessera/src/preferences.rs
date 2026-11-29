@@ -328,19 +328,28 @@ fn field<'a>(config: &'a Config, entry: &str, attr: Option<&str>) -> &'a str {
     config.value(entry, attr).unwrap_or_default()
 }
 
+/// Tessera hardening (08-preferences): no tab width above 256 reaches the editor. Notepad++ only
+/// maps a width of 0 or -1 to 4 (`Parameters.cpp:6428-6430`) and draws any other width below 1 at
+/// 4 (`ScintillaEditView.cpp:4447`); a langs.xml width is 1…127 by construction
+/// (`TabSettings::from_info`).
+const MAX_TAB_WIDTH: u32 = 256;
+
 pub(crate) fn tab_settings(config: &Config, tab: Option<TabSettings>) -> npp_core::indent::Tabs {
+    let clamp = |width: u32| NonZeroU32::new(width.min(MAX_TAB_WIDTH));
     if let Some(tab) = tab
-        && let Some(width) = NonZeroU32::new(u32::from(tab.size))
+        && let Some(width) = clamp(u32::from(tab.size))
     {
         return npp_core::indent::Tabs {
             width,
             hard: !tab.replace_by_spaces,
         };
     }
+    // Parsed wide so a width past `u32::MAX` clamps instead of falling back to 4.
     let width = field(config, "TabSetting", Some("size"))
-        .parse::<u32>()
+        .parse::<i64>()
         .ok()
-        .and_then(NonZeroU32::new)
+        .and_then(|width| u32::try_from(width.clamp(0, MAX_TAB_WIDTH.into())).ok())
+        .and_then(clamp)
         .unwrap_or(NonZeroU32::new(4).expect("4"));
     let hard = field(config, "TabSetting", Some("replaceBySpace")) != "yes";
     npp_core::indent::Tabs { width, hard }
@@ -386,6 +395,9 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     // `highlight`'s edge layer), any other a line at each column, Zed's wrap guides.
     let columns = edge_columns(config);
     let lines = !columns.is_empty() && !edge_background(config);
+    // Notepad++ reads no modeline. Zed reads `modeline_lines` from the user settings only
+    // (`lsp_store.rs:5623-5626`), so it is set here rather than in `TESSERA_SETTINGS`.
+    content.modeline_lines = Some(0);
     let fill = |language: &mut settings::LanguageSettingsContent, tab: Option<TabSettings>| {
         let tabs = tab_settings(config, tab);
         language.tab_size = Some(tabs.width);
@@ -1343,6 +1355,63 @@ mod tests {
         assert_eq!(
             mode, 0o600,
             "commit_style_preview must keep config.xml 0600"
+        );
+    }
+
+    /// 08-preferences, tab width hardening: config.xml `TabSetting`, a langs.xml `tabSettings`
+    /// and the `tab_size` written to Zed each stay within 1…256.
+    #[test]
+    fn tab_width_is_clamped_at_every_entry_point() {
+        let with_size = |raw: &str| {
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<NotepadPlus><GUIConfigs>\
+                 <GUIConfig name=\"TabSetting\" size=\"{raw}\" replaceBySpace=\"yes\" />\
+                 </GUIConfigs></NotepadPlus>\n"
+            );
+            Config::parse(xml.as_bytes()).expect("parses")
+        };
+        let width = |raw: &str, tab| tab_settings(&with_size(raw), tab).width.get();
+        // config.xml: past the range clamps; 0, -1 and below stay Notepad++'s 4.
+        for (raw, expected) in [
+            ("2147483647", 256),
+            ("99999999999", 256),
+            ("257", 256),
+            ("256", 256),
+            ("1", 1),
+            ("0", 4),
+            ("-1", 4),
+            ("-5", 4),
+        ] {
+            assert_eq!(width(raw, None), expected, "TabSetting size {raw}");
+        }
+        // langs.xml: `tabSettings` keeps 7 bits, so the widest is 127; 0 falls back.
+        let widest = TabSettings::from_info(i32::MAX);
+        assert_eq!(width("8", widest), 127);
+        let empty = Some(TabSettings {
+            size: 0,
+            replace_by_spaces: true,
+        });
+        assert_eq!(width("8", empty), 8);
+        // Zed's `tab_size`, the default and every mapped language.
+        let mut langs = shipped_langs();
+        langs
+            .languages
+            .iter_mut()
+            .find(|language| language.lang == LangType::Python)
+            .expect("python")
+            .tab = widest;
+        let zed = mapped(&with_size("2147483647"), &langs);
+        let languages = &zed.project.all_languages.languages.0;
+        assert_eq!(
+            zed.project.all_languages.defaults.tab_size,
+            NonZeroU32::new(256)
+        );
+        assert_eq!(languages["Rust"].tab_size, NonZeroU32::new(256));
+        assert_eq!(languages["Python"].tab_size, NonZeroU32::new(127));
+        assert!(
+            languages
+                .values()
+                .all(|language| language.tab_size.is_some_and(|size| size.get() <= 256))
         );
     }
 }
