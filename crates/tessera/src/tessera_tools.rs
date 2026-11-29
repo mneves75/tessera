@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,8 +20,8 @@ use editor::{
     Editor, EditorEvent, HighlightKey, MultiBufferOffset, SelectionEffects, scroll::Autoscroll,
 };
 use gpui::{
-    Action, App, BorrowAppContext as _, ClipboardItem, Context, Entity, EntityId, Global, Hsla,
-    Subscription, WeakEntity, Window, actions,
+    Action, App, AppContext as _, BorrowAppContext as _, ClipboardItem, Context, Entity, EntityId,
+    Global, Hsla, Subscription, Task, WeakEntity, Window, actions,
 };
 use language::{Buffer, BufferEvent, BufferSnapshot, language_settings::SoftWrap};
 use npp_core::doc::{self, Applied, Eol, Format};
@@ -55,6 +55,11 @@ const HIGHLIGHT_TIME_LIMIT: Duration = Duration::from_millis(8);
 const FILTER_STDOUT_CAP: usize = 16 << 20;
 /// Maximum runtime for a Unix Text Filter (`MAC-FILTER-1`).
 const FILTER_TIMEOUT: Duration = Duration::from_secs(15);
+/// The stderr a failed filter's report keeps; the rest is read and dropped.
+const FILTER_STDERR_CAP: usize = 64 << 10;
+/// The most input one poll pass writes, so a large stdin never holds up the deadline or the
+/// drains.
+const FILTER_STDIN_CHUNK: usize = 8 << 10;
 /// Line length threshold for `autoWrapLongLines` (`MAC-ERG-1`).
 const LONG_LINE_THRESHOLD: usize = 8192;
 /// Maximum formatted output bytes for a Hex Dump tab (`MAC-INSPECT-1`).
@@ -279,9 +284,25 @@ pub(crate) struct HighlightRule {
     pub(crate) rgba: u32,
 }
 
+/// An off-thread Highlight Patterns scan and what it scans: a repaint with the same buffer,
+/// version and rules keeps it rather than starting another.
+struct ScanTask {
+    scan_gen: u64,
+    buffer_id: EntityId,
+    /// Whether a buffer is still at the scanned version (`clock::Global`, which Tessera cannot
+    /// name without depending on `clock`).
+    at_scanned_version: Box<dyn Fn(&Buffer) -> bool>,
+    rules_revision: u64,
+    rules: Vec<HighlightRule>,
+    cancel: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
 #[derive(Default)]
 pub(crate) struct ToolsState {
     pub(crate) rules: Vec<HighlightRule>,
+    /// Bumped when `save_rules` updates `rules`.
+    rules_revision: u64,
     editors: Vec<WeakEntity<Editor>>,
     /// Per-editor spellcheck & highlight subscriptions.
     subscriptions: HashMap<EntityId, Vec<Subscription>>,
@@ -289,6 +310,13 @@ pub(crate) struct ToolsState {
     painted_layers: HashMap<EntityId, usize>,
     /// Synthesized indent-only `.editorconfig` overrides per worktree directory.
     editorconfig_rules: HashMap<(WorktreeId, Arc<RelPath>), BTreeMap<String, IndentConfig>>,
+    /// Per editor, its buffer and the Highlight Patterns rules switched off there because a find
+    /// ran into Boost's complexity cap, until the buffer is edited or the rule changes (security
+    /// audit run 2, `highlight-regex-aggregate-unbounded`).
+    capped: HashMap<EntityId, (EntityId, Vec<HighlightRule>)>,
+    /// Active off-thread pattern scan per editor; replacing or dropping cancels older scans.
+    scan_tasks: HashMap<EntityId, ScanTask>,
+    next_scan_gen: u64,
 }
 
 impl Global for ToolsState {}
@@ -357,7 +385,14 @@ pub(crate) fn save_rules(rules: Vec<HighlightRule>, cx: &mut App) -> Result<(), 
             .map_err(|e| format!("Could not save highlight rules: {e}"))?;
     }
     if cx.has_global::<ToolsState>() {
-        cx.global_mut::<ToolsState>().rules = rules;
+        let state = cx.global_mut::<ToolsState>();
+        state.rules_revision += 1;
+        state.rules = rules;
+        // A rule changed or removed leaves the capped state it had (security audit run 2).
+        state.capped.retain(|_, (_, capped)| {
+            capped.retain(|rule| state.rules.contains(rule));
+            !capped.is_empty()
+        });
     }
     repaint_all_editors(cx);
     Ok(())
@@ -403,10 +438,14 @@ pub(crate) fn init(cx: &mut App) {
     };
     cx.set_global(ToolsState {
         rules,
+        rules_revision: 0,
         editors: Vec::new(),
         subscriptions: HashMap::new(),
         painted_layers: HashMap::new(),
         editorconfig_rules: HashMap::new(),
+        capped: HashMap::new(),
+        scan_tasks: HashMap::new(),
+        next_scan_gen: 0,
     });
     cx.observe_new(|editor: &mut Editor, _window, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {
@@ -424,6 +463,14 @@ pub(crate) fn init(cx: &mut App) {
                 .collect();
             state.subscriptions.retain(|id, _| alive.contains(id));
             state.painted_layers.retain(|id, _| alive.contains(id));
+            state.capped.retain(|id, _| alive.contains(id));
+            state.scan_tasks.retain(|id, task| {
+                let keep = alive.contains(id);
+                if !keep {
+                    task.cancel.store(true, Ordering::Relaxed);
+                }
+                keep
+            });
             state.editors.push(weak.clone());
         });
         apply_editor_open_ergonomics(editor, cx);
@@ -438,6 +485,8 @@ pub(crate) fn init(cx: &mut App) {
         });
         let sub_ed = cx.subscribe(&cx.entity(), |editor, _, event, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
+                let editor_id = cx.entity().entity_id();
+                cx.update_global(|state: &mut ToolsState, _| state.capped.remove(&editor_id));
                 repaint_editor_overlays(editor, cx);
             }
         });
@@ -590,52 +639,99 @@ pub(crate) fn repaint_all_editors(cx: &mut App) {
     }
 }
 
-fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
-        return;
-    };
-    if !is_document_buffer(&buffer, cx) {
-        return;
+struct ScanOutcome {
+    layers: Vec<(usize, u32, Vec<Range<usize>>)>,
+    capped: Vec<HighlightRule>,
+    painted_max: usize,
+}
+
+fn cancel_scan(editor_id: EntityId, cx: &mut App) {
+    if cx.has_global::<ToolsState>()
+        && let Some(task) = cx.global_mut::<ToolsState>().scan_tasks.remove(&editor_id)
+    {
+        task.cancel.store(true, Ordering::Relaxed);
     }
-    let editor_id = cx.entity().entity_id();
-    let rules = highlight_rules(cx);
-    let spell_on = SPELL_CHECK_AS_YOU_TYPE.get(cx);
+}
+
+fn clear_pattern_highlights(
+    editor: &mut Editor,
+    editor_id: EntityId,
+    rule_count: usize,
+    cx: &mut Context<Editor>,
+) {
     let prev_layers = cx
         .try_global::<ToolsState>()
         .and_then(|s| s.painted_layers.get(&editor_id).copied())
         .unwrap_or(0);
-    let clear_count = prev_layers.max(rules.len());
+    let clear_count = prev_layers.max(rule_count);
     for idx in 0..clear_count {
         editor.clear_background_highlights(
             HighlightKey::HighlightsTreeView(HIGHLIGHT_PATTERN_BASE_KEY + idx),
             cx,
         );
     }
-    editor.clear_background_highlights(HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY), cx);
+}
 
-    let any_active_rule = rules.iter().any(|r| r.enabled && !r.pattern.is_empty());
-    let is_large =
-        crate::documents::global(cx).is_some_and(|docs| docs.is_large(buffer.entity_id()));
-    let buf_len = buffer.read(cx).len();
-    if is_large || buf_len > LIVE_SCAN_LIMIT || (!any_active_rule && !spell_on) {
-        if cx.has_global::<ToolsState>() {
-            cx.global_mut::<ToolsState>()
-                .painted_layers
-                .insert(editor_id, 0);
-        }
+fn update_spell_highlights(
+    editor: &mut Editor,
+    buffer: &Entity<Buffer>,
+    spell_on: bool,
+    cx: &mut Context<Editor>,
+) {
+    editor.clear_background_highlights(HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY), cx);
+    if !spell_on {
         return;
     }
-
     let text = buffer.read(cx).text();
+    let misspelled = find_misspelled_ranges(&text);
+    if misspelled.is_empty() {
+        return;
+    }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let anchors: Vec<Range<editor::Anchor>> = misspelled
+        .into_iter()
+        .map(|r| {
+            snapshot.anchor_after(MultiBufferOffset(r.start))
+                ..snapshot.anchor_before(MultiBufferOffset(r.end))
+        })
+        .collect();
+    let color: Hsla = gpui::rgba(0xE5393544).into();
+    editor.highlight_background(
+        HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY),
+        &anchors,
+        move |_, _| color,
+        cx,
+    );
+}
+
+fn store_capped(
+    state: &mut ToolsState,
+    editor_id: EntityId,
+    buffer_id: EntityId,
+    capped: Vec<HighlightRule>,
+) {
+    if capped.is_empty() {
+        state.capped.remove(&editor_id);
+    } else {
+        state.capped.insert(editor_id, (buffer_id, capped));
+    }
+}
+
+fn scan_highlight_rules(
+    text: &str,
+    rules: &[HighlightRule],
+    mut capped: Vec<HighlightRule>,
+    cancel: &AtomicBool,
+) -> ScanOutcome {
+    let mut layers = Vec::new();
     let mut painted_max = 0usize;
     let mut remaining = HIGHLIGHT_MATCH_LIMIT;
     let deadline = Instant::now() + HIGHLIGHT_TIME_LIMIT;
     for (idx, rule) in rules.iter().enumerate() {
-        if remaining == 0 || Instant::now() >= deadline {
+        if cancel.load(Ordering::Relaxed) || remaining == 0 || Instant::now() >= deadline {
             break;
         }
-        if !rule.enabled || rule.pattern.is_empty() {
+        if !rule.enabled || rule.pattern.is_empty() || capped.contains(rule) {
             continue;
         }
         let opts = Options {
@@ -648,70 +744,228 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
             wrap: false,
             ..Options::default()
         };
-        let anchors: Vec<_> =
-            highlight_matches(&text, &rule.pattern, &opts, &mut remaining, deadline)
-                .into_iter()
-                .map(|r| {
-                    snapshot.anchor_after(MultiBufferOffset(r.start))
-                        ..snapshot.anchor_before(MultiBufferOffset(r.end))
-                })
-                .collect();
-        if !anchors.is_empty() {
+        let Some(found) =
+            highlight_matches(text, &rule.pattern, &opts, &mut remaining, deadline, cancel)
+        else {
+            capped.push(rule.clone());
+            continue;
+        };
+        if !found.is_empty() {
             painted_max = idx + 1;
-            let color: Hsla = gpui::rgba(rule.rgba).into();
-            editor.highlight_background(
-                HighlightKey::HighlightsTreeView(HIGHLIGHT_PATTERN_BASE_KEY + idx),
-                &anchors,
-                move |_, _| color,
-                cx,
-            );
+            layers.push((idx, rule.rgba, found));
         }
     }
-    if cx.has_global::<ToolsState>() {
-        cx.global_mut::<ToolsState>()
-            .painted_layers
-            .insert(editor_id, painted_max);
-    }
-    if spell_on {
-        let misspelled = find_misspelled_ranges(&text);
-        if !misspelled.is_empty() {
-            let anchors: Vec<Range<editor::Anchor>> = misspelled
-                .into_iter()
-                .map(|r| {
-                    snapshot.anchor_after(MultiBufferOffset(r.start))
-                        ..snapshot.anchor_before(MultiBufferOffset(r.end))
-                })
-                .collect();
-            let color: Hsla = gpui::rgba(0xE5393544).into();
-            editor.highlight_background(
-                HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY),
-                &anchors,
-                move |_, _| color,
-                cx,
-            );
-        }
+    ScanOutcome {
+        layers,
+        capped,
+        painted_max,
     }
 }
 
+fn apply_scan_outcome(
+    editor: &mut Editor,
+    buffer_id: EntityId,
+    rules_revision: u64,
+    rules_snapshot: &[HighlightRule],
+    scan_gen: u64,
+    outcome: ScanOutcome,
+    cx: &mut Context<Editor>,
+) {
+    let editor_id = cx.entity().entity_id();
+    if !cx.has_global::<ToolsState>() {
+        return;
+    }
+    let matches_state = {
+        let state = cx.global_mut::<ToolsState>();
+        let Some(active) = state.scan_tasks.get(&editor_id) else {
+            return;
+        };
+        if active.scan_gen != scan_gen {
+            return;
+        }
+        state.scan_tasks.remove(&editor_id);
+        if state.rules_revision != rules_revision || state.rules != rules_snapshot {
+            false
+        } else {
+            state.painted_layers.insert(editor_id, outcome.painted_max);
+            store_capped(state, editor_id, buffer_id, outcome.capped);
+            true
+        }
+    };
+    if !matches_state {
+        return;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    for (idx, rgba, found) in outcome.layers {
+        let anchors: Vec<_> = found
+            .into_iter()
+            .map(|r| {
+                snapshot.anchor_after(MultiBufferOffset(r.start))
+                    ..snapshot.anchor_before(MultiBufferOffset(r.end))
+            })
+            .collect();
+        let color: Hsla = gpui::rgba(rgba).into();
+        editor.highlight_background(
+            HighlightKey::HighlightsTreeView(HIGHLIGHT_PATTERN_BASE_KEY + idx),
+            &anchors,
+            move |_, _| color,
+            cx,
+        );
+    }
+}
+
+fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return;
+    };
+    if !is_document_buffer(&buffer, cx) {
+        return;
+    }
+    let editor_id = cx.entity().entity_id();
+    let buffer_id = buffer.entity_id();
+    let rules = highlight_rules(cx);
+    let spell_on = SPELL_CHECK_AS_YOU_TYPE.get(cx);
+    let any_active_rule = rules.iter().any(|r| r.enabled && !r.pattern.is_empty());
+    let is_large = crate::documents::global(cx).is_some_and(|docs| docs.is_large(buffer_id));
+    let buf_len = buffer.read(cx).len();
+    if is_large || buf_len > LIVE_SCAN_LIMIT || (!any_active_rule && !spell_on) {
+        cancel_scan(editor_id, cx);
+        clear_pattern_highlights(editor, editor_id, rules.len(), cx);
+        editor
+            .clear_background_highlights(HighlightKey::HighlightsTreeView(SPELL_HIGHLIGHT_KEY), cx);
+        if cx.has_global::<ToolsState>() {
+            cx.global_mut::<ToolsState>()
+                .painted_layers
+                .insert(editor_id, 0);
+        }
+        return;
+    }
+
+    let same_scan_in_flight = cx.try_global::<ToolsState>().is_some_and(|state| {
+        state.scan_tasks.get(&editor_id).is_some_and(|task| {
+            let buf = buffer.read(cx);
+            task.buffer_id == buffer_id
+                && (task.at_scanned_version)(buf)
+                && task.rules_revision == state.rules_revision
+                && task.rules == rules
+        })
+    });
+    if same_scan_in_flight {
+        update_spell_highlights(editor, &buffer, spell_on, cx);
+        return;
+    }
+
+    cancel_scan(editor_id, cx);
+    clear_pattern_highlights(editor, editor_id, rules.len(), cx);
+    update_spell_highlights(editor, &buffer, spell_on, cx);
+
+    let version = buffer.read(cx).version();
+    let mut capped: Vec<HighlightRule> = cx
+        .try_global::<ToolsState>()
+        .and_then(|state| state.capped.get(&editor_id))
+        .filter(|(id, _)| *id == buffer_id)
+        .map(|(_, capped)| capped.clone())
+        .unwrap_or_default();
+    capped.retain(|rule| rules.contains(rule));
+    let any_scannable = rules
+        .iter()
+        .any(|r| r.enabled && !r.pattern.is_empty() && !capped.contains(r));
+    if !any_scannable || !cx.has_global::<ToolsState>() {
+        if cx.has_global::<ToolsState>() {
+            let state = cx.global_mut::<ToolsState>();
+            state.painted_layers.insert(editor_id, 0);
+            store_capped(state, editor_id, buffer_id, capped);
+        }
+        return;
+    }
+
+    let text = buffer.read(cx).text();
+    let (scan_gen, rules_revision) = {
+        let state = cx.global_mut::<ToolsState>();
+        state.next_scan_gen += 1;
+        state.painted_layers.insert(editor_id, 0);
+        (state.next_scan_gen, state.rules_revision)
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_bg = cancel.clone();
+    let cancel_ui = cancel.clone();
+    let rules_snapshot = rules.clone();
+    let task_rules = rules_snapshot.clone();
+    let scanned_version = version.clone();
+    let task = cx.spawn(async move |weak_editor, cx| {
+        let outcome = cx
+            .background_spawn(
+                async move { scan_highlight_rules(&text, &rules, capped, &cancel_bg) },
+            )
+            .await;
+        if cancel_ui.load(Ordering::Relaxed) {
+            return;
+        }
+        let _ = weak_editor.update(cx, |editor, cx| {
+            let matches_buffer = editor.buffer().read(cx).as_singleton().is_some_and(|buf| {
+                buf.entity_id() == buffer_id && buf.read(cx).version() == scanned_version
+            });
+            if matches_buffer {
+                apply_scan_outcome(
+                    editor,
+                    buffer_id,
+                    rules_revision,
+                    &rules_snapshot,
+                    scan_gen,
+                    outcome,
+                    cx,
+                );
+            } else {
+                cancel_scan(cx.entity().entity_id(), cx);
+            }
+        });
+    });
+    cx.global_mut::<ToolsState>().scan_tasks.insert(
+        editor_id,
+        ScanTask {
+            scan_gen,
+            buffer_id,
+            at_scanned_version: Box::new(move |buf| buf.version() == version),
+            rules_revision,
+            rules: task_rules,
+            cancel,
+            _task: task,
+        },
+    );
+}
+
+/// The matches of one rule, within the shared budget; None when a find ran into Boost's
+/// complexity cap (`error_complexity`, `regex_traits_defaults.hpp:142`), which a regular
+/// expression reaches only after its whole state budget, so the rule paints nothing.
 fn highlight_matches(
     text: &str,
     pattern: &str,
     options: &Options,
     remaining: &mut usize,
     deadline: Instant,
-) -> Vec<Range<usize>> {
+    cancel: &AtomicBool,
+) -> Option<Vec<Range<usize>>> {
     let mut searcher = Searcher::new(text);
     let mut matches = Vec::new();
     let mut pos = 0;
-    while pos < text.len() && *remaining != 0 && Instant::now() < deadline {
-        let Ok(Some(found)) = searcher.find(
+    while pos < text.len()
+        && *remaining != 0
+        && Instant::now() < deadline
+        && !cancel.load(Ordering::Relaxed)
+    {
+        let found = match searcher.find(
             pattern,
             pos as isize,
             text.len() as isize,
             options,
             npp_core::search::Operation::FindNext,
-        ) else {
-            break;
+        ) {
+            Ok(Some(found)) => found,
+            Err(
+                npp_core::search::Error::InvalidRegex(message)
+                | npp_core::search::Error::Search(message),
+            ) if message.contains("complexity") => return None,
+            Ok(None) | Err(_) => break,
         };
         *remaining -= 1;
         if found.end > text.len()
@@ -731,7 +985,7 @@ fn highlight_matches(
             matches.push(found);
         }
     }
-    matches
+    Some(matches)
 }
 
 /// Scans `text` for misspelled words using macOS `NSSpellChecker` (offline, automatic system
@@ -1463,7 +1717,11 @@ fn editor_label_and_view(editor: &Entity<Editor>, cx: &App) -> (String, String) 
     (label, text)
 }
 
-fn kill_process_group(child: &mut std::process::Child) {
+/// Kills the filter's whole process group, then reaps its shell. Called only while the shell is
+/// unreaped, so its PID, the group's ID, cannot have passed to another process.
+fn kill_process_group(
+    child: &mut std::process::Child,
+) -> std::io::Result<std::process::ExitStatus> {
     let pid = child.id() as libc::pid_t;
     if pid > 0 {
         // SAFETY: Child was spawned with `process_group(0)` so its PID is its own process group ID.
@@ -1472,16 +1730,201 @@ fn kill_process_group(child: &mut std::process::Child) {
         }
     }
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait()
+}
+
+/// Whether the filter's shell has exited, leaving it unreaped (`WNOWAIT`) so its group can still
+/// be signalled safely.
+fn shell_exited(child: &std::process::Child) -> std::io::Result<bool> {
+    // SAFETY: an all-zero `siginfo_t` is a valid out-parameter; `si_pid` stays 0 when nothing exited.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` outlives the call, and the PID is this process's own unreaped child.
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc == -1 {
+        let error = std::io::Error::last_os_error();
+        return match error.kind() {
+            std::io::ErrorKind::Interrupted => Ok(false),
+            _ => Err(error),
+        };
+    }
+    Ok(info.si_pid != 0)
+}
+
+fn set_nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    // SAFETY: `fd` is an open pipe end this process owns; F_GETFL/F_SETFL only change its flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Reads what a nonblocking pipe holds now, keeping at most `keep` bytes and dropping the rest; the
+/// pipe is closed (set to `None`) at end of file. A bounded number of reads per call lets a fast
+/// writer never starve the caller's deadline.
+fn read_available<R: std::io::Read>(
+    pipe: &mut Option<R>,
+    kept: &mut Vec<u8>,
+    keep: usize,
+) -> std::io::Result<()> {
+    let Some(reader) = pipe.as_mut() else {
+        return Ok(());
+    };
+    let mut chunk = [0u8; 16 * 1024];
+    for _ in 0..64 {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                *pipe = None;
+                return Ok(());
+            }
+            Ok(n) => {
+                let room = keep.saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..n.min(room)]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// A filter's three pipes, driven without blocking from one thread (FILTER-DRAIN): no reader
+/// outlives the run, and dropping this closes every pipe end the run holds.
+struct FilterPipes {
+    stdin: Option<std::process::ChildStdin>,
+    input: Vec<u8>,
+    written: usize,
+    stdout: Option<std::process::ChildStdout>,
+    stderr: Option<std::process::ChildStderr>,
+    out: Vec<u8>,
+    err: Vec<u8>,
+}
+
+impl FilterPipes {
+    fn take(child: &mut std::process::Child, input: &str) -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd as _;
+        let pipes = Self {
+            stdin: child.stdin.take(),
+            input: input.as_bytes().to_vec(),
+            written: 0,
+            stdout: child.stdout.take(),
+            stderr: child.stderr.take(),
+            out: Vec::new(),
+            err: Vec::new(),
+        };
+        for fd in [
+            pipes.stdin.as_ref().map(|p| p.as_raw_fd()),
+            pipes.stdout.as_ref().map(|p| p.as_raw_fd()),
+            pipes.stderr.as_ref().map(|p| p.as_raw_fd()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            set_nonblocking(fd)?;
+        }
+        Ok(pipes)
+    }
+
+    /// Waits up to `wait` for any pipe to be ready, then moves what it can: input in, stdout
+    /// (one byte past its cap, so overflow shows) and the first 64 KiB of stderr out, the rest of
+    /// stderr read and dropped so a filter still writing it is never killed by SIGPIPE
+    /// (FILTER-STDERR-CAP).
+    fn pump(&mut self, wait: Duration) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd as _;
+        let poll = |fd: std::os::fd::RawFd, events: libc::c_short| libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let mut fds: Vec<libc::pollfd> = [
+            self.stdin
+                .as_ref()
+                .map(|p| poll(p.as_raw_fd(), libc::POLLOUT)),
+            self.stdout
+                .as_ref()
+                .map(|p| poll(p.as_raw_fd(), libc::POLLIN)),
+            self.stderr
+                .as_ref()
+                .map(|p| poll(p.as_raw_fd(), libc::POLLIN)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let ms = wait.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
+        // SAFETY: `fds` is a live array of `fds.len()` pollfd entries for open descriptors.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+        if rc == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        self.write_input();
+        read_available(&mut self.stdout, &mut self.out, FILTER_STDOUT_CAP + 1)?;
+        read_available(&mut self.stderr, &mut self.err, FILTER_STDERR_CAP)
+    }
+
+    /// Makes one write of at most `FILTER_STDIN_CHUNK` bytes, so a large input never holds up
+    /// the caller's deadline, cap or drains; a full pipe or an interrupted write waits for the
+    /// next pass. At the end of the input, or when the filter stops reading (a write error),
+    /// stdin is closed.
+    fn write_input(&mut self) {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return;
+        };
+        if self.written < self.input.len() {
+            let end = self.input.len().min(self.written + FILTER_STDIN_CHUNK);
+            match stdin.write(&self.input[self.written..end]) {
+                Ok(n) => self.written += n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return;
+                }
+                Err(_) => self.written = self.input.len(),
+            }
+        }
+        if self.written >= self.input.len() {
+            self.stdin = None;
+        }
+    }
+}
+
+fn filter_result(
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: &[u8],
+) -> Result<String, String> {
+    if !status.success() {
+        let err_msg = String::from_utf8_lossy(stderr);
+        return Err(format!(
+            "Filter exited with {}: {}",
+            status.code().map_or("signal".into(), |c| c.to_string()),
+            err_msg.trim()
+        ));
+    }
+    String::from_utf8(stdout).map_err(|_| "Filter output is not valid UTF-8".into())
 }
 
 fn execute_filter_command(
     mut cmd: Command,
     stdin_text: &str,
     login_path: Option<&str>,
+    timeout: Duration,
 ) -> Result<String, String> {
     use std::os::unix::process::CommandExt as _;
-    use std::sync::mpsc;
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1493,113 +1936,90 @@ fn execute_filter_command(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start filter: {e}"))?;
+    let mut pipes = match FilterPipes::take(&mut child, stdin_text) {
+        Ok(pipes) => pipes,
+        Err(e) => {
+            let _ = kill_process_group(&mut child);
+            return Err(format!("Failed to start filter: {e}"));
+        }
+    };
 
-    let input_bytes = stdin_text.as_bytes().to_vec();
-    if let Some(mut stdin) = child.stdin.take() {
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&input_bytes);
-        });
-    }
-    let overflowed = Arc::new(AtomicBool::new(false));
-    let (out_tx, out_rx) = mpsc::channel();
-    if let Some(out) = child.stdout.take() {
-        let flag = overflowed.clone();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let res = out
-                .take(FILTER_STDOUT_CAP as u64 + 1)
-                .read_to_end(&mut buf)
-                .map(|_| buf);
-            if res.as_ref().is_ok_and(|b| b.len() > FILTER_STDOUT_CAP) {
-                flag.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + timeout;
+    let mut status = None;
+    loop {
+        if status.is_none() {
+            match shell_exited(&child) {
+                // The shell has exited but is unreaped, so its PID still names its group. The
+                // group is killed now, before the drain, so a job it left (FILTER-LEFTOVER) can
+                // neither outlive the run nor hold a pipe open; the shell is reaped at once and
+                // nothing is signalled after that.
+                Ok(true) => {
+                    status = Some(
+                        kill_process_group(&mut child)
+                            .map_err(|e| format!("Failed waiting for filter: {e}"))?,
+                    );
+                    pipes.stdin = None;
+                }
+                Ok(false) => {}
+                // No signal: after a wait error (ECHILD above all) the PID may no longer be ours.
+                Err(e) => return Err(format!("Failed waiting for filter: {e}")),
             }
-            let _ = out_tx.send(res);
-        });
-    } else {
-        let _ = out_tx.send(Ok(Vec::new()));
-    }
-    let (err_tx, err_rx) = mpsc::channel();
-    if let Some(err) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let res = err.take(64 * 1024).read_to_end(&mut buf).map(|_| buf);
-            let _ = err_tx.send(res);
-        });
-    } else {
-        let _ = err_tx.send(Ok(Vec::new()));
-    }
-
-    let deadline = Instant::now() + FILTER_TIMEOUT;
-    let status = loop {
-        if overflowed.load(Ordering::SeqCst) {
-            kill_process_group(&mut child);
+        }
+        if pipes.out.len() > FILTER_STDOUT_CAP {
+            if status.is_none() {
+                let _ = kill_process_group(&mut child);
+            }
             return Err(format!(
                 "Filter output exceeded {} MiB cap",
                 FILTER_STDOUT_CAP >> 20
             ));
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                kill_process_group(&mut child);
-                return Err(format!(
-                    "Unix filter timed out after {} s",
-                    FILTER_TIMEOUT.as_secs()
-                ));
+        // A success is complete at stdout's end of file; a failure at stderr's, since its
+        // output is not used.
+        if let Some(status) = status
+            && (if status.success() {
+                pipes.stdout.is_none()
+            } else {
+                pipes.stderr.is_none()
+            })
+        {
+            return filter_result(status, std::mem::take(&mut pipes.out), &pipes.err);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            // Returning drops `pipes`, closing every pipe end, so a helper outside the group
+            // that still holds one keeps no reader of this run waiting.
+            return match status {
+                None => {
+                    let _ = kill_process_group(&mut child);
+                    Err(format!(
+                        "Unix filter timed out after {} s",
+                        timeout.as_secs()
+                    ))
+                }
+                // A failure keeps its status and the stderr it has; only a success whose
+                // stdout has not ended lacks its output.
+                Some(status) if !status.success() => filter_result(status, Vec::new(), &pipes.err),
+                Some(_) => Err(format!(
+                    "Unix filter timed out waiting for output after {} s",
+                    timeout.as_secs()
+                )),
+            };
+        }
+        // Until the shell exits, wake often to see it; after, sleep until a pipe is ready.
+        let left = deadline - now;
+        let wait = if status.is_none() {
+            left.min(Duration::from_millis(10))
+        } else {
+            left
+        };
+        if let Err(e) = pipes.pump(wait) {
+            if status.is_none() {
+                let _ = kill_process_group(&mut child);
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
-            Err(e) => {
-                kill_process_group(&mut child);
-                return Err(format!("Failed waiting for filter: {e}"));
-            }
+            return Err(format!("Failed reading filter output: {e}"));
         }
-    };
-    let rem_out = deadline.saturating_duration_since(Instant::now());
-    let stdout = match out_rx.recv_timeout(rem_out) {
-        Ok(Ok(buf)) => buf,
-        Ok(Err(e)) => {
-            kill_process_group(&mut child);
-            return Err(format!("Failed reading filter stdout: {e}"));
-        }
-        Err(_) => {
-            kill_process_group(&mut child);
-            return Err(format!(
-                "Unix filter timed out waiting for output after {} s",
-                FILTER_TIMEOUT.as_secs()
-            ));
-        }
-    };
-    if stdout.len() > FILTER_STDOUT_CAP || overflowed.load(Ordering::SeqCst) {
-        kill_process_group(&mut child);
-        return Err(format!(
-            "Filter output exceeded {} MiB cap",
-            FILTER_STDOUT_CAP >> 20
-        ));
     }
-    let rem_err = deadline.saturating_duration_since(Instant::now());
-    let stderr = match err_rx.recv_timeout(rem_err) {
-        Ok(Ok(buf)) => buf,
-        Ok(Err(e)) => {
-            kill_process_group(&mut child);
-            return Err(format!("Failed reading filter stderr: {e}"));
-        }
-        Err(_) => {
-            kill_process_group(&mut child);
-            return Err(format!(
-                "Unix filter timed out waiting for stderr after {} s",
-                FILTER_TIMEOUT.as_secs()
-            ));
-        }
-    };
-    if !status.success() {
-        let err_msg = String::from_utf8_lossy(&stderr);
-        return Err(format!(
-            "Filter exited with {}: {}",
-            status.code().map_or("signal".into(), |c| c.to_string()),
-            err_msg.trim()
-        ));
-    }
-    String::from_utf8(stdout).map_err(|_| "Filter output is not valid UTF-8".into())
 }
 
 /// Runs a user-supplied Unix Text Filter command (`MAC-FILTER-1`) with stdin, login-shell `PATH`,
@@ -1615,7 +2035,7 @@ pub(crate) fn run_unix_filter_command_with_path(
     }
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c").arg(trimmed);
-    execute_filter_command(cmd, stdin_text, login_path)
+    execute_filter_command(cmd, stdin_text, login_path, FILTER_TIMEOUT)
 }
 
 struct PrivateFilterDir(PathBuf);
@@ -1658,7 +2078,7 @@ fn run_saved_filter_snapshot(
             .map_err(|e| format!("Failed flushing filter snapshot: {e}"))?;
     }
     let cmd = Command::new(&exe_path);
-    execute_filter_command(cmd, stdin_text, login_path)
+    execute_filter_command(cmd, stdin_text, login_path, FILTER_TIMEOUT)
 }
 
 fn copy_or_cut_append(
@@ -2241,13 +2661,173 @@ mod tests {
         let text = "é".repeat(HIGHLIGHT_MATCH_LIMIT + 1);
         let mut remaining = HIGHLIGHT_MATCH_LIMIT;
         let deadline = Instant::now() + Duration::from_secs(60);
-        assert!(highlight_matches("é😀é", "(?=.)", &options, &mut remaining, deadline).is_empty());
+        let matches = |text: &str, pattern: &str, remaining: &mut usize, deadline: Instant| {
+            let cancel = AtomicBool::new(false);
+            highlight_matches(text, pattern, &options, remaining, deadline, &cancel)
+                .expect("not capped")
+        };
+        assert!(matches("é😀é", "(?=.)", &mut remaining, deadline).is_empty());
         assert_eq!(remaining, HIGHLIGHT_MATCH_LIMIT - 3);
-        let hits = highlight_matches(&text, "é", &options, &mut remaining, deadline);
+        let hits = matches(&text, "é", &mut remaining, deadline);
         assert_eq!(hits.len(), HIGHLIGHT_MATCH_LIMIT - 3);
         assert_eq!(remaining, 0);
-        assert!(highlight_matches(&text, "é", &options, &mut remaining, deadline).is_empty());
-        assert!(highlight_matches(&text, "é", &options, &mut 1, Instant::now()).is_empty());
+        assert!(matches(&text, "é", &mut remaining, deadline).is_empty());
+        assert!(matches(&text, "é", &mut 1, Instant::now()).is_empty());
+    }
+
+    /// Security audit run 2 (`highlight-regex-aggregate-unbounded`): pattern scanning runs off the
+    /// UI thread (`repaint_editor_overlays` returns without blocking on Boost), and a rule whose
+    /// find runs into Boost's complexity cap is switched off for the editor's buffer until the
+    /// buffer is edited or the rule changes; a newer repaint supersedes any in-flight scan
+    /// (MAC-HL-1).
+    #[gpui::test]
+    async fn a_rule_at_the_complexity_cap_is_off_until_the_buffer_or_the_rule_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(init);
+        let rule = HighlightRule {
+            name: "catastrophic".into(),
+            pattern: "(a+)+b".into(),
+            regex: true,
+            match_case: false,
+            enabled: true,
+            rgba: 0xFF00_0044,
+        };
+        cx.update(|cx| cx.global_mut::<ToolsState>().rules = vec![rule]);
+        let text = "a".repeat(30);
+        let (window, _workspace, editor, _folder) =
+            crate::find::tests::open(text.as_bytes(), cx).await;
+        let editor_id = editor.entity_id();
+
+        // Editing queues the scan and returns: the test executor runs background work only when
+        // parked, so a find on the UI thread would already have recorded the cap here.
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.set_text(text.clone(), window, cx))
+            })
+            .expect("window");
+        let first_gen = cx.update(|cx| {
+            let state = cx.global::<ToolsState>();
+            assert!(
+                !state.capped.contains_key(&editor_id),
+                "the capped find ran on the UI thread"
+            );
+            state.scan_tasks.get(&editor_id).map(|task| task.scan_gen)
+        });
+        assert!(first_gen.is_some(), "background scan should be queued");
+
+        // A repeat repaint for the same buffer/version/rules keeps the in-flight scan running.
+        editor.update(cx, repaint_editor_overlays);
+        cx.update(|cx| {
+            let task_gen = cx
+                .global::<ToolsState>()
+                .scan_tasks
+                .get(&editor_id)
+                .map(|task| task.scan_gen);
+            assert_eq!(task_gen, first_gen, "in-flight scan should be reused");
+        });
+
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = cx.global::<ToolsState>();
+            assert!(state.capped.contains_key(&editor_id));
+            assert!(!state.scan_tasks.contains_key(&editor_id));
+        });
+
+        // With nothing changed, repaint does not even queue a scan.
+        editor.update(cx, repaint_editor_overlays);
+        cx.update(|cx| {
+            assert!(
+                !cx.global::<ToolsState>()
+                    .scan_tasks
+                    .contains_key(&editor_id),
+                "nothing changed, no scan queued"
+            );
+        });
+        cx.run_until_parked();
+
+        // Changing the rule via save_rules (even disabling it with spell check off) prunes
+        // the stale capped entry immediately.
+        let mut disabled = cx.update(|cx| cx.global::<ToolsState>().rules[0].clone());
+        disabled.enabled = false;
+        cx.update(|cx| save_rules(vec![disabled], cx).expect("save"));
+        cx.update(|cx| {
+            assert!(
+                !cx.global::<ToolsState>().capped.contains_key(&editor_id),
+                "disabling a capped rule clears its stale cap entry"
+            );
+        });
+
+        // Re-enabling / changing the rule queues a fresh background scan.
+        cx.update(|cx| {
+            let state = cx.global_mut::<ToolsState>();
+            state.rules[0].enabled = true;
+            state.rules[0].rgba = 0x00FF_0044;
+        });
+        editor.update(cx, repaint_editor_overlays);
+        cx.update(|cx| {
+            assert!(
+                cx.global::<ToolsState>()
+                    .scan_tasks
+                    .contains_key(&editor_id),
+                "changed rule should queue a background scan"
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.global::<ToolsState>().capped.contains_key(&editor_id));
+        });
+    }
+
+    /// Superseding an in-flight scan with a newer buffer edit discards the stale scan's layers
+    /// and applies only the latest version's highlights.
+    #[gpui::test]
+    async fn superseded_highlight_scan_does_not_apply_stale_highlights(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(init);
+        let rule = HighlightRule {
+            name: "literal".into(),
+            pattern: "ab".into(),
+            regex: false,
+            match_case: false,
+            enabled: true,
+            rgba: 0xFF00_0044,
+        };
+        cx.update(|cx| cx.global_mut::<ToolsState>().rules = vec![rule]);
+        let (window, _workspace, editor, _folder) = crate::find::tests::open(b"zz", cx).await;
+        let editor_id = editor.entity_id();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.set_text("ab", window, cx))
+            })
+            .expect("window");
+        // Before background scan parks, supersede with an edit that has no matches.
+        let first_gen = cx.update(|cx| {
+            cx.global::<ToolsState>()
+                .scan_tasks
+                .get(&editor_id)
+                .map(|task| task.scan_gen)
+        });
+        assert!(first_gen.is_some());
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.set_text("zz", window, cx))
+            })
+            .expect("window");
+        let second_gen = cx.update(|cx| {
+            cx.global::<ToolsState>()
+                .scan_tasks
+                .get(&editor_id)
+                .map(|task| task.scan_gen)
+        });
+        assert!(second_gen > first_gen);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = cx.global::<ToolsState>();
+            assert_eq!(state.painted_layers.get(&editor_id).copied(), Some(0));
+            assert!(!state.scan_tasks.contains_key(&editor_id));
+        });
     }
 
     #[test]
@@ -2262,5 +2842,167 @@ mod tests {
         let fail = run_unix_filter_command_with_path("echo oops >&2; exit 2", "x", None)
             .expect_err("exit 2");
         assert!(fail.contains("2") && fail.contains("oops"));
+    }
+
+    fn filter_within(script: &str, timeout: Duration) -> Result<String, String> {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg(script);
+        execute_filter_command(cmd, "", None, timeout)
+    }
+
+    /// Up to 10 s for `done` to hold, without signalling anything.
+    fn eventually(mut done: impl FnMut() -> bool) -> bool {
+        (0..500).any(|_| {
+            let held = done();
+            if !held {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            held
+        })
+    }
+
+    /// FILTER-LEFTOVER (`tessera-formal` FINDINGS-rpc.md §7): a job a filter leaves running in its
+    /// process group is killed once the filter exits. The job keeps the filter's stdout, so the
+    /// output ends only if the group is killed before the drain waits for end of file. It also
+    /// holds the only writer of a FIFO the test reads, so its death shows as end of file there;
+    /// the test signals nothing.
+    #[test]
+    fn a_filter_leaves_no_member_in_its_process_group() {
+        use std::io::Read as _;
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let fifo = dir.path().join("held");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("path");
+        // SAFETY: `c_path` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
+        // Opened first, so the shell's write open below does not block.
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .expect("the FIFO's read end");
+        let script = format!(
+            "exec 3>'{}'; sleep 60 2>/dev/null & exec 3>&-; echo ok",
+            fifo.display()
+        );
+        let out = run_unix_filter_command_with_path(&script, "", None);
+        assert_eq!(out, Ok("ok\n".to_string()));
+        let gone = eventually(|| matches!(reader.read(&mut [0u8; 16]), Ok(0)));
+        assert!(gone, "the filter's background job outlived the run");
+    }
+
+    /// A job left in the group that keeps stderr open does not hold up a filter whose shell has
+    /// exited: the group is killed when the exit is seen, before the pipes drain.
+    #[test]
+    fn a_job_holding_stderr_does_not_hold_up_a_finished_filter() {
+        let out = run_unix_filter_command_with_path("sleep 30 >/dev/null & echo ok", "", None);
+        assert_eq!(out, Ok("ok\n".to_string()));
+    }
+
+    /// A helper outside the filter's group (`set -m` gives it its own) that keeps stdout and
+    /// stderr open does not hide a failure: the run waits for stderr until its deadline, reports
+    /// the exit status with the stderr it has, and closes its pipe ends, so the helper's next
+    /// write, made only once the call has returned, fails.
+    #[test]
+    fn a_helper_outside_the_group_holding_the_pipes_is_cut_off_at_the_deadline() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (gate, marker) = (dir.path().join("returned"), dir.path().join("cut-off"));
+        let script = format!(
+            "set -m; (trap '' PIPE; i=0; while [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; \
+             i=$((i+1)); done; echo late >&2 || : >'{}') & echo early >&2; exit 3",
+            gate.display(),
+            marker.display()
+        );
+        let started = Instant::now();
+        let result = filter_within(&script, Duration::from_secs(1));
+        let elapsed = started.elapsed();
+        std::fs::write(&gate, b"").expect("the gate");
+        assert_eq!(result, Err("Filter exited with 3: early".to_string()));
+        assert!(
+            elapsed >= Duration::from_millis(900),
+            "stderr was given up after {elapsed:?}, before the deadline"
+        );
+        assert!(
+            eventually(|| marker.exists()),
+            "the run kept the stderr pipe open after it returned"
+        );
+    }
+
+    /// A failed filter is reported with its status and stderr as soon as stderr ends, though a
+    /// helper outside its group keeps stdout open until the test lets it go: output does not
+    /// matter then, so the run does not wait for its deadline.
+    #[test]
+    fn a_failed_filter_is_reported_while_a_helper_holds_stdout() {
+        let dir = tempfile::tempdir().expect("dir");
+        let gate = dir.path().join("released");
+        let script = format!(
+            "set -m; (i=0; while [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); \
+             done) 2>/dev/null & echo bad >&2; exit 4",
+            gate.display()
+        );
+        let started = Instant::now();
+        let result = filter_within(&script, Duration::from_secs(5));
+        let elapsed = started.elapsed();
+        std::fs::write(&gate, b"").expect("the gate");
+        assert_eq!(result, Err("Filter exited with 4: bad".to_string()));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the failure waited {elapsed:?}, as if for its 5 s deadline"
+        );
+    }
+
+    /// One poll pass writes at most one chunk of a large input, so the deadline, the stdout cap
+    /// and the drains keep running while it is written.
+    #[test]
+    fn one_pump_pass_writes_at_most_one_chunk_of_input() {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::process::CommandExt as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let fifo = dir.path().join("out");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("path");
+        // SAFETY: `c_path` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
+        // `cat` copies its stdin into this FIFO, and the test never reads it, so `cat` keeps its
+        // stdin open until the test lets both go: the write below cannot meet a closed pipe.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .expect("the FIFO's read end");
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("cat >'{}'", fifo.display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("the shell");
+        let input = "x".repeat(1 << 20);
+        let mut pipes = FilterPipes::take(&mut child, &input).expect("the pipes");
+        pipes.write_input();
+        let written = pipes.written;
+        // The shell is this test's own unreaped child, so its group is still its own.
+        let _ = kill_process_group(&mut child);
+        drop(held);
+        assert!(
+            written > 0 && written <= FILTER_STDIN_CHUNK,
+            "{written} bytes in one pass"
+        );
+    }
+
+    /// FILTER-STDERR-CAP (`tessera-formal` FINDINGS-rpc.md §9): a filter writing 200 KiB to stderr
+    /// finishes the write and reaches its own exit status (not SIGPIPE), and the report keeps
+    /// exactly the first 64 KiB.
+    #[test]
+    fn stderr_past_64_kib_is_drained_and_the_report_keeps_the_first_64_kib() {
+        let script = "i=0; while [ $i -lt 200 ]; do printf '%04d%1019s\\n' $i x >&2; \
+                      i=$((i+1)); done; exit 3";
+        let err = run_unix_filter_command_with_path(script, "", None).expect_err("exit 3");
+        let first: String = (0..64).map(|i| format!("{i:04}{:>1019}\n", "x")).collect();
+        assert_eq!(first.len(), 64 * 1024);
+        assert_eq!(err, format!("Filter exited with 3: {}", first.trim()));
     }
 }

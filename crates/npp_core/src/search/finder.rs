@@ -36,6 +36,102 @@ pub struct FileHits<'a> {
     pub hits: &'a [Range<usize>],
 }
 
+/// One hit-bearing line of a searched document, capped at `LINE_BUFFER - 3` bytes (`add_file`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitLine {
+    pub number: usize,
+    pub start: usize,
+    pub bytes: Vec<u8>,
+}
+
+impl HitLine {
+    fn slice(number: usize, start: usize, line: &[u8]) -> Self {
+        // The read (`:3614-3632`, `getGenericText`, `ScintillaEditView.cpp:2754-2778`): at most
+        // 2044 bytes when capped, matching `add_file`.
+        let mut read = line.len();
+        if read > LINE_BUFFER - 3 {
+            read = LINE_BUFFER - 4;
+        }
+        Self {
+            number,
+            start,
+            bytes: line[..read].to_vec(),
+        }
+    }
+}
+
+/// The hit-bearing lines of a searched document, retained instead of its whole view
+/// (`find_in_files:every-view-retained-without-aggregate-bound`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitLines {
+    pub total_lines: usize,
+    pub lines: Vec<HitLine>,
+}
+
+impl HitLines {
+    /// Extracts only the lines named by `hits` in a single pass over `view`, cutting lines by
+    /// Scintilla's default line ends (`CR LF`, `CR`, `LF`).
+    pub fn extract(view: &str, hits: &[Range<usize>]) -> Self {
+        if hits.is_empty() {
+            return Self {
+                total_lines: 0,
+                lines: Vec::new(),
+            };
+        }
+        let mut starts: Vec<usize> = hits.iter().map(|hit| hit.start).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let bytes = view.as_bytes();
+        let mut lines = Vec::new();
+        let (mut start, mut i, mut number, mut next) = (0, 0, 1, 0);
+        while i < bytes.len() {
+            let end = i;
+            if bytes[i] == b'\r' {
+                i += if bytes.get(i + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+            } else if bytes[i] == b'\n' {
+                i += 1;
+            } else {
+                i += 1;
+                continue;
+            }
+            if next < starts.len() && starts[next] < i {
+                lines.push(HitLine::slice(number, start, &bytes[start..end]));
+                while next < starts.len() && starts[next] < i {
+                    next += 1;
+                }
+            }
+            start = i;
+            number += 1;
+        }
+        if next < starts.len() {
+            lines.push(HitLine::slice(number, start, &bytes[start..]));
+        }
+        Self {
+            total_lines: number,
+            lines,
+        }
+    }
+}
+
+/// The text backing a searched document: either its full view or only its extracted hit lines.
+#[derive(Clone, Copy, Debug)]
+pub enum FileSource<'a> {
+    View(&'a str),
+    Lines(&'a HitLines),
+}
+
+/// One searched document for [`finder_block_with`].
+#[derive(Clone, Copy, Debug)]
+pub struct FileResult<'a> {
+    pub name: &'a str,
+    pub source: FileSource<'a>,
+    pub hits: &'a [Range<usize>],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Search,
@@ -74,6 +170,23 @@ pub struct Block {
 /// found. With `one_entry_per_line` (`showOnlyOneEntryPerFoundLine`, on by default,
 /// `Parameters.h:744`), a further hit on the same line adds a segment to that line's entry.
 pub fn finder_block(summary: &Summary, files: &[FileHits], one_entry_per_line: bool) -> Block {
+    let results: Vec<FileResult> = files
+        .iter()
+        .map(|file| FileResult {
+            name: file.name,
+            source: FileSource::View(file.view),
+            hits: file.hits,
+        })
+        .collect();
+    finder_block_with(summary, &results, one_entry_per_line)
+}
+
+/// [`finder_block`] for callers holding either full views or pre-extracted [`HitLines`].
+pub fn finder_block_with(
+    summary: &Summary,
+    files: &[FileResult],
+    one_entry_per_line: bool,
+) -> Block {
     let mut lines = vec![Line::header(Kind::Search)];
     let mut body = String::new();
     let (mut count, mut found_files) = (0, 0);
@@ -88,7 +201,27 @@ pub fn finder_block(summary: &Summary, files: &[FileHits], one_entry_per_line: b
             hits_string(file.hits.len())
         ));
         lines.push(Line::header(Kind::File));
-        add_file(&mut body, &mut lines, file, one_entry_per_line);
+        match file.source {
+            FileSource::View(view) => {
+                let extracted = HitLines::extract(view, file.hits);
+                add_file(
+                    &mut body,
+                    &mut lines,
+                    &extracted,
+                    file.hits,
+                    one_entry_per_line,
+                );
+            }
+            FileSource::Lines(extracted) => {
+                add_file(
+                    &mut body,
+                    &mut lines,
+                    extracted,
+                    file.hits,
+                    one_entry_per_line,
+                );
+            }
+        }
         count += file.hits.len();
         found_files += 1;
     }
@@ -162,31 +295,6 @@ fn search_info(summary: &Summary, count: usize, found: usize) -> String {
     info
 }
 
-/// Each line's start and the end of its text before the line end, as Scintilla's default line
-/// ends (CR LF, CR, LF) cut the view.
-fn line_spans(view: &str) -> Vec<(usize, usize)> {
-    let bytes = view.as_bytes();
-    let mut spans = Vec::new();
-    let (mut start, mut i) = (0, 0);
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\r' if bytes.get(i + 1) == Some(&b'\n') => {
-                spans.push((start, i));
-                i += 2;
-                start = i;
-            }
-            b'\r' | b'\n' => {
-                spans.push((start, i));
-                i += 1;
-                start = i;
-            }
-            _ => i += 1,
-        }
-    }
-    spans.push((start, bytes.len()));
-    spans
-}
-
 /// `nbDigitsFromNbLines` (`MISC/Common/Common.cpp:1549-1569`): 1 to 7 digits, then one per
 /// further power of ten.
 fn digits(lines: usize) -> usize {
@@ -197,23 +305,28 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-fn add_file(body: &mut String, lines: &mut Vec<Line>, file: &FileHits, one_entry_per_line: bool) {
-    let spans = line_spans(file.view);
-    let bytes = file.view.as_bytes();
+fn add_file(
+    body: &mut String,
+    lines: &mut Vec<Line>,
+    hit_lines: &HitLines,
+    hits: &[Range<usize>],
+    one_entry_per_line: bool,
+) {
     let mut previous = None;
-    for hit in file.hits {
-        let index = spans.partition_point(|&(start, _)| start <= hit.start) - 1;
-        let (start, end) = spans[index];
-        let number = index + 1;
+    for hit in hits {
+        let index = hit_lines
+            .lines
+            .partition_point(|line| line.start <= hit.start)
+            - 1;
+        let hit_line = &hit_lines.lines[index];
+        let start = hit_line.start;
+        let number = hit_line.number;
 
         // The read (`:3614-3632`, `getGenericText`, `ScintillaEditView.cpp:2754-2778`): at most
         // 2044 bytes, the hit's ends converted to UTF-16 only when both fall in what was read
         // (`Common.cpp:502-510`); its length is the converted one (`getSizeW`, `Common.h:71`).
-        let mut read = end - start;
-        if read > LINE_BUFFER - 3 {
-            read = LINE_BUFFER - 4;
-        }
-        let part = &bytes[start..start + read];
+        let part = &hit_line.bytes;
+        let read = part.len();
         let (mut first, mut second) = (hit.start - start, hit.end - start);
         let wide = String::from_utf8_lossy(part);
         if read > 0 && first < read && second <= read {
@@ -226,7 +339,7 @@ fn add_file(body: &mut String, lines: &mut Vec<Line>, file: &FileHits, one_entry
         }
 
         // `foundLine` (`:5887-5966`): the prefix, then back to UTF-8 (`Common.cpp:554-600`).
-        let pad = digits(spans.len()) - digits(number);
+        let pad = digits(hit_lines.total_lines) - digits(number);
         let prefix = format!("\tLine {}{number}: ", " ".repeat(pad));
         let line = format!("{prefix}{wide}\r\n");
         first += utf16_len(&prefix);

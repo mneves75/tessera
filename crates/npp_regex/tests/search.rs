@@ -566,3 +566,52 @@ fn noncharacters_are_whole_characters() {
         }
     }
 }
+
+/// No process-wide lock spans a find (audit run 2, `g_findLock:held-across-boost-find`): while one
+/// thread runs a find that ends at Boost's state limit, another thread's small search and its
+/// invalid pattern both return, and each thread keeps its own error message (the wrapper's
+/// `g_exceptionMessage`, `BoostRegExSearch.cxx:274`, is per thread).
+#[test]
+fn a_capped_find_does_not_hold_up_another_thread() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    let ready = Arc::new(Barrier::new(2));
+    let finished = Arc::new(AtomicBool::new(false));
+    let capped = {
+        let (ready, finished) = (ready.clone(), finished.clone());
+        std::thread::spawn(move || {
+            let text = "a".repeat(30);
+            let mut doc = SearchDocument::new(&text);
+            ready.wait();
+            let result = doc.find("(a+)+b", 0, 30, FIND_NEXT);
+            finished.store(true, Ordering::SeqCst);
+            result
+        })
+    };
+    ready.wait();
+    // Run many fast + invalid searches across the window where the background find is running
+    // (if a process-wide lock were held across FindText, this loop could not finish first).
+    let mut doc = SearchDocument::new("x");
+    for _ in 0..200 {
+        assert_eq!(doc.find("x", 0, 1, FindFlags::default()), Ok(Some(0..1)));
+        match doc.find("(", 0, 1, FindFlags::default()) {
+            Err(Error::InvalidRegex(message)) => {
+                assert!(!message.contains("complexity"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let finished_before_fast_loop = finished.load(Ordering::SeqCst);
+    let result = capped.join().expect("the capped thread");
+    match result {
+        Err(Error::InvalidRegex(message)) => {
+            assert!(message.contains("complexity"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        !finished_before_fast_loop,
+        "200 fast+invalid finds should complete before the capped find finishes"
+    );
+}

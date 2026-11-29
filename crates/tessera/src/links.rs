@@ -601,7 +601,7 @@ pub(crate) fn checked_file_path(path: &std::path::Path) -> Result<Option<PathBuf
 /// What a refused path is called when its file cannot be checked.
 pub(crate) const UNVERIFIED: &str = "a file whose location could not be verified";
 
-fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
+pub(crate) fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
     if !is_file_link(link) {
         return Ok(None);
     }

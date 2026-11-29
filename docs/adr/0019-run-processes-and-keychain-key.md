@@ -19,7 +19,12 @@ secret, and splicing a file name into shell text is an injection on a Unix shell
 **Child processes.** A Run command is split as `extractArgs` does (`RunDlg.cpp:46`) and then:
 
 - a URL (`scheme:` …) or an existing document path is opened with `NSWorkspace`, never executed;
-  the launch classification selects the URL or file API and only file paths are looked up;
+  the launch classification selects the URL or file API and only file paths are looked up.
+  (Revised 2026-11-28: only a path with a `/` is looked up; a bare program name always runs from
+  `PATH`, and a path classified as a document is opened only once `links::checked_file_target`
+  (CFG-DEV-8) accepts it, so a file in the document's folder named like a program, or an
+  application bundle, is never opened in its place; security audit run 2,
+  `bare-program-classified-against-document-folder`.)
 - anything else runs with no shell: `$(NAME)` and `%NAME%` are expanded as text in Notepad++'s
   order, the program is started directly, and the arguments are its argv, split by the Microsoft
   C runtime's rules a Windows program applies to what `ShellExecute` hands it. No shell parses

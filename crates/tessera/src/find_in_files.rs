@@ -17,14 +17,14 @@ use gpui::{App, AppContext as _, Entity, Task, WeakEntity, Window, WindowHandle}
 use npp_core::doc::{self, Format};
 use npp_core::search::files::{self, Rewrite};
 use npp_core::search::filters::{self, Entry, Filters, Walk};
-use npp_core::search::finder::Summary;
+use npp_core::search::finder::{HitLines, Summary};
 use npp_core::search::{Error, Options, Searcher};
 use rope::Rope;
 use safe_save::{Folder, NodeIdentity};
 use workspace::{MultiWorkspace, Workspace};
 
-use crate::find::{FoundAll, Replaced};
-use crate::results::{Document, FindAll, Searched};
+use crate::find::Replaced;
+use crate::results::{Document, FindAll, FoundText, Searched};
 
 /// The Find in Files tab's fields.
 #[derive(Clone, Debug)]
@@ -350,8 +350,8 @@ fn load_options(cx: &App) -> npp_core::doc::LoadOptions {
 
 /// Where Find in Files searched a walked file.
 enum Source {
-    /// Its bytes on disk.
-    Disk(Result<files::Found, Error>),
+    /// Its bytes on disk, one read shared by every name of the file the walk listed.
+    Disk(Arc<Result<files::Found, Error>>),
     /// The open document of this identity, in its buffer.
     Open(NodeIdentity),
 }
@@ -375,18 +375,122 @@ impl OpenSnapshot {
         })
     }
 
-    fn search(self, query: &str, options: &Options) -> Option<(FoundAll, Document)> {
+    fn search(
+        self,
+        query: &str,
+        options: &Options,
+    ) -> Option<(Result<files::Found, Error>, Document)> {
         let view = doc::view(&self.text.to_string(), &self.format).ok()?;
-        let hits = Searcher::new(view.text()).find_all(query, options, 0..0);
-        Some((
-            FoundAll {
-                view: view.text().to_owned(),
-                selection: false,
+        let found = Searcher::new(view.text())
+            .find_all(query, options, 0..0)
+            .map(|hits| files::Found {
+                lines: HitLines::extract(view.text(), &hits),
                 hits,
-            },
-            self.document,
-        ))
+            });
+        Some((found, self.document))
     }
+}
+
+/// What one Find in Files search looks for, and how a walked file is decoded.
+struct Query<'a> {
+    text: &'a str,
+    options: &'a Options,
+    /// `options` over the whole document, for an open document's buffer.
+    whole: &'a Options,
+    load: &'a npp_core::doc::LoadOptions,
+}
+
+/// What the background walk found: each listed file with a result to show, in walk order, the
+/// open documents searched in their buffers, and how many files were listed.
+struct Walked {
+    found: Vec<(PathBuf, Source)>,
+    in_buffers: HashMap<NodeIdentity, (Result<files::Found, Error>, Document)>,
+    searched: usize,
+}
+
+/// The background half of Find in Files. Every listed file counts as searched, one that fails
+/// to load too (`filesCount`, `Notepad_plus.cpp:2300`, `:2380`). A file open as a document is
+/// searched in its buffer: later on the UI thread for a regular expression (`regex_open`),
+/// here in its snapshot otherwise.
+///
+/// A file on disk is read once per `(dev, ino)`, its result shared by every name the walk
+/// lists it under (each still gets its block, SRCH-FIF-1), and a result without a hit is not
+/// kept, as the results panel shows none (`finder_block`); so what the walk holds grows with the
+/// hits, not with the names (security audit run 2, `every-view-retained-without-aggregate-bound`).
+fn walk(
+    files: Files,
+    query: &Query,
+    regex_open: &HashSet<NodeIdentity>,
+    mut snapshots: HashMap<NodeIdentity, Vec<OpenSnapshot>>,
+) -> Walked {
+    let mut walked = Walked {
+        found: Vec::new(),
+        in_buffers: HashMap::new(),
+        searched: 0,
+    };
+    let mut read = HashMap::<NodeIdentity, Option<Arc<Result<files::Found, Error>>>>::new();
+    files.each(VisitMode::Identity, &mut |_, _| {}, &mut |listed, _| {
+        walked.searched += 1;
+        let identity = listed.file();
+        if let Some(file) = identity {
+            if regex_open.contains(&file) {
+                walked.found.push((listed.path, Source::Open(file)));
+                return;
+            }
+            if let Some(candidates) = snapshots.remove(&file)
+                && let Some(result) = candidates
+                    .into_iter()
+                    .find_map(|snapshot| snapshot.search(query.text, query.whole))
+            {
+                walked.in_buffers.insert(file, result);
+            }
+            if walked.in_buffers.contains_key(&file) {
+                walked.found.push((listed.path, Source::Open(file)));
+                return;
+            }
+        }
+        // A link to a file is searched at its target, as Notepad++ opens it; nothing here
+        // writes. A result is stored only under the file the read opened (its binding's
+        // `fstat`), never under the listing's earlier stat, so a name swapped in between cannot
+        // file one file's hits under another. The earlier stat only skips a read already made.
+        if let Some(file) = identity
+            && let Some(cached) = read.get(&file)
+        {
+            if let Some(result) = cached {
+                walked
+                    .found
+                    .push((listed.path, Source::Disk(result.clone())));
+            }
+            return;
+        }
+        let Ok((bytes, binding)) = listed
+            .folder
+            .read_followed_at_most(&listed.name, crate::fs::HUGE_UNAPPROVED_LIMIT)
+        else {
+            return;
+        };
+        let actual = match binding {
+            safe_save::FileBinding::File { file, .. } => Some(file),
+            _ => None,
+        };
+        let result = if let Some(file) = actual
+            && let Some(cached) = read.get(&file)
+        {
+            cached.clone()
+        } else {
+            let searched = files::search(&bytes, query.load, query.text, query.options)
+                .filter(|result| !matches!(result, Ok(found) if found.hits.is_empty()))
+                .map(Arc::new);
+            if let Some(file) = actual {
+                read.insert(file, searched.clone());
+            }
+            searched
+        };
+        if let Some(result) = result {
+            walked.found.push((listed.path, Source::Disk(result)));
+        }
+    });
+    walked
 }
 
 /// Find in Files and Find in Projects (`findInFiles`, `findInProjects` and `findInFilelist`,
@@ -423,47 +527,21 @@ pub(crate) fn find_in_files(
         let options = options.clone();
         let whole = whole.clone();
         async move {
-            // Every listed file counts as searched, one that fails to load too (`filesCount`,
-            // `Notepad_plus.cpp:2300`, `:2380`).
-            let mut in_buffers = HashMap::new();
-            let mut searched = 0;
-            let mut found: Vec<(PathBuf, Source)> = Vec::new();
-            files.each(VisitMode::Identity, &mut |_, _| {}, &mut |listed, _| {
-                searched += 1;
-                if let Some(file) = listed.file() {
-                    if is_regex && regex_open_ids.contains(&file) {
-                        found.push((listed.path, Source::Open(file)));
-                        return;
-                    }
-                    if let Some(candidates) = snapshots.remove(&file)
-                        && let Some(result) = candidates
-                            .into_iter()
-                            .find_map(|snapshot| snapshot.search(&query, &whole))
-                    {
-                        in_buffers.insert(file, result);
-                    }
-                    if in_buffers.contains_key(&file) {
-                        found.push((listed.path, Source::Open(file)));
-                        return;
-                    }
-                }
-                let path = listed.path;
-                // A link to a file is searched at its target, as Notepad++ opens it; nothing
-                // here writes.
-                let result = listed
-                    .folder
-                    .read_followed_at_most(&listed.name, crate::fs::HUGE_UNAPPROVED_LIMIT)
-                    .ok()
-                    .and_then(|(bytes, _)| files::search(&bytes, &load, &query, &options));
-                if let Some(result) = result {
-                    found.push((path, Source::Disk(result)));
-                }
-            });
-            (found, in_buffers, searched)
+            let search = Query {
+                text: &query,
+                options: &options,
+                whole: &whole,
+                load: &load,
+            };
+            walk(files, &search, &regex_open_ids, snapshots)
         }
     });
     window.spawn(cx, async move |cx| {
-        let (found, mut in_buffers, files) = task.await;
+        let Walked {
+            found,
+            mut in_buffers,
+            searched: files,
+        } = task.await;
         cx.update(|window, cx| {
             let workspace = workspace.upgrade()?;
             let open_editors: std::collections::HashSet<gpui::EntityId> = if is_regex {
@@ -479,9 +557,8 @@ pub(crate) fn find_in_files(
             let mut error = None;
             for (path, result) in found {
                 let name = path.to_string_lossy().into_owned();
-                let (view, hits, document) = match result {
-                    Source::Disk(Ok(found)) => (found.view, Ok(found.hits), Document::at(path)),
-                    Source::Disk(Err(failure)) => (String::new(), Err(failure), Document::at(path)),
+                let (result, document) = match result {
+                    Source::Disk(result) => (Arc::unwrap_or_clone(result), Document::at(path)),
                     // An open document, searched in its buffer, under the name the walk gave.
                     Source::Open(file) => {
                         if is_regex && !in_buffers.contains_key(&file) {
@@ -500,7 +577,13 @@ pub(crate) fn find_in_files(
                                         return None;
                                     }
                                     crate::find::find_all(editor, &query, &whole, window, cx).map(
-                                        |found| (found, crate::results::document_of(editor, cx)),
+                                        |found| {
+                                            let result = found.hits.map(|hits| files::Found {
+                                                lines: HitLines::extract(&found.view, &hits),
+                                                hits,
+                                            });
+                                            (result, crate::results::document_of(editor, cx))
+                                        },
                                     )
                                 })
                             });
@@ -520,7 +603,7 @@ pub(crate) fn find_in_files(
                                     Some(Ok(found)) => {
                                         results.push(Searched {
                                             name,
-                                            view: found.view,
+                                            text: FoundText::Lines(found.lines),
                                             hits: found.hits,
                                             document: Document::at(path),
                                         });
@@ -534,15 +617,15 @@ pub(crate) fn find_in_files(
                                 continue;
                             }
                         }
-                        let (found, document) = &in_buffers[&file];
-                        (found.view.clone(), found.hits.clone(), document.clone())
+                        let (result, document) = &in_buffers[&file];
+                        (result.clone(), document.clone())
                     }
                 };
-                match hits {
-                    Ok(hits) => results.push(Searched {
+                match result {
+                    Ok(found) => results.push(Searched {
                         name,
-                        view,
-                        hits,
+                        text: FoundText::Lines(found.lines),
+                        hits: found.hits,
                         document,
                     }),
                     Err(failure) => {
@@ -1839,6 +1922,76 @@ mod tests {
                 hidden_folders: false,
             },
         }
+    }
+
+    /// Security audit run 2 (`every-view-retained-without-aggregate-bound`): a file without a
+    /// hit is not kept, and a file listed under several names (hard links, a link at a name) is
+    /// read once, its result shared by every name, which still gets its own block (SRCH-FIF-1).
+    #[test]
+    fn the_walk_keeps_no_file_without_a_hit_and_reads_each_file_once() {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        write(&root, "none.txt", &b"no match here\n".repeat(512));
+        write(
+            &root,
+            "hit.txt",
+            format!("{}x ab\nother\n", "skip\n".repeat(64)).as_bytes(),
+        );
+        for n in 1..=3 {
+            std::fs::hard_link(root.join("none.txt"), root.join(format!("none-{n}.txt")))
+                .expect("hard link");
+        }
+        std::fs::hard_link(root.join("hit.txt"), root.join("hit-1.txt")).expect("hard link");
+        std::os::unix::fs::symlink(root.join("hit.txt"), root.join("hit-2.txt")).expect("link");
+        let options = npp_core::search::Options::default();
+        let load = crate::documents::load_options(npp_core::doc::Encoding::Undecided);
+        let query = super::Query {
+            text: "ab",
+            options: &options,
+            whole: &options,
+            load: &load,
+        };
+        let files = super::Files::of(walk_scope(&root)).expect("the folder opens");
+        let walked = super::walk(
+            files,
+            &query,
+            &std::collections::HashSet::new(),
+            std::collections::HashMap::new(),
+        );
+        assert_eq!(walked.searched, 7);
+        let names: Vec<_> = walked
+            .found
+            .iter()
+            .map(|(path, _)| {
+                path.file_name()
+                    .expect("a name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["hit-1.txt", "hit-2.txt", "hit.txt"]);
+        let reads: Vec<_> = walked
+            .found
+            .iter()
+            .map(|(_, source)| match source {
+                super::Source::Disk(result) => result,
+                super::Source::Open(_) => panic!("no document is open"),
+            })
+            .collect();
+        assert!(
+            reads
+                .iter()
+                .all(|read| std::sync::Arc::ptr_eq(read, reads[0])),
+            "one read serves the three names"
+        );
+        let offset = 64 * "skip\n".len();
+        assert_eq!(
+            reads[0]
+                .as_ref()
+                .as_ref()
+                .map(|found| (found.lines.lines.len(), found.hits.as_slice())),
+            Ok((1, std::slice::from_ref(&(offset + 2..offset + 4))))
+        );
     }
 
     /// SRCH-FIF-1: a folder stays open only while the walk is inside it, so a tree with more

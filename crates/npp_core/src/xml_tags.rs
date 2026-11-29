@@ -418,6 +418,8 @@ impl<D: Styled> Matcher<'_, D> {
         let mut tag = Found::default();
         let mut search_start = start;
         let forward = start < end;
+        let bound = if forward { end } else { start };
+        let mut scanned = None;
         let mut result;
         loop {
             result = self.find_text(search, search_start, end);
@@ -429,8 +431,7 @@ impl<D: Styled> Matcher<'_, D> {
                         tag.end = result.end;
                         tag.success = true;
                     } else if is_whitespace(next) {
-                        let angle =
-                            self.find_close_angle(result.end, if forward { end } else { start });
+                        let angle = self.close_angle_after(result.end, bound, &mut scanned);
                         if angle != -1 && self.char_at(angle - 1) != b'/' {
                             tag.end = angle;
                             tag.success = true;
@@ -449,6 +450,29 @@ impl<D: Styled> Matcher<'_, D> {
         }
         tag.start = result.start;
         tag
+    }
+
+    /// `findCloseAngle(from, bound)` for the candidates of one `findOpenTag`, each byte read
+    /// once (security audit run 2, `find_close_angle`-quadratic). The answer is the first `>`
+    /// outside strings and comments at or after `from`, so it is the same from every start up
+    /// to it: a later candidate (forwards) reuses the last answer when that lies at or after
+    /// it, and an earlier one (backwards) reads only up to the last start.
+    fn close_angle_after(
+        &self,
+        from: isize,
+        bound: isize,
+        scanned: &mut Option<(isize, isize)>,
+    ) -> isize {
+        let angle = match *scanned {
+            Some((last, angle)) if from <= last => match self.find_close_angle(from, last) {
+                -1 => angle,
+                nearer => nearer,
+            },
+            Some((_, angle)) if angle == -1 || angle >= from => angle,
+            _ => self.find_close_angle(from, bound),
+        };
+        *scanned = Some((from, angle));
+        angle
     }
 
     /// `findCloseAngle` (`:455-494`): the next `>` outside strings and comments, forwards

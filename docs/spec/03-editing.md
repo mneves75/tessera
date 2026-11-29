@@ -1801,6 +1801,14 @@ lexer's styles:
   byte length (`K`, U+212A, folds to `k`). Tessera ends it where `<name` matched, so every lit
   offset is a character boundary (`offsets_fall_on_characters_beyond_ascii`).
 
+- `findOpenTag` (`:390-452`) runs `findCloseAngle` (`:455-494`) from every candidate `<name`
+  followed by whitespace up to the same bound, which reads the text once per candidate.
+  Tessera's answer is the same, as the first `>` outside strings and comments at or after a
+  position is the same from every start up to it, but it reads each byte once per open-tag
+  search: forwards a later candidate reuses the last answer when it lies at or after it, and
+  backwards an earlier one reads only up to the last start (security audit run 2,
+  `find_close_angle`-quadratic; `candidates_without_a_close_angle_read_each_byte_a_few_times`).
+
 Tests: `npp_core::xml_tags::tests` (`a_long_tag_without_a_match_ends_at_once` for the search
 bound), `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
 
