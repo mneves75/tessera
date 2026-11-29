@@ -319,13 +319,14 @@ pub(crate) fn snapshot_open_documents(
 }
 
 /// Turns changed files in an ACP run's `changeset` into Tessera [`Proposal`]s, each carrying one
-/// minimal prefix/suffix range edit bound to the document's pre-run snapshot (KTD5, AE6).
+/// minimal prefix/suffix range edit bound to the document's pre-run snapshot (KTD5, AE6). Each
+/// proposal holds the bytes the changeset read through descriptors bound to the snapshot, under
+/// its aggregate limit; the snapshot is never opened again, so an agent still writing cannot swap
+/// them after the check.
 pub(crate) fn proposals_from_changeset(
-    workspace: &RunWorkspace,
     changeset: &Changeset,
     snapshot_docs: &[SnapshotDoc],
 ) -> Vec<Proposal> {
-    let snapshot_root = workspace.snapshot_dir();
     let mut proposals = Vec::new();
     for change in &changeset.changes {
         let Some((doc_ix, doc)) = snapshot_docs
@@ -335,17 +336,10 @@ pub(crate) fn proposals_from_changeset(
         else {
             continue;
         };
-        let abs = snapshot_root.join(change.path.as_str());
-        if abs.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-            continue;
-        }
-        let Ok((bytes, _)) = safe_save::read_bound_at_most(&abs, 64 * 1024 * 1024) else {
+        let Some(Ok(updated)) = change.new.as_deref().map(std::str::from_utf8) else {
             continue;
         };
-        let Ok(updated) = String::from_utf8(bytes) else {
-            continue;
-        };
-        if let Some(edit) = single_range_edit(doc_ix, &doc.original, &updated) {
+        if let Some(edit) = single_range_edit(doc_ix, &doc.original, updated) {
             proposals.push(Proposal {
                 name: doc.name.clone(),
                 edit,
@@ -589,7 +583,7 @@ mod tests {
         // Simulate an ACP agent editing two separate hunks in the snapshot.
         std::fs::write(&snap_file, "FIRST\nmiddle\nLAST\n").expect("agent edit");
         let changeset = run_ws.changeset().expect("changeset");
-        let proposals = proposals_from_changeset(&run_ws, &changeset, &docs);
+        let proposals = proposals_from_changeset(&changeset, &docs);
         assert_eq!(proposals.len(), 1, "two hunks collapse into one proposal");
         assert_eq!(proposals[0].edit.old_text, "first\nmiddle\nlast");
         assert_eq!(proposals[0].edit.new_text, "FIRST\nmiddle\nLAST");
@@ -616,5 +610,31 @@ mod tests {
             buffer.read_with(cx, |b, _| b.text()),
             "user!\nmiddle\nlast\n"
         );
+    }
+
+    /// A proposal carries the bytes the changeset read (bound, under its aggregate limit), never
+    /// what the snapshot file holds later: an agent still writing cannot swap them afterwards.
+    #[gpui::test]
+    async fn acp_proposals_use_the_changesets_bytes_not_a_later_read(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("doc.txt", b"first\n", cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let data = tempfile::tempdir().expect("data");
+        let (run_ws, docs) = cx.update(|cx| {
+            let open = open_documents(&workspace, cx);
+            snapshot_open_documents(data.path(), "u9-reread", &open, cx).expect("snapshot")
+        });
+        let snap_file = run_ws.snapshot_dir().join(docs[0].rel_path.as_str());
+        std::fs::write(&snap_file, "checked\n").expect("agent edit");
+        let changeset = run_ws.changeset().expect("changeset");
+        std::fs::write(&snap_file, "swapped after the check\n").expect("late write");
+
+        let proposals = proposals_from_changeset(&changeset, &docs);
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].edit.new_text, "checked");
     }
 }
