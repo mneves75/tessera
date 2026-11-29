@@ -153,6 +153,8 @@ serde_json = { opt-level = 3 }
 # build misses on slower x86 hosts (omarchy); release passes them in seconds.
 npp_core = { opt-level = 3 }
 npp_regex = { opt-level = 3 }
+quick-xml = { opt-level = 3 }
+roxmltree = { opt-level = 3 }
 
 # Zed crates Tessera patches, each with a row in docs/spec/portability-ledger.csv.
 [patch."https://github.com/zed-industries/zed"]
