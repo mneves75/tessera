@@ -991,6 +991,32 @@ fn markdown_links_resolve_from_the_note_or_the_vault_root() {
 }
 
 #[test]
+fn a_link_carries_only_the_file_the_preview_shows() {
+    let fixture = Fixture::new(&[("Pasta/Nota.md", "![](i/Foto.png)")]);
+    for attachment in ["Pasta/i/Foto.png", "i/Foto.png"] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let scope = Scope::Note(rel("Pasta/Nota.md"));
+    let (files, _) = scoped(&fixture, &scope, &ExcludeSet::default());
+    assert_eq!(files, vec!["Pasta/Nota.md", "Pasta/i/Foto.png"]);
+}
+
+#[test]
+fn a_link_to_another_file_keeps_no_attachment_only_an_excluded_note_uses() {
+    let fixture = Fixture::new(&[
+        ("Pasta/Nota.md", "![](i/Foto.png)"),
+        ("Segredo.md", "![](i/Foto.png)"),
+    ]);
+    for attachment in ["Pasta/i/Foto.png", "i/Foto.png"] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let exclude = ExcludeSet::new([rel("Segredo.md")]);
+    let (files, report) = scoped(&fixture, &Scope::Vault, &exclude);
+    assert_eq!(files, vec!["Pasta/Nota.md", "Pasta/i/Foto.png"]);
+    assert_eq!(report.excluded, vec![rel("Segredo.md"), rel("i/Foto.png")]);
+}
+
+#[test]
 fn an_excluded_note_in_scope_sends_nothing() {
     let fixture = scoped_vault();
     let exclude = ExcludeSet::new([rel("proj/segredo.md")]);

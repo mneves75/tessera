@@ -169,6 +169,19 @@ fn meta_folder(root: &Path) -> Option<Arc<Folder>> {
         .flatten()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static LOCK_WAIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+/// Test seam: `hook` runs once, on this thread, when its next vault lock finds the lock held
+/// and is about to wait for it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn on_vault_lock_wait(hook: impl FnOnce() + 'static) {
+    LOCK_WAIT.with(|wait| *wait.borrow_mut() = Some(Box::new(hook)));
+}
+
 fn is_missing(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }

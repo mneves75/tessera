@@ -536,6 +536,8 @@ pub fn import_notes(
     if options.dry_run {
         return Ok(report);
     }
+    #[cfg(test)]
+    seams::before_publishing();
     if exclude_changed {
         agent_exclude.save(root)?;
     }
@@ -967,6 +969,8 @@ fn write_vault_file(
                 .and_then(|binding| safe_save::write_atomically(&full_path, bytes, &binding))
         }
     };
+    #[cfg(test)]
+    let written = seams::unconfirmed(rel_path, &full_path, written);
     match written {
         Ok(_) => Ok(()),
         Err(SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. })
@@ -1054,6 +1058,52 @@ fn file_exists_no_symlink(path: &Path) -> bool {
 
 fn is_missing(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound)
+}
+
+/// Test seams: what another program, or the system, does at a given point of an import. Each is
+/// set on the test's own thread, so parallel tests never see another's.
+#[cfg(test)]
+mod seams {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    use safe_save::{FileBinding, SaveError};
+
+    thread_local! {
+        static BEFORE_PUBLISHING: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+        static UNCONFIRMED: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// `hook` runs once the run is planned, before anything is written.
+    pub(super) fn set_before_publishing(hook: impl FnOnce() + 'static) {
+        BEFORE_PUBLISHING.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn before_publishing() {
+        if let Some(hook) = BEFORE_PUBLISHING.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// A write of `rel_path` puts its bytes in place, then the folder sync fails.
+    pub(super) fn set_unconfirmed(rel_path: &str) {
+        UNCONFIRMED.with(|slot| *slot.borrow_mut() = Some(rel_path.to_owned()));
+    }
+
+    pub(super) fn unconfirmed(
+        rel_path: &str,
+        full_path: &Path,
+        written: Result<FileBinding, SaveError>,
+    ) -> Result<FileBinding, SaveError> {
+        let hit = UNCONFIRMED.with(|slot| slot.borrow().as_deref() == Some(rel_path));
+        match written {
+            Ok(_) if hit => Err(SaveError::NotDurable {
+                path: full_path.to_path_buf(),
+                reason: "fsync injetado".to_owned(),
+            }),
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1626,7 +1676,12 @@ mod tests {
         assert!(result.is_err(), "the file in the way fails the import");
 
         let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
-        for path in notes_on_disk(dir.path()) {
+        let published = notes_on_disk(dir.path());
+        assert!(
+            published.contains(&"Trabalho/Chaves.md".to_owned()),
+            "the fixture must publish the flagged note before the failure: {published:?}"
+        );
+        for path in published {
             let text = fs::read_to_string(dir.path().join(&path)).expect("read");
             if !scan_secrets(&text).is_empty() {
                 assert!(
@@ -1635,6 +1690,120 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn titles_that_differ_only_in_non_ascii_case_never_share_a_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let notes = vec![
+            raw_note("uc-1", "Ásia", "", "<p>Primeira</p>"),
+            raw_note("uc-2", "ásia", "", "<p>Segunda</p>"),
+        ];
+        import_notes(&vault, &notes, ImportOptions::default()).expect("import");
+
+        let map = load_import_map(dir.path()).expect("map");
+        let (first, second) = (&map["uc-1"].rel_path, &map["uc-2"].rel_path);
+        assert_ne!(
+            first.to_lowercase(),
+            second.to_lowercase(),
+            "a volume that ignores case opens {first} and {second} as one file"
+        );
+    }
+
+    #[test]
+    fn a_file_that_appears_where_a_new_note_goes_is_never_replaced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let taken = dir.path().join("Chaves.md");
+        let other = taken.clone();
+        seams::set_before_publishing(move || {
+            fs::write(&other, "escrito por outro programa\n").expect("the other program writes");
+        });
+
+        let report = import_notes(
+            &vault,
+            &[raw_note("new-1", "Chaves", "", &secret_body())],
+            ImportOptions::default(),
+        )
+        .expect("import");
+
+        assert_eq!(
+            fs::read_to_string(&taken).expect("read"),
+            "escrito por outro programa\n",
+            "the file that appeared is someone else's"
+        );
+        let map = load_import_map(dir.path()).expect("map");
+        let rel_path = &map["new-1"].rel_path;
+        assert_eq!(rel_path, "Chaves (2).md");
+        let written = fs::read_to_string(dir.path().join(rel_path)).expect("the note");
+        assert!(written.contains(&synthetic_key()), "{written}");
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        assert!(exclude.contains(rel_path), "the note's new place is excluded too");
+        assert_eq!(report.written, 1);
+    }
+
+    #[test]
+    fn reimport_keeps_an_exclusion_spelled_as_another_name_of_the_same_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("alias-1", "Diario", "", "<p>Particular</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+        // A volume that ignores case opens "diario.md" as "Diario.md". A second name of the same
+        // file stands in for that alias here, where the volume heeds case.
+        fs::hard_link(dir.path().join("Diario.md"), dir.path().join("diario.md")).expect("alias");
+        let mut exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        exclude.set("diario.md", true);
+        exclude.save(dir.path()).expect("exclude save");
+
+        note.title = "Diario novo".to_owned();
+        note.modified_ms += 1_000;
+        import_notes(&vault, &[note], ImportOptions::default()).expect("second import");
+
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        assert!(
+            exclude.contains("Diario novo.md"),
+            "the renamed copy keeps the old copy's exclusion: {:?}",
+            exclude.paths().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_note_written_but_not_confirmed_on_disk_is_mapped_as_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("dur-1", "Diario", "", "<p>Primeira versão</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+
+        note.body_html = "<p>Segunda versão</p>".to_owned();
+        note.modified_ms += 1_000;
+        seams::set_unconfirmed("Diario.md");
+        let report = import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("bytes in place are a written note, with a warning");
+        assert!(report.summary().contains("avisos=1"), "{}", report.summary());
+        let on_disk = fs::read(dir.path().join("Diario.md")).expect("read");
+        assert!(String::from_utf8_lossy(&on_disk).contains("Segunda versão"));
+        let map = load_import_map(dir.path()).expect("map");
+        assert_eq!(map["dur-1"].content_sha256, sha256_hex(&on_disk));
+
+        // The next run knows its own write: unchanged, not a local edit.
+        seams::set_unconfirmed("");
+        let again = import_notes(&vault, &[note], ImportOptions::default()).expect("third import");
+        assert_eq!((again.unchanged, again.conflicts), (1, 0), "{}", again.summary());
     }
 
     #[test]

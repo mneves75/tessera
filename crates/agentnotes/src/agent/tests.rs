@@ -532,3 +532,114 @@ async fn agent_a_withheld_agent_never_installs_signs_in_or_starts(cx: &mut TestA
     dock.update(cx, |dock, cx| dock.set_agent(AgentId::Codex, cx));
     assert!(notice(cx).is_empty(), "{}", notice(cx));
 }
+
+thread_local! {
+    static AFTER_EXCLUSIONS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+/// Test seam of [`super::take_snapshot`]: runs once, on this thread, between reading the
+/// exclusions and walking the vault.
+pub(super) fn after_exclusions() {
+    if let Some(hook) = AFTER_EXCLUSIONS.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+}
+
+/// An import that saves a new exclusion and writes the note it covers, run while a snapshot
+/// sits between reading the exclusions and walking the vault: the snapshot never takes the note
+/// under the old list. The import either finishes or reports that it waits for the vault, and
+/// only then does the snapshot go on, so the order is fixed without timing.
+#[test]
+fn a_snapshot_never_takes_an_imported_secret_under_the_old_exclusions() {
+    use std::sync::mpsc;
+
+    let vault_dir = tempfile::tempdir().expect("vault");
+    let data_dir = tempfile::tempdir().expect("data");
+    std::fs::write(vault_dir.path().join("Primeira.md"), "# Primeira\n").expect("note");
+    let vault = std::fs::canonicalize(vault_dir.path()).expect("vault path");
+    let data = data_dir.path().to_path_buf();
+
+    let (loaded, exclusions_read) = mpsc::channel();
+    let (go, resume) = mpsc::channel::<()>();
+    let snapshot = std::thread::spawn({
+        let vault = vault.clone();
+        move || {
+            AFTER_EXCLUSIONS.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    loaded.send(()).expect("report the read");
+                    resume.recv().expect("wait for the import");
+                }));
+            });
+            super::take_snapshot(&data, "corrida-1", &vault, &run_workspace::Scope::Vault, Vec::new())
+        }
+    });
+    exclusions_read.recv().expect("the snapshot read the exclusions");
+
+    let (event, events) = mpsc::channel();
+    let import = std::thread::spawn({
+        let vault = vault.clone();
+        move || {
+            let waiting = event.clone();
+            notes_core::on_vault_lock_wait(move || {
+                waiting.send("waits for the vault").ok();
+            });
+            let key = format!("sk-{}", "aB3dE5gH7jK9mN1pQ2rS4tU6v");
+            let note = notes_core::RawAppleNote {
+                id: "sec-1".to_owned(),
+                title: "Chaves".to_owned(),
+                folder: String::new(),
+                body_html: format!("<p>Chave: <code>{key}</code></p>"),
+                created_ms: 1_700_000_000_000,
+                modified_ms: 1_700_000_123_000,
+                locked: false,
+                unreadable: false,
+            };
+            let vault = notes_core::Vault::open(&vault).expect("open vault");
+            let result =
+                notes_core::import_notes(&vault, &[note], notes_core::ImportOptions::default());
+            event.send("finished").ok();
+            result
+        }
+    });
+    let first = events.recv().expect("the import moved");
+    go.send(()).expect("resume the snapshot");
+
+    let run = snapshot
+        .join()
+        .expect("snapshot thread")
+        .expect("the snapshot");
+    import
+        .join()
+        .expect("import thread")
+        .expect("the import");
+    assert!(
+        !run.snapshot_dir().join("Chaves.md").exists(),
+        "the snapshot took the flagged note under the old exclusions (the import {first} first)"
+    );
+    assert!(vault.join("Chaves.md").exists(), "the import published the note");
+    let excluded = notes_core::PathList::agent_exclude_checked(&vault).expect("exclusions");
+    assert!(excluded.contains("Chaves.md"));
+}
+
+/// Dollar signs in Apple Notes text are prices, not TeX: the preview shows them as text.
+#[test]
+fn imported_dollar_signs_preview_as_text() {
+    use crate::preview::parse::{Block, Inline, parse_markdown};
+
+    let markdown =
+        notes_core::html_to_markdown("<p>Custa $5 e $10, ou $x$ no total.</p>", "").markdown;
+    let doc = parse_markdown(&markdown);
+    let runs: Vec<&Inline> = doc
+        .blocks
+        .iter()
+        .flat_map(|block| match block {
+            Block::Paragraph { runs, .. } => runs.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(
+        !runs.iter().any(|run| matches!(run, Inline::InlineMath(_))),
+        "{markdown:?} previews as {runs:?}"
+    );
+}

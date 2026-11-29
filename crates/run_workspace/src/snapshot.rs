@@ -788,6 +788,28 @@ mod tests {
     }
 
     #[test]
+    fn an_excluded_note_marks_the_file_its_link_names_under_any_spelling() {
+        let vault = tempfile::tempdir().expect("vault");
+        let root = vault.path();
+        fs::write(root.join("Segredo.md"), "![](i/foto.png)").expect("note");
+        fs::write(root.join("aberta.md"), "nada").expect("note");
+        fs::create_dir(root.join("i")).expect("i/");
+        fs::write(root.join("i/Foto.png"), "bytes").expect("attachment");
+        // A volume that ignores case opens "i/foto.png" as "i/Foto.png". A second name of the
+        // same file stands in for that alias here, where the volume heeds case.
+        fs::hard_link(root.join("i/Foto.png"), root.join("i/foto.png")).expect("alias");
+        let found = walk(root).expect("walk");
+        let set = ExcludeSet::new([rel("Segredo.md")]);
+        let exclude = Excluded {
+            set: &set,
+            entries: set.entries_in(root).expect("entries"),
+            nodes: &found.nodes,
+        };
+        let orphans = orphaned_attachments(root, &found.files, &exclude).expect("orphans");
+        assert!(orphans.contains(&rel("i/Foto.png")), "{orphans:?}");
+    }
+
+    #[test]
     fn attachments_live_under_i_or_files() {
         assert!(is_attachment(&rel("i/a.png")));
         assert!(is_attachment(&rel("pasta/files/b.pdf")));

@@ -71,6 +71,11 @@ enum Token {
 }
 
 fn tokenize(input: &str) -> Vec<Token> {
+    tokenize_counting(input, &mut 0)
+}
+
+/// [`tokenize`], adding to `steps` each byte a tag-end scan looks at.
+fn tokenize_counting(input: &str, steps: &mut usize) -> Vec<Token> {
     let mut tokens = Vec::new();
     let bytes = input.as_bytes();
     let mut i = 0;
@@ -97,7 +102,7 @@ fn tokenize(input: &str) -> Vec<Token> {
                 continue;
             }
             if input[i..].starts_with("<!") || input[i..].starts_with("<?") {
-                if let Some(end) = find_tag_end(bytes, i + 2) {
+                if let Some(end) = find_tag_end(bytes, i + 2, steps) {
                     i = end + 1;
                 } else {
                     break;
@@ -105,7 +110,7 @@ fn tokenize(input: &str) -> Vec<Token> {
                 continue;
             }
 
-            if let Some(tag_end) = find_tag_end(bytes, i + 1) {
+            if let Some(tag_end) = find_tag_end(bytes, i + 1, steps) {
                 let raw_tag = input[i + 1..tag_end].trim();
                 i = tag_end + 1;
                 if let Some(rest) = raw_tag.strip_prefix('/') {
@@ -180,9 +185,10 @@ fn find_end_tag(input: &str, start: usize, end_tag: &str) -> Option<usize> {
     None
 }
 
-fn find_tag_end(bytes: &[u8], mut i: usize) -> Option<usize> {
+fn find_tag_end(bytes: &[u8], mut i: usize, steps: &mut usize) -> Option<usize> {
     let mut quote: Option<u8> = None;
     while i < bytes.len() {
+        *steps += 1;
         match (quote, bytes[i]) {
             (Some(q), b) if q == b => quote = None,
             (Some(_), _) => {}
@@ -1289,4 +1295,39 @@ fn decode_entity(entity: &str) -> Option<String> {
         _ => return None,
     };
     Some(replacement.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_dollar_signs_stay_text_and_never_open_math() {
+        let md = html_to_markdown("<p>Custa $5 e $10, ou $x$.</p><p><code>$PATH</code></p>", "")
+            .markdown;
+        assert!(md.contains("Custa \\$5 e \\$10, ou \\$x\\$."), "{md}");
+        assert!(md.contains("`$PATH`"), "code stays verbatim: {md}");
+        assert_eq!(unescape(&md).matches('$').count(), 5, "{md}");
+    }
+
+    /// Malformed runs an Apple Notes body can hold: `<` that opens no tag, and quotes that keep
+    /// every later `>` inside an attribute value.
+    #[test]
+    fn unmatched_angle_brackets_scan_each_byte_a_bounded_number_of_times() {
+        let runs = 5_000;
+        for input in [
+            "<".repeat(runs),
+            format!("{}\">", "<\"\"".repeat(runs)),
+            format!("{}\">", "<a\"\"".repeat(runs)),
+            format!("{}'>", "<b ''".repeat(runs)),
+        ] {
+            let mut steps = 0;
+            tokenize_counting(&input, &mut steps);
+            assert!(
+                steps <= 4 * input.len(),
+                "{steps} scan steps for {} bytes",
+                input.len()
+            );
+        }
+    }
 }
