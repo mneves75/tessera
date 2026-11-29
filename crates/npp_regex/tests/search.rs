@@ -566,3 +566,68 @@ fn noncharacters_are_whole_characters() {
         }
     }
 }
+
+/// No process-wide lock spans a find (audit run 2, `g_findLock:held-across-boost-find`): while one
+/// thread runs a find that ends at Boost's state limit, another thread's small search and its
+/// invalid pattern both return, and each thread keeps its own error message (the wrapper's
+/// `g_exceptionMessage`, `BoostRegExSearch.cxx:274`, is per thread).
+#[test]
+fn a_capped_find_does_not_hold_up_another_thread() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let capped = {
+        let (started, finished) = (started.clone(), finished.clone());
+        std::thread::spawn(move || {
+            let text = "a".repeat(30);
+            (0..2)
+                .map(|_| {
+                    let mut doc = SearchDocument::new(&text);
+                    started.store(true, Ordering::SeqCst);
+                    let started = Instant::now();
+                    let result = doc.find("(a+)+b", 0, 30, FIND_NEXT);
+                    finished.fetch_add(1, Ordering::SeqCst);
+                    (result, started.elapsed())
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    while !started.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    // Inside Boost by now: the capped find takes far longer (measured below).
+    std::thread::sleep(Duration::from_millis(50));
+    let begun = Instant::now();
+    let mut doc = SearchDocument::new("x");
+    let small = doc.find("x", 0, 1, FindFlags::default());
+    let invalid = doc.find("(", 0, 1, FindFlags::default());
+    let waited = begun.elapsed();
+    let finished_by_then = finished.load(Ordering::SeqCst);
+
+    let results = capped.join().expect("the capped thread");
+    for (result, elapsed) in &results {
+        match result {
+            Err(Error::InvalidRegex(message)) => {
+                assert!(message.contains("complexity"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            *elapsed > Duration::from_millis(100),
+            "a capped find took only {elapsed:?}, too short to overlap"
+        );
+    }
+    assert_eq!(small, Ok(Some(0..1)));
+    match invalid {
+        Err(Error::InvalidRegex(message)) => {
+            assert!(!message.contains("complexity"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        finished_by_then, 0,
+        "the small search waited {waited:?}, for {finished_by_then} capped finds ({results:?})"
+    );
+}

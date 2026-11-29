@@ -2008,6 +2008,9 @@ mod tests {
         fn document(&self, _: &Path) -> bool {
             false
         }
+        fn checked_document(&self, path: &Path) -> Result<PathBuf, &'static str> {
+            Ok(path.into())
+        }
         fn app_path(&self) -> String {
             String::new()
         }

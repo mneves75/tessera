@@ -289,6 +289,10 @@ pub(crate) struct ToolsState {
     painted_layers: HashMap<EntityId, usize>,
     /// Synthesized indent-only `.editorconfig` overrides per worktree directory.
     editorconfig_rules: HashMap<(WorktreeId, Arc<RelPath>), BTreeMap<String, IndentConfig>>,
+    /// Per editor, its buffer and the Highlight Patterns rules switched off there because a find
+    /// ran into Boost's complexity cap, until the buffer is edited or the rule changes (security
+    /// audit run 2, `highlight-regex-aggregate-unbounded`).
+    capped: HashMap<EntityId, (EntityId, Vec<HighlightRule>)>,
 }
 
 impl Global for ToolsState {}
@@ -407,6 +411,7 @@ pub(crate) fn init(cx: &mut App) {
         subscriptions: HashMap::new(),
         painted_layers: HashMap::new(),
         editorconfig_rules: HashMap::new(),
+        capped: HashMap::new(),
     });
     cx.observe_new(|editor: &mut Editor, _window, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {
@@ -424,6 +429,7 @@ pub(crate) fn init(cx: &mut App) {
                 .collect();
             state.subscriptions.retain(|id, _| alive.contains(id));
             state.painted_layers.retain(|id, _| alive.contains(id));
+            state.capped.retain(|id, _| alive.contains(id));
             state.editors.push(weak.clone());
         });
         apply_editor_open_ergonomics(editor, cx);
@@ -438,6 +444,8 @@ pub(crate) fn init(cx: &mut App) {
         });
         let sub_ed = cx.subscribe(&cx.entity(), |editor, _, event, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
+                let editor_id = cx.entity().entity_id();
+                cx.update_global(|state: &mut ToolsState, _| state.capped.remove(&editor_id));
                 repaint_editor_overlays(editor, cx);
             }
         });
@@ -628,6 +636,14 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     let text = buffer.read(cx).text();
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let buffer_id = buffer.entity_id();
+    let mut capped: Vec<HighlightRule> = cx
+        .try_global::<ToolsState>()
+        .and_then(|state| state.capped.get(&editor_id))
+        .filter(|(id, _)| *id == buffer_id)
+        .map(|(_, capped)| capped.clone())
+        .unwrap_or_default();
+    capped.retain(|rule| rules.contains(rule));
     let mut painted_max = 0usize;
     let mut remaining = HIGHLIGHT_MATCH_LIMIT;
     let deadline = Instant::now() + HIGHLIGHT_TIME_LIMIT;
@@ -635,7 +651,7 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
         if remaining == 0 || Instant::now() >= deadline {
             break;
         }
-        if !rule.enabled || rule.pattern.is_empty() {
+        if !rule.enabled || rule.pattern.is_empty() || capped.contains(rule) {
             continue;
         }
         let opts = Options {
@@ -648,14 +664,18 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
             wrap: false,
             ..Options::default()
         };
-        let anchors: Vec<_> =
-            highlight_matches(&text, &rule.pattern, &opts, &mut remaining, deadline)
-                .into_iter()
-                .map(|r| {
-                    snapshot.anchor_after(MultiBufferOffset(r.start))
-                        ..snapshot.anchor_before(MultiBufferOffset(r.end))
-                })
-                .collect();
+        let Some(found) = highlight_matches(&text, &rule.pattern, &opts, &mut remaining, deadline)
+        else {
+            capped.push(rule.clone());
+            continue;
+        };
+        let anchors: Vec<_> = found
+            .into_iter()
+            .map(|r| {
+                snapshot.anchor_after(MultiBufferOffset(r.start))
+                    ..snapshot.anchor_before(MultiBufferOffset(r.end))
+            })
+            .collect();
         if !anchors.is_empty() {
             painted_max = idx + 1;
             let color: Hsla = gpui::rgba(rule.rgba).into();
@@ -668,9 +688,13 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
     }
     if cx.has_global::<ToolsState>() {
-        cx.global_mut::<ToolsState>()
-            .painted_layers
-            .insert(editor_id, painted_max);
+        let state = cx.global_mut::<ToolsState>();
+        state.painted_layers.insert(editor_id, painted_max);
+        if capped.is_empty() {
+            state.capped.remove(&editor_id);
+        } else {
+            state.capped.insert(editor_id, (buffer_id, capped));
+        }
     }
     if spell_on {
         let misspelled = find_misspelled_ranges(&text);
@@ -693,25 +717,33 @@ fn repaint_editor_overlays(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
+/// The matches of one rule, within the shared budget; None when a find ran into Boost's
+/// complexity cap (`error_complexity`, `regex_traits_defaults.hpp:142`), which a regular
+/// expression reaches only after its whole state budget, so the rule paints nothing.
 fn highlight_matches(
     text: &str,
     pattern: &str,
     options: &Options,
     remaining: &mut usize,
     deadline: Instant,
-) -> Vec<Range<usize>> {
+) -> Option<Vec<Range<usize>>> {
     let mut searcher = Searcher::new(text);
     let mut matches = Vec::new();
     let mut pos = 0;
     while pos < text.len() && *remaining != 0 && Instant::now() < deadline {
-        let Ok(Some(found)) = searcher.find(
+        let found = match searcher.find(
             pattern,
             pos as isize,
             text.len() as isize,
             options,
             npp_core::search::Operation::FindNext,
-        ) else {
-            break;
+        ) {
+            Ok(Some(found)) => found,
+            Err(
+                npp_core::search::Error::InvalidRegex(message)
+                | npp_core::search::Error::Search(message),
+            ) if message.contains("complexity") => return None,
+            Ok(None) | Err(_) => break,
         };
         *remaining -= 1;
         if found.end > text.len()
@@ -731,7 +763,7 @@ fn highlight_matches(
             matches.push(found);
         }
     }
-    matches
+    Some(matches)
 }
 
 /// Scans `text` for misspelled words using macOS `NSSpellChecker` (offline, automatic system
@@ -2241,13 +2273,66 @@ mod tests {
         let text = "é".repeat(HIGHLIGHT_MATCH_LIMIT + 1);
         let mut remaining = HIGHLIGHT_MATCH_LIMIT;
         let deadline = Instant::now() + Duration::from_secs(60);
-        assert!(highlight_matches("é😀é", "(?=.)", &options, &mut remaining, deadline).is_empty());
+        let matches = |text: &str, pattern: &str, remaining: &mut usize, deadline: Instant| {
+            highlight_matches(text, pattern, &options, remaining, deadline).expect("not capped")
+        };
+        assert!(matches("é😀é", "(?=.)", &mut remaining, deadline).is_empty());
         assert_eq!(remaining, HIGHLIGHT_MATCH_LIMIT - 3);
-        let hits = highlight_matches(&text, "é", &options, &mut remaining, deadline);
+        let hits = matches(&text, "é", &mut remaining, deadline);
         assert_eq!(hits.len(), HIGHLIGHT_MATCH_LIMIT - 3);
         assert_eq!(remaining, 0);
-        assert!(highlight_matches(&text, "é", &options, &mut remaining, deadline).is_empty());
-        assert!(highlight_matches(&text, "é", &options, &mut 1, Instant::now()).is_empty());
+        assert!(matches(&text, "é", &mut remaining, deadline).is_empty());
+        assert!(matches(&text, "é", &mut 1, Instant::now()).is_empty());
+    }
+
+    /// Security audit run 2 (`highlight-regex-aggregate-unbounded`): a rule whose find runs into
+    /// Boost's complexity cap is switched off for the editor's buffer, so a repaint with nothing
+    /// changed does not run the capped find again; an edit of the buffer, or of the rule, turns
+    /// it back on (MAC-HL-1).
+    #[gpui::test]
+    async fn a_rule_at_the_complexity_cap_is_off_until_the_buffer_or_the_rule_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(init);
+        let rule = HighlightRule {
+            name: "catastrophic".into(),
+            pattern: "(a+)+b".into(),
+            regex: true,
+            match_case: false,
+            enabled: true,
+            rgba: 0xFF00_0044,
+        };
+        cx.update(|cx| cx.global_mut::<ToolsState>().rules = vec![rule]);
+        let text = "a".repeat(30);
+        let (window, _workspace, editor, _folder) =
+            crate::find::tests::open(text.as_bytes(), cx).await;
+        let started = Instant::now();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.set_text(text.clone(), window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let edited = started.elapsed();
+        assert!(
+            edited > Duration::from_millis(100),
+            "the capped find ran: {edited:?}"
+        );
+        let started = Instant::now();
+        editor.update(cx, repaint_editor_overlays);
+        let idle = started.elapsed();
+        assert!(
+            idle * 4 < edited,
+            "nothing changed, nothing ran: {idle:?} vs {edited:?}"
+        );
+        cx.update(|cx| cx.global_mut::<ToolsState>().rules[0].rgba = 0x00FF_0044);
+        let started = Instant::now();
+        editor.update(cx, repaint_editor_overlays);
+        let changed = started.elapsed();
+        assert!(
+            changed > Duration::from_millis(100),
+            "the changed rule ran: {changed:?}"
+        );
     }
 
     #[test]

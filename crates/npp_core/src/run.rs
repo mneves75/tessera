@@ -364,7 +364,9 @@ pub enum Launch {
 }
 
 /// Classifies the expanded program ([`expand_command`]); `document` tells whether a path is an
-/// existing document, not a program (ADR 0019: "an existing document path is opened").
+/// existing document, not a program (ADR 0019: "an existing document path is opened"). It is
+/// asked only about a name with a `/`: a bare name is a program looked up on `PATH`, never a file
+/// in the document's folder.
 pub fn launch(program: &str, document: impl Fn(&str) -> bool) -> Launch {
     let target = program.to_string();
     // A scheme of two or more characters, so a drive letter (`C:\x.exe`) is not a URL.
@@ -390,7 +392,7 @@ pub fn launch(program: &str, document: impl Fn(&str) -> bool) -> Launch {
     {
         return Launch::WindowsOnly(target);
     }
-    if document(&target) {
+    if target.contains('/') && document(&target) {
         return Launch::Open(target);
     }
     Launch::Run(target)

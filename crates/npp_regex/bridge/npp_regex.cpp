@@ -21,7 +21,6 @@
 #include <cstring>
 #include <exception>
 #include <memory>
-#include <mutex>
 #include <new>
 #include <string>
 #include <string_view>
@@ -252,10 +251,6 @@ void Document::Replace(Sci::Position position, Sci::Position deleteLength, std::
 
 namespace {
 
-// BoostRegExSearch.cxx:274 keeps the last error in the process global g_exceptionMessage, which
-// every FindText clears (:284). One lock spans each FindText and the copy of that message.
-std::mutex g_findLock;
-
 struct Handle {
 	explicit Handle(std::string text) : doc(std::move(text)) {}
 	Document doc;
@@ -351,7 +346,8 @@ void npp_regex_replace(Handle *handle, ptrdiff_t position, ptrdiff_t deleteLengt
 ptrdiff_t npp_regex_find(Handle *handle, const char *pattern, ptrdiff_t minPos, ptrdiff_t maxPos, int flags,
 	ptrdiff_t *length) noexcept {
 	try {
-		const std::lock_guard<std::mutex> lock(g_findLock);
+		// g_exceptionMessage (BoostRegExSearch.cxx:274, cleared by every FindText, :284) is
+		// thread_local in the vendored copy, so the message read here is this find's.
 		const ptrdiff_t position = handle->doc.FindText(minPos, maxPos, pattern, static_cast<FindOption>(flags), length);
 		if (position < -1)
 			keepMessage(handle, g_exceptionMessage.c_str());

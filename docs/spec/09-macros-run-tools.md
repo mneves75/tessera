@@ -431,11 +431,18 @@ Tessera (ADR 0019):
   without its quotes. The expanded program is classified in this order
   (`npp_core::run::launch`, test `launch_opens_urls_and_paths_and_refuses_windows_programs`): a
   URL (`scheme:` with a scheme of two or more letters, digits, `+`, `-`, `.`, starting with a
-  letter, so `C:\x.exe` is not one) is opened; a Windows-only program (below) is refused; an
-  existing document, a folder (an app bundle among them) or a file without execute permission,
-  looked for from the child's working folder, is opened; anything else runs, an existing program
-  included. Opening uses `NSWorkspace` (`open`), never runs, and passes no arguments. Tests
-  `url_opens_not_executes`, `system_documents_are_not_programs`.
+  letter, so `C:\x.exe` is not one) is opened; a Windows-only program (below) is refused; a
+  program with no `/` always runs, looked up on `PATH`; a path with a `/` that is an existing
+  document, a folder (an app bundle among them) or a file without execute permission, looked
+  for from the child's working folder, is opened once the file-link check
+  (`links::checked_file_target`, CFG-DEV-8) accepts it, and is refused with the reason in the
+  Run error message otherwise; anything else runs, an existing program included. Opening uses
+  `NSWorkspace` (`open`), never runs, and passes no arguments. Deviation: `ShellExecute`
+  (`RunDlg.cpp:238`) looks a bare name up in the current folder before `PATH`; Tessera never
+  takes a bare name from the document's folder, so a document there named like a program
+  (`git`, `wc`) is neither opened nor run in the program's place (security audit run 2,
+  `bare-program-classified-against-document-folder`). Tests `url_opens_not_executes`,
+  `system_documents_are_not_programs`.
   URLs go directly to the URL API without a filesystem lookup.
 - Anything else runs with no shell, as `ShellExecute` does (238): the program and arguments are
   expanded as text in Notepad++'s order (steps 1-3), the program, its syntax quotes removed, is started
@@ -454,8 +461,10 @@ Tessera (ADR 0019):
   whose environment-variable transport an arithmetic subscript defeated (Codex review m5d, P1).
 - `NPP_DIRECTORY` and `NPP_FULL_FILE_PATH` are the app bundle's folder and `Tessera.app`. Open
   question (ticket 9): the shipped "Open selected file path in new instance" command
-  (`NppConstants.h:447-449`) is an existing path with arguments, so by the order above it opens
-  Tessera without the file. Passing the arguments needs New Instance's rules, which are M2's.
+  (`NppConstants.h:447-449`) is an existing path with arguments; `Tessera.app` is an
+  application, which the file-link check refuses, so the command reports that it was not opened
+  (test `url_opens_not_executes`). Passing the arguments needs New Instance's rules, which are
+  M2's.
 - The app half is `crates/tessera/src/commands/run.rs`: `run_line` reads the variables from the
   active editor (the document's line ending kept, an untitled tab's name as its path; tests
   `values_reach_the_program_as_literal_argv`, `untitled_tab_runs_at_home`) and goes

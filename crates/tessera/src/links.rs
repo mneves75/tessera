@@ -317,7 +317,7 @@ const LAUNCHING: &[&str] = &[
 /// application bundle, a file of a [`LAUNCHING`] type (the path or a folder above it ends with
 /// one, in any case) or an executable file. A path that cannot be resolved is not refused here;
 /// it is asked about like any other link.
-fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
+pub(crate) fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
     if !is_file_link(link) {
         return Ok(None);
     }
