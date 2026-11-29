@@ -1147,3 +1147,93 @@ fn a_note_swapped_for_a_hard_link_after_the_walk_stays_out() {
         "a file replaced since the walk fails the snapshot"
     );
 }
+
+// MARK: - Memory a changeset holds.
+
+mod peak {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// `System`, counting the bytes each thread holds so a test can bound what one call takes.
+    struct Counting;
+
+    thread_local! {
+        static LIVE: Cell<usize> = const { Cell::new(0) };
+        static PEAK: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn add(size: usize) {
+        let _ = LIVE.try_with(|live| {
+            let now = live.get().saturating_add(size);
+            live.set(now);
+            let _ = PEAK.try_with(|peak| peak.set(peak.get().max(now)));
+        });
+    }
+
+    fn sub(size: usize) {
+        let _ = LIVE.try_with(|live| live.set(live.get().saturating_sub(size)));
+    }
+
+    // SAFETY: every call goes to `System` unchanged; the counters only look at sizes.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller's contract for `alloc` passes on as is.
+            let pointer = unsafe { System.alloc(layout) };
+            if !pointer.is_null() {
+                add(layout.size());
+            }
+            pointer
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: as for `alloc`.
+            let pointer = unsafe { System.alloc_zeroed(layout) };
+            if !pointer.is_null() {
+                add(layout.size());
+            }
+            pointer
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            sub(layout.size());
+            // SAFETY: as for `alloc`.
+            unsafe { System.dealloc(pointer, layout) }
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: as for `alloc`.
+            let moved = unsafe { System.realloc(pointer, layout, new_size) };
+            if !moved.is_null() {
+                sub(layout.size());
+                add(new_size);
+            }
+            moved
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// What `run` returned, and the most bytes this thread held at once meanwhile beyond what it
+    /// held before.
+    pub(super) fn of<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        let before = LIVE.with(Cell::get);
+        PEAK.with(|peak| peak.set(before));
+        let out = run();
+        (out, PEAK.with(Cell::get).saturating_sub(before))
+    }
+}
+
+#[test]
+fn changeset_hashes_a_large_unchanged_file_without_holding_it() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let size = usize::try_from(3 * MAX_CHANGED_BYTES).unwrap_or(usize::MAX);
+    fs::write(fixture.vault().join("grande.pdf"), vec![b'x'; size])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let run = fixture.run();
+    write(&run.snapshot_dir(), "a.md", "A2");
+    let (changeset, held) = peak::of(|| run.changeset());
+    assert_eq!(ok(changeset).changes.len(), 1);
+    let cap = usize::try_from(MAX_CHANGED_BYTES).unwrap_or(usize::MAX);
+    assert!(held < cap, "the changeset held {held} bytes at once");
+}
