@@ -155,12 +155,8 @@ fn main() -> anyhow::Result<()> {
         .detach();
 
         let explicit = vault.is_some();
-        let startup = cli::resolve_startup(
-            vault.clone(),
-            app::last_vault(&data),
-            notes.clone(),
-            &cwd,
-        );
+        let startup =
+            cli::resolve_startup(vault.clone(), app::last_vault(&data), notes.clone(), &cwd);
         for problem in &startup.problems {
             log::warn!("{problem}");
         }

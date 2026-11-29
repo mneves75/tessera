@@ -519,7 +519,11 @@ mod tests {
         assert_eq!(none.vault, None);
         assert!(none.notes.is_empty());
         assert_eq!(none.problems.len(), 1);
-        assert!(resolve_startup(None, None, Vec::new(), &root).problems.is_empty());
+        assert!(
+            resolve_startup(None, None, Vec::new(), &root)
+                .problems
+                .is_empty()
+        );
     }
 
     #[test]
