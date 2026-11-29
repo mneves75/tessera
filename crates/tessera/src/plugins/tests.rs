@@ -2933,3 +2933,110 @@ async fn the_plugin_message_reaches_plugins_at_launch_and_later(cx: &mut TestApp
             == 2
     });
 }
+
+/// Audit 0.6.0 (host calls on the UI thread): the selection and caret calls copy none of the
+/// document's text, so a plugin's burst of them on a large document costs no copies; getText
+/// copies it once. The offsets stay Notepad++'s, each break its own bytes, a mixed document's
+/// exceptions included.
+#[gpui::test]
+async fn selection_calls_copy_no_document_text(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let buffer = booted.buffer.clone();
+    let cx = &mut booted.cx;
+    let copies = || crate::commands::TEXT_COPIES.with(|copies| copies.get());
+    let before = copies();
+    for (method, params) in [
+        ("setSelection", json!({"start": 0, "end": 0})),
+        // A Unix break in the Windows document: an exception before every later offset.
+        ("replaceSelection", json!({"text": "a\nb"})),
+        ("setSelection", json!({"start": 16, "end": 20})),
+    ] {
+        let done = call(cx, "upper", method, params);
+        assert!(done.get("error").is_none(), "{method}: {done}");
+    }
+    assert_eq!(
+        call(cx, "upper", "getSelection", json!({})),
+        json!({"ok": {"start": 16, "end": 20}})
+    );
+    assert!(
+        call(cx, "upper", "setSelection", json!({"start": 15, "end": 15}))["error"].is_string(),
+        "inside a CR LF break"
+    );
+    let done = call(cx, "upper", "setSelection", json!({"start": 2, "end": 2}));
+    assert!(done.get("error").is_none(), "after the LF: {done}");
+    assert_eq!(
+        call(cx, "upper", "getSelection", json!({})),
+        json!({"ok": {"start": 2, "end": 2}})
+    );
+    assert_eq!(copies(), before, "the selection calls copied the text");
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "a\nbhello world\r\nline two\r\n"})
+    );
+    assert_eq!(copies(), before + 1, "getText copies it once");
+    cx.update(|_, cx| {
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "x".repeat(plugin_rpc::MAX_RECORD + 1))], None, cx);
+        });
+    });
+    let too_big = call(cx, "upper", "getText", json!({}));
+    assert!(
+        too_big["error"]
+            .as_str()
+            .is_some_and(|m| m.contains(&plugin_rpc::MAX_RECORD.to_string())),
+        "oversized getText refused: {too_big}"
+    );
+    assert_eq!(
+        copies(),
+        before + 1,
+        "oversized getText copies no document text"
+    );
+}
+
+/// Audit 0.6.0 (host calls on the UI thread): a burst of pipelined host calls is handled in
+/// turns of at most 8 ms by the loop's own clock, each turn giving the run loop back, and every
+/// call is handled. Each call here costs 100 µs of that clock, so 10,000 of them are one second.
+#[test]
+fn a_burst_of_host_calls_yields_every_eight_milliseconds() {
+    use std::cell::Cell;
+    use std::future::Future as _;
+    use std::task::{Context as TaskContext, Poll, Waker};
+    const CALLS: usize = 10_000;
+    const COST: Duration = Duration::from_micros(100);
+    let (sender, received) = mpsc::unbounded();
+    for call in 0..CALLS {
+        sender.unbounded_send(call).expect("queued");
+    }
+    drop(sender);
+    let start = Instant::now();
+    let elapsed = Cell::new(Duration::ZERO);
+    let handled = Cell::new(0);
+    let now = || start + elapsed.get();
+    let mut serving = std::pin::pin!(serve(
+        received,
+        |call| {
+            assert_eq!(call, handled.get(), "in order");
+            handled.set(handled.get() + 1);
+            elapsed.set(elapsed.get() + COST);
+        },
+        now,
+    ));
+    let mut task = TaskContext::from_waker(Waker::noop());
+    let mut longest = Duration::ZERO;
+    let mut turns = 0;
+    loop {
+        let turn = now();
+        let poll = serving.as_mut().poll(&mut task);
+        longest = longest.max(now() - turn);
+        turns += 1;
+        if poll == Poll::Ready(()) {
+            break;
+        }
+        assert!(turns <= CALLS, "no progress");
+    }
+    assert_eq!(handled.get(), CALLS);
+    assert!(
+        longest <= Duration::from_millis(8) + COST,
+        "a turn ran {longest:?} ({turns} turns)"
+    );
+}
