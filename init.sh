@@ -60,13 +60,17 @@ fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 # Notepad++'s own test oracles (FunctionList, UrlDetection, xmlValidator, the model files) run
 # when the reference clone is in the main checkout; a worktree shares it from there.
-main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
-if [[ -z "${TESSERA_NPP_ORACLE:-}" && -n "$main_checkout" && -d "${main_checkout:h}/.scratch/upstream/npp" ]]; then
-	export TESSERA_NPP_ORACLE="${main_checkout:h}/.scratch/upstream/npp"
+# Git lists the main worktree first, also when its metadata lives elsewhere (--separate-git-dir).
+main_checkout="$(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+if [[ -z "${TESSERA_NPP_ORACLE:-}" && -n "$main_checkout" && -d "$main_checkout/.scratch/upstream/npp" ]]; then
+	export TESSERA_NPP_ORACLE="$main_checkout/.scratch/upstream/npp"
 fi
-# The model checker is a local npm install in the main checkout's git-ignored .scratch/tools.
-if [[ -z "${EVERYSTATE:-}" && -n "$main_checkout" && -x "${main_checkout:h}/.scratch/tools/node_modules/.bin/everystate" ]]; then
-	export EVERYSTATE="${main_checkout:h}/.scratch/tools/node_modules/.bin/everystate"
+# The model checker is a local npm install in the main checkout's git-ignored .scratch/tools. Its
+# prebuilt binary runs directly: the npm launcher needs Node 20.11 or later only to find it.
+es_arch="$(uname -m)"; es_arch="${es_arch/x86_64/x64}"
+es_native="$main_checkout/.scratch/tools/node_modules/everystate/native/darwin-$es_arch/everystate"
+if [[ -z "${EVERYSTATE:-}" && -n "$main_checkout" && -x "$es_native" ]]; then
+	export EVERYSTATE="$es_native"
 fi
 source "$repo/tools/pinned_toolchain.zsh" || exit 1
 cargo=(rustup run "$toolchain" cargo)
@@ -201,9 +205,27 @@ typeset -A lane_pid lane_file
 # start_lane <lane>: runs the lane in the background, its results in its own file.
 start_lane() {
 	lane_file[$1]="$(mktemp "$root/init-lane-$1.XXXXXX")" || exit 1
-	( lane_results="${lane_file[$1]}"; "lane_$1"; exit $failed ) &
+	( trap - INT TERM; lane_results="${lane_file[$1]}"; "lane_$1"; exit $failed ) &
 	lane_pid[$1]="$!"  # quoted: unquoted, zsh stores the two characters "$!"
 }
+# descendants <pid>: the pid and every process under it, parents first.
+descendants() {
+	local child
+	print "$1"
+	for child in $(pgrep -P "$1"); do descendants "$child"; done
+}
+# Ctrl-C reaches no lane: zsh starts background jobs with SIGINT ignored, and cargo inherits
+# that. So an interrupted run stops every lane's processes itself, parents first so that no
+# lane starts its next check, and leaves no Cargo lock behind.
+stop_lanes() {
+	local pids=() pid
+	for pid in ${(v)lane_pid}; do pids+=($(descendants "$pid")); done
+	(( $#pids )) && kill -TERM $pids 2>/dev/null
+	wait
+	rm -f ${(v)lane_file}
+	exit 130
+}
+trap stop_lanes INT TERM
 start_lane build
 start_lane sanitizers
 start_lane other
