@@ -75,8 +75,11 @@ entitlement.
   rejects; Apply is one undo step through `Documents::apply_view_edits`) and `tessera_find`
   (read-only; literal text, below). They carry a `tessera_` prefix because pi has a built-in
   `find` tool, and an allowlist naming `find` could enable it.
-- The proposal review labels hidden characters as visible code points and applies the original
-  text. Review actions address a stable proposal ID.
+- The proposal review and chat answer encode every hidden character matching the editor's
+  `is_invisible` predicate as `<U+XXXX>` while Apply, Replace and Copy keep the original text
+  byte-exact. Render reads open document titles only (`agent::open_documents`); a tool call
+  copies only the one document it names, and a read only the 64 KiB slice it returns (2026-11-29,
+  audit 0.6.0 ticket 03). Review actions address a stable proposal ID.
 - The tools live in a pi extension Tessera ships (`crates/tessera/assets/pi/tessera-tools.js`),
   written on every start into the 0700 agent folder and loaded from there with `-e` (how, and the
   residual risk, in ADR 0012). Each tool's `execute` forwards the call to Tessera as an

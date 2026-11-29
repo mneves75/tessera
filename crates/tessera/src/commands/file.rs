@@ -63,9 +63,9 @@ pub(crate) fn run(
         "IDM_FILE_SAVESESSION" => return save_session(workspace, window, cx),
         "IDM_FILE_LOADSESSION" => return load_session(window, cx),
         "IDM_FILE_OPEN_DEFAULT_VIEWER" => {
-            if let Some(path) = default_viewer_target(workspace, cx) {
-                cx.open_with_system(&path);
-            }
+            open_default_viewer_with(workspace, window, cx, |path, cx| {
+                cx.open_with_system(path);
+            });
         }
         "IDM_FILE_RESTORELASTCLOSEDFILE"
         | "IDM_OPEN_ALL_RECENT_FILE"
@@ -100,6 +100,40 @@ fn existing_file(
 /// the system associates with it; on macOS, as the Finder's double-click does.
 fn default_viewer_target(workspace: &Workspace, cx: &gpui::App) -> Option<PathBuf> {
     existing_file(workspace, cx).map(|(_, _, path)| path)
+}
+
+/// Opens the active document in its default viewer only after `links::checked_file_path` accepts
+/// it (CFG-DEV-8): applications, launching types, folders, executables and Finder aliases are
+/// refused with the links' alert (`NppCommands.cpp:297-302` hands every path to `ShellExecute`).
+fn open_default_viewer_with(
+    workspace: &Workspace,
+    window: &mut Window,
+    cx: &mut gpui::App,
+    open: impl FnOnce(&std::path::Path, &mut gpui::App) + 'static,
+) {
+    let Some(path) = default_viewer_target(workspace, cx) else {
+        return;
+    };
+    // The path is classified off the UI thread: a volume that does not answer leaves it free.
+    // The answer goes only to this workspace; one the window no longer shows gets none.
+    let origin = workspace.weak_handle();
+    let checked = cx.background_spawn({
+        let path = path.clone();
+        async move { crate::links::checked_file_path(&path) }
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let checked = checked.await;
+            let _ = cx.update(|window, cx| match checked {
+                _ if !crate::links::still_shown(&origin, window, cx) => {}
+                Ok(Some(real)) => open(&real, cx),
+                Ok(None) => {
+                    crate::links::show_refusal_path(&path, crate::links::UNVERIFIED, window, cx)
+                }
+                Err(what) => crate::links::show_refusal_path(&path, what, window, cx),
+            });
+        })
+        .detach();
 }
 
 /// NppCommands.cpp:362 (`fileReload`, NppIO.cpp:2427; `doReload`, NppIO.cpp:588): a document with
@@ -1241,6 +1275,179 @@ pub(crate) mod tests {
         assert_eq!(target(cx), None);
         // GPUI's test platform does not record `open_with_system`; with no file, nothing is sent.
         run(cx, window, &workspace, "IDM_FILE_OPEN_DEFAULT_VIEWER");
+    }
+
+    /// CFG-DEV-8: Open in Default Viewer on a `.command` document shows the links' refusal and
+    /// opens nothing (the test platform's `open_with_system` panics if it is reached).
+    #[gpui::test]
+    async fn default_viewer_refuses_command_document(cx: &mut TestAppContext) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("run.command", b"#!/bin/sh\n", cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::commands::run("IDM_FILE_OPEN_DEFAULT_VIEWER", workspace, window, cx)
+                        .expect("performed")
+                        .detach();
+                })
+            })
+            .expect("window");
+        assert!(
+            !cx.has_pending_prompt(),
+            "the path was classified on the UI thread"
+        );
+        cx.run_until_parked();
+        let (title, detail) = cx.pending_prompt().expect("links refusal");
+        assert_eq!(title, "Tessera does not open this link.");
+        assert!(detail.contains("macOS runs or follows"), "{detail}");
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_prompt_answer("OK");
+    }
+
+    /// CFG-DEV-8: an executable file and a file inside an `.app` bundle are refused the same way;
+    /// an ordinary `.txt` document still opens, with no question.
+    #[gpui::test]
+    async fn default_viewer_refuses_executable_and_app_bundle_and_opens_txt(
+        cx: &mut TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let exec = root.join("tool");
+        std::fs::write(&exec, "#!/bin/sh\n").expect("seed");
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let app_plist = root.join("Some App.app/Contents/Info.plist");
+        std::fs::create_dir_all(app_plist.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&app_plist, "<plist/>\n").expect("seed");
+        let plain = root.join("plain.txt");
+        std::fs::write(&plain, "hello\n").expect("seed");
+
+        cx.update(|cx| {
+            crate::open_in_new_window(
+                vec![exec.clone(), app_plist.clone(), plain.clone()],
+                app_state,
+                cx,
+            )
+        })
+        .await
+        .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("workspace");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            let loaded = workspace.read_with(cx, |w, cx| {
+                let pane = w.active_pane().read(cx);
+                pane.items_len() == 3
+                    && pane.items().all(|item| {
+                        item.act_as::<Editor>(cx)
+                            .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
+                            .and_then(|b| b.read(cx).file().map(|f| f.disk_state()))
+                            .is_some_and(|s| matches!(s, language::DiskState::Present { .. }))
+                    })
+            });
+            if loaded {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let activate = |cx: &mut TestAppContext, idx: usize| {
+            window
+                .update(cx, |multi, window, cx| {
+                    let pane = multi.workspace().read(cx).active_pane().clone();
+                    pane.update(cx, |pane, cx| {
+                        pane.activate_item(idx, true, true, window, cx);
+                    });
+                })
+                .expect("activate");
+            cx.run_until_parked();
+        };
+
+        // Tab 0: executable file -> refused.
+        activate(cx, 0);
+        run(cx, window, &workspace, "IDM_FILE_OPEN_DEFAULT_VIEWER");
+        let (title, detail) = cx.pending_prompt().expect("exec refusal");
+        assert_eq!(title, "Tessera does not open this link.");
+        assert!(detail.contains("a program"), "{detail}");
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+
+        // Tab 1: file inside .app bundle -> refused.
+        activate(cx, 1);
+        run(cx, window, &workspace, "IDM_FILE_OPEN_DEFAULT_VIEWER");
+        let (title, detail) = cx.pending_prompt().expect("app refusal");
+        assert_eq!(title, "Tessera does not open this link.");
+        assert!(detail.contains("an application"), "{detail}");
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+
+        // Tab 2: plain .txt -> opens in default viewer without prompt.
+        activate(cx, 2);
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        window
+            .update(cx, |multi, window, cx| {
+                let ws = multi.workspace().clone();
+                let opened = opened.clone();
+                ws.update(cx, |workspace, cx| {
+                    super::open_default_viewer_with(workspace, window, cx, move |path, _| {
+                        opened.borrow_mut().push(path.to_path_buf());
+                    });
+                });
+            })
+            .expect("open plain");
+        assert!(
+            opened.borrow().is_empty(),
+            "the path was classified on the UI thread"
+        );
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(*opened.borrow(), vec![plain]);
+    }
+
+    /// Audit 0.6.0 review: Open in Default Viewer reports only to the workspace that asked; when
+    /// the window shows another before the check is back, nothing opens and nothing is shown.
+    #[gpui::test]
+    async fn default_viewer_drops_a_result_its_workspace_no_longer_shows(cx: &mut TestAppContext) {
+        use gpui::AppContext as _;
+        for (name, text) in [("plain.txt", "hello\n"), ("run.command", "#!/bin/sh\n")] {
+            let (_folder, _path, window, _buffer) =
+                crate::tests::one_document(name, text.as_bytes(), cx).await;
+            let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            window
+                .update(cx, |multi, window, cx| {
+                    let ws = multi.workspace().clone();
+                    let opened = opened.clone();
+                    ws.update(cx, |workspace, cx| {
+                        super::open_default_viewer_with(workspace, window, cx, move |path, _| {
+                            opened.borrow_mut().push(path.to_path_buf());
+                        });
+                    });
+                })
+                .expect("window");
+            cx.update_window(window.into(), |_, window, cx| {
+                crate::links::tests::replace_workspace(window, cx)
+            })
+            .expect("window");
+            cx.run_until_parked();
+            assert!(
+                opened.borrow().is_empty(),
+                "{name}: opened for a workspace the window no longer shows"
+            );
+            assert!(
+                !cx.has_pending_prompt(),
+                "{name}: an alert reached the workspace that replaced the one that asked"
+            );
+        }
     }
 
     /// NppIO.cpp:588: with unsaved edits Reload asks, and only Yes discards them.

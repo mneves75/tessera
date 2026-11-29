@@ -143,8 +143,6 @@ fn double_click(
     // is asked about under Tessera's own title, the link shown in printable ASCII.
     if url::opens_on_click(&link) {
         cx.open_url(&link);
-    } else if let Err(what) = checked_file_target(&link) {
-        show_refusal(&link, what, window, cx);
     } else {
         let shown = shown(&link);
         let mut detail = shown.text;
@@ -163,32 +161,59 @@ fn double_click(
         if shown.shortened {
             detail.push_str("\n\nThis link was shortened.");
         }
-        let answer = window.prompt(
-            PromptLevel::Info,
-            "Open this link?",
-            Some(&detail),
-            &["Open", "Cancel"],
-            cx,
-        );
+        // The file system is asked off the UI thread, before the question and again after Open,
+        // so a volume that does not answer leaves the editor responsive. Each answer goes only to
+        // the editor and workspace that asked: one the window no longer shows gets none.
         let executor = cx.background_executor().clone();
-        cx.spawn_in(window, async move |_, cx| {
+        let check = move |link: &str| {
+            let link = link.to_owned();
+            executor.spawn(async move { checked_file_target(&link) })
+        };
+        let origin = editor.workspace().map(|workspace| workspace.downgrade());
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = |window: &Window, cx: &App| {
+                this.upgrade().is_some()
+                    && origin
+                        .as_ref()
+                        .is_none_or(|origin| still_shown(origin, window, cx))
+            };
+            if is_file_link(&link)
+                && let Err(what) = check(&link).await
+            {
+                let _ = cx.update(|window, cx| {
+                    if asked(window, cx) {
+                        show_refusal(&link, what, window, cx)
+                    }
+                });
+                return;
+            }
+            let Ok(Some(answer)) = cx.update(|window, cx| {
+                asked(window, cx).then(|| {
+                    window.prompt(
+                        PromptLevel::Info,
+                        "Open this link?",
+                        Some(&detail),
+                        &["Open", "Cancel"],
+                        cx,
+                    )
+                })
+            }) else {
+                return;
+            };
             if answer.await != Ok(0) {
                 return;
             }
             let checked = if is_file_link(&link) {
-                let candidate = link.clone();
-                executor
-                    .spawn(async move {
-                        checked_file_target(&candidate)?
-                            .and_then(|path| ::url::Url::from_file_path(path).ok())
-                            .map(String::from)
-                            .ok_or("a file whose location could not be verified")
-                    })
-                    .await
+                check(&link).await.and_then(|path| {
+                    path.and_then(|path| ::url::Url::from_file_path(path).ok())
+                        .map(String::from)
+                        .ok_or(UNVERIFIED)
+                })
             } else {
                 Ok(link.clone())
             };
             let _ = cx.update(|window, cx| match checked {
+                _ if !asked(window, cx) => {}
                 Ok(target) => cx.open_url(&target),
                 Err(what) => show_refusal(&link, what, window, cx),
             });
@@ -196,6 +221,18 @@ fn double_click(
         .detach();
     }
     true
+}
+
+/// Whether `window` still shows `workspace`: a check that outlived it reports to no one.
+pub(crate) fn still_shown(
+    workspace: &gpui::WeakEntity<workspace::Workspace>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    window
+        .root::<workspace::MultiWorkspace>()
+        .flatten()
+        .is_some_and(|multi| multi.read(cx).workspace().entity_id() == workspace.entity_id())
 }
 
 fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
@@ -208,6 +245,19 @@ fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
         cx,
     );
     cx.background_executor().spawn(answer).detach();
+}
+
+/// [`show_refusal`] for a path, shown as its `file://` URL.
+pub(crate) fn show_refusal_path(
+    path: &std::path::Path,
+    what: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let target = ::url::Url::from_file_path(path)
+        .map(String::from)
+        .unwrap_or_else(|()| path.to_string_lossy().into_owned());
+    show_refusal(&target, what, window, cx);
 }
 
 /// The longest link or path a question shows whole; a longer one shows its first [`SHOWN_HEAD`]
@@ -313,23 +363,17 @@ const LAUNCHING: &[&str] = &[
     "jar",
 ];
 
-/// What a `file://` link leads to when Tessera refuses it, after resolving links: a folder, an
-/// application bundle, a file of a [`LAUNCHING`] type (the path or a folder above it ends with
-/// one, in any case) or an executable file. A path that cannot be resolved is not refused here;
-/// it is asked about like any other link.
-fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
-    if !is_file_link(link) {
-        return Ok(None);
-    }
-    let resolved = ::url::Url::parse(link)
-        .ok()
-        .and_then(|url| url.to_file_path().ok())
-        .and_then(|path| path.canonicalize().ok())
-        .and_then(|path| {
-            let metadata = path.metadata().ok()?;
-            Some((path, metadata))
-        });
-    let Some((real, metadata)) = resolved else {
+/// What a `file://` link (or Open in Default Viewer) leads to when Tessera refuses it, after
+/// resolving symbolic links: a folder, an application bundle, a file of a [`LAUNCHING`] type (the
+/// path or a folder above it ends with one, in any case), a Finder alias (`NSURLIsAliasFileKey`)
+/// or an executable file; a file whose alias lookup fails is refused as one that could not be
+/// verified. A path that cannot be resolved is not refused here; `double_click` asks
+/// about it and re-checks, and Open in Default Viewer refuses it.
+pub(crate) fn checked_file_path(path: &std::path::Path) -> Result<Option<PathBuf>, &'static str> {
+    let Some((real, metadata)) = path.canonicalize().ok().and_then(|real| {
+        let metadata = real.metadata().ok()?;
+        Some((real, metadata))
+    }) else {
         return Ok(None);
     };
     let typed = |types: &[&str]| {
@@ -346,11 +390,68 @@ fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
         Err("a file macOS runs or follows when it is opened")
     } else if metadata.is_dir() {
         Err("a folder")
-    } else if metadata.permissions().mode() & 0o111 != 0 || effective_executable(&real) {
-        Err("a program")
     } else {
-        Ok(Some(real))
+        match is_finder_alias(&real) {
+            Some(true) => Err("a Finder alias"),
+            None => Err(UNVERIFIED),
+            Some(false)
+                if metadata.permissions().mode() & 0o111 != 0 || effective_executable(&real) =>
+            {
+                Err("a program")
+            }
+            Some(false) => Ok(Some(real)),
+        }
     }
+}
+
+/// What a refused path is called when its file cannot be checked.
+pub(crate) const UNVERIFIED: &str = "a file whose location could not be verified";
+
+fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
+    if !is_file_link(link) {
+        return Ok(None);
+    }
+    let Some(path) = ::url::Url::parse(link)
+        .ok()
+        .and_then(|url| url.to_file_path().ok())
+    else {
+        return Ok(None);
+    };
+    checked_file_path(&path)
+}
+
+/// Whether `path` (already canonicalized so symlinks are resolved) is a Finder alias file;
+/// `None` when Foundation cannot say.
+fn is_finder_alias(path: &std::path::Path) -> Option<bool> {
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSURLIsAliasFileKey;
+    use std::os::unix::ffi::OsStrExt as _;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c_path` is a valid NUL-terminated path; `NSURL` selectors match Foundation's
+    // declared signatures and outlive the call within the autorelease pool.
+    autoreleasepool(|_| unsafe {
+        let url: Retained<AnyObject> = msg_send![
+            class!(NSURL),
+            fileURLWithFileSystemRepresentation: c_path.as_ptr(),
+            isDirectory: Bool::NO,
+            relativeToURL: std::ptr::null::<AnyObject>()
+        ];
+        let mut value: *mut AnyObject = std::ptr::null_mut();
+        let mut error: *mut AnyObject = std::ptr::null_mut();
+        let ok: Bool = msg_send![
+            &*url,
+            getResourceValue: &mut value,
+            forKey: NSURLIsAliasFileKey,
+            error: &mut error
+        ];
+        if !ok.as_bool() || value.is_null() {
+            return None;
+        }
+        let is_alias: Bool = msg_send![value, boolValue];
+        Some(is_alias.as_bool())
+    })
 }
 
 /// Whether the current user has effective execute permission on `path` (including macOS ACLs).
@@ -369,11 +470,11 @@ fn is_file_link(link: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use editor::Editor;
     use gpui::{
-        BorrowAppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-        VisualTestContext,
+        AppContext as _, BorrowAppContext as _, Entity, Modifiers, MouseButton, Pixels, Point,
+        TestAppContext, VisualTestContext,
     };
 
     use super::URL_KEY;
@@ -870,6 +971,272 @@ mod tests {
         );
         assert_eq!(cx.opened_url(), None);
         cx.simulate_prompt_answer("OK");
+    }
+
+    /// Writes at `alias` a Finder alias file to `original`, through NSURL bookmark data.
+    fn make_finder_alias(original: &std::path::Path, alias: &std::path::Path) {
+        use objc2::rc::{Retained, autoreleasepool};
+        use objc2::runtime::{AnyObject, Bool};
+        use objc2::{class, msg_send};
+        use std::os::unix::ffi::OsStrExt as _;
+        // SAFETY: `orig_c` and `alias_c` are valid NUL-terminated paths; `NSURL` selectors match
+        // Foundation's declared signatures within the autorelease pool.
+        autoreleasepool(|_| unsafe {
+            let orig_c = std::ffi::CString::new(original.as_os_str().as_bytes()).expect("cstr");
+            let alias_c = std::ffi::CString::new(alias.as_os_str().as_bytes()).expect("cstr");
+            let orig_url: Retained<AnyObject> = msg_send![
+                class!(NSURL),
+                fileURLWithFileSystemRepresentation: orig_c.as_ptr(),
+                isDirectory: Bool::NO,
+                relativeToURL: std::ptr::null::<AnyObject>()
+            ];
+            let alias_url: Retained<AnyObject> = msg_send![
+                class!(NSURL),
+                fileURLWithFileSystemRepresentation: alias_c.as_ptr(),
+                isDirectory: Bool::NO,
+                relativeToURL: std::ptr::null::<AnyObject>()
+            ];
+            // NSURLBookmarkCreationSuitableForBookmarkFile = 1 << 10.
+            let options: usize = 1 << 10;
+            let mut err: *mut AnyObject = std::ptr::null_mut();
+            let data: Option<Retained<AnyObject>> = msg_send![
+                &*orig_url,
+                bookmarkDataWithOptions: options,
+                includingResourceValuesForKeys: std::ptr::null::<AnyObject>(),
+                relativeToURL: std::ptr::null::<AnyObject>(),
+                error: &mut err
+            ];
+            let data = data.expect("bookmark data");
+            let ok: Bool = msg_send![
+                class!(NSURL),
+                writeBookmarkData: &*data,
+                toURL: &*alias_url,
+                options: 0usize,
+                error: &mut err
+            ];
+            assert!(ok.as_bool(), "writeBookmarkData");
+        });
+    }
+
+    #[test]
+    fn file_links_to_finder_aliases_are_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let alias = root.join("notes");
+        make_finder_alias(&command, &alias);
+        std::fs::set_permissions(&alias, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let url = |path: &std::path::Path| {
+            ::url::Url::from_file_path(path)
+                .expect("file URL")
+                .to_string()
+        };
+        assert!(
+            refused(&url(&alias)).is_some(),
+            "Finder alias must be refused"
+        );
+        // Positive control: a symlink to an ordinary text file is not refused.
+        let plain = root.join("plain.txt");
+        std::fs::write(&plain, "ok").expect("seed");
+        let link = root.join("sym.txt");
+        std::os::unix::fs::symlink(&plain, &link).expect("symlink");
+        assert_eq!(refused(&url(&link)), None);
+    }
+
+    #[gpui::test]
+    async fn a_finder_alias_link_is_refused_before_and_after_confirmation(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let alias = root.join("notes");
+        make_finder_alias(&command, &alias);
+        std::fs::set_permissions(&alias, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let alias_url = ::url::Url::from_file_path(&alias).expect("file URL");
+        let mut opened = line_document(alias_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal before prompt").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+        opened.cx.run_until_parked();
+
+        // Post-confirmation: swap a plain text file for a Finder alias while the prompt is open.
+        let swap = root.join("swap.txt");
+        std::fs::write(&swap, "safe").expect("seed");
+        let swap_url = ::url::Url::from_file_path(&swap).expect("file URL");
+        let mut opened = line_document(swap_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("confirmation").0,
+            "Open this link?"
+        );
+        std::fs::remove_file(&swap).expect("remove");
+        make_finder_alias(&command, &swap);
+        opened.cx.simulate_prompt_answer("Open");
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal after prompt").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+    }
+
+    /// Audit 0.6.0 review: a file link's path is checked off the UI thread before the question;
+    /// the click returns with nothing shown, and the refusal follows once the check is back.
+    #[gpui::test]
+    async fn a_file_link_is_checked_off_the_ui_thread(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        let command_url = ::url::Url::from_file_path(&command).expect("file URL");
+        let mut opened = line_document(command_url.as_str(), "2", cx).await;
+        let editor = opened.editor.clone();
+        opened.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(super::double_click(
+                    editor,
+                    editor::MultiBufferOffset(1),
+                    window,
+                    cx
+                ));
+            })
+        });
+        assert!(
+            !opened.cx.has_pending_prompt(),
+            "the link's path was checked on the UI thread"
+        );
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+    }
+
+    /// Puts a new workspace in `window` in place of the one it shows, as opening a folder there
+    /// can.
+    pub(crate) fn replace_workspace(window: &mut gpui::Window, cx: &mut gpui::App) {
+        let multi = window
+            .root::<workspace::MultiWorkspace>()
+            .flatten()
+            .expect("a workspace window");
+        multi.update(cx, |multi, cx| {
+            let (project, app_state) = {
+                let workspace = multi.workspace().read(cx);
+                (workspace.project().clone(), workspace.app_state().clone())
+            };
+            let replacement =
+                cx.new(|cx| workspace::Workspace::new(None, project, app_state, window, cx));
+            multi.activate(replacement, None, window, cx);
+        });
+    }
+
+    /// Audit 0.6.0 review: a file link's checks report only to the workspace that asked. Replaced
+    /// before the first check is back, it gets no refusal; replaced while Open is asked, nothing
+    /// opens.
+    #[gpui::test]
+    async fn a_file_link_result_is_dropped_when_its_workspace_is_replaced(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        let command_url = ::url::Url::from_file_path(&command).expect("file URL");
+        let mut opened = line_document(command_url.as_str(), "2", cx).await;
+        let editor = opened.editor.clone();
+        opened.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(super::double_click(
+                    editor,
+                    editor::MultiBufferOffset(1),
+                    window,
+                    cx
+                ));
+            });
+            replace_workspace(window, cx);
+        });
+        opened.cx.run_until_parked();
+        assert!(
+            !opened.cx.has_pending_prompt(),
+            "a refusal reached the workspace that replaced the one that asked"
+        );
+
+        let plain = root.join("plain.txt");
+        std::fs::write(&plain, "safe").expect("seed");
+        let plain_url = ::url::Url::from_file_path(&plain).expect("file URL");
+        let mut opened = line_document(plain_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("confirmation").0,
+            "Open this link?"
+        );
+        opened.cx.update(replace_workspace);
+        opened.cx.simulate_prompt_answer("Open");
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.opened_url(),
+            None,
+            "the link opened for a workspace the window no longer shows"
+        );
+        assert!(!opened.cx.has_pending_prompt());
+    }
+
+    /// EDIT-URL-1: Cmd-hover over an absolute path looks nothing up. Zed's `find_file` would ask
+    /// the project's file system about the path under the pointer; with `NoUrlFinder` set it
+    /// returns before that, so the fake file system sees no `metadata` call and nothing is
+    /// highlighted.
+    #[gpui::test]
+    async fn cmd_hover_over_abs_path_runs_no_file_lookup(cx: &mut TestAppContext) {
+        // One path with no space, longer than the editor's first row, so its middle is on it.
+        let target = format!("/elsewhere/{}/{}/hosts", "a".repeat(150), "b".repeat(150));
+        let text = format!("{target}\nplain words here\n");
+        let files = [("hover.txt", text.as_str())];
+        let fs = crate::commands::file::tests::fake_fs(cx, &files).await;
+        let parent = std::path::Path::new(&target).parent().expect("a folder");
+        fs::Fs::create_dir(fs.as_ref(), parent)
+            .await
+            .expect("folders");
+        fs.insert_file(&target, b"127.0.0.1 localhost\n".to_vec())
+            .await;
+        let (window, workspace) =
+            crate::commands::file::tests::window_on(cx, fs.clone(), &files).await;
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let bounds = editor
+            .read_with(&cx, |editor, _| editor.last_bounds().copied())
+            .expect("the editor is laid out");
+        let on_path = gpui::point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + gpui::px(4.),
+        );
+        let before = fs.metadata_call_count();
+        cx.simulate_mouse_move(on_path, None, Modifiers::command());
+        cx.run_until_parked();
+        assert_eq!(
+            fs.metadata_call_count(),
+            before,
+            "Cmd-hover asked the file system about the path"
+        );
+        let highlighted = editor.update(&mut cx, |editor, cx| {
+            editor
+                .text_highlights(editor::display_map::HighlightKey::HoveredLinkState, cx)
+                .is_some()
+        });
+        assert!(!highlighted, "Cmd-hover took the path as a link");
     }
 
     /// CFG-DEV-8: a link of a scheme other than http, https, ftp, ftps, sftp and mailto (here
