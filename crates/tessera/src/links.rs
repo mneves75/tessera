@@ -5,21 +5,47 @@
 //! and Open URL take no link; only a plain double click opens one, and only a web, file transfer
 //! or mail link opens without a question (CFG-DEV-8).
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use editor::display_map::{DisplayRow, HighlightKey};
 use editor::hover_links::{DoubleClickHook, NoUrlFinder};
 use editor::{DisplayPoint, Editor, EditorEvent, MultiBufferOffset};
-use gpui::{App, Context, HighlightStyle, PromptLevel, UnderlineStyle, Window, px};
+use gpui::{
+    App, Context, EntityId, Global, HighlightStyle, PromptLevel, UnderlineStyle, Window, px,
+};
 use npp_core::url::{self, UrlMode};
-use text::{Bias, Point};
+use text::{Bias, BufferSnapshot, Point};
 
 /// The underline's layer: above the 256 keys the lexer styles own (`highlight.rs` clears only
 /// those), numbered after `URL_INDIC` (8).
-const URL_KEY: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0x1_0008);
+pub(crate) const URL_KEY: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0x1_0008);
 
 /// The rows marked past the last one shown when the editor has not been laid out yet.
 const UNLAID_ROWS: f64 = 100.;
+
+/// The columns assumed when the editor has not been laid out yet.
+const UNLAID_COLS: f64 = 200.;
+
+/// Lines longer than this are scanned only around the viewport's visible columns.
+const LONG_LINE_BYTES: usize = 64 * 1024;
+
+/// Extra bytes scanned on each side of the viewport on a line longer than [`LONG_LINE_BYTES`].
+const LONG_LINE_PAD: usize = 2 * 1024;
+
+#[derive(Clone)]
+struct CachedMark {
+    buffer: EntityId,
+    snapshot: BufferSnapshot,
+    ranges: Vec<(std::ops::Range<usize>, usize)>,
+    underlined: bool,
+    clickable: bool,
+    schemes: String,
+}
+
+#[derive(Default)]
+struct Marked(HashMap<EntityId, CachedMark>);
+
+impl Global for Marked {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(NoUrlFinder);
@@ -37,6 +63,16 @@ pub fn init(cx: &mut App) {
                 EditorEvent::BufferEdited | EditorEvent::ScrollPositionChanged { .. }
             ) {
                 mark(editor, window, cx);
+            }
+        })
+        .detach();
+        crate::highlight::repaint_on_layout(window, cx, |editor, window, cx| {
+            editor.update(cx, |editor, cx| mark(editor, window, cx));
+        });
+        let editor_id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<Marked>() {
+                cx.global_mut::<Marked>().0.remove(&editor_id);
             }
         })
         .detach();
@@ -58,36 +94,212 @@ fn settings(cx: &App) -> (UrlMode, String) {
     (mode, schemes)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCAN_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SCANNED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `addHotSpot` (`Notepad_plus.cpp:3696-3778`): the links of the rows shown, from the start of
 /// the first to the end of the last (`getVisibleStartAndEndPosition`,
 /// `ScintillaEditView.cpp:2798-2810`), underlined unless the mode hides the mark.
+/// Cached per buffer version and visible scan range; the rows a fold hides are not scanned, and
+/// lines over 64 KiB scan only the viewport's columns plus 2 KiB each side.
 fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
-    editor.clear_highlights(URL_KEY, cx);
     let (mode, schemes) = settings(cx);
-    if !mode.underlined() || !clickable(editor, cx) {
+    let underlined = mode.underlined();
+    let clickable = clickable(editor, cx);
+    let editor_id = cx.entity_id();
+    if !underlined || !clickable {
+        let already_off = cx
+            .try_global::<Marked>()
+            .and_then(|marked| marked.0.get(&editor_id))
+            .is_some_and(|cached| !cached.underlined || !cached.clickable);
+        if already_off {
+            return;
+        }
+        editor.clear_highlights(URL_KEY, cx);
+        if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
+            let snapshot = buffer.read(cx).text_snapshot();
+            let id = buffer.entity_id();
+            cx.default_global::<Marked>().0.insert(
+                editor_id,
+                CachedMark {
+                    buffer: id,
+                    snapshot,
+                    ranges: Vec::new(),
+                    underlined,
+                    clickable,
+                    schemes,
+                },
+            );
+        }
         return;
     }
-    let top = editor.scroll_position(cx).y.max(0.);
+
+    let scroll = editor.scroll_position(cx);
+    let top = scroll.y.max(0.);
     let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
+    let cols = editor.visible_column_count().unwrap_or(UNLAID_COLS);
+    let left_col = scroll.x.max(0.).floor() as u32;
+    let right_col = (scroll.x.max(0.) + cols).ceil() as u32;
     let display = editor.display_snapshot(cx);
-    let last_row = display.max_point().row().0;
-    let row_of = |display_row: f64| {
-        let display_row = (display_row as u32).min(last_row);
-        DisplayPoint::new(DisplayRow(display_row), 0)
-            .to_point(&display)
-            .row
-    };
-    let (first, last) = (row_of(top.floor()), row_of((top + rows).ceil()));
+    let last_drow = display.max_point().row().0;
+    let first_drow = (top.floor() as u32).min(last_drow);
+    let last_vis_drow = ((top + rows).ceil() as u32).min(last_drow);
+    let shown = crate::highlight::shown_rows(&display, first_drow, last_vis_drow - first_drow);
     let buffer = display.buffer_snapshot();
-    let start = buffer.point_to_offset(Point::new(first, 0));
-    let end = buffer.point_to_offset(buffer.clip_point(Point::new(last, u32::MAX), Bias::Left));
-    let text: String = buffer.text_for_range(start..end).collect();
-    let ranges: Vec<_> = url::find(&text, &schemes)
-        .into_iter()
-        .map(|range| {
-            buffer.anchor_after(start + range.start)..buffer.anchor_before(start + range.end)
-        })
-        .collect();
+    // The most bytes one display row's columns can show: a character is at most 4 bytes.
+    let window_bytes = (right_col.saturating_sub(left_col) as usize + 1) * 4;
+
+    // Build `(scan_range, min_match_offset)` pieces: consecutive normal lines coalesce; lines
+    // longer than 64 KiB scan only the viewport columns plus 2 KiB each side.
+    let mut scan_ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    let mut normal_span: Option<std::ops::Range<usize>> = None;
+    let flush_normal = |normal: &mut Option<std::ops::Range<usize>>,
+                        out: &mut Vec<(std::ops::Range<usize>, usize)>| {
+        if let Some(span) = normal.take() {
+            out.push((span.clone(), span.start));
+        }
+    };
+    // Rows a fold hides end a stretch of normal lines: only the rows shown are scanned.
+    for rows in &shown {
+        flush_normal(&mut normal_span, &mut scan_ranges);
+        for row in rows.clone() {
+            let line_start = buffer.point_to_offset(Point::new(row, 0)).0;
+            let line_end = buffer
+                .point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left))
+                .0;
+            let line_len = line_end - line_start;
+            if line_len <= LONG_LINE_BYTES {
+                match normal_span.as_mut() {
+                    Some(span) => span.end = line_end,
+                    None => normal_span = Some(line_start..line_end),
+                }
+                continue;
+            }
+            flush_normal(&mut normal_span, &mut scan_ranges);
+            // The pieces of this row each display row shows between its fold placeholders, each
+            // within one window of the screen edge or placeholder it starts at, or of the edge it
+            // ends at: never the folded bytes between two pieces.
+            let mut pieces: Vec<(usize, usize)> = Vec::new();
+            for drow in first_drow..=last_vis_drow {
+                let at = |col| {
+                    let point = DisplayPoint::new(DisplayRow(drow), col);
+                    display.clip_point(point, Bias::Left).to_point(&display)
+                };
+                let (p0, p1) = (at(left_col), at(right_col));
+                for segment in crate::highlight::visible_segments(&display, p0..p1) {
+                    if segment.start.row != row {
+                        continue;
+                    }
+                    let (s, e) = (
+                        buffer.point_to_offset(segment.start).0,
+                        buffer.point_to_offset(segment.end).0,
+                    );
+                    pieces.push(if segment.end == p1 {
+                        (s.max(e.saturating_sub(window_bytes)), e)
+                    } else {
+                        (s, e.min(s + window_bytes))
+                    });
+                }
+            }
+            if pieces.is_empty() {
+                pieces.push((line_start, line_start));
+            }
+            pieces.sort_unstable();
+            let mut slices: Vec<(usize, usize)> = Vec::new();
+            for (vis_start, vis_end) in pieces {
+                let slice_start = buffer
+                    .clip_offset(
+                        MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
+                        Bias::Left,
+                    )
+                    .0;
+                let slice_end = buffer
+                    .clip_offset(
+                        MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
+                        Bias::Right,
+                    )
+                    .0;
+                match slices.last_mut() {
+                    Some(last) if slice_start <= last.1 => last.1 = last.1.max(slice_end),
+                    _ => slices.push((slice_start, slice_end)),
+                }
+            }
+            for (slice_start, slice_end) in slices {
+                // One character before a mid-line `slice_start` keeps delimiter checks exact.
+                let probe_start = if slice_start > line_start {
+                    buffer
+                        .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
+                        .0
+                } else {
+                    slice_start
+                };
+                if probe_start < slice_end {
+                    scan_ranges.push((probe_start..slice_end, slice_start));
+                }
+            }
+        }
+    }
+    flush_normal(&mut normal_span, &mut scan_ranges);
+
+    let singleton = editor.buffer().read(cx).as_singleton().map(|b| {
+        let snap = b.read(cx).text_snapshot();
+        (b.entity_id(), snap)
+    });
+    if let Some((buf_id, ref snapshot)) = singleton {
+        let hit = cx
+            .try_global::<Marked>()
+            .and_then(|marked| marked.0.get(&editor_id))
+            .is_some_and(|cached| {
+                cached.buffer == buf_id
+                    && cached.snapshot.version() == snapshot.version()
+                    && cached.underlined == underlined
+                    && cached.clickable == clickable
+                    && cached.schemes == schemes
+                    && cached.ranges == scan_ranges
+            });
+        if hit {
+            return;
+        }
+    }
+
+    editor.clear_highlights(URL_KEY, cx);
+    let mut ranges = Vec::new();
+    for (scan, min_start) in &scan_ranges {
+        let text: String = buffer
+            .text_for_range(MultiBufferOffset(scan.start)..MultiBufferOffset(scan.end))
+            .collect();
+        #[cfg(test)]
+        {
+            SCAN_CALLS.with(|c| c.set(c.get() + 1));
+            SCANNED_BYTES.with(|b| b.set(b.get() + text.len()));
+        }
+        for range in url::find(&text, &schemes) {
+            let abs_start = scan.start + range.start;
+            if abs_start >= *min_start {
+                let abs_end = scan.start + range.end;
+                ranges.push(
+                    buffer.anchor_after(MultiBufferOffset(abs_start))
+                        ..buffer.anchor_before(MultiBufferOffset(abs_end)),
+                );
+            }
+        }
+    }
+    if let Some((buf_id, snapshot)) = singleton {
+        cx.default_global::<Marked>().0.insert(
+            editor_id,
+            CachedMark {
+                buffer: buf_id,
+                snapshot,
+                ranges: scan_ranges,
+                underlined,
+                clickable,
+                schemes,
+            },
+        );
+    }
     if ranges.is_empty() {
         return;
     }
@@ -1257,5 +1469,141 @@ pub(crate) mod tests {
         cx.simulate_prompt_answer("Open");
         cx.run_until_parked();
         assert_eq!(cx.opened_url(), Some(link));
+    }
+
+    /// A line longer than 64 KiB that a fold hides is never scanned: marking reads only the rows
+    /// on screen.
+    #[gpui::test]
+    async fn a_folded_long_line_is_not_scanned(cx: &mut TestAppContext) {
+        let long = format!("http://hidden.example/ {}", "x".repeat(200_000));
+        let mut opened = line_document(
+            &format!("a\nb\n{long}\nc\nhttp://shown.example/ d"),
+            "2",
+            cx,
+        )
+        .await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCANNED_BYTES.with(|b| b.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let hidden = text::Point::new(1, 0)..text::Point::new(3, 0);
+                editor.fold_ranges(vec![hidden], false, window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.5), window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let bytes = super::SCANNED_BYTES.with(|b| b.get());
+        assert!(
+            bytes < 1_000,
+            "scanned {bytes} bytes with the long line folded"
+        );
+        assert_eq!(underlined(&editor, cx), ["http://shown.example/"]);
+    }
+
+    /// A fold in the middle of a 1 MB line leaves its two ends on one display row: only the text
+    /// shown on each side of the placeholder is scanned, with its 2 KiB pad outward (the fold side's
+    /// pad reaches into the folded text), never the folded megabyte between them.
+    #[gpui::test]
+    async fn a_fold_inside_a_long_line_scans_only_its_shown_ends(cx: &mut TestAppContext) {
+        let filler = "x".repeat(500_000);
+        let long = format!(
+            "http://start.example/ {filler} http://hidden.example/ {filler} https://end.example/"
+        );
+        let len = long.len() as u32;
+        let mut opened = line_document(&long, "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCANNED_BYTES.with(|b| b.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                // 60 bytes each side of the placeholder: the row's 121 columns all show.
+                let hidden = text::Point::new(0, 60)..text::Point::new(0, len - 60);
+                editor.fold_ranges(vec![hidden], false, window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.5), window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let bytes = super::SCANNED_BYTES.with(|b| b.get());
+        assert!(
+            bytes <= 2 * (60 + super::LONG_LINE_PAD) + 64,
+            "scanned {bytes} bytes of a 1 MB line folded to 120"
+        );
+        assert_eq!(
+            underlined(&editor, cx),
+            ["http://start.example/", "https://end.example/"]
+        );
+    }
+
+    /// Scrolling inside the same visible lines hits the mark cache without rescanning, and a line
+    /// longer than 64 KiB scans only its visible part plus 2 KiB each side.
+    #[gpui::test]
+    async fn scroll_in_same_lines_uses_cache_and_long_line_scans_window_only(
+        cx: &mut TestAppContext,
+    ) {
+        let body = format!("http://example.com/{}plain\n", "x".repeat(40));
+        let mut opened = line_document(&body.repeat(200), "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCAN_CALLS.with(|c| c.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_scroll_position(gpui::point(0., 0.25), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let calls = super::SCAN_CALLS.with(|c| c.get());
+        assert_eq!(
+            calls, 0,
+            "scrolling inside the same visible lines must recompute nothing"
+        );
+
+        let long_line = format!(
+            "http://start.example/ {} https://end.example/",
+            "x".repeat(100_000)
+        );
+        let mut opened = line_document(&long_line, "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        assert_eq!(underlined(&editor, cx), ["http://start.example/"]);
+        // Zed folds a long line into display rows of a bounded width, so the screen shows
+        // `rows` of them; the scan may cover those, the pads, and one probe character.
+        let (rows, drows) = cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                let rows = editor.visible_line_count().expect("laid out");
+                (rows, editor.display_snapshot(cx).max_point().row().0 + 1)
+            })
+        });
+        assert!(drows > 20, "the line spans many display rows");
+        // The two short rows after the long line are its last two display rows.
+        let long_rows = drows - 2;
+        let per_row = long_line.len().div_ceil(long_rows as usize);
+        let bound = (rows.ceil() as usize + 2) * per_row + 2 * super::LONG_LINE_PAD + 8;
+        assert!(
+            bound < long_line.len() / 2,
+            "the bound is far below the line"
+        );
+        for (top, expected) in [
+            (f64::from(long_rows / 2), &[][..]),
+            // The long line's last rows at the top of the screen, its end link on screen.
+            (f64::from(long_rows - 2), &["https://end.example/"][..]),
+        ] {
+            super::SCANNED_BYTES.with(|b| b.set(0));
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., top), window, cx);
+                })
+            });
+            cx.run_until_parked();
+            let bytes = super::SCANNED_BYTES.with(|b| b.get());
+            let scrolled =
+                cx.update(|_, cx| editor.update(cx, |editor, cx| editor.scroll_position(cx)));
+            assert!(
+                0 < bytes && bytes <= bound,
+                "a >64 KiB line scans only the visible part and 2 KiB each side: \
+                 scanned {bytes} of {} bytes, bound {bound}, at {top} of {drows} display rows \
+                 ({rows} shown), scrolled to {scrolled:?}",
+                long_line.len()
+            );
+            assert_eq!(underlined(&editor, cx), expected, "at display row {top}");
+        }
     }
 }

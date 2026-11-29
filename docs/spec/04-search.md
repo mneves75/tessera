@@ -963,7 +963,12 @@ Tessera: `npp_core::change_history` ports the line search. The markers come from
 edits (`edits_since`) since its origin, the text when an editor first showed it or when Clear
 Change History last ran. Every line an edit touches is changed, and a deletion marks the line it
 left. A changed line is modified while an edit since the last save touches it, and saved
-otherwise. The margin is Zed's gutter highlights in the two colours, drawn at 1 and 3. Clear
+otherwise. The margin is Zed's gutter highlights in the two colours, drawn at 1 and 3, for the
+rows on screen only, as Scintilla draws margins (`scintilla/src/MarginView.cxx:280-308`), again
+after each scroll, edit and resize. The document's changed rows are kept per text, origin and
+save, so a scroll or a resize walks no edit; an edit, a save or Clear walks them once (Zed's edit
+iterators start from the first edit whatever range they are given). A document in large-file
+mode draws no margin (audit 0.6.0 ticket 05). Clear
 forgets every undo and redo transaction of the document (the same way Encoding › Convert to
 empties undo), as `SCI_EMPTYUNDOBUFFER` does, and keeps the text and the caret. Deviations: an edit
 undone back to the origin's text leaves no marker, where Scintilla keeps "reverted to origin" and

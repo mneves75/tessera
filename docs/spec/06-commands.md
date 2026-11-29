@@ -798,6 +798,17 @@ Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
   starts with it, no menu opens, as Scintilla's auto-hide box cancels itself
   (`AutoComplete::Select`). It never matches fuzzily. Test `the_menu_opens_on_the_first_prefix_match`.
 - It reads one directory listing and the kind of the typed path; nothing reaches the network.
+  Both run on one thread of their own, one lookup at a time, inspecting at most 4,096 entries,
+  and the menu opens when they return within 250 ms, on the same text and caret, for the latest
+  request and with the completion menu as it was at the request (Zed's menu id; one opened,
+  closed, or dismissed and opened again meanwhile keeps the answer out); otherwise nothing opens,
+  so a FIFO or an automounted path never holds the window (ADR 0021). A request while a lookup
+  has run under 2 s opens nothing and starts nothing; a lookup still in the file system after 2 s
+  (an unresponsive mount) no longer blocks the next one, and at most 4 lookup threads live, stuck
+  ones included, past which a request starts nothing. Tests
+  `a_lookup_runs_alone_off_the_ui_thread_and_answers_only_its_request`,
+  `a_stuck_lookup_stops_blocking_path_completion_after_two_seconds`,
+  `the_inspection_cap_stops_a_listing_of_failed_entries`.
 - Departures: entries are sorted without case, since APFS lists them in no order. Characters typed
   after the menu opens filter it as Zed's menu does, where Scintilla moves the selection. A listing over 2000 entries
   takes the first 2000 the system returns. The menu replaces the editor's completion provider with
@@ -919,6 +930,12 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
 - macOS prints through AppKit's `NSPrintOperation`, which GPUI does not wrap, on an off-screen
   `NSTextView` in the editor's buffer font and size, fitted to the paper's width. The panel is a
   sheet on the window. The job is titled with the file name, "Untitled" for an untitled tab.
+- The fonts come from AppKit's font manager on the main thread. The printed text, its styles and
+  their attributed string are built off it; the main thread then gives the string to the view and
+  runs the panel. The string is made from the text's UTF-16 units, so a leading U+FEFF prints as
+  the editor shows it, and the style ranges count on that string and are cut to its length.
+  Adjacent stretches that print alike are one range. Test
+  `leading_bom_styles_without_range_exception_and_merges_adjacent_paints`.
 - Departures: long lines wrap at the paper's width, where Scintilla wraps by the view's wrap
   mode; a style's background covers its characters, not the rest of their line; the line numbers
   take the widest printed number's width, not Scintilla's five digits.

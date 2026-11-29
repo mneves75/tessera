@@ -198,7 +198,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   Split panes share the buffer's document.
 - STYLE-PAINT-2. A run is painted where an overlay, font face or size differs from Default Style's
   (style 32). An underlined Default Style also paints runs that inherit its underline. Foreground
-  and background matching Default Style's use the editor theme. Each style byte is one overlay key.
+  and background matching Default Style's use the editor theme. Each style byte is one overlay key;
+  adjacent runs whose overlay, face and size are the same are one run, under the first one's key.
 - STYLE-PAINT-3. An editor paints its visible rows and one screen above and below (display rows:
   a window's edge may fall inside a soft-wrapped line, and the range starts and ends there), styled first
   up to the window's end, as Scintilla styles what it shows (`Editor::StyleToPositionInView`,
@@ -222,7 +223,17 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   its start on every step (`EnsureStyledTo`, `Document.cxx:2652-2666`). A 52 MB single-line file
   therefore takes the whole lex on its first paint, about a second optimised at the measured
   rate. Idle styling stops at the window's end for uniform sizes. With mixed sizes it continues
-  through the document and publishes the complete style snapshot with the wrap map.
+  through the document and publishes the complete style snapshot with the wrap map. Each such
+  refresh compares the document's style bytes with the ones its last snapshot was built from,
+  each where the edits since moved it, and builds runs again only over the stretches that
+  differ, so two distant edits rebuild two stretches (audit 0.6.0 ticket 05). Lexilla reports no
+  restyled range, so the read and the comparison stay whole-document: measured optimised on
+  50 MiB of C++, the read takes 37-40 ms and the comparison 1.1-1.5 ms per refresh. Zed's display
+  takes the styled ranges only as one whole set (`DisplayMap::set_lexer_wrap_styles`,
+  `vendor/zed/editor/src/display_map.rs:1258`, no ranged update), so each refresh anchors every
+  run again and hands the set over: a residual. Measured in the unoptimised test build on 1.3 MB
+  of C++ (500,000 runs), one edit spent 6.0-6.5 s anchoring and 1.3-2.3 s in the hand-over (four
+  edits); no optimised figure was taken.
   Cost, measured optimised (`million_lines_first_paint_at_the_end`, 1,000,000 lines, 52 MB of
   C++): one bounded step and its paint, 18.7 and 20.1 ms in two runs; an edit at the top and its
   first screen, 2.3-2.9 ms. Unbounded, a far window took 0.9-1.2 s; bounded, it fills in about
