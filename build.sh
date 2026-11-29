@@ -58,7 +58,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 # every file as the reader's and macOS mounts its root 0775: an accepted residual
 # (docs/specs/audit-0.6.0/spec.md).
 has_write_acl() {
-	ls -Lde "$1" | sed 1d | grep -Eq ' allow .*(write|add_file|add_subdirectory|delete_child)'
+	ls -Lde "$1" | sed 1d | grep -Eq ' allow .*(write|add_file|add_subdirectory|delete_child|delete)'
 }
 is_noowners_mountpoint() {
 	local target="$1"
@@ -68,6 +68,10 @@ is_noowners_mountpoint() {
 }
 check_private_dir() {
 	local original="$1" resolved cur owner mode
+	if [[ -L "$original" ]]; then
+		print -u2 "build.sh: $original is a symlink; refusing to build"
+		exit 1
+	fi
 	resolved="${original:A}"
 	read -r owner mode <<<"$(stat -L -f '%u %Mp%Lp' "$resolved")"
 	if [[ "$owner" != "$UID" ]] || (( 8#$mode & 8#022 )) || has_write_acl "$resolved"; then
@@ -85,8 +89,8 @@ check_private_dir() {
 			print -u2 "build.sh: ancestor $cur of $original is writable by others; refusing to build"
 			exit 1
 		fi
-		if (( !(8#$mode & 8#1000) )) && has_write_acl "$cur"; then
-			print -u2 "build.sh: ancestor $cur of $original grants write via ACL; refusing to build"
+		if has_write_acl "$cur"; then
+			print -u2 "build.sh: ancestor $cur of $original grants write or delete via ACL; refusing to build"
 			exit 1
 		fi
 		[[ "$cur" == "/" ]] && break
@@ -106,16 +110,26 @@ check_private_file() {
 	fi
 }
 mkdir -p "$root/app" "$root/apple" "$CARGO_TARGET_DIR/$profile"
-for folder in "$root" "$root/app" "$root/apple" "$CARGO_TARGET_DIR" "$CARGO_TARGET_DIR/$profile"; do
-	check_private_dir "$folder"
-done
+check_private_dir "$root"
 root="${root:A}"
+app_dir="$root/app"
+apple_dir="$root/apple"
+check_private_dir "$app_dir"
+check_private_dir "$apple_dir"
+check_private_dir "$CARGO_TARGET_DIR"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:A}"
+profile_dir="$CARGO_TARGET_DIR/$profile"
+check_private_dir "$profile_dir"
+for sub in deps build incremental .fingerprint examples; do
+	if [[ -e "$profile_dir/$sub" || -L "$profile_dir/$sub" ]]; then
+		check_private_dir "$profile_dir/$sub"
+	fi
+done
 source "$repo/tools/pinned_toolchain.zsh"
 
 # Write the main app's metadata beside the bundle it will accompany. Link the matching Swift
 # object only for this bundle build, leaving ordinary Cargo builds and tests independent of it.
-built="$root/app/Tessera.app"
+built="$app_dir/Tessera.app"
 staging="" main_intents_work="" apple_work=""
 cleanup() {
 	local folder
@@ -126,10 +140,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 # Created fresh and exclusively, so no folder or file placed in advance can end up in the bundle.
-staging="$(mktemp -d "$root/app/.Tessera.app.building.XXXXXX")"
+staging="$(mktemp -d "$app_dir/.Tessera.app.building.XXXXXX")"
 chmod 755 "$staging"
-main_intents_work="$(mktemp -d "$root/apple/main-intents.XXXXXX")"
-apple_work="$(mktemp -d "$root/apple/extensions.XXXXXX")"
+main_intents_work="$(mktemp -d "$apple_dir/main-intents.XXXXXX")"
+apple_work="$(mktemp -d "$apple_dir/extensions.XXXXXX")"
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
 "$repo/tools/build_front_document_intents.sh" "$main_intents_work" "$staging/Contents/Resources"
 (

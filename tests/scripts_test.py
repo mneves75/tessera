@@ -131,7 +131,7 @@ class ScriptReview(unittest.TestCase):
         # profile directory, a symlink destination, or a non-sticky ancestor could swap what gets
         # signed. The refusal comes before any toolchain step, so the failing `rustup` stub only
         # matters on unfixed code, where it stops the real build.
-        for case in ("root", "target", "symlink", "ancestor", "profile", "relative"):
+        for case in ("root", "target", "symlink", "ancestor", "profile", "deps", "relative"):
             with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
                 base = Path(directory)
                 stub(base / "bin" / "rustup", "exit 1")
@@ -140,6 +140,7 @@ class ScriptReview(unittest.TestCase):
                 target.mkdir()
                 cwd = REPO
                 root_arg = str(root)
+                expected_msg = "writable by others; refusing to build"
                 if case == "root":
                     root.chmod(0o777)
                 elif case == "target":
@@ -151,6 +152,7 @@ class ScriptReview(unittest.TestCase):
                     link = base / "root-link"
                     link.symlink_to(real)
                     root_arg = str(link)
+                    expected_msg = "is a symlink; refusing to build"
                 elif case == "ancestor":
                     parent = base / "shared-parent"
                     parent.mkdir()
@@ -162,6 +164,10 @@ class ScriptReview(unittest.TestCase):
                     prof = target / "debug"
                     prof.mkdir()
                     prof.chmod(0o777)
+                elif case == "deps":
+                    deps = target / "debug" / "deps"
+                    deps.mkdir(parents=True)
+                    deps.chmod(0o777)
                 elif case == "relative":
                     root.chmod(0o777)
                     cwd = base
@@ -176,7 +182,7 @@ class ScriptReview(unittest.TestCase):
                     cwd=cwd, env=env, capture_output=True, text=True, timeout=30,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn("writable by others; refusing to build", result.stderr)
+                self.assertIn(expected_msg, result.stderr)
                 self.assertEqual(list((root / "app").glob(".Tessera.app.building.*")), [])
 
     def test_install_failure_restores_valid_app_with_existing_previous(self):
