@@ -257,7 +257,8 @@ impl AgentHome {
     /// The whole environment of a run (KTD8), for `Command::env_clear().envs(..)`: from the
     /// login shell's `login` variables only the kept ones ([`is_kept_env`]), then `HOME` set to
     /// `home` and [`AgentHome::run_env`]. A login shell exports tokens and API keys; none of them
-    /// reaches an agent, which has the network.
+    /// reaches an agent, which has the network, nor does a proxy URL that carries credentials
+    /// (see `is_plain_proxy`).
     pub fn agent_env(
         &self,
         login: impl IntoIterator<Item = (OsString, OsString)>,
@@ -266,7 +267,12 @@ impl AgentHome {
     ) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = login
             .into_iter()
-            .filter(|(name, _)| name.to_str().is_some_and(is_kept_env))
+            .filter(|(name, value)| {
+                name.to_str().is_some_and(|name| {
+                    is_kept_env(name)
+                        && (!is_proxy_url_var(name) || value.to_str().is_some_and(is_plain_proxy))
+                })
+            })
             .collect();
         env.push(("HOME".into(), home.into()));
         env.extend(
@@ -401,6 +407,28 @@ pub fn is_kept_env(name: &str) -> bool {
     KEPT.contains(&name)
         || name.starts_with("LC_")
         || PROXY.iter().any(|proxy| name.eq_ignore_ascii_case(proxy))
+}
+
+/// `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`, any case: a variable that holds a proxy URL.
+fn is_proxy_url_var(name: &str) -> bool {
+    ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]
+        .iter()
+        .any(|proxy| name.eq_ignore_ascii_case(proxy))
+}
+
+/// Whether a proxy variable's value is a proxy URL with no credentials: an `http`, `https` or
+/// `socks` scheme, a host, and no user name or password. A value without a scheme does not
+/// count (`user:pass@proxy:1080` would parse with the scheme `user`), nor does one that is no
+/// URL at all. The value is kept as it is, never rewritten.
+fn is_plain_proxy(value: &str) -> bool {
+    http_client::Url::parse(value).is_ok_and(|url| {
+        matches!(
+            url.scheme(),
+            "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h"
+        ) && url.host_str().is_some_and(|host| !host.is_empty())
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }
 
 #[derive(Debug, Clone)]
