@@ -1850,10 +1850,27 @@ pub(crate) mod tests {
         let buffer = opened.editor.read_with(&opened.cx, |e, cx| {
             e.buffer().read(cx).as_singleton().expect("one buffer")
         });
+        // The worktree scanner runs on the test clock: edit only once the buffer has adopted the
+        // restored file's mtime, or the save rightly sees a conflict and asks.
+        let restored = std::fs::metadata(&opened.note)
+            .and_then(|meta| meta.modified())
+            .expect("mtime");
+        assert!(
+            wait_until(&mut opened.cx, |cx| {
+                buffer.read_with(cx, |b, _| {
+                    b.saved_mtime().map(|mtime| mtime.timestamp_for_user()) == Some(restored)
+                })
+            }),
+            "the buffer adopts the restored file"
+        );
         buffer.update(&mut opened.cx, |b, cx| {
             let end = b.len();
             b.edit([(end..end, "fim\n")], None, cx);
         });
+        assert!(
+            !buffer.read_with(&opened.cx, |b, _| b.has_conflict()),
+            "a conflict would leave the save waiting on a prompt"
+        );
         save(&mut opened).await.expect("save after restore");
         assert_eq!(
             std::fs::read_to_string(&opened.note).expect("disk"),
