@@ -706,6 +706,10 @@ impl Panel for FindPanel {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::single_range_in_vec_init,
+    reason = "a one-range slice selects exactly that range"
+)]
 mod tests {
     use super::*;
 
