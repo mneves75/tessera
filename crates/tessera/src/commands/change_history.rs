@@ -6,8 +6,9 @@
 //! last ran (`edits_since`).
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
-use editor::Editor;
+use editor::{DisplayPoint, Editor, EditorEvent, display_map::DisplayRow};
 use gpui::{Entity, EntityId, Global, Window};
 use language::{Buffer, BufferEvent};
 use text::{BufferSnapshot, Point};
@@ -34,6 +35,19 @@ struct Origins(HashMap<EntityId, BufferSnapshot>);
 
 impl Global for Origins {}
 
+#[derive(Default)]
+struct PaintedMargins(HashMap<EntityId, PaintedMargin>);
+
+impl Global for PaintedMargins {}
+
+struct PaintedMargin {
+    buffer: EntityId,
+    snapshot: BufferSnapshot,
+    origin: Option<BufferSnapshot>,
+    rows: Option<RangeInclusive<u32>>,
+}
+/// decoded (Zed builds a buffer before its text arrives, so its first version is not the text
+/// opened).
 /// Each document's origin is its text when an editor first shows it, once it is loaded and
 /// decoded (Zed builds a buffer before its text arrives, so its first version is not the text
 /// opened).
@@ -61,12 +75,31 @@ pub(crate) fn init(cx: &mut gpui::App) {
                     | BufferEvent::Reloaded
                     | BufferEvent::DirtyChanged
             ) {
+                let invalidate = !matches!(event, BufferEvent::Edited { .. });
+                let editor_id = cx.entity_id();
                 let editor = cx.entity().downgrade();
                 cx.defer(move |cx| {
+                    if invalidate && cx.has_global::<PaintedMargins>() {
+                        cx.global_mut::<PaintedMargins>().0.remove(&editor_id);
+                    }
                     editor
                         .update(cx, |editor, cx| paint(editor, &buffer, cx))
                         .ok();
                 });
+            }
+        })
+        .detach();
+        let scroll_buffer = buffer.clone();
+        cx.subscribe_self(move |editor, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::ScrollPositionChanged { .. }) {
+                paint(editor, &scroll_buffer, cx);
+            }
+        })
+        .detach();
+        let editor_id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<PaintedMargins>() {
+                cx.global_mut::<PaintedMargins>().0.remove(&editor_id);
             }
         })
         .detach();
@@ -112,11 +145,48 @@ pub(super) fn saved_colour(_cx: &gpui::App) -> gpui::Hsla {
 struct Modified;
 struct Saved;
 
-/// Draws the change-history margin on `editor` as Zed gutter highlights: a line changed since the
-/// origin and since the last save is modified, one changed since the origin but saved since is
-/// saved. `config.xml`'s `isChangeHistoryEnabled` (`Parameters.cpp:7151-7170`) shows the margin
-/// at 1 and 3; 0 and 2 (indicator only) draw none.
+/// Visible buffer row range of `editor`, defaulting to 100 rows before layout.
+fn visible_rows(editor: &mut Editor, cx: &mut gpui::Context<Editor>) -> RangeInclusive<u32> {
+    let top = editor.scroll_position(cx).y.max(0.);
+    let rows = editor.visible_line_count().unwrap_or(100.);
+    let display = editor.display_snapshot(cx);
+    let last_drow = display.max_point().row().0;
+    let row_of = |display_row: f64| {
+        let display_row = (display_row as u32).min(last_drow);
+        DisplayPoint::new(DisplayRow(display_row), 0)
+            .to_point(&display)
+            .row
+    };
+    let first = row_of(top.floor());
+    let last = row_of((top + rows).ceil()).max(first);
+    first..=last
+}
+
+/// Marks `rows` touched by `edits` inside `visible` (`first..=last`).
+fn mark_edits(
+    edits: impl Iterator<Item = text::Edit<Point>>,
+    first: u32,
+    last: u32,
+    marks: &mut [bool],
+) {
+    for edit in edits {
+        let lo = edit.new.start.row.max(first);
+        let hi = edit.new.end.row.min(last);
+        if lo <= hi {
+            let from = (lo - first) as usize;
+            let to = (hi - first) as usize;
+            marks[from..=to].fill(true);
+        }
+    }
+}
+
+/// Draws the change-history margin on `editor` for its visible rows only
+/// (`scintilla/src/MarginView.cxx:280-308`): a line changed since the origin and since the last
+/// save is modified, one changed since the origin but saved since is saved. `config.xml`'s
+/// `isChangeHistoryEnabled` (`Parameters.cpp:7151-7170`) shows the margin at 1 and 3; 0 and 2
+/// (indicator only), and large-file mode, draw none.
 fn paint(editor: &mut Editor, buffer: &Entity<Buffer>, cx: &mut gpui::Context<Editor>) {
+    let editor_id = cx.entity_id();
     let shown = cx
         .try_global::<crate::preferences::Preferences>()
         .and_then(|preferences| {
@@ -125,30 +195,76 @@ fn paint(editor: &mut Editor, buffer: &Entity<Buffer>, cx: &mut gpui::Context<Ed
                 .value("ScintillaPrimaryView", Some("isChangeHistoryEnabled"))
         })
         .is_none_or(|value| matches!(value, "1" | "3"));
-    if !shown {
+    let large = crate::documents::global(cx)
+        .is_some_and(|documents| documents.is_large(buffer.entity_id()));
+    let snapshot = buffer.read(cx).text_snapshot();
+    let origin = cx
+        .try_global::<Origins>()
+        .and_then(|origins| origins.0.get(&buffer.entity_id()))
+        .cloned();
+    if !shown || large {
+        let already_off = cx
+            .try_global::<PaintedMargins>()
+            .and_then(|painted| painted.0.get(&editor_id))
+            .is_some_and(|last| last.rows.is_none());
+        if already_off {
+            return;
+        }
         editor.clear_gutter_highlights::<Modified>(cx);
         editor.clear_gutter_highlights::<Saved>(cx);
+        cx.default_global::<PaintedMargins>().0.insert(
+            editor_id,
+            PaintedMargin {
+                buffer: buffer.entity_id(),
+                snapshot,
+                origin,
+                rows: None,
+            },
+        );
         return;
     }
-    let changed = changed_lines(buffer, cx);
-    let read = buffer.read(cx);
-    let snapshot = read.text_snapshot();
-    let mut since_save = vec![false; changed.len()];
-    for edit in snapshot.edits_since::<Point>(read.saved_version()) {
-        let (first, last) = (edit.new.start.row as usize, edit.new.end.row as usize);
-        for line in since_save.iter_mut().take(last + 1).skip(first) {
-            *line = true;
-        }
+    let visible = visible_rows(editor, cx);
+    let unchanged = cx
+        .try_global::<PaintedMargins>()
+        .and_then(|painted| painted.0.get(&editor_id))
+        .is_some_and(|last| {
+            last.buffer == buffer.entity_id()
+                && last.snapshot.version() == snapshot.version()
+                && last.origin.as_ref().map(BufferSnapshot::version)
+                    == origin.as_ref().map(BufferSnapshot::version)
+                && last.rows.as_ref() == Some(&visible)
+        });
+    if unchanged {
+        return;
     }
+    let (first, last) = (*visible.start(), *visible.end());
+    let len = (last - first + 1) as usize;
+    let mut changed = vec![false; len];
+    if let Some(origin) = &origin {
+        mark_edits(
+            snapshot.edits_since::<Point>(origin.version()),
+            first,
+            last,
+            &mut changed,
+        );
+    }
+    let mut since_save = vec![false; len];
+    let saved_version = buffer.read(cx).saved_version();
+    mark_edits(
+        snapshot.edits_since::<Point>(saved_version),
+        first,
+        last,
+        &mut since_save,
+    );
     let rows = |modified: bool| -> Vec<std::ops::Range<u32>> {
         let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
-        for (row, _) in changed
+        for (idx, _) in changed
             .iter()
             .zip(&since_save)
             .enumerate()
             .filter(|(_, (changed, since))| **changed && **since == modified)
         {
-            let row = row as u32;
+            let row = first + idx as u32;
             match ranges.last_mut() {
                 Some(last) if last.end == row => last.end = row + 1,
                 _ => ranges.push(row..row + 1),
@@ -171,6 +287,15 @@ fn paint(editor: &mut Editor, buffer: &Entity<Buffer>, cx: &mut gpui::Context<Ed
     let (modified, saved) = (anchors(modified), anchors(saved));
     editor.highlight_gutter::<Modified>(modified, modified_colour, cx);
     editor.highlight_gutter::<Saved>(saved, saved_colour, cx);
+    cx.default_global::<PaintedMargins>().0.insert(
+        editor_id,
+        PaintedMargin {
+            buffer: buffer.entity_id(),
+            snapshot,
+            origin,
+            rows: Some(visible),
+        },
+    );
 }
 
 pub(crate) fn run(
@@ -401,5 +526,59 @@ mod tests {
         run(cx, window, &workspace, "IDM_SEARCH_CLEAR_CHANGE_HISTORY");
         assert!(buffer.read_with(cx, |buffer, _| buffer.peek_undo_stack().is_none()));
         assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), "l0\n*l1");
+    }
+
+    /// Scintilla `MarginView.cxx:280-308`: the change-history margin computes and paints only the
+    /// visible rows (updating on scroll) and turns off in large-file mode.
+    #[gpui::test]
+    async fn margin_paints_visible_rows_only_and_skips_large_files(cx: &mut TestAppContext) {
+        let text: String = (0..500).map(|i| format!("l{i}\n")).collect();
+        let (window, workspace) = window_with_files(cx, &[("a.txt", &text)]).await;
+        let editor = active_editor(cx, &workspace);
+        edit_line(cx, window, &editor, 0);
+        edit_line(cx, window, &editor, 450);
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let (top_mod, _) = margin(cx, &editor);
+        assert!(top_mod.contains(&0), "row 0 is visible and marked");
+        assert!(
+            !top_mod.contains(&450),
+            "off-screen row 450 must not be computed while at top: {top_mod:?}"
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., 440.), window, cx);
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let (bot_mod, _) = margin(cx, &editor);
+        assert!(
+            bot_mod.contains(&450),
+            "scrolling to 440 paints visible row 450: {bot_mod:?}"
+        );
+
+        let buffer = editor.read_with(cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().expect("one buffer")
+        });
+        let documents = cx
+            .update(|cx| crate::documents::global(cx))
+            .expect("documents");
+        documents.make_large(buffer.entity_id());
+        edit_line(cx, window, &editor, 451);
+        assert_eq!(
+            margin(cx, &editor),
+            (vec![], vec![]),
+            "large-file mode turns off change-history margin"
+        );
     }
 }

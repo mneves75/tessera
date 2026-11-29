@@ -5,14 +5,14 @@
 //! and Open URL take no link; only a plain double click opens one, and only a web, file transfer
 //! or mail link opens without a question (CFG-DEV-8).
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use editor::display_map::{DisplayRow, HighlightKey};
 use editor::hover_links::{DoubleClickHook, NoUrlFinder};
 use editor::{DisplayPoint, Editor, EditorEvent, MultiBufferOffset};
-use gpui::{App, Context, HighlightStyle, PromptLevel, UnderlineStyle, Window, px};
+use gpui::{App, Context, EntityId, Global, HighlightStyle, PromptLevel, UnderlineStyle, Window, px};
 use npp_core::url::{self, UrlMode};
-use text::{Bias, Point};
+use text::{Bias, BufferSnapshot, Point};
 
 /// The underline's layer: above the 256 keys the lexer styles own (`highlight.rs` clears only
 /// those), numbered after `URL_INDIC` (8).
@@ -20,6 +20,30 @@ const URL_KEY: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0x1_0008);
 
 /// The rows marked past the last one shown when the editor has not been laid out yet.
 const UNLAID_ROWS: f64 = 100.;
+
+/// The columns assumed when the editor has not been laid out yet.
+const UNLAID_COLS: f64 = 200.;
+
+/// Lines longer than this are scanned only around the viewport's visible columns.
+const LONG_LINE_BYTES: usize = 64 * 1024;
+
+/// Extra bytes scanned on each side of the viewport on a line longer than [`LONG_LINE_BYTES`].
+const LONG_LINE_PAD: usize = 2 * 1024;
+
+#[derive(Clone)]
+struct CachedMark {
+    buffer: EntityId,
+    snapshot: BufferSnapshot,
+    ranges: Vec<(std::ops::Range<usize>, usize)>,
+    underlined: bool,
+    clickable: bool,
+    schemes: String,
+}
+
+#[derive(Default)]
+struct Marked(HashMap<EntityId, CachedMark>);
+
+impl Global for Marked {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(NoUrlFinder);
@@ -37,6 +61,13 @@ pub fn init(cx: &mut App) {
                 EditorEvent::BufferEdited | EditorEvent::ScrollPositionChanged { .. }
             ) {
                 mark(editor, window, cx);
+            }
+        })
+        .detach();
+        let editor_id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<Marked>() {
+                cx.global_mut::<Marked>().0.remove(&editor_id);
             }
         })
         .detach();
@@ -58,36 +89,195 @@ fn settings(cx: &App) -> (UrlMode, String) {
     (mode, schemes)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCAN_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SCANNED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `addHotSpot` (`Notepad_plus.cpp:3696-3778`): the links of the rows shown, from the start of
 /// the first to the end of the last (`getVisibleStartAndEndPosition`,
 /// `ScintillaEditView.cpp:2798-2810`), underlined unless the mode hides the mark.
+/// Cached per buffer version and visible scan range; lines over 64 KiB scan only the viewport's
+/// columns plus 2 KiB each side.
 fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
-    editor.clear_highlights(URL_KEY, cx);
     let (mode, schemes) = settings(cx);
-    if !mode.underlined() || !clickable(editor, cx) {
+    let underlined = mode.underlined();
+    let clickable = clickable(editor, cx);
+    let editor_id = cx.entity_id();
+    if !underlined || !clickable {
+        let already_off = cx
+            .try_global::<Marked>()
+            .and_then(|marked| marked.0.get(&editor_id))
+            .is_some_and(|cached| !cached.underlined || !cached.clickable);
+        if already_off {
+            return;
+        }
+        editor.clear_highlights(URL_KEY, cx);
+        if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
+            let snapshot = buffer.read(cx).text_snapshot();
+            let id = buffer.entity_id();
+            cx.default_global::<Marked>().0.insert(
+                editor_id,
+                CachedMark {
+                    buffer: id,
+                    snapshot,
+                    ranges: Vec::new(),
+                    underlined,
+                    clickable,
+                    schemes,
+                },
+            );
+        }
         return;
     }
-    let top = editor.scroll_position(cx).y.max(0.);
+
+    let scroll = editor.scroll_position(cx);
+    let top = scroll.y.max(0.);
     let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
+    let cols = editor.visible_column_count().unwrap_or(UNLAID_COLS);
+    let left_col = scroll.x.max(0.).floor() as u32;
+    let right_col = (scroll.x.max(0.) + cols).ceil() as u32;
     let display = editor.display_snapshot(cx);
-    let last_row = display.max_point().row().0;
-    let row_of = |display_row: f64| {
-        let display_row = (display_row as u32).min(last_row);
+    let last_drow = display.max_point().row().0;
+    let first_drow = (top.floor() as u32).min(last_drow);
+    let last_vis_drow = ((top + rows).ceil() as u32).min(last_drow);
+    let row_of = |display_row: u32| {
         DisplayPoint::new(DisplayRow(display_row), 0)
             .to_point(&display)
             .row
     };
-    let (first, last) = (row_of(top.floor()), row_of((top + rows).ceil()));
+    let (first, last) = (row_of(first_drow), row_of(last_vis_drow));
     let buffer = display.buffer_snapshot();
-    let start = buffer.point_to_offset(Point::new(first, 0));
-    let end = buffer.point_to_offset(buffer.clip_point(Point::new(last, u32::MAX), Bias::Left));
-    let text: String = buffer.text_for_range(start..end).collect();
-    let ranges: Vec<_> = url::find(&text, &schemes)
-        .into_iter()
-        .map(|range| {
-            buffer.anchor_after(start + range.start)..buffer.anchor_before(start + range.end)
-        })
-        .collect();
+
+    // Build `(scan_range, min_match_offset)` pieces: consecutive normal lines coalesce; lines
+    // longer than 64 KiB scan only the viewport columns plus 2 KiB each side.
+    let mut scan_ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    let mut normal_span: Option<std::ops::Range<usize>> = None;
+    let flush_normal = |normal: &mut Option<std::ops::Range<usize>>,
+                        out: &mut Vec<(std::ops::Range<usize>, usize)>| {
+        if let Some(span) = normal.take() {
+            out.push((span.clone(), span.start));
+        }
+    };
+    for row in first..=last {
+        let line_start = buffer.point_to_offset(Point::new(row, 0)).0;
+        let line_end = buffer
+            .point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left))
+            .0;
+        let line_len = line_end - line_start;
+        if line_len <= LONG_LINE_BYTES {
+            match normal_span.as_mut() {
+                Some(span) => span.end = line_end,
+                None => normal_span = Some(line_start..line_end),
+            }
+            continue;
+        }
+        flush_normal(&mut normal_span, &mut scan_ranges);
+        let mut vis_start = usize::MAX;
+        let mut vis_end = 0usize;
+        for drow in first_drow..=last_vis_drow {
+            let p0 = DisplayPoint::new(DisplayRow(drow), left_col).to_point(&display);
+            let p1 = DisplayPoint::new(DisplayRow(drow), right_col).to_point(&display);
+            if p0.row <= row && row <= p1.row {
+                let s = if p0.row < row {
+                    line_start
+                } else {
+                    buffer.point_to_offset(p0).0
+                };
+                let e = if p1.row > row {
+                    line_end
+                } else {
+                    buffer.point_to_offset(p1).0
+                };
+                vis_start = vis_start.min(s);
+                vis_end = vis_end.max(e);
+            }
+        }
+        if vis_start > vis_end {
+            vis_start = line_start;
+            vis_end = line_start;
+        }
+        let slice_start = buffer
+            .clip_offset(
+                MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
+                Bias::Left,
+            )
+            .0;
+        let slice_end = buffer
+            .clip_offset(
+                MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
+                Bias::Right,
+            )
+            .0;
+        // Include one character before `slice_start` when mid-line so delimiter checks stay exact.
+        let probe_start = if slice_start > line_start {
+            buffer
+                .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
+                .0
+        } else {
+            slice_start
+        };
+        if probe_start < slice_end {
+            scan_ranges.push((probe_start..slice_end, slice_start));
+        }
+    }
+    flush_normal(&mut normal_span, &mut scan_ranges);
+
+    let singleton = editor.buffer().read(cx).as_singleton().map(|b| {
+        let snap = b.read(cx).text_snapshot();
+        (b.entity_id(), snap)
+    });
+    if let Some((buf_id, ref snapshot)) = singleton {
+        let hit = cx
+            .try_global::<Marked>()
+            .and_then(|marked| marked.0.get(&editor_id))
+            .is_some_and(|cached| {
+                cached.buffer == buf_id
+                    && cached.snapshot.version() == snapshot.version()
+                    && cached.underlined == underlined
+                    && cached.clickable == clickable
+                    && cached.schemes == schemes
+                    && cached.ranges == scan_ranges
+            });
+        if hit {
+            return;
+        }
+    }
+
+    editor.clear_highlights(URL_KEY, cx);
+    let mut ranges = Vec::new();
+    for (scan, min_start) in &scan_ranges {
+        let text: String = buffer.text_for_range(MultiBufferOffset(scan.start)..MultiBufferOffset(scan.end)).collect();
+        #[cfg(test)]
+        {
+            SCAN_CALLS.with(|c| c.set(c.get() + 1));
+            SCANNED_BYTES.with(|b| b.set(b.get() + text.len()));
+        }
+        for range in url::find(&text, &schemes) {
+            let abs_start = scan.start + range.start;
+            if abs_start >= *min_start {
+                let abs_end = scan.start + range.end;
+                ranges.push(
+                    buffer.anchor_after(MultiBufferOffset(abs_start))
+                        ..buffer.anchor_before(MultiBufferOffset(abs_end)),
+                );
+            }
+        }
+    }
+    if let Some((buf_id, snapshot)) = singleton {
+        cx.default_global::<Marked>().0.insert(
+            editor_id,
+            CachedMark {
+                buffer: buf_id,
+                snapshot,
+                ranges: scan_ranges,
+                underlined,
+                clickable,
+                schemes,
+            },
+        );
+    }
     if ranges.is_empty() {
         return;
     }
@@ -890,5 +1080,63 @@ mod tests {
         cx.simulate_prompt_answer("Open");
         cx.run_until_parked();
         assert_eq!(cx.opened_url(), Some(link));
+    }
+
+    /// Scrolling inside the same visible lines hits the mark cache without rescanning, and a line
+    /// longer than 64 KiB scans only the viewport columns plus 2 KiB each side.
+    #[gpui::test]
+    async fn scroll_in_same_lines_uses_cache_and_long_line_scans_window_only(
+        cx: &mut TestAppContext,
+    ) {
+        let body = format!("http://example.com/{}plain\n", "x".repeat(40));
+        let mut opened = line_document(&body.repeat(200), "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCAN_CALLS.with(|c| c.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_scroll_position(gpui::point(0., 0.25), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let calls = super::SCAN_CALLS.with(|c| c.get());
+        assert_eq!(
+            calls, 0,
+            "scrolling inside the same visible lines must recompute nothing"
+        );
+
+        let long_line = format!(
+            "http://start.example/ {} https://end.example/",
+            "x".repeat(100_000)
+        );
+        let mut opened = line_document(&long_line, "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_soft_wrap_mode(language::language_settings::SoftWrap::None, cx);
+                editor.set_scroll_position(gpui::point(0.2, 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        super::SCANNED_BYTES.with(|b| b.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_scroll_position(gpui::point(1.0, 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let bytes = super::SCANNED_BYTES.with(|b| b.get());
+        assert!(
+            bytes <= 8_192,
+            "a >64 KiB line scans only viewport columns + 2 KiB each side, scanned {bytes} bytes"
+        );
+        assert_eq!(underlined(&editor, cx), ["http://start.example/"]);
+
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_scroll_position(gpui::point(99_980., 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(underlined(&editor, cx), ["https://end.example/"]);
     }
 }

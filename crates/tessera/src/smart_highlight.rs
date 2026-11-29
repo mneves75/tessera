@@ -6,12 +6,16 @@
 
 use std::ops::Range;
 
-use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
+use editor::{DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow};
 use gpui::{App, Context, Entity, Hsla, Window};
 use npp_core::search::marks::LAYERS;
-use npp_core::smart_highlight::{self as smart, Settings};
+use npp_core::smart_highlight::{self as smart, MAX_VISIBLE_LINES, Settings};
+use text::{Bias, Point};
 
 use crate::preferences::Preferences;
+
+/// Rows scanned when the editor has not been laid out yet.
+const UNLAID_ROWS: f64 = 100.;
 
 /// The background layer smart highlighting paints, a key no linked Zed crate writes
 /// (`search_seams::borrowed_keys_paint_six_layers`): after the marks' six and the incremental
@@ -28,7 +32,7 @@ pub(crate) fn colour(cx: &App) -> Hsla {
     gpui::rgba(u32::from_be_bytes([r, g, b, 100])).into()
 }
 
-/// Every full editor of one document repaints on its own selection changes and edits.
+/// Every full editor of one document repaints on its own selection changes, edits, and scrolls.
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|editor: &mut Editor, window, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() || editor.buffer().read(cx).as_singleton().is_none() {
@@ -41,7 +45,9 @@ pub(crate) fn init(cx: &mut App) {
         cx.subscribe_self(move |_, event: &EditorEvent, cx| {
             if matches!(
                 event,
-                EditorEvent::SelectionsChanged { .. } | EditorEvent::BufferEdited
+                EditorEvent::SelectionsChanged { .. }
+                    | EditorEvent::BufferEdited
+                    | EditorEvent::ScrollPositionChanged { .. }
             ) {
                 let editor = cx.entity();
                 cx.defer(move |cx| {
@@ -57,8 +63,8 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// `highlightView(notifyView, anotherView)`: clears `editor`'s layer, then paints its main
-/// selection's occurrences when the rules take it, and with `onAnotherView` the other panes'
-/// active editors too (`SmartHighlighter.cpp:99-180`).
+/// selection's occurrences within the visible lines (at most 400) when the rules take it, and
+/// with `onAnotherView` the other panes' active editors too (`SmartHighlighter.cpp:21, 36-39, 99-180`).
 pub(crate) fn refresh(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     let Some(preferences) = cx.try_global::<Preferences>() else {
         return;
@@ -99,14 +105,25 @@ pub(crate) fn refresh(editor: &Entity<Editor>, window: &mut Window, cx: &mut App
     } else {
         None
     };
-    let Some(word) = word else {
-        editor.update(cx, |editor, cx| editor.clear_background_highlights(KEY, cx));
+    if let Some(word) = word {
+        paint(editor, &word, whole_word, match_case, window, cx);
+        for other in others {
+            paint(&other, &word, whole_word, match_case, window, cx);
+        }
         return;
-    };
-    paint(editor, &word, whole_word, match_case, window, cx);
-    for other in others {
-        paint(&other, &word, whole_word, match_case, window, cx);
     }
+    if settings.enabled
+        && allowed
+        && let Some(word) = others.iter().find_map(|other| {
+            (buffer(other, cx) == own)
+                .then(|| selected_word(other, whole_word, window, cx))
+                .flatten()
+        })
+    {
+        paint(editor, &word, whole_word, match_case, window, cx);
+        return;
+    }
+    editor.update(cx, |editor, cx| editor.clear_background_highlights(KEY, cx));
 }
 
 /// The Find dialog's Match whole word only and Match case (`FindHistory::_isMatchWord`,
@@ -159,7 +176,32 @@ fn selected_word(
     .flatten()
 }
 
-/// Paints every occurrence of `word` in `editor`'s document on `editor`.
+/// Visible LF byte range of `editor`, capped at [`MAX_VISIBLE_LINES`] buffer lines
+/// (`SmartHighlighter.cpp:21, 36-39`).
+fn visible_range(editor: &Entity<Editor>, cx: &mut App) -> Range<usize> {
+    editor.update(cx, |editor, cx| {
+        let top = editor.scroll_position(cx).y.max(0.);
+        let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
+        let display = editor.display_snapshot(cx);
+        let last_drow = display.max_point().row().0;
+        let row_of = |display_row: f64| {
+            let display_row = (display_row as u32).min(last_drow);
+            DisplayPoint::new(DisplayRow(display_row), 0)
+                .to_point(&display)
+                .row
+        };
+        let first = row_of(top.floor());
+        let last = row_of((top + rows).ceil()).min(first.saturating_add(MAX_VISIBLE_LINES - 1));
+        let buffer = display.buffer_snapshot();
+        let start = buffer.point_to_offset(Point::new(first, 0)).0;
+        let end = buffer
+            .point_to_offset(buffer.clip_point(Point::new(last, u32::MAX), Bias::Left))
+            .0;
+        start..end.max(start)
+    })
+}
+
+/// Paints every occurrence of `word` in `editor`'s visible lines on `editor`.
 fn paint(
     editor: &Entity<Editor>,
     word: &str,
@@ -168,9 +210,17 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let vis = visible_range(editor, cx);
     let hits = crate::find::with_view(editor, window, cx, |engine, _| {
-        let hits = smart::occurrences(&mut engine.searcher, word, whole_word, match_case)
-            .unwrap_or_default();
+        let view_range = engine.view.to_view(vis.start)..engine.view.to_view(vis.end);
+        let hits = smart::occurrences(
+            &mut engine.searcher,
+            word,
+            whole_word,
+            match_case,
+            view_range,
+        )
+        .unwrap_or_default();
         let lf: Vec<Range<usize>> = hits
             .into_iter()
             .map(|hit| engine.view.to_lf(hit.start)..engine.view.to_lf(hit.end))

@@ -131,6 +131,11 @@ fn view_offset(view: &npp_core::doc::View, lf: usize, mid: bool) -> usize {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static JOIN_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// After an edit that deleted text, two runs it brought together become one, as Scintilla
 /// merges equal runs a deletion joins (`RunStyles::DeleteRange`, `RunStyles.cxx:235-253`), so
 /// what is typed at the join is inside the run (`InsertSpace`, `:199-224`). An edit replacing
@@ -148,20 +153,40 @@ fn join_runs(buffer: &Entity<Buffer>, cx: &mut App) {
             .map(|edit| edit.new)
             .collect();
         stored.since = snapshot.clone();
+        if deletions.is_empty() {
+            return false;
+        }
         let mut joined = false;
         for layer in &mut stored.layers {
             for edit in &deletions {
+                let start_of = |run: &Run| {
+                    #[cfg(test)]
+                    JOIN_PROBES.with(|p| p.set(p.get() + 1));
+                    run.range.start.to_offset(&snapshot)
+                };
                 let offsets = |run: &Run| {
+                    #[cfg(test)]
+                    JOIN_PROBES.with(|p| p.set(p.get() + 1));
                     run.range.start.to_offset(&snapshot)..run.range.end.to_offset(&snapshot)
                 };
-                let left = layer.iter().position(|run| {
+                let left_idx = layer.partition_point(|run| start_of(run) < edit.start);
+                let left = left_idx.checked_sub(1).filter(|&i| {
+                    let run = &layer[i];
                     let range = offsets(run);
                     !run.mid[1] && range.end == edit.start && range.start < range.end
                 });
-                let right = layer.iter().position(|run| {
+                let right_start = layer.partition_point(|run| start_of(run) < edit.end);
+                let mut right = None;
+                for (offset, run) in layer[right_start..].iter().enumerate() {
                     let range = offsets(run);
-                    !run.mid[0] && range.start == edit.end && range.start < range.end
-                });
+                    if range.start > edit.end {
+                        break;
+                    }
+                    if !run.mid[0] && range.start == edit.end && range.start < range.end {
+                        right = Some(right_start + offset);
+                        break;
+                    }
+                }
                 if let (Some(left), Some(right)) = (left, right)
                     && left != right
                 {
@@ -914,5 +939,24 @@ pub(crate) mod tests {
                 .into_iter()
                 .collect()
         })
+    }
+
+    /// Deleting between two of 5,000 marked runs rejoins them by binary search without scanning
+    /// every stored run.
+    #[gpui::test]
+    async fn join_runs_touches_only_runs_overlapping_deleted_range(cx: &mut TestAppContext) {
+        let text = "ab ".repeat(5_000);
+        let (window, _, editor, _folder) = open(text.as_bytes(), cx).await;
+        mark_all_of(window, "ab", |_| {}, cx);
+        assert_eq!(runs(&editor, FOUND, cx).len(), 5_000);
+        super::JOIN_PROBES.with(|p| p.set(0));
+        // Delete the space between run 2500 (7500..7502) and run 2501 (7503..7505).
+        edit(&editor, 7502..7503, "", cx);
+        let probes = super::JOIN_PROBES.with(|p| p.get());
+        assert_eq!(runs(&editor, FOUND, cx).len(), 4_999);
+        assert!(
+            probes <= 128,
+            "expected binary search (<= 128 probes), got {probes}"
+        );
     }
 }

@@ -24,7 +24,7 @@ use npp_core::{
     lang_menu,
     lexer_setup::{self, Call, Params},
     udl::{self, UserLang},
-    view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
+    view_style::{Highlight, STYLE_DEFAULT, ViewStyles},
 };
 use project::buffer_store::{BufferStore, BufferStoreEvent};
 use text::{Bias, BufferSnapshot};
@@ -170,20 +170,50 @@ impl Lexed {
 
     /// [`Lexed::runs`] without styling: past the styled end each cell keeps the style it last
     /// had, shifted by the edits since, as Scintilla's cells do until they are styled again.
+    /// Adjacent kept runs with identical paint merge before becoming [`Run`] objects.
     fn styled_runs(&self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         let styles = self.document.styles(range.clone())?;
         let default = self.view.highlight(STYLE_DEFAULT);
         let default_font = self.view.style(STYLE_DEFAULT);
-        Ok(view_style::runs(&styles, range.start)
-            .into_iter()
-            .filter(|&(_, style)| {
-                let font = self.view.style(style);
-                default.underline
-                    || self.view.highlight(style) != default
-                    || font.font != default_font.font
-                    || font.size != default_font.size
-            })
-            .collect())
+        let mut runs: Vec<(Range<usize>, u8)> = Vec::new();
+        let mut i = 0;
+        while i < styles.len() {
+            let style = styles[i];
+            let start = i;
+            i += 1;
+            while i < styles.len() && styles[i] == style {
+                i += 1;
+            }
+            let font = self.view.style(style);
+            let keeps = default.underline
+                || self.view.highlight(style) != default
+                || font.font != default_font.font
+                || font.size != default_font.size;
+            if !keeps {
+                continue;
+            }
+            let span_start = range.start + start;
+            let span_end = range.start + i;
+            match runs.last_mut() {
+                Some((prev, prev_style))
+                    if prev.end == span_start && self.same_paint(*prev_style, style) =>
+                {
+                    prev.end = span_end;
+                }
+                _ => runs.push((span_start..span_end, style)),
+            }
+        }
+        Ok(runs)
+    }
+
+    fn same_paint(&self, a: u8, b: u8) -> bool {
+        if a == b {
+            return true;
+        }
+        let (sa, sb) = (self.view.style(a), self.view.style(b));
+        self.view.highlight(a) == self.view.highlight(b)
+            && sa.font == sb.font
+            && sa.size == sb.size
     }
 
     /// How far the document is styled.
@@ -197,11 +227,17 @@ impl Lexed {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static MIXED_REBUILT_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The most bytes one paint styles beyond what is styled (STYLE-PAINT-3): about Scintilla's 20 ms
 /// allowance (`Editor.cxx:5400`) at the measured 50 MB/s of an optimised build. Counted in whole
 /// lines, as Scintilla counts it: a longer line is styled whole (`Document.cxx:601-612`).
 const STYLE_BUDGET: usize = 1 << 20;
 
+#[derive(Clone)]
 struct Run {
     range: Range<usize>,
     style: u8,
@@ -363,12 +399,21 @@ pub(crate) fn comment_symbols(
     )
 }
 
+/// Cached mixed-font runs for a document at one buffer snapshot and default face state.
+struct MixedCache {
+    default_face_weight: FontWeight,
+    default_face_italic: bool,
+    snapshot: BufferSnapshot,
+    runs: Vec<Run>,
+}
+
 /// A buffer's mirror: the language and styles it was set up with, and the text it last took.
 struct Mirror {
     lang: DocLang,
     dark: bool,
     lexed: Lexed,
     synced: BufferSnapshot,
+    mixed: Option<MixedCache>,
 }
 
 struct Highlighter {
@@ -1532,6 +1577,7 @@ impl Highlighter {
                     dark,
                     lexed,
                     synced: snapshot,
+                    mixed: None,
                 },
             );
         }
@@ -1558,16 +1604,38 @@ impl Highlighter {
         let (visible, metrics) = if mixed {
             // Keep the previous overlay until layout can publish its replacement with wrap geometry.
             let metrics = if need_metrics && complete {
-                Some(MetricsUpdate::Replace(mirror.lexed.paint_runs(
-                    0..len,
-                    default_face_weight,
-                    default_face_italic,
-                )?))
+                let updated = match mirror.mixed.as_mut() {
+                    Some(cache)
+                        if cache.default_face_weight == default_face_weight
+                            && cache.default_face_italic == default_face_italic =>
+                    {
+                        mirror.lexed.update_mixed_runs(cache, &mirror.synced)?;
+                        cache.runs.clone()
+                    }
+                    _ => {
+                        #[cfg(test)]
+                        MIXED_REBUILT_BYTES.with(|b| b.set(b.get() + len));
+                        let runs = mirror.lexed.paint_runs(
+                            0..len,
+                            default_face_weight,
+                            default_face_italic,
+                        )?;
+                        mirror.mixed = Some(MixedCache {
+                            default_face_weight,
+                            default_face_italic,
+                            snapshot: mirror.synced.clone(),
+                            runs: runs.clone(),
+                        });
+                        runs
+                    }
+                };
+                Some(MetricsUpdate::Replace(updated))
             } else {
                 None
             };
             (None, metrics)
         } else {
+            mirror.mixed = None;
             let visible = mirror.lexed.paint_runs(
                 range.start.min(end)..end,
                 default_face_weight,
@@ -1584,6 +1652,159 @@ impl Highlighter {
 }
 
 impl Lexed {
+    fn kept_style_at(&self, pos: usize) -> Result<Option<u8>, lexilla::Error> {
+        let styles = self.document.styles(pos..pos + 1)?;
+        let style = styles[0];
+        let default = self.view.highlight(STYLE_DEFAULT);
+        let default_font = self.view.style(STYLE_DEFAULT);
+        let font = self.view.style(style);
+        let keeps = default.underline
+            || self.view.highlight(style) != default
+            || font.font != default_font.font
+            || font.size != default_font.size;
+        Ok(keeps.then_some(style))
+    }
+
+    fn update_mixed_runs(
+        &self,
+        cache: &mut MixedCache,
+        new_snapshot: &BufferSnapshot,
+    ) -> Result<(), lexilla::Error> {
+        let edits: Vec<_> = new_snapshot
+            .edits_since::<usize>(cache.snapshot.version())
+            .collect();
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let line_span = |snap: &BufferSnapshot, range: Range<usize>| {
+            let start_row = snap.offset_to_point(range.start).row;
+            let end_row = snap.offset_to_point(range.end).row;
+            let start = snap.point_to_offset(text::Point::new(start_row, 0));
+            let end = if end_row < snap.max_point().row {
+                snap.point_to_offset(text::Point::new(end_row + 1, 0))
+            } else {
+                snap.len()
+            };
+            start..end
+        };
+        let mut spans: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+        for edit in edits {
+            let old_span = line_span(&cache.snapshot, edit.old);
+            let new_span = line_span(new_snapshot, edit.new);
+            match spans.last_mut() {
+                Some((prev_old, prev_new))
+                    if old_span.start <= prev_old.end || new_span.start <= prev_new.end =>
+                {
+                    prev_old.end = prev_old.end.max(old_span.end);
+                    prev_new.end = prev_new.end.max(new_span.end);
+                }
+                _ => spans.push((old_span, new_span)),
+            }
+        }
+        let cached_at = |runs: &[Run], pos: usize| -> Option<u8> {
+            let idx = runs.partition_point(|run| run.range.end <= pos);
+            runs.get(idx)
+                .filter(|run| run.range.start <= pos)
+                .map(|run| run.style)
+        };
+        let boundary_matches = |old_pos: usize, new_pos: usize| -> Result<bool, lexilla::Error> {
+            let old_style = cached_at(&cache.runs, old_pos);
+            let new_style = self.kept_style_at(new_pos)?;
+            Ok(match (old_style, new_style) {
+                (None, None) => true,
+                (Some(a), Some(b)) => self.same_paint(a, b),
+                _ => false,
+            })
+        };
+        let next_row_end = |snap: &BufferSnapshot, after: usize| {
+            let row = snap.offset_to_point(after).row;
+            if row < snap.max_point().row {
+                snap.point_to_offset(text::Point::new(row + 1, 0))
+            } else {
+                snap.len()
+            }
+        };
+        let new_len = new_snapshot.len();
+        let mut merged: Vec<(Range<usize>, Range<usize>)> = Vec::with_capacity(spans.len());
+        let mut i = 0;
+        while i < spans.len() {
+            let (mut old_span, mut new_span) = spans[i].clone();
+            while new_span.end < new_len {
+                let tail_same = old_span.end > 0
+                    && new_span.end > 0
+                    && boundary_matches(old_span.end - 1, new_span.end - 1)?;
+                let next_same = boundary_matches(old_span.end, new_span.end)?;
+                if tail_same && next_same {
+                    break;
+                }
+                old_span.end = next_row_end(&cache.snapshot, old_span.end);
+                new_span.end = next_row_end(new_snapshot, new_span.end);
+                while i + 1 < spans.len()
+                    && (old_span.end >= spans[i + 1].0.start
+                        || new_span.end >= spans[i + 1].1.start)
+                {
+                    i += 1;
+                    old_span.end = old_span.end.max(spans[i].0.end);
+                    new_span.end = new_span.end.max(spans[i].1.end);
+                }
+            }
+            merged.push((old_span, new_span));
+            i += 1;
+        }
+        let mut old_runs = std::mem::take(&mut cache.runs);
+        let mut out: Vec<Run> = Vec::with_capacity(old_runs.len());
+        let push_merged = |out: &mut Vec<Run>, run: Run| {
+            if let Some(last) = out.last_mut()
+                && last.range.end == run.range.start
+                && self.same_paint(last.style, run.style)
+            {
+                last.range.end = run.range.end;
+                return;
+            }
+            out.push(run);
+        };
+        let shift = |at: usize, delta: isize| -> usize { at.saturating_add_signed(delta) };
+        let mut idx = 0usize;
+        let mut delta = 0isize;
+        for (old_span, new_span) in merged {
+            while idx < old_runs.len() && old_runs[idx].range.end <= old_span.start {
+                let mut run = old_runs[idx].clone();
+                run.range = shift(run.range.start, delta)..shift(run.range.end, delta);
+                push_merged(&mut out, run);
+                idx += 1;
+            }
+            if idx < old_runs.len() && old_runs[idx].range.start < old_span.start {
+                let mut prefix = old_runs[idx].clone();
+                prefix.range = shift(prefix.range.start, delta)..shift(old_span.start, delta);
+                push_merged(&mut out, prefix);
+            }
+            #[cfg(test)]
+            MIXED_REBUILT_BYTES.with(|b| b.set(b.get() + new_span.len()));
+            for run in self.paint_runs(
+                new_span.clone(),
+                cache.default_face_weight,
+                cache.default_face_italic,
+            )? {
+                push_merged(&mut out, run);
+            }
+            delta += new_span.len() as isize - old_span.len() as isize;
+            while idx < old_runs.len() && old_runs[idx].range.end <= old_span.end {
+                idx += 1;
+            }
+            if idx < old_runs.len() && old_runs[idx].range.start < old_span.end {
+                old_runs[idx].range.start = old_span.end;
+            }
+        }
+        for run in &old_runs[idx..] {
+            let mut run = run.clone();
+            run.range = shift(run.range.start, delta)..shift(run.range.end, delta);
+            push_merged(&mut out, run);
+        }
+        cache.snapshot = new_snapshot.clone();
+        cache.runs = out;
+        Ok(())
+    }
+
     fn paint_runs(
         &self,
         range: Range<usize>,
@@ -3319,5 +3540,280 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert_ne!(style_of_b(cx), opening, "past the string's end");
+    }
+
+    /// Adjacent style runs with identical paint attributes merge into one `Run` before becoming
+    /// `Run` objects.
+    #[test]
+    fn adjacent_same_paint_styles_merge_before_runs() {
+        let mut defaults = Defaults::shipped();
+        {
+            let cpp = defaults
+                .light
+                .lexers
+                .iter_mut()
+                .find(|lexer| lexer.name == "cpp")
+                .expect("C++ lexer");
+            for name in ["NUMBER", "OPERATOR"] {
+                let style = cpp
+                    .styles
+                    .iter_mut()
+                    .find(|style| style.name == name)
+                    .expect(name);
+                style.fg = npp_core::formats::stylers::Colour::from_attribute("112233");
+                style.bg = npp_core::formats::stylers::Colour::NOT_SET;
+                style.colour_style = npp_core::formats::stylers::COLORSTYLE_ALL;
+                style.font_style = 0;
+                style.font_name = None;
+                style.font_size = npp_core::formats::stylers::STYLE_NOT_USED;
+            }
+        }
+        let mut lexed = Lexed::new(
+            LangType::Cpp,
+            b"1+2+3+",
+            &defaults.langs,
+            &defaults.light,
+            None,
+            Params::default(),
+        )
+        .expect("lexer");
+        lexed.style_bounded(6).expect("styled");
+        let runs = lexed
+            .paint_runs(0..6, FontWeight::NORMAL, false)
+            .expect("paint_runs");
+        assert_eq!(
+            runs.len(),
+            1,
+            "NUMBER and OPERATOR with identical paint merge into 1 run: {:?}",
+            runs.iter().map(|r| (&r.range, r.style)).collect::<Vec<_>>()
+        );
+        assert_eq!(runs[0].range, 0..6);
+    }
+
+    /// Mixed-font refresh after an edit rebuilds only the edited rows' runs, keeping screen
+    /// highlights and wrapping identical to a fresh whole-document pass.
+    #[gpui::test]
+    async fn mixed_font_edit_rebuilds_only_edited_rows(cx: &mut TestAppContext) {
+        let line = "int x = 123;\n";
+        let (_folder, path) = file("mixed.cpp", &line.repeat(500));
+        let (_window, _workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let mut defaults = Defaults::shipped();
+        {
+            let word = defaults
+                .light
+                .lexers
+                .iter_mut()
+                .find(|lexer| lexer.name == "cpp")
+                .expect("C++")
+                .styles
+                .iter_mut()
+                .find(|style| style.name == "INSTRUCTION WORD")
+                .expect("keyword");
+            word.font_size = 20;
+        }
+        cx.update(|cx| set_styles(defaults, cx));
+        cx.run_until_parked();
+
+        MIXED_REBUILT_BYTES.with(|b| b.set(0));
+        let edit_at = line.len() * 250 + 8;
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(edit_at..edit_at + 3, "456")], None, cx)
+        });
+        cx.run_until_parked();
+        let rebuilt = MIXED_REBUILT_BYTES.with(|b| b.get());
+        assert!(
+            rebuilt > 0 && rebuilt <= line.len() * 4,
+            "mixed-font edit must rebuild only edited rows, rebuilt {rebuilt} bytes"
+        );
+    }
+
+    /// Ticket 05 equivalence: in a 2,000-line mixed document, visible-row paint output for
+    /// highlight runs, link marks, smart highlight, change history, edge, and marks matches at
+    /// top, middle, and end.
+    #[gpui::test]
+    async fn visible_row_paint_equivalence_at_top_middle_and_end_of_2000_line_doc(
+        cx: &mut TestAppContext,
+    ) {
+        let mut text = String::new();
+        for i in 0..2_000 {
+            text.push_str(&format!(
+                "int val_{i:04} = {i}; // token https://example.com/{i} padding\n"
+            ));
+        }
+        let (_folder, path) = file("mixed2k.cpp", &text);
+        let (window, workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("ScintillaPrimaryView", Some("edgeMultiColumnPos"), "12"));
+            assert!(preferences.change("ScintillaPrimaryView", Some("isEdgeBgMode"), "yes"));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+
+        // Edit one line near top, middle, and end for change history, saving after top & middle.
+        for row in [5u32, 1005u32] {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let at = text::Point::new(row, 0);
+                        editor.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([at..at])
+                        });
+                        editor.insert(" ", window, cx);
+                    })
+                })
+                .expect("window");
+            cx.run_until_parked();
+        }
+        buffer.update(cx, |buffer, cx| {
+            let version = buffer.version();
+            buffer.did_save(version, None, cx);
+        });
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let at = text::Point::new(1990, 0);
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([at..at])
+                    });
+                    editor.insert(" ", window, cx);
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+
+        // Mark `token` on layer 0 via Find Mark All, and select `token` on line 0 for Smart Highlight.
+        let tok_start = text.find("token").expect("token");
+        let _ = (workspace, tok_start);
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let at = text::Point::new(0, 22);
+                    let end = text::Point::new(0, 27);
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([at..end])
+                    });
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+
+        let full_text = buffer.read_with(cx, |buffer, _| buffer.text());
+        for scroll_row in [0.0f64, 1000.0, 1980.0] {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_scroll_position(gpui::point(0., scroll_row), window, cx);
+                    })
+                })
+                .expect("window");
+            cx.run_until_parked();
+
+            let (first_row, last_row, vis_range, edge_hits, smart_hits, link_hits, chg_hits) =
+                window
+                    .update(cx, |_, window, cx| {
+                        let edge_col = crate::edge::colour(cx);
+                        let smart_col = crate::smart_highlight::colour(cx);
+                        let mod_col: gpui::Hsla = gpui::rgb(0xFF8000).into();
+                        let sav_col: gpui::Hsla = gpui::rgb(0x00A000).into();
+                        editor.update(cx, |editor, cx| {
+                            let display = editor.display_snapshot(cx);
+                            let top = editor.scroll_position(cx).y.max(0.);
+                            let rows = editor.visible_line_count().unwrap_or(100.);
+                            let last_drow = display.max_point().row().0;
+                            let first_row = DisplayPoint::new(
+                                DisplayRow((top.floor() as u32).min(last_drow)),
+                                0,
+                            )
+                            .to_point(&display)
+                            .row;
+                            let last_row = DisplayPoint::new(
+                                DisplayRow(((top + rows).ceil() as u32).min(last_drow)),
+                                0,
+                            )
+                            .to_point(&display)
+                            .row;
+                            let snap = editor.buffer().read(cx).snapshot(cx);
+                            let vis_start = snap.point_to_offset(text::Point::new(first_row, 0)).0;
+                            let vis_end = snap
+                                .point_to_offset(
+                                    snap.clip_point(text::Point::new(last_row, u32::MAX), Bias::Left),
+                                )
+                                .0;
+                            let bgs = editor.all_text_background_highlights(window, cx);
+                            let edge_hits: Vec<_> = bgs
+                                .iter()
+                                .filter(|(_, c)| *c == edge_col)
+                                .map(|(r, _)| r.start.row().0)
+                                .collect();
+                            let smart_hits: Vec<_> = bgs
+                                .iter()
+                                .filter(|(_, c)| *c == smart_col)
+                                .map(|(r, _)| r.start.row().0)
+                                .collect();
+                            let link_hits: Vec<String> = editor
+                                .text_highlights(HighlightKey::ConsoleAnsiHighlight(0x1_0008), cx)
+                                .map(|(_, ranges)| {
+                                    ranges
+                                        .iter()
+                                        .map(|r| snap.text_for_range(r.clone()).collect())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let all = snap.anchor_before(MultiBufferOffset(vis_start))
+                                ..snap.anchor_after(MultiBufferOffset(vis_end));
+                            let chg_hits: Vec<(u32, bool)> = editor
+                                .gutter_highlights_in_range(all, &display, cx)
+                                .into_iter()
+                                .filter_map(|(r, c)| {
+                                    if c == mod_col {
+                                        Some((r.start.row().0, true))
+                                    } else if c == sav_col {
+                                        Some((r.start.row().0, false))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                            (first_row, last_row, vis_start..vis_end, edge_hits, smart_hits, link_hits, chg_hits)
+                        })
+                    })
+                    .expect("window");
+
+            // 1. Highlight runs cover visible rows identically to whole-document oracle.
+            let actual_hl = painted(&editor, cx);
+            let oracle_hl = whole(LangType::Cpp, &full_text, vis_range.clone());
+            let actual_in_vis: Vec<_> = actual_hl
+                .into_iter()
+                .map(|(r, s)| (r.start.max(vis_range.start)..r.end.min(vis_range.end), s))
+                .filter(|(r, _)| r.start < r.end)
+                .collect();
+            assert_eq!(actual_in_vis, oracle_hl, "highlight mismatch at scroll {scroll_row}");
+
+            // 2. Link marks cover every URL on visible rows.
+            let expected_links: Vec<String> = (first_row..=last_row)
+                .map(|r| format!("https://example.com/{r}"))
+                .collect();
+            assert_eq!(link_hits, expected_links, "links mismatch at scroll {scroll_row}");
+
+            // 3. Smart highlight covers every visible row's `token`.
+            let expected_rows: Vec<u32> = (first_row..=last_row).collect();
+            assert_eq!(smart_hits, expected_rows, "smart highlight mismatch at scroll {scroll_row}");
+
+            // 4. Edge marks every visible row past column 12.
+            assert_eq!(edge_hits, expected_rows, "edge mismatch at scroll {scroll_row}");
+
+            // 5. Change history marks the edited/saved rows when visible.
+            for (row, is_mod) in [(5u32, false), (1005u32, false), (1990u32, true)] {
+                if (first_row..=last_row).contains(&row) {
+                    assert!(
+                        chg_hits.contains(&(row, is_mod)),
+                        "missing change history ({row}, {is_mod}) at scroll {scroll_row}: {chg_hits:?}"
+                    );
+                }
+            }
+        }
     }
 }

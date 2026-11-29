@@ -161,3 +161,44 @@ async fn a_large_document_lights_no_occurrence(cx: &mut TestAppContext) {
     choose(window, &editor, 8..11, cx);
     assert_eq!(smart(window, &editor, cx).len(), 2, "allowed: both lit");
 }
+
+/// `SmartHighlighter.cpp:21, 36-39`: on a 200,000-line document, smart highlight searches and
+/// anchors at most the visible lines (<= 400) and refreshes when scrolling.
+#[gpui::test]
+async fn a_200k_line_document_anchors_only_visible_matches_and_updates_on_scroll(
+    cx: &mut TestAppContext,
+) {
+    let text = "foo bar\n".repeat(200_000);
+    let (window, _, editor, _folder) = open(text.as_bytes(), cx).await;
+    choose(window, &editor, 0..3, cx);
+    let top_matches = smart(window, &editor, cx);
+    assert!(
+        !top_matches.is_empty() && top_matches.len() <= 400,
+        "only visible matches anchored at top, got {}",
+        top_matches.len()
+    );
+    assert!(top_matches.iter().all(|r| r.start.0 < 400));
+
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_scroll_position(gpui::point(0., 100_000.), window, cx);
+            });
+        })
+        .expect("window");
+    cx.run_until_parked();
+    let mid_matches = smart(window, &editor, cx);
+    assert!(
+        !mid_matches.is_empty() && mid_matches.len() <= 400,
+        "only visible matches anchored at middle, got {}",
+        mid_matches.len()
+    );
+    assert!(
+        mid_matches.iter().any(|r| r.start.0 >= 100_000),
+        "scroll refreshes smart highlights for the new viewport: {mid_matches:?}"
+    );
+    assert!(
+        mid_matches.iter().all(|r| r.start.0 >= 99_600),
+        "old top matches are cleared on scroll"
+    );
+}

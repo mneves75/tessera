@@ -3,13 +3,33 @@
 //! (`EDGE_BACKGROUND`, `NppBigSwitch.cpp:3919-3926`), by `npp_core::view_style::edge_start`.
 //! The line mode is Zed's wrap guides (`preferences::zed_settings`).
 
-use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
-use gpui::{App, Context, Entity, Hsla};
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+
+use editor::{DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow};
+use gpui::{App, Context, Entity, EntityId, Global, Hsla};
 use npp_core::search::marks::LAYERS;
-use text::Point;
+use text::{Bias, BufferSnapshot, Point};
 use workspace::MultiWorkspace;
 
 use crate::preferences::Preferences;
+
+/// Rows painted when the editor has not been laid out yet.
+const UNLAID_ROWS: f64 = 100.;
+
+#[derive(Default)]
+struct PaintedEdges(HashMap<EntityId, PaintedEdge>);
+
+impl Global for PaintedEdges {}
+
+struct PaintedEdge {
+    buffer: EntityId,
+    snapshot: BufferSnapshot,
+    rows: RangeInclusive<u32>,
+    column: usize,
+    tab: usize,
+    colour: Hsla,
+}
 
 /// The background layer the edge paints: after the marks', the incremental bar's and smart
 /// highlighting's (`smart_highlight::KEY`).
@@ -29,9 +49,19 @@ pub(crate) fn init(cx: &mut App) {
             return;
         }
         cx.subscribe_self(|_, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::BufferEdited) {
+            if matches!(
+                event,
+                EditorEvent::BufferEdited | EditorEvent::ScrollPositionChanged { .. }
+            ) {
                 let editor = cx.entity();
                 cx.defer(move |cx| paint(&editor, cx));
+            }
+        })
+        .detach();
+        let editor_id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<PaintedEdges>() {
+                cx.global_mut::<PaintedEdges>().0.remove(&editor_id);
             }
         })
         .detach();
@@ -70,23 +100,77 @@ fn paint(editor: &Entity<Editor>, cx: &mut App) {
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
+    let editor_id = editor.entity_id();
     let Some(column) = column(cx) else {
+        if cx.has_global::<PaintedEdges>() {
+            cx.global_mut::<PaintedEdges>().0.remove(&editor_id);
+        }
         editor.update(cx, |editor, cx| editor.clear_background_highlights(KEY, cx));
         return;
     };
+    let visible = editor.update(cx, |editor, cx| {
+        let top = editor.scroll_position(cx).y.max(0.);
+        let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
+        let display = editor.display_snapshot(cx);
+        let last_drow = display.max_point().row().0;
+        let row_of = |display_row: f64| {
+            let display_row = (display_row as u32).min(last_drow);
+            DisplayPoint::new(DisplayRow(display_row), 0)
+                .to_point(&display)
+                .row
+        };
+        let first = row_of(top.floor());
+        let last = row_of((top + rows).ceil()).max(first);
+        first..=last
+    });
     let snapshot = buffer.read(cx).snapshot();
     let tab = snapshot.settings_at(0, cx).tab_size.get() as usize;
+    let colour = colour(cx);
+    let unchanged = cx
+        .try_global::<PaintedEdges>()
+        .and_then(|painted| painted.0.get(&editor_id))
+        .is_some_and(|last| {
+            last.buffer == buffer.entity_id()
+                && last.snapshot.version() == snapshot.version()
+                && last.rows == visible
+                && last.column == column
+                && last.tab == tab
+                && last.colour == colour
+        });
+    if unchanged {
+        return;
+    }
+    let tab_width = tab.max(1);
+    let max_probe_bytes = column.saturating_mul(4).saturating_add(4);
     let mut ranges = Vec::new();
-    for row in 0..=snapshot.max_point().row {
-        let start = Point::new(row, 0);
-        let end = Point::new(row, snapshot.line_len(row));
-        let line: String = snapshot.text_for_range(start..end).collect();
+    for row in *visible.start()..=*visible.end() {
+        let line_len = snapshot.line_len(row) as usize;
+        if line_len.saturating_mul(tab_width) <= column && column > 0 {
+            continue;
+        }
+        let start = snapshot.point_to_offset(Point::new(row, 0));
+        let line_end = start + line_len;
+        let probe_end = if line_len > max_probe_bytes {
+            snapshot.clip_offset(start + max_probe_bytes, Bias::Right)
+        } else {
+            line_end
+        };
+        let line: String = snapshot.text_for_range(start..probe_end).collect();
         if let Some(at) = npp_core::view_style::edge_start(&line, column, tab) {
-            let start = snapshot.point_to_offset(start);
-            ranges.push(start + at..start + line.len());
+            ranges.push(start + at..line_end);
         }
     }
-    let colour = colour(cx);
+    cx.default_global::<PaintedEdges>().0.insert(
+        editor_id,
+        PaintedEdge {
+            buffer: buffer.entity_id(),
+            snapshot: snapshot.text.clone(),
+            rows: visible,
+            column,
+            tab,
+            colour,
+        },
+    );
     editor.update(cx, |editor, cx| {
         if ranges.is_empty() {
             editor.clear_background_highlights(KEY, cx);
@@ -150,5 +234,63 @@ mod tests {
         assert!(painted(cx).is_empty(), "two columns are lines");
         set("4", "no", cx);
         assert!(painted(cx).is_empty());
+    }
+
+    /// Scintilla `EditView.cxx:911`: background edge marks only the visible rows and recomputes
+    /// on scroll.
+    #[gpui::test]
+    async fn background_mode_marks_only_visible_rows_and_recomputes_on_scroll(
+        cx: &mut TestAppContext,
+    ) {
+        let text = "abcdef\n".repeat(500);
+        let (window, _, editor, _folder) = open(text.as_bytes(), cx).await;
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("ScintillaPrimaryView", Some("edgeMultiColumnPos"), "4"));
+            assert!(preferences.change("ScintillaPrimaryView", Some("isEdgeBgMode"), "yes"));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+        let rows = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    let colour = super::colour(cx);
+                    editor.update(cx, |editor, cx| {
+                        editor
+                            .all_text_background_highlights(window, cx)
+                            .into_iter()
+                            .filter(|(_, painted)| *painted == colour)
+                            .map(|(range, _)| range.start.row().0)
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .expect("window")
+        };
+        let top = rows(cx);
+        assert!(
+            !top.is_empty() && top.len() <= 150,
+            "only visible rows marked at top, got {}",
+            top.len()
+        );
+        assert!(top.iter().all(|&row| row < 150));
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., 450.), window, cx);
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let bottom = rows(cx);
+        assert!(
+            bottom.iter().any(|&row| row >= 450),
+            "scrolling recomputes visible edge rows: {bottom:?}"
+        );
+        assert!(
+            bottom.len() <= 150 && bottom.iter().all(|&row| row >= 400),
+            "only visible rows near 450 are marked, got {}",
+            bottom.len()
+        );
     }
 }

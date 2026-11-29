@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use editor::{CompletionContext, CompletionProvider, Editor, MultiBufferOffset};
@@ -15,6 +16,12 @@ use npp_core::path_completion::{
 };
 use project::{Completion, CompletionResponse, CompletionSource};
 use workspace::Workspace;
+
+/// At most 4,096 directory entries inspected per Path Completion listing.
+const MAX_READ_ENTRIES: usize = 4_096;
+
+/// Maximum time spent resolving and listing the folder off the UI thread.
+const LISTING_LIMIT: Duration = Duration::from_millis(250);
 
 /// The `IDM_*` names this module performs that act only on the editor and its open documents
 /// (ADR 0021; `tessera-cli run` performs them).
@@ -30,10 +37,10 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
-    if let Some(editor) = workspace.active_item_as::<Editor>(cx) {
-        editor.update(cx, |editor, cx| show(editor, window, cx));
+    match workspace.active_item_as::<Editor>(cx) {
+        Some(editor) => editor.update(cx, |editor, cx| show(editor, window, cx)),
+        None => super::done(),
     }
-    super::done()
 }
 
 /// `path` on disk: a leading `~` is the home folder (macOS adaptation, EDIT-PATHC-1).
@@ -57,28 +64,70 @@ fn kind(path: &str) -> Option<Kind> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LISTING_DELAY_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TEST_DIR_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `folder`'s entries, each with whether it is a folder; `None` when it cannot be read, where
-/// `FindFirstFile` fails and Notepad++ shows nothing (`AutoCompletion.cpp:666-667`).
-fn listing(folder: &str) -> Option<Vec<(String, bool)>> {
+/// `FindFirstFile` fails and Notepad++ shows nothing (`AutoCompletion.cpp:666-667`), or when
+/// `deadline` expires. Inspects at most [`MAX_READ_ENTRIES`] entries.
+fn listing(folder: &str, deadline: Instant) -> Option<Vec<(String, bool)>> {
+    #[cfg(test)]
+    {
+        let delay = TEST_LISTING_DELAY_MS.with(|d| d.get());
+        if delay > 0 {
+            let sleep_for = Duration::from_millis(delay);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(sleep_for.min(remaining));
+            if Instant::now() >= deadline {
+                return None;
+            }
+        }
+    }
     let read = std::fs::read_dir(on_disk(&listing_prefix(folder))).ok()?;
-    Some(
-        read.filter_map(|entry| {
-            let entry = entry.ok()?;
-            let folder = std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
-            Some((entry.file_name().to_string_lossy().into_owned(), folder))
-        })
-        .take(npp_core::path_completion::MAX_ENTRIES)
-        .collect(),
-    )
+    let mut out = Vec::new();
+    for entry in read.take(MAX_READ_ENTRIES) {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        #[cfg(test)]
+        TEST_DIR_ENTRIES_READ.with(|c| c.set(c.get() + 1));
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let folder = std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
+        out.push((entry.file_name().to_string_lossy().into_owned(), folder));
+        if out.len() >= npp_core::path_completion::MAX_ENTRIES {
+            break;
+        }
+    }
+    Some(out)
+}
+
+/// Resolves `raw`'s directory listing off the UI thread within [`LISTING_LIMIT`].
+fn resolve_listing(raw: &str) -> Option<(String, Vec<String>, usize)> {
+    let deadline = Instant::now() + LISTING_LIMIT;
+    let folder = folder_to_list(raw, kind)?;
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let names = listing(folder, deadline)?;
+    let prefix = listing_prefix(folder);
+    let lines = entries(folder, names);
+    let chosen = selected(&lines, raw)?;
+    Some((prefix, lines, chosen))
 }
 
 /// Opens the menu of the paths that complete the one before the caret, on the first entry that
 /// starts with the typed path; nothing when there is none, it names a file, its folder cannot be
 /// listed, or no entry starts with it. Choosing an entry replaces the typed path, as
-/// `showAutoCompletion(rawPath.length(), …)` does (674).
-fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+/// `showAutoCompletion(rawPath.length(), …)` does (674). The listing runs off the UI thread with
+/// at most 4,096 entries read and a 250 ms limit.
+fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> super::Done {
     let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
-        return;
+        return super::done();
     };
     let snapshot = editor.display_snapshot(cx);
     let caret = editor
@@ -86,69 +135,93 @@ fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         .newest::<MultiBufferOffset>(&snapshot)
         .head()
         .0;
+    let buffer_id = buffer.entity_id();
+    let version = buffer.read(cx).version();
     let snapshot = buffer.read(cx).snapshot();
     let start = caret.saturating_sub(npp_core::path_completion::LOOKBEHIND + 3);
     let start = snapshot.clip_offset(start, text::Bias::Right);
     let before: String = snapshot.text_for_range(start..caret).collect();
     let Some(raw) = raw_path(lookbehind(&before, before.len())) else {
-        return;
-    };
-    let Some(folder) = folder_to_list(raw, kind) else {
-        return;
-    };
-    let Some(names) = listing(folder) else {
-        return;
-    };
-    let prefix = listing_prefix(folder);
-    let lines = entries(folder, names);
-    let Some(chosen) = selected(&lines, raw) else {
-        return;
+        return super::done();
     };
     let raw_start = snapshot.anchor_before(caret - raw.len());
     let end = snapshot.anchor_after(caret);
-    let completions = lines
-        .into_iter()
-        .map(|line| Completion {
-            replace_range: raw_start..end,
-            label: CodeLabel {
-                filter_range: prefix.len()..line.len(),
-                text: line.clone(),
-                runs: Vec::new(),
-            },
-            new_text: line,
-            documentation: None,
-            source: CompletionSource::Custom,
-            icon_path: None,
-            icon_color: None,
-            match_start: None,
-            snippet_deduplication_key: None,
-            insert_text_mode: None,
-            confirm: None,
-            group: None,
+    let raw = raw.to_owned();
+    let lookup = cx
+        .background_executor()
+        .spawn(async move { resolve_listing(&raw) });
+    let limit = cx.background_executor().timer(LISTING_LIMIT);
+    cx.spawn_in(window, async move |editor, cx| {
+        let found = smol::future::or(lookup, async {
+            limit.await;
+            None
         })
-        .collect();
-    let fallback = editor
-        .project()
-        .map(|project| Rc::new(project.clone()) as Rc<dyn CompletionProvider>);
-    editor.set_completion_provider(Some(Rc::new(PathCompletions {
-        pending: RefCell::new(Some(completions)),
-        fallback,
-    })));
-    editor.show_completions(&editor::actions::ShowCompletions, window, cx);
-    // Zed builds the menu on its first item; once it shows, move to the chosen one.
-    let watch: Rc<RefCell<Option<gpui::Subscription>>> = Rc::default();
-    let slot = watch.clone();
-    let this = cx.entity();
-    *watch.borrow_mut() = Some(cx.observe_in(&this, window, move |editor, _, window, cx| {
-        if !editor.has_visible_completions_menu() {
-            return;
-        }
-        if slot.borrow_mut().take().is_some() {
-            for _ in 0..chosen {
-                editor.context_menu_next(&editor::actions::ContextMenuNext, window, cx);
+        .await;
+        let Some((prefix, lines, chosen)) = found else {
+            return Ok(());
+        };
+        let _ = editor.update_in(cx, |editor, window, cx| {
+            let Some(current) = editor.buffer().read(cx).as_singleton() else {
+                return;
+            };
+            if current.entity_id() != buffer_id || current.read(cx).version() != version {
+                return;
             }
-        }
-    }));
+            let display = editor.display_snapshot(cx);
+            let now_caret = editor
+                .selections
+                .newest::<MultiBufferOffset>(&display)
+                .head()
+                .0;
+            if now_caret != caret {
+                return;
+            }
+            let completions = lines
+                .into_iter()
+                .map(|line| Completion {
+                    replace_range: raw_start..end,
+                    label: CodeLabel {
+                        filter_range: prefix.len()..line.len(),
+                        text: line.clone(),
+                        runs: Vec::new(),
+                    },
+                    new_text: line,
+                    documentation: None,
+                    source: CompletionSource::Custom,
+                    icon_path: None,
+                    icon_color: None,
+                    match_start: None,
+                    snippet_deduplication_key: None,
+                    insert_text_mode: None,
+                    confirm: None,
+                    group: None,
+                })
+                .collect();
+            let fallback = editor
+                .project()
+                .map(|project| Rc::new(project.clone()) as Rc<dyn CompletionProvider>);
+            editor.set_completion_provider(Some(Rc::new(PathCompletions {
+                pending: RefCell::new(Some(completions)),
+                fallback,
+            })));
+            editor.show_completions(&editor::actions::ShowCompletions, window, cx);
+            // Zed builds the menu on its first item; once it shows, move to the chosen one.
+            let watch: Rc<RefCell<Option<gpui::Subscription>>> = Rc::default();
+            let slot = watch.clone();
+            let this = cx.entity();
+            *watch.borrow_mut() = Some(cx.observe_in(&this, window, move |editor, _, window, cx| {
+                if !editor.has_visible_completions_menu() {
+                    return;
+                }
+                if slot.borrow_mut().take().is_some() {
+                    for _ in 0..chosen {
+                        editor.context_menu_next(&editor::actions::ContextMenuNext, window, cx);
+                    }
+                }
+            }));
+        });
+        Ok(())
+    })
 }
 
 /// Zed's project provider with one path listing waiting: the next menu opened shows the listing,
@@ -394,5 +467,94 @@ mod tests {
             complete("open ~/", &workspace, &editor, cx).await,
             Some(format!("open {first}"))
         );
+    }
+
+    /// Path Completion of a FIFO path, a stalled directory (> 250 ms), or a >4,096-entry folder
+    /// returns to the run loop within 250 ms and caps the menu at <= 4,096 entries.
+    #[gpui::test]
+    async fn fifo_and_large_folder_do_not_block_ui_and_cap_entries(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let fifo = root.join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+
+        // 1. FIFO path returns to run loop promptly and does not block.
+        let typed = format!("open {}", fifo.display());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text(typed, window, cx);
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        });
+        let started = std::time::Instant::now();
+        workspace.update_in(cx, |workspace, window, cx| {
+            crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
+                .expect("performed")
+                .detach();
+        });
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(250),
+            "FIFO path blocked UI thread for {:?}",
+            started.elapsed()
+        );
+        cx.run_until_parked();
+        assert!(!editor.read_with(cx, |editor, _| editor.has_visible_completions_menu()));
+
+        // 2. Stalled listing (>250 ms) returns to run loop immediately without blocking UI.
+        std::fs::write(root.join("alpha.txt"), b"x").expect("write");
+        let dir_typed = format!("open {}/", root.display());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text(dir_typed, window, cx);
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        });
+        super::TEST_LISTING_DELAY_MS.with(|d| d.set(400));
+        let started = std::time::Instant::now();
+        workspace.update_in(cx, |workspace, window, cx| {
+            crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
+                .expect("performed")
+                .detach();
+        });
+        let ui_elapsed = started.elapsed();
+        super::TEST_LISTING_DELAY_MS.with(|d| d.set(0));
+        assert!(
+            ui_elapsed < std::time::Duration::from_millis(50),
+            "commands::run must return immediately without waiting for slow listing: {ui_elapsed:?}"
+        );
+        cx.run_until_parked();
+
+        // 3. Large folder (>4,096 entries) caps menu at <=4,096 and returns promptly.
+        let big = root.join("many");
+        std::fs::create_dir(&big).expect("mkdir");
+        for i in 0..5_000 {
+            std::fs::write(big.join(format!("f{i:05}")), b"").expect("seed");
+        }
+        let big_typed = format!("open {}/", big.display());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text(big_typed, window, cx);
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        });
+        super::TEST_DIR_ENTRIES_READ.with(|c| c.set(0));
+        let started = std::time::Instant::now();
+        workspace.update_in(cx, |workspace, window, cx| {
+            crate::commands::run("IDM_EDIT_AUTOCOMPLETE_PATH", workspace, window, cx)
+                .expect("performed")
+                .detach();
+        });
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        let read = super::TEST_DIR_ENTRIES_READ.with(|c| c.get());
+        assert!(read <= 4_096, "read_dir must stop at <= 4,096 entries, read {read}");
+        let count = editor.read_with(cx, |editor, _| {
+            editor
+                .current_completions()
+                .map_or(0, |completions| completions.len())
+        });
+        assert!(count > 0 && count <= 4_096, "menu count {count} out of range");
     }
 }
