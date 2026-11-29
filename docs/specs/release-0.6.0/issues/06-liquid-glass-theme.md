@@ -58,6 +58,12 @@ Branch `liquid-glass-verified` at `257d6ff` in the fork, pushed. It carries `liq
   `panel.overlay_background`, `panel.overlay_hover` and `search.active_match_background`. Zed reads them
   (`crates/settings_content/src/theme.rs:768,786,789` at v1.28.1).
 - `python3 -I scripts/build_themes.py --check`: up to date.
+- Colors: all 52 values in the `SYSTEM` table of `scripts/build_themes.py` were rechecked on
+  2026-11-28 against the swatch alt text in Apple's HIG Color JSON
+  (`https://developer.apple.com/tutorials/data/design/human-interface-guidelines/color.json`).
+  That is 12 unified colors (`colors-unified-*` and `colors-unified-accessible-*`), each in
+  light, dark, increased-contrast light and increased-contrast dark, plus systemGray
+  (`ios-default-systemgray*`, `ios-accessible-systemgray*`). There were 0 mismatches.
 - Zed 1.30.2 loaded `macOS Classic Light` and `macOS Classic Dark` in a throwaway
   `--user-data-dir` with only this theme installed. Each log had 0 ERROR or WARN lines.
 - `screenshots/light.png` and `screenshots/dark.png` were captured from those runs, and the README
