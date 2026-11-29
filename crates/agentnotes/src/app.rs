@@ -18,9 +18,19 @@ actions!(
         AbrirPasta,
         AbrirAjustes,
         VerVersoes,
+        AbrirPreVisualizacao,
+        AbrirSlides,
+        ExportarHtml,
+        ExportarPdf,
+        ExportarPng,
         AlternarBiblioteca,
         AlternarAgente,
         AlternarMapa,
+        OrdenarLinhas,
+        RemoverLinhasDuplicadas,
+        Maiusculas,
+        Minusculas,
+        AspasTipograficas,
         Sair
     ]
 );
@@ -53,6 +63,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     cx.set_global(gpui::WebLinksOnly);
     // Nothing in a vault runs, so there is nothing to trust: no prompt.
     cx.set_global(workspace::NoTrustPrompt);
+    tessera_features::text_tools::init_macros(cx);
     bind_keys(cx);
     agent_panel::panel::init(cx);
     cx.on_action(|_: &Sair, cx| cx.quit());
@@ -95,6 +106,9 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
         workspace.register_action(|workspace, _: &AlternarAgente, window, cx| {
             workspace.toggle_panel_focus::<crate::agent::AgentDock>(window, cx);
         });
+        tessera_features::outline::register(workspace, window, cx);
+        tessera_features::clipboard_history::register(workspace, window, cx);
+        tessera_features::find::register(workspace, window, cx);
         workspace.register_action(|workspace, _: &NovaNota, window, cx| {
             if let Some(library) = workspace.panel::<Library>(cx) {
                 library.update(cx, |library, cx| library.create_note(window, cx));
@@ -106,8 +120,196 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
         workspace.register_action(|workspace, _: &VerVersoes, window, cx| {
             crate::versions::VersionsView::open_for_active(workspace, window, cx);
         });
+        workspace.register_action(|workspace, _: &AbrirPreVisualizacao, window, cx| {
+            open_rich_preview(workspace, window, cx);
+        });
+        workspace.register_action(|workspace, _: &AbrirSlides, window, cx| {
+            crate::slides::SlidesView::open_for_active(workspace, window, cx);
+        });
+        workspace.register_action(|workspace, _: &ExportarHtml, window, cx| {
+            export_active_note(workspace, ExportKind::Html, window, cx);
+        });
+        workspace.register_action(|workspace, _: &ExportarPdf, window, cx| {
+            export_active_note(workspace, ExportKind::Pdf, window, cx);
+        });
+        workspace.register_action(|workspace, _: &ExportarPng, window, cx| {
+            export_active_note(workspace, ExportKind::Png, window, cx);
+        });
+        workspace.register_action(|workspace, _: &OrdenarLinhas, window, cx| {
+            run_text_tool(
+                workspace,
+                tessera_features::text_tools::TextTransform::SortAscending,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &RemoverLinhasDuplicadas, window, cx| {
+            run_text_tool(
+                workspace,
+                tessera_features::text_tools::TextTransform::RemoveDuplicateLines,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &Maiusculas, window, cx| {
+            run_text_tool(
+                workspace,
+                tessera_features::text_tools::TextTransform::Uppercase,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &Minusculas, window, cx| {
+            run_text_tool(
+                workspace,
+                tessera_features::text_tools::TextTransform::Lowercase,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &AspasTipograficas, window, cx| {
+            run_text_tool(
+                workspace,
+                tessera_features::text_tools::TextTransform::StraightToCurlyQuotes,
+                window,
+                cx,
+            );
+        });
     })
     .detach();
+}
+
+#[derive(Clone, Copy)]
+enum ExportKind {
+    Html,
+    Pdf,
+    Png,
+}
+
+fn open_rich_preview(
+    workspace: &mut Workspace,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(editor) = workspace.active_item_as::<editor::Editor>(cx) else {
+        show_notice(
+            workspace,
+            "Abra uma nota para pré-visualizar.".to_owned(),
+            cx,
+        );
+        return;
+    };
+    let vault = workspace
+        .panel::<Library>(cx)
+        .and_then(|lib| lib.read(cx).vault().map(Path::to_path_buf));
+    let note_path = editor
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .and_then(|b| b.read(cx).file().and_then(|f| f.as_local()))
+        .map(|f| f.abs_path(cx));
+    crate::preview::NotePreviewView::open_for_editor(
+        workspace, editor, vault, note_path, window, cx,
+    );
+}
+
+fn export_active_note(
+    workspace: &mut Workspace,
+    kind: ExportKind,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(editor) = workspace.active_item_as::<editor::Editor>(cx) else {
+        show_notice(workspace, "Abra uma nota para exportar.".to_owned(), cx);
+        return;
+    };
+    let markdown = editor.read(cx).text(cx);
+    let vault = workspace
+        .panel::<Library>(cx)
+        .and_then(|lib| lib.read(cx).vault().map(Path::to_path_buf));
+    let note_path = editor
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .and_then(|b| b.read(cx).file().and_then(|f| f.as_local()))
+        .map(|f| f.abs_path(cx));
+    let title = note_path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Nota".to_owned());
+    let ext = match kind {
+        ExportKind::Html => "html",
+        ExportKind::Pdf => "pdf",
+        ExportKind::Png => "png",
+    };
+    let target = note_path
+        .as_ref()
+        .map(|p| p.with_extension(ext))
+        .or_else(|| vault.as_ref().map(|v| v.join(format!("{title}.{ext}"))));
+    let Some(target) = target else {
+        show_notice(
+            workspace,
+            "Salve a nota em um cofre antes de exportar.".to_owned(),
+            cx,
+        );
+        return;
+    };
+    let note_dir = note_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf);
+    let math = crate::preview::view::shared_math_renderer();
+    let task = cx.background_executor().spawn(async move {
+        let bytes = match kind {
+            ExportKind::Html => crate::export::html::export_html(
+                &markdown,
+                &title,
+                vault.as_deref(),
+                note_dir.as_deref(),
+                Some(&math),
+            )
+            .into_bytes(),
+            ExportKind::Pdf => crate::export::pdf::export_pdf(&markdown, &title),
+            ExportKind::Png => crate::export::png::export_png(&markdown, &title, Some(&math))?,
+        };
+        crate::export::save_export(&target, &bytes)?;
+        Ok::<PathBuf, String>(target)
+    });
+    cx.spawn_in(window, async move |workspace, cx| match task.await {
+        Ok(path) => {
+            let _ = workspace.update(cx, |workspace, cx| {
+                show_notice(workspace, format!("Exportado em {}", path.display()), cx);
+            });
+        }
+        Err(err) => {
+            let _ = workspace.update(cx, |workspace, cx| {
+                show_notice(workspace, format!("Falha ao exportar: {err}"), cx);
+            });
+        }
+    })
+    .detach();
+}
+
+fn run_text_tool(
+    workspace: &mut Workspace,
+    transform: tessera_features::text_tools::TextTransform,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(editor) = workspace.active_item_as::<editor::Editor>(cx) else {
+        show_notice(
+            workspace,
+            "Abra uma nota para aplicar a ferramenta.".to_owned(),
+            cx,
+        );
+        return;
+    };
+    editor.update(cx, |editor, cx| {
+        tessera_features::text_tools::apply_to_editor(editor, transform, window, cx);
+    });
 }
 
 /// A notice in the window's corner, in pt-BR, until dismissed.
@@ -126,9 +328,14 @@ fn bind_keys(cx: &mut App) {
         pasta,
         ajustes,
         versoes,
+        preview,
+        slides,
         biblioteca,
         agente,
         mapa,
+        sumario,
+        copias,
+        localizar,
         sair,
         nova,
         desfazer,
@@ -138,9 +345,14 @@ fn bind_keys(cx: &mut App) {
             "cmd-shift-o",
             "cmd-,",
             "cmd-shift-h",
+            "cmd-shift-v",
+            "cmd-alt-p",
             "cmd-1",
             "cmd-2",
             "cmd-3",
+            "cmd-4",
+            "cmd-5",
+            "cmd-shift-f",
             "cmd-q",
             "cmd-n",
             "cmd-z",
@@ -151,9 +363,14 @@ fn bind_keys(cx: &mut App) {
             "ctrl-shift-o",
             "ctrl-,",
             "ctrl-shift-h",
+            "ctrl-shift-v",
+            "ctrl-alt-p",
             "ctrl-1",
             "ctrl-2",
             "ctrl-3",
+            "ctrl-4",
+            "ctrl-5",
+            "ctrl-shift-f",
             "ctrl-q",
             "ctrl-n",
             "ctrl-z",
@@ -166,14 +383,33 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(pasta, AbrirPasta, None),
         KeyBinding::new(ajustes, AbrirAjustes, None),
         KeyBinding::new(versoes, VerVersoes, None),
+        KeyBinding::new(preview, AbrirPreVisualizacao, None),
+        KeyBinding::new(slides, AbrirSlides, None),
         KeyBinding::new(biblioteca, AlternarBiblioteca, None),
         KeyBinding::new(agente, AlternarAgente, None),
         KeyBinding::new(mapa, AlternarMapa, None),
+        KeyBinding::new(sumario, tessera_features::outline::ToggleOutline, None),
+        KeyBinding::new(
+            copias,
+            tessera_features::clipboard_history::ToggleClipboardHistory,
+            None,
+        ),
+        KeyBinding::new(localizar, tessera_features::find::ToggleFind, None),
         KeyBinding::new(sair, Sair, None),
         KeyBinding::new(nova, NovaNota, Some("Workspace")),
         KeyBinding::new("f2", RenomearNota, Some("Biblioteca")),
         KeyBinding::new(desfazer, DesfazerOperacao, Some("Biblioteca")),
         KeyBinding::new(lixo, MoverParaLixo, Some("Biblioteca")),
+        KeyBinding::new("right", crate::slides::ProximoSlide, Some("SlidesModal")),
+        KeyBinding::new("space", crate::slides::ProximoSlide, Some("SlidesModal")),
+        KeyBinding::new("down", crate::slides::ProximoSlide, Some("SlidesModal")),
+        KeyBinding::new("left", crate::slides::SlideAnterior, Some("SlidesModal")),
+        KeyBinding::new("up", crate::slides::SlideAnterior, Some("SlidesModal")),
+        KeyBinding::new(
+            "n",
+            crate::slides::AlternarNotasApresentador,
+            Some("SlidesModal"),
+        ),
     ]);
 }
 

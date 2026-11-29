@@ -232,6 +232,7 @@ impl Library {
     }
 
     /// Whether the note at `path` is pinned.
+    #[cfg(test)]
     pub fn is_pinned(&self, path: &str) -> bool {
         self.notes
             .as_ref()
@@ -326,6 +327,7 @@ impl Library {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn is_excluded(&self, path: &str) -> bool {
         self.notes
             .as_ref()
@@ -420,6 +422,7 @@ impl Library {
     }
 
     /// Whether the library shows the Trash.
+    #[cfg(test)]
     pub fn is_showing_trash(&self) -> bool {
         self.trash.is_some()
     }

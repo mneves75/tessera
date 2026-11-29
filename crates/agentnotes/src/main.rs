@@ -9,11 +9,13 @@ mod ajustes;
 mod app;
 mod cli;
 mod conflict;
+mod export;
 mod fs;
 mod library;
 mod ops;
 mod preview;
 mod routes;
+mod slides;
 mod versions;
 
 use std::{
@@ -194,7 +196,7 @@ fn main() -> anyhow::Result<()> {
             }
             use futures::StreamExt as _;
             while let Some(links) = urls_rx.next().await {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let Some(window_handle) = cx
                         .windows()
                         .into_iter()

@@ -94,10 +94,12 @@ impl AgentDock {
         }
     }
 
+    #[cfg(test)]
     pub fn run_view(&self) -> Option<&Entity<AgentPanelView>> {
         self.run.as_ref().map(|run| &run.view)
     }
 
+    #[cfg(test)]
     pub fn count(&self) -> Option<ScopeCount> {
         self.count
             .as_ref()

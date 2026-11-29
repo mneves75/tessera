@@ -1,0 +1,708 @@
+//! Self-contained, zero-network HTML export (plan U17).
+//!
+//! Guarantees zero external requests when opened in a browser:
+//! - enforces `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">`
+//! - escapes all raw HTML tags (`<script>`, `<iframe>`, inline handlers)
+//! - replaces remote image URLs (`http://`, `https://`, `//`) with a static placeholder span
+//! - embeds verified local vault images via `safe_save::read_bound_at_most` as `data:` URIs
+//! - embeds MathJax inline/display SVGs without external fonts or scripts
+
+use std::fmt::Write as _;
+use std::path::{Component, Path};
+
+use pulldown_cmark::{
+    Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+};
+
+use crate::preview::math::MathRenderer;
+
+/// Maximum local image size embedded into an exported HTML file (8 MiB).
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+const CSP_META: &str = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">"#;
+
+const EMBEDDED_STYLE: &str = r#"
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #18181b;
+  --muted: #52525b;
+  --border: #e4e4e7;
+  --surface: #f4f4f5;
+  --code-bg: #f4f4f5;
+  --accent: #2563eb;
+  --quote-bar: #a1a1aa;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111215;
+    --fg: #eceef2;
+    --muted: #a1a1aa;
+    --border: #27272a;
+    --surface: #1b1d22;
+    --code-bg: #1b1d22;
+    --accent: #60a5fa;
+    --quote-bar: #52525b;
+  }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.65;
+}
+main {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 48px 24px 72px;
+}
+h1, h2, h3, h4, h5, h6 {
+  margin: 1.6em 0 0.6em;
+  line-height: 1.25;
+  font-weight: 650;
+}
+h1 { font-size: 2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; margin-top: 0; }
+h2 { font-size: 1.5rem; }
+h3 { font-size: 1.25rem; }
+p { margin: 0 0 1em; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 0.9em;
+}
+code {
+  background: var(--code-bg);
+  padding: 0.15em 0.35em;
+  border-radius: 4px;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  margin: 1.1em 0;
+}
+pre code {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+}
+blockquote {
+  margin: 1em 0;
+  padding: 0.2em 0 0.2em 1em;
+  border-left: 3px solid var(--quote-bar);
+  color: var(--muted);
+}
+ul, ol { margin: 0 0 1em; padding-left: 1.6em; }
+li { margin: 0.25em 0; }
+hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 2em 0;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.2em 0;
+  font-size: 0.95em;
+}
+th, td {
+  border: 1px solid var(--border);
+  padding: 8px 10px;
+  text-align: left;
+}
+th {
+  background: var(--surface);
+  font-weight: 600;
+}
+img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+.remote-image, .blocked-link {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+.math-inline svg {
+  display: inline-block;
+  vertical-align: middle;
+}
+.math-display {
+  margin: 1.2em 0;
+  overflow-x: auto;
+  text-align: center;
+}
+.math-fallback {
+  color: var(--muted);
+}
+.footnote-definition {
+  margin-top: 0.8em;
+  padding-top: 0.6em;
+  border-top: 1px solid var(--border);
+  font-size: 0.9em;
+  color: var(--muted);
+}
+.wikilink {
+  color: var(--accent);
+  border-bottom: 1px dotted var(--accent);
+}
+"#;
+
+/// Exports `markdown` into a self-contained HTML5 document that triggers zero network requests.
+pub fn export_html(
+    markdown: &str,
+    title: &str,
+    vault: Option<&Path>,
+    note_dir: Option<&Path>,
+    math: Option<&MathRenderer>,
+) -> String {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS;
+
+    let mut body = String::with_capacity(markdown.len() * 2);
+    let mut state = RenderState {
+        vault,
+        note_dir,
+        math,
+        image: None,
+        link_stack: Vec::new(),
+        table_alignments: Vec::new(),
+        in_table_head: false,
+        in_table_body: false,
+        table_col: 0,
+        in_code_block: false,
+    };
+
+    for event in Parser::new_ext(markdown, options) {
+        render_event(&mut body, event, &mut state);
+    }
+
+    let escaped_title = escape_html(title);
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n{CSP_META}\n<title>{escaped_title}</title>\n<style>{EMBEDDED_STYLE}</style>\n</head>\n<body>\n<main>\n{body}</main>\n</body>\n</html>\n"
+    )
+}
+
+struct PendingImage {
+    dest_url: String,
+    title: String,
+    alt: String,
+}
+
+enum LinkKind {
+    Anchor,
+    Blocked,
+}
+
+struct RenderState<'a> {
+    vault: Option<&'a Path>,
+    note_dir: Option<&'a Path>,
+    math: Option<&'a MathRenderer>,
+    image: Option<PendingImage>,
+    link_stack: Vec<LinkKind>,
+    table_alignments: Vec<Alignment>,
+    in_table_head: bool,
+    in_table_body: bool,
+    table_col: usize,
+    in_code_block: bool,
+}
+
+fn render_event(out: &mut String, event: Event<'_>, state: &mut RenderState<'_>) {
+    if let Some(pending) = &mut state.image {
+        match event {
+            Event::End(TagEnd::Image) => {
+                if let Some(img) = state.image.take() {
+                    emit_image(out, &img, state.vault, state.note_dir);
+                }
+            }
+            Event::Text(t) | Event::Code(t) => pending.alt.push_str(&t),
+            Event::SoftBreak | Event::HardBreak => pending.alt.push(' '),
+            _ => {}
+        }
+        return;
+    }
+
+    match event {
+        Event::Start(tag) => match tag {
+            Tag::Paragraph => out.push_str("<p>"),
+            Tag::Heading { level, .. } => {
+                let n = heading_num(level);
+                let _ = write!(out, "<h{n}>");
+            }
+            Tag::BlockQuote(_) => out.push_str("<blockquote>\n"),
+            Tag::CodeBlock(kind) => {
+                state.in_code_block = true;
+                match kind {
+                    CodeBlockKind::Fenced(lang) if !lang.trim().is_empty() => {
+                        let lang_clean = escape_attr(lang.trim());
+                        let _ = write!(out, "<pre><code class=\"language-{lang_clean}\">");
+                    }
+                    _ => out.push_str("<pre><code>"),
+                }
+            }
+            Tag::HtmlBlock => {}
+            Tag::List(None) => out.push_str("<ul>\n"),
+            Tag::List(Some(1)) => out.push_str("<ol>\n"),
+            Tag::List(Some(start)) => {
+                let _ = writeln!(out, "<ol start=\"{start}\">");
+            }
+            Tag::Item => out.push_str("<li>"),
+            Tag::FootnoteDefinition(label) => {
+                let id = escape_attr(&slug_id(&label));
+                let _ = write!(
+                    out,
+                    "<div class=\"footnote-definition\" id=\"fn-{id}\"><span class=\"footnote-label\">[{}]</span> ",
+                    escape_html(&label)
+                );
+            }
+            Tag::Table(alignments) => {
+                state.table_alignments = alignments;
+                state.in_table_body = false;
+                out.push_str("<table>\n");
+            }
+            Tag::TableHead => {
+                state.in_table_head = true;
+                state.table_col = 0;
+                out.push_str("<thead>\n<tr>");
+            }
+            Tag::TableRow => {
+                if !state.in_table_head && !state.in_table_body {
+                    out.push_str("<tbody>\n");
+                    state.in_table_body = true;
+                }
+                state.table_col = 0;
+                out.push_str("<tr>");
+            }
+            Tag::TableCell => {
+                let tag_name = if state.in_table_head { "th" } else { "td" };
+                let align_attr = match state.table_alignments.get(state.table_col) {
+                    Some(Alignment::Left) => " style=\"text-align:left\"",
+                    Some(Alignment::Center) => " style=\"text-align:center\"",
+                    Some(Alignment::Right) => " style=\"text-align:right\"",
+                    _ => "",
+                };
+                state.table_col += 1;
+                let _ = write!(out, "<{tag_name}{align_attr}>");
+            }
+            Tag::Emphasis => out.push_str("<em>"),
+            Tag::Strong => out.push_str("<strong>"),
+            Tag::Strikethrough => out.push_str("<del>"),
+            Tag::Superscript => out.push_str("<sup>"),
+            Tag::Subscript => out.push_str("<sub>"),
+            Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                ..
+            } => {
+                if matches!(link_type, LinkType::WikiLink { .. }) {
+                    let href = escape_attr(&format!("#{}", slug_id(&dest_url)));
+                    let _ = write!(out, "<a class=\"wikilink\" href=\"{href}\">");
+                    state.link_stack.push(LinkKind::Anchor);
+                } else if is_dangerous_url(&dest_url) {
+                    out.push_str("<span class=\"blocked-link\">");
+                    state.link_stack.push(LinkKind::Blocked);
+                } else {
+                    let href = match link_type {
+                        LinkType::Email if !dest_url.starts_with("mailto:") => {
+                            format!("mailto:{dest_url}")
+                        }
+                        _ => dest_url.into_string(),
+                    };
+                    let title_attr = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" title=\"{}\"", escape_attr(&title))
+                    };
+                    let _ = write!(out, "<a href=\"{}\"{title_attr}>", escape_attr(&href));
+                    state.link_stack.push(LinkKind::Anchor);
+                }
+            }
+            Tag::Image {
+                dest_url, title, ..
+            } => {
+                state.image = Some(PendingImage {
+                    dest_url: dest_url.into_string(),
+                    title: title.into_string(),
+                    alt: String::new(),
+                });
+            }
+            Tag::DefinitionList => out.push_str("<dl>\n"),
+            Tag::DefinitionListTitle => out.push_str("<dt>"),
+            Tag::DefinitionListDefinition => out.push_str("<dd>"),
+            Tag::MetadataBlock(_) => {}
+        },
+        Event::End(end) => match end {
+            TagEnd::Paragraph => out.push_str("</p>\n"),
+            TagEnd::Heading(level) => {
+                let n = heading_num(level);
+                let _ = writeln!(out, "</h{n}>");
+            }
+            TagEnd::BlockQuote(_) => out.push_str("</blockquote>\n"),
+            TagEnd::CodeBlock => {
+                state.in_code_block = false;
+                out.push_str("</code></pre>\n");
+            }
+            TagEnd::HtmlBlock => {}
+            TagEnd::List(ordered) => {
+                if ordered {
+                    out.push_str("</ol>\n");
+                } else {
+                    out.push_str("</ul>\n");
+                }
+            }
+            TagEnd::Item => out.push_str("</li>\n"),
+            TagEnd::FootnoteDefinition => out.push_str("</div>\n"),
+            TagEnd::Table => {
+                if state.in_table_body {
+                    out.push_str("</tbody>\n");
+                    state.in_table_body = false;
+                }
+                out.push_str("</table>\n");
+            }
+            TagEnd::TableHead => {
+                state.in_table_head = false;
+                out.push_str("</tr>\n</thead>\n");
+            }
+            TagEnd::TableRow => out.push_str("</tr>\n"),
+            TagEnd::TableCell => {
+                let tag_name = if state.in_table_head { "th" } else { "td" };
+                let _ = write!(out, "</{tag_name}>");
+            }
+            TagEnd::Emphasis => out.push_str("</em>"),
+            TagEnd::Strong => out.push_str("</strong>"),
+            TagEnd::Strikethrough => out.push_str("</del>"),
+            TagEnd::Superscript => out.push_str("</sup>"),
+            TagEnd::Subscript => out.push_str("</sub>"),
+            TagEnd::Link => match state.link_stack.pop() {
+                Some(LinkKind::Blocked) => out.push_str("</span>"),
+                _ => out.push_str("</a>"),
+            },
+            TagEnd::Image => {}
+            TagEnd::DefinitionList => out.push_str("</dl>\n"),
+            TagEnd::DefinitionListTitle => out.push_str("</dt>\n"),
+            TagEnd::DefinitionListDefinition => out.push_str("</dd>\n"),
+            TagEnd::MetadataBlock(_) => {}
+        },
+        Event::Text(text) => {
+            out.push_str(&escape_html(&text));
+        }
+        Event::Code(code) => {
+            let _ = write!(out, "<code>{}</code>", escape_html(&code));
+        }
+        Event::InlineMath(tex) => {
+            if let Some(rendered) = state.math.and_then(|r| r.render(&tex, false).ok()) {
+                let _ = write!(out, "<span class=\"math-inline\">{}</span>", rendered.svg);
+            } else {
+                let _ = write!(
+                    out,
+                    "<code class=\"math-fallback\">${}$</code>",
+                    escape_html(&tex)
+                );
+            }
+        }
+        Event::DisplayMath(tex) => {
+            if let Some(rendered) = state.math.and_then(|r| r.render(&tex, true).ok()) {
+                let _ = writeln!(out, "<div class=\"math-display\">{}</div>", rendered.svg);
+            } else {
+                let _ = writeln!(
+                    out,
+                    "<pre class=\"math-fallback\"><code>$${}$$</code></pre>",
+                    escape_html(&tex)
+                );
+            }
+        }
+        Event::Html(raw) | Event::InlineHtml(raw) => {
+            // Escape raw HTML so Markdown cannot inject <script>, <iframe>, or <img src="http...">.
+            out.push_str(&escape_html(&raw));
+        }
+        Event::FootnoteReference(label) => {
+            let id = escape_attr(&slug_id(&label));
+            let _ = write!(
+                out,
+                "<sup class=\"footnote-ref\"><a href=\"#fn-{id}\">[{}]</a></sup>",
+                escape_html(&label)
+            );
+        }
+        Event::SoftBreak => {
+            if state.in_code_block {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+        }
+        Event::HardBreak => out.push_str("<br>\n"),
+        Event::Rule => out.push_str("<hr>\n"),
+        Event::TaskListMarker(checked) => {
+            if checked {
+                out.push_str("<input type=\"checkbox\" disabled checked> ");
+            } else {
+                out.push_str("<input type=\"checkbox\" disabled> ");
+            }
+        }
+    }
+}
+
+fn emit_image(out: &mut String, img: &PendingImage, vault: Option<&Path>, note_dir: Option<&Path>) {
+    let url = img.dest_url.trim();
+    if is_remote_url(url) {
+        let label = if img.alt.trim().is_empty() {
+            "sem descrição"
+        } else {
+            img.alt.trim()
+        };
+        let _ = write!(
+            out,
+            "<span class=\"remote-image\">[Imagem externa: {}]</span>",
+            escape_html(label)
+        );
+        return;
+    }
+
+    if let Some((mime, bytes)) = read_vault_image(url, vault, note_dir) {
+        let encoded = encode_base64(&bytes);
+        let alt = escape_attr(&img.alt);
+        let title_attr = if img.title.is_empty() {
+            String::new()
+        } else {
+            format!(" title=\"{}\"", escape_attr(&img.title))
+        };
+        let _ = write!(
+            out,
+            "<img src=\"data:{mime};base64,{encoded}\" alt=\"{alt}\"{title_attr}>"
+        );
+    } else {
+        let label = if img.alt.trim().is_empty() {
+            "imagem local"
+        } else {
+            img.alt.trim()
+        };
+        let _ = write!(
+            out,
+            "<span class=\"remote-image\">[Imagem indisponível: {}]</span>",
+            escape_html(label)
+        );
+    }
+}
+
+fn read_vault_image(
+    raw_url: &str,
+    vault: Option<&Path>,
+    note_dir: Option<&Path>,
+) -> Option<(&'static str, Vec<u8>)> {
+    let vault = vault?;
+    let base_dir = note_dir.unwrap_or(vault);
+
+    if raw_url.is_empty() || is_remote_url(raw_url) || has_url_scheme(raw_url) {
+        return None;
+    }
+
+    let decoded = percent_decode(raw_url)?;
+    if decoded.contains('\0') {
+        return None;
+    }
+
+    let rel_path = Path::new(&decoded);
+    if rel_path.is_absolute() {
+        return None;
+    }
+
+    let canon_vault = vault.canonicalize().ok()?;
+    let canon_base = base_dir.canonicalize().ok()?;
+    let base_rel = canon_base.strip_prefix(&canon_vault).ok()?;
+
+    // Normalize lexically from vault root so `..` can never step above the vault.
+    let mut parts: Vec<std::ffi::OsString> = base_rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_os_string()),
+            _ => None,
+        })
+        .collect();
+
+    for comp in rel_path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::Normal(s) => parts.push(s.to_os_string()),
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+
+    // Walk component-by-component from the canonicalized vault root, refusing any symlink.
+    let mut cursor = canon_vault.clone();
+    for part in &parts {
+        cursor.push(part);
+        let meta = std::fs::symlink_metadata(&cursor).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
+
+    let canon_file = cursor.canonicalize().ok()?;
+    if !canon_file.starts_with(&canon_vault) || canon_file == canon_vault {
+        return None;
+    }
+
+    let mime = image_mime(&canon_file)?;
+    let (bytes, _) = safe_save::read_bound_at_most(&canon_file, MAX_IMAGE_BYTES).ok()?;
+    Some((mime, bytes))
+}
+
+fn image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn is_remote_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//")
+}
+
+fn has_url_scheme(url: &str) -> bool {
+    let trimmed = url.trim();
+    if let Some(colon) = trimmed.find(':') {
+        let before = &trimmed[..colon];
+        !before.is_empty()
+            && before
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    } else {
+        false
+    }
+}
+
+fn is_dangerous_url(url: &str) -> bool {
+    let cleaned: String = url
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+        .collect();
+    let lower = cleaned.to_ascii_lowercase();
+    lower.starts_with("javascript:") || lower.starts_with("vbscript:") || lower.starts_with("data:")
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn heading_num(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+fn slug_id(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_attr(text: &str) -> String {
+    escape_html(text)
+}
+
+/// Standard Base64 encoder (RFC 4648) with `=` padding, zero external dependencies.
+pub(crate) fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
