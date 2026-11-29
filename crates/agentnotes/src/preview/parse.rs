@@ -901,7 +901,7 @@ pub fn parse_markdown(source: &str) -> PreviewDoc {
 /// it still shows `checked`. Markers the preview never draws (in quotes, code or tables) are
 /// never touched.
 pub fn toggle_task_at(source: &str, byte_offset: usize, checked: bool) -> Option<String> {
-    let task = parse_markdown(source)
+    let shown = parse_markdown(source)
         .blocks
         .iter()
         .filter_map(|block| match block {
@@ -910,8 +910,9 @@ pub fn toggle_task_at(source: &str, byte_offset: usize, checked: bool) -> Option
         })
         .flatten()
         .filter_map(|item| item.task.as_ref())
-        .find(|task| task.byte_offset == byte_offset)?;
-    if task.checked != checked {
+        .find(|task| task.byte_offset == byte_offset)?
+        .checked;
+    if shown != checked {
         return None;
     }
     let marker = source.get(byte_offset..byte_offset + 3)?;
