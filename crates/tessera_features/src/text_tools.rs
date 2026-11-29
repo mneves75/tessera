@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use editor::Editor;
+use editor::{Editor, MultiBufferOffset};
 use gpui::{App, BorrowAppContext as _, Context, Global, Window};
 use npp_core::{
     column_editor::{self, Base, Leading},
@@ -255,40 +255,66 @@ impl MacroRecorder {
         for step in &self.steps {
             match step {
                 MacroStep::Insert(text) => editor.insert(text, window, cx),
-                MacroStep::Transform(t) => apply_to_editor(editor, *t, window, cx),
+                MacroStep::Transform(t) => {
+                    if apply_to_editor(editor, *t, window, cx).is_err() {
+                        return;
+                    }
+                }
             }
         }
     }
 }
 
-/// Applies `transform` to the active selection in `editor`, or to the entire document when the
-/// selection is empty, recording the step if a [`MacroRecorder`] is active.
+/// The editor is read-only, so a command left its text as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadOnly;
+
+impl std::fmt::Display for ReadOnly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("A nota é somente leitura: nada foi alterado.")
+    }
+}
+
+impl std::error::Error for ReadOnly {}
+
+/// Applies `transform` to each non-empty selection in `editor` on its own text, or to the entire
+/// document when every selection is empty, as one undo step, recording the step if a
+/// [`MacroRecorder`] is active. A read-only editor is left as it was.
 pub fn apply_to_editor(
     editor: &mut Editor,
     transform: TextTransform,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) {
+) -> Result<(), ReadOnly> {
+    if editor.read_only(cx) {
+        return Err(ReadOnly);
+    }
     if cx.has_global::<MacroRecorder>() && cx.global::<MacroRecorder>().is_recording() {
         cx.update_global::<MacroRecorder, _>(|rec, _| rec.record(MacroStep::Transform(transform)));
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let selection = editor.selections.newest_anchor();
-    let selected: String = snapshot
-        .text_for_range(selection.start..selection.end)
+    let mut ranges: Vec<_> = editor
+        .selections
+        .all::<MultiBufferOffset>(&editor.display_snapshot(cx))
+        .into_iter()
+        .map(|selection| selection.start..selection.end)
+        .filter(|range| !range.is_empty())
         .collect();
-    if selected.is_empty() {
-        let full = editor.text(cx);
-        let replaced = apply_transform(&full, transform);
-        if replaced != full {
-            editor.set_text(replaced, window, cx);
-        }
-    } else {
-        let replaced = apply_transform(&selected, transform);
-        if replaced != selected {
-            editor.insert(&replaced, window, cx);
-        }
+    if ranges.is_empty() {
+        ranges.push(MultiBufferOffset(0)..snapshot.len());
     }
+    let edits: Vec<_> = ranges
+        .into_iter()
+        .filter_map(|range| {
+            let selected: String = snapshot.text_for_range(range.clone()).collect();
+            let replaced = apply_transform(&selected, transform);
+            (replaced != selected).then_some((range, replaced))
+        })
+        .collect();
+    if !edits.is_empty() {
+        editor.transact(window, cx, |editor, _, cx| editor.edit(edits, cx));
+    }
+    Ok(())
 }
 
 pub fn init_macros(cx: &mut App) {
@@ -332,5 +358,39 @@ mod tests {
             "1a\n2b\n3c\n"
         );
         assert_eq!(column_insert_text("a\nb\n", 0, "- "), "- a\n- b\n");
+    }
+
+    /// Each selection gets its own transformed text, all in one undo step.
+    #[gpui::test]
+    fn a_transform_rewrites_each_selection_with_its_own_text(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = crate::test_support::editor_with("alfa beta gama", cx);
+        crate::test_support::select(&editor, &[0..4, 10..14], cx);
+        let outcome = editor.update_in(cx, |editor, window, cx| {
+            apply_to_editor(editor, TextTransform::Uppercase, window, cx)
+        });
+        assert_eq!(editor.update(cx, |e, cx| e.text(cx)), "ALFA beta GAMA");
+        assert_eq!(outcome, Ok(()));
+        editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&editor::actions::Undo, window, cx);
+        });
+        assert_eq!(editor.update(cx, |e, cx| e.text(cx)), "alfa beta gama");
+    }
+
+    /// A read-only note is refused, for the whole note and for a selection.
+    #[gpui::test]
+    fn a_read_only_note_refuses_transforms(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = crate::test_support::editor_with("b\na\n", cx);
+        editor.update(cx, |editor, _| editor.set_read_only(true));
+        let whole = editor.update_in(cx, |editor, window, cx| {
+            apply_to_editor(editor, TextTransform::SortAscending, window, cx)
+        });
+        assert_eq!(editor.update(cx, |e, cx| e.text(cx)), "b\na\n");
+        assert_eq!(whole, Err(ReadOnly));
+        crate::test_support::select(&editor, &[0..1], cx);
+        let selected = editor.update_in(cx, |editor, window, cx| {
+            apply_to_editor(editor, TextTransform::Uppercase, window, cx)
+        });
+        assert_eq!(editor.update(cx, |e, cx| e.text(cx)), "b\na\n");
+        assert_eq!(selected, Err(ReadOnly));
     }
 }
