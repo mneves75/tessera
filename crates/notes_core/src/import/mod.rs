@@ -571,17 +571,21 @@ pub fn import_notes(
                     // Something appeared where the note was to go: it is someone else's, and
                     // the note takes the next free name, with the exclusion the old name had.
                     moves += 1;
-                    let next =
-                        match allocate_rel_path(root, &write.folder, &write.stem, &mut used_paths) {
-                            Ok(next) => next,
-                            Err(reason) => {
-                                published = Err(ImportError::Note {
-                                    position: write.position,
-                                    reason,
-                                });
-                                break 'notes;
-                            }
-                        };
+                    let next = match allocate_rel_path(
+                        root,
+                        &write.folder,
+                        &write.stem,
+                        &mut used_paths,
+                    ) {
+                        Ok(next) => next,
+                        Err(reason) => {
+                            published = Err(ImportError::Note {
+                                position: write.position,
+                                reason,
+                            });
+                            break 'notes;
+                        }
+                    };
                     if agent_exclude.contains(&write.entry.rel_path) {
                         agent_exclude.set(&next, true);
                         if let Err(error) = agent_exclude.save_locked(&lock) {
@@ -1847,7 +1851,10 @@ mod tests {
         let written = fs::read_to_string(dir.path().join(rel_path)).expect("the note");
         assert!(written.contains(&synthetic_key()), "{written}");
         let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
-        assert!(exclude.contains(rel_path), "the note's new place is excluded too");
+        assert!(
+            exclude.contains(rel_path),
+            "the note's new place is excluded too"
+        );
         assert_eq!(report.written, 1);
     }
 
@@ -1902,7 +1909,11 @@ mod tests {
             ImportOptions::default(),
         )
         .expect("bytes in place are a written note, with a warning");
-        assert!(report.summary().contains("avisos=1"), "{}", report.summary());
+        assert!(
+            report.summary().contains("avisos=1"),
+            "{}",
+            report.summary()
+        );
         let on_disk = fs::read(dir.path().join("Diario.md")).expect("read");
         assert!(String::from_utf8_lossy(&on_disk).contains("Segunda versão"));
         let map = load_import_map(dir.path()).expect("map");
@@ -1911,7 +1922,12 @@ mod tests {
         // The next run knows its own write: unchanged, not a local edit.
         seams::set_unconfirmed("");
         let again = import_notes(&vault, &[note], ImportOptions::default()).expect("third import");
-        assert_eq!((again.unchanged, again.conflicts), (1, 0), "{}", again.summary());
+        assert_eq!(
+            (again.unchanged, again.conflicts),
+            (1, 0),
+            "{}",
+            again.summary()
+        );
     }
 
     #[test]

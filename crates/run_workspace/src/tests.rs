@@ -980,7 +980,10 @@ fn markdown_links_resolve_from_the_note_only() {
         &ExcludeSet::default(),
     );
     // A `/`-led link names no file, as in the preview.
-    assert_eq!(files, vec!["files/rel a.pdf", "i/foto 1.png", "proj/sub/b.md"]);
+    assert_eq!(
+        files,
+        vec!["files/rel a.pdf", "i/foto 1.png", "proj/sub/b.md"]
+    );
 }
 
 #[test]

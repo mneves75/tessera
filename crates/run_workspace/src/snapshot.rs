@@ -477,8 +477,7 @@ fn orphaned_attachments(
         for (at, attachment) in candidates.iter().enumerate() {
             let linked = targets.contains(&attachment.node);
             if left_out {
-                by_excluded[at] =
-                    by_excluded[at] || linked || references(&text, &attachment.path);
+                by_excluded[at] = by_excluded[at] || linked || references(&text, &attachment.path);
             } else {
                 by_included[at] = by_included[at] || linked;
             }

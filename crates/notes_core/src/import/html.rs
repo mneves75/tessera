@@ -1320,8 +1320,11 @@ mod tests {
 
     #[test]
     fn literal_dollar_signs_stay_text_and_never_open_math() {
-        let md = html_to_markdown("<p>Custa $5 e $10, ou $x$.</p><p><code>$PATH</code></p>", "")
-            .markdown;
+        let md = html_to_markdown(
+            "<p>Custa $5 e $10, ou $x$.</p><p><code>$PATH</code></p>",
+            "",
+        )
+        .markdown;
         assert!(md.contains("Custa \\$5 e \\$10, ou \\$x\\$."), "{md}");
         assert!(md.contains("`$PATH`"), "code stays verbatim: {md}");
         assert_eq!(unescape(&md).matches('$').count(), 5, "{md}");

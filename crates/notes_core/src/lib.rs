@@ -22,9 +22,9 @@ pub use import::{
     import_notes,
 };
 pub use index::{Index, Refresh};
-pub use meta::{MetaError, PathList, VaultLock};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::on_vault_lock_wait;
+pub use meta::{MetaError, PathList, VaultLock};
 pub use search::fold;
 pub use secrets::{SecretFinding, SecretKind, scan_secrets};
 pub use vault::{

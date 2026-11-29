@@ -571,10 +571,18 @@ fn a_snapshot_never_takes_an_imported_secret_under_the_old_exclusions() {
                     resume.recv().expect("wait for the import");
                 }));
             });
-            super::take_snapshot(&data, "corrida-1", &vault, &run_workspace::Scope::Vault, Vec::new())
+            super::take_snapshot(
+                &data,
+                "corrida-1",
+                &vault,
+                &run_workspace::Scope::Vault,
+                Vec::new(),
+            )
         }
     });
-    exclusions_read.recv().expect("the snapshot read the exclusions");
+    exclusions_read
+        .recv()
+        .expect("the snapshot read the exclusions");
 
     let (event, events) = mpsc::channel();
     let import = std::thread::spawn({
@@ -609,15 +617,15 @@ fn a_snapshot_never_takes_an_imported_secret_under_the_old_exclusions() {
         .join()
         .expect("snapshot thread")
         .expect("the snapshot");
-    import
-        .join()
-        .expect("import thread")
-        .expect("the import");
+    import.join().expect("import thread").expect("the import");
     assert!(
         !run.snapshot_dir().join("Chaves.md").exists(),
         "the snapshot took the flagged note under the old exclusions (the import {first} first)"
     );
-    assert!(vault.join("Chaves.md").exists(), "the import published the note");
+    assert!(
+        vault.join("Chaves.md").exists(),
+        "the import published the note"
+    );
     let excluded = notes_core::PathList::agent_exclude_checked(&vault).expect("exclusions");
     assert!(excluded.contains("Chaves.md"));
 }
