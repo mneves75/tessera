@@ -1,7 +1,7 @@
 //! AE1: an open note with unsaved edits that changes on disk keeps both versions.
 //!
 //! Zed would leave the buffer in conflict, skip its autosave, and on an explicit save ask
-//! "Overwrite / Discard Edits". Agent Notes settles it at once instead: the edits go to a copy next
+//! "Overwrite / Discard Edits". Agents Notes settles it at once instead: the edits go to a copy next
 //! to the note ("<nome> (conflito).md"), written through `safe_save` under a free name, the note is
 //! reloaded from disk, and a notice names the copy. Neither version is lost, and no prompt can
 //! discard one.
@@ -70,7 +70,7 @@ fn keep_both(
             None => false,
         };
         if ours {
-            // The change is Agent Notes' own save, not another program's.
+            // The change is Agents Notes' own save, not another program's.
             cx.update(|_, cx| cx.global_mut::<Settling>().0.remove(&id)).ok();
             return;
         }
@@ -87,14 +87,14 @@ fn keep_both(
                 let reloaded = buffer.update(cx, |buffer, cx| buffer.reload(cx));
                 reloaded.await.ok();
                 format!(
-                    "“{}” mudou fora do Agent Notes. A versão de fora está aberta; suas edições estão em “{}”.",
+                    "“{}” mudou fora do Agents Notes. A versão de fora está aberta; suas edições estão em “{}”.",
                     display_name(&path),
                     display_name(copy)
                 )
             }
             // The edits stay in the editor, unsaved: still both versions.
             Err(error) => format!(
-                "“{}” mudou fora do Agent Notes e suas edições não puderam ser copiadas ({error}). Elas continuam no editor, sem salvar.",
+                "“{}” mudou fora do Agents Notes e suas edições não puderam ser copiadas ({error}). Elas continuam no editor, sem salvar.",
                 display_name(&path)
             ),
         };

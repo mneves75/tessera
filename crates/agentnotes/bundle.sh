@@ -1,8 +1,8 @@
 #!/bin/zsh
-# Builds Agent Notes.app under the build root, and optionally installs it.
+# Builds Agents Notes.app under the build root, and optionally installs it.
 #
-#   crates/agentnotes/bundle.sh            release build; the bundle is $root/app/Agent Notes.app
-#   crates/agentnotes/bundle.sh --install  also replace ~/Applications/Agent Notes.app with it
+#   crates/agentnotes/bundle.sh            release build; the bundle is $root/app/Agents Notes.app
+#   crates/agentnotes/bundle.sh --install  also replace ~/Applications/Agents Notes.app with it
 #
 # AGENTNOTES_BUILD_ROOT names the build root; it defaults to ~/Library/Developer/AgentNotes.
 # CARGO_TARGET_DIR can point at an existing Cargo cache. The signature is ad hoc.
@@ -31,7 +31,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 source "$repo/tools/pinned_toolchain.zsh"
 cd "$repo"
 
-name="Agent Notes.app"
+name="Agents Notes.app"
 built="$root/app/$name"
 staging="$root/app/.AgentNotes.app.building.$$"
 cleanup() { rm -rf -- "$staging"; }

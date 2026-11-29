@@ -6,7 +6,7 @@
 //! replaced since the read is refused instead of overwritten. Zed's raw changes (create, rename,
 //! remove, write) act only inside the app's data folder, which no vault may overlap, relative to
 //! descriptors (`safe_save::within`); on a note they are refused. Notes are created, renamed and
-//! trashed by Agent Notes itself, through `safe_save`.
+//! trashed by Agents Notes itself, through `safe_save`.
 
 use std::{
     collections::HashMap,
@@ -131,7 +131,7 @@ impl NotesFs {
         });
         anyhow::ensure!(
             inside,
-            "{}: o Agent Notes só salva notas dentro do cofre, e este lugar fica fora do cofre",
+            "{}: o Agents Notes só salva notas dentro do cofre, e este lugar fica fora do cofre",
             target.display()
         );
         Ok(())
@@ -144,7 +144,7 @@ impl NotesFs {
         for root in self.roots.iter() {
             anyhow::ensure!(
                 !vault.starts_with(root) && !root.starts_with(&vault),
-                "{}: o cofre não pode conter a pasta de dados do Agent Notes ({}) nem estar nela",
+                "{}: o cofre não pode conter a pasta de dados do Agents Notes ({}) nem estar nela",
                 vault.display(),
                 root.display()
             );
@@ -164,7 +164,7 @@ impl NotesFs {
     }
 
     /// Whether the file at `path` is the one the last read or save bound, or a save of it is
-    /// under way: then a change Zed reports is Agent Notes' own. Blocking; call off the main thread.
+    /// under way: then a change Zed reports is Agents Notes' own. Blocking; call off the main thread.
     pub fn holds_bound_file(&self, path: &Path) -> bool {
         if self
             .saving
@@ -238,7 +238,7 @@ impl NotesFs {
         let roots: Vec<&Path> = self.roots.iter().map(PathBuf::as_path).collect();
         anyhow::ensure!(
             safe_save::within::is_inside(&roots, path),
-            "{}: o Agent Notes não deixa o Zed mudar notas",
+            "{}: o Agents Notes não deixa o Zed mudar notas",
             path.display()
         );
         Ok(())
@@ -294,7 +294,7 @@ impl NotesFs {
         let buffer = buffer.read(cx);
         if buffer.encoding().name() != "UTF-8" {
             return Task::ready(Err(anyhow::anyhow!(
-                "{}: o Agent Notes só salva notas em UTF-8",
+                "{}: o Agents Notes só salva notas em UTF-8",
                 abs_path.display()
             )));
         }
@@ -450,7 +450,7 @@ impl Fs for NotesFs {
         path: &Path,
         _content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
     ) -> Result<()> {
-        anyhow::bail!("{}: o Agent Notes não descompacta arquivos", path.display())
+        anyhow::bail!("{}: o Agents Notes não descompacta arquivos", path.display())
     }
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
         let (source, target) = (source.to_path_buf(), target.to_path_buf());
@@ -512,10 +512,10 @@ impl Fs for NotesFs {
         )
         .await
     }
-    /// Refused: the system's Trash takes a path. Agent Notes trashes notes itself.
+    /// Refused: the system's Trash takes a path. Agents Notes trashes notes itself.
     async fn trash(&self, path: &Path, _options: RemoveOptions) -> Result<TrashId> {
         anyhow::bail!(
-            "{}: o Agent Notes não deixa o Zed usar o Lixo",
+            "{}: o Agents Notes não deixa o Zed usar o Lixo",
             path.display()
         )
     }
@@ -584,13 +584,13 @@ impl Fs for NotesFs {
         self.inner.open_repo(abs_dot_git, system_git_binary_path)
     }
     async fn git_init(&self, path: &Path, _fallback_branch_name: String) -> Result<()> {
-        anyhow::bail!("{}: o Agent Notes não roda git", path.display())
+        anyhow::bail!("{}: o Agents Notes não roda git", path.display())
     }
     async fn git_clone(&self, path: &Path, _repo_url: &str) -> Result<()> {
-        anyhow::bail!("{}: o Agent Notes não roda git", path.display())
+        anyhow::bail!("{}: o Agents Notes não roda git", path.display())
     }
     async fn git_config(&self, path: &Path, _args: Vec<String>) -> Result<String> {
-        anyhow::bail!("{}: o Agent Notes não roda git", path.display())
+        anyhow::bail!("{}: o Agents Notes não roda git", path.display())
     }
     fn is_fake(&self) -> bool {
         self.inner.is_fake()
@@ -606,7 +606,7 @@ impl Fs for NotesFs {
     }
     async fn restore(&self, _trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
         Err(TrashRestoreError::Unknown {
-            description: "o Agent Notes não pôs isso no Lixo".to_owned(),
+            description: "o Agents Notes não pôs isso no Lixo".to_owned(),
         })
     }
 }

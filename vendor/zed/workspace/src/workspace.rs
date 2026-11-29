@@ -21177,7 +21177,7 @@ mod tests {
     }
 }
 
-/// Agent Notes: while set, the trust prompt is never offered; a restricted worktree stays
+/// Agents Notes: while set, the trust prompt is never offered; a restricted worktree stays
 /// restricted. Unset, upstream's.
 pub struct NoTrustPrompt;
 

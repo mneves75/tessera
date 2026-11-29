@@ -31,7 +31,7 @@ stay in `npp_core`, which owns ENC-LOAD-1.
   build's `cxxLanguageStandard`. It adds no defines (the archived build's `_stricmp`, `_wcsicmp`
   and `NDEBUG` served other files) and turns warnings off for the vendored code. It includes
   `<cstdint>` ahead of every file (`-include cstdint`): `nsCharSetProber.cpp` uses `uintptr_t`,
-  which MSVC and libc++ reach through other headers and libstdc++ does not, and Agent Notes builds
+  which MSVC and libc++ reach through other headers and libstdc++ does not, and Agents Notes builds
   this crate on Linux. The `*.tab` files
   and `README.TXT` are not build inputs, as in the archived `Package.swift`: the distribution
   tables are compiled in through `CharDistribution.h`.

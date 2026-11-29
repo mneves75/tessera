@@ -20,7 +20,7 @@ index 970dc0f..0df9369 100644
      cx: &mut AsyncApp,
  ) -> Result<Rc<dyn acp_thread::AgentConnection>> {
 -    let negotiation_error = if cx.update(|cx| cx.has_flag::<AcpBetaFeatureFlag>()) {
-+    // Agent Notes and Tessera: protocol v2 is never offered. Only v1 refuses client fs and
++    // Agents Notes and Tessera: protocol v2 is never offered. Only v1 refuses client fs and
 +    // terminal requests, sends no project MCP servers and turns Claude Code's settings files
 +    // off, and `acp-beta` resolves on in every debug build.
 +    const NO_PROTOCOL_V2: bool = true;
@@ -38,7 +38,7 @@ index 2e19fad..f87b866 100644
      let mut meta = acp::Meta::from_iter([
          ("terminal_output".into(), true.into()),
 -        ("terminal-auth".into(), true.into()),
-+        // Agent Notes and Tessera: no terminal auth. Its command, args and env come
++        // Agents Notes and Tessera: no terminal auth. Its command, args and env come
 +        // from the agent and would run outside the agent's OS sandbox; sign-in runs
 +        // the agent's own fixed login command instead.
 +        ("terminal-auth".into(), false.into()),
@@ -49,7 +49,7 @@ index 2e19fad..f87b866 100644
          .notices(acp::NoticeCapabilities::new());
  
      acp::ClientCapabilities::new()
-+        // Agent Notes and Tessera: the agent's own sandboxed tools do all file and shell
++        // Agents Notes and Tessera: the agent's own sandboxed tools do all file and shell
 +        // work. The client serves these requests in its own process, outside the agent's
 +        // OS sandbox.
          .fs(acp::FileSystemCapabilities::new()
@@ -68,7 +68,7 @@ index 2e19fad..f87b866 100644
      additional_directories: Vec<PathBuf>,
  }
  
-+/// Agent Notes starts every session without settings files: an agent allowed to edit the
++/// Agents Notes starts every session without settings files: an agent allowed to edit the
 +/// vault snapshot could otherwise write `.claude/settings.json` hooks that Claude Code runs
 +/// without asking. Other agents ignore the key.
 +fn agent_notes_session_meta() -> acp::Meta {
@@ -118,7 +118,7 @@ index 2e19fad..f87b866 100644
      }
  }
  
-+/// Agent Notes hands agents no MCP servers: a project's servers run outside the agent's OS
++/// Agents Notes hands agents no MCP servers: a project's servers run outside the agent's OS
 +/// sandbox.
 +const NO_PROJECT_MCP_SERVERS: bool = true;
 +
@@ -133,7 +133,7 @@ index 2e19fad..f87b866 100644
      );
  }
  
-+/// Agent Notes refuses the fs and terminal requests it does not advertise: they run
++/// Agents Notes refuses the fs and terminal requests it does not advertise: they run
 +/// outside the agent's OS sandbox.
 +const REFUSE_CLIENT_FS_AND_TERMINAL: bool = true;
 +
@@ -181,7 +181,7 @@ index 9622b04..d93780f 100644
 -            store.update(cx, |store, _| store.get_external_agent(&id).is_some())
 -        });
 -        let mut capabilities = acp::ClientCapabilities::new().elicitation(
-+        // Agent Notes and Tessera: no terminal auth, as in v1's capabilities.
++        // Agents Notes and Tessera: no terminal auth, as in v1's capabilities.
 +        let capabilities = acp::ClientCapabilities::new().elicitation(
              acp::ElicitationCapabilities::new()
                  .form(acp::ElicitationFormCapabilities::new())
@@ -207,7 +207,7 @@ index 9622b04..d93780f 100644
 -                                .and_then(|auth| auth.terminal.as_ref())
 -                                .is_some()
 -                        );
-+                        // Agent Notes and Tessera advertise no terminal auth.
++                        // Agents Notes and Tessera advertise no terminal auth.
 +                        assert!(request.capabilities.auth.is_none());
                          responder.respond(
                              acp::InitializeResponse::new(

@@ -29,7 +29,7 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   disappears. `.gitattributes` keeps the CR LF files and BOMs as they are.
 - **Pruning.** Notepad++ ships 180 Boost files. Only the 64 that `-M` lists for this build are
   vendored: the closure of Apple clang on macOS, plus GCC 16 and clang with libstdc++ on Linux
-  (Agent Notes), which add `compiler/gcc.hpp`, `platform/linux.hpp` and `stdlib/libstdcpp3.hpp`.
+  (Agents Notes), which add `compiler/gcc.hpp`, `platform/linux.hpp` and `stdlib/libstdcpp3.hpp`.
   Another compiler or platform may need files that were left out. The 116 omitted files are whole
   files: `config/compiler/*` except `clang.hpp`, `clang_version.hpp` and `gcc.hpp`,
   `config/platform/*` except `macos.hpp` and `linux.hpp`, `config/stdlib/*` except `libcpp.hpp`
@@ -60,7 +60,7 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   (`scintilla/win32/Scintilla.vcxproj:149`), so `PLATFORM_ASSERT` and Boost's asserts compile out.
   It includes `<cstdint>` ahead of every file (`-include cstdint`): `ScintillaTypes.h` uses
   `intptr_t` and `uintptr_t`, which MSVC and libc++ reach through other headers and libstdc++
-  does not, and Agent Notes builds this crate on Linux.
+  does not, and Agents Notes builds this crate on Linux.
   It uses `-O2` in every profile: the complexity limit counts states, so the time an unoptimized
   build takes to reach it grows. The only dependency is `cc`, which was already in the lock.
 - **API.** `SearchDocument::new(&str)` makes one document. Keep one per buffer and one per Find in

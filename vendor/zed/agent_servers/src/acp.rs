@@ -130,7 +130,7 @@ pub async fn connect(
     default_config_options: HashMap<String, settings::AgentConfigOptionValue>,
     cx: &mut AsyncApp,
 ) -> Result<Rc<dyn acp_thread::AgentConnection>> {
-    // Agent Notes and Tessera: protocol v2 is never offered. Only v1 refuses client fs and
+    // Agents Notes and Tessera: protocol v2 is never offered. Only v1 refuses client fs and
     // terminal requests, sends no project MCP servers and turns Claude Code's settings files
     // off, and `acp-beta` resolves on in every debug build.
     const NO_PROTOCOL_V2: bool = true;

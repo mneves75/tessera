@@ -404,7 +404,7 @@ impl AcpV2Connection {
                 log::debug!("ACP startup drain observer was released");
             }
         }
-        // Agent Notes and Tessera: no terminal auth, as in v1's capabilities.
+        // Agents Notes and Tessera: no terminal auth, as in v1's capabilities.
         let capabilities = acp::ClientCapabilities::new().elicitation(
             acp::ElicitationCapabilities::new()
                 .form(acp::ElicitationFormCapabilities::new())
@@ -7834,7 +7834,7 @@ done
                     async move |request: acp::InitializeRequest,
                                 responder: Responder<acp::InitializeResponse>,
                                 _| {
-                        // Agent Notes and Tessera advertise no terminal auth.
+                        // Agents Notes and Tessera advertise no terminal auth.
                         assert!(request.capabilities.auth.is_none());
                         responder.respond(
                             acp::InitializeResponse::new(

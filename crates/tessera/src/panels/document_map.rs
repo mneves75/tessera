@@ -1,7 +1,7 @@
 //! The Document Map (07-panels, DM-1) is Zed's minimap on the active editor: a scaled copy of the
 //! document beside the text, with the visible zone marked, where a click or drag scrolls the
 //! editor (`documentMap.cpp`, `ViewZoneDlg`, at v8.9.9). The portability ledger records the
-//! mapping. The logic lives in `tessera_features`, shared with Agent Notes.
+//! mapping. The logic lives in `tessera_features`, shared with Agents Notes.
 
 pub(crate) use tessera_features::document_map::{is_shown, toggle};
 

@@ -1,4 +1,4 @@
-# Agent Notes map
+# Agents Notes map
 
 The plan is [plan.md](plan.md). Each implementation unit (U1–U20) becomes a ticket under `issues/`
 when its PR starts; a ticket points at its unit in the plan, so the plan stays the one description.

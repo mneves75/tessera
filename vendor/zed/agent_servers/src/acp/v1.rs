@@ -494,7 +494,7 @@ fn client_capabilities_for_agent(
 ) -> acp::ClientCapabilities {
     let mut meta = acp::Meta::from_iter([
         ("terminal_output".into(), true.into()),
-        // Agent Notes and Tessera: no terminal auth. Its command, args and env come
+        // Agents Notes and Tessera: no terminal auth. Its command, args and env come
         // from the agent and would run outside the agent's OS sandbox; sign-in runs
         // the agent's own fixed login command instead.
         ("terminal-auth".into(), false.into()),
@@ -513,7 +513,7 @@ fn client_capabilities_for_agent(
         .notices(acp::NoticeCapabilities::new());
 
     acp::ClientCapabilities::new()
-        // Agent Notes and Tessera: the agent's own sandboxed tools do all file and shell
+        // Agents Notes and Tessera: the agent's own sandboxed tools do all file and shell
         // work. The client serves these requests in its own process, outside the agent's
         // OS sandbox.
         .fs(acp::FileSystemCapabilities::new()
@@ -1213,7 +1213,7 @@ struct SessionDirectories {
     additional_directories: Vec<PathBuf>,
 }
 
-/// Agent Notes starts every session without settings files: an agent allowed to edit the
+/// Agents Notes starts every session without settings files: an agent allowed to edit the
 /// vault snapshot could otherwise write `.claude/settings.json` hooks that Claude Code runs
 /// without asking. Other agents ignore the key.
 fn agent_notes_session_meta() -> acp::Meta {
@@ -9928,7 +9928,7 @@ exit 7
     }
 }
 
-/// Agent Notes hands agents no MCP servers: a project's servers run outside the agent's OS
+/// Agents Notes hands agents no MCP servers: a project's servers run outside the agent's OS
 /// sandbox.
 const NO_PROJECT_MCP_SERVERS: bool = true;
 
@@ -10219,7 +10219,7 @@ fn handle_complete_elicitation(
     );
 }
 
-/// Agent Notes refuses the fs and terminal requests it does not advertise: they run
+/// Agents Notes refuses the fs and terminal requests it does not advertise: they run
 /// outside the agent's OS sandbox.
 const REFUSE_CLIENT_FS_AND_TERMINAL: bool = true;
 

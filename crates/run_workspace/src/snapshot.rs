@@ -1,4 +1,4 @@
-//! Making a run's snapshot: a filtered clone of the vault (Agent Notes), or the text of open
+//! Making a run's snapshot: a filtered clone of the vault (Agents Notes), or the text of open
 //! documents (Tessera), plus the baseline copy and hashes.
 
 use std::collections::BTreeSet;
@@ -299,7 +299,7 @@ fn orphaned_attachments(
 }
 
 impl RunWorkspace {
-    /// Agent Notes: a new run `id` under `data` whose snapshot is `vault`'s `scope`, cloned
+    /// Agents Notes: a new run `id` under `data` whose snapshot is `vault`'s `scope`, cloned
     /// where the file system can, less hidden entries, `Trash/`, links, `exclude` and the
     /// attachments only excluded notes use. Outside the scope, only the attachments an
     /// in-scope note references come along.

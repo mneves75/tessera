@@ -1,6 +1,6 @@
-# AGENTS.md — Agent Notes
+# AGENTS.md — Agents Notes
 
-Agent Notes is a Markdown notes app on Tessera's engine: MiaoYan's library, editor and preview,
+Agents Notes is a Markdown notes app on Tessera's engine: MiaoYan's library, editor and preview,
 Tessera's search, text tools and panels, and ACP agents. It runs on macOS and Linux. The root
 `AGENTS.md` still applies; this file overrides it where the two differ. The plan, map and tickets
 live in `docs/specs/agentnotes/`.
@@ -9,7 +9,7 @@ live in `docs/specs/agentnotes/`.
 
 - **MiaoYan is the behavior reference.** A behavior that follows MiaoYan cites its source
   (`tw93/MiaoYan`, tag `V4.12.0`, `path:line`) in `docs/specs/agentnotes/`. The root's Notepad++
-  citation rule covers only the Tessera features Agent Notes reuses.
+  citation rule covers only the Tessera features Agents Notes reuses.
 - **Two platforms.** Platform code sits behind `cfg(target_os = "macos")` and
   `cfg(target_os = "linux")`, with both sides written in the same change. `tessera`, `plugin_rpc`
   and `tessera_cli` build only on macOS, so Linux checks name their packages with `-p`.

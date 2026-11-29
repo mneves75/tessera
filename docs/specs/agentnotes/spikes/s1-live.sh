@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# S1 live check for Agent Notes on Hyprland (docs/specs/agentnotes/plan.md, U2).
+# S1 live check for Agents Notes on Hyprland (docs/specs/agentnotes/plan.md, U2).
 # usage: s1-live.sh BIN OUT_DIR BACKEND   (BACKEND is wayland or x11)
 # Runs on an empty workspace. Every keystroke first checks that the focused window is the one this
 # script started (or the file portal it opened), so nothing is ever typed into another window.

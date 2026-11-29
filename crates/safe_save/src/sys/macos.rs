@@ -372,7 +372,7 @@ pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<CopiedAcl, c_in
 
 /// Always true. An extended ACL sits beside the mode and shares no bits with it, but the two are
 /// still read at different times here, and a source changed between them is not caught (issue 05
-/// of the Agent Notes specs records it).
+/// of the Agents Notes specs records it).
 pub(crate) fn still_holds(
     _source: c_int,
     _used: &libc::stat,

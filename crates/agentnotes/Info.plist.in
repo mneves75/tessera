@@ -11,9 +11,9 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Agent Notes</string>
+	<string>Agents Notes</string>
 	<key>CFBundleDisplayName</key>
-	<string>Agent Notes</string>
+	<string>Agents Notes</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

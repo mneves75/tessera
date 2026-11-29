@@ -1,5 +1,5 @@
 ---
-title: Agent Notes on Tessera - Plan
+title: Agents Notes on Tessera - Plan
 type: feat
 date: 2026-11-27
 artifact_contract: ce-unified-plan/v1
@@ -7,7 +7,7 @@ product_contract_source: ce-plan-bootstrap
 execution: code
 ---
 
-# Agent Notes on Tessera - Plan
+# Agents Notes on Tessera - Plan
 
 ## Context
 
@@ -31,7 +31,7 @@ This plan replaces the Swift plan. It runs first the spikes most likely to kill 
 
 ## Goal Capsule
 
-- **Objective:** Marcus has Agent Notes on his Mac and on omarchy. It does five things:
+- **Objective:** Marcus has Agents Notes on his Mac and on omarchy. It does five things:
   - opens a Markdown folder that a sync provider keeps in sync;
   - works like MiaoYan;
   - carries Tessera's search, text tools and panels;
@@ -71,7 +71,7 @@ This plan replaces the Swift plan. It runs first the spikes most likely to kill 
 
 ### Summary
 
-Agent Notes is a GPUI app built from Tessera's crates. It opens any folder as a vault on macOS and Linux, and it adds no sync service of its own. Its library, editor and preview follow MiaoYan, and it reuses Tessera's Find window, text tools and panels.
+Agents Notes is a GPUI app built from Tessera's crates. It opens any folder as a vault on macOS and Linux, and it adds no sync service of its own. Its library, editor and preview follow MiaoYan, and it reuses Tessera's Find window, text tools and panels.
 
 An Agente panel runs ACP agents, installed from the ACP registry and signed in with Marcus's own logins. Each agent runs in an OS sandbox that can read only its run's snapshot. In Perguntar mode an agent answers. In Editar mode it changes the snapshot, and the app shows a changeset to apply. Tessera's AI panel moves to the same agents, with pi reached through `pi-acp`.
 
@@ -91,13 +91,13 @@ ADR 0012 (`:109-111`) rejected Zed's agent panel because it "pulls in Zed's whol
 ### Requirements
 
 **Vault**
-- R1. Agent Notes opens any folder as its vault on macOS and Linux, and reopens it at launch. Notes stay as plain files where they are.
+- R1. Agents Notes opens any folder as its vault on macOS and Linux, and reopens it at launch. Notes stay as plain files where they are.
 - R2. Notes are UTF-8 `.md`, `.markdown` or `.txt` files. Images go in `i/`, attachments in `files/` and deleted notes in `Trash/`. An existing MiaoYan library opens unchanged.
 - R3. Changes made outside the app appear while it runs, and an unsaved edit is never silently overwritten. When both sides changed a note, both versions are kept.
 
 **Notes features**
-- R4. Agent Notes has every MiaoYan feature marked In in Appendix A.
-- R5. These Tessera features work in Agent Notes:
+- R4. Agents Notes has every MiaoYan feature marked In in Appendix A.
+- R5. These Tessera features work in Agents Notes:
   - the Find window, with Boost regex, Find in Files across the vault, and marks;
   - the text tools: line operations, the column editor, case and quote transforms, and macros;
   - Function List as the note outline;
@@ -122,8 +122,8 @@ ADR 0012 (`:109-111`) rejected Zed's agent panel because it "pulls in Zed's whol
   - Those flagged notes are excluded from agents by default.
 
 **Quality**
-- R12. Agent Notes' interface text is in pt-BR.
-- R13. Agent Notes meets impeccable's craft floor and the owner's frontend refusals. It is fully usable from the keyboard, has light and dark themes, and works both as a half-screen Hyprland tile and as a Mac window.
+- R12. Agents Notes' interface text is in pt-BR.
+- R13. Agents Notes meets impeccable's craft floor and the owner's frontend refusals. It is fully usable from the keyboard, has light and dark themes, and works both as a half-screen Hyprland tile and as a Mac window.
 - R14. Performance budgets, on a synthetic 2,300-note vault:
   - the note list appears within 1.5 s of a cold open;
   - a search with a warm index returns within 100 ms;
@@ -257,14 +257,14 @@ None of these blocks the work.
 
 ### Key Technical Decisions
 
-- KTD1. **Agent Notes is a second binary crate, `crates/agentnotes`, in Tessera's workspace.**
+- KTD1. **Agents Notes is a second binary crate, `crates/agentnotes`, in Tessera's workspace.**
   - It has its own scoped `AGENTS.md` and its own bundle id, `dev.mneves.agentnotes`. Like Tessera, it is GPL-3.
   - Its behavior reference is MiaoYan. Tessera's Notepad++ citation rule doesn't apply to it.
   - (session-settled: user-directed — chosen over a separate repo: Cargo honours Tessera's nine Zed patches only in the root workspace, and one Zed build fits the disk.)
 - KTD2. **Linux runs on GPUI's Wayland and X11 backends.**
   - Only `agentnotes` turns on `gpui_platform`'s `wayland` and `x11` features, and only for Linux targets.
   - Tessera's patches to gpui, editor, workspace and the other crates contain no macOS code. `gpui_apple.patch` builds only on the Mac.
-  - Only the crates Agent Notes links get Linux ports. `tessera`, `plugin_rpc` and `tessera_cli` stay macOS-only.
+  - Only the crates Agents Notes links get Linux ports. `tessera`, `plugin_rpc` and `tessera_cli` stay macOS-only.
   - Linux gates therefore build named packages, never `--workspace`.
 - KTD3. **`safe_save` gets a Linux backend behind `cfg(target_os)`.**
   - Each macOS call gets a Linux counterpart:
@@ -291,7 +291,7 @@ None of these blocks the work.
   - **The snapshot:**
     - It lives at `runs/<id>/snapshot`, in the app's data folder. It is the agent's working directory and the `acp_thread` project root.
     - Edits land there whether the agent writes through the client's fs methods or through its own tools.
-  - **Agent Notes' snapshot** is a copy of the vault.
+  - **Agents Notes' snapshot** is a copy of the vault.
     - It is cloned with `clonefile` on APFS and `FICLONE` on btrfs, and copied on other filesystems.
     - It leaves out hidden entries, `Trash/`, symlinks, excluded notes, and attachments that only excluded notes use.
   - **Tessera's snapshot** holds the current text of the documents in scope, unsaved edits included.
@@ -301,7 +301,7 @@ None of these blocks the work.
     - Each turn's changeset is the diff from the baseline hashes, computed by `crates/run_workspace`.
     - Aplicar makes the applied state the new baseline.
     - Descartar restores the snapshot to the baseline (AE2).
-  - **Agent Notes applies** each file through `safe_save`.
+  - **Agents Notes applies** each file through `safe_save`.
     - A file is a conflict when it no longer matches its baseline hash or has unsaved edits.
     - A conflict saves the agent's version as `X (agente).md`.
   - **Tessera applies** each changed file as one proposal.
@@ -362,13 +362,13 @@ None of these blocks the work.
   - **How:**
     - Their links into app state become traits.
     - Their AppKit calls go behind `cfg(target_os = "macos")`, with a Linux version beside each. Two examples are the locale separator at `find_window.rs:636-661` and pasteboard watching in `clipboard_history.rs`.
-    - Their localization path (`localization.rs`) moves with them, so Agent Notes can load Notepad++'s Brazilian Portuguese labels.
+    - Their localization path (`localization.rs`) moves with them, so Agents Notes can load Notepad++'s Brazilian Portuguese labels.
   - **Measured coupling:** `find_window` reaches 11 internal modules, `commands/edit` 9, and `function_list` 6.
   - **Order:** `document_map` and `function_list` go first, in PR1, so the size of the trait surface is known early. Find goes last, after `perf/hillclimb` merges.
   - Tessera's behavior and its `#[gpui::test]` tests move unchanged.
 - KTD11. **The vault model lives in `crates/notes_core`, with no Zed or GPUI dependency, like `npp_core`.**
   - It holds the vault scan and index (title, folder, dates, and a diacritic-folded body), search, the wikilink graph, `.agentnotes/{pins,agent-exclude,import-map}.json`, and the secret scanner.
-  - Agent Notes gets its own small `Fs` wrapper over the same vendored-`project` save hook (ADR 0018), so every byte goes through `safe_save`.
+  - Agents Notes gets its own small `Fs` wrapper over the same vendored-`project` save hook (ADR 0018), so every byte goes through `safe_save`.
   - Tessera's `fs.rs` stays in Tessera, because it reaches into 7 of Tessera's app modules.
 - KTD12. **The Apple Notes import is Mac-only.**
   - It runs `osascript -l JavaScript`, which returns JSON in batches, one folder at a time.
@@ -387,7 +387,7 @@ None of these blocks the work.
   - (session-settled: user-directed — chosen over freeing internal disk or building on omarchy only: an owner exception to "builds stay internal" for this work.)
 - KTD15. **Design is driven by impeccable's native profile.**
   - The layout is MiaoYan's calm three columns, in the system's light and dark themes, within the owner's frontend refusals.
-  - The tokens live in Agent Notes' theme.
+  - The tokens live in Agents Notes' theme.
 - KTD16. **The native Zed Agent is deferred.**
   - It needs Zed's `agent` and `language_models` stack, with API keys or a Zed account.
   - Whether it works without an account is unverified.
@@ -419,11 +419,11 @@ flowchart TB
 
 - **PR1, foundation and spikes (U1-U6).**
   - Waits on: none.
-  - Result: the spikes are answered, a Linux window edits text, `safe_save` passes on Linux, and two Tessera panels run in Agent Notes.
+  - Result: the spikes are answered, a Linux window edits text, `safe_save` passes on Linux, and two Tessera panels run in Agents Notes.
 - **PR2, ACP in both apps (U7-U10).**
   - Waits on: PR1 merged, or stacked on its branch.
   - Result: Tessera asks and proposes edits through the sandboxed ACP agents.
-- **PR3, the Agent Notes slice (U11-U14).**
+- **PR3, the Agents Notes slice (U11-U14).**
   - Waits on: PR2 merged, or stacked on its branch.
   - Result: on both systems a vault opens, edits, previews and runs agents, and Apple Notes is imported.
 - **PR4, features and breadth (U15-U20).**
@@ -468,7 +468,7 @@ A simpler route exists. Zed itself already runs on both systems, with ACP agents
 | U-ID | Title | Files touched | Depends on |
 |---|---|---|---|
 | U1 | Worktree, builds, scoped docs | `crates/agentnotes/AGENTS.md`, `docs/specs/agentnotes/*`, `Cargo.toml` | none |
-| U2 | S1: Agent Notes skeleton on Hyprland and macOS | `crates/agentnotes/*` | U1 |
+| U2 | S1: Agents Notes skeleton on Hyprland and macOS | `crates/agentnotes/*` | U1 |
 | U3 | S2: `agent_panel` seed, sandbox and canary gate | `crates/agent_panel/*` | U1 |
 | U4 | S3: math and export renderer | `docs/specs/agentnotes/spikes/S3.md`, `crates/agentnotes/src/preview/*` | U2 |
 | U5 | Engine crates on Linux | `crates/safe_save/*`, `crates/npp_core/*`, `crates/npp_regex/*` | U1 |
@@ -478,8 +478,8 @@ A simpler route exists. Zed itself already runs on both systems, with ACP agents
 | U9 | Tessera on ACP, ADR 0022 | `crates/tessera/src/{ai_panel,agent,main}.rs`, `docs/adr/0022-acp-agents.md` | U8 |
 | U10 | Retire `pi_rpc` | `crates/pi_rpc`, `crates/tessera/assets/pi/*` | U9 |
 | U11 | `notes_core` | `crates/notes_core/*` | U5 |
-| U12 | Agent Notes window | `crates/agentnotes/*`, `vendor/zed/markdown` | U2, U4, U11 |
-| U13 | Agente panel in Agent Notes | `crates/agentnotes/src/agent/*` | U8, U12 |
+| U12 | Agents Notes window | `crates/agentnotes/*`, `vendor/zed/markdown` | U2, U4, U11 |
+| U13 | Agente panel in Agents Notes | `crates/agentnotes/src/agent/*` | U8, U12 |
 | U14 | Apple Notes import | `crates/notes_core/src/import/*`, `crates/agentnotes/src/cli.rs` | U11 |
 | U15 | Rest of `tessera_features` | `crates/tessera_features/*`, `crates/tessera/src/*` | U6, U12 |
 | U16 | Preview breadth | `vendor/zed/markdown`, `crates/agentnotes/src/preview/*` | U12 |
@@ -512,7 +512,7 @@ Waits on: none.
   - `./init.sh --print-plan` runs in the worktree.
   - `rustup run 1.98.1 cargo test -p npp_core` passes on the Mac, building into the external target dir.
 
-### U2. S1: Agent Notes skeleton on Hyprland and macOS
+### U2. S1: Agents Notes skeleton on Hyprland and macOS
 
 - **Goal:** prove that GPUI and Tessera's patched editor work on Hyprland before anything else is built.
 - **Requirements:** R1, R13.
@@ -621,12 +621,12 @@ Waits on: none.
 - **Files:** `crates/tessera_features/{Cargo.toml,src/lib.rs,src/document_map.rs,src/function_list.rs}`, plus the matching `crates/tessera/src/panels/*` call sites.
 - **Approach:**
   - Move `document_map` (81 lines, 3 internal modules), then `function_list` (1,328 lines, 6 modules), behind traits.
-  - Agent Notes' skeleton from U2 shows both panels over a note.
+  - Agents Notes' skeleton from U2 shows both panels over a note.
   - Record each trait and its methods in the PR. Before Find moves, U15 compares the total against `find_window`'s 11 modules.
 - **Verification:**
   - `./init.sh --app`, with Tessera's tests passing unchanged;
   - `cargo test -p tessera_features` on omarchy;
-  - both panels checked live in Agent Notes on both machines.
+  - both panels checked live in Agents Notes on both machines.
 
 ### PR2: ACP in both apps
 
@@ -707,7 +707,7 @@ Waits on: PR1 merged, or stacked on its branch.
 - **What:** delete `crates/pi_rpc`, `assets/pi/tessera-tools.js` and the pi code in `ai_panel.rs`, in one change. Tessera declares "No real users yet", so there is no compatibility layer.
 - **Verification:** `./init.sh --app`.
 
-### PR3: Agent Notes slice
+### PR3: Agents Notes slice
 
 Waits on: PR2 merged, or stacked on its branch.
 
@@ -727,7 +727,7 @@ Waits on: PR2 merged, or stacked on its branch.
   - performance: the index builds in under 1.5 s, and a warm search takes under 100 ms.
 - **Verification:** `cargo test -p notes_core` on both machines.
 
-### U12. Agent Notes window
+### U12. Agents Notes window
 
 - **Goal:** the first usable app, on both systems.
 - **Requirements:** R1, R2, R3, R4 (library, editor and basic preview), R12, R14.
@@ -736,7 +736,7 @@ Waits on: PR2 merged, or stacked on its branch.
   - Zed's `workspace`, with a library panel (folders and note list) in the left dock.
   - Notes open as editor items, with the `markdown_preview` item beside them for split and preview views.
   - The vault is picked through `prompt_for_paths`.
-  - Autosave goes through Agent Notes' `Fs` (KTD11).
+  - Autosave goes through Agents Notes' `Fs` (KTD11).
   - Outside changes arrive through Zed's watcher: FSEvents on the Mac, inotify on Linux.
   - Wikilinks and math follow KTD9 and S3.
 - **Test scenarios:**
@@ -750,13 +750,13 @@ Waits on: PR2 merged, or stacked on its branch.
   - A live check on omarchy with `wtype` and `grim`.
 - **Verification:** `cargo test -p agentnotes` on both machines, with screenshots in the PR.
 
-### U13. Agente panel in Agent Notes
+### U13. Agente panel in Agents Notes
 
 - **Goal:** F3 and F4 on a vault.
 - **Requirements:** R7, R8, R9.
 - **Files:** `crates/agentnotes/src/agent/*`.
 - **Approach:**
-  - `agent_panel`, with an Agent Notes snapshot (KTD5).
+  - `agent_panel`, with an Agents Notes snapshot (KTD5).
   - A scope picker offers Nota, Pasta or Cofre, and shows how many notes will be sent and how many are excluded.
   - Excluded notes show a lock badge.
 - **Test scenarios:** AE2 to AE5 through the UI, with the fake agent.
@@ -792,7 +792,7 @@ Waits on: PR3 merged, or stacked on its branch. Only U15's Find step waits on `p
 - **Verification:**
   - `./init.sh --app`, with Tessera's tests passing unchanged;
   - `cargo test -p tessera_features` on omarchy;
-  - each feature checked live in Agent Notes (R5).
+  - each feature checked live in Agents Notes (R5).
 
 ### U16. Preview breadth
 
