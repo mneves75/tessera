@@ -39,11 +39,15 @@ unchanged). Every Tessera-only preference is stored under `UserDefaults` (`MAC-P
   local shell command or executable script from `<settings>/Text Filters/`, bounded at 16 MiB stdout
   and a 15 s timeout, and replaces the target range in one undo step (`O3` user-initiated action).
   Non-zero exit status surfaces stderr and leaves the buffer untouched.
-  The filter runs in its own process group. Once its shell has exited and the pipes have drained,
-  the group is killed once, while the shell is still unreaped (its ID cannot have been reused yet),
-  so a job it left behind, such as `cmd >/dev/null &`, does not outlive the run. stderr keeps its
-  first 64 KiB and reads the rest to the end, so a filter that writes more still exits normally
-  instead of on `SIGPIPE` (`tessera-formal` FINDINGS-rpc.md §7, §9).
+  The filter runs in its own process group, and one thread drives its pipes without blocking.
+  As soon as the shell exits, while it is still unreaped (so its ID cannot have been reused), the
+  group is killed once and the shell reaped. A job it left behind, such as `cmd >/dev/null &`,
+  can neither outlive the run nor hold a pipe open. Nothing is signalled after the reap or after
+  a failed wait. The output is complete at stdout's end of file. A failure also waits for
+  stderr's end of file, or for the deadline, and reports the first 64 KiB of stderr; the rest is
+  read and dropped, so a filter writing more is not killed by `SIGPIPE`. At the deadline every
+  pipe end the run holds is closed, so a helper outside the group cannot keep a reader waiting
+  (`tessera-formal` FINDINGS-rpc.md §7, §9).
 
 ### 4. Expanded Shortcuts App Intents (`MAC-INT-1` parity with BBEdit 16)
 - Sandboxed `TesseraIntents.appex` (`crates/shortcuts_text` + `apple/Intents/TextActions.{h,swift}`)

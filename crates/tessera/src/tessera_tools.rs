@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -55,6 +55,8 @@ const HIGHLIGHT_TIME_LIMIT: Duration = Duration::from_millis(8);
 const FILTER_STDOUT_CAP: usize = 16 << 20;
 /// Maximum runtime for a Unix Text Filter (`MAC-FILTER-1`).
 const FILTER_TIMEOUT: Duration = Duration::from_secs(15);
+/// The stderr a failed filter's report keeps; the rest is read and dropped.
+const FILTER_STDERR_CAP: usize = 64 << 10;
 /// Line length threshold for `autoWrapLongLines` (`MAC-ERG-1`).
 const LONG_LINE_THRESHOLD: usize = 8192;
 /// Maximum formatted output bytes for a Hex Dump tab (`MAC-INSPECT-1`).
@@ -1752,13 +1754,163 @@ fn shell_exited(child: &std::process::Child) -> std::io::Result<bool> {
     Ok(info.si_pid != 0)
 }
 
+fn set_nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    // SAFETY: `fd` is an open pipe end this process owns; F_GETFL/F_SETFL only change its flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Reads what a nonblocking pipe holds now, keeping at most `keep` bytes and dropping the rest; the
+/// pipe is closed (set to `None`) at end of file. A bounded number of reads per call lets a fast
+/// writer never starve the caller's deadline.
+fn read_available<R: std::io::Read>(
+    pipe: &mut Option<R>,
+    kept: &mut Vec<u8>,
+    keep: usize,
+) -> std::io::Result<()> {
+    let Some(reader) = pipe.as_mut() else {
+        return Ok(());
+    };
+    let mut chunk = [0u8; 16 * 1024];
+    for _ in 0..64 {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                *pipe = None;
+                return Ok(());
+            }
+            Ok(n) => {
+                let room = keep.saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..n.min(room)]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// A filter's three pipes, driven without blocking from one thread (FILTER-DRAIN): no reader
+/// outlives the run, and dropping this closes every pipe end the run holds.
+struct FilterPipes {
+    stdin: Option<std::process::ChildStdin>,
+    input: Vec<u8>,
+    written: usize,
+    stdout: Option<std::process::ChildStdout>,
+    stderr: Option<std::process::ChildStderr>,
+    out: Vec<u8>,
+    err: Vec<u8>,
+}
+
+impl FilterPipes {
+    fn take(child: &mut std::process::Child, input: &str) -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd as _;
+        let pipes = Self {
+            stdin: child.stdin.take(),
+            input: input.as_bytes().to_vec(),
+            written: 0,
+            stdout: child.stdout.take(),
+            stderr: child.stderr.take(),
+            out: Vec::new(),
+            err: Vec::new(),
+        };
+        for fd in [
+            pipes.stdin.as_ref().map(|p| p.as_raw_fd()),
+            pipes.stdout.as_ref().map(|p| p.as_raw_fd()),
+            pipes.stderr.as_ref().map(|p| p.as_raw_fd()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            set_nonblocking(fd)?;
+        }
+        Ok(pipes)
+    }
+
+    /// Waits up to `wait` for any pipe to be ready, then moves what it can: input in, stdout
+    /// (one byte past its cap, so overflow shows) and the first 64 KiB of stderr out, the rest of
+    /// stderr read and dropped so a filter still writing it is never killed by SIGPIPE
+    /// (FILTER-STDERR-CAP).
+    fn pump(&mut self, wait: Duration) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd as _;
+        let poll = |fd: std::os::fd::RawFd, events: libc::c_short| libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let mut fds: Vec<libc::pollfd> = [
+            self.stdin
+                .as_ref()
+                .map(|p| poll(p.as_raw_fd(), libc::POLLOUT)),
+            self.stdout
+                .as_ref()
+                .map(|p| poll(p.as_raw_fd(), libc::POLLIN)),
+            self.stderr
+                .as_ref()
+                .map(|p| poll(p.as_raw_fd(), libc::POLLIN)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let ms = wait.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
+        // SAFETY: `fds` is a live array of `fds.len()` pollfd entries for open descriptors.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+        if rc == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        self.write_input();
+        read_available(&mut self.stdout, &mut self.out, FILTER_STDOUT_CAP + 1)?;
+        read_available(&mut self.stderr, &mut self.err, FILTER_STDERR_CAP)
+    }
+
+    /// Writes what the pipe takes now; at the end of the input, or when the filter stops reading
+    /// (a write error), stdin is closed.
+    fn write_input(&mut self) {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return;
+        };
+        while self.written < self.input.len() {
+            match stdin.write(&self.input[self.written..]) {
+                Ok(n) => self.written += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        self.stdin = None;
+    }
+}
+
+fn filter_result(
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: &[u8],
+) -> Result<String, String> {
+    if !status.success() {
+        let err_msg = String::from_utf8_lossy(stderr);
+        return Err(format!(
+            "Filter exited with {}: {}",
+            status.code().map_or("signal".into(), |c| c.to_string()),
+            err_msg.trim()
+        ));
+    }
+    String::from_utf8(stdout).map_err(|_| "Filter output is not valid UTF-8".into())
+}
+
 fn execute_filter_command(
     mut cmd: Command,
     stdin_text: &str,
     login_path: Option<&str>,
+    timeout: Duration,
 ) -> Result<String, String> {
     use std::os::unix::process::CommandExt as _;
-    use std::sync::mpsc;
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1770,123 +1922,84 @@ fn execute_filter_command(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start filter: {e}"))?;
-
-    let input_bytes = stdin_text.as_bytes().to_vec();
-    if let Some(mut stdin) = child.stdin.take() {
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&input_bytes);
-        });
-    }
-    let overflowed = Arc::new(AtomicBool::new(false));
-    let (out_tx, out_rx) = mpsc::channel();
-    if let Some(out) = child.stdout.take() {
-        let flag = overflowed.clone();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let res = out
-                .take(FILTER_STDOUT_CAP as u64 + 1)
-                .read_to_end(&mut buf)
-                .map(|_| buf);
-            if res.as_ref().is_ok_and(|b| b.len() > FILTER_STDOUT_CAP) {
-                flag.store(true, Ordering::SeqCst);
-            }
-            let _ = out_tx.send(res);
-        });
-    } else {
-        let _ = out_tx.send(Ok(Vec::new()));
-    }
-    let (err_tx, err_rx) = mpsc::channel();
-    if let Some(mut err) = child.stderr.take() {
-        std::thread::spawn(move || {
-            // The first 64 KiB is kept; the rest is read and dropped, never refused with a closed
-            // pipe that would kill a filter still writing (FILTER-STDERR-CAP).
-            let mut buf = Vec::new();
-            let res = (&mut err)
-                .take(64 * 1024)
-                .read_to_end(&mut buf)
-                .and_then(|_| std::io::copy(&mut err, &mut std::io::sink()))
-                .map(|_| buf);
-            let _ = err_tx.send(res);
-        });
-    } else {
-        let _ = err_tx.send(Ok(Vec::new()));
-    }
-
-    let deadline = Instant::now() + FILTER_TIMEOUT;
-    loop {
-        if overflowed.load(Ordering::SeqCst) {
+    let mut pipes = match FilterPipes::take(&mut child, stdin_text) {
+        Ok(pipes) => pipes,
+        Err(e) => {
             let _ = kill_process_group(&mut child);
+            return Err(format!("Failed to start filter: {e}"));
+        }
+    };
+
+    let deadline = Instant::now() + timeout;
+    let mut status = None;
+    loop {
+        if status.is_none() {
+            match shell_exited(&child) {
+                // The shell has exited but is unreaped, so its PID still names its group. The
+                // group is killed now, before the drain, so a job it left (FILTER-LEFTOVER) can
+                // neither outlive the run nor hold a pipe open; the shell is reaped at once and
+                // nothing is signalled after that.
+                Ok(true) => {
+                    status = Some(
+                        kill_process_group(&mut child)
+                            .map_err(|e| format!("Failed waiting for filter: {e}"))?,
+                    );
+                    pipes.stdin = None;
+                }
+                Ok(false) => {}
+                // No signal: after a wait error (ECHILD above all) the PID may no longer be ours.
+                Err(e) => return Err(format!("Failed waiting for filter: {e}")),
+            }
+        }
+        if pipes.out.len() > FILTER_STDOUT_CAP {
+            if status.is_none() {
+                let _ = kill_process_group(&mut child);
+            }
             return Err(format!(
                 "Filter output exceeded {} MiB cap",
                 FILTER_STDOUT_CAP >> 20
             ));
         }
-        match shell_exited(&child) {
-            Ok(true) => break,
-            Ok(false) if Instant::now() >= deadline => {
+        // Output is complete at stdout's end of file; stderr matters only for a failure.
+        if let Some(status) = status
+            && pipes.stdout.is_none()
+            && (status.success() || pipes.stderr.is_none())
+        {
+            return filter_result(status, std::mem::take(&mut pipes.out), &pipes.err);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            // Returning drops `pipes`, closing every pipe end, so a helper outside the group
+            // that still holds one keeps no reader of this run waiting.
+            return match status {
+                None => {
+                    let _ = kill_process_group(&mut child);
+                    Err(format!(
+                        "Unix filter timed out after {} s",
+                        timeout.as_secs()
+                    ))
+                }
+                Some(_) if pipes.stdout.is_some() => Err(format!(
+                    "Unix filter timed out waiting for output after {} s",
+                    timeout.as_secs()
+                )),
+                Some(status) => filter_result(status, Vec::new(), &pipes.err),
+            };
+        }
+        // Until the shell exits, wake often to see it; after, sleep until a pipe is ready.
+        let left = deadline - now;
+        let wait = if status.is_none() {
+            left.min(Duration::from_millis(10))
+        } else {
+            left
+        };
+        if let Err(e) = pipes.pump(wait) {
+            if status.is_none() {
                 let _ = kill_process_group(&mut child);
-                return Err(format!(
-                    "Unix filter timed out after {} s",
-                    FILTER_TIMEOUT.as_secs()
-                ));
             }
-            Ok(false) => std::thread::sleep(Duration::from_millis(15)),
-            Err(e) => {
-                let _ = kill_process_group(&mut child);
-                return Err(format!("Failed waiting for filter: {e}"));
-            }
+            return Err(format!("Failed reading filter output: {e}"));
         }
     }
-    let rem_out = deadline.saturating_duration_since(Instant::now());
-    let stdout = match out_rx.recv_timeout(rem_out) {
-        Ok(Ok(buf)) => buf,
-        Ok(Err(e)) => {
-            let _ = kill_process_group(&mut child);
-            return Err(format!("Failed reading filter stdout: {e}"));
-        }
-        Err(_) => {
-            let _ = kill_process_group(&mut child);
-            return Err(format!(
-                "Unix filter timed out waiting for output after {} s",
-                FILTER_TIMEOUT.as_secs()
-            ));
-        }
-    };
-    if stdout.len() > FILTER_STDOUT_CAP || overflowed.load(Ordering::SeqCst) {
-        let _ = kill_process_group(&mut child);
-        return Err(format!(
-            "Filter output exceeded {} MiB cap",
-            FILTER_STDOUT_CAP >> 20
-        ));
-    }
-    let rem_err = deadline.saturating_duration_since(Instant::now());
-    let stderr = match err_rx.recv_timeout(rem_err) {
-        Ok(Ok(buf)) => buf,
-        Ok(Err(e)) => {
-            let _ = kill_process_group(&mut child);
-            return Err(format!("Failed reading filter stderr: {e}"));
-        }
-        Err(_) => {
-            let _ = kill_process_group(&mut child);
-            return Err(format!(
-                "Unix filter timed out waiting for stderr after {} s",
-                FILTER_TIMEOUT.as_secs()
-            ));
-        }
-    };
-    // The drain is done but jobs the shell left in its group may live on (FILTER-LEFTOVER): the
-    // group is killed once, while the unreaped shell still holds its ID, and never after the reap.
-    let status =
-        kill_process_group(&mut child).map_err(|e| format!("Failed waiting for filter: {e}"))?;
-    if !status.success() {
-        let err_msg = String::from_utf8_lossy(&stderr);
-        return Err(format!(
-            "Filter exited with {}: {}",
-            status.code().map_or("signal".into(), |c| c.to_string()),
-            err_msg.trim()
-        ));
-    }
-    String::from_utf8(stdout).map_err(|_| "Filter output is not valid UTF-8".into())
 }
 
 /// Runs a user-supplied Unix Text Filter command (`MAC-FILTER-1`) with stdin, login-shell `PATH`,
@@ -1902,7 +2015,7 @@ pub(crate) fn run_unix_filter_command_with_path(
     }
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c").arg(trimmed);
-    execute_filter_command(cmd, stdin_text, login_path)
+    execute_filter_command(cmd, stdin_text, login_path, FILTER_TIMEOUT)
 }
 
 struct PrivateFilterDir(PathBuf);
@@ -1945,7 +2058,7 @@ fn run_saved_filter_snapshot(
             .map_err(|e| format!("Failed flushing filter snapshot: {e}"))?;
     }
     let cmd = Command::new(&exe_path);
-    execute_filter_command(cmd, stdin_text, login_path)
+    execute_filter_command(cmd, stdin_text, login_path, FILTER_TIMEOUT)
 }
 
 fn copy_or_cut_append(
@@ -2711,37 +2824,90 @@ mod tests {
         assert!(fail.contains("2") && fail.contains("oops"));
     }
 
-    /// FILTER-LEFTOVER (`tessera-formal` FINDINGS-rpc.md §7): a job a filter leaves running in its
-    /// process group is killed once the filter exits normally.
-    #[test]
-    fn a_filter_leaves_no_member_in_its_process_group() {
-        let out =
-            run_unix_filter_command_with_path("sleep 1000 >/dev/null 2>&1 & echo $$", "", None)
-                .expect("the filter runs");
-        let group: libc::pid_t = out.trim().parse().expect("the shell's pid, its group");
-        // The killed job is an orphan that launchd reaps, so it may linger a moment.
-        let gone = (0..500).any(|_| {
-            // SAFETY: signal 0 only asks whether the group has a member.
-            let alive = unsafe { libc::killpg(group, 0) } == 0;
-            if alive {
+    fn filter_within(script: &str, timeout: Duration) -> Result<String, String> {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg(script);
+        execute_filter_command(cmd, "", None, timeout)
+    }
+
+    /// Up to 10 s for `done` to hold, without signalling anything.
+    fn eventually(mut done: impl FnMut() -> bool) -> bool {
+        (0..500).any(|_| {
+            let held = done();
+            if !held {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            !alive
-        });
-        if !gone {
-            // SAFETY: the group is the filter's, still holding the job this test started.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
-        }
+            held
+        })
+    }
+
+    /// FILTER-LEFTOVER (`tessera-formal` FINDINGS-rpc.md §7): a job a filter leaves running in its
+    /// process group is killed once the filter exits. The job holds the only writer of a FIFO the
+    /// test reads, so its death shows as end of file there; the test signals nothing.
+    #[test]
+    fn a_filter_leaves_no_member_in_its_process_group() {
+        use std::io::Read as _;
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let fifo = dir.path().join("held");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("path");
+        // SAFETY: `c_path` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
+        // Opened first, so the shell's write open below does not block.
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .expect("the FIFO's read end");
+        let script = format!(
+            "exec 3>'{}'; sleep 60 >/dev/null 2>&1 & exec 3>&-; echo ok",
+            fifo.display()
+        );
+        let out = run_unix_filter_command_with_path(&script, "", None);
+        assert_eq!(out, Ok("ok\n".to_string()));
+        let gone = eventually(|| matches!(reader.read(&mut [0u8; 16]), Ok(0)));
         assert!(gone, "the filter's background job outlived the run");
     }
 
-    /// FILTER-STDERR-CAP (`tessera-formal` FINDINGS-rpc.md §9): stderr past 64 KiB is read and
-    /// dropped, so a filter that keeps writing to it is not killed by SIGPIPE.
+    /// A job left in the group that keeps stderr open does not hold up a filter whose shell has
+    /// exited: the group is killed when the exit is seen, before the pipes drain.
     #[test]
-    fn a_filter_writing_200_kib_to_stderr_succeeds() {
-        let script =
-            "i=0; while [ $i -lt 200 ]; do printf '%1023s\\n' x >&2; i=$((i+1)); done; echo ok";
-        let out = run_unix_filter_command_with_path(script, "", None).expect("the filter succeeds");
-        assert_eq!(out, "ok\n");
+    fn a_job_holding_stderr_does_not_hold_up_a_finished_filter() {
+        let out = run_unix_filter_command_with_path("sleep 30 >/dev/null & echo ok", "", None);
+        assert_eq!(out, Ok("ok\n".to_string()));
+    }
+
+    /// A helper outside the filter's group (`set -m` gives it its own) that keeps stderr open ends
+    /// the run at its deadline with the failure it saw, and the run's pipe ends are closed then:
+    /// the helper's next write fails, so no reader is left blocked on it.
+    #[test]
+    fn a_helper_outside_the_group_holding_stderr_is_cut_off_at_the_deadline() {
+        let dir = tempfile::tempdir().expect("dir");
+        let marker = dir.path().join("cut-off");
+        let script = format!(
+            "set -m; (trap '' PIPE; sleep 2; echo late >&2 || : >'{}') >/dev/null & \
+             echo early >&2; exit 3",
+            marker.display()
+        );
+        let err = filter_within(&script, Duration::from_secs(1)).expect_err("exit 3");
+        assert_eq!(err, "Filter exited with 3: early");
+        assert!(
+            eventually(|| marker.exists()),
+            "the run kept the stderr pipe open after its deadline"
+        );
+    }
+
+    /// FILTER-STDERR-CAP (`tessera-formal` FINDINGS-rpc.md §9): a filter writing 200 KiB to stderr
+    /// finishes the write and reaches its own exit status (not SIGPIPE), and the report keeps
+    /// exactly the first 64 KiB.
+    #[test]
+    fn stderr_past_64_kib_is_drained_and_the_report_keeps_the_first_64_kib() {
+        let script = "i=0; while [ $i -lt 200 ]; do printf '%04d%1019s\\n' $i x >&2; \
+                      i=$((i+1)); done; exit 3";
+        let err = run_unix_filter_command_with_path(script, "", None).expect_err("exit 3");
+        let first: String = (0..64).map(|i| format!("{i:04}{:>1019}\n", "x")).collect();
+        assert_eq!(first.len(), 64 * 1024);
+        assert_eq!(err, format!("Filter exited with 3: {}", first.trim()));
     }
 }

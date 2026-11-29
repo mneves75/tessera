@@ -69,11 +69,21 @@ Branch `fix/a060-01`: 139d9378, 025b8250, a252dba0, merge of `feat/v0.6.0` 42772
   - `a_capped_find_does_not_hold_up_another_thread` uses a barrier and a completion flag.
   - `a_rule_at_the_complexity_cap_is_off_until_the_buffer_or_the_rule_changes` checks the
     capped state and the scan task.
-- Text Filters (added to the ticket, `tessera-formal` FINDINGS-rpc.md §7, §9). After a normal
-  drain, the filter's group is killed once, while `waitid(WNOWAIT)` (`shell_exited` :1733) shows
-  the shell exited but not yet reaped, then the shell is reaped (`kill_process_group` :1717,
-  call :1877). It is never signalled after the reap. stderr keeps 64 KiB and discards the rest
-  to EOF (:1802). Spec: `docs/specs/bbedit-features/spec.md` MAC-FILTER-1.
+- Text Filters (added to the ticket, `tessera-formal` FINDINGS-rpc.md §7, §9; reworked after
+  the second Codex review). One thread drives the filter's three pipes without blocking
+  (`FilterPipes` :1799, `pump` :1838, `poll()` with the deadline, `read_available` :1770). No
+  reader thread is left behind, and returning closes every pipe end.
+  - As soon as `waitid(WNOWAIT)` (`shell_exited` :1735) sees the shell exit, still unreaped, the
+    group is killed and the shell reaped (`kill_process_group` :1719, call :1942). This happens
+    before the drain, so a job the shell left can't hold a pipe open. Nothing is signalled after
+    the reap.
+  - A `waitid` error, `ECHILD` included, returns the error and signals nothing (:1950).
+  - Output is complete at stdout's end of file. A failure also waits for stderr's end of file, or
+    for the deadline, and reports what arrived. At the deadline the pipes close (:1972), so a
+    helper outside the group that still holds one keeps nothing of the run waiting.
+  - stderr keeps its first 64 KiB (`FILTER_STDERR_CAP` :59) and reads and drops the rest.
+  - The deadline is a parameter of `execute_filter_command` (:1907); Tessera passes 15 s.
+  - Spec: `docs/specs/bbedit-features/spec.md` MAC-FILTER-1.
 
 ### Red-first evidence
 
@@ -91,8 +101,15 @@ Each fix hunk was reverted in place and the test run, then the hunk was restored
 | same | capped find on the UI thread (139d9378's shape) | "the capped find ran on the UI thread" |
 | `tessera` `commands::run::tests::url_opens_not_executes` (changed) | bare name classified against the folder | left `Opened("/root/notes.txt")`, right `Ran` |
 | same, `.app` half | canonicalize-free check (prior worker's log, 2026-11-28) | left `Opened("/Applications/Tessera.app")`, right `Refused(.., "an application")` |
-| `tessera` `a_filter_leaves_no_member_in_its_process_group` | 0.5.0 filter | "the filter's background job outlived the run" |
-| `tessera` `a_filter_writing_200_kib_to_stderr_succeeds` | 0.5.0 filter | "Filter exited with signal" |
+| `tessera` `a_filter_leaves_no_member_in_its_process_group` (rewritten: the job holds the only writer of a FIFO the test reads, and the test signals nothing) | no group kill at the shell's exit | "the filter's background job outlived the run" |
+| `tessera` `a_job_holding_stderr_does_not_hold_up_a_finished_filter` | 02bb815f's filter | `Err("Unix filter timed out waiting for stderr after 15 s")`, expected `Ok("ok\n")` |
+| `tessera` `a_helper_outside_the_group_holding_stderr_is_cut_off_at_the_deadline` | 02bb815f's filter, with only the deadline parameter added | "Unix filter timed out waiting for stderr after 15 s", expected "Filter exited with 3: early" |
+| `tessera` `stderr_past_64_kib_is_drained_and_the_report_keeps_the_first_64_kib` (replaces `a_filter_writing_200_kib_to_stderr_succeeds`) | stderr kept whole | the report held more than the first 64 KiB |
+
+The 0.5.0 filter turned the removed `a_filter_writing_200_kib_to_stderr_succeeds` red with
+"Filter exited with signal". The FIFO test and the 64 KiB test pass on 02bb815f, because
+02bb815f already killed leftovers and capped stderr. Their red comes from the two reverts in
+the table.
 
 Not reproduced:
 
@@ -102,6 +119,9 @@ Not reproduced:
   `cancel_ui` check and the buffer-version check are further guards.
 - The finding-2 race, where the file is swapped between the stat and the open, has no test
   seam.
+- The `waitid` error path has no test. Making `waitid` fail with `ECHILD` needs another reaper
+  of the filter's shell, such as a process-wide `SIGCHLD` ignore, which would disturb the other
+  tests.
 
 ### Capped-find measurement
 
@@ -132,6 +152,15 @@ Run from the worktree with the pinned toolchain, at the commit that adds this se
   no warnings.
 - `rustup run 1.98.1 cargo fmt --all -- --check`: clean.
 - `python3 -I tools/vendor_zed.py --check`: all 9 vendored crates match Zed v1.28.1 plus their patches.
+
+After the second review, the coordinator reruns the full suite on the merged branch. Runs on
+this branch:
+
+- `rustup run 1.98.1 cargo test -p tessera -- tessera_tools`: 8 passed, 0 failed
+  (1052 filtered out).
+- `rustup run 1.98.1 cargo clippy -p npp_core -p npp_regex -p tessera --all-targets -- -D warnings`:
+  no warnings.
+- `rustup run 1.98.1 cargo fmt --all -- --check`: clean.
 
 ### Open
 
