@@ -14,7 +14,13 @@ use crate::library::{DesfazerOperacao, Library, MoverParaLixo, NovaNota, Renomea
 
 actions!(
     agentnotes,
-    [AbrirPasta, AlternarBiblioteca, AlternarAgente, AlternarMapa, Sair]
+    [
+        AbrirPasta,
+        AlternarBiblioteca,
+        AlternarAgente,
+        AlternarMapa,
+        Sair
+    ]
 );
 
 /// Defaults on top of Zed's: nothing reaches the network, and no language server, formatter, git
@@ -108,7 +114,8 @@ fn bind_keys(cx: &mut App) {
         Ok(bindings) => cx.bind_keys(bindings),
         Err(error) => log::error!("keymap: {error:#}"),
     }
-    let [pasta, biblioteca, agente, mapa, sair, nova, desfazer, lixo] = if cfg!(target_os = "macos") {
+    let [pasta, biblioteca, agente, mapa, sair, nova, desfazer, lixo] = if cfg!(target_os = "macos")
+    {
         [
             "cmd-shift-o",
             "cmd-1",
@@ -282,7 +289,9 @@ pub(crate) mod tests {
                 assert!(result.parse_error().is_none(), "the settings parse");
             });
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
-            let notes_fs = NotesFs::new(real, [data.to_path_buf(), zed.clone()]);
+            let notes_fs = NotesFs::new(real, [data.to_path_buf(), zed.clone()]).with_versions(
+                notes_core::Versions::new(data.join(crate::fs::VERSIONS), notes_core::DEFAULT_CAP),
+            );
             notes_fs.install(cx);
             let app_state = Arc::new(AppState {
                 fs: Arc::new(notes_fs),
@@ -426,9 +435,20 @@ pub(crate) mod tests {
     #[gpui::test]
     async fn the_window_keys_reach_the_library_the_agent_and_the_map(cx: &mut TestAppContext) {
         let mut opened = open_one_note(cx, &"linha\n".repeat(400)).await;
-        let key = |n: u8| format!("{}-{n}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" });
+        let key = |n: u8| {
+            format!(
+                "{}-{n}",
+                if cfg!(target_os = "macos") {
+                    "cmd"
+                } else {
+                    "ctrl"
+                }
+            )
+        };
         let focused_in = |opened: &mut Opened, panel: gpui::FocusHandle| {
-            opened.cx.update(|window, cx| panel.contains_focused(window, cx))
+            opened
+                .cx
+                .update(|window, cx| panel.contains_focused(window, cx))
         };
         let (library, dock) = opened.workspace.read_with(&opened.cx, |w, cx| {
             let library = w.panel::<Library>(cx).expect("library");
@@ -436,24 +456,50 @@ pub(crate) mod tests {
             (library.focus_handle(cx), dock.focus_handle(cx))
         });
         use gpui::Focusable as _;
-        let note = opened.editor.read_with(&opened.cx, |e, cx| e.focus_handle(cx));
+        let note = opened
+            .editor
+            .read_with(&opened.cx, |e, cx| e.focus_handle(cx));
         opened.cx.update(|window, cx| window.focus(&note, cx));
 
         opened.cx.simulate_keystrokes(&key(1));
-        assert!(focused_in(&mut opened, library.clone()), "the first key opens the library");
+        assert!(
+            focused_in(&mut opened, library.clone()),
+            "the first key opens the library"
+        );
         opened.cx.update(|window, cx| window.focus(&note, cx));
         opened.cx.simulate_keystrokes(&key(2));
-        assert!(focused_in(&mut opened, dock), "the second key opens the agent");
+        assert!(
+            focused_in(&mut opened, dock),
+            "the second key opens the agent"
+        );
 
         opened.cx.update(|window, cx| window.focus(&note, cx));
-        assert!(!opened.cx.update(|_, cx| tessera_features::document_map::is_shown(cx)));
-        assert!(opened.editor.read_with(&opened.cx, |e, _| e.minimap().is_none()));
+        assert!(
+            !opened
+                .cx
+                .update(|_, cx| tessera_features::document_map::is_shown(cx))
+        );
+        assert!(
+            opened
+                .editor
+                .read_with(&opened.cx, |e, _| e.minimap().is_none())
+        );
         opened.cx.simulate_keystrokes(&key(3));
         opened.cx.run_until_parked();
-        assert!(opened.editor.read_with(&opened.cx, |e, _| e.minimap().is_some()), "the map shows");
+        assert!(
+            opened
+                .editor
+                .read_with(&opened.cx, |e, _| e.minimap().is_some()),
+            "the map shows"
+        );
         opened.cx.simulate_keystrokes(&key(3));
         opened.cx.run_until_parked();
-        assert!(opened.editor.read_with(&opened.cx, |e, _| e.minimap().is_none()), "and hides");
+        assert!(
+            opened
+                .editor
+                .read_with(&opened.cx, |e, _| e.minimap().is_none()),
+            "and hides"
+        );
     }
 
     /// A link in a note reaches the system only as an `http` or `https` address: another
@@ -673,23 +719,35 @@ pub(crate) mod tests {
             .expect("the library is docked");
         let titles = |cx: &mut gpui::VisualTestContext| {
             library.read_with(cx, |library, _| {
-                library.titles().into_iter().map(str::to_owned).collect::<Vec<_>>()
+                library
+                    .titles()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
             })
         };
         assert!(wait_until(&mut cx, |cx| library
             .read_with(cx, |library, _| library.is_loaded())));
-        assert_eq!(titles(&mut cx), ["Fica"], "trashed notes stay out of the list");
+        assert_eq!(
+            titles(&mut cx),
+            ["Fica"],
+            "trashed notes stay out of the list"
+        );
 
         library.update(&mut cx, |library, cx| library.toggle_trash(cx));
         assert!(library.read_with(&cx, |library, _| library.is_showing_trash()));
         assert_eq!(titles(&mut cx), ["Volta"], "only notes, never hidden files");
 
-        library.update_in(&mut cx, |library, window, cx| library.open_row(0, window, cx));
+        library.update_in(&mut cx, |library, window, cx| {
+            library.open_row(0, window, cx)
+        });
         let back = vault.join("Volta.md");
         assert!(wait_until(&mut cx, |cx| back.exists()
             && workspace.read_with(cx, |w, cx| w
                 .active_item_as::<Editor>(cx)
-                .is_some_and(|editor| editor.read(cx).text(cx) == "volta\n"))));
+                .is_some_and(
+                    |editor| editor.read(cx).text(cx) == "volta\n"
+                ))));
         assert!(!vault.join("Trash/Volta.md").exists());
         assert!(!library.read_with(&cx, |library, _| library.is_showing_trash()));
         assert!(wait_until(&mut cx, |cx| titles(cx).contains(&"Volta".to_owned())));
@@ -1353,6 +1411,19 @@ pub(crate) mod tests {
             .map(|entry| entry.expect("entry").file_name())
             .collect();
         assert_eq!(leftovers, ["Primeira.md"], "no staging folder is left");
+
+        // U18: the save left one version, holding the saved bytes, in the data folder.
+        let data = vault.parent().expect("scratch").join("data");
+        let versions =
+            notes_core::Versions::new(data.join(crate::fs::VERSIONS), notes_core::DEFAULT_CAP);
+        let kept = versions
+            .list(&opened.note.to_string_lossy())
+            .expect("versions");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(
+            versions.read(&kept[0]).expect("the version reads"),
+            "# Primeira\n\nolá\nação ✓\n".as_bytes()
+        );
     }
 
     /// The save binds to the file the open read: a note another program replaced since is

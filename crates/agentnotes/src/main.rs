@@ -68,7 +68,9 @@ fn main() -> anyhow::Result<()> {
             cx.set_http_client(Arc::new(BlockedHttpClient::new()));
 
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
-            let notes_fs = fs::NotesFs::new(real, [data.clone()]);
+            let notes_fs = fs::NotesFs::new(real, [data.clone()]).with_versions(
+                notes_core::Versions::new(data.join(fs::VERSIONS), notes_core::DEFAULT_CAP),
+            );
             notes_fs.install(cx);
             let fs: Arc<dyn ::fs::Fs> = Arc::new(notes_fs);
             <dyn ::fs::Fs>::set_global(fs.clone(), cx);

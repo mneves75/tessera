@@ -48,6 +48,9 @@ fn in_save_stage(path: &Path) -> bool {
     })
 }
 
+/// The data folder's folder of note versions.
+pub const VERSIONS: &str = "versions";
+
 #[derive(Clone)]
 pub struct NotesFs {
     inner: Arc<dyn Fs>,
@@ -62,6 +65,8 @@ pub struct NotesFs {
     saving: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
     /// The vaults the windows opened, as real paths: a save lands in one of them or in `roots`.
     vaults: Arc<Mutex<Vec<PathBuf>>>,
+    /// Where a saved note leaves a version (U18); none in a `NotesFs` built without it.
+    versions: Option<Arc<notes_core::Versions>>,
 }
 
 impl gpui::Global for NotesFs {}
@@ -80,6 +85,35 @@ impl NotesFs {
             bindings: Arc::default(),
             saving: Arc::default(),
             vaults: Arc::default(),
+            versions: None,
+        }
+    }
+
+    /// Each save of a note in a vault also leaves a version in `versions`.
+    pub fn with_versions(mut self, versions: notes_core::Versions) -> Self {
+        self.versions = Some(Arc::new(versions));
+        self
+    }
+
+    /// Keeps `bytes`, just saved to `target`, as a version when `target` is a note in a vault.
+    /// A version that cannot be kept is logged: the save itself has already succeeded.
+    fn record_version(&self, target: &Path, bytes: &[u8]) {
+        let (Some(versions), Ok(real)) = (&self.versions, target.canonicalize()) else {
+            return;
+        };
+        let in_vault = self
+            .vaults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|vault| real.starts_with(vault));
+        if !in_vault {
+            return;
+        }
+        if let Err(error) =
+            versions.record(&real.to_string_lossy(), bytes, std::time::SystemTime::now())
+        {
+            log::warn!("{error}");
         }
     }
 
@@ -324,9 +358,11 @@ impl NotesFs {
                 };
                 // The revision catches a rewrite in place, which keeps the file's identity.
                 let revision = binding.revision();
-                Ok(safe_save::write_atomically_checking_revision(
+                let written = safe_save::write_atomically_checking_revision(
                     &target, &bytes, &binding, revision,
-                )?)
+                )?;
+                place.record_version(&target, &bytes);
+                Ok(written)
             })
             .await;
             saving
@@ -450,7 +486,10 @@ impl Fs for NotesFs {
         path: &Path,
         _content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
     ) -> Result<()> {
-        anyhow::bail!("{}: o Agents Notes não descompacta arquivos", path.display())
+        anyhow::bail!(
+            "{}: o Agents Notes não descompacta arquivos",
+            path.display()
+        )
     }
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
         let (source, target) = (source.to_path_buf(), target.to_path_buf());
