@@ -12,6 +12,11 @@ use std::{
     time::Duration,
 };
 
+use agent_panel::{
+    policy::Mode as AcpMode,
+    sandbox::{AgentHome, AgentId, HomeLock, SandboxSpec},
+    store::{AgentRun, RunEvent, START_DEADLINE, sandboxed_command},
+};
 use editor::{Anchor, Editor};
 use futures::StreamExt as _;
 use gpui::{
@@ -56,9 +61,56 @@ impl PendingProposal {
     }
 }
 
+/// Agent backend chosen in Tessera's AI panel (plan U9, ADR 0022).
+/// `pi_rpc` stays beside ACP until `pi-acp` passes the KTD6 command permission gate (R10).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BackendChoice {
+    #[default]
+    PiRpc,
+    CodexAcp,
+    GeminiAcp,
+}
+
+impl BackendChoice {
+    fn label(self) -> &'static str {
+        match self {
+            BackendChoice::PiRpc => "pi (pi_rpc)",
+            BackendChoice::CodexAcp => "Codex (ACP)",
+            BackendChoice::GeminiAcp => "Gemini (ACP)",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            BackendChoice::PiRpc => BackendChoice::CodexAcp,
+            BackendChoice::CodexAcp => BackendChoice::GeminiAcp,
+            BackendChoice::GeminiAcp => BackendChoice::PiRpc,
+        }
+    }
+
+    fn acp_agent(self) -> Option<AgentId> {
+        match self {
+            BackendChoice::PiRpc => None,
+            BackendChoice::CodexAcp => Some(AgentId::Codex),
+            BackendChoice::GeminiAcp => Some(AgentId::Gemini),
+        }
+    }
+}
+
+struct AcpSession {
+    _run: Entity<AgentRun>,
+    workspace: run_workspace::RunWorkspace,
+    docs: Vec<crate::agent::SnapshotDoc>,
+    _lock: HomeLock,
+    _tmp: PathBuf,
+    _events: Subscription,
+}
+
 pub struct AiPanel {
     workspace: WeakEntity<Workspace>,
     instruction: Entity<Editor>,
+    backend: BackendChoice,
+    acp_session: Option<AcpSession>,
     answer: String,
     /// The running request's answer passed [`ANSWER_MAX`]: it was dropped, and its later deltas
     /// are too.
@@ -140,6 +192,8 @@ impl AiPanel {
         Self {
             workspace,
             instruction,
+            backend: BackendChoice::PiRpc,
+            acp_session: None,
             answer: String::new(),
             answer_dropped: false,
             status: None,
@@ -165,6 +219,10 @@ impl AiPanel {
         }
         let instruction = self.instruction.read(cx).text(cx).trim().to_string();
         if instruction.is_empty() {
+            return;
+        }
+        if let Some(agent_id) = self.backend.acp_agent() {
+            self.send_acp(agent_id, instruction, window, cx);
             return;
         }
         let Some(editor) = self
@@ -490,6 +548,13 @@ impl AiPanel {
     }
 
     fn stop(&mut self) {
+        if let Some(session) = self.acp_session.take() {
+            let _ = std::fs::remove_dir_all(&session._tmp);
+            self.starting = None;
+            self.running = false;
+            self.status = Some("ACP run stopped.".into());
+            return;
+        }
         match &self.client {
             Some(client) => {
                 if let Err(error) = client.abort() {
@@ -501,6 +566,270 @@ impl AiPanel {
                 self.starting = None;
                 self.running = false;
                 self.status = None;
+            }
+        }
+    }
+
+    /// Runs an ACP agent inside `agent_panel`'s OS sandbox over a `run_workspace` snapshot of
+    /// Tessera's open documents (plan U9, ADR 0022).
+    fn send_acp(
+        &mut self,
+        agent_id: AgentId,
+        instruction: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let open = crate::agent::open_documents(&workspace, cx);
+        if open.is_empty() {
+            self.status = Some("Open a document first.".into());
+            cx.notify();
+            return;
+        }
+        let data = paths::data_dir().clone();
+        let home = paths::home_dir().clone();
+        let run_id = format!(
+            "tessera-{}-{}",
+            agent_id.config().name,
+            uuid::Uuid::new_v4().simple()
+        );
+        let (run_ws, snapshot_docs) =
+            match crate::agent::snapshot_open_documents(&data, &run_id, &open, cx) {
+                Ok(built) => built,
+                Err(error) => {
+                    self.status = Some(format!("Could not snapshot open documents: {error}"));
+                    cx.notify();
+                    return;
+                }
+            };
+        let agent_home = AgentHome::new(&data, agent_id);
+        let lock = match agent_home.prepare() {
+            Ok(lock) => lock,
+            Err(error) => {
+                self.status = Some(format!("Could not prepare agent home: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let tmp = data.join("run-tmp").join(&run_id);
+        if let Err(error) = std::fs::create_dir_all(&tmp) {
+            self.status = Some(format!("Could not create run temp folder: {error}"));
+            cx.notify();
+            return;
+        }
+        let mode = if self.agent_mode {
+            AcpMode::Editar
+        } else {
+            AcpMode::Perguntar
+        };
+        let snapshot = run_ws.snapshot_dir();
+        let app_state = workspace.read(cx).app_state().clone();
+        self.running = true;
+        self.asked_once = true;
+        self.answer.clear();
+        self.target = None;
+        self.status = Some(format!("Starting {}…", self.backend.label()));
+        self.instruction
+            .update(cx, |editor, cx| editor.set_text("", window, cx));
+        cx.notify();
+
+        let login = cx.background_spawn(login_path());
+        let limit = cx.background_executor().timer(LOGIN_SHELL_LIMIT);
+        let config_dir = agent_home.config_dir();
+        self.starting = Some(cx.spawn_in(window, async move |panel, cx| {
+            let login = smol::future::or(login, async {
+                limit.await;
+                None
+            })
+            .await;
+            let dirs = search_dirs(login.as_deref(), std::env::var_os("PATH"), &home);
+            let bin_name = match agent_id {
+                AgentId::Codex => "codex-acp",
+                AgentId::Gemini => "gemini",
+                AgentId::Claude => "claude-agent-acp",
+                AgentId::Pi => "pi-acp",
+            };
+            let agent_bin = dirs.iter().map(|d| d.join(bin_name)).find(|p| p.is_file());
+            let node_bin = dirs.iter().map(|d| d.join("node")).find(|p| p.is_file());
+            let Some(agent_bin) = agent_bin else {
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.running = false;
+                    panel.status = Some(format!(
+                        "{bin_name} was not found on PATH; install it from Agents Notes or npm."
+                    ));
+                    cx.notify();
+                });
+                return;
+            };
+            let agent_dir = agent_bin
+                .canonicalize()
+                .unwrap_or_else(|_| agent_bin.clone())
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| data.clone());
+            let node_dir = node_bin
+                .and_then(|p| p.canonicalize().ok())
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| agent_dir.clone());
+            let spec = SandboxSpec {
+                home: home.canonicalize().unwrap_or(home),
+                snapshot: snapshot.canonicalize().unwrap_or_else(|_| snapshot.clone()),
+                snapshot_writable: mode == AcpMode::Editar,
+                run_tmp: tmp.canonicalize().unwrap_or_else(|_| tmp.clone()),
+                agent_dir,
+                node_dir,
+                agent: agent_id,
+                config_dir: config_dir.canonicalize().unwrap_or(config_dir),
+                extra_read: Vec::new(),
+            };
+            let extra_args: Vec<OsString> = if agent_id == AgentId::Gemini {
+                vec![OsString::from("--acp")]
+            } else {
+                Vec::new()
+            };
+            let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+            let command = match sandboxed_command(&spec, &env, &agent_bin, &extra_args) {
+                Ok(cmd) => cmd,
+                Err(error) => {
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.running = false;
+                        panel.status = Some(error.to_string());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let project = cx.update(|_, cx| {
+                let fs = ::fs::RealFs::new(None, cx.background_executor().clone());
+                project::Project::local(
+                    app_state.client.clone(),
+                    node_runtime::NodeRuntime::unavailable(),
+                    app_state.user_store.clone(),
+                    app_state.languages.clone(),
+                    fs,
+                    None,
+                    project::LocalProjectFlags {
+                        init_worktree_trust: false,
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            let Ok(project) = project else { return };
+            if let Err(error) = project
+                .update(cx, |project, cx| {
+                    project.find_or_create_worktree(&snapshot, true, cx)
+                })
+                .await
+            {
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.running = false;
+                    panel.status = Some(format!("Snapshot worktree failed: {error}"));
+                    cx.notify();
+                });
+                return;
+            }
+            let store =
+                project.read_with(cx, |project, _| project.agent_server_store().downgrade());
+            let started = cx
+                .update(|_, cx| {
+                    AgentRun::start(
+                        project::AgentId::new(agent_id.config().name),
+                        command,
+                        project,
+                        store,
+                        snapshot,
+                        mode,
+                        None,
+                        None,
+                        START_DEADLINE,
+                        cx,
+                    )
+                })
+                .ok();
+            let Some(started) = started else { return };
+            match started.await {
+                Ok(run) => {
+                    let _ = panel.update(cx, |panel, cx| {
+                        let sub = cx.subscribe(&run, |panel, run, event: &RunEvent, cx| {
+                            if matches!(event, RunEvent::TurnEnded) {
+                                panel.finish_acp_turn(run, cx);
+                            }
+                        });
+                        panel.acp_session = Some(AcpSession {
+                            _run: run.clone(),
+                            workspace: run_ws,
+                            docs: snapshot_docs,
+                            _lock: lock,
+                            _tmp: tmp,
+                            _events: sub,
+                        });
+                        panel.status = Some(format!("{} running…", panel.backend.label()));
+                        let prompt_task = run.update(cx, |r, cx| r.send(&instruction, cx));
+                        cx.spawn(async move |panel, cx| {
+                            if let Err(error) = prompt_task.await {
+                                let _ = panel.update(cx, |panel, cx| {
+                                    panel.running = false;
+                                    panel.status = Some(format!("ACP prompt failed: {error}"));
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                        cx.notify();
+                    });
+                }
+                Err(error) => {
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.running = false;
+                        panel.status = Some(error.to_string());
+                        cx.notify();
+                    });
+                }
+            }
+        }));
+    }
+
+    fn finish_acp_turn(&mut self, run: Entity<AgentRun>, cx: &mut Context<Self>) {
+        self.running = false;
+        let text = run.read(cx).assistant_text(cx);
+        if !text.is_empty() {
+            self.answer = text;
+        }
+        if self.agent_mode {
+            self.collect_acp_proposals();
+        }
+        self.status = Some(format!("{} finished.", self.backend.label()));
+        cx.notify();
+    }
+
+    fn collect_acp_proposals(&mut self) {
+        let Some(session) = self.acp_session.as_ref() else {
+            return;
+        };
+        match session.workspace.changeset() {
+            Ok(changeset) => {
+                let queued = crate::agent::proposals_from_changeset(
+                    &session.workspace,
+                    &changeset,
+                    &session.docs,
+                );
+                for proposal in queued {
+                    if self.proposals.len() >= MAX_PROPOSALS {
+                        break;
+                    }
+                    self.proposals.push(PendingProposal {
+                        id: self.next_proposal_id,
+                        proposal,
+                        expanded: false,
+                    });
+                    self.next_proposal_id += 1;
+                }
+            }
+            Err(error) => {
+                self.status = Some(format!("Could not read agent changeset: {error}"));
             }
         }
     }
@@ -660,20 +989,30 @@ impl Render for AiPanel {
                     .child(self.instruction.clone()),
             )
             .child(
-                h_flex().gap_1().child(
-                    Button::new(
-                        "ai-agent",
-                        if self.agent_mode {
-                            "Agent mode: On"
-                        } else {
-                            "Agent mode: Off"
-                        },
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("ai-backend", format!("Agent: {}", self.backend.label()))
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.stop();
+                                panel.backend = panel.backend.next();
+                                cx.notify();
+                            })),
                     )
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.agent_mode = !panel.agent_mode;
-                        cx.notify();
-                    })),
-                ),
+                    .child(
+                        Button::new(
+                            "ai-agent",
+                            if self.agent_mode {
+                                "Agent mode: On"
+                            } else {
+                                "Agent mode: Off"
+                            },
+                        )
+                        .on_click(cx.listener(|panel, _, _, cx| {
+                            panel.agent_mode = !panel.agent_mode;
+                            cx.notify();
+                        })),
+                    ),
             )
             .when(self.agent_mode, |this| {
                 let names: Vec<String> = self

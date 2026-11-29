@@ -227,6 +227,27 @@ impl AgentRun {
         &self.thread
     }
 
+    /// Concatenated assistant message text produced by the thread so far (excludes thoughts).
+    pub fn assistant_text(&self, cx: &App) -> String {
+        let mut out = String::new();
+        for entry in self.thread.read(cx).entries() {
+            let acp_thread::AgentThreadEntry::AssistantMessage(message) = entry else {
+                continue;
+            };
+            for chunk in &message.chunks {
+                let acp_thread::AssistantMessageChunk::Message { block, .. } = chunk else {
+                    continue;
+                };
+                for part in block.source_blocks() {
+                    if let acp::ContentBlock::Text(content) = part {
+                        out.push_str(&content.text);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
     }

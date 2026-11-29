@@ -4,10 +4,12 @@
 //! document only when the user applies it ([`apply`]).
 
 use std::ops::Range;
+use std::path::Path;
 
 use editor::Editor;
 use gpui::{App, Entity, WeakEntity};
 use language::{Buffer, BufferSnapshot};
+use run_workspace::{Changeset, Document, DocumentSource, RelPath, RunWorkspace};
 use serde_json::{Value, json};
 use workspace::Workspace;
 
@@ -215,6 +217,146 @@ pub(crate) fn apply(proposal: &Proposal, cx: &mut App) -> Result<(), String> {
         .map_err(|refusal| refusal.to_string())
 }
 
+/// Converts a whole-file snapshot replacement (`original` -> `updated`, LF-normalized) into one
+/// minimal single-range [`Edit`] bounded by the longest common UTF-8 prefix and suffix (KTD5,
+/// ADR 0022). Two or more hunks collapse into one contiguous span so [`apply`] keeps its single
+/// undoable edit and stale-snapshot refusal (AE6).
+pub(crate) fn single_range_edit(document: usize, original: &str, updated: &str) -> Option<Edit> {
+    let updated = updated.replace("\r\n", "\n");
+    if original == updated {
+        return None;
+    }
+    let prefix = original
+        .char_indices()
+        .zip(updated.char_indices())
+        .take_while(|((_, a), (_, b))| a == b)
+        .last()
+        .map_or(0, |((idx, ch), _)| idx + ch.len_utf8());
+    let orig_tail = &original[prefix..];
+    let upd_tail = &updated[prefix..];
+    let suffix: usize = orig_tail
+        .chars()
+        .rev()
+        .zip(upd_tail.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum();
+    let old_end = original.len() - suffix;
+    let new_end = updated.len() - suffix;
+    Some(Edit {
+        document,
+        range: prefix..old_end,
+        old_text: original[prefix..old_end].to_owned(),
+        new_text: updated[prefix..new_end].to_owned(),
+    })
+}
+
+/// One open document captured into a Tessera ACP run snapshot (KTD5, ADR 0022).
+pub(crate) struct SnapshotDoc {
+    pub rel_path: RelPath,
+    pub name: String,
+    pub original: String,
+    pub buffer: WeakEntity<Buffer>,
+    pub based_on: BufferSnapshot,
+}
+
+/// Snapshots `open` documents into `<data>/runs/<run_id>/snapshot/` through `run_workspace`,
+/// placing untitled documents under `untitled/` and never exposing real paths to the agent.
+pub(crate) fn snapshot_open_documents(
+    data_dir: &Path,
+    run_id: &str,
+    open: &[(OpenDocument, Entity<Buffer>)],
+    cx: &App,
+) -> Result<(RunWorkspace, Vec<SnapshotDoc>), run_workspace::Error> {
+    struct CapturedDoc {
+        path: Option<std::path::PathBuf>,
+        name: String,
+        original: String,
+        buffer: WeakEntity<Buffer>,
+        based_on: BufferSnapshot,
+    }
+    let mut rw_docs = Vec::with_capacity(open.len());
+    let mut meta: Vec<CapturedDoc> = Vec::with_capacity(open.len());
+    for (doc, buffer) in open {
+        let buf = buffer.read(cx);
+        let path = buf
+            .file()
+            .and_then(|f| f.as_local())
+            .map(|f| f.abs_path(cx));
+        let based_on = buf.snapshot();
+        rw_docs.push(Document {
+            path: path.clone(),
+            title: doc.name.clone(),
+            text: doc.text.clone(),
+        });
+        meta.push(CapturedDoc {
+            path,
+            name: doc.name.clone(),
+            original: doc.text.clone(),
+            buffer: buffer.downgrade(),
+            based_on,
+        });
+    }
+    let workspace = RunWorkspace::from_documents(data_dir, run_id, &rw_docs)?;
+    let mut snapshot_docs = Vec::with_capacity(meta.len());
+    for (rel, source) in workspace.documents() {
+        let found = meta.iter().position(|entry| match source {
+            DocumentSource::File(p) => entry.path.as_ref() == Some(p),
+            DocumentSource::Untitled(title) => entry.path.is_none() && title == &entry.name,
+        });
+        if let Some(ix) = found {
+            let entry = &meta[ix];
+            snapshot_docs.push(SnapshotDoc {
+                rel_path: rel.clone(),
+                name: entry.name.clone(),
+                original: entry.original.clone(),
+                buffer: entry.buffer.clone(),
+                based_on: entry.based_on.clone(),
+            });
+        }
+    }
+    Ok((workspace, snapshot_docs))
+}
+
+/// Turns changed files in an ACP run's `changeset` into Tessera [`Proposal`]s, each carrying one
+/// minimal prefix/suffix range edit bound to the document's pre-run snapshot (KTD5, AE6).
+pub(crate) fn proposals_from_changeset(
+    workspace: &RunWorkspace,
+    changeset: &Changeset,
+    snapshot_docs: &[SnapshotDoc],
+) -> Vec<Proposal> {
+    let snapshot_root = workspace.snapshot_dir();
+    let mut proposals = Vec::new();
+    for change in &changeset.changes {
+        let Some((doc_ix, doc)) = snapshot_docs
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.rel_path == change.path)
+        else {
+            continue;
+        };
+        let abs = snapshot_root.join(change.path.as_str());
+        if abs.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+            continue;
+        }
+        let Ok((bytes, _)) = safe_save::read_bound_at_most(&abs, 64 * 1024 * 1024) else {
+            continue;
+        };
+        let Ok(updated) = String::from_utf8(bytes) else {
+            continue;
+        };
+        if let Some(edit) = single_range_edit(doc_ix, &doc.original, &updated) {
+            proposals.push(Proposal {
+                name: doc.name.clone(),
+                edit,
+                buffer: doc.buffer.clone(),
+                based_on: doc.based_on.clone(),
+            });
+        }
+    }
+    proposals
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,5 +548,73 @@ mod tests {
             "an edit outside its text refuses"
         );
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "ONE\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn single_range_edit_collapses_two_hunks_on_utf8_boundaries() {
+        assert_eq!(single_range_edit(0, "ação\n", "ação\n"), None);
+        let edit = single_range_edit(
+            0,
+            "linha 1: café\nmeio igual\nlinha 3: pão\n",
+            "linha 1: chá\nmeio igual\nlinha 3: bolo\n",
+        )
+        .expect("changed");
+        assert_eq!(edit.old_text, "afé\nmeio igual\nlinha 3: pã");
+        assert_eq!(edit.new_text, "há\nmeio igual\nlinha 3: bol");
+        let mut rebuilt = "linha 1: café\nmeio igual\nlinha 3: pão\n".to_owned();
+        rebuilt.replace_range(edit.range, &edit.new_text);
+        assert_eq!(rebuilt, "linha 1: chá\nmeio igual\nlinha 3: bolo\n");
+    }
+
+    /// U9 / AE6: snapshotting open documents (saved + untitled) turns a two-hunk ACP edit in the
+    /// snapshot into one single-range proposal that applies and undoes cleanly, and is refused
+    /// once the buffer changes after the snapshot.
+    #[gpui::test]
+    async fn acp_snapshot_proposes_two_hunks_and_refuses_stale_ae6(cx: &mut gpui::TestAppContext) {
+        let (_folder, _path, window, buffer) =
+            crate::tests::one_document("doc.txt", b"first\nmiddle\nlast\n", cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let data = tempfile::tempdir().expect("data");
+
+        let (run_ws, docs) = cx.update(|cx| {
+            let open = open_documents(&workspace, cx);
+            snapshot_open_documents(data.path(), "u9-test", &open, cx).expect("snapshot")
+        });
+        assert_eq!(docs.len(), 1);
+        let snap_file = run_ws.snapshot_dir().join(docs[0].rel_path.as_str());
+        assert!(snap_file.is_file(), "snapshot wrote open document");
+
+        // Simulate an ACP agent editing two separate hunks in the snapshot.
+        std::fs::write(&snap_file, "FIRST\nmiddle\nLAST\n").expect("agent edit");
+        let changeset = run_ws.changeset().expect("changeset");
+        let proposals = proposals_from_changeset(&run_ws, &changeset, &docs);
+        assert_eq!(proposals.len(), 1, "two hunks collapse into one proposal");
+        assert_eq!(proposals[0].edit.old_text, "first\nmiddle\nlast");
+        assert_eq!(proposals[0].edit.new_text, "FIRST\nmiddle\nLAST");
+
+        cx.update(|cx| apply(&proposals[0], cx)).expect("apply");
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.text()),
+            "FIRST\nmiddle\nLAST\n"
+        );
+        buffer.update(cx, |b, cx| b.undo(cx));
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.text()),
+            "first\nmiddle\nlast\n",
+            "single undo step"
+        );
+
+        // AE6: mutating the document after the snapshot makes the same proposal refuse.
+        buffer.update(cx, |b, cx| b.edit([(0..5, "user!")], None, cx));
+        assert!(
+            cx.update(|cx| apply(&proposals[0], cx)).is_err(),
+            "AE6: stale ACP proposal refused"
+        );
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.text()),
+            "user!\nmiddle\nlast\n"
+        );
     }
 }

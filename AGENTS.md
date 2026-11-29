@@ -81,7 +81,9 @@ TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_i
   capture) is listed in ADR 0011, with the user-started ones; a new one goes there too. Git is
   off: Zed's git store tracks no repository, so no `git` process starts (FAW-GIT-1), and
   `GIT_NO_LAZY_FETCH=1` stays set in case anything else spawns git. pi
-  starts on the first AI request, with the login shell's `PATH` and tools off (ADR 0012).
+  starts on the first AI request, with the login shell's `PATH` and tools off (ADR 0012); ACP
+  agents install and launch only on explicit user action inside an OS sandbox over a run snapshot
+  (ADR 0022).
 - Every behavior cites its Notepad++ source (`path:line` at tag `v8.9.9`) in the owning spec chapter.
   Before adding a test, measure the code it guards with `cccc --no-cache --min 0`. Write new tests
   only for code with cognitive complexity above 5 or code that contains a regular expression.

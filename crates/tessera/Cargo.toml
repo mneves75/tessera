@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+agent_panel.workspace = true
 anyhow.workspace = true
 async-tar.workspace = true
 async-trait.workspace = true
@@ -33,6 +34,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 pi_rpc.workspace = true
 plugin_rpc.workspace = true
 raw-window-handle.workspace = true
+run_workspace.workspace = true
 safe_save.workspace = true
 serde.workspace = true
 tessera_cli.workspace = true
