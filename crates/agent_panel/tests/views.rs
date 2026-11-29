@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use agent_panel::panel::{AgentPanelEvent, AgentPanelView, PanelHost, Phase, Running, Starter};
 use agent_panel::policy::Mode;
 use agent_panel::review::Flag;
-use agent_panel::review_view::{Applied, Outcome};
+use agent_panel::review_view::{Applied, Outcome, ReviewEvent, ReviewView};
 use agent_panel::store::{AgentRun, START_DEADLINE, sandboxed_command};
 use agent_panel::thread_view::Row;
 use gpui::{
@@ -660,4 +660,193 @@ async fn aplicar_writes_the_vault_and_names_each_conflict(cx: &mut TestAppContex
     );
     let b = RelPath::new("b.md").expect("path");
     assert_eq!(*events.borrow(), [AgentPanelEvent::Applied(vec![b, copy])]);
+}
+
+/// One editing turn (a.md changed, b.md added) up to its review, with b.md opened so
+/// Aplicar is allowed; the panel's events go to the returned list.
+async fn reviewed_turn(
+    cx: &mut VisualTestContext,
+    panel: &Entity<AgentPanelView>,
+) -> (
+    Entity<ReviewView>,
+    Rc<RefCell<Vec<AgentPanelEvent>>>,
+    gpui::Subscription,
+) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(panel, move |_, event: &AgentPanelEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    start_running(cx, panel).await;
+    say(cx, panel, "edite");
+    wait_turn_end(cx, panel).await;
+    wait(cx, "review", |cx| {
+        panel.read(cx).running().is_some_and(|r| r.review.is_some())
+    })
+    .await;
+    let review = running(cx, panel, |r, _| r.review.clone().expect("review"));
+    review.update(cx, |review, cx| {
+        review.open(&RelPath::new("b.md").expect("path"), cx)
+    });
+    (review, events, subscription)
+}
+
+fn read(vault: &Path, name: &str) -> Option<String> {
+    fs::read_to_string(vault.join(name)).ok()
+}
+
+#[gpui::test]
+async fn desfazer_puts_the_vault_back_once(cx: &mut TestAppContext) {
+    setup(cx);
+    let fixture = fixture(true);
+    let script = editing_script(&fixture.run.spec.snapshot);
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, vault, _run) = open_panel(cx, fixture, start);
+    let (review, events, _events) = reviewed_turn(cx, &panel).await;
+    assert!(
+        !review.read_with(cx, |r, _| r.can_undo()),
+        "nothing to undo yet"
+    );
+
+    review.update(cx, |review, cx| review.apply(cx));
+    draw(cx);
+    assert_eq!(read(&vault, "a.md").as_deref(), Some("# A\nmais\n"));
+    assert!(
+        review.read_with(cx, |r, _| r.can_undo()),
+        "Desfazer is offered"
+    );
+    let (a, b) = (
+        RelPath::new("a.md").expect("path"),
+        RelPath::new("b.md").expect("path"),
+    );
+    let written = AgentPanelEvent::Applied(vec![a, b]);
+    assert_eq!(*events.borrow(), std::slice::from_ref(&written));
+
+    review.update(cx, |review, cx| review.undo(cx));
+    draw(cx);
+    assert_eq!(
+        review.read_with(cx, |r, _| r.outcome().cloned()),
+        Some(Outcome::Undone)
+    );
+    assert_eq!(read(&vault, "a.md").as_deref(), Some("# A\n"));
+    assert_eq!(read(&vault, "b.md"), None, "the agent's new note is gone");
+    assert_eq!(read(&vault, "c.md").as_deref(), Some("# C\n"));
+    assert_eq!(
+        *events.borrow(),
+        [written.clone(), written.clone()],
+        "the host reloads what Desfazer put back"
+    );
+
+    // A second Desfazer, from the button or a stray event, does nothing.
+    assert!(!review.read_with(cx, |r, _| r.can_undo()));
+    review.update(cx, |review, cx| review.undo(cx));
+    review.update(cx, |_, cx| cx.emit(ReviewEvent::Desfazer));
+    draw(cx);
+    assert_eq!(read(&vault, "a.md").as_deref(), Some("# A\n"));
+    assert_eq!(read(&vault, "b.md"), None);
+    assert_eq!(events.borrow().len(), 2);
+    assert_eq!(
+        review.read_with(cx, |r, _| r.outcome().cloned()),
+        Some(Outcome::Undone)
+    );
+}
+
+#[gpui::test]
+async fn desfazer_is_refused_whole_once_the_vault_changed(cx: &mut TestAppContext) {
+    setup(cx);
+    let fixture = fixture(true);
+    let script = editing_script(&fixture.run.spec.snapshot);
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, vault, _run) = open_panel(cx, fixture, start);
+    let (review, events, _events) = reviewed_turn(cx, &panel).await;
+    review.update(cx, |review, cx| review.apply(cx));
+    draw(cx);
+    // The user edits a note Aplicar wrote.
+    fs::write(vault.join("a.md"), "# A\nmais\neu\n").expect("user edit");
+
+    review.update(cx, |review, cx| review.undo(cx));
+    draw(cx);
+    assert_eq!(
+        review.read_with(cx, |r, _| r.alert().map(|a| a.to_string())),
+        Some(
+            "Desfazer recusado: a.md mudou desde o Aplicar ou saiu da Lixeira; nada foi desfeito."
+                .to_owned()
+        )
+    );
+    assert!(matches!(
+        review.read_with(cx, |r, _| r.outcome().cloned()),
+        Some(Outcome::Applied(_))
+    ));
+    assert_eq!(read(&vault, "a.md").as_deref(), Some("# A\nmais\neu\n"));
+    assert_eq!(
+        read(&vault, "b.md").as_deref(),
+        Some("veja https://exemplo.test\n"),
+        "nothing was put back"
+    );
+    assert_eq!(events.borrow().len(), 1, "nothing to reload");
+    assert!(
+        review.read_with(cx, |r, _| r.can_undo()),
+        "the undo stays for another try"
+    );
+}
+
+#[gpui::test]
+async fn a_failed_record_after_aplicar_keeps_its_undo_and_says_so(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    setup(cx);
+    let fixture = fixture(true);
+    let baseline = fixture
+        .run
+        .spec
+        .home
+        .parent()
+        .expect("root")
+        .join("data/runs/r1/baseline");
+    assert!(baseline.is_dir(), "{}", baseline.display());
+    let script = editing_script(&fixture.run.spec.snapshot);
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, vault, _run) = open_panel(cx, fixture, start);
+    let (review, events, _events) = reviewed_turn(cx, &panel).await;
+
+    let mode =
+        |mode| fs::set_permissions(&baseline, fs::Permissions::from_mode(mode)).expect("chmod");
+    mode(0o500);
+    review.update(cx, |review, cx| review.apply(cx));
+    mode(0o700);
+    draw(cx);
+    let a = RelPath::new("a.md").expect("path");
+    assert_eq!(
+        review.read_with(cx, |r, _| r.outcome().cloned()),
+        Some(Outcome::Applied(Applied {
+            applied: 1,
+            conflicts: Vec::new(),
+            failed: Vec::new(),
+        })),
+        "the vault was written, and the review says what"
+    );
+    assert_eq!(
+        review.read_with(cx, |r, _| r.alert().map(|a| a.to_string())),
+        Some("As mudanças foram aplicadas, mas a conversa não conseguiu registrá-las.".to_owned())
+    );
+    assert_eq!(read(&vault, "a.md").as_deref(), Some("# A\nmais\n"));
+    assert_eq!(
+        *events.borrow(),
+        [AgentPanelEvent::Applied(vec![a.clone()])]
+    );
+    assert!(
+        review.read_with(cx, |r, _| r.can_undo()),
+        "its undo is kept"
+    );
+
+    review.update(cx, |review, cx| review.undo(cx));
+    draw(cx);
+    assert_eq!(
+        review.read_with(cx, |r, _| r.outcome().cloned()),
+        Some(Outcome::Undone)
+    );
+    assert_eq!(read(&vault, "a.md").as_deref(), Some("# A\n"));
+    assert_eq!(read(&vault, "b.md"), None);
+    assert_eq!(review.read_with(cx, |r, _| r.alert().cloned()), None);
 }

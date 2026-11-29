@@ -1,13 +1,14 @@
 //! The changeset review: each changed file with its kind and flags, its diff on a click, and
-//! Aplicar (disabled until every flagged file has been opened) and Descartar. The view owns
-//! the [`Review`]; the panel owns the run workspace, does what the buttons ask through
-//! [`ReviewEvent`], and hands back the outcome.
+//! Aplicar (disabled until every flagged file has been opened) and Descartar; after Aplicar,
+//! Desfazer. The view owns the [`Review`] and, after Aplicar, its [`Undo`]; the panel owns the
+//! run workspace, does what the buttons ask through [`ReviewEvent`], and hands back the
+//! outcome.
 
 use std::ops::Range;
 
 use gpui::{EventEmitter, ListSizingBehavior, uniform_list};
 use imara_diff::{Algorithm, BasicLineDiffPrinter, Diff, InternedInput, UnifiedDiffConfig};
-use run_workspace::{ApplyReport, ChangeKind, RelPath};
+use run_workspace::{ApplyReport, ChangeKind, RelPath, Undo};
 use ui::{Chip, prelude::*};
 
 use crate::review::{Flag, Review};
@@ -17,6 +18,7 @@ use crate::review::{Flag, Review};
 pub enum ReviewEvent {
     Aplicar,
     Descartar,
+    Desfazer,
 }
 
 /// What Aplicar did, as the review shows it.
@@ -68,6 +70,8 @@ impl Applied {
 pub enum Outcome {
     Applied(Applied),
     Error(SharedString),
+    /// Desfazer put the vault back as it was before Aplicar.
+    Undone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +87,10 @@ pub struct ReviewView {
     /// The file whose diff is shown, by index, with its lines.
     opened: Option<(usize, Vec<(LineKind, SharedString)>)>,
     outcome: Option<Outcome>,
+    /// After Aplicar: its undo, with the vault paths it wrote, until Desfazer succeeds.
+    undo: Option<(Undo, Vec<RelPath>)>,
+    /// What went wrong after Aplicar wrote the vault: its bookkeeping, or a Desfazer.
+    alert: Option<SharedString>,
 }
 
 impl EventEmitter<ReviewEvent> for ReviewView {}
@@ -93,6 +101,8 @@ impl ReviewView {
             review,
             opened: None,
             outcome: None,
+            undo: None,
+            alert: None,
         }
     }
 
@@ -111,6 +121,32 @@ impl ReviewView {
     pub fn set_outcome(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
         self.outcome = Some(outcome);
         cx.notify();
+    }
+
+    /// Keeps Aplicar's undo, with the vault paths it wrote, for Desfazer.
+    pub fn keep_undo(&mut self, undo: Undo, written: Vec<RelPath>, cx: &mut Context<Self>) {
+        self.undo = Some((undo, written));
+        cx.notify();
+    }
+
+    /// The undo for Desfazer, which leaves the view until it is kept again.
+    pub fn take_undo(&mut self) -> Option<(Undo, Vec<RelPath>)> {
+        self.undo.take()
+    }
+
+    pub fn alert(&self) -> Option<&SharedString> {
+        self.alert.as_ref()
+    }
+
+    pub fn set_alert(&mut self, alert: Option<SharedString>, cx: &mut Context<Self>) {
+        self.alert = alert;
+        cx.notify();
+    }
+
+    /// Desfazer is offered after Aplicar wrote anything, until it succeeds.
+    pub fn can_undo(&self) -> bool {
+        matches!(self.outcome, Some(Outcome::Applied(_)))
+            && self.undo.as_ref().is_some_and(|(undo, _)| !undo.is_empty())
     }
 
     /// The path whose diff is shown.
@@ -151,6 +187,13 @@ impl ReviewView {
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         if self.can_apply() {
             cx.emit(ReviewEvent::Aplicar);
+        }
+    }
+
+    /// Desfazer, while it is offered.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.can_undo() {
+            cx.emit(ReviewEvent::Desfazer);
         }
     }
 
@@ -209,6 +252,10 @@ impl Render for ReviewView {
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             );
+        let alert = self
+            .alert
+            .clone()
+            .map(|alert| Label::new(alert).color(Color::Error));
         match &self.outcome {
             Some(Outcome::Applied(applied)) => {
                 return root
@@ -219,11 +266,27 @@ impl Render for ReviewView {
                             Color::Warning
                         })
                     }))
+                    .children(alert)
+                    .when(self.can_undo(), |this| {
+                        this.child(
+                            h_flex().justify_end().child(
+                                Button::new("desfazer", "Desfazer")
+                                    .style(ButtonStyle::Outlined)
+                                    .tab_index(0isize)
+                                    .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
+                            ),
+                        )
+                    })
                     .into_any_element();
             }
             Some(Outcome::Error(message)) => {
                 return root
                     .child(Label::new(message.clone()).color(Color::Error))
+                    .into_any_element();
+            }
+            Some(Outcome::Undone) => {
+                return root
+                    .child(Label::new("Desfeito: o cofre voltou a como estava."))
                     .into_any_element();
             }
             None => {}

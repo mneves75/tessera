@@ -3,7 +3,8 @@
 //!
 //! An agent is installed only when the user asks (Instalar): the registry comes through
 //! [`ScopedHttpClient`], which is open to the registry's CDN for that one request, and the
-//! package through the login shell's own npm. Node is never downloaded. Each install lives in
+//! package through the login shell's own npm, run by [`Npm::run`] with none of the user's npm
+//! setup and out only to the npm registry. Node is never downloaded. Each install lives in
 //! `<data>/installs/<registry id>/<version>`, with `installed.json` beside it naming the
 //! version and the Node it was installed with.
 
@@ -13,12 +14,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agent_panel::install::{self, NpmAgent, ScopedHttpClient};
+use agent_panel::install::{self, Npm, NpmAgent, ScopedHttpClient};
 use agent_panel::sandbox::{AgentHome, AgentId, SandboxError};
 use agent_panel::store::RunError;
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::Global;
-use node_runtime::{NodeBinaryOptions, NodeRuntime};
 
 pub const AGENTS: [AgentId; 4] = [
     AgentId::Claude,
@@ -249,8 +249,8 @@ pub fn find_node(env: &[(OsString, OsString)]) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// Installs `agent` at the version the registry pins and records it; returns the version.
-/// When the user's npm refuses a version this new (`min-release-age`), the newest one older
-/// than eight days is installed instead, and the message says so.
+/// When npm refuses a version this new ([`install::MIN_RELEASE_AGE_DAYS`]), the newest one
+/// older than eight days is installed instead, and the message says so.
 pub async fn install_agent(
     http: Arc<ScopedHttpClient>,
     login_env: Vec<(OsString, OsString)>,
@@ -259,16 +259,7 @@ pub async fn install_agent(
 ) -> Result<String> {
     let (node, npm) = find_node(&login_env)
         .ok_or_else(|| anyhow!("o Node não está no PATH do shell de login"))?;
-    let runtime = NodeRuntime::new(
-        Arc::new(http_client::BlockedHttpClient::new()),
-        None,
-        watch::channel(Some(NodeBinaryOptions {
-            allow_path_lookup: false,
-            allow_binary_download: false,
-            use_paths: Some((node.clone(), npm)),
-        }))
-        .1,
-    );
+    let runtime = Npm { node, npm };
     let registry = install::fetch_registry(&http).await?;
     let pinned = registry_entry(registry, agent)?;
     let dir = data.join(INSTALLS).join(registry_id(agent));
@@ -276,7 +267,7 @@ pub async fn install_agent(
     {
         Ok(_) => (pinned, String::new()),
         Err(error) if format!("{error:#}").contains("ETARGET") => {
-            let aged = aged_version(&runtime, &pinned).await?;
+            let aged = aged_version(&runtime, &dir.join(".view"), &pinned).await?;
             let note = format!(
                 " (a {} tem menos de 7 dias; o npm pede min-release-age)",
                 pinned.version
@@ -295,17 +286,20 @@ pub async fn install_agent(
         "package": chosen.package,
         "version": chosen.version,
         "args": chosen.args,
-        "node": node,
+        "node": runtime.node,
     });
     std::fs::write(dir.join("installed.json"), json.to_string())?;
     Ok(format!("{}{note}", chosen.version))
 }
 
-/// The newest exact release of `agent`'s package published more than eight days ago.
-async fn aged_version(runtime: &NodeRuntime, agent: &NpmAgent) -> Result<String> {
+/// The newest exact release of `agent`'s package published more than eight days ago, asked
+/// of npm in `scratch`, which is removed after.
+async fn aged_version(runtime: &Npm, scratch: &Path, agent: &NpmAgent) -> Result<String> {
     let output = runtime
-        .run_npm_subcommand(None, "view", &[&agent.package, "time", "--json"])
-        .await?;
+        .run(scratch, &["view", &agent.package, "time", "--json"])
+        .await;
+    std::fs::remove_dir_all(scratch).ok();
+    let output = output?;
     let mut times: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     // npm 12 wraps the map in a one-element array.
     if let Some(first) = times.as_array().and_then(|a| a.first()) {

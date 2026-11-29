@@ -4,7 +4,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::policy::{
-    Decision, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
+    Decision, MAX_INPUT_PATHS, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
+    targets_inside,
 };
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
@@ -38,6 +39,95 @@ fn decide_covers_every_kind_in_both_modes() {
             decide(Mode::Editar, kind, false),
         ];
         assert_eq!(got, want, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_dangling_link_or_an_unreadable_lookup_is_not_inside() {
+    let tmp = tempfile::tempdir().expect("fixture");
+    let snap = tmp.path().join("snap");
+    fs::create_dir_all(&snap).expect("fixture");
+    fs::write(snap.join("a.md"), "").expect("fixture");
+    // Writing through it would create a file outside, in a folder that exists.
+    symlink(tmp.path().join("ainda-nao.md"), snap.join("pendente")).expect("fixture");
+    symlink(tmp.path().join("pasta/nada"), snap.join("pendente-fundo")).expect("fixture");
+    assert!(!inside(&snap, &[snap.join("pendente")]), "dangling link");
+    assert!(
+        !inside(&snap, &[snap.join("pendente-fundo/x.md")]),
+        "below a dangling link"
+    );
+    assert!(
+        !inside(&snap, &[snap.join("a.md/x")]),
+        "a lookup that fails for a reason other than absence"
+    );
+    assert!(
+        inside(&snap, &[snap.join("nova/pasta/b.md")]),
+        "new folders"
+    );
+}
+
+#[test]
+fn every_path_in_a_tool_calls_input_must_be_inside_too() {
+    let tmp = tempfile::tempdir().expect("fixture");
+    let snap = tmp.path().join("snap");
+    fs::create_dir_all(&snap).expect("fixture");
+    fs::write(snap.join("a.md"), "").expect("fixture");
+    fs::write(tmp.path().join("segredo"), "").expect("fixture");
+    let here = [snap.join("a.md")];
+    let outside = tmp.path().join("segredo").display().to_string();
+    use serde_json::json;
+
+    assert!(targets_inside(&snap, &here, None));
+    assert!(targets_inside(
+        &snap,
+        &here,
+        Some(&json!({"path": "a.md", "old_string": "uma frase", "limit": 10}))
+    ));
+    assert!(
+        !targets_inside(&snap, &[], Some(&json!({"path": "a.md"}))),
+        "no location"
+    );
+    for input in [
+        json!({"path": "a.md", "paths": ["a.md", outside]}),
+        json!({"edits": [{"file": {"name": outside}}]}),
+        json!({ outside.clone(): true }),
+        json!({"path": "~/.ssh/id_ed25519"}),
+        json!({"path": "../segredo"}),
+        json!({"path": "/etc/hosts"}),
+        json!({"path": format!("/{}", "x".repeat(2000))}),
+        json!(vec!["a.md"; MAX_INPUT_PATHS + 2]),
+    ] {
+        assert!(!targets_inside(&snap, &here, Some(&input)), "{input}");
+    }
+}
+
+#[test]
+fn input_prose_with_a_path_in_it_or_a_control_character_is_judged() {
+    let tmp = tempfile::tempdir().expect("fixture");
+    let snap = tmp.path().join("snap");
+    fs::create_dir_all(snap.join("Pasta X")).expect("fixture");
+    fs::write(snap.join("a.md"), "").expect("fixture");
+    symlink(tmp.path(), snap.join("Pasta X/atalho")).expect("fixture");
+    let here = [snap.join("a.md")];
+    use serde_json::json;
+    for input in [
+        json!({"path": "Pasta X/../../fora.md"}),
+        json!({"path": "a b/../../x"}),
+        json!({"path": "nota .. /../../x"}),
+        json!({"path": "Pasta X/atalho/segredo"}),
+        json!({"path": "a.md\u{0}"}),
+        json!({"path": "\u{1b}[0m/etc/hosts"}),
+        json!({"path": "\u{7f}"}),
+    ] {
+        assert!(!targets_inside(&snap, &here, Some(&input)), "{input}");
+    }
+    // Prose with neither `/` nor `..` is skipped; a path-like one is judged and may be inside.
+    for input in [
+        json!({"path": "a.md", "new_string": "linha um\nlinha dois\tfim\r\n"}),
+        json!({"path": "a.md", "new_string": "veja https://exemplo.test\nmais"}),
+        json!({"path": "Pasta X/nova nota.md"}),
+    ] {
+        assert!(targets_inside(&snap, &here, Some(&input)), "{input}");
     }
 }
 
@@ -437,6 +527,54 @@ fn prepare_keeps_only_the_login_and_transcripts() {
 }
 
 #[test]
+fn prepare_strips_hooks_settings_and_links_from_kept_transcripts() {
+    for agent in [AgentId::Codex, AgentId::Pi] {
+        let f = fixture(agent, false);
+        let sessions = f.spec.config_dir.join("sessions");
+        let outside = f.root.join("outside.json");
+        write(&outside);
+        for name in [
+            "2026/11/29/rollout.jsonl",
+            "settings.json",
+            "2026/Settings.Local.JSON",
+            "2026/hooks/pre.sh",
+            "2026/11/AGENTS.md",
+            "plugins/p/index.js",
+            "2026/11/29/config.toml",
+            "mcp.json",
+        ] {
+            write(&sessions.join(name));
+        }
+        symlink(&outside, sessions.join("2026/11/linked.jsonl")).expect("symlink");
+        drop(f._lock);
+        let _lock = f.agent_home.prepare().expect("prepare");
+        let mut left = Vec::new();
+        let mut folders = vec![sessions.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).expect("list") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() && !path.is_symlink() {
+                    folders.push(path.clone());
+                }
+                left.push(
+                    path.strip_prefix(&sessions)
+                        .expect("below")
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
+        left.sort();
+        assert_eq!(
+            left,
+            ["2026", "2026/11", "2026/11/29", "2026/11/29/rollout.jsonl"],
+            "{agent:?}"
+        );
+        assert!(outside.is_file(), "a link's target is never touched");
+    }
+}
+
+#[test]
 fn prepare_wipes_claude_memory_and_shell_snapshots() {
     let f = fixture(AgentId::Claude, false);
     let cfg = &f.spec.config_dir;
@@ -702,6 +840,26 @@ fn profile_reads_nothing_of_home() {
         under_home.sort_unstable();
         under_home.dedup();
         assert!(under_home.is_empty(), "{agent:?}: {under_home:?}");
+    }
+}
+
+#[test]
+fn profile_reads_and_runs_only_the_systems_own_usr_folders() {
+    let f = fixture(AgentId::Codex, false);
+    let profile = macos_profile(&f.spec).expect("profile");
+    assert!(
+        !profile.contains("(subpath \"/usr\")"),
+        "all of /usr, /usr/local included, is granted"
+    );
+    for usr in ["/usr/bin", "/usr/lib", "/usr/libexec", "/usr/share"] {
+        assert!(profile.contains(&format!("(subpath \"{usr}\")")), "{usr}");
+    }
+    assert!(!profile.contains("/usr/local"));
+    for root in [&f.spec.agent_dir, &f.spec.node_dir] {
+        assert!(
+            profile.contains(&format!("(subpath {})", lit(root))),
+            "{root:?}"
+        );
     }
 }
 

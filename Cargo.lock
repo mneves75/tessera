@@ -255,7 +255,6 @@ dependencies = [
  "libc",
  "linkify",
  "log",
- "node_runtime",
  "paths",
  "project",
  "pulldown-cmark",
@@ -269,7 +268,6 @@ dependencies = [
  "thiserror 2.0.17",
  "ui",
  "util",
- "watch",
 ]
 
 [[package]]

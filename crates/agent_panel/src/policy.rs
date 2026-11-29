@@ -65,9 +65,88 @@ pub fn inside(snapshot: &Path, paths: &[PathBuf]) -> bool {
             .all(|path| resolve(&snapshot.join(path)).is_some_and(|p| p.starts_with(&root)))
 }
 
+/// Whether every target of a tool call lies inside `snapshot`: each of its ACP `locations`,
+/// and each path its `raw_input` names, since a call's locations can leave a target out. A
+/// call with no location is not inside, nor is one whose input names a path that cannot be
+/// checked (`~`, too long) or more paths than [`MAX_INPUT_PATHS`].
+pub fn targets_inside(
+    snapshot: &Path,
+    locations: &[PathBuf],
+    raw_input: Option<&serde_json::Value>,
+) -> bool {
+    if locations.is_empty() {
+        return false;
+    }
+    let mut paths = locations.to_vec();
+    if let Some(input) = raw_input
+        && !input_paths(input, &mut paths)
+    {
+        return false;
+    }
+    inside(snapshot, &paths)
+}
+
+/// The most paths one tool call's input may name and still be judged.
+pub const MAX_INPUT_PATHS: usize = 256;
+/// Longer than this, a path in the input is not judged.
+const MAX_INPUT_PATH_LEN: usize = 1024;
+
+/// Adds to `paths` every string in `input` (values and object keys) that may name a path: an
+/// absolute or `~` one, one with a `/` or a `..` part (spaces or not), or any single token,
+/// which the agent would take from the snapshot. Only prose with neither `/` nor `..` is not
+/// a path. `false` when one cannot be judged: a control character other than tab, newline or
+/// carriage return (which count as spaces), a `~` path, an overlong one, too many.
+fn input_paths(input: &serde_json::Value, paths: &mut Vec<PathBuf>) -> bool {
+    let mut add = |text: &str| {
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return false;
+        }
+        let rooted = text.starts_with('/') || text.starts_with('~');
+        let path_like = rooted
+            || text.contains('/')
+            || Path::new(text)
+                .components()
+                .any(|part| part == Component::ParentDir);
+        if !path_like && (text.is_empty() || text.chars().any(char::is_whitespace)) {
+            return true;
+        }
+        if text.starts_with('~') || text.len() > MAX_INPUT_PATH_LEN || paths.len() > MAX_INPUT_PATHS
+        {
+            return false;
+        }
+        paths.push(PathBuf::from(text));
+        true
+    };
+    let mut values = vec![input];
+    while let Some(value) = values.pop() {
+        match value {
+            serde_json::Value::String(text) => {
+                if !add(text) {
+                    return false;
+                }
+            }
+            serde_json::Value::Array(items) => values.extend(items),
+            serde_json::Value::Object(fields) => {
+                for (key, value) in fields {
+                    if !add(key) {
+                        return false;
+                    }
+                    values.push(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// `path` with its deepest existing ancestor's symlinks resolved; `None` if it has a `..`
-/// (the OS follows a link before climbing, so `..` is never resolved lexically) or nothing
-/// resolves.
+/// (the OS follows a link before climbing, so `..` is never resolved lexically), or an entry
+/// on the way exists but does not resolve (a dangling link), or a lookup fails for any reason
+/// but the entry's absence: only an entry known to be missing is taken as a new file.
 fn resolve(path: &Path) -> Option<PathBuf> {
     if path.components().any(|part| part == Component::ParentDir) {
         return None;
@@ -75,16 +154,22 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {
-        if let Ok(real) = std::fs::canonicalize(existing) {
-            return Some(
-                missing
-                    .iter()
-                    .rev()
-                    .fold(real, |acc: PathBuf, part| acc.join(part)),
-            );
+        match std::fs::symlink_metadata(existing) {
+            Ok(_) => {
+                let real = std::fs::canonicalize(existing).ok()?;
+                return Some(
+                    missing
+                        .iter()
+                        .rev()
+                        .fold(real, |acc: PathBuf, part| acc.join(part)),
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(existing.file_name()?.to_owned());
+                existing = existing.parent()?;
+            }
+            Err(_) => return None,
         }
-        missing.push(existing.file_name()?.to_owned());
-        existing = existing.parent()?;
     }
 }
 

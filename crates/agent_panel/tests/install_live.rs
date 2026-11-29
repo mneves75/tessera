@@ -1,5 +1,5 @@
 //! Live: installs each registry npm agent with the real registry, the login shell's Node and
-//! `--ignore-scripts`, then checks it answers ACP `initialize`. Runs only with
+//! `--ignore-scripts`, through the install egress proxy, then checks it answers ACP `initialize`. Runs only with
 //! `AGENT_INSTALL_LIVE=<empty dir>`, plus `NODE` and `NPM` set to the login shell's binaries.
 
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -8,8 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agent_panel::install::{ScopedHttpClient, fetch_registry, install};
-use node_runtime::{NodeBinaryOptions, NodeRuntime};
+use agent_panel::install::{Npm, ScopedHttpClient, fetch_registry, install};
 
 fn answers_initialize(node: &std::path::Path, script: &std::path::Path, args: &[String]) -> bool {
     let mut child = Command::new(node)
@@ -93,21 +92,9 @@ fn each_registry_agent_installs_pinned_and_speaks_acp() {
     let node = PathBuf::from(std::env::var_os("NODE").expect("NODE"));
     let npm = PathBuf::from(std::env::var_os("NPM").expect("NPM"));
     let npm_bin = npm.clone();
-    paths::set_custom_data_dir(root.join("data").to_str().expect("test step"));
-
     let real: Arc<dyn http_client::HttpClient> = Arc::new(reqwest_client::ReqwestClient::new());
     let client = ScopedHttpClient::new(real);
-    let (_tx, options) = watch::channel(Some(NodeBinaryOptions {
-        allow_path_lookup: false,
-        allow_binary_download: false,
-        use_paths: Some((node, npm)),
-    }));
-    // Node itself never comes over HTTP: the runtime gets a client that refuses everything.
-    let runtime = NodeRuntime::new(
-        Arc::new(http_client::BlockedHttpClient::new()),
-        None,
-        options,
-    );
+    let runtime = Npm { node, npm };
 
     futures::executor::block_on(async {
         let agents = fetch_registry(&client).await.expect("registry");

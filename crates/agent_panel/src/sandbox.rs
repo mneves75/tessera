@@ -279,7 +279,8 @@ impl AgentHome {
 
     /// Locks the home, then wipes the config folder down to the agent's `persist`
     /// entries and creates its state directories. A persisted name holding the wrong
-    /// kind of entry (a link, a folder for a file) is removed too. Fails with
+    /// kind of entry (a link, a folder for a file) is removed too, and so is anything in a
+    /// persisted folder named in [`DENY_WRITES`], or a link. Fails with
     /// [`SandboxError::Busy`] while another run holds the lock.
     pub fn prepare(&self) -> Result<HomeLock, SandboxError> {
         let config_dir = self.config_dir();
@@ -330,6 +331,14 @@ impl AgentHome {
             };
             removed.map_err(io_err(&path))?;
         }
+        for kept in config.persist {
+            if let Dir(name) = kept {
+                let path = config_dir.join(name);
+                if is_real(&path, true) {
+                    strip_kept(&path)?;
+                }
+            }
+        }
         for state in config.state_writes {
             if let Dir(name) = state {
                 let path = config_dir.join(name);
@@ -340,6 +349,37 @@ impl AgentHome {
         }
         Ok(HomeLock { _file: file })
     }
+}
+
+/// Removes from a kept folder what a run must not carry into the next: anything named in
+/// [`DENY_WRITES`] (in any case; a Linux run can write such a file there), links (never
+/// followed) and anything that is neither a file nor a folder.
+fn strip_kept(dir: &Path) -> Result<(), SandboxError> {
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).map_err(io_err(&folder))? {
+            let entry = entry.map_err(io_err(&folder))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(io_err(&path))?;
+            let denied = entry.file_name().to_str().is_none_or(|name| {
+                let name = name.to_ascii_lowercase();
+                DENY_WRITES
+                    .iter()
+                    .any(|glob| glob_match(&glob.to_ascii_lowercase(), &name))
+            });
+            if !denied && kind.is_dir() {
+                folders.push(path);
+            } else if denied || !kind.is_file() {
+                let removed = if kind.is_dir() {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                };
+                removed.map_err(io_err(&path))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether a login-shell variable rides into an agent's run (KTD8): the path, locale, time
@@ -560,7 +600,11 @@ fn state_rule(config_dir: &Path, state: StatePath) -> String {
     }
 }
 
-const MAC_SYSTEM_READS: &str = "(subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\")
+/// System reads: `/usr`'s own folders only, never all of it, since `/usr/local` is where
+/// Homebrew and installers put the user's own files. Node and the agent are read from their
+/// own install folders.
+const MAC_SYSTEM_READS: &str = "(subpath \"/System\") (subpath \"/usr/bin\") (subpath \"/usr/sbin\")
+  (subpath \"/usr/lib\") (subpath \"/usr/libexec\") (subpath \"/usr/share\") (subpath \"/bin\") (subpath \"/sbin\")
   (subpath \"/Library/Frameworks\") (subpath \"/Library/Apple\") (subpath \"/Library/Preferences\")
   (literal \"/\") (subpath \"/private/etc\") (subpath \"/private/var/select\") (subpath \"/private/var/db/timezone\")
   (subpath \"/dev\")";
@@ -590,7 +634,7 @@ pub fn macos_profile(spec: &SandboxSpec) -> Result<String, SandboxError> {
     let cfg = &spec.config_dir;
     let mut p = String::from("(version 1)\n(deny default)\n(allow process-fork)\n");
     p += &format!(
-        "(allow process-exec (subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") {} {})\n",
+        "(allow process-exec (subpath \"/System\") (subpath \"/usr/bin\") (subpath \"/usr/sbin\") (subpath \"/usr/libexec\") (subpath \"/bin\") (subpath \"/sbin\") {} {})\n",
         subpath(&spec.agent_dir),
         subpath(&spec.node_dir)
     );
@@ -682,8 +726,8 @@ fn is_real(path: &Path, want_dir: bool) -> bool {
 /// checks here and bwrap's mounts. State files (credentials, globbed sqlite files)
 /// are bound only when they already exist; the config top stays read-only, so new
 /// top-level files cannot be created. Unlike macOS, names in [`DENY_WRITES`] are not
-/// enforced inside a bound state directory; the next `prepare` wipes what a run left
-/// there, except in persisted folders.
+/// enforced inside a bound state directory during the run; the next `prepare` wipes what a
+/// run left there, and strips them, with links, from persisted folders.
 /// The sandbox program on this platform.
 #[cfg(target_os = "macos")]
 const SANDBOX_PROGRAM: &str = "/usr/bin/sandbox-exec";

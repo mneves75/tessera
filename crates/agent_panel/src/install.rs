@@ -1,73 +1,78 @@
-//! Installs (KTD7): the user starts each one, and while it runs HTTP may reach only the
-//! registry CDN. Every agent is installed from its registry npm entry with
-//! `npm install --save-exact --ignore-scripts` on the login shell's Node, so the version is
-//! pinned, npm's lockfile checks each tarball's integrity, and no package code runs during
-//! the install. The registry's binary entries are not used: their downloads redirect to hosts
-//! the entry does not name.
+//! Installs (KTD7): the user starts each one, and while it runs the network reaches only the
+//! hosts that install needs, over HTTPS, every redirect hop checked. The registry index comes
+//! through an [`InstallWindow`]; npm, a subprocess, goes out through an [`EgressProxy`] that
+//! tunnels only to the npm registry's host. Every agent is installed from its registry npm
+//! entry with `npm install --save-exact --ignore-scripts` on the login shell's Node, so the
+//! version is pinned, npm's lockfile checks each tarball's integrity, and no package code runs
+//! during the install. None of the user's npm setup applies (see [`Npm::run`]). The registry's
+//! binary entries are not used: their downloads redirect to hosts the entry does not name.
 
 use std::collections::BTreeSet;
+use std::io::{self, Read as _, Write as _};
+use std::net::{
+    IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _,
+};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::process::Output;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::AsyncReadExt as _;
 use futures::future::BoxFuture;
 use http_client::http::{HeaderValue, header};
 use http_client::{AsyncBody, HttpClient, RedirectPolicy, Request, Response, Url};
-use node_runtime::NodeRuntime;
 
 /// The ACP registry's index.
 pub const REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 
+/// The npm registry every npm run is pinned to; its tarballs come from the same host.
+pub const NPM_REGISTRY: &str = "https://registry.npmjs.org/";
+
+/// Days a release must be public before npm installs it (npm's `min-release-age`).
+pub const MIN_RELEASE_AGE_DAYS: u32 = 7;
+
 /// Redirects followed per request, each to an allowed host.
 const MAX_REDIRECTS: usize = 5;
 
-/// An [`HttpClient`] that refuses everything except HTTPS to the hosts of an open
-/// [`InstallWindow`]. Redirects are followed here, one hop at a time, so each hop's host is
-/// checked too.
+/// Hands out [`InstallWindow`]s over one upstream client. It sends nothing itself.
 pub struct ScopedHttpClient {
     inner: Arc<dyn HttpClient>,
-    hosts: Arc<Mutex<BTreeSet<String>>>,
 }
 
-/// While alive, its hosts are allowed; dropping it closes them again.
+/// An [`HttpClient`] that refuses everything except HTTPS to its own hosts. Redirects are
+/// followed here, one hop at a time, so each hop's host is checked too. Each install opens
+/// its own, so one install never widens or closes another's; dropping it closes its hosts.
 pub struct InstallWindow {
-    hosts: Arc<Mutex<BTreeSet<String>>>,
-}
-
-impl Drop for InstallWindow {
-    fn drop(&mut self) {
-        self.hosts.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
+    inner: Arc<dyn HttpClient>,
+    hosts: Arc<BTreeSet<String>>,
 }
 
 impl ScopedHttpClient {
     pub fn new(inner: Arc<dyn HttpClient>) -> Arc<Self> {
-        Arc::new(Self {
-            inner,
-            hosts: Arc::default(),
-        })
+        Arc::new(Self { inner })
     }
 
-    /// Opens `hosts` until the window drops. A second open replaces the first's hosts.
+    /// A window open to `hosts` alone.
     pub fn open(&self, hosts: impl IntoIterator<Item = String>) -> InstallWindow {
-        *self.hosts.lock().unwrap_or_else(|e| e.into_inner()) = hosts.into_iter().collect();
         InstallWindow {
-            hosts: self.hosts.clone(),
-        }
-    }
-
-    fn check(hosts: &Mutex<BTreeSet<String>>, url: &Url) -> Result<()> {
-        let allowed = hosts.lock().unwrap_or_else(|e| e.into_inner());
-        match url.host_str() {
-            Some(host) if url.scheme() == "https" && allowed.contains(host) => Ok(()),
-            _ => bail!("acesso bloqueado: {}", url.origin().ascii_serialization()),
+            inner: self.inner.clone(),
+            hosts: Arc::new(hosts.into_iter().collect()),
         }
     }
 }
 
-impl HttpClient for ScopedHttpClient {
+fn check(hosts: &BTreeSet<String>, url: &Url) -> Result<()> {
+    match url.host_str() {
+        Some(host) if url.scheme() == "https" && hosts.contains(host) => Ok(()),
+        _ => bail!("acesso bloqueado: {}", url.origin().ascii_serialization()),
+    }
+}
+
+impl HttpClient for InstallWindow {
     fn user_agent(&self) -> Option<&HeaderValue> {
         self.inner.user_agent()
     }
@@ -82,27 +87,260 @@ impl HttpClient for ScopedHttpClient {
         Box::pin(async move {
             let (mut parts, body) = req.into_parts();
             let mut url = Url::parse(&parts.uri.to_string())?;
-            Self::check(&hosts, &url)?;
+            check(&hosts, &url)?;
             parts.extensions.insert(RedirectPolicy::NoFollow);
             let mut response = inner.send(Request::from_parts(parts, body)).await?;
-            for _ in 0..MAX_REDIRECTS {
-                if !response.status().is_redirection() {
-                    return Ok(response);
+            let mut hops = 0;
+            while response.status().is_redirection() {
+                if hops == MAX_REDIRECTS {
+                    bail!("redirecionamentos demais");
                 }
+                hops += 1;
                 let location = response
                     .headers()
                     .get(header::LOCATION)
                     .and_then(|l| l.to_str().ok())
                     .context("redirecionamento sem destino")?;
                 url = url.join(location)?;
-                Self::check(&hosts, &url)?;
+                check(&hosts, &url)?;
                 let next = Request::get(url.as_str())
                     .extension(RedirectPolicy::NoFollow)
                     .body(AsyncBody::empty())?;
                 response = inner.send(next).await?;
             }
-            bail!("redirecionamentos demais")
+            Ok(response)
         })
+    }
+}
+
+/// A CONNECT proxy on 127.0.0.1 for one npm run: it tunnels only `CONNECT <host>:443` to one
+/// of its hosts, so every connection npm opens, each redirect hop included, is checked as an
+/// [`InstallWindow`] checks its requests. Plain-HTTP proxying is refused. Dropping it stops it.
+pub struct EgressProxy {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    accept: Option<JoinHandle<()>>,
+}
+
+/// The most a client may send before its request line and headers end.
+const HEAD_LIMIT: usize = 8 * 1024;
+const PROXY_TIMEOUT: Duration = Duration::from_secs(15);
+
+impl EgressProxy {
+    pub fn start(hosts: impl IntoIterator<Item = String>) -> io::Result<Self> {
+        let hosts: Arc<BTreeSet<String>> = Arc::new(
+            hosts
+                .into_iter()
+                .map(|host| host.to_ascii_lowercase())
+                .collect(),
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let addr = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let accept = std::thread::Builder::new()
+            .name("npm-egress".into())
+            .spawn({
+                let stop = stop.clone();
+                move || {
+                    for client in listener.incoming() {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let Ok(client) = client else { continue };
+                        let hosts = hosts.clone();
+                        std::thread::spawn(move || tunnel(client, &hosts));
+                    }
+                }
+            })?;
+        Ok(Self {
+            addr,
+            stop,
+            accept: Some(accept),
+        })
+    }
+
+    /// The proxy's URL, for npm's `--https-proxy` and `--proxy`.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+impl Drop for EgressProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the accept loop so it sees `stop`; if that fails, the loop still serves no one.
+        if TcpStream::connect(self.addr).is_ok()
+            && let Some(accept) = self.accept.take()
+        {
+            let _ = accept.join();
+        }
+    }
+}
+
+/// The host a proxy request may reach: `CONNECT <host>:443 HTTP/1.x` with `host` one of
+/// `hosts` (already lowercase), and never an IP literal or `localhost`.
+pub fn connect_target(head: &str, hosts: &BTreeSet<String>) -> Option<String> {
+    let line = head.lines().next()?;
+    let mut parts = line.split(' ');
+    let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
+    if method != "CONNECT" || !version.starts_with("HTTP/1.") || parts.next().is_some() {
+        return None;
+    }
+    let (host, port) = target.rsplit_once(':')?;
+    let host = host.to_ascii_lowercase();
+    let literal = host.starts_with('[') || host.parse::<IpAddr>().is_ok();
+    (port == "443" && !literal && host != "localhost" && hosts.contains(&host)).then_some(host)
+}
+
+fn read_head(client: &mut TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    let mut byte = [0u8];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() == HEAD_LIMIT || client.read(&mut byte).ok()? == 0 {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).ok()
+}
+
+fn tunnel(mut client: TcpStream, hosts: &BTreeSet<String>) {
+    let _ = client.set_read_timeout(Some(PROXY_TIMEOUT));
+    let Some(head) = read_head(&mut client) else {
+        return;
+    };
+    let Some(host) = connect_target(&head, hosts) else {
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        return;
+    };
+    let upstream = (host.as_str(), 443)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|addrs| {
+            addrs
+                .into_iter()
+                .find_map(|addr| TcpStream::connect_timeout(&addr, PROXY_TIMEOUT).ok())
+        });
+    let Some(mut upstream) = upstream else {
+        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        return;
+    };
+    if client
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .is_err()
+        || client.set_read_timeout(None).is_err()
+    {
+        return;
+    }
+    let (Ok(mut from_client), Ok(mut to_upstream)) = (client.try_clone(), upstream.try_clone())
+    else {
+        return;
+    };
+    let outgoing = std::thread::spawn(move || {
+        let _ = io::copy(&mut from_client, &mut to_upstream);
+        let _ = to_upstream.shutdown(Shutdown::Write);
+    });
+    let _ = io::copy(&mut upstream, &mut client);
+    let _ = client.shutdown(Shutdown::Write);
+    let _ = outgoing.join();
+}
+
+/// The login shell's Node and npm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Npm {
+    pub node: PathBuf,
+    pub npm: PathBuf,
+}
+
+/// The folder in an npm run's `dir` that holds its blank configs, cache and home.
+const NPM_STATE: &str = ".npm-run";
+
+impl Npm {
+    /// Runs `npm <args>` in `dir` (created if missing) with none of the user's npm setup: the
+    /// environment is only `PATH` (Node's folder, then the system's) and `HOME`, a private
+    /// folder, so no `npm_config_*` or proxy variable reaches it; the user and global configs
+    /// are blank files, and the registry, cache, proxy, git and scripts are set on the command
+    /// line. Its only way out is an [`EgressProxy`] open to the registry's host, alive for this
+    /// run alone. The private folder is removed after.
+    pub async fn run(&self, dir: &Path, args: &[&str]) -> Result<Output> {
+        std::fs::create_dir_all(dir)?;
+        let manifest = dir.join("package.json");
+        if !manifest.exists() {
+            std::fs::write(&manifest, "{\"private\":true}\n")?;
+        }
+        if std::fs::symlink_metadata(dir.join(".npmrc")).is_ok() {
+            bail!("{} tem um .npmrc", dir.display());
+        }
+        let state = dir.join(NPM_STATE);
+        if std::fs::symlink_metadata(&state).is_ok() {
+            std::fs::remove_dir_all(&state)?;
+        }
+        std::fs::create_dir_all(state.join("home"))?;
+        let blank = state.join("npmrc");
+        std::fs::write(&blank, "")?;
+        let output = self.run_in(dir, &state, &blank, args).await;
+        let removed = std::fs::remove_dir_all(&state);
+        let output = output?;
+        removed?;
+        Ok(output)
+    }
+
+    async fn run_in(
+        &self,
+        dir: &Path,
+        state: &Path,
+        blank: &Path,
+        args: &[&str],
+    ) -> Result<Output> {
+        let registry = Url::parse(NPM_REGISTRY)?;
+        let proxy = EgressProxy::start(registry.host_str().map(str::to_owned))?;
+        let node_dir = self.node.parent().context("Node sem pasta")?;
+        let path = std::env::join_paths([node_dir, Path::new("/usr/bin"), Path::new("/bin")])?;
+        let flag = |name: &str, value: &Path| format!("--{name}={}", value.display());
+        let output = util::command::new_command(&self.npm)
+            .args(args)
+            .arg(flag("prefix", dir))
+            .arg(format!("--registry={NPM_REGISTRY}"))
+            .arg(flag("userconfig", blank))
+            .arg(flag("globalconfig", blank))
+            .arg(flag("cache", &state.join("cache")))
+            .arg(format!("--https-proxy={}", proxy.url()))
+            .arg(format!("--proxy={}", proxy.url()))
+            .arg("--noproxy=")
+            .arg(flag("git", &state.join("no-git")))
+            .args([
+                "--allow-git=none",
+                "--allow-remote=none",
+                "--ignore-scripts",
+            ])
+            .arg(format!("--min-release-age={MIN_RELEASE_AGE_DAYS}"))
+            .args(["--no-audit", "--no-fund", "--no-update-notifier"])
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", state.join("home"))
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await?;
+        drop(proxy);
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail: String = stderr
+                .chars()
+                .rev()
+                .take(600)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            bail!(
+                "npm {} falhou ({}): {}",
+                args.first().unwrap_or(&""),
+                output.status,
+                tail.trim()
+            );
+        }
+        Ok(output)
     }
 }
 
@@ -205,8 +443,8 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<NpmAgent>> {
 /// Fetches the registry, with only its CDN open for the fetch.
 pub async fn fetch_registry(client: &ScopedHttpClient) -> Result<Vec<NpmAgent>> {
     let url = Url::parse(REGISTRY_URL)?;
-    let _window = client.open(url.host_str().map(str::to_owned));
-    let mut response = client
+    let window = client.open(url.host_str().map(str::to_owned));
+    let mut response = window
         .get(REGISTRY_URL, AsyncBody::empty(), true)
         .await
         .context("o registro não respondeu")?;
@@ -226,34 +464,14 @@ pub struct Installed {
     pub args: Vec<String>,
 }
 
-/// Installs `agent` into `dir` (one folder per agent and version) through `node`'s npm, and
-/// checks that the installed package is exactly the pinned version.
-pub async fn install(node: &NodeRuntime, dir: &Path, agent: &NpmAgent) -> Result<Installed> {
-    std::fs::create_dir_all(dir)?;
-    let manifest = dir.join("package.json");
-    if !manifest.exists() {
-        std::fs::write(&manifest, "{\"private\":true}\n")?;
-    }
+/// Installs `agent` into `dir` (one folder per agent and version) through `npm`, and checks
+/// that the installed package is exactly the pinned version.
+pub async fn install(npm: &Npm, dir: &Path, agent: &NpmAgent) -> Result<Installed> {
     let spec = format!("{}@{}", agent.package, agent.version);
-    let output = node
-        .run_npm_subcommand(
-            Some(dir),
-            "install",
-            &[
-                &spec,
-                "--save-exact",
-                "--ignore-scripts",
-                "--no-audit",
-                "--no-fund",
-            ],
-        )
-        .await?;
-    if !output.status.success() {
-        bail!("npm install falhou ({})", output.status);
-    }
+    npm.run(dir, &["install", &spec, "--save-exact"]).await?;
     let installed = resolve(dir, agent)?;
     Ok(Installed {
-        node: node.binary_path().await?,
+        node: npm.node.clone(),
         ..installed
     })
 }

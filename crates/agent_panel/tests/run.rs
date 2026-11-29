@@ -27,12 +27,21 @@ const REJECT_ONCE: &str = r#"{"optionId":"no","name":"Negar","kind":"reject_once
 
 /// The agent: one prompt, one permission request for a `kind` tool call offering
 /// `options`. It logs the reply and touches `ran` only on the allow-once option.
-/// `path`, when given, is the one location the tool call names.
-fn stub_script(run_tmp: &Path, kind: &str, options: &str, path: Option<&Path>) -> String {
+/// `path`, when given, is the one location the tool call names; `input`, its raw input.
+fn stub_script(
+    run_tmp: &Path,
+    kind: &str,
+    options: &str,
+    path: Option<&Path>,
+    input: Option<&str>,
+) -> String {
     let tmp = run_tmp.display();
-    let locations = path
+    let mut locations = path
         .map(|p| format!(r#","locations":[{{"path":"{}"}}]"#, p.display()))
         .unwrap_or_default();
+    if let Some(input) = input {
+        locations.push_str(&format!(r#","rawInput":{input}"#));
+    }
     format!(
         r#"
 LOG={tmp}/log
@@ -95,6 +104,8 @@ struct Case {
     options: Vec<&'static str>,
     /// The location the call names: relative to the snapshot, or absolute.
     path: Option<&'static str>,
+    /// The call's raw input, as JSON.
+    input: Option<&'static str>,
     /// The user's answer; `None` means the policy must answer without asking.
     user: Option<bool>,
     /// The option the agent must receive; `None` means the request is cancelled.
@@ -118,6 +129,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "edit",
             options: all.clone(),
             path: None,
+            input: None,
             user: None,
             expect: Some("no"),
         },
@@ -127,8 +139,19 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "edit",
             options: all.clone(),
             path: Some("nota.md"),
+            input: None,
             user: None,
             expect: Some("go"),
+        },
+        Case {
+            name: "Editar asks before an edit whose input names a path outside",
+            mode: Mode::Editar,
+            kind: "edit",
+            options: all.clone(),
+            path: Some("nota.md"),
+            input: Some(r#"{"file_path":"nota.md","destination":"/etc/hosts"}"#),
+            user: Some(false),
+            expect: Some("no"),
         },
         Case {
             name: "Editar asks before an edit outside the snapshot",
@@ -136,6 +159,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "edit",
             options: all.clone(),
             path: Some("/etc/hosts"),
+            input: None,
             user: Some(false),
             expect: Some("no"),
         },
@@ -145,6 +169,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "edit",
             options: all.clone(),
             path: None,
+            input: None,
             user: Some(true),
             expect: Some("go"),
         },
@@ -154,6 +179,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "switch_mode",
             options: all.clone(),
             path: None,
+            input: None,
             user: None,
             expect: Some("no"),
         },
@@ -163,6 +189,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "execute",
             options: all.clone(),
             path: None,
+            input: None,
             user: Some(false),
             expect: Some("no"),
         },
@@ -172,6 +199,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "execute",
             options: all.clone(),
             path: None,
+            input: None,
             user: Some(true),
             expect: Some("go"),
         },
@@ -181,6 +209,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "execute",
             options: vec![ALLOW_ALWAYS, REJECT_ONCE],
             path: None,
+            input: None,
             user: Some(true),
             expect: None,
         },
@@ -190,6 +219,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "edit",
             options: vec![ALLOW_ONCE],
             path: None,
+            input: None,
             user: None,
             expect: None,
         },
@@ -206,6 +236,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             case.kind,
             &case.options.join(","),
             path.as_deref(),
+            case.input,
         );
         let command = sandboxed_command(
             spec,
@@ -300,7 +331,7 @@ async fn cancel_refuses_the_waiting_request_and_drop_kills_the_agent(cx: &mut Te
     let options = [ALLOW_ONCE, REJECT_ONCE].join(",");
     let script = format!(
         "{HOLD}{}",
-        stub_script(&spec.run_tmp, "execute", &options, None)
+        stub_script(&spec.run_tmp, "execute", &options, None, None)
     );
     let liveness = Liveness::new(&spec.run_tmp);
     let command = sandboxed_command(
