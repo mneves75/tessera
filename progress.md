@@ -1,5 +1,17 @@
 # Progress — Tessera on Rust and Zed
 
+## 0.6.0 — speed, security audit run 2, live verification (2026-11-29)
+
+- Plan and tickets: [docs/specs/release-0.6.0/spec.md](docs/specs/release-0.6.0/spec.md).
+- Perf harness round 2 (lag probe behind `perf-probe`, instruction counts, interleaved A/B) and
+  hill-climb C1: Lexilla's mirror on Scintilla's gap buffer (−94.6 % instructions per mid-file
+  edit at 50 MiB) and the word-completion scan (−90.2 %). Results in
+  [docs/specs/perf-hillclimb/spec.md](docs/specs/perf-hillclimb/spec.md).
+- Security audit run 2: every record fixed in tickets 01–05 of
+  [docs/specs/audit-0.6.0/](docs/specs/audit-0.6.0/spec.md), each reviewed on the other model.
+- Live menu sweep harness `tools/sweep/` with recipes for all 480 commands.
+- Liquid Glass theme fork: 52 system colors rechecked against Apple's HIG (outside this repo).
+
 ## 0.5.0 — BBEdit-inspired macOS power-editor features (2026-11-24)
 
 - Authored normative spec [docs/specs/bbedit-features/spec.md](docs/specs/bbedit-features/spec.md)

@@ -46,7 +46,10 @@ review and verification.
 This table records the merges. 0.4.2 adapted `View in IE` as Browser (478/480 commands), added the
 Liquid Glass icon, and closed the `gate:audit` pass. 0.5.0 adds the 13 BBEdit-inspired macOS
 power-editor features (`docs/specs/bbedit-features/spec.md`) without altering any Notepad++ format
-or generated command table. The full build proof runs
+or generated command table. 0.6.0 fixes every record of security audit run 2
+(`docs/specs/audit-0.6.0/`), cuts per-edit work on large files (round 2 of
+`docs/specs/perf-hillclimb/spec.md`), and adds the lag probe and the live menu sweep
+(`tools/sweep/`). The full build proof runs
 `./init.sh --app --archive --advisories` at the release commit with the pinned compiler
 (`tools/pinned_toolchain.zsh`). Live app verification and the security gate are separate release
 checks.

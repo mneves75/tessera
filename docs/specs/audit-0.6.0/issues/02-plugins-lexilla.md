@@ -1,6 +1,6 @@
 # 02 — Plugins and Lexilla
 
-Status: open
+Status: done (2026-11-28; merged as 84fdd2b9, review findings fixed in 51b5be87, plugin group and quit follow-ups in fix/formal-plugins 14203e7d)
 Type: security
 Owner: Opus 5.5 executor; review by another model
 

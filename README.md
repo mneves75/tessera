@@ -7,7 +7,7 @@ crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and AI requests
 [pi](https://pi.dev). It reads and writes Notepad++'s settings, themes, user-defined languages,
 shortcuts, macros and sessions, and edits, searches and converts encodings as Notepad++ does.
 
-## What it does today (0.5.0)
+## What it does today (0.6.0)
 
 - **Commands:** 478 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 420
   by Tessera code that follows Notepad++'s source). `View › View Current File in › IE` is adapted

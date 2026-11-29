@@ -1,6 +1,6 @@
 # 04 — Audit fixes
 
-Status: open
+Status: done (2026-11-29; audit tickets 01–05 merged into feat/v0.6.0 at 12874f33, each reviewed by Codex gpt-6.2-sol; the scoped diff audit and `mneves-security` run on the release SHA under ticket 07)
 Type: security
 Owner: executors from per-finding specs; review on the other model
 Blocked by: 03

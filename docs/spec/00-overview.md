@@ -49,10 +49,10 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 - Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
   from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
 
-## Status (0.5.0)
+## Status (0.6.0)
 
-Milestones M0–M9 and the 0.5.0 macOS power-editor wave (`docs/specs/bbedit-features/spec.md`) are
-shipped ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
+Milestones M0–M9, the 0.5.0 macOS power-editor wave (`docs/specs/bbedit-features/spec.md`) and
+the 0.6.0 speed and audit round (`docs/specs/release-0.6.0/spec.md`) are shipped ([15-roadmap.md](15-roadmap.md)). Counts from the generated docs:
 
 - [command-coverage.md](command-coverage.md): 478 of v8.9.9's 480 main-menu commands performed
   (58 by a Zed action, 420 by Tessera). Only the updater's two items remain disabled.

@@ -4,7 +4,9 @@ Tessera (working name) is a GPL-3 native macOS app compatible with Notepad++ v8.
 writes Notepad++'s configuration and data formats and matches its editing, search and encoding
 behavior. Since 0.3.0 it is a Rust app built on Zed's editor and workspace crates, with AI calls
 through pi ([ADR 0011](docs/adr/0011-rust-on-zed.md), [ADR 0012](docs/adr/0012-pi-over-rpc.md));
-0.5.0 adds opt-in BBEdit-inspired macOS power tools under `Tools › Tessera`.
+0.5.0 adds opt-in BBEdit-inspired macOS power tools under `Tools › Tessera`; 0.6.0 is a speed
+and security-audit round with a lag probe (`perf-probe` feature) and a live menu sweep
+(`tools/sweep/`).
 The Swift build (0.2.x) is archived in `archive/swift/` and still builds there. The product name
 never contains "Notepad++" (a trademark).
 
@@ -45,9 +47,19 @@ TESSERA_DATA_DIR=<dir> <target>/debug/tessera <files…>    # run against a thro
 python3 -I tools/gen_menu.py [--check]      # regenerates crates/npp_core/src/menu_table.rs
 python3 -I tools/gen_shortcuts.py [--check] # regenerates crates/npp_core/src/shortcut_table.rs
 TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_is_current  # docs/spec/command-coverage.md
+rustup run 1.98.1 cargo build --locked --release -p tessera --features perf-probe  # lag probe build; never shipped
+python3 -I tools/perf/lag.py --binary base=<perf build> --binary cand=<perf build> --runs 5 --json <out>  # typing/scroll lag
+python3 -I tools/perf/bench.py --binary base=<release> --binary cand=<release> --runs 5 --json <out>     # launch, idle, memory
+python3 -I tools/sweep/sweep.py run --app <Tessera.app> [--only IDS]   # live menu sweep (tools/sweep/README.md)
 ```
 
 `init.sh` prints the build-root path to the retained log when a check fails.
+
+Set `KACHE_DISABLED=1` for every build: the kache wrapper can serve a crate built in another
+worktree. When the internal disk is short, `CARGO_TARGET_DIR` may sit under
+`/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/` (check `mount` first); that volume
+stalls under heavy parallel I/O, so prefer the internal target for test runs. `lag.py` and
+`sweep.py` need an unlocked, awake display; `bench.py` does not.
 
 ## Rules
 
