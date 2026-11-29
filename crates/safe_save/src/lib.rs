@@ -239,6 +239,8 @@ pub enum SaveError {
     FileChangedOnDiskKeptAside { path: PathBuf, kept_at: PathBuf },
     /// A move to the Trash took an entry that is not the bound file and could not put it back: its
     /// name was taken by then. The entry is kept at `kept_at`, in the Trash ([`trash_bound`]).
+    /// Also a backup on a volume without the swap whose prior backup, moved into the staging
+    /// directory, could not be put back after the new one failed: it is kept at `kept_at` there.
     #[error(
         "“{}” could not be put back after {reason}. It is kept at “{}”.",
         path.display(),
@@ -305,7 +307,15 @@ pub(crate) enum Step {
     Swap,
     /// The swap took out another file and is about to be undone.
     Undoing,
-    /// The file is in place; the staging directory is removed right after.
+    /// On a volume without the swap, a backup's prior file was moved into the staging directory
+    /// and the staged file is about to be renamed to the name; an errno is ignored.
+    Publishing,
+    /// On a volume without the swap, the new backup is at the name and the prior file is about to
+    /// be renamed to the staging directory's `doc`; an errno stands in for the rename's, and the
+    /// rename is then not made.
+    Parking,
+    /// The file is in place; the staging directory is removed right after. An errno stands in for
+    /// the published file's `fstat`, and the save still succeeds.
     Written,
     /// A move to the Trash is about to rename the checked entry into the Trash; an errno stands
     /// in for the exclusive rename's, and the rename is then not made.
@@ -1018,6 +1028,19 @@ impl BackupCommit<'_> {
     /// restoration did not succeed and the prior backup was kept intact in its staging directory.
     fn restore(mut self) -> Option<(PathBuf, PathBuf)> {
         let mut stage = self.stage.take()?;
+        if stage.keep {
+            // `swap_staged` could not park the prior backup as `doc` (finding S3): it is still in
+            // the stage, as `prior` when the park's rename was not made.
+            let kept = if identity_at(stage.fd.raw(), c"prior").is_some() {
+                "prior"
+            } else {
+                "doc"
+            };
+            return Some((
+                self.folder.path.join(&self.folder.name),
+                self.folder.path.join(&self.stage_name).join(kept),
+            ));
+        }
         let replaced = self.replaced_identity?;
         let mut restored = false;
         if identity_at(self.folder.fd.raw(), &self.name) == Some(self.published_identity) {
@@ -1484,7 +1507,7 @@ struct StagedWrite<'f> {
     stage: Stage<'f>,
     staged: Fd,
     written: NodeIdentity,
-    written_revision: FileRevision,
+    written_info: libc::stat,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1597,8 +1620,9 @@ fn stage_write<'f>(
     {
         return Err(modified());
     }
-    // A later edit to the published entry must not advance the saved revision.
-    let written_revision = FileRevision::of(&sys::fstat(staged.raw()).map_err(failure)?);
+    // Read before publication: nothing after the rename may fail (finding S1). A later edit to
+    // the published entry must not advance the saved revision.
+    let written_info = sys::fstat(staged.raw()).map_err(failure)?;
     Ok(StagedWrite {
         name,
         original,
@@ -1608,7 +1632,7 @@ fn stage_write<'f>(
         stage,
         staged,
         written,
-        written_revision,
+        written_info,
     })
 }
 
@@ -1629,7 +1653,7 @@ fn swap_staged<'f>(
         mut stage,
         staged,
         written,
-        written_revision,
+        written_info,
     } = staged_write;
     let changed = || SaveError::FileChangedOnDisk {
         path: path.to_path_buf(),
@@ -1736,6 +1760,7 @@ fn swap_staged<'f>(
                     }
                     return Err(changed());
                 }
+                let _ = seams.at(Step::Publishing);
                 // SAFETY: `stage_fd` and `folder.fd` remain open; `doc` and `name` are NUL-terminated.
                 if let Err(code) = check(unsafe {
                     libc::renameat(stage_fd, doc.as_ptr(), folder.fd.raw(), name.as_ptr())
@@ -1746,12 +1771,17 @@ fn swap_staged<'f>(
                     } == 0;
                     if !restored {
                         stage.keep = true;
+                        return Err(SaveError::NotPutBack {
+                            path: path.to_path_buf(),
+                            kept_at: folder.path.join(&stage_name).join("prior"),
+                            reason: format!("its replacement failed ({})", strerror(code)),
+                        });
                     }
                     return Err(failure(code));
                 }
                 // SAFETY: `stage_fd` remains open; `prior` and `doc` are static NUL-terminated strings.
-                let parked =
-                    unsafe { libc::renameat(stage_fd, prior.as_ptr(), stage_fd, doc.as_ptr()) }
+                let parked = seams.at(Step::Parking).is_ok()
+                    && unsafe { libc::renameat(stage_fd, prior.as_ptr(), stage_fd, doc.as_ptr()) }
                         == 0;
                 if parked && identity_at(stage_fd, doc) == Some(expected) {
                     stage.removable = Some(expected);
@@ -1778,14 +1808,25 @@ fn swap_staged<'f>(
             code => return Err(failure(code)),
         }
     }
-    seams.at(Step::Written).map_err(failure)?;
-    let published = sys::fstat(staged.raw()).map_err(failure)?;
+    // The bytes are published: from here on nothing fails the save, or the stage would remove
+    // the old file and `BackupCommit::restore` the backup holding its bytes (finding S1). The
+    // rename is made durable as `settings.rs` makes its own; a failed `fsync` leaves it to the
+    // file system's flush, which no error could undo (finding S2).
+    // SAFETY: `folder.fd` is the folder's descriptor, open for this call; `fsync` takes no pointer.
+    unsafe { libc::fsync(folder.fd.raw()) };
+    // A FAT volume renumbers a renamed file, so the published file is read again; the staged
+    // file's stat stands in when it cannot be, and a next save then refuses as a change.
+    let published = seams
+        .at(Step::Written)
+        .ok()
+        .and_then(|()| sys::fstat(staged.raw()).ok())
+        .unwrap_or(written_info);
     let binding = FileBinding::File {
         folder: folder.identity,
         file: NodeIdentity::of(&published),
         name: folder.name.clone(),
         permissions: FilePermissions::of(&published),
-        revision: written_revision,
+        revision: FileRevision::of(&written_info),
     };
     Ok((binding, Some(stage), swapped_old, used_fallback_rename))
 }

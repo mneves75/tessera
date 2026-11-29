@@ -3127,3 +3127,160 @@ fn trash_entry_moves_only_a_listed_folder() {
     );
     assert!(base.join("real").join("q").is_dir(), "nothing moved");
 }
+
+// MARK: - After publication, and FILE-BACKUP-1 on a volume without the swap
+
+/// Saves `text` over `document` with a backup at `destination`, the document's and the backup's
+/// steps hooked separately.
+fn save_with_backup(
+    document: &Path,
+    text: &str,
+    destination: &BackupDestination,
+    doc_hook: &mut Hook<'_>,
+    backup_hook: &mut Hook<'_>,
+) -> Result<FileBinding, WriteWithBackupError> {
+    write_atomically_with_backup_with(
+        document,
+        text.as_bytes(),
+        &load(document),
+        None,
+        Some(destination),
+        1 << 20,
+        |_| Ok(()),
+        &mut Seams {
+            step: Some(doc_hook),
+            ..Seams::default()
+        },
+        &mut Seams {
+            step: Some(backup_hook),
+            ..Seams::default()
+        },
+    )
+}
+
+/// Once the rename has published the new bytes, nothing after it may fail the save (an errno at
+/// `Written` stands in for the published file's `fstat`): an error there would remove the old file
+/// from the staging directory and, with a backup, put the prior backup back over the only other
+/// copy of the old bytes (SafeSave.tla `OldBytesKept`, `ErrLeavesDoc`; finding S1).
+#[test]
+fn a_failure_after_publication_never_loses_the_old_bytes() {
+    let directory = temp();
+    let mut failing_after_publication = |step| {
+        if step == Step::Written {
+            Err(libc::EIO)
+        } else {
+            Ok(())
+        }
+    };
+
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let backup = write(directory.path(), "doc.txt.bak", "prior\n");
+    let result = save_with_backup(
+        &document,
+        "new\n",
+        &BackupDestination::Sibling {
+            name: OsString::from("doc.txt.bak"),
+        },
+        &mut failing_after_publication,
+        &mut |_| Ok(()),
+    );
+    assert!(
+        read(&document) == "old\n" || read(&backup) == "old\n",
+        "OldBytesKept: {result:?}, document {:?}, backup {:?}",
+        read(&document),
+        read(&backup)
+    );
+    if result.is_err() {
+        assert_eq!(read(&document), "old\n", "ErrLeavesDoc: {result:?}");
+    }
+
+    let document = write(directory.path(), "plain.txt", "old\n");
+    let result = save_hooked(
+        &document,
+        "new\n",
+        &load(&document),
+        &mut failing_after_publication,
+    );
+    if result.is_err() {
+        assert_eq!(read(&document), "old\n", "ErrLeavesDoc: {result:?}");
+    }
+    assert!(own_entries(directory.path()).is_empty());
+}
+
+/// Without the swap, the prior backup is moved into the staging directory before the new one is
+/// published. When publishing fails and the prior one cannot be put back (the folder turned
+/// read-only in between), the prior backup stays in the staging directory and the error says
+/// where (finding S3).
+#[test]
+fn a_backup_neither_published_nor_put_back_names_where_the_prior_one_is_kept() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let backups = real_path(directory.path()).join("backups");
+    fs::create_dir(&backups).expect("mkdir");
+    let backup = write(&backups, "doc.txt.bak", "prior\n");
+    let _writable = Writable(backups.clone());
+
+    let result = save_with_backup(
+        &document,
+        "new\n",
+        &BackupDestination::Custom {
+            dir: backups.clone(),
+            name: OsString::from("doc.txt.bak"),
+        },
+        &mut |_| Ok(()),
+        &mut |step| match step {
+            Step::Swap => Err(libc::ENOTSUP),
+            Step::Publishing => {
+                chmod(&backups, 0o500);
+                Ok(())
+            }
+            _ => Ok(()),
+        },
+    );
+    chmod(&backups, 0o755);
+
+    let Err(WriteWithBackupError::Backup(SaveError::NotPutBack { path, kept_at, .. })) = &result
+    else {
+        panic!("the error must name the kept prior backup: {result:?}");
+    };
+    assert_eq!(path, &backup);
+    assert_eq!(read(kept_at), "prior\n");
+    assert_eq!(read(&document), "old\n");
+}
+
+/// Without the swap, a prior backup that cannot be parked for `BackupCommit::restore` (an errno
+/// at `Parking`) stays in the staging directory; when the document then fails to save, the error
+/// says where it is (finding S3).
+#[test]
+fn a_prior_backup_that_could_not_be_parked_is_named_when_the_save_fails() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let backup = write(directory.path(), "doc.txt.bak", "prior\n");
+
+    let result = save_with_backup(
+        &document,
+        "new\n",
+        &BackupDestination::Sibling {
+            name: OsString::from("doc.txt.bak"),
+        },
+        &mut |step| {
+            if step == Step::Swap {
+                Err(libc::EIO)
+            } else {
+                Ok(())
+            }
+        },
+        &mut |step| match step {
+            Step::Swap => Err(libc::ENOTSUP),
+            Step::Parking => Err(libc::EIO),
+            _ => Ok(()),
+        },
+    );
+
+    let Err(WriteWithBackupError::SaveWithKeptBackup { kept_at, .. }) = &result else {
+        panic!("the error must name the kept prior backup: {result:?}");
+    };
+    assert_eq!(read(kept_at), "prior\n");
+    assert_eq!(read(&document), "old\n");
+    assert_eq!(read(&backup), "old\n");
+}

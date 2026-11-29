@@ -162,8 +162,10 @@ place. Tessera never does:
    folder's group and keeps only the owner's permission bits), permission bits, ACL
    (inherited entries included), extended attributes, hidden and no-dump flags, and creation date. Its modification time is the
    save's own.
-5. Swap it in with `renameatx_np(RENAME_SWAP)` and remove the old file and the staging directory;
-   an entry there that is not the save's own is never removed (VIEW-EXT-1).
+5. Swap it in with `renameatx_np(RENAME_SWAP)`, `fsync` the folder so the rename survives a power
+   cut, and remove the old file and the staging directory; an entry there that is not the save's
+   own is never removed (VIEW-EXT-1). Once the rename succeeds the save succeeds: nothing after it
+   reports a failure, which would discard the old file while the new bytes stand.
    A new file is renamed in with `RENAME_EXCL` and gets mode `0666 & ~umask`; created inside the
    staging directory, it does not take the folder's inheritable ACL entries. A kept deletion goes
    in the same way but gets, as in step 4, the group and permission bits of the file the buffer
@@ -173,7 +175,10 @@ place. Tessera never does:
 6. If the folder does not accept the staging directory, the save fails with a typed error, the
    original stays untouched, the buffer stays dirty, and the app offers Save As. Every failure
    removes the staging directory, except an undone swap that took out another file: that file and
-   the staging directory are kept and the error names the file's path.
+   the staging directory are kept and the error names the file's path. Likewise, on a volume
+   without the swap, a FILE-BACKUP-1 backup moves the prior backup into its staging directory
+   first; when it can be neither put back nor parked there for the undo, the staging directory is
+   kept and the error names where the prior backup is.
 
 What the swap does not keep, unlike an in-place write: the inode (other hard links keep the old
 bytes), the owner when it is not the saving user, the group when the saving user does not belong to
