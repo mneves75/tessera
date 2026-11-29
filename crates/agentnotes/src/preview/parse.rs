@@ -1099,7 +1099,8 @@ pub fn rasterize_math_png(
 /// Rejects remote URLs, absolute paths, `..` escapes outside `vault`, symlinks at any segment,
 /// unsupported formats, and files exceeding 16 MiB (using `safe_save::read_bound_at_most`).
 /// An SVG comes back drawn as a PNG, with no image it names, so GPUI never reads files for it;
-/// a GIF whose frames would decode past [`MAX_GIF_DECODED_BYTES`] is refused.
+/// a gzip-compressed SVG, and a GIF whose frames would decode past [`MAX_GIF_DECODED_BYTES`],
+/// are refused.
 pub fn load_vault_image(
     vault: &Path,
     note_dir: &Path,
@@ -1153,6 +1154,9 @@ pub fn load_vault_image(
     let format = image_format_for_path(&current)?;
     let (bytes, _) = safe_save::read_bound_at_most(&current, MAX_IMAGE_BYTES).ok()?;
     match format {
+        // usvg inflates gzip input, found by these bytes whatever the name, to the end and
+        // before any size check, so a small file could expand without bound.
+        gpui::ImageFormat::Svg if bytes.starts_with(&[0x1f, 0x8b]) => None,
         gpui::ImageFormat::Svg => Some((gpui::ImageFormat::Png, rasterize_vault_svg(&bytes)?)),
         gpui::ImageFormat::Gif if gif_decoded_bytes(&bytes)? > MAX_GIF_DECODED_BYTES => None,
         _ => Some((format, bytes)),
