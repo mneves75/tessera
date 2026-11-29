@@ -143,6 +143,13 @@ enum Out {
 
 /// The bytes `out` holds until it is written: a line's, or a reply's strings and values.
 fn weight(out: &Out) -> usize {
+    match out {
+        Out::Line(line) => line.len(),
+        Out::Reply(id, answer) => weight_reply(id, answer),
+    }
+}
+
+fn weight_reply(id: &Value, answer: &Result<Value, (i64, String)>) -> usize {
     fn value(held: &Value) -> usize {
         size_of::<Value>()
             + match held {
@@ -152,11 +159,11 @@ fn weight(out: &Out) -> usize {
                 Value::Null | Value::Bool(_) | Value::Number(_) => 0,
             }
     }
-    match out {
-        Out::Line(line) => line.len(),
-        Out::Reply(id, Ok(result)) => value(id) + value(result),
-        Out::Reply(id, Err((_, message))) => value(id) + message.len(),
-    }
+    value(id)
+        + match answer {
+            Ok(result) => value(result),
+            Err((_, message)) => message.len(),
+        }
 }
 
 struct Shared {
@@ -191,8 +198,15 @@ impl Shared {
     }
 
     /// Queues `out` for stdin; a full queue, by records or by bytes, stops the plugin, which is
-    /// not reading.
-    fn queue(&self, out: Out) -> Result<(), Error> {
+    /// not reading. A single reply over `MAX_RECORD` becomes its RPC error before the byte bound
+    /// runs, so one huge answer never kills a reading plugin.
+    fn queue(&self, mut out: Out) -> Result<(), Error> {
+        if let Out::Reply(id, answer) = &mut out
+            && weight_reply(id, answer) > MAX_RECORD
+            && reply_exceeds_max(id, answer)
+        {
+            *answer = Err(oversized_reply_error());
+        }
         let weight = weight(&out);
         let full = {
             let guard = lock(&self.stdin);
@@ -535,18 +549,51 @@ fn respond(shared: &Shared, id: Value, answer: Result<Value, String>) {
     }
 }
 
-/// A reply's line: an answer over `MAX_RECORD` becomes an error saying so.
-fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
-    let record = |answer: Result<Value, (i64, String)>| match answer {
+fn oversized_reply_error() -> (i64, String) {
+    (-32000, format!("the answer is over {MAX_RECORD} bytes"))
+}
+
+fn reply_record(id: &Value, answer: Result<&Value, (i64, &str)>) -> Value {
+    match answer {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, message)) => {
             json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
         }
+    }
+}
+
+/// Measures whether the serialized reply exceeds `MAX_RECORD`, stopping as soon as it does.
+fn reply_exceeds_max(id: &Value, answer: &Result<Value, (i64, String)>) -> bool {
+    struct BoundedCount(usize);
+    impl Write for BoundedCount {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            if self.0 > MAX_RECORD {
+                return Err(io::Error::other("too big"));
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let view = match answer {
+        Ok(result) => Ok(result),
+        Err((code, message)) => Err((*code, message.as_str())),
     };
-    let mut line = serde_json::to_vec(&record(answer)).unwrap_or_default();
+    serde_json::to_writer(BoundedCount(0), &reply_record(id, view)).is_err()
+}
+
+/// A reply's line: an answer over `MAX_RECORD` becomes an error saying so.
+fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
+    let view = match &answer {
+        Ok(result) => Ok(result),
+        Err((code, message)) => Err((*code, message.as_str())),
+    };
+    let mut line = serde_json::to_vec(&reply_record(id, view)).unwrap_or_default();
     if line.is_empty() || line.len() > MAX_RECORD {
-        let too_big = Err((-32000, format!("the answer is over {MAX_RECORD} bytes")));
-        line = serde_json::to_vec(&record(too_big)).unwrap_or_default();
+        let (code, message) = oversized_reply_error();
+        line = serde_json::to_vec(&reply_record(id, Err((code, &message)))).unwrap_or_default();
     }
     line.push(b'\n');
     line

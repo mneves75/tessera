@@ -149,10 +149,19 @@ fn names_at(dir: &File, shown: &Path) -> Result<Vec<std::ffi::OsString>, FolderE
     // The stream owns the descriptor now and `closedir` closes it.
     let _ = listing.into_raw_fd();
     let mut names = Vec::new();
+    let mut read_err = None;
     loop {
+        // SAFETY: `__error()` points to thread-local `errno` on macOS; zero it so EOF vs error
+        // is distinguishable when `readdir` returns null.
+        unsafe { *libc::__error() = 0 };
         // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
+            // SAFETY: `__error()` returns thread-local `errno` set by `readdir` on failure.
+            let err = unsafe { *libc::__error() };
+            if err != 0 {
+                read_err = Some(io::Error::from_raw_os_error(err));
+            }
             break;
         }
         // SAFETY: `entry` is `stream`'s current entry, valid until the next `readdir`; `d_name`
@@ -164,6 +173,9 @@ fn names_at(dir: &File, shown: &Path) -> Result<Vec<std::ffi::OsString>, FolderE
     }
     // SAFETY: `stream` is the open stream from `fdopendir`, closed once here, with its descriptor.
     unsafe { libc::closedir(stream) };
+    if let Some(err) = read_err {
+        return Err(io_error(shown)(err));
+    }
     names.sort();
     Ok(names)
 }
@@ -914,8 +926,13 @@ mod tests {
             });
             let read = receiver.recv_timeout(std::time::Duration::from_secs(2));
             if read.is_err() {
-                // Lets the blocked open go: a writer comes and goes.
-                drop(OpenOptions::new().write(true).open(&fifo));
+                // Lets a blocked open go without blocking here if the reader already exited.
+                drop(
+                    OpenOptions::new()
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(&fifo),
+                );
             }
             assert!(
                 matches!(read, Ok(Err(FolderError::NotFile(_)))),

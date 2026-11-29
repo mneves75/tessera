@@ -1855,29 +1855,35 @@ fn command_by_value(entries: &'static [MenuEntry], value: u32) -> Option<Command
     })
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Tests: how many times a host call copied the active document's text.
-    pub(crate) static TEXT_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// Maps LF byte offsets in `rope` to Notepad++ view byte offsets without copying the document's
+/// text. Precomputes the sorted LF offsets of breaks whose CR LF presence differs from `eol` once
+/// so every probe (including binary search in [`lf_offset`]) runs in O(log N) time.
+struct ViewOffsets<'a> {
+    rope: &'a rope::Rope,
+    eol: Eol,
+    flipped: Vec<usize>,
 }
 
-/// Maps an LF byte offset in `rope` to its Notepad++ view byte offset without copying the
-/// document's text. Each CR LF break before `offset` adds one byte (`npp_core::summary::view`).
-fn view_offset(
-    rope: &rope::Rope,
-    eol: Eol,
-    exceptions: &[(usize, Eol)],
-    offset: usize,
-) -> usize {
-    let offset = offset.min(rope.len());
-    let breaks_before = rope.offset_to_point(offset).row as usize;
-    let before = &exceptions[..exceptions.partition_point(|&(at, _)| at < offset)];
-    let crlf_before = if eol == Eol::Windows {
-        breaks_before - before.iter().filter(|&&(_, e)| e != Eol::Windows).count()
-    } else {
-        before.iter().filter(|&&(_, e)| e == Eol::Windows).count()
-    };
-    offset + crlf_before
+impl<'a> ViewOffsets<'a> {
+    fn new(rope: &'a rope::Rope, eol: Eol, exceptions: &[(usize, Eol)]) -> Self {
+        let flipped = exceptions
+            .iter()
+            .filter(|&&(_, ending)| (ending == Eol::Windows) != (eol == Eol::Windows))
+            .map(|&(at, _)| at)
+            .collect();
+        Self { rope, eol, flipped }
+    }
+
+    fn to_view(&self, offset: usize) -> usize {
+        let offset = offset.min(self.rope.len());
+        let flip = self.flipped.partition_point(|&at| at < offset);
+        let crlf_before = if self.eol == Eol::Windows {
+            self.rope.offset_to_point(offset).row as usize - flip
+        } else {
+            flip
+        };
+        offset + crlf_before
+    }
 }
 
 /// The calls on the active document. Offsets are bytes of the document as Notepad++ holds it,
@@ -1931,33 +1937,38 @@ fn document_call(
     };
     match call {
         HostCall::GetText => {
+            let (_, eol, exceptions) = crate::commands::document_format(&buffer, cx);
+            let snapshot = buffer.read(cx).text_snapshot();
+            let rope = snapshot.as_rope();
+            let view_len = ViewOffsets::new(rope, eol, &exceptions).to_view(rope.len());
+            if view_len > plugin_rpc::MAX_RECORD {
+                return Err(anyhow!(
+                    "the answer is over {} bytes",
+                    plugin_rpc::MAX_RECORD
+                ));
+            }
             let (_, _, view, _) = crate::commands::document_view(&buffer, cx);
-            #[cfg(test)]
-            TEXT_COPIES.with(|copies| copies.set(copies.get() + 1));
             Ok(json!(view))
         }
         HostCall::GetSelection => {
             let (start, end) = selection(&editor, cx);
             let (_, eol, exceptions) = crate::commands::document_format(&buffer, cx);
             let snapshot = buffer.read(cx).text_snapshot();
-            let rope = snapshot.as_rope();
+            let offsets = ViewOffsets::new(snapshot.as_rope(), eol, &exceptions);
             Ok(json!({
-                "start": view_offset(rope, eol, &exceptions, start),
-                "end": view_offset(rope, eol, &exceptions, end),
+                "start": offsets.to_view(start),
+                "end": offsets.to_view(end),
             }))
         }
         HostCall::SetSelection { start, end } => {
             let (_, eol, exceptions) = crate::commands::document_format(&buffer, cx);
             let snapshot = buffer.read(cx).text_snapshot();
             let rope = snapshot.as_rope();
+            let offsets = ViewOffsets::new(rope, eol, &exceptions);
             let to_lf = |at: usize| {
-                lf_offset(
-                    |offset| view_offset(rope, eol, &exceptions, offset),
-                    rope.len(),
-                    at,
-                )
-                .filter(|&lf| rope.is_char_boundary(lf))
-                .ok_or_else(|| anyhow!("{at} is not a character position of the document"))
+                lf_offset(|offset| offsets.to_view(offset), rope.len(), at)
+                    .filter(|&lf| rope.is_char_boundary(lf))
+                    .ok_or_else(|| anyhow!("{at} is not a character position of the document"))
             };
             let (anchor, caret) = (to_lf(start)?, to_lf(end)?);
             editor.update(cx, |editor, cx| {

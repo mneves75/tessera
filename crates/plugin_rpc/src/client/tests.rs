@@ -331,6 +331,33 @@ sleep 60
     );
 }
 
+/// Review fix: one oversized reply (> MAX_RECORD, even > 64 MiB) returns the RPC error to a
+/// reading plugin instead of tripping the accumulated-queue kill.
+#[test]
+fn an_oversized_single_reply_returns_an_rpc_error_without_killing() {
+    let rig = rig(r#"#!/bin/sh
+echo '{"jsonrpc":"2.0","id":1,"method":"getText"}'
+IFS= read -r reply
+case "$reply" in
+  *'"error"'*'the answer is over 4194304 bytes'*) status="error-received" ;;
+  *) status="unexpected" ;;
+esac
+echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"showMessage\",\"params\":{\"title\":\"seen\",\"text\":\"$status\"}}"
+IFS= read -r _
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    let (id1, _) = calls.recv_timeout(LONG).expect("first call");
+    plugin.respond(id1, Ok(Value::String("a".repeat(65 << 20))));
+    let (id2, call2) = calls.recv_timeout(LONG).expect("second call after oversized reply");
+    let HostCall::ShowMessage { text, .. } = call2 else {
+        panic!("expected showMessage, got {call2:?}");
+    };
+    assert_eq!(text, "error-received");
+    plugin.respond(id2, Ok(Value::Null));
+    let exit = exits.recv_timeout(LONG).expect("exit");
+    assert_eq!(exit, Exit::Ended(Some(0)));
+}
+
 /// A script that reports `$1`-style checks as its name: each check is `label=command`, run in
 /// the sandbox, answering `label=yes` or `label=no`.
 fn reporter(checks: &[(&str, &str)]) -> String {

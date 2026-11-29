@@ -2941,8 +2941,9 @@ async fn the_plugin_message_reaches_plugins_at_launch_and_later(cx: &mut TestApp
 #[gpui::test]
 async fn selection_calls_copy_no_document_text(cx: &mut TestAppContext) {
     let mut booted = boot(&["upper"], cx).await;
+    let buffer = booted.buffer.clone();
     let cx = &mut booted.cx;
-    let copies = || TEXT_COPIES.with(|copies| copies.get());
+    let copies = || crate::commands::TEXT_COPIES.with(|copies| copies.get());
     let before = copies();
     for (method, params) in [
         ("setSelection", json!({"start": 0, "end": 0})),
@@ -2973,6 +2974,23 @@ async fn selection_calls_copy_no_document_text(cx: &mut TestAppContext) {
         json!({"ok": "a\nbhello world\r\nline two\r\n"})
     );
     assert_eq!(copies(), before + 1, "getText copies it once");
+    cx.update(|_, cx| {
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "x".repeat(plugin_rpc::MAX_RECORD + 1))], None, cx);
+        });
+    });
+    let too_big = call(cx, "upper", "getText", json!({}));
+    assert!(
+        too_big["error"]
+            .as_str()
+            .is_some_and(|m| m.contains(&plugin_rpc::MAX_RECORD.to_string())),
+        "oversized getText refused: {too_big}"
+    );
+    assert_eq!(
+        copies(),
+        before + 1,
+        "oversized getText copies no document text"
+    );
 }
 
 /// Audit 0.6.0 (host calls on the UI thread): a burst of pipelined host calls is handled in
