@@ -5953,6 +5953,7 @@ dependencies = [
  "imara-diff",
  "libc",
  "md-5",
+ "memchr",
  "npp_regex",
  "quick-xml 0.41.0",
  "roxmltree 0.21.1",
