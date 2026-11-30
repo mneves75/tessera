@@ -1633,7 +1633,7 @@ fn run(
     let folder = tempfile::tempdir().expect("folder");
     let root = folder.path().canonicalize().expect("canonical");
     std::fs::write(root.join(Name::P.file()), SEED).expect("seed");
-    let fs = TesseraFs::new(real.clone());
+    let fs = TesseraFs::new(real.clone(), cx.executor());
     let documents = fs.documents();
     let mut world = World {
         root,

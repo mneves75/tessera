@@ -31,7 +31,10 @@ DLL into `plugins\<name>\` (`addNppPlugins`, `Notepad_plus.cpp:7298-7343`) and a
 restart. Tessera's asks for folders, several at once; each must be a valid plugin whose name the
 folder lists (not a dot name, `Config` or `disabled`), and is read whole under the enable bounds
 with no link followed: a link or special file anywhere in it refuses it before anything is
-written. It is copied to `plugins/<name>` through the settings door (03-editing.md): the folder
+written. Each subfolder is entered by descriptor from its parent (`openat` with `O_NOFOLLOW`, as
+Find in Files walks, 04-search.md), so one swapped for a link after its listing is refused, and
+every file is opened non-blocking and must be regular, so a FIFO named `plugin.toml` is an error at
+once, not an import stuck on the UI thread. It is copied to `plugins/<name>` through the settings door (03-editing.md): the folder
 is made there and must be new, so an installed name is refused and left as it was; each entry
 goes in by an exclusive rename, executables keeping an execute bit, the manifest last, so a copy
 cut short is listed as not valid. The imported plugin is listed disabled; an enable record left
@@ -70,7 +73,9 @@ Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_p
 ## PLUG-PROC-1 — The process
 
 - Started by `/usr/bin/sandbox-exec` with a deny-default profile: reads only from an allowlist,
-  the system roots (`/System`, `/usr`, `/bin`, `/sbin`, `/Library/Frameworks`, `/Library/Apple`),
+  the system roots (`/System`, `/usr/bin`, `/usr/lib`, `/usr/libexec`, `/usr/sbin`, `/usr/share`,
+`/bin`, `/sbin`, `/Library/Frameworks`, `/Library/Apple`; never `/usr/local`, Homebrew's and the
+user's, so an interpreter there is refused like any outside them),
   `/private/etc`, `/dev/null`, `/dev/random`, `/dev/urandom`, the root folder itself (dyld),
   `/private/var/select/sh` (`/bin/sh`), the plugin's private copy and `plugins/Config` (a
   `Config` that is a link is refused); programs start only from the system roots and the copy,
@@ -82,22 +87,36 @@ Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_p
 - Environment cleared, then `PATH` (the login shell's, ADR 0012, keeping only its folders inside
   the system roots), `HOME`, `LANG`, `TESSERA_PLUGIN_DIR` (the private copy); working folder the
   private copy; its own process group, so a kill takes its children too. A child the plugin is
-  forking as the group is killed can miss the signal, so once killed the group is killed again
-  every 10 ms until it is empty (`kill_group_again`; such a child held the output open and the
-  exit never came, the `plugin_rpc` flake of 2026-11-19).
+  forking as the group is killed can miss the signal, so the host repeats the kill every 10 ms
+  until only the exited leader remains. The host also cleans up the group when the leader exits
+  on its own. It observes the leader's exit with `waitid(WNOWAIT)` and keeps the process group
+  ID reserved while it drains. The exit report waits for stdout to close and for the leader to
+  be the only member left. After two seconds of group cleanup, the host logs a sample of the
+  remaining members and reaps the leader. It sends no more group signals after the reap.
 - A plugin that closes its stdout but keeps running is killed two seconds later.
 - Stderr is drained and only its byte count is logged. Debug logs for malformed protocol records
   and rejected shortcut keys omit the submitted text.
 - Started when the first window opens (Notepad++ loads plugins at startup, `Notepad_plus.cpp:540`),
-  or when enabled; stopped at Disable (stdin closed, killed after 100 ms) and at quit after
-  NPPN_SHUTDOWN.
+  or when enabled. Disable closes stdin and kills the group if it is still alive after 100 ms.
+  At quit, running plugins receive NPPN_SHUTDOWN and pending launches are cancelled. All spawned
+  plugins, including those in the handshake, have their stdin closed and share one 100 ms grace
+  period. After that grace the host kills every remaining group.
 
 Tests: `the_sandbox_denies_writes_home_reads_and_network` (with its unsandboxed positive control),
 `a_home_path_folder_is_not_readable`, `reads_outside_the_allowlist_are_denied` (with its
 unsandboxed positive control), `a_linked_config_folder_is_refused`,
 `a_plugin_inherits_only_its_three_pipes`, `no_sandbox_no_start`,
 `a_plugin_that_closes_its_output_is_killed`,
-`a_stuck_plugin_is_killed_at_its_deadline`.
+`a_stuck_plugin_is_killed_at_its_deadline`,
+`a_reaped_leader_does_not_stop_request_deadlines`,
+`a_stopped_leader_is_not_an_exit_report`,
+`shutdown_removes_the_group_when_the_leader_exits_on_eof`,
+`no_group_kill_follows_the_reap`,
+`an_unreapable_member_only_delays_exit_for_the_group_grace`,
+`shutdown_preserves_a_clean_exit_while_the_group_drains`,
+`disable_cancels_the_spawn_of_a_pending_launch`,
+`quit_gives_running_plugins_one_shared_grace`,
+`quit_stops_a_plugin_waiting_in_initialize`.
 
 ## PLUG-RPC-1 — Records and the handshake
 
@@ -112,28 +131,39 @@ plugin. Tessera's requests, in order at start:
 | `runCommand` | `{index}` | anything | `_pFunc`, `runPluginCommand` (`PluginsManager.cpp:644`) |
 | `messageProc` | `{message}` | anything | `messageProc` (`PluginInterface.h:69`) |
 
+A host call dispatched before its run becomes Running receives a JSON-RPC error (`-32000`).
+
 An item is `{"separator": true}` (a null `_pFunc`, `PluginsManager.cpp:582-586`) or `{name,
 shortcut?, checked?}` (`FuncItem`, `PluginInterface.h:53-60`); `shortcut` is `{ctrl, alt, shift,
 key}` (`ShortcutKey`, `:43-49`) with `key` one letter or digit or `F1`–`F24`, else ignored. A
 name's control characters become spaces and it is cut to 63 bytes. Tests:
 `hello_reads_the_name_and_items_and_shutdown_ends_it`, `another_protocol_is_refused_and_killed`,
+`a_host_call_during_initialize_gets_an_rpc_error`,
 `func_items_follow_the_func_item_rules`.
 
 ## PLUG-RPC-2 — Deadlines
 
-Every request has a deadline (5 s); past it the plugin's process group is killed and every pending
-request fails. Notepad++ has none: a hung DLL hangs the editor. While the plugin waits on a
+Every request has a deadline (5 s); past it the plugin's process group is killed if its leader
+is still unreaped, and every pending request fails. Deadlines still apply while stdout remains
+open after the reap. Notepad++ has none: a hung DLL hangs the editor. While the plugin waits on a
 Tessera prompt it caused (openFile's), the deadlines of the requests pending when the prompt was
 shown pause; when the user answers they resume, each moved later by the time the prompt was
 open. A request sent meanwhile keeps its own deadline. One such prompt per run at a time; after
 10 minutes unanswered the call fails with a "no answer" error and a later answer opens nothing.
 A plugin has at most 64 host calls unanswered, a refused one included, until its reply is
 written; a call made with 64 unanswered stops the plugin, since its refusal would be the 65th.
-At most 256 records wait for its stdin, and a plugin that lets them pile up is stopped. Tests:
+At most 256 records or 64 MiB (a reply's strings and values, counted until it is written) wait
+for its stdin, and a plugin that lets them pile up is stopped. Tessera answers host calls on the
+UI thread in turns of at most 8 ms, giving the run loop back between turns, so a burst of
+pipelined calls never holds the editor; `getSelection` and `setSelection` map offsets without
+copying the document, only `getText` copies it. Tests:
 `a_stuck_plugin_is_killed_at_its_deadline`, `a_hold_pauses_the_deadline`,
 `a_hold_covers_only_the_requests_pending_when_it_began`, `a_hold_ends_at_its_maximum`,
 `a_prompt_pauses_the_plugins_deadline`, `an_unanswered_prompt_fails_the_call`,
-`a_call_past_the_cap_stops_the_plugin`, `a_plugin_that_does_not_read_is_stopped`.
+`a_call_past_the_cap_stops_the_plugin`, `a_plugin_that_does_not_read_is_stopped`,
+`replies_a_plugin_does_not_read_are_bounded_by_bytes`,
+`a_burst_of_host_calls_yields_every_eight_milliseconds`,
+`selection_calls_copy_no_document_text`.
 
 ## PLUG-NOTIFY-1 — Notifications
 

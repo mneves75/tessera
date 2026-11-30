@@ -4,7 +4,7 @@ Status: accepted, 2026-11-15 (owner's goal: "recreate the notepad++ app in rust,
 notepad++ features but using zed as editor"). Supersedes ADR 0001 (Scintilla engine), 0002
 (C++ reuse behind a façade), 0003 (SwiftPM), 0004 (Scintilla buffer store), 0005 (Swift codebase)
 and the extraction mechanisms of 0007, 0008 and 0009. ADR 0006 (UTF-8 system code page) and
-ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `archive/swift/`.
+ADR 0010 (no sandbox, hardened runtime) stay. The Swift build was archived in `archive/swift/` (removed in 0.6.0; see tag `v0.5.0`).
 
 ## Decision
 

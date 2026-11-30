@@ -1,7 +1,14 @@
 use super::*;
 
 fn find(view: &str, word: &str, whole_word: bool, match_case: bool) -> Vec<Range<usize>> {
-    occurrences(&mut Searcher::new(view), word, whole_word, match_case).expect("search")
+    occurrences(
+        &mut Searcher::new(view),
+        word,
+        whole_word,
+        match_case,
+        0..view.len(),
+    )
+    .expect("search")
 }
 
 /// `Parameters.cpp:6276-6287`: Notepad++'s defaults are on, case-insensitive, whole word.

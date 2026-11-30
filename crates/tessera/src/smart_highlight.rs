@@ -4,14 +4,30 @@
 //! `npp_core::smart_highlight`'s rules. Zed's own `selection_highlight` is off
 //! (`preferences::zed_settings`), so only this paints occurrences.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
-use gpui::{App, Context, Entity, Hsla, Window};
+use gpui::{App, Context, Entity, EntityId, Global, Hsla, Window};
 use npp_core::search::marks::LAYERS;
-use npp_core::smart_highlight::{self as smart, Settings};
+use npp_core::smart_highlight::{self as smart, MAX_VISIBLE_LINES, Settings};
+use text::{Bias, Point};
 
 use crate::preferences::Preferences;
+
+/// The word each editor's layer shows and the lines it was searched over, so a scroll repaints
+/// the same word over the lines that came into view.
+#[derive(Default)]
+struct Painted(HashMap<EntityId, Shown>);
+
+impl Global for Painted {}
+
+struct Shown {
+    word: String,
+    whole_word: bool,
+    match_case: bool,
+    searched: Vec<Range<usize>>,
+}
 
 /// The background layer smart highlighting paints, a key no linked Zed crate writes
 /// (`search_seams::borrowed_keys_paint_six_layers`): after the marks' six and the incremental
@@ -28,7 +44,7 @@ pub(crate) fn colour(cx: &App) -> Hsla {
     gpui::rgba(u32::from_be_bytes([r, g, b, 100])).into()
 }
 
-/// Every full editor of one document repaints on its own selection changes and edits.
+/// Every full editor of one document repaints on its own selection changes, edits, and scrolls.
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|editor: &mut Editor, window, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() || editor.buffer().read(cx).as_singleton().is_none() {
@@ -39,16 +55,30 @@ pub(crate) fn init(cx: &mut App) {
         };
         let handle = window.window_handle();
         cx.subscribe_self(move |_, event: &EditorEvent, cx| {
-            if matches!(
-                event,
-                EditorEvent::SelectionsChanged { .. } | EditorEvent::BufferEdited
-            ) {
-                let editor = cx.entity();
-                cx.defer(move |cx| {
-                    handle
-                        .update(cx, |_, window, cx| refresh(&editor, window, cx))
-                        .ok();
-                });
+            let scrolled = match event {
+                EditorEvent::SelectionsChanged { .. } | EditorEvent::BufferEdited => false,
+                EditorEvent::ScrollPositionChanged { .. } => true,
+                _ => return,
+            };
+            let editor = cx.entity();
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        if scrolled {
+                            follow_scroll(&editor, window, cx);
+                        } else {
+                            refresh(&editor, window, cx);
+                        }
+                    })
+                    .ok();
+            });
+        })
+        .detach();
+        crate::highlight::repaint_on_layout(window, cx, follow_scroll);
+        let editor_id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<Painted>() {
+                cx.global_mut::<Painted>().0.remove(&editor_id);
             }
         })
         .detach();
@@ -56,9 +86,42 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+/// A scroll (`SCN_UPDATEUI` with `SC_UPDATE_V_SCROLL`, `NppNotification.cpp:435-486`), or a
+/// layout that changes the lines shown, repaints the word `editor` shows over its newly visible
+/// lines; an empty layer stays empty.
+fn follow_scroll(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    let id = editor.entity_id();
+    let Some((word, whole_word, match_case, searched)) = cx
+        .try_global::<Painted>()
+        .and_then(|painted| painted.0.get(&id))
+        .map(|shown| {
+            (
+                shown.word.clone(),
+                shown.whole_word,
+                shown.match_case,
+                shown.searched.clone(),
+            )
+        })
+    else {
+        return;
+    };
+    if searched == visible_ranges(editor, cx) {
+        return;
+    }
+    paint(editor, &word, whole_word, match_case, window, cx);
+}
+
+/// Empties `editor`'s layer and forgets its word.
+fn clear(editor: &Entity<Editor>, cx: &mut App) {
+    if cx.has_global::<Painted>() {
+        cx.global_mut::<Painted>().0.remove(&editor.entity_id());
+    }
+    editor.update(cx, |editor, cx| editor.clear_background_highlights(KEY, cx));
+}
+
 /// `highlightView(notifyView, anotherView)`: clears `editor`'s layer, then paints its main
-/// selection's occurrences when the rules take it, and with `onAnotherView` the other panes'
-/// active editors too (`SmartHighlighter.cpp:99-180`).
+/// selection's occurrences within the visible lines (at most 400) when the rules take it, and
+/// with `onAnotherView` the other panes' active editors too (`SmartHighlighter.cpp:21, 36-39, 99-180`).
 pub(crate) fn refresh(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     let Some(preferences) = cx.try_global::<Preferences>() else {
         return;
@@ -83,7 +146,7 @@ pub(crate) fn refresh(editor: &Entity<Editor>, window: &mut Window, cx: &mut App
     // Another view of a different document loses its old highlight (`:105-113`, `:170-174`).
     for other in &others {
         if buffer(other, cx) != own {
-            other.update(cx, |other, cx| other.clear_background_highlights(KEY, cx));
+            clear(other, cx);
         }
     }
     // `allowSmartHilite` (VIEW-LARGE-1, `NppNotification.cpp:458,477`).
@@ -99,14 +162,14 @@ pub(crate) fn refresh(editor: &Entity<Editor>, window: &mut Window, cx: &mut App
     } else {
         None
     };
-    let Some(word) = word else {
-        editor.update(cx, |editor, cx| editor.clear_background_highlights(KEY, cx));
+    if let Some(word) = word {
+        paint(editor, &word, whole_word, match_case, window, cx);
+        for other in others {
+            paint(&other, &word, whole_word, match_case, window, cx);
+        }
         return;
-    };
-    paint(editor, &word, whole_word, match_case, window, cx);
-    for other in others {
-        paint(&other, &word, whole_word, match_case, window, cx);
     }
+    clear(editor, cx);
 }
 
 /// The Find dialog's Match whole word only and Match case (`FindHistory::_isMatchWord`,
@@ -159,7 +222,28 @@ fn selected_word(
     .flatten()
 }
 
-/// Paints every occurrence of `word` in `editor`'s document on `editor`.
+/// The LF byte ranges of the lines on `editor`'s screen: the buffer lines of the first visible
+/// display row and the `min(rows on screen, 400)` rows after it (`SmartHighlighter.cpp:21,
+/// 36-39`), one range per run of lines a fold does not hide.
+fn visible_ranges(editor: &Entity<Editor>, cx: &mut App) -> Vec<Range<usize>> {
+    editor.update(cx, |editor, cx| {
+        let runs = crate::highlight::rows_on_screen(editor, MAX_VISIBLE_LINES, cx);
+        let buffer = editor.buffer().read(cx).snapshot(cx);
+        runs.into_iter()
+            .map(|rows| {
+                let start = buffer.point_to_offset(Point::new(*rows.start(), 0)).0;
+                let end = buffer
+                    .point_to_offset(
+                        buffer.clip_point(Point::new(*rows.end(), u32::MAX), Bias::Left),
+                    )
+                    .0;
+                start..end.max(start)
+            })
+            .collect()
+    })
+}
+
+/// Paints every occurrence of `word` in `editor`'s visible lines on `editor`, and remembers it.
 fn paint(
     editor: &Entity<Editor>,
     word: &str,
@@ -168,16 +252,36 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let vis = visible_ranges(editor, cx);
     let hits = crate::find::with_view(editor, window, cx, |engine, _| {
-        let hits = smart::occurrences(&mut engine.searcher, word, whole_word, match_case)
+        let mut lf: Vec<Range<usize>> = Vec::new();
+        for range in &vis {
+            let view_range = engine.view.to_view(range.start)..engine.view.to_view(range.end);
+            let hits = smart::occurrences(
+                &mut engine.searcher,
+                word,
+                whole_word,
+                match_case,
+                view_range,
+            )
             .unwrap_or_default();
-        let lf: Vec<Range<usize>> = hits
-            .into_iter()
-            .map(|hit| engine.view.to_lf(hit.start)..engine.view.to_lf(hit.end))
-            .collect();
+            lf.extend(
+                hits.into_iter()
+                    .map(|hit| engine.view.to_lf(hit.start)..engine.view.to_lf(hit.end)),
+            );
+        }
         (None, lf)
     })
     .unwrap_or_default();
+    cx.default_global::<Painted>().0.insert(
+        editor.entity_id(),
+        Shown {
+            word: word.to_owned(),
+            whole_word,
+            match_case,
+            searched: vis,
+        },
+    );
     let colour = colour(cx);
     editor.update(cx, |editor, cx| {
         if hits.is_empty() {

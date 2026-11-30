@@ -1,9 +1,10 @@
 //! `upstream/` holds the part of Notepad++ v8.9.9's Lexilla 5.5.5 that builds the lexers Notepad++
 //! creates. The omission list and lexer bounds corrections are recorded in
 //! `docs/spec/portability-ledger.csv`. It also holds the Scintilla headers Lexilla includes (`ILexer.h`,
-//! `Sci_Position.h`, `Scintilla.h`) and its licence, and upstream's `lexilla/test/examples` for
+//! `Sci_Position.h`, `Scintilla.h`), the two Scintilla containers `src/document.cxx` keeps the text and
+//! lines in (`SplitVector.h`, `Partitioning.h`) and its licence, and upstream's `lexilla/test/examples` for
 //! those lexers. `compat/windows.h` is the
-//! archived shim (`archive/swift/Sources/NppEngine/compat`). Every file is listed in `SHA256SUMS`
+//! archived shim (tag v0.5.0's `archive/swift/Sources/NppEngine/compat`). Every file is listed in `SHA256SUMS`
 //! (made by `shasum -a 256`) and nothing else is there.
 
 use std::collections::BTreeMap;

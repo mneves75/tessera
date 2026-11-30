@@ -244,9 +244,10 @@ pub struct SearchDocument {
 }
 
 // SAFETY: the handle is owned by this value and only reached through it; mutation takes
-// `&mut self`. The process-wide state is reached inside the bridge's lock (bridge/npp_regex.cpp):
-// `g_exceptionMessage`, and the traits Boost builds when a pattern compiles. Formatting runs
-// outside it and reads only this handle's match and regex.
+// `&mut self`. A find's error message, `g_exceptionMessage`, is `thread_local` in the vendored
+// BoostRegExSearch.cxx, so it is the calling thread's own. The process-wide state Boost keeps
+// (the object and memory-block caches, the traits' message catalog) is guarded inside Boost,
+// which `BOOST_HAS_THREADS` selects on macOS. Formatting reads only this handle's match and regex.
 unsafe impl Send for SearchDocument {}
 
 impl SearchDocument {

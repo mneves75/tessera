@@ -18,7 +18,7 @@ fn main() {
 
     cc::Build::new()
         .cpp(true)
-        // The archived build's cxxLanguageStandard (archive/swift/Package.swift).
+        // The archived build's cxxLanguageStandard (its Package.swift, tag v0.5.0).
         .std("c++20")
         .include(&upstream)
         // `nsCharSetProber.cpp` uses `uintptr_t` without `<cstdint>`, which MSVC and libc++ reach

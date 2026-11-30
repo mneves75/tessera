@@ -3,6 +3,7 @@ use crate::FuncItem;
 use futures::executor::block_on;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
 
@@ -49,7 +50,7 @@ fn start(config: &Config) -> (Plugin, Calls, Receiver<Exit>) {
     let (exit_tx, exits) = mpsc::channel();
     let plugin = Plugin::start(
         config,
-        move |id, call| {
+        move |id, call, _| {
             call_tx.send((id, call)).ok();
         },
         move |exit| {
@@ -162,7 +163,7 @@ fn an_oversized_record_kills_the_plugin() {
 fn no_sandbox_no_start() {
     let mut rig = rig(HELLO);
     rig.config.sandbox = rig.home.join("no-sandbox-exec");
-    let started = Plugin::start(&rig.config, |_, _| {}, |_| {});
+    let started = Plugin::start(&rig.config, |_, _, _| {}, |_| {});
     assert!(matches!(started, Err(Error::NoSandbox)));
 }
 
@@ -293,6 +294,73 @@ fn a_plugin_that_does_not_read_is_stopped() {
     );
 }
 
+/// Audit 0.6.0: replies queued for a plugin that does not read are bounded by bytes as well as
+/// by count. Each 3 MiB reply is under the record cap, so it is queued whole; the first one
+/// fills the pipe and blocks the writer. The plugin is stopped once 64 MiB wait, so what is held
+/// stays under that bound plus one reply; unbounded, all 63 replies (189 MiB) were held.
+#[test]
+fn replies_a_plugin_does_not_read_are_bounded_by_bytes() {
+    const REPLY: usize = 3 * 1024 * 1024;
+    let rig = rig(r#"#!/bin/sh
+i=0
+while [ $i -lt 63 ]; do
+  echo "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"getText\"}"
+  i=$((i+1))
+done
+sleep 60
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    let mut queued = 0;
+    while lock(&plugin.shared.killed).is_none() && queued < 63 {
+        let (id, _) = calls.recv_timeout(LONG).expect("a call");
+        plugin.respond(id, Ok(Value::String("a".repeat(REPLY))));
+        queued += 1;
+    }
+    assert!(
+        lock(&plugin.shared.killed).is_some(),
+        "not stopped with {queued} replies ({} MiB) queued",
+        (queued * REPLY) >> 20
+    );
+    assert!(
+        (queued - 1) * REPLY <= 64 << 20,
+        "{queued} replies were queued"
+    );
+    let exit = exits.recv_timeout(LONG).expect("exit");
+    assert!(
+        matches!(exit, Exit::Killed(ref why) if why.contains("MiB")),
+        "{exit:?}"
+    );
+}
+
+/// Review fix: one oversized reply (> MAX_RECORD, even > 64 MiB) returns the RPC error to a
+/// reading plugin instead of tripping the accumulated-queue kill.
+#[test]
+fn an_oversized_single_reply_returns_an_rpc_error_without_killing() {
+    let rig = rig(r#"#!/bin/sh
+echo '{"jsonrpc":"2.0","id":1,"method":"getText"}'
+IFS= read -r reply
+case "$reply" in
+  *'"error"'*'the answer is over 4194304 bytes'*) status="error-received" ;;
+  *) status="unexpected" ;;
+esac
+echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"showMessage\",\"params\":{\"title\":\"seen\",\"text\":\"$status\"}}"
+IFS= read -r _
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    let (id1, _) = calls.recv_timeout(LONG).expect("first call");
+    plugin.respond(id1, Ok(Value::String("a".repeat(65 << 20))));
+    let (id2, call2) = calls
+        .recv_timeout(LONG)
+        .expect("second call after oversized reply");
+    let HostCall::ShowMessage { text, .. } = call2 else {
+        panic!("expected showMessage, got {call2:?}");
+    };
+    assert_eq!(text, "error-received");
+    plugin.respond(id2, Ok(Value::Null));
+    let exit = exits.recv_timeout(LONG).expect("exit");
+    assert_eq!(exit, Exit::Ended(Some(0)));
+}
+
 /// A script that reports `$1`-style checks as its name: each check is `label=command`, run in
 /// the sandbox, answering `label=yes` or `label=no`.
 fn reporter(checks: &[(&str, &str)]) -> String {
@@ -343,7 +411,7 @@ fn a_linked_config_folder_is_refused() {
     let linked = rig.home.join("plugins").join("Config-link");
     std::os::unix::fs::symlink(&rig.home, &linked).expect("link");
     rig.config.config_dir = linked;
-    let started = Plugin::start(&rig.config, |_, _| {}, |_| {});
+    let started = Plugin::start(&rig.config, |_, _, _| {}, |_| {});
     assert!(
         matches!(started, Err(Error::Spawn(ref why)) if why.contains("link")),
         "{:?}",
@@ -507,6 +575,145 @@ fn a_plugin_that_closes_its_output_is_killed() {
     assert!(plugin.is_done());
 }
 
+#[test]
+fn shutdown_removes_the_group_when_the_leader_exits_on_eof() {
+    let rig = rig(r#"#!/bin/sh
+sleep 5 >/dev/null &
+echo '{"jsonrpc":"2.0","id":1,"method":"getText"}'
+while read -r line; do :; done
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    calls.recv_timeout(LONG).expect("the plugin forked a child");
+    let pgid = libc::pid_t::try_from(plugin.pid()).expect("pid");
+    plugin.shutdown(Duration::from_millis(100));
+    assert_eq!(exits.recv_timeout(LONG), Ok(Exit::Ended(Some(0))));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        // SAFETY: signal zero only probes the group and does not deliver a signal.
+        if unsafe { libc::kill(-pgid, 0) } == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "plugin group {pgid} survived");
+        thread::sleep(POLL);
+    }
+}
+
+#[test]
+fn a_reaped_leader_does_not_stop_request_deadlines() {
+    let mut spawned =
+        crate::spawn::spawn(Path::new("/usr/bin/true"), &[], &[], Path::new("/")).expect("child");
+    let limit = Instant::now() + Duration::from_secs(5);
+    while spawned.child.finish(false).expect("child status").is_none() {
+        assert!(Instant::now() < limit, "the leader did not exit");
+        thread::sleep(POLL);
+    }
+    let (answer, mut reply) = oneshot::channel();
+    let timeout = Instant::now() + Duration::from_millis(100);
+    let shared = Shared {
+        stdin: Mutex::new(None),
+        child: Mutex::new(spawned.child),
+        pending: Mutex::new(HashMap::from([(1, (timeout, "initialize".into(), answer))])),
+        killed: Mutex::new(None),
+        calls: AtomicUsize::new(0),
+        queued: AtomicUsize::new(0),
+        // The reader is still waiting for EOF.
+        done: AtomicBool::new(false),
+        held: Mutex::new(None),
+        hold_max: HOLD_MAX,
+    };
+    let result = thread::scope(|scope| {
+        let watchdog = scope.spawn(|| watch(&shared));
+        let limit = timeout + Duration::from_secs(1);
+        let result = loop {
+            let answer = reply.try_recv();
+            if !matches!(answer, Ok(None)) || Instant::now() >= limit {
+                break answer;
+            }
+            thread::sleep(POLL);
+        };
+        shared.done.store(true, Ordering::SeqCst);
+        watchdog.join().expect("watchdog finished");
+        result
+    });
+    assert!(
+        matches!(result, Ok(Some(Err(Error::Killed(ref why)))) if why.contains("initialize")),
+        "the request did not time out after the leader was reaped: {result:?}"
+    );
+}
+
+fn observe_own_child_exit(pid: u32) {
+    // SAFETY: the zeroed fields are valid and give si_pid == 0 before waitid fills them.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        // SAFETY: the caller owns this child, and info is writable for waitid.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(result, 0, "{}", io::Error::last_os_error());
+        if info.si_pid != 0 {
+            return;
+        }
+        assert!(Instant::now() < limit, "child {pid} did not exit");
+        thread::sleep(POLL);
+    }
+}
+
+fn group_with_zombie() -> (Rig, Plugin, Receiver<Exit>, std::process::Child) {
+    let rig = rig(r#"#!/bin/sh
+echo '{"jsonrpc":"2.0","id":1,"method":"getText"}'
+while read -r line; do :; done
+"#);
+    let (plugin, calls, exits) = start(&rig.config);
+    calls.recv_timeout(LONG).expect("plugin ready");
+    let pgid = libc::pid_t::try_from(plugin.pid()).expect("pid");
+    // The test process is the member's parent, so its zombie remains until this test waits.
+    let mut member = Command::new("/usr/bin/true")
+        .process_group(pgid)
+        .spawn()
+        .expect("test child in the plugin group");
+    observe_own_child_exit(member.id());
+    let first = {
+        let mut child = lock(&plugin.shared.child);
+        drop(lock(&plugin.shared.stdin).take());
+        observe_own_child_exit(plugin.pid());
+        child.finish(false).expect("start group cleanup")
+    };
+    if let Some(status) = first {
+        member.wait().expect("reap the test member");
+        panic!("reaped the leader while the group still had a member: {status}");
+    }
+    (rig, plugin, exits, member)
+}
+
+#[test]
+fn an_unreapable_member_only_delays_exit_for_the_group_grace() {
+    let (_rig, plugin, exits, mut member) = group_with_zombie();
+    let early = exits.recv_timeout(Duration::from_millis(100));
+    let exit = exits.recv_timeout(Duration::from_secs(5));
+    member.wait().expect("reap the test member");
+    assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(exit, Ok(Exit::Ended(Some(0))));
+    assert!(lock(&plugin.shared.child).is_reaped());
+}
+
+#[test]
+fn shutdown_preserves_a_clean_exit_while_the_group_drains() {
+    let (_rig, plugin, exits, mut member) = group_with_zombie();
+    plugin.shutdown(Duration::ZERO);
+    let reaped_while_member_remained = lock(&plugin.shared.child).is_reaped();
+    member.wait().expect("reap the test member");
+    assert!(!reaped_while_member_remained);
+    assert_eq!(exits.recv_timeout(LONG), Ok(Exit::Ended(Some(0))));
+}
+
 /// Coordinator review of 1fee6ad: once the leader is reaped its pid, the group's id, may name
 /// another process group, so the repeated group kill is never sent after the reap.
 #[test]
@@ -515,16 +722,7 @@ fn no_group_kill_follows_the_reap() {
     let (plugin, _, exits) = start(&rig.config);
     plugin.kill("test");
     assert!(matches!(exits.recv_timeout(LONG), Ok(Exit::Killed(_))));
-    assert!(
-        lock(&plugin.shared.child)
-            .try_wait()
-            .is_ok_and(|s| s.is_some()),
-        "the leader is reaped"
-    );
-    // The window: reaped, and no repeat has seen the group empty yet (ESRCH).
-    plugin.shared.group_gone.store(false, Ordering::SeqCst);
-    assert!(
-        !plugin.shared.kill_group_again(),
-        "a group kill was sent after the reap"
-    );
+    let child = lock(&plugin.shared.child);
+    assert!(child.is_reaped(), "the leader is reaped");
+    assert!(!child.kill_group(), "a group kill was sent after the reap");
 }

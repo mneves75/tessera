@@ -1713,6 +1713,227 @@ while read l; do :; done
     std::fs::write(dir.join("lib.sh"), format!("NAME={name}\n")).expect("lib");
 }
 
+#[gpui::test]
+async fn a_host_call_during_initialize_gets_an_rpc_error(cx: &mut TestAppContext) {
+    let mut booted = boot(&[], cx).await;
+    install_script(&booted.root, "script", "unused");
+    std::fs::write(
+        booted.root.join("script/run"),
+        r#"#!/bin/sh
+read -r init || exit 1
+echo '{"jsonrpc":"2.0","id":41,"method":"getText"}'
+read -r answer || exit 2
+case "$answer" in *'"id":41'*) ;; *) exit 3 ;; esac
+case "$answer" in *'"error":{"code":-32000,'*) ;; *) exit 4 ;; esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocol":"tessera-plugin/1"}}'
+read -r name || exit 5
+echo '{"jsonrpc":"2.0","id":2,"result":{"name":"Handshake"}}'
+read -r items || exit 6
+echo '{"jsonrpc":"2.0","id":3,"result":{"items":[]}}'
+while read -r line; do :; done
+"#,
+    )
+    .expect("plugin script");
+    let cx = &mut booted.cx;
+    enable_now(cx, "script").expect("enabled");
+    until(cx, "the handshake to finish", |cx| {
+        cx.update(|_, app| {
+            app.global::<Plugins>().slots.iter().any(|slot| {
+                slot.folder == "script" && matches!(slot.run, Run::Running(_) | Run::Failed(_))
+            })
+        })
+    });
+    assert!(
+        running(cx, "script").is_some(),
+        "initialize never got its error reply"
+    );
+}
+
+fn group_is_gone(pgid: libc::pid_t) -> bool {
+    // SAFETY: signal zero only checks whether the group exists.
+    (unsafe { libc::kill(-pgid, 0) == -1 })
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+fn wait_for_groups_to_stop(groups: &[libc::pid_t]) {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !groups.iter().copied().all(group_is_gone) {
+        assert!(Instant::now() < deadline, "quit left a plugin group alive");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn disable_cancels_the_spawn_of_a_pending_launch() {
+    let launch = Arc::new(Mutex::new(Launch::Pending));
+    let mut run = Run::Starting(launch.clone());
+    assert!(run.stop().is_none());
+    assert!(matches!(run, Run::Stopped));
+    let result = Launch::spawn(&launch, || panic!("the cancelled launch called spawn"));
+    assert!(matches!(result, Err(plugin_rpc::Error::Closed)));
+}
+
+/// Quit, Disable and a rescan stop a run on the UI thread: a start still in `Plugin::start` (a
+/// login-`PATH` folder on a stalled mount) never makes them wait.
+#[test]
+fn a_stop_does_not_wait_for_a_start_in_progress() {
+    let launch = Arc::new(Mutex::new(Launch::Pending));
+    let (entered, began) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let starting = {
+        let launch = launch.clone();
+        std::thread::spawn(move || {
+            Launch::spawn(&launch, || {
+                entered.send(()).ok();
+                released.recv().ok();
+                Err(plugin_rpc::Error::Spawn("released".into()))
+            })
+            .map(drop)
+        })
+    };
+    began.recv().expect("the start began");
+    let (stopped, answer) = std::sync::mpsc::channel();
+    let stopper = std::thread::spawn(move || {
+        let mut run = Run::Starting(launch);
+        stopped.send(run.stop().is_none()).ok();
+    });
+    let answer = answer.recv_timeout(Duration::from_secs(2));
+    release.send(()).ok();
+    stopper.join().expect("the stop finished");
+    assert!(starting.join().expect("the start finished").is_err());
+    assert_eq!(answer, Ok(true), "the stop returned while the start ran");
+}
+
+/// A stop that lands while `Plugin::start` runs finds the launch cancelled once the start
+/// returns: the plugin it started is killed, never left running unowned.
+#[test]
+fn a_plugin_started_after_its_stop_is_killed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let home = tmp.path().canonicalize().expect("real").join("home");
+    let dir = home.join("plugins").join("p");
+    let config_dir = home.join("plugins").join("Config");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::create_dir_all(&config_dir).expect("dir");
+    let executable = dir.join("run");
+    std::fs::write(&executable, "#!/bin/sh\nwhile read l; do :; done\n").expect("script");
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let config = plugin_rpc::Config {
+        executable,
+        dir,
+        config_dir,
+        home,
+        path: None,
+        sandbox: plugin_rpc::SANDBOX_EXEC.into(),
+        hold_max: plugin_rpc::HOLD_MAX,
+    };
+    let launch = Arc::new(Mutex::new(Launch::Pending));
+    let (entered, began) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (exited, exit) = std::sync::mpsc::channel();
+    let starting = {
+        let launch = launch.clone();
+        std::thread::spawn(move || {
+            Launch::spawn(&launch, || {
+                entered.send(()).ok();
+                released.recv().ok();
+                Plugin::start(
+                    &config,
+                    |_, _, _| {},
+                    move |end| {
+                        exited.send(end).ok();
+                    },
+                )
+            })
+            .map(drop)
+        })
+    };
+    began.recv().expect("the start began");
+    assert!(Run::Starting(launch).stop().is_none());
+    release.send(()).ok();
+    let result = starting.join().expect("the start finished");
+    assert!(
+        matches!(result, Err(plugin_rpc::Error::Closed)),
+        "{result:?}"
+    );
+    assert_eq!(
+        exit.recv_timeout(Duration::from_secs(10)),
+        Ok(plugin_rpc::Exit::Killed(
+            "it was stopped while it started".into()
+        ))
+    );
+}
+
+#[gpui::test]
+async fn quit_gives_running_plugins_one_shared_grace(cx: &mut TestAppContext) {
+    use std::io::Write as _;
+
+    let mut booted = boot(&[], cx).await;
+    let mut groups = Vec::new();
+    for folder in [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ] {
+        install_script(&booted.root, folder, folder);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(booted.root.join(folder).join("run"))
+            .expect("plugin script")
+            .write_all(b"sleep 5\n")
+            .expect("make plugin linger after EOF");
+        enable_now(&mut booted.cx, folder).expect("enabled");
+        until(&mut booted.cx, "the plugin to start", |cx| {
+            running(cx, folder).is_some()
+        });
+        let pid = running(&mut booted.cx, folder).expect("running").pid();
+        groups.push(libc::pid_t::try_from(pid).expect("pid"));
+    }
+    cx.executor().set_block_on_ticks(1000..=1000);
+    let begin = Instant::now();
+    cx.quit();
+    let elapsed = begin.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "quit waited serially: {elapsed:?}"
+    );
+    wait_for_groups_to_stop(&groups);
+}
+
+#[gpui::test]
+async fn quit_stops_a_plugin_waiting_in_initialize(cx: &mut TestAppContext) {
+    let mut booted = boot(&[], cx).await;
+    install_script(&booted.root, "script", "unused");
+    std::fs::write(
+        booted.root.join("script/run"),
+        r#"#!/bin/sh
+read -r init || exit 1
+echo "{\"jsonrpc\":\"2.0\",\"id\":$$,\"method\":\"getText\"}"
+sleep 5
+"#,
+    )
+    .expect("plugin script");
+    let (tx, mut events) = mpsc::unbounded();
+    booted.cx.update(|_, app| {
+        app.update_global::<Plugins, _>(|plugins, _| plugins.events = tx);
+    });
+    enable_now(&mut booted.cx, "script").expect("enabled");
+    let mut pgid = None;
+    until(&mut booted.cx, "initialize to reach the plugin", |_| {
+        if let Ok(Event::Call { id, .. }) = events.try_recv() {
+            pgid = id.as_i64().and_then(|pid| libc::pid_t::try_from(pid).ok());
+        }
+        pgid.is_some()
+    });
+    let pgid = pgid.expect("plugin reported its pid");
+    assert!(pgid > 0, "invalid process group");
+    assert!(
+        !group_is_gone(pgid),
+        "the starting group exited before quit"
+    );
+    cx.executor().set_block_on_ticks(1000..=1000);
+    cx.quit();
+    wait_for_groups_to_stop(&[pgid]);
+}
+
 /// Red team P2 (approval binds the code): what the user enabled is what runs. Code changed in
 /// the plugin's folder after Enable, even a file the executable imports, never runs; a changed
 /// private copy does not start.
@@ -2932,4 +3153,111 @@ async fn the_plugin_message_reaches_plugins_at_launch_and_later(cx: &mut TestApp
             .count()
             == 2
     });
+}
+
+/// Audit 0.6.0 (host calls on the UI thread): the selection and caret calls copy none of the
+/// document's text, so a plugin's burst of them on a large document costs no copies; getText
+/// copies it once. The offsets stay Notepad++'s, each break its own bytes, a mixed document's
+/// exceptions included.
+#[gpui::test]
+async fn selection_calls_copy_no_document_text(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let buffer = booted.buffer.clone();
+    let cx = &mut booted.cx;
+    let copies = || crate::commands::TEXT_COPIES.with(|copies| copies.get());
+    let before = copies();
+    for (method, params) in [
+        ("setSelection", json!({"start": 0, "end": 0})),
+        // A Unix break in the Windows document: an exception before every later offset.
+        ("replaceSelection", json!({"text": "a\nb"})),
+        ("setSelection", json!({"start": 16, "end": 20})),
+    ] {
+        let done = call(cx, "upper", method, params);
+        assert!(done.get("error").is_none(), "{method}: {done}");
+    }
+    assert_eq!(
+        call(cx, "upper", "getSelection", json!({})),
+        json!({"ok": {"start": 16, "end": 20}})
+    );
+    assert!(
+        call(cx, "upper", "setSelection", json!({"start": 15, "end": 15}))["error"].is_string(),
+        "inside a CR LF break"
+    );
+    let done = call(cx, "upper", "setSelection", json!({"start": 2, "end": 2}));
+    assert!(done.get("error").is_none(), "after the LF: {done}");
+    assert_eq!(
+        call(cx, "upper", "getSelection", json!({})),
+        json!({"ok": {"start": 2, "end": 2}})
+    );
+    assert_eq!(copies(), before, "the selection calls copied the text");
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "a\nbhello world\r\nline two\r\n"})
+    );
+    assert_eq!(copies(), before + 1, "getText copies it once");
+    cx.update(|_, cx| {
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "x".repeat(plugin_rpc::MAX_RECORD + 1))], None, cx);
+        });
+    });
+    let too_big = call(cx, "upper", "getText", json!({}));
+    assert!(
+        too_big["error"]
+            .as_str()
+            .is_some_and(|m| m.contains(&plugin_rpc::MAX_RECORD.to_string())),
+        "oversized getText refused: {too_big}"
+    );
+    assert_eq!(
+        copies(),
+        before + 1,
+        "oversized getText copies no document text"
+    );
+}
+
+/// Audit 0.6.0 (host calls on the UI thread): a burst of pipelined host calls is handled in
+/// turns of at most 8 ms by the loop's own clock, each turn giving the run loop back, and every
+/// call is handled. Each call here costs 100 µs of that clock, so 10,000 of them are one second.
+#[test]
+fn a_burst_of_host_calls_yields_every_eight_milliseconds() {
+    use std::cell::Cell;
+    use std::future::Future as _;
+    use std::task::{Context as TaskContext, Poll, Waker};
+    const CALLS: usize = 10_000;
+    const COST: Duration = Duration::from_micros(100);
+    let (sender, received) = mpsc::unbounded();
+    for call in 0..CALLS {
+        sender.unbounded_send(call).expect("queued");
+    }
+    drop(sender);
+    let start = Instant::now();
+    let elapsed = Cell::new(Duration::ZERO);
+    let handled = Cell::new(0);
+    let now = || start + elapsed.get();
+    let mut serving = std::pin::pin!(serve(
+        received,
+        |call| {
+            assert_eq!(call, handled.get(), "in order");
+            handled.set(handled.get() + 1);
+            elapsed.set(elapsed.get() + COST);
+        },
+        now,
+    ));
+    let mut task = TaskContext::from_waker(Waker::noop());
+    let mut longest = Duration::ZERO;
+    let mut turns = 0;
+    loop {
+        let turn = now();
+        let poll = serving.as_mut().poll(&mut task);
+        longest = longest.max(now() - turn);
+        turns += 1;
+        if poll == Poll::Ready(()) {
+            break;
+        }
+        assert!(turns <= CALLS, "no progress");
+    }
+    assert_eq!(handled.get(), CALLS);
+    assert!(
+        longest <= Duration::from_millis(8) + COST,
+        "a turn ran {longest:?} ({turns} turns)"
+    );
 }

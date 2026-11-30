@@ -210,17 +210,25 @@ below, where the user picks.
   (`pi-claude-auth`) is unavailable in agent mode, the accepted cost (ADR 0021).
 - pi's stderr and non-JSON stdout are logged only as a byte count and a 24-character shape of
   character classes (`pi_rpc::redact`: letter `x`, digit `0`, whitespace `_`, other `.`).
-- `agent::decide` answers each call. Refused: every call with the mode off; a document named by a
-  path or by an id no open document has; any tool Tessera did not define (a built-in that starts
-  anyway stops the request).
+- `agent::decide` answers each call and copies no other document's text: the panel's render and
+  `tessera_list_open_documents` read titles only (`agent::open_documents`),
+  `tessera_read_document` copies only the 64 KiB slice it returns, and `tessera_find` and
+  `tessera_propose_edit` copy only the one document they name. Refused: every call with the
+  mode off; a document named by a path or by an id no open document has; any tool Tessera did not
+  define (a built-in that starts anyway stops the request).
 - At most 64 pending proposals may be queued at once. Each proposal shows as old and new text
   with Apply and Reject; proposals longer than 512 characters on either side require expanding
-  a scrollable full diff before Apply is offered. Apply is one undo step through
+  a scrollable full diff before Apply is offered. Proposal diffs and the chat answer both encode
+  every character matching the editor's `is_invisible` predicate (controls, format characters,
+  blank fillers, invisible marks and non-ASCII spaces) as `<U+XXXX>`, while Apply, Replace and
+  Copy keep the text byte-exact. Apply is one undo step through
   `Documents::apply_view_edits` on the snapshot the proposal was made on, so a document changed
   since, or an edit whose range is not the proposed text, is refused.
 - Quick Look `.session` previews cap input at 64 MiB and 10,000 `<File>` entries; session
   snapshot payloads are capped at 256 MiB, and `config.xml`/`shortcuts.xml` are written 0600.
-- Tests: `agent::tests` (the negative control), `pi_rpc` (agent flags, tool calls answered, the
+- Tests: `agent::tests` (the negative control, over the window's buffers),
+  `ai_panel::tests` (`proposal_snippets_flag_fillers_invisible_marks_and_non_ascii_spaces`,
+  `chat_answer_encodes_hidden_characters_and_replaces_byte_exact`), `pi_rpc` (agent flags, tool calls answered, the
   environment kept, an aliased login refused and kept, an existing agent folder made 0700), `pi_rpc/tests/isolation.rs` (the real pi, started by `Client::spawn`, does not
   load an extension in the inherited agent folder that registers `tessera_read_document`, a plain
   pi with the same environment does, and a login in that folder's `auth.json` is pi's), `pi_rpc/tests/logs.rs` (no document text in the log).
@@ -421,7 +429,7 @@ are 0600); `SessionFileTests.aBackupFolderRemovedMidSessionComesBackPrivate`;
 
 Notepad++ compatibility is about files and behavior, so the chrome takes the macOS form wherever
 the effect is the same. These rules cite Notepad++ only where they keep one of its behaviors. The
-exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/swift/docs/specs/ui-chrome/spec.md).
+exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
 
 ### MAC-CHROME-1 — Tab bar (M2a chrome)
 
@@ -525,7 +533,7 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   (`NppNotification.cpp:982–1065`).
 - A narrow window drops fields by measured fit, least needed first: `Length`/`Lines`, `Pos`, the
   language, `Sel`, then the words `Read-Only`, leaving its lock. Two short forms follow (A4,
-  `archive/swift/docs/specs/ui-chrome/a4-extreme-values.md`): the end-of-line field shows `CR LF`, `LF` or `CR`
+  [a4-extreme-values.md](../specs/ui-chrome/a4-extreme-values.md)): the end-of-line field shows `CR LF`, `LF` or `CR`
   instead of `Windows (CR LF)`, `Unix (LF)` or `Macintosh (CR)`, and last the caret drops its words
   (`1,000,001 : 1,000,001`). The end-of-line menu's items keep their full names. Line and column,
   end-of-line format, encoding and the read-only mark always show.

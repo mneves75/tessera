@@ -74,6 +74,7 @@ unsafe extern "C" {
     fn tl_end_styled(handle: *const Handle) -> SciPosition;
     fn tl_length(handle: *const Handle) -> SciPosition;
     fn tl_text(handle: *mut Handle) -> *const c_char;
+    fn tl_byte(handle: *const Handle, position: SciPosition) -> c_int;
     fn tl_lines(handle: *const Handle) -> SciPosition;
     #[cfg(test)]
     fn tl_set_line_state(handle: *mut Handle, line: SciPosition, state: c_int) -> c_int;
@@ -304,10 +305,21 @@ impl Document {
         self.len() == 0
     }
 
+    /// The whole text, contiguous. `SplitVector::BufferPointer` first moves the gap to the end, a
+    /// move of everything after the last edit, so a caller that wants a byte or the length uses
+    /// [`Self::byte`] or [`Self::len`].
     pub fn text(&self) -> &[u8] {
-        // SAFETY: `BufferPointer` is the document's `std::string` storage, valid for `len()`
-        // bytes until the text changes, which needs `&mut self`.
+        // SAFETY: `BufferPointer` returns the document's storage with the gap moved past the
+        // text, valid for `len()` bytes until the text changes, which needs `&mut self`. A
+        // second call finds the gap already there and room after it, so it moves and frees
+        // nothing that an earlier slice still points into.
         unsafe { std::slice::from_raw_parts(tl_text(self.raw()).cast::<u8>(), self.len()) }
+    }
+
+    /// The byte at `position`, or `None` past the end (`CellBuffer::CharAt`).
+    pub fn byte(&self, position: usize) -> Option<u8> {
+        // SAFETY: the handle is live for `self`'s lifetime.
+        u8::try_from(unsafe { tl_byte(self.raw(), sci(position)) }).ok()
     }
 
     /// Scintilla's end-styled mark: every byte before it holds its current style. Scintilla moves
@@ -490,7 +502,7 @@ impl Document {
     /// `range.start` (Scintilla's `Document::ModifiedAt`, Document.cxx:1446-1449), or one
     /// character before it when the deletion reaches the end of the text (Document.cxx:1501-1504).
     /// It is Scintilla's delete then insert, lines and per-line data moving as CellBuffer and
-    /// PerLine move them. The cost is linear in the text. Callers editing UTF-8 keep the range on character boundaries.
+    /// PerLine move them, in Scintilla's gap buffers: an edit near the last one moves little. Callers editing UTF-8 keep the range on character boundaries.
     pub fn edit(&mut self, range: Range<usize>, insertion: &[u8]) -> Result<(), Error> {
         self.check_range(&range)?;
         // SAFETY: the range is inside the text; `insertion` is valid for its length and copied

@@ -269,3 +269,54 @@ fn offsets_fall_on_characters_beyond_ascii() {
         )
     );
 }
+
+/// A [`Doc`] that counts its byte reads.
+struct Counted {
+    doc: Doc,
+    reads: std::cell::Cell<usize>,
+}
+
+impl Styled for Counted {
+    fn len(&self) -> usize {
+        self.doc.len()
+    }
+    fn byte(&self, at: usize) -> u8 {
+        self.reads.set(self.reads.get() + 1);
+        self.doc.byte(at)
+    }
+    fn style(&self, at: usize) -> u8 {
+        self.doc.style(at)
+    }
+    fn end_styled(&self) -> usize {
+        self.doc.end_styled()
+    }
+}
+
+/// `findOpenTag` (`XmlMatchedTagsHighlighter.cpp:390-452`) looks for each candidate's `>`; Tessera
+/// reads each byte for that once, so thousands of `<a ` with no `>` cost reads in proportion to
+/// the text, backwards from a close tag and forwards from an open tag, with the same tags lit
+/// (security audit run 2, `find_close_angle`-quadratic).
+#[test]
+fn candidates_without_a_close_angle_read_each_byte_a_few_times() {
+    let k = 4000;
+    let lit = |text: String, caret: usize| {
+        let doc = Counted {
+            doc: Doc::plain(&text),
+            reads: Default::default(),
+        };
+        let tags = tag_match(&doc, caret, LangType::Xml, true, true).tags;
+        let reads = doc.reads.get();
+        assert!(
+            reads <= 16 * text.len(),
+            "{reads} byte reads for {} bytes",
+            text.len()
+        );
+        tags
+    };
+    let back = format!("{}</a", "<a \n".repeat(k));
+    let caret = back.len();
+    assert!(lit(back, caret).is_empty());
+    let close = 3 + 4 * k;
+    let forward = format!("<a>{}</a>", "<a \n".repeat(k));
+    assert_eq!(lit(forward, 1), [close..close + 4, 0..2, 2..3]);
+}

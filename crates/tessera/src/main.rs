@@ -33,6 +33,8 @@ mod menus;
 #[cfg(test)]
 mod open_order_tests;
 mod panels;
+#[cfg(feature = "perf-probe")]
+mod perf_probe;
 mod playback;
 mod plugins;
 mod preferences;
@@ -191,10 +193,10 @@ fn main() -> anyhow::Result<()> {
         }
         cx.set_http_client(Arc::new(BlockedHttpClient::new()));
 
-        let tessera_fs = fs::TesseraFs::new(::fs::RealFs::new(
-            None,
+        let tessera_fs = fs::TesseraFs::new(
+            ::fs::RealFs::new(None, cx.background_executor().clone()),
             cx.background_executor().clone(),
-        ));
+        );
         let registry = tessera_fs.documents();
         documents::init(registry.clone(), cx);
         tessera_fs.install(cx);
@@ -373,6 +375,8 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
+        #[cfg(feature = "perf-probe")]
+        perf_probe::start(started, cx);
         if !commands::launch_flags::hidden(cx) {
             cx.activate(true);
         }
@@ -1633,7 +1637,7 @@ mod tests {
                 assert!(result.parse_error().is_none(), "Tessera's settings parse");
             });
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
-            let tessera_fs = crate::fs::TesseraFs::new(real);
+            let tessera_fs = crate::fs::TesseraFs::new(real, cx.background_executor().clone());
             crate::documents::init(tessera_fs.documents(), cx);
             // By its real path: the settings door refuses `/var`, a link.
             let settings = tempfile::tempdir()

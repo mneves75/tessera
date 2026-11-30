@@ -20,7 +20,7 @@ C++ in its `.cpp` and `.h` files. ADR 0011 admits C++ from Notepad++ only where 
 stay in `npp_core`, which owns ENC-LOAD-1.
 
 - **Sources.** `crates/uchardet/upstream/` is `PowerEditor/src/uchardet` at v8.9.9, the archived
-  build's copy (`archive/swift/Sources/NppCore/upstream/uchardet`), with one correction: Tessera
+  build's copy (`archive/swift/Sources/NppCore/upstream/uchardet`, removed in 0.6.0; see tag `v0.5.0`), with one correction: Tessera
   0.4.1 gives `nsSMState` the fixed underlying type `PRUint32`, because the state tables store
   intermediate states up to 15, and an enum without one holds only 0-3. UndefinedBehaviorSanitizer
   exposed the invalid loads; the [portability ledger](../spec/portability-ledger.csv) records

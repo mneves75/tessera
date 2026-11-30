@@ -28,8 +28,10 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
   programs (which inherit the profile), may write only `/dev/null` and its own pipes, and has no
   network and no Mach services, so it cannot ask Launch Services, Apple Events or another XPC
   service to act outside the sandbox. Reads follow an allowlist (main session, 2026-11-19):
-  `/System`, `/usr`, `/bin`, `/sbin`, `/Library/Frameworks`, `/Library/Apple` (the system roots,
-  which also hold the dyld shared cache), `/private/etc`, `/dev/null`, `/dev/random`,
+  `/System`, `/usr/bin`, `/usr/lib`, `/usr/libexec`, `/usr/sbin`, `/usr/share`, `/bin`, `/sbin`,
+  `/Library/Frameworks`, `/Library/Apple` (the system roots, which also hold the dyld shared
+  cache; `/usr` by its system folders only, since `/usr/local` is Homebrew's and the user's,
+  audit 0.6.0), `/private/etc`, `/dev/null`, `/dev/random`,
   `/dev/urandom`, its private copy and `plugins/Config`, and two entries testing found the
   `upper` sample and a `/bin/sh` plugin need: the root folder itself (dyld reads it at start) and
   `/private/var/select/sh` (the link `/bin/sh` reads to choose its shell). Everything else is
@@ -63,13 +65,21 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
   session, 2026-11-19).
 - A plugin has at most 64 host calls unanswered, and a call counts until its reply, error or
   not, is written to its stdin. A refusal would be one reply more, so a call made with 64
-  unanswered stops the plugin. At most 256 records wait for its stdin; a plugin that lets the
-  queue fill is not reading and is stopped, and the user is told once. Replies are serialized on
-  the writer thread, not Tessera's UI thread.
+  unanswered stops the plugin. At most 256 records or 64 MiB wait for its stdin, a reply weighed
+  by the strings and values it holds until the writer has written it; a plugin that lets the
+  queue fill either way is not reading and is stopped, and the user is told once. Replies are
+  serialized on the writer thread, not Tessera's UI thread (audit 0.6.0: by count alone, 256
+  `getText` replies of a large document were all held for a plugin that never read).
+- Host calls are answered on the UI thread in turns: after 8 ms of work the loop gives the run
+  loop back and resumes on its next turn, so a plugin's burst of pipelined calls cannot hold the
+  editor. `getSelection` and `setSelection` map offsets from the buffer's rope and the document's
+  breaks without copying its text; only `getText` copies it (audit 0.6.0).
 - Forking is not limited per plugin: `RLIMIT_NPROC` counts every process of the user, so a
   plugin-sized limit would starve the user's other programs. The mitigation is the process
-  group: a stop or a kill takes every child of the plugin with it, the kill repeated until the
-  group is empty, since a child being forked can miss the first one.
+  group: a stop or a kill signals its members, and repeats the kill because a child being forked
+  can miss the first one. The leader stays unreaped while the group drains, for up to two
+  seconds after the leader's exit, so every signal targets the original group. A child that
+  successfully moves to another group with `setsid` or `setpgid` escapes group stop.
 - Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), keeping only
   the folders inside the system roots, so a script plugin finds a system interpreter when Tessera
   was opened from Finder.
@@ -133,8 +143,9 @@ plugin. A run is one start, with an id never reused.
   project adds it: Tessera cannot tell which of its own open paths made a buffer, so the mark is
   taken from the pending opens. If the user opens that same path at that same moment, the
   buffer is the plugin run's: other plugins are refused it, the user is not affected.
-- A script interpreter outside the system roots (Homebrew's, a version manager's) cannot run a
-  plugin: the sandbox cannot read it, so Enable refuses it.
+- A script interpreter outside the system roots (Homebrew's under `/opt/homebrew` or
+  `/usr/local`, a version manager's) cannot run a plugin: the sandbox cannot read it, so Enable
+  refuses it.
 - The private store and the plugins folder must be reachable with no link anywhere in their
   paths (`O_NOFOLLOW_ANY`); a data folder or settings folder under a link starts no plugin and
   writes no record.

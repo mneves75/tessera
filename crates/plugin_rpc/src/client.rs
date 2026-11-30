@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,12 +25,20 @@ const POLL: Duration = Duration::from_millis(10);
 /// The most records queued for a plugin's stdin; a plugin that lets more pile up is not reading
 /// and is stopped (red team P2).
 const QUEUE_MAX: usize = 256;
+/// The most bytes queued for a plugin's stdin, by [`weight`]; past it the plugin is stopped as a
+/// full queue stops it (audit 0.6.0).
+const QUEUE_BYTES_MAX: usize = 64 << 20;
 
 /// The system folders a plugin may read and run programs from (main session decision 2,
-/// 2026-11-19); a script's interpreter must be inside one ([`crate::folder::approve`]).
+/// 2026-11-19); a script's interpreter must be inside one ([`crate::folder::approve`]). `/usr`
+/// by its system folders only: `/usr/local` is Homebrew's and the user's (audit 0.6.0).
 pub const SYSTEM_ROOTS: &[&str] = &[
     "/System",
-    "/usr",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/usr/sbin",
+    "/usr/share",
     "/bin",
     "/sbin",
     "/Library/Frameworks",
@@ -133,19 +142,43 @@ enum Out {
     Reply(Value, Result<Value, (i64, String)>),
 }
 
+/// The bytes `out` holds until it is written: a line's, or a reply's strings and values.
+fn weight(out: &Out) -> usize {
+    match out {
+        Out::Line(line) => line.len(),
+        Out::Reply(id, answer) => weight_reply(id, answer),
+    }
+}
+
+fn weight_reply(id: &Value, answer: &Result<Value, (i64, String)>) -> usize {
+    fn value(held: &Value) -> usize {
+        size_of::<Value>()
+            + match held {
+                Value::String(text) => text.len(),
+                Value::Array(items) => items.iter().map(value).sum(),
+                Value::Object(map) => map.iter().map(|(key, item)| key.len() + value(item)).sum(),
+                Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+            }
+    }
+    value(id)
+        + match answer {
+            Ok(result) => value(result),
+            Err((_, message)) => message.len(),
+        }
+}
+
 struct Shared {
     stdin: Mutex<Option<mpsc::SyncSender<Out>>>,
     child: Mutex<Child>,
     pending: Mutex<Pending>,
     killed: Mutex<Option<String>>,
     calls: AtomicUsize,
+    /// The [`weight`] of every record queued and not yet written.
+    queued: AtomicUsize,
     done: AtomicBool,
     /// The open [`Hold`], if any: since when, and the requests it pauses.
     held: Mutex<Option<(Instant, HashSet<u64>)>>,
     hold_max: Duration,
-    /// No repeat of the group kill is due: the group was empty (a kill(2) failed) or its leader
-    /// was reaped.
-    group_gone: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -162,46 +195,64 @@ impl Shared {
         self.queue(Out::Line(line))
     }
 
-    /// Queues `out` for stdin; a full queue stops the plugin, which is not reading.
-    fn queue(&self, out: Out) -> Result<(), Error> {
+    /// Queues `out` for stdin; a full queue, by records or by bytes, stops the plugin, which is
+    /// not reading. A single reply over `MAX_RECORD` becomes its RPC error before the byte bound
+    /// runs, so one huge answer never kills a reading plugin.
+    fn queue(&self, mut out: Out) -> Result<(), Error> {
+        if let Out::Reply(id, answer) = &mut out
+            && weight_reply(id, answer) > MAX_RECORD
+            && reply_exceeds_max(id, answer)
+        {
+            *answer = Err(oversized_reply_error());
+        }
+        let weight = weight(&out);
         let full = {
             let guard = lock(&self.stdin);
             let queue = guard.as_ref().ok_or(Error::Closed)?;
-            match queue.try_send(out) {
-                Ok(()) => return Ok(()),
-                Err(mpsc::TrySendError::Full(_)) => true,
-                Err(mpsc::TrySendError::Disconnected(_)) => false,
+            if self.queued.fetch_add(weight, Ordering::SeqCst) + weight > QUEUE_BYTES_MAX {
+                Some(format!(
+                    "it stopped reading its input (over {} MiB were waiting)",
+                    QUEUE_BYTES_MAX >> 20
+                ))
+            } else {
+                match queue.try_send(out) {
+                    Ok(()) => return Ok(()),
+                    Err(mpsc::TrySendError::Full(_)) => Some(format!(
+                        "it stopped reading its input ({QUEUE_MAX} records were waiting)"
+                    )),
+                    Err(mpsc::TrySendError::Disconnected(_)) => None,
+                }
             }
         };
-        if full {
-            self.kill(format!(
-                "it stopped reading its input ({QUEUE_MAX} records were waiting)"
-            ));
+        self.queued.fetch_sub(weight, Ordering::SeqCst);
+        if let Some(why) = full {
+            self.kill(why);
         }
         Err(Error::Closed)
     }
 
     /// Kills the process, once, and fails every pending request with `why`.
     fn kill(&self, why: String) {
+        self.stop(why, false);
+    }
+
+    fn kill_if_leader_running(&self, why: String) {
+        self.stop(why, true);
+    }
+
+    fn stop(&self, why: String, only_if_running: bool) {
         {
             let mut killed = lock(&self.killed);
             if killed.is_some() {
                 return;
             }
+            let child = lock(&self.child);
+            if only_if_running && matches!(child.has_exited(), Ok(true)) {
+                return;
+            }
             *killed = Some(why.clone());
-        }
-        {
-            // Under the lock, right after `try_wait` saw it running: a reaped pid could be reused.
-            let mut child = lock(&self.child);
-            if matches!(child.try_wait(), Ok(None)) {
-                // The whole group: a plugin's own children go with it and cannot hold its pipes.
-                if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-                    // SAFETY: kill(2) takes plain integers; the group is our unreaped child's.
-                    unsafe { libc::kill(-pid, libc::SIGKILL) };
-                }
-                if let Err(e) = child.kill() {
-                    log::debug!("plugin_rpc: kill failed: {e}");
-                }
+            if let Err(e) = child.kill() {
+                log::debug!("plugin_rpc: kill failed: {e}");
             }
         }
         drop(lock(&self.stdin).take());
@@ -210,22 +261,9 @@ impl Shared {
         }
     }
 
-    /// Kills the plugin's group again, once it has been killed, until no member is left. A child
-    /// the plugin was forking as the group was killed can miss that signal (seen: `sleep` left
-    /// running with the group's id and the plugin's output open, so the reader never saw it
-    /// close and the exit never came), so the watchdog repeats the kill each poll. Sent only
-    /// under the child lock while the leader is unreaped ([`Child::kill_group`]), so the id
-    /// still names this group; never takes `killed` while holding `child` (the f75ffca deadlock).
-    /// Returns whether kill(2) was called and succeeded.
-    fn kill_group_again(&self) -> bool {
-        if lock(&self.killed).is_none() || self.group_gone.load(Ordering::SeqCst) {
-            return false;
-        }
-        let sent = lock(&self.child).kill_group();
-        if !sent {
-            self.group_gone.store(true, Ordering::SeqCst);
-        }
-        sent
+    fn finish(&self) -> io::Result<Option<ExitStatus>> {
+        let killed = lock(&self.killed).is_some();
+        lock(&self.child).finish(killed)
     }
 }
 
@@ -236,12 +274,24 @@ pub struct Plugin {
     pid: u32,
 }
 
+/// Replies to a host call from its originating process, including during the handshake.
+#[derive(Clone)]
+pub struct Responder(Weak<Shared>);
+
+impl Responder {
+    pub fn respond(&self, id: Value, answer: Result<Value, String>) {
+        if let Some(shared) = self.0.upgrade() {
+            respond(&shared, id, answer);
+        }
+    }
+}
+
 impl Plugin {
-    /// Starts the plugin under the sandbox; `on_call` gets each host call (answer it with
-    /// [`Plugin::respond`]) and `on_exit` the end of the process, both on the reader thread.
+    /// Starts the plugin under the sandbox; `on_call` gets each host call with its responder
+    /// and `on_exit` the end of the process, both on the reader thread.
     pub fn start(
         config: &Config,
-        on_call: impl FnMut(Value, HostCall) + Send + 'static,
+        mut on_call: impl FnMut(Value, HostCall, Responder) + Send + 'static,
         on_exit: impl FnOnce(Exit) + Send + 'static,
     ) -> Result<Plugin, Error> {
         if !config.sandbox.is_file() {
@@ -294,10 +344,10 @@ impl Plugin {
             pending: Mutex::new(HashMap::new()),
             killed: Mutex::new(None),
             calls: AtomicUsize::new(0),
+            queued: AtomicUsize::new(0),
             done: AtomicBool::new(false),
             held: Mutex::new(None),
             hold_max: config.hold_max,
-            group_gone: AtomicBool::new(false),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             thread::Builder::new()
@@ -313,9 +363,17 @@ impl Plugin {
         )?;
         spawn("plugin-stderr", Box::new(move || drain_stderr(stderr)))?;
         let reader = Arc::clone(&shared);
+        let responder = Responder(Arc::downgrade(&shared));
         spawn(
             "plugin-reader",
-            Box::new(move || read_stdout(stdout, &reader, on_call, on_exit)),
+            Box::new(move || {
+                read_stdout(
+                    stdout,
+                    &reader,
+                    |id, call| on_call(id, call, responder.clone()),
+                    on_exit,
+                )
+            }),
         )?;
         let watchdog = Arc::clone(&shared);
         spawn("plugin-watchdog", Box::new(move || watch(&watchdog)))?;
@@ -445,16 +503,36 @@ impl Plugin {
 
     /// Closes stdin and waits up to `grace` for the plugin to exit, then kills it.
     pub fn shutdown(&self, grace: Duration) {
-        drop(lock(&self.shared.stdin).take());
+        Self::shutdown_all([self], grace);
+    }
+
+    /// Closes every stdin before giving the plugins one shared grace period. Forces the remaining
+    /// groups to stop, then polls briefly for their reaps while the caller is still alive.
+    pub fn shutdown_all<'a>(plugins: impl IntoIterator<Item = &'a Self>, grace: Duration) {
+        let mut plugins: Vec<_> = plugins.into_iter().collect();
+        for plugin in &plugins {
+            drop(lock(&plugin.shared.stdin).take());
+        }
+        Self::wait_for_groups(&mut plugins, grace);
+        for plugin in &plugins {
+            plugin
+                .shared
+                .kill_if_leader_running(format!("it did not exit within {grace:?} of shutdown"));
+        }
+        // Leave room in Tessera's 200 ms quit budget after its 100 ms grace.
+        Self::wait_for_groups(&mut plugins, Duration::from_millis(50));
+    }
+
+    fn wait_for_groups(plugins: &mut Vec<&Self>, grace: Duration) {
         let deadline = Instant::now() + grace;
-        while Instant::now() < deadline {
-            if !matches!(lock(&self.shared.child).try_wait(), Ok(None)) {
+        loop {
+            plugins.retain(|plugin| matches!(plugin.shared.finish(), Ok(None)));
+            let left = deadline.saturating_duration_since(Instant::now());
+            if plugins.is_empty() || left.is_zero() {
                 return;
             }
-            thread::sleep(POLL);
+            thread::sleep(POLL.min(left));
         }
-        self.shared
-            .kill(format!("it did not exit within {grace:?} of shutdown"));
     }
 }
 
@@ -479,7 +557,9 @@ impl Drop for Hold {
 
 impl Drop for Plugin {
     fn drop(&mut self) {
-        self.shutdown(Duration::from_millis(200));
+        if lock(&self.shared.killed).is_none() {
+            self.shutdown(Duration::from_millis(200));
+        }
     }
 }
 
@@ -496,18 +576,51 @@ fn respond(shared: &Shared, id: Value, answer: Result<Value, String>) {
     }
 }
 
-/// A reply's line: an answer over `MAX_RECORD` becomes an error saying so.
-fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
-    let record = |answer: Result<Value, (i64, String)>| match answer {
+fn oversized_reply_error() -> (i64, String) {
+    (-32000, format!("the answer is over {MAX_RECORD} bytes"))
+}
+
+fn reply_record(id: &Value, answer: Result<&Value, (i64, &str)>) -> Value {
+    match answer {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, message)) => {
             json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
         }
+    }
+}
+
+/// Measures whether the serialized reply exceeds `MAX_RECORD`, stopping as soon as it does.
+fn reply_exceeds_max(id: &Value, answer: &Result<Value, (i64, String)>) -> bool {
+    struct BoundedCount(usize);
+    impl Write for BoundedCount {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            if self.0 > MAX_RECORD {
+                return Err(io::Error::other("too big"));
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let view = match answer {
+        Ok(result) => Ok(result),
+        Err((code, message)) => Err((*code, message.as_str())),
     };
-    let mut line = serde_json::to_vec(&record(answer)).unwrap_or_default();
+    serde_json::to_writer(BoundedCount(0), &reply_record(id, view)).is_err()
+}
+
+/// A reply's line: an answer over `MAX_RECORD` becomes an error saying so.
+fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
+    let view = match &answer {
+        Ok(result) => Ok(result),
+        Err((code, message)) => Err((*code, message.as_str())),
+    };
+    let mut line = serde_json::to_vec(&reply_record(id, view)).unwrap_or_default();
     if line.is_empty() || line.len() > MAX_RECORD {
-        let too_big = Err((-32000, format!("the answer is over {MAX_RECORD} bytes")));
-        line = serde_json::to_vec(&record(too_big)).unwrap_or_default();
+        let (code, message) = oversized_reply_error();
+        line = serde_json::to_vec(&reply_record(id, Err((code, &message)))).unwrap_or_default();
     }
     line.push(b'\n');
     line
@@ -515,11 +628,13 @@ fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
 
 fn write_stdin(mut pipe: File, queue: mpsc::Receiver<Out>, shared: &Shared) {
     for out in queue {
+        let weight = weight(&out);
         let (line, reply) = match out {
             Out::Line(line) => (line, false),
             Out::Reply(id, answer) => (reply_line(&id, answer), true),
         };
         let written = pipe.write_all(&line).and_then(|()| pipe.flush());
+        shared.queued.fetch_sub(weight, Ordering::SeqCst);
         if reply {
             // Written, or never will be: either way no longer unanswered.
             shared
@@ -543,6 +658,8 @@ fn drain_stderr(mut stderr: impl Read) {
 
 fn watch(shared: &Shared) {
     while !shared.done.load(Ordering::SeqCst) {
+        // The leader may exit while a descendant still has stdout open.
+        let _ = shared.finish();
         let now = Instant::now();
         let late = {
             let held = lock(&shared.held);
@@ -561,7 +678,6 @@ fn watch(shared: &Shared) {
         if let Some(method) = late {
             shared.kill(format!("it did not answer {method} in time"));
         }
-        let _ = shared.kill_group_again();
         thread::sleep(POLL);
     }
 }
@@ -598,13 +714,10 @@ fn read_stdout(
     // Its output is closed: a plugin still running after that cannot be talked to.
     let deadline = Instant::now() + Duration::from_secs(2);
     let code = loop {
-        // Taken and dropped before `kill`, which takes the same lock (main session decision 8,
-        // 2026-11-19): matching on the guard itself held it through the arm and deadlocked.
-        let status = lock(&shared.child).try_wait();
-        match status {
+        match shared.finish() {
             Ok(Some(status)) => break status.code(),
             Ok(None) if Instant::now() >= deadline => {
-                shared.kill("it closed its output but kept running".into());
+                shared.kill_if_leader_running("it closed its output but kept running".into());
             }
             Ok(None) => {}
             Err(_) => break None,

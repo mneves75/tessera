@@ -4,6 +4,105 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## 0.6.0 — 2026-11-29
+
+Speed, a second security audit, and live verification (`docs/specs/release-0.6.0/spec.md`).
+Nothing changes how Tessera looks.
+
+- **Security audit run 2** (`docs/specs/audit-0.6.0/`). Every record from the deep source audit
+  at 0.5.0 is fixed, each with a failing test first where AGENTS.md allows one:
+  - **Search, regex and Run:**
+    - Boost's error message is now `thread_local`, and the global find lock is gone.
+    - A Highlight Patterns rule that hits Boost's complexity limit turns off for that buffer.
+    - XML tag matching is linear.
+    - Find in Files keeps only the lines with hits.
+    - Run looks up a bare program name on `PATH`, never in the document folder.
+    - A `file:` URL typed in Run passes the same check as a document's file link.
+  - **Plugins and Lexilla:**
+    - LexFortran's continuation scan stops at the document end.
+    - The plugin Seatbelt profile names the `/usr` subfolders it needs instead of `/usr` (which
+      included `/usr/local`).
+    - Import refuses FIFOs and a subfolder swapped for a link.
+    - Queued reply bytes are capped at 64 MiB.
+    - Host calls yield to the UI every 8 ms.
+    - Quit stops every plugin's process group within one shared grace period.
+    - Stopping a plugin that is still starting no longer waits for the start.
+  - **AI panel, links and previews:**
+    - AI proposals show invisible format characters.
+    - Agent tools copy only the document they name.
+    - Markdown and SVG preview are refused.
+    - Finder aliases to launching files are refused.
+    - Cmd-hover never stats a path.
+    - A remapped key cannot open the active document in its default viewer without the prompt.
+  - **Settings, Fs and build:**
+    - The tab width is clamped to 1…256 wherever it enters.
+    - Modelines and `.editorconfig` cannot change indentation or the final newline.
+    - `Fs::load` is bounded and runs off the UI thread.
+    - `build.sh` refuses shared or writable build folders and stages bundles in `mktemp` folders.
+  - **UI-thread costs:** repaint layers cover the visible rows only, as Scintilla paints them:
+    - smart highlighting (at most 400 lines, as in Notepad++);
+    - change history;
+    - edge marks;
+    - link marks.
+
+    Folded text is skipped. Mark runs rejoin by binary search, and Print builds its attributed
+    string off the main thread. Path Completion lists folders on a background task, limited to
+    4,096 entries and 250 ms.
+  - **Text Filters:** a single nonblocking poll loop drives the pipes, with input bounded per
+    pass. Leftover jobs are killed until the shell has exited and is alone in its group, and
+    stderr past 64 KiB is drained.
+- **Performance** (`docs/specs/perf-hillclimb/spec.md`, round 2; measured as instruction counts):
+  - Each edit-and-restyle in the middle of a 50 MiB C file costs 0.60 M instructions instead of
+    11.17 M (−94.6 %). Lexilla's mirror now uses Scintilla's own gap buffer and line partitions.
+  - Word completion costs 271 M instructions per call instead of 2777 M (−90.2 %), with the same
+    results.
+  - Brace matching no longer moves the gap on every keystroke.
+- **Perf harness:** a typing and scrolling lag probe behind the `perf-probe` feature, which
+  release builds never include (`init.sh` checks this). The bench reports instruction counts and
+  interleaves binaries for A/B runs.
+- **Live feature sweep:** `tools/sweep/` drives every one of Notepad++'s 480 menu commands
+  through the real macOS menu bar, plus close, encoding and exit round trips.
+- **macOS Classic theme:** the Liquid Glass fork rechecked all 52 system colors against Apple's
+  HIG. The theme ships outside this repository.
+- **Formal models and property tests:**
+  - `./init.sh --formal` model-checks eight explicit state machines in `docs/formal/` with
+    everystate 0.4.1, which is installed once into `.scratch/tools` and then runs offline. The
+    machines are:
+    - safe save;
+    - reload;
+    - the snapshot payload;
+    - app position;
+    - the pi panel;
+    - plugin sessions;
+    - plugin groups;
+    - Text Filters.
+
+    The findings are in `docs/formal/FINDINGS-save.md` and `FINDINGS-rpc.md`.
+  - Property tests (proptest) extend 21 fixed bugs to their whole input space in `npp_core`,
+    `npp_regex`, `tessera_cli`, `safe_save` and `pi_rpc`.
+  - `docs/formal/bug-ledger.csv` (`tools/bug_ledger.py`) lists every fix commit with the test
+    that guards it.
+- **Saving:**
+  - A save never reports a failure once the new bytes are published, so the old bytes are no
+    longer lost when a late `fstat` fails.
+  - The folder is fsynced after the rename. This narrows, but does not close, the window in which
+    a power cut undoes a save.
+  - When a prior backup cannot be put back, the error names where it was kept.
+- **Editing:**
+  - A key typed just before Zed's file-watcher reload starts is kept, because the reload now runs
+    only while the document is still unmodified.
+  - A zoomed window keeps its own normal frame for the session, also when it enters full screen
+    from zoomed.
+  - An `.editorconfig` glob matches by character, not by byte, as EditorConfig's own matcher does.
+- **`./init.sh`:**
+  - It runs its checks in four parallel lanes. Every check still records one `tests.json` row,
+    and Ctrl-C stops every lane and exits 130.
+  - It also checks the code page tables and the lexer goldens.
+- **Removed** the archived Swift build (`archive/swift/`, 0.2.x), along with `./init.sh --archive`.
+  Tag `v0.5.0` keeps both. The code page sources moved to `tools/codepages/`, the lexer-golden
+  oracle to `tools/gen_lexer_goldens/oracle/`, and the hardening and UI chrome specs to
+  `docs/specs/`.
+
 ## 0.5.0 — 2026-11-24
 
 - Added 13 BBEdit-inspired macOS power-editor features under `Tools › Tessera` (plus `Command Palette…` `⌥⌘P` and `Open File by Name…` `⌘⇧O` in the `Tessera` app menu), keeping Notepad++'s generated menu bar (`478/480` commands), shortcut table (`⌘⇧P` stays `IDM_MACRO_PLAYBACKRECORDEDMACRO`), and XML formats untouched (`docs/specs/bbedit-features/spec.md`):
@@ -628,12 +727,12 @@ These rules are in VIEW-EXT-1 ([docs/spec/03-editing.md](docs/spec/03-editing.md
   owner-only: the owner's bits of its last mode, the folder's group, no ACL. Before, it came back
   with the mode and group remembered from loading, which lost an ACL entry denying another user
   (G1) and undid a `chmod` narrowing made after loading (G2). Both were Medium findings of the 0.2.0
-  security gate. Hardening K9: [ticket](archive/swift/docs/specs/hardening/k9-recreate-owner-only.md).
+  security gate. Hardening K9: [ticket](docs/specs/hardening/k9-recreate-owner-only.md).
 - A save puts the replaced file's ACL on the new bytes before writing them, not after. On a volume
   set to ignore ownership, macOS still enforces ACLs; before, a user denied by the file's ACL could
   read the bytes while they were staged. This narrows N4; on such volumes the ACL may still not be
   a reliable control (see VIEW-EXT-1 "Limits"). Hardening K10:
-  [ticket](archive/swift/docs/specs/hardening/k10-acl-before-bytes.md).
+  [ticket](docs/specs/hardening/k10-acl-before-bytes.md).
 
 ## 0.2.0 — 2026-11-12
 
@@ -642,7 +741,7 @@ see the verification record.
 
 Window chrome redesign, colours for every language Notepad++ knows (M4a), and the fixes of the
 2026-11-10 audit. Verification record:
-[docs/verification/2026-11-11-ui-m4a-fixes.md](archive/swift/docs/verification/2026-11-11-ui-m4a-fixes.md).
+`archive/swift/docs/verification/2026-11-11-ui-m4a-fixes.md` (removed in 0.6.0; see tag `v0.5.0`).
 
 ### Added
 

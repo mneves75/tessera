@@ -2,7 +2,7 @@
 
 Status: accepted by the owner, 2026-11-09.
 
-**Superseded by [ADR 0011](0011-rust-on-zed.md), 2026-11-15** (Tessera moved to Rust on Zed; the Swift build is in `archive/swift/`). The behavior requirements it served stay in `docs/spec/`.
+**Superseded by [ADR 0011](0011-rust-on-zed.md), 2026-11-15** (Tessera moved to Rust on Zed; the Swift build was in `archive/swift/`, removed in 0.6.0; see tag `v0.5.0`). The behavior requirements it served stay in `docs/spec/`.
 
 ## Context
 

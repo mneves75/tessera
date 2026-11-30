@@ -261,6 +261,14 @@ handled at `project/src/project.rs:4130`) is refused by Tessera's load door (M1'
 the ones Tessera last wrote; Zed's reload task then ends at the failed read
 (`load_bytes_task.await?`, `buffer.rs:1709`) with the buffer untouched (probe
 `unarmed_load_leaves_buffer_untouched`; test `zeds_watcher_reload_waits_for_the_check`).
+Zed starts that reload in a task, and `Buffer::reload` takes the version its guard compares
+(ADR 0016) only when it is called, so a key typed in between would count as reloaded over, after
+Tessera's own save or after a Yes whose reload the watcher's arrives during. Tessera's patch of
+that task (`project/src/project.rs`, `ReloadNeeded`) calls `reload` only while the buffer is still
+not dirty; a buffer dirty by then is left to the question above, as Notepad++ never reloads a
+dirty buffer unasked (`Notepad_plus.cpp:6808-6935`) (finding R1, `docs/formal/FINDINGS-save.md`;
+tests `a_key_typed_before_the_watcher_reload_starts_is_kept`,
+`a_key_typed_after_yes_survives_a_late_watcher_reload`).
 
 Setting `<GUIConfig name="Auto-detection">` (`Parameters.cpp:6169–6196`), default `yes`:
 
@@ -755,7 +763,12 @@ AppPosition becomes the bounds Zed opens a window at when it has none of its own
 window does; later windows keep Zed's rule, the last bounds a window had. A frame overlapping
 no part of the primary display's visible area moves into it, cut to its size. The exit write
 takes the front window's normal frame and whether it is maximized or full screen, as the window
-last stood, also after it closed. With `-x` and `-y` the first window opens at that point with
+last stood, also after it closed. A zoomed window's normal frame is its own last unzoomed frame,
+or, for a window that opened zoomed, the frame it opened at, also in full screen entered from
+zoomed: Zed reports a zoomed window windowed at the screen's frame, takes that frame as full
+screen's restore frame (`window_will_enter_fullscreen`) and keeps no normal frame (`gpui_macos`
+`window.rs`), so Tessera keeps each window's own (finding APPPOS-ZOOM, `docs/formal/FINDINGS-rpc.md`;
+`app_position::tests::a_zoomed_window_records_its_own_normal_frame`). With `-x` and `-y` the first window opens at that point with
 AppPosition's size, windowed, its place unchecked against the screens as `MoveWindow` checks none
 (`app_position::tests::x_and_y_beat_app_position_and_quit_writes_them`). Adaptations: the numbers are macOS points from the top left of
 the window's display, not Windows virtual-screen pixels, and the window opens on the primary
@@ -1186,20 +1199,31 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   `:596-603`). config.xml's `URL` (`urlMode`, `NppConstants.h:232-240`) decides: 0 marks nothing
   and opens nothing (`Notepad_plus.cpp:3722-3726`); 2 and 4 underline the link (`INDIC_PLAIN`),
   1 and 3 keep the mark hidden (`INDIC_HIDDEN`, `:3703`); `uriCustomizedSchemes` adds schemes.
+  The marks are kept per buffer version and scanned range, so a scroll within the same lines
+  scans nothing again. Tessera hardening (audit 0.6.0 ticket 05): only the lines the rows on
+  screen show are scanned, the text between their fold placeholders included and the lines a fold
+  hides left out, where Notepad++ scans the whole range; a line over 64 KiB is scanned only where
+  it is on screen, each piece between placeholders within the screen's width of the edge or
+  placeholder it starts or ends at, plus 2 KiB each side, so a fold inside such a line is never
+  scanned between its two ends. The marks are made again after a resize too.
 - A plain double click on a link (`SCN_DOUBLECLICK` with no modifier,
   `NppNotification.cpp:376-430`, the range's both ends included) puts the caret where the click
   was and opens the link with the system (`cx.open_url`, Notepad++'s `ShellExecute`), subject to
   CFG-DEV-8 below; elsewhere
   the double click selects the word. A link opens on that click only.
 - Zed's own link finder is off for every editor (vendored `editor`, `NoUrlFinder`): Cmd-hover,
-  Cmd-click, a force click and Open URL take no link by Zed's rules. The double click reaches
-  Tessera through the vendored editor's `DoubleClickHook` (portability ledger).
-- **CFG-DEV-8** (owner-delegated decision, 2026-11-20). Notepad++ hands every link to
-  `ShellExecute` (`NppNotification.cpp:426`). On macOS a `file://` link to an `.app` bundle or an
-  executable starts it, and a scheme an application registers starts that application, so one
-  double click on a crafted document could run a program. Tessera opens only http, https, ftp,
-  ftps, sftp and mailto links on the click (`npp_core::url::opens_on_click`). Every other link,
-  `file://` and `uriCustomizedSchemes` included, first asks "Open this link?" with Open and
+  Cmd-click, a force click and Open URL take no link and stat no file path by Zed's rules
+  (`find_url`, `find_url_from_range` and `find_file`, which returns before it stats a path). The double click
+  reaches Tessera through the vendored editor's `DoubleClickHook` (portability ledger).
+- **CFG-DEV-8** (owner-delegated decision, 2026-11-20; Finder alias & Open in Default Viewer
+  hardening, 2026-11-28). Notepad++ hands every link to `ShellExecute` (`NppNotification.cpp:426`)
+  and hands every active document path to `ShellExecute` in `IDM_FILE_OPEN_DEFAULT_VIEWER`
+  (`NppCommands.cpp:297-302`). On macOS a `file://` link (or default-viewer open) to an `.app`
+  bundle, an executable or a Finder alias starts or redirects to a program, and a scheme an
+  application registers starts that application, so one double click on a crafted document (or a
+  remapped Open in Default Viewer shortcut) could run a program. Tessera opens only http, https,
+  ftp, ftps, sftp and mailto links on the click (`npp_core::url::opens_on_click`). Every other
+  link, `file://` and `uriCustomizedSchemes` included, first asks "Open this link?" with Open and
   Cancel, and opens only on Open. The link is never the title. The detail shows it in printable
   ASCII: every character outside 0x21-0x7E (marks, fillers, braille blanks, variation selectors,
   bidi overrides, spaces, every other non-ASCII letter) is percent-encoded byte by byte
@@ -1209,16 +1233,25 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   parser reads the link (`url::Url`: the scheme lowercased, the host after any userinfo, without
   the port, punycode for an internationalized name; a backslash ends a special scheme's host),
   ASCII-encoded. A link the parser refuses gets neither line but "This link could not be
-  parsed." When something was encoded, a line says the link contains hidden characters. The refusal below shows the link the same way. A `file://` link whose target, after resolving symbolic links, is a
-  folder, lies in a `.app` bundle, has an execute bit or effective execute permission (`access(X_OK)`), or is (or lies in) a file of a type macOS
-  launches or follows when it is opened is refused with a message and never opened
-  (`links::checked_file_target`). Those types are `.command`, `.tool`, `.terminal`, `.webloc`, `.inetloc`,
-  `.fileloc`, `.app`, `.pkg`, `.mpkg`, `.scpt`, `.scptd`, `.applescript`, `.workflow`, `.action`,
-  `.prefPane` and `.jar`, matched in any case on the resolved path. A `file://` path that cannot be
-  resolved at double-click time is asked about and then refused after confirmation if it still
-  cannot be verified. The check reads the
-  file's metadata on the UI thread when the link is double clicked. After Open, Tessera checks
-  again off the UI thread and opens only the verified canonical file URL.
+  parsed." When something was encoded, a line says the link contains hidden characters. The refusal
+  below shows the link the same way. A `file://` link whose target, after resolving symbolic links,
+  is a folder, lies in a `.app` bundle, has an execute bit or effective execute permission
+  (`access(X_OK)`), is a Finder alias (`NSURLIsAliasFileKey`, read through the resolved path; a
+  lookup that fails refuses it as a file whose location could not be verified), or
+  is (or lies in) a file of a type macOS launches or follows when it is opened is refused with a
+  message and never opened (`links::checked_file_target` / `links::checked_file_path`), both
+  before the question and after confirmation. Those types are `.command`, `.tool`, `.terminal`,
+  `.webloc`, `.inetloc`, `.fileloc`, `.app`, `.pkg`, `.mpkg`, `.scpt`, `.scptd`, `.applescript`,
+  `.workflow`, `.action`, `.prefPane` and `.jar`, matched in any case on the resolved path. A
+  `file://` path that cannot be resolved at double-click time is asked about and then refused
+  after confirmation if it still cannot be verified. Both checks run off the UI thread: the
+  question waits for the first, and after Open Tessera opens only the verified canonical file URL.
+  File › Open in Default Viewer (`IDM_FILE_OPEN_DEFAULT_VIEWER`) classifies the active document
+  with `links::checked_file_path`, also off the UI thread, and refuses those targets (and
+  unverifiable paths) with the links' alert instead of calling `open_with_system`; an ordinary
+  document still opens in its default app. A check's answer goes only to the workspace that asked
+  (`links::still_shown`), and for a link only while its editor lives: when the window shows
+  another workspace by then, nothing is asked, refused or opened.
 - Deviations: the hover style (`INDIC_EXPLORERLINK`, or `INDIC_FULLBOX` for 3 and 4, `:3704`) is
   not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the UNC network-path warning (`:399-424`) has no macOS counterpart.
 - Tests: `a_link_notepad_plus_plus_rejects_opens_on_no_click`, `a_double_click_opens_an_accepted_link`,
@@ -1226,6 +1259,11 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   `a_link_without_underline_still_opens`, `a_file_link_to_a_program_is_refused`,
   `a_custom_scheme_link_asks_first`, `file_links_to_folders_applications_and_programs_are_refused`,
   `file_links_to_types_that_launch_or_redirect_are_refused`, `a_file_link_to_a_command_file_is_refused`,
+  `file_links_to_finder_aliases_are_refused`, `a_finder_alias_link_is_refused_before_and_after_confirmation`,
+  `cmd_hover_over_abs_path_runs_no_file_lookup`, `default_viewer_refuses_command_document`,
+  `default_viewer_refuses_executable_and_app_bundle_and_opens_txt`,
+  `default_viewer_drops_a_result_its_workspace_no_longer_shows`, `a_file_link_is_checked_off_the_ui_thread`,
+  `a_file_link_result_is_dropped_when_its_workspace_is_replaced`,
   `the_open_question_shows_hidden_characters_encoded`, `a_shown_link_encodes_everything_but_printable_ascii`,
   `the_scheme_and_host_are_what_the_url_parser_reads`,
   `only_web_transfer_and_mail_links_open_on_the_click`, `url_modes_follow_the_config_value`,
@@ -1670,9 +1708,17 @@ Code: `npp_core::smart_highlight` (the rules), `crates/tessera/src/smart_highlig
 painting). Zed's own `selection_highlight` is off (`preferences::zed_settings`), so nothing else
 lights occurrences. Tests: `smart_highlight::tests` in both crates.
 
-Tessera deviations. Notepad++ searches only the lines on screen and again after each scroll
-(`highlightViewWithWord`, `:29-97`); Tessera searches the whole document once, which paints the
-same matches on screen. In a large document `smart_highlight::refresh` paints nothing unless
+Like Notepad++, Tessera searches only the lines on screen: those of the first visible display
+row and of the `min(rows on screen, 400)` rows after it (`MAXLINEHIGHLIGHT`,
+`highlightViewWithWord`, `:21`, `:29-97`); each display row maps to its document line
+(`SCI_DOCLINEFROMVISIBLE`, `:74`), so lines folded away are not searched; where folds join lines
+on one display row, Tessera searches the lines whose text shows between the placeholders. After a scroll
+(`SC_UPDATE_V_SCROLL`, `NppNotification.cpp:435-486`) it searches the newly visible lines again
+for the word it last painted in that view. Tessera searches again after a window resize too.
+
+Tessera deviations. When the unfocused view scrolls with `onAnotherView`, Notepad++ paints there
+the focused view's selected text without the word rules; Tessera repaints the word that view
+last showed. In a large document `smart_highlight::refresh` paints nothing unless
 `largeFileRestriction allowSmartHilite` (`Buffer.cpp:808-813`; VIEW-LARGE-1).
 
 ## Brace matching (EDIT-BRACE-1)
@@ -1725,7 +1771,9 @@ these in `preferences::zed_settings` and `preferences::apply`:
   paints the text from that column on in *Edge colour* (`EDGE_BACKGROUND`), from the character
   `Document::FindColumn` finds (`scintilla/src/Document.cxx:1886-1906`); otherwise a line at each
   column (`NppBigSwitch.cpp:3911-3938`), Zed's wrap guides in the same colour
-  (`crates/tessera/src/edge.rs`, `npp_core::view_style::edge_start`).
+  (`crates/tessera/src/edge.rs`, `npp_core::view_style::edge_start`). The background covers the
+  rows on screen, as Scintilla draws it line by line (`scintilla/src/EditView.cxx:911`), and is
+  computed again after each scroll, edit and resize.
 - `scrollBeyondLastLine` scrolls a page past the end (Zed's `scroll_beyond_last_line`
   `one_page`), else stops at the last line.
 - Distraction Free pads each side by the width over `distractionFreeDivPart`
@@ -1771,6 +1819,14 @@ lexer's styles:
   length (`:264`), which falls inside a character when case folding matched a name of another
   byte length (`K`, U+212A, folds to `k`). Tessera ends it where `<name` matched, so every lit
   offset is a character boundary (`offsets_fall_on_characters_beyond_ascii`).
+
+- `findOpenTag` (`:390-452`) runs `findCloseAngle` (`:455-494`) from every candidate `<name`
+  followed by whitespace up to the same bound, which reads the text once per candidate.
+  Tessera's answer is the same, as the first `>` outside strings and comments at or after a
+  position is the same from every start up to it, but it reads each byte once per open-tag
+  search: forwards a later candidate reuses the last answer when it lies at or after it, and
+  backwards an earlier one reads only up to the last start (security audit run 2,
+  `find_close_angle`-quadratic; `candidates_without_a_close_angle_read_each_byte_a_few_times`).
 
 Tests: `npp_core::xml_tags::tests` (`a_long_tag_without_a_match_ends_at_once` for the search
 bound), `matching::tests::the_tag_at_the_caret_lights_with_its_match`.

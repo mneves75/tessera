@@ -5,10 +5,17 @@
 //! `HighlightKey::ConsoleAnsiHighlight` per style byte. The language is the document's, in the
 //! per-buffer registry ([`crate::documents::Documents::language`]).
 
-use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::{Range, RangeInclusive},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use editor::{
-    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, display_map::DisplayRow,
+    DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset, ToPoint as _,
+    display_map::{DisplayRow, DisplaySnapshot},
 };
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId, FontStyle, FontWeight,
@@ -24,10 +31,10 @@ use npp_core::{
     lang_menu,
     lexer_setup::{self, Call, Params},
     udl::{self, UserLang},
-    view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
+    view_style::{Highlight, STYLE_DEFAULT, ViewStyles},
 };
 use project::buffer_store::{BufferStore, BufferStoreEvent};
-use text::{Bias, BufferSnapshot};
+use text::{Bias, BufferSnapshot, Point};
 use ui::{Label, LabelCommon as _, LabelSize};
 use workspace::{StatusItemView, Workspace, item::ItemHandle};
 
@@ -142,6 +149,7 @@ impl Lexed {
         Ok(Lexed { document, view })
     }
 
+    #[cfg(test)]
     pub fn text(&self) -> &[u8] {
         self.document.text()
     }
@@ -170,20 +178,48 @@ impl Lexed {
 
     /// [`Lexed::runs`] without styling: past the styled end each cell keeps the style it last
     /// had, shifted by the edits since, as Scintilla's cells do until they are styled again.
+    /// Adjacent kept runs with identical paint merge before becoming [`Run`] objects.
     fn styled_runs(&self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         let styles = self.document.styles(range.clone())?;
         let default = self.view.highlight(STYLE_DEFAULT);
         let default_font = self.view.style(STYLE_DEFAULT);
-        Ok(view_style::runs(&styles, range.start)
-            .into_iter()
-            .filter(|&(_, style)| {
-                let font = self.view.style(style);
-                default.underline
-                    || self.view.highlight(style) != default
-                    || font.font != default_font.font
-                    || font.size != default_font.size
-            })
-            .collect())
+        let mut runs: Vec<(Range<usize>, u8)> = Vec::new();
+        let mut i = 0;
+        while i < styles.len() {
+            let style = styles[i];
+            let start = i;
+            i += 1;
+            while i < styles.len() && styles[i] == style {
+                i += 1;
+            }
+            let font = self.view.style(style);
+            let keeps = default.underline
+                || self.view.highlight(style) != default
+                || font.font != default_font.font
+                || font.size != default_font.size;
+            if !keeps {
+                continue;
+            }
+            let span_start = range.start + start;
+            let span_end = range.start + i;
+            match runs.last_mut() {
+                Some((prev, prev_style))
+                    if prev.end == span_start && self.same_paint(*prev_style, style) =>
+                {
+                    prev.end = span_end;
+                }
+                _ => runs.push((span_start..span_end, style)),
+            }
+        }
+        Ok(runs)
+    }
+
+    fn same_paint(&self, a: u8, b: u8) -> bool {
+        if a == b {
+            return true;
+        }
+        let (sa, sb) = (self.view.style(a), self.view.style(b));
+        self.view.highlight(a) == self.view.highlight(b) && sa.font == sb.font && sa.size == sb.size
     }
 
     /// How far the document is styled.
@@ -197,11 +233,43 @@ impl Lexed {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static MIXED_WORK: std::cell::Cell<MixedWork> = const { std::cell::Cell::new(MixedWork {
+        styles_read: 0,
+        rebuilt: 0,
+        copied: 0,
+        anchored: 0,
+    }) };
+}
+
+/// What the mixed-font refreshes since the last reset did: style bytes read from the lexer and
+/// compared, bytes whose runs were built again, runs copied rather than moved, and runs anchored
+/// for the display's wrap metrics.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct MixedWork {
+    styles_read: usize,
+    rebuilt: usize,
+    copied: usize,
+    anchored: usize,
+}
+
+#[cfg(test)]
+fn count_mixed(change: impl FnOnce(&mut MixedWork)) {
+    MIXED_WORK.with(|work| {
+        let mut now = work.get();
+        change(&mut now);
+        work.set(now);
+    });
+}
+
 /// The most bytes one paint styles beyond what is styled (STYLE-PAINT-3): about Scintilla's 20 ms
 /// allowance (`Editor.cxx:5400`) at the measured 50 MB/s of an optimised build. Counted in whole
 /// lines, as Scintilla counts it: a longer line is styled whole (`Document.cxx:601-612`).
 const STYLE_BUDGET: usize = 1 << 20;
 
+#[derive(Clone)]
 struct Run {
     range: Range<usize>,
     style: u8,
@@ -219,7 +287,7 @@ struct PaintRuns {
 
 enum MetricsUpdate {
     Clear,
-    Replace(Vec<Run>),
+    Replace(Arc<Vec<Run>>),
 }
 
 /// Default Style typography context used when building syntax highlight overlays.
@@ -363,12 +431,25 @@ pub(crate) fn comment_symbols(
     )
 }
 
+/// A mixed-font document's whole-document runs, the style bytes they were built from and the
+/// text those bytes style: runs are a function of the style bytes alone, so the next refresh
+/// rebuilds only the bytes whose style changed. The runs are shared with the overlay they
+/// publish, never copied.
+struct MixedCache {
+    default_face_weight: FontWeight,
+    default_face_italic: bool,
+    styles: Vec<u8>,
+    text: BufferSnapshot,
+    runs: Arc<Vec<Run>>,
+}
+
 /// A buffer's mirror: the language and styles it was set up with, and the text it last took.
 struct Mirror {
     lang: DocLang,
     dark: bool,
     lexed: Lexed,
     synced: BufferSnapshot,
+    mixed: Option<MixedCache>,
 }
 
 struct Highlighter {
@@ -508,9 +589,13 @@ pub fn init(
         })
         .detach();
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
-            EditorEvent::BufferEdited | EditorEvent::ScrollPositionChanged { .. } => {
+            EditorEvent::BufferEdited => {
+                // The lag probe's known per-edit delay, which proves its numbers move.
+                #[cfg(feature = "perf-probe")]
+                crate::perf_probe::inject_delay();
                 refresh(editor, cx)
             }
+            EditorEvent::ScrollPositionChanged { .. } => refresh(editor, cx),
             _ => {}
         })
         .detach();
@@ -530,6 +615,19 @@ pub fn init(
         refresh(editor, cx);
     })
     .detach();
+}
+
+/// `editor` has painted its window to the end with no later paint waiting, so the lag probe
+/// starts from a quiet editor.
+#[cfg(feature = "perf-probe")]
+pub(crate) fn settled(editor: EntityId, cx: &App) -> bool {
+    cx.try_global::<Highlighter>().is_some_and(|highlighter| {
+        highlighter
+            .painted
+            .get(&editor)
+            .is_some_and(|last| last.complete && !last.pending)
+            && !highlighter.idle.contains_key(&editor)
+    })
 }
 
 /// The loaded user-defined languages' names, in load order (LANG-MENU-2).
@@ -840,10 +938,10 @@ pub(crate) fn widget(name: &str, cx: &App) -> Option<npp_core::formats::stylers:
 /// Brace matching reads a mirror's bytes and the style of each (EDIT-BRACE-1).
 impl npp_core::brace::Styled for Lexed {
     fn len(&self) -> usize {
-        self.text().len()
+        self.document.len()
     }
     fn byte(&self, at: usize) -> u8 {
-        self.text()[at]
+        self.document.byte(at).unwrap_or(0)
     }
     fn style(&self, at: usize) -> u8 {
         self.document
@@ -907,7 +1005,7 @@ pub(crate) fn styles(
         .global_mut::<Highlighter>()
         .mirrors
         .get_mut(&buffer.entity_id())?;
-    if mirror.synced.version() != &version || range.end > mirror.lexed.text().len() {
+    if mirror.synced.version() != &version || range.end > mirror.lexed.document.len() {
         return None;
     }
     mirror.lexed.document.style_to(range.end).ok()?;
@@ -1206,6 +1304,129 @@ fn painted_range(editor: &mut Editor, cx: &mut Context<Editor>) -> Range<usize> 
     start..end.max(start)
 }
 
+/// The buffer rows on display rows `top..=top + span` of `display`, as runs of consecutive rows:
+/// the rows of the text each display row shows between its fold placeholders, or the row it
+/// starts on when it shows none, so the rows a fold hides add nothing (Scintilla paints only
+/// visible lines, `scintilla/src/EditView.cxx:2567-2571`).
+pub(crate) fn shown_rows(
+    display: &DisplaySnapshot,
+    top: u32,
+    span: u32,
+) -> Vec<RangeInclusive<u32>> {
+    fn add(runs: &mut Vec<RangeInclusive<u32>>, row: u32) {
+        match runs.last_mut() {
+            Some(run) if row <= run.end().saturating_add(1) => {
+                *run = *run.start()..=row.max(*run.end());
+            }
+            _ => runs.push(row..=row),
+        }
+    }
+    let last = display.max_point().row().0;
+    let top = top.min(last);
+    let bottom = top.saturating_add(span).min(last);
+    let mut runs: Vec<RangeInclusive<u32>> = Vec::new();
+    for row in top..=bottom {
+        let row = DisplayRow(row);
+        let start = DisplayPoint::new(row, 0).to_point(display);
+        let end = DisplayPoint::new(row, display.line_len(row)).to_point(display);
+        if start.row == end.row {
+            add(&mut runs, start.row);
+            continue;
+        }
+        let segments = visible_segments(display, start..end);
+        if segments.is_empty() {
+            add(&mut runs, start.row);
+        }
+        for segment in segments {
+            for buffer_row in segment.start.row..=segment.end.row {
+                add(&mut runs, buffer_row);
+            }
+        }
+    }
+    runs
+}
+
+/// The text of `range`, in `display`'s buffer points, that no fold hides: `range` less every
+/// fold over it, empty pieces dropped.
+pub(crate) fn visible_segments(
+    display: &DisplaySnapshot,
+    range: Range<Point>,
+) -> Vec<Range<Point>> {
+    let buffer = display.buffer_snapshot();
+    let mut segments = Vec::new();
+    let mut at = range.start;
+    for fold in display.folds_in_range(range.clone()) {
+        let (start, end) = (
+            fold.range.start.to_point(buffer),
+            fold.range.end.to_point(buffer),
+        );
+        if start > at {
+            segments.push(at..start.min(range.end));
+        }
+        at = at.max(end);
+        if at >= range.end {
+            break;
+        }
+    }
+    if at < range.end {
+        segments.push(at..range.end);
+    }
+    segments
+}
+
+/// [`shown_rows`] for `editor`'s screen: its top display row through its last, partly shown one,
+/// at most `cap` rows after the top; [`UNLAID_ROWS`] rows before the first layout.
+pub(crate) fn rows_on_screen(
+    editor: &mut Editor,
+    cap: u32,
+    cx: &mut Context<Editor>,
+) -> Vec<RangeInclusive<u32>> {
+    let top = editor.scroll_position(cx).y.max(0.);
+    let rows = editor
+        .visible_line_count()
+        .unwrap_or(f64::from(UNLAID_ROWS));
+    let display = editor.display_snapshot(cx);
+    let span = ((top + rows).ceil() - top.floor()) as u32;
+    shown_rows(&display, top.floor() as u32, span.min(cap))
+}
+
+/// Runs `paint` for `editor` whenever its layout may have changed the rows it shows without an
+/// edit or a scroll: a fold or a new wrap width, where the editor only notifies
+/// (`fold.rs:589-601`), and a window resize, whose row count the next layout sets with no event
+/// (`element.rs:9097`, `scroll.rs:628-639`). Next-frame callbacks run before that frame's draw,
+/// so a resize waits two. `paint` must return at once when the rows it painted are still shown.
+pub(crate) fn repaint_on_layout(
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+    paint: impl Fn(&Entity<Editor>, &mut Window, &mut App) + 'static,
+) {
+    let paint = Rc::new(paint);
+    let handle = window.window_handle();
+    let notified = paint.clone();
+    cx.observe_self(move |_, cx| {
+        let editor = cx.entity();
+        let paint = notified.clone();
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| paint(&editor, window, cx))
+                .ok();
+        });
+    })
+    .detach();
+    let editor = cx.entity().downgrade();
+    cx.observe_window_bounds(window, move |_, window, _| {
+        let (editor, paint) = (editor.clone(), paint.clone());
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                if let Some(editor) = editor.upgrade() {
+                    paint(&editor, window, cx);
+                }
+            });
+        });
+    })
+    .detach();
+}
+
 /// Repaints `editor` from its buffer's mirror, set up again when the language or appearance
 /// changed and brought up to the buffer's text otherwise.
 fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -1304,15 +1525,21 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(metrics) = metrics {
         let styles = match metrics {
             MetricsUpdate::Clear => None,
-            MetricsUpdate::Replace(runs) => Some(editor::display_map::LexerStyles {
-                ranges: anchored_styles(runs, &multi, cx).into_values().collect(),
-                configured_fonts: mixed_lexer_fonts(id, cx),
-            }),
+            // Zed's display takes the whole set of styled ranges at once
+            // (`DisplayMap::set_lexer_wrap_styles`), so every run is anchored again.
+            MetricsUpdate::Replace(runs) => {
+                #[cfg(test)]
+                count_mixed(|work| work.anchored += runs.len());
+                Some(editor::display_map::LexerStyles {
+                    ranges: anchored_styles(&runs, &multi, cx).into_values().collect(),
+                    configured_fonts: mixed_lexer_fonts(id, cx),
+                })
+            }
         };
         editor.set_lexer_wrap_styles(styles, cx);
     }
     let Some(visible) = visible else { return };
-    let keys = anchored_styles(visible, &multi, cx);
+    let keys = anchored_styles(&visible, &multi, cx);
     editor.clear_highlights_with(
         &mut |key| {
             matches!(key, HighlightKey::ConsoleAnsiHighlight(style)
@@ -1336,17 +1563,17 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 fn anchored_styles(
-    runs: Vec<Run>,
+    runs: &[Run],
     multi: &editor::MultiBufferSnapshot,
     cx: &mut App,
 ) -> HashMap<u8, editor::display_map::LexerWrapStyle> {
     let mut keys = HashMap::new();
-    for Run {
-        range,
+    for &Run {
+        ref range,
         style,
         mut highlight,
         bold,
-        face,
+        ref face,
         size_delta,
     } in runs
     {
@@ -1515,6 +1742,7 @@ impl Highlighter {
                     dark,
                     lexed,
                     synced: snapshot,
+                    mixed: None,
                 },
             );
         }
@@ -1534,23 +1762,49 @@ impl Highlighter {
         let default_face_weight = self.default_font.face_weight;
         let default_face_italic = self.default_font.face_italic;
         let mirror = self.mirrors.get_mut(&id).expect("set above");
-        let len = mirror.lexed.text().len();
+        let len = mirror.lexed.document.len();
         let end = range.end.min(len);
         let mixed = has_mixed_fonts(&mirror.lexed.view);
         let complete = mirror.lexed.style_bounded(if mixed { len } else { end })?;
         let (visible, metrics) = if mixed {
             // Keep the previous overlay until layout can publish its replacement with wrap geometry.
             let metrics = if need_metrics && complete {
-                Some(MetricsUpdate::Replace(mirror.lexed.paint_runs(
-                    0..len,
-                    default_face_weight,
-                    default_face_italic,
-                )?))
+                let updated = match mirror.mixed.as_mut() {
+                    Some(cache)
+                        if cache.default_face_weight == default_face_weight
+                            && cache.default_face_italic == default_face_italic =>
+                    {
+                        mirror.lexed.update_mixed_runs(cache, &mirror.synced)?;
+                        Arc::clone(&cache.runs)
+                    }
+                    _ => {
+                        #[cfg(test)]
+                        count_mixed(|work| {
+                            work.styles_read += len;
+                            work.rebuilt += len;
+                        });
+                        let runs = Arc::new(mirror.lexed.paint_runs(
+                            0..len,
+                            default_face_weight,
+                            default_face_italic,
+                        )?);
+                        mirror.mixed = Some(MixedCache {
+                            default_face_weight,
+                            default_face_italic,
+                            styles: mirror.lexed.document.styles(0..len)?,
+                            text: mirror.synced.clone(),
+                            runs: Arc::clone(&runs),
+                        });
+                        runs
+                    }
+                };
+                Some(MetricsUpdate::Replace(updated))
             } else {
                 None
             };
             (None, metrics)
         } else {
+            mirror.mixed = None;
             let visible = mirror.lexed.paint_runs(
                 range.start.min(end)..end,
                 default_face_weight,
@@ -1566,7 +1820,178 @@ impl Highlighter {
     }
 }
 
+/// The stretches whose style bytes differ between `old` and `new`, as old and new ranges,
+/// ascending and apart. `edits` took the text `old` styles to the text `new` styles: the bytes
+/// an edit replaced count as changed, and the bytes between edits are compared where they moved.
+/// Equal 256-byte blocks are skipped whole; a stretch ends at its last differing byte.
+fn changed_styles(
+    old: &[u8],
+    new: &[u8],
+    edits: impl IntoIterator<Item = text::Edit<usize>>,
+) -> Vec<(Range<usize>, Range<usize>)> {
+    const BLOCK: usize = 256;
+    fn add(changed: &mut Vec<(Range<usize>, Range<usize>)>, old: Range<usize>, new: Range<usize>) {
+        match changed.last_mut() {
+            Some((last_old, last_new)) if last_old.end == old.start => {
+                last_old.end = old.end;
+                last_new.end = new.end;
+            }
+            _ if old.is_empty() && new.is_empty() => {}
+            _ => changed.push((old, new)),
+        }
+    }
+    // The bytes `old[from..to]` moved to `new[at..]` unedited; their style may still differ.
+    let compare = |changed: &mut Vec<_>, from: usize, to: usize, at: usize| {
+        let (a, b) = (&old[from..to], &new[at..at + to - from]);
+        let mut i = 0;
+        while i < a.len() {
+            let mut end = (i + BLOCK).min(a.len());
+            if a[i..end] == b[i..end] {
+                i = end;
+                continue;
+            }
+            let differs = |(x, y): (&u8, &u8)| x != y;
+            let start = i + a[i..end]
+                .iter()
+                .zip(&b[i..end])
+                .position(differs)
+                .expect("differ");
+            while end < a.len() {
+                let next = (end + BLOCK).min(a.len());
+                if a[end..next] == b[end..next] {
+                    break;
+                }
+                end = next;
+            }
+            let last = a[..end]
+                .iter()
+                .zip(&b[..end])
+                .rposition(differs)
+                .expect("differ");
+            add(
+                changed,
+                from + start..from + last + 1,
+                at + start..at + last + 1,
+            );
+            i = end;
+        }
+    };
+    let mut changed = Vec::new();
+    let (mut from, mut at) = (0, 0);
+    for edit in edits {
+        let (unedited, moved) = (edit.old.start - from, edit.new.start - at);
+        if unedited != moved || edit.old.end > old.len() || edit.new.end > new.len() {
+            return vec![(0..old.len(), 0..new.len())];
+        }
+        compare(&mut changed, from, edit.old.start, at);
+        add(&mut changed, edit.old.clone(), edit.new.clone());
+        (from, at) = (edit.old.end, edit.new.end);
+    }
+    if old.len() - from != new.len() - at {
+        return vec![(0..old.len(), 0..new.len())];
+    }
+    compare(&mut changed, from, old.len(), at);
+    changed
+}
+
 impl Lexed {
+    /// Brings `cache` to the current styles and `text` (STYLE-PAINT-3). Runs depend only on
+    /// the style bytes, so the runs over bytes whose style did not change are kept, moved with
+    /// the text, and only the changed stretches ([`changed_styles`]) are built again; two
+    /// distant edits rebuild two stretches, not the bytes between. The result equals a fresh
+    /// whole-document [`Lexed::paint_runs`]: pieces rejoin wherever that pass would merge them.
+    ///
+    /// Lexilla reports no restyled range, so every refresh still reads and compares the whole
+    /// document's style bytes.
+    fn update_mixed_runs(
+        &self,
+        cache: &mut MixedCache,
+        text: &BufferSnapshot,
+    ) -> Result<(), lexilla::Error> {
+        let styles = self.document.styles(0..self.document.len())?;
+        #[cfg(test)]
+        count_mixed(|work| work.styles_read += styles.len());
+        let changed = changed_styles(
+            &cache.styles,
+            &styles,
+            text.edits_since::<usize>(cache.text.version()),
+        );
+        cache.text = text.clone();
+        if changed.is_empty() {
+            cache.styles = styles;
+            return Ok(());
+        }
+        let runs = Arc::try_unwrap(std::mem::take(&mut cache.runs)).unwrap_or_else(|shared| {
+            #[cfg(test)]
+            count_mixed(|work| work.copied += shared.len());
+            (*shared).clone()
+        });
+        let mut out: Vec<Run> = Vec::with_capacity(runs.len());
+        let push = |out: &mut Vec<Run>, run: Run| match out.last_mut() {
+            Some(last)
+                if last.range.end == run.range.start && self.same_paint(last.style, run.style) =>
+            {
+                last.range.end = run.range.end;
+            }
+            _ => out.push(run),
+        };
+        // Moves the old runs' parts over `old` to `new_start`. A part cut from the start of its
+        // run starts its own group, which takes its first byte's style.
+        let keep = |out: &mut Vec<Run>,
+                    runs: &mut std::iter::Peekable<std::vec::IntoIter<Run>>,
+                    old: Range<usize>,
+                    new_start: usize| {
+            while let Some(run) = runs.peek() {
+                if run.range.end <= old.start {
+                    runs.next();
+                    continue;
+                }
+                let (start, end) = (run.range.start.max(old.start), run.range.end.min(old.end));
+                if start >= end {
+                    break;
+                }
+                let whole = run.range.end <= old.end;
+                let mut part = if whole {
+                    runs.next().expect("peeked")
+                } else {
+                    #[cfg(test)]
+                    count_mixed(|work| work.copied += 1);
+                    run.clone()
+                };
+                let shift = |at: usize| at - old.start + new_start;
+                if start != part.range.start {
+                    part.style = styles[shift(start)];
+                }
+                part.range = shift(start)..shift(end);
+                push(out, part);
+                if !whole {
+                    break;
+                }
+            }
+        };
+        let mut runs = runs.into_iter().peekable();
+        let (mut old_from, mut new_from) = (0, 0);
+        for (old, new) in changed {
+            keep(&mut out, &mut runs, old_from..old.start, new_from);
+            #[cfg(test)]
+            count_mixed(|work| work.rebuilt += new.len());
+            if !new.is_empty() {
+                for run in self.paint_runs(
+                    new.clone(),
+                    cache.default_face_weight,
+                    cache.default_face_italic,
+                )? {
+                    push(&mut out, run);
+                }
+            }
+            (old_from, new_from) = (old.end, new.end);
+        }
+        keep(&mut out, &mut runs, old_from..cache.styles.len(), new_from);
+        cache.styles = styles;
+        cache.runs = Arc::new(out);
+        Ok(())
+    }
+
     fn paint_runs(
         &self,
         range: Range<usize>,
@@ -2731,6 +3156,13 @@ pub(crate) mod tests {
             painted(&editor, cx).contains(&(13..19, 5)),
             "return is an instruction word"
         );
+        // The number paints as the space before it does, so the two share one merged run.
+        let number_at = text.find('0').expect("the number");
+        let number_key = painted(&editor, cx)
+            .into_iter()
+            .find(|(range, _)| range.contains(&number_at))
+            .map(|(_, style)| usize::from(style))
+            .expect("an inherited underline makes the run visible");
         let keyword_style = editor.update(cx, |editor, cx| {
             assert_eq!(editor.style(cx).text.font_style, FontStyle::Italic);
             let editor_style = editor.style(cx).clone();
@@ -2756,8 +3188,8 @@ pub(crate) mod tests {
             };
             assert_eq!(face.as_deref(), Some(expected));
             let number = editor
-                .text_highlights(HighlightKey::ConsoleAnsiHighlight(4), cx)
-                .expect("an inherited underline makes the run visible")
+                .text_highlights(HighlightKey::ConsoleAnsiHighlight(number_key), cx)
+                .expect("the number's run is painted")
                 .0;
             assert_eq!(number.color, None);
             assert!(number.underline.is_some());
@@ -3183,6 +3615,45 @@ pub(crate) mod tests {
         assert_eq!(runs, whole(LangType::Cpp, &text, start..end));
     }
 
+    /// Ticket 05: a display row shows the buffer rows of the text between its fold placeholders,
+    /// a middle row left visible by two folds included, and not a last row a fold hides through
+    /// the end of the document.
+    #[gpui::test]
+    async fn shown_rows_are_the_rows_between_fold_placeholders(cx: &mut TestAppContext) {
+        let text = (0..11)
+            .map(|row| format!("row{row} text here"))
+            .collect::<Vec<_>>();
+        let text = text.join("\n");
+        let (_folder, path) = file("rows.txt", &text);
+        let (window, _workspace, editor) = window_with(path, cx).await;
+        let last = text::Point::new(10, "row10 text here".len() as u32);
+        let shown = window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.fold_ranges(
+                        vec![
+                            text::Point::new(0, 2)..text::Point::new(3, 2),
+                            text::Point::new(3, 5)..text::Point::new(6, 2),
+                            text::Point::new(8, 4)..last,
+                        ],
+                        false,
+                        window,
+                        cx,
+                    );
+                    let display = editor.display_snapshot(cx);
+                    assert_eq!(display.max_point().row().0, 2, "three display rows");
+                    (shown_rows(&display, 0, 0), shown_rows(&display, 2, 0))
+                })
+            })
+            .expect("window");
+        assert_eq!(
+            shown.0,
+            vec![0..=0, 3..=3, 6..=6],
+            "row 3 shows between two folds"
+        );
+        assert_eq!(shown.1, vec![8..=8], "row 10 is hidden through the end");
+    }
+
     /// STYLE-PAINT-3 with folds: folding rows below the top brings later rows into view without a
     /// scroll, and they are painted.
     #[gpui::test]
@@ -3302,5 +3773,423 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert_ne!(style_of_b(cx), opening, "past the string's end");
+    }
+
+    /// Adjacent style runs with identical paint attributes merge into one `Run` before becoming
+    /// `Run` objects.
+    #[test]
+    fn adjacent_same_paint_styles_merge_before_runs() {
+        let mut defaults = Defaults::shipped();
+        {
+            let cpp = defaults
+                .light
+                .lexers
+                .iter_mut()
+                .find(|lexer| lexer.name == "cpp")
+                .expect("C++ lexer");
+            for name in ["NUMBER", "OPERATOR"] {
+                let style = cpp
+                    .styles
+                    .iter_mut()
+                    .find(|style| style.name == name)
+                    .expect(name);
+                style.fg = npp_core::formats::stylers::Colour::from_attribute("112233");
+                style.bg = npp_core::formats::stylers::Colour::NOT_SET;
+                style.colour_style = npp_core::formats::stylers::COLORSTYLE_ALL;
+                style.font_style = 0;
+                style.font_name = None;
+                style.font_size = npp_core::formats::stylers::STYLE_NOT_USED;
+            }
+        }
+        let mut lexed = Lexed::new(
+            LangType::Cpp,
+            b"1+2+3+",
+            &defaults.langs,
+            &defaults.light,
+            None,
+            Params::default(),
+        )
+        .expect("lexer");
+        lexed.style_bounded(6).expect("styled");
+        let runs = lexed
+            .paint_runs(0..6, FontWeight::NORMAL, false)
+            .expect("paint_runs");
+        assert_eq!(
+            runs.len(),
+            1,
+            "NUMBER and OPERATOR with identical paint merge into 1 run: {:?}",
+            runs.iter().map(|r| (&r.range, r.style)).collect::<Vec<_>>()
+        );
+        assert_eq!(runs[0].range, 0..6);
+    }
+
+    /// STYLE-PAINT-3: after an edit the mixed-font refresh rebuilds only the bytes whose style
+    /// changed, two distant edits rebuilding two stretches and not the rows between, copies no
+    /// run, and its runs equal a fresh whole-document pass. The whole document's style bytes
+    /// are still read and compared on each refresh: Lexilla reports no restyled range.
+    #[gpui::test]
+    async fn mixed_font_edit_rebuilds_only_edited_rows(cx: &mut TestAppContext) {
+        let line = "int x = 123;\n";
+        let (_folder, path) = file("mixed.cpp", &line.repeat(500));
+        let (_window, _workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let mut defaults = Defaults::shipped();
+        {
+            let word = defaults
+                .light
+                .lexers
+                .iter_mut()
+                .find(|lexer| lexer.name == "cpp")
+                .expect("C++")
+                .styles
+                .iter_mut()
+                .find(|style| style.name == "INSTRUCTION WORD")
+                .expect("keyword");
+            word.font_size = 20;
+        }
+        cx.update(|cx| set_styles(defaults, cx));
+        cx.run_until_parked();
+
+        // The cached runs, and a fresh whole-document pass over the same styles.
+        let compare = |cx: &mut TestAppContext| {
+            let id = buffer.entity_id();
+            cx.update(|cx| {
+                let highlighter = cx.global::<Highlighter>();
+                let mirror = highlighter.mirrors.get(&id).expect("mirror");
+                let cache = mirror.mixed.as_ref().expect("mixed-font cache");
+                let len = mirror.lexed.text().len();
+                assert_eq!(
+                    cache.styles,
+                    mirror.lexed.document.styles(0..len).expect("styles"),
+                    "the cache is current"
+                );
+                let fresh = mirror
+                    .lexed
+                    .paint_runs(0..len, cache.default_face_weight, cache.default_face_italic)
+                    .expect("runs");
+                let key = |runs: &[Run]| {
+                    runs.iter()
+                        .map(|run| {
+                            (
+                                run.range.clone(),
+                                run.style,
+                                run.highlight,
+                                run.bold,
+                                run.face.clone(),
+                                run.size_delta,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    key(cache.runs.as_slice()),
+                    key(&fresh),
+                    "identical to a whole pass"
+                );
+            });
+        };
+        compare(cx);
+        let row = |n: usize| line.len() * n;
+        // A same-length edit that restyles a number as an identifier; a comment opener that
+        // restyles every row after it; its removal; and two same-length edits 480 rows apart.
+        for (edits, most) in [
+            (vec![(row(250) + 8..row(250) + 11, "abc")], line.len()),
+            (vec![(row(300)..row(300), "/*")], line.len() * 200 + 2),
+            (vec![(row(300)..row(300) + 2, "")], line.len() * 200 + 2),
+            (
+                vec![
+                    (row(10) + 8..row(10) + 11, "abc"),
+                    (row(490) + 8..row(490) + 11, "abc"),
+                ],
+                line.len() * 2,
+            ),
+        ] {
+            MIXED_WORK.with(|work| work.set(MixedWork::default()));
+            buffer.update(cx, |buffer, cx| buffer.edit(edits.clone(), None, cx));
+            cx.run_until_parked();
+            let work = MIXED_WORK.with(|work| work.get());
+            let len = buffer.read_with(cx, |buffer, _| buffer.len());
+            assert!(
+                work.rebuilt > 0 && work.rebuilt <= most,
+                "only the restyled bytes are rebuilt, {edits:?}: {work:?}"
+            );
+            if edits[0].1 == "/*" {
+                assert!(work.rebuilt > line.len() * 100, "{work:?}");
+            }
+            assert_eq!(work.copied, 0, "no run is copied: {work:?}");
+            assert!(
+                work.styles_read >= len,
+                "each refresh reads every style byte: {work:?}"
+            );
+            let runs = cx.update(|cx| {
+                let mirror = cx.global::<Highlighter>().mirrors.get(&buffer.entity_id());
+                mirror
+                    .and_then(|mirror| mirror.mixed.as_ref())
+                    .map(|cache| cache.runs.len())
+            });
+            assert_eq!(
+                Some(work.anchored),
+                runs,
+                "publication anchors every run again (Zed takes the whole set): {work:?}"
+            );
+            compare(cx);
+        }
+    }
+
+    /// Ticket 05, nothing on screen changes: with the viewport at the top, the middle and the
+    /// end of a 2,000-line C++ document, the rows on screen paint what whole-document passes
+    /// paint there. Each byte has the lexer paint of its own style (STYLE-PAINT-2); every link,
+    /// smart-highlight and Mark All occurrence of those rows is painted; the edge starts at
+    /// `edge_start` (EDIT-EDGE-1); and the edited rows carry their change-history colour.
+    #[gpui::test]
+    async fn rows_on_screen_paint_what_whole_document_passes_paint(cx: &mut TestAppContext) {
+        use editor::ToPoint as _;
+
+        let mut text = String::new();
+        for i in 0..2_000 {
+            text.push_str(&match i % 4 {
+                0 => format!("int val_{i} = {i}; // token https://example.com/{i} x\n"),
+                1 => format!("    return \"token {i}\" + 0x{i:x};\n"),
+                2 => format!("/* token */ for (int j = 0; j < {i}; j++) {{}}\n"),
+                _ => "\tshort\n".to_owned(),
+            });
+        }
+        let (_folder, path) = file("mixed.cpp", &text);
+        let (window, _workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("ScintillaPrimaryView", Some("edgeMultiColumnPos"), "12"));
+            assert!(preferences.change("ScintillaPrimaryView", Some("isEdgeBgMode"), "yes"));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+        let insert_at = |row: u32, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let at = text::Point::new(row, 0);
+                        editor.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([at..at])
+                        });
+                        editor.insert(" ", window, cx);
+                    })
+                })
+                .expect("window");
+            cx.run_until_parked();
+        };
+        // Two saved rows and one modified row.
+        insert_at(5, cx);
+        insert_at(1005, cx);
+        buffer.update(cx, |buffer, cx| {
+            let version = buffer.version();
+            buffer.did_save(version, None, cx);
+        });
+        insert_at(1990, cx);
+        // `token` on the first row, selected for smart highlighting and marked in style 1.
+        let column = text.find("token").expect("token") as u32;
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let (start, end) =
+                        (text::Point::new(0, column), text::Point::new(0, column + 5));
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([start..end])
+                    });
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        crate::find::tests::send(
+            window,
+            crate::find::tests::command("IDM_SEARCH_MARKALLEXT1"),
+            cx,
+        );
+
+        let now = buffer.read_with(cx, |buffer, _| buffer.text());
+        let lines: Vec<&str> = now.split('\n').collect();
+        let line_starts: Vec<usize> = lines
+            .iter()
+            .scan(0, |at, line| {
+                let start = *at;
+                *at += line.len() + 1;
+                Some(start)
+            })
+            .collect();
+        let defaults = Defaults::shipped();
+        let mut fresh = Lexed::new(
+            LangType::Cpp,
+            now.as_bytes(),
+            &defaults.langs,
+            &defaults.light,
+            None,
+            Params::default(),
+        )
+        .expect("a lexer");
+        fresh.document.style_to(now.len()).expect("styled");
+        let paint = |style: u8| {
+            let view = fresh.view.style(style);
+            (fresh.view.highlight(style), view.font.clone(), view.size)
+        };
+        let plain = paint(STYLE_DEFAULT);
+        let keeps = |style: u8| plain.0.underline || paint(style) != plain;
+        let point = |p: text::Point| (p.row, p.column);
+        type Spans = Vec<Range<(u32, u32)>>;
+        let on = |rows: &std::ops::RangeInclusive<u32>, spans: Spans| -> Spans {
+            spans
+                .into_iter()
+                .filter(|span| rows.contains(&span.start.0))
+                .collect()
+        };
+        let occurrences = |rows: &std::ops::RangeInclusive<u32>, needle: &str| -> Spans {
+            rows.clone()
+                .flat_map(|row| {
+                    lines[row as usize]
+                        .match_indices(needle)
+                        .map(move |(at, found)| (row, at as u32)..(row, (at + found.len()) as u32))
+                })
+                .collect()
+        };
+
+        for top in [0., 1000., 1985.] {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_scroll_position(gpui::point(0., top), window, cx);
+                    })
+                })
+                .expect("window");
+            cx.run_until_parked();
+            let (rows, tab, backgrounds, links, margin) = window
+                .update(cx, |_, window, cx| {
+                    let tab = buffer.read(cx).snapshot().settings_at(0, cx).tab_size.get();
+                    let colours = [
+                        crate::smart_highlight::colour(cx),
+                        crate::marks::colour(1),
+                        crate::edge::colour(cx),
+                    ];
+                    // "Change History modified" and "saved" (stylers.model.xml:1994-1997).
+                    let margin_colours: [gpui::Hsla; 2] =
+                        [gpui::rgb(0xFF8000).into(), gpui::rgb(0x00A000).into()];
+                    editor.update(cx, |editor, cx| {
+                        let display = editor.display_snapshot(cx);
+                        let scroll = editor.scroll_position(cx).y.max(0.);
+                        let shown = editor.visible_line_count().expect("laid out");
+                        let last = display.max_point().row().0;
+                        let row_of = |row: f64| {
+                            DisplayPoint::new(DisplayRow((row as u32).min(last)), 0)
+                                .to_point(&display)
+                                .row
+                        };
+                        // The rows wholly or partly on screen.
+                        let rows = row_of(scroll.floor())..=row_of((scroll + shown).ceil() - 1.);
+                        let mut backgrounds: [Spans; 3] = Default::default();
+                        for (range, colour) in editor.all_text_background_highlights(window, cx) {
+                            if let Some(i) = colours.iter().position(|c| *c == colour) {
+                                backgrounds[i].push(
+                                    point(range.start.to_point(&display))
+                                        ..point(range.end.to_point(&display)),
+                                );
+                            }
+                        }
+                        let snapshot = editor.buffer().read(cx).snapshot(cx);
+                        let links: Spans = editor
+                            .text_highlights(crate::links::URL_KEY, cx)
+                            .map(|(_, ranges)| {
+                                ranges
+                                    .iter()
+                                    .map(|range| {
+                                        point(range.start.to_point(&snapshot))
+                                            ..point(range.end.to_point(&snapshot))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let everything = snapshot.anchor_before(MultiBufferOffset(0))
+                            ..snapshot.anchor_after(snapshot.len());
+                        let mut margin: Vec<(u32, usize)> = Vec::new();
+                        for (range, colour) in
+                            editor.gutter_highlights_in_range(everything, &display, cx)
+                        {
+                            if let Some(i) = margin_colours.iter().position(|c| *c == colour) {
+                                let (start, end) = (
+                                    range.start.to_point(&display).row,
+                                    range.end.to_point(&display).row,
+                                );
+                                margin.extend((start..=end).map(|row| (row, i)));
+                            }
+                        }
+                        (rows, tab, backgrounds, links, margin)
+                    })
+                })
+                .expect("window");
+            assert!(
+                rows.end() - rows.start() > 10,
+                "a screenful of rows at {top}"
+            );
+            let [smart, marked, edge] = backgrounds;
+
+            // The lexer's paint of each byte on screen.
+            let start = line_starts[*rows.start() as usize];
+            let end = line_starts[*rows.end() as usize] + lines[*rows.end() as usize].len();
+            let runs = painted(&editor, cx);
+            let styles = fresh.document.styles(start..end).expect("styles");
+            for (at, &style) in (start..end).zip(&styles) {
+                let shown = runs
+                    .iter()
+                    .find(|(range, _)| range.contains(&at))
+                    .map(|&(_, key)| paint(key));
+                let expected = keeps(style).then(|| paint(style));
+                assert_eq!(shown, expected, "byte {at} at {top}");
+            }
+            // Links, as Notepad++ finds them on whole visible lines.
+            let expected_links: Spans = rows
+                .clone()
+                .flat_map(|row| {
+                    npp_core::url::find(
+                        lines[row as usize],
+                        npp_core::formats::config::DEFAULT_URI_SCHEMES,
+                    )
+                    .into_iter()
+                    .map(move |range| (row, range.start as u32)..(row, range.end as u32))
+                })
+                .collect();
+            assert!(!expected_links.is_empty());
+            assert_eq!(on(&rows, links), expected_links, "links at {top}");
+            // Every occurrence of the smart-highlighted and the marked word.
+            let tokens = occurrences(&rows, "token");
+            assert_eq!(on(&rows, smart), tokens, "smart highlighting at {top}");
+            assert_eq!(on(&rows, marked), tokens, "style 1 at {top}");
+            // The edge, from its column to each line's end.
+            let expected_edge: Spans = rows
+                .clone()
+                .filter_map(|row| {
+                    let line = lines[row as usize];
+                    let at = npp_core::view_style::edge_start(line, 12, tab as usize)?;
+                    Some((row, at as u32)..(row, line.len() as u32))
+                })
+                .collect();
+            assert!(
+                expected_edge.len() < rows.clone().count(),
+                "short lines have no edge"
+            );
+            assert_eq!(on(&rows, edge), expected_edge, "edge at {top}");
+            // Change history: 0 modified, 1 saved.
+            let mut margin: Vec<(u32, usize)> = margin
+                .into_iter()
+                .filter(|(row, _)| rows.contains(row))
+                .collect();
+            margin.sort_unstable();
+            margin.dedup();
+            let expected_margin: Vec<(u32, usize)> = [(5, 1), (1005, 1), (1990, 0)]
+                .into_iter()
+                .filter(|(row, _)| rows.contains(row))
+                .collect();
+            assert!(
+                !expected_margin.is_empty(),
+                "an edited row on screen at {top}"
+            );
+            assert_eq!(margin, expected_margin, "change history at {top}");
+        }
     }
 }

@@ -18,7 +18,7 @@ M3 ships in three rounds, each usable end to end:
 ## Architecture (ADR 0008)
 
 The search functions themselves are an extract of `FindReplaceDlg.cpp` in
-`archive/swift/Sources/NppCore/search/`, driving the editor view through an Objective-C messaging protocol
+`archive/swift/Sources/NppCore/search/` (removed in 0.6.0; see tag `v0.5.0`), driving the editor view through an Objective-C messaging protocol
 ([ADR 0008](../adr/0008-search-extract.md)). Swift owns the dialog and the steps of each command
 handler that this chapter lists. The extract owns everything from `processFindNext`,
 `processReplace`, `processAll` and `processRange` downward. A rule cited to a line inside those
@@ -703,7 +703,14 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   Find All starts. The walk matches them by device and inode and searches the first usable
   snapshot on the worker. If the same file appears under several paths, each path gets its
   own result block from the same search. With no usable snapshot, the worker reads the file
-  from disk. Regex searches use the open buffer's existing
+  from disk, once per device and inode for the whole search, every path of it sharing that
+  read's result. The result is kept under the device and inode of the file the read opened, never
+  those of the listing's earlier look, so a name swapped in between cannot file one file's hits
+  under another. A file without a hit is dropped as soon as it is searched, as the panel shows
+  none (`finder_block`), and a file with hits keeps only the lines its hits name, never the whole
+  view (`HitLines::extract`). So what a search holds grows with its hits, not with the files or the
+  names a folder lists (security audit run 2, `every-view-retained-without-aggregate-bound`;
+  `find_in_files::tests::the_walk_keeps_no_file_without_a_hit_and_reads_each_file_once`). Regex searches use the open buffer's existing
   search engine to retain Scintilla's empty-match continuation
   (`scintilla/src/Document.cxx:2358–2367`, `boostregex/BoostRegExSearch.cxx:319–326`).
 - Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2170`), after "Are you sure?"
@@ -956,7 +963,12 @@ Tessera: `npp_core::change_history` ports the line search. The markers come from
 edits (`edits_since`) since its origin, the text when an editor first showed it or when Clear
 Change History last ran. Every line an edit touches is changed, and a deletion marks the line it
 left. A changed line is modified while an edit since the last save touches it, and saved
-otherwise. The margin is Zed's gutter highlights in the two colours, drawn at 1 and 3. Clear
+otherwise. The margin is Zed's gutter highlights in the two colours, drawn at 1 and 3, for the
+rows on screen only, as Scintilla draws margins (`scintilla/src/MarginView.cxx:280-308`), again
+after each scroll, edit and resize. The document's changed rows are kept per text, origin and
+save, so a scroll or a resize walks no edit; an edit, a save or Clear walks them once (Zed's edit
+iterators start from the first edit whatever range they are given). A document in large-file
+mode draws no margin (audit 0.6.0 ticket 05). Clear
 forgets every undo and redo transaction of the document (the same way Encoding › Convert to
 empties undo), as `SCI_EMPTYUNDOBUFFER` does, and keeps the text and the caret. Deviations: an edit
 undone back to the origin's text leaves no marker, where Scintilla keeps "reverted to origin" and

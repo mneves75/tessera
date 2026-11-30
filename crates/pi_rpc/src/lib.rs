@@ -895,6 +895,9 @@ fn cancel(request: &Value, stdin: &SharedStdin, child: &Mutex<Child>) -> Vec<Eve
 }
 
 #[cfg(test)]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     /// Codex review 4: pi's stderr is read a bounded line at a time. A line with no end keeps
     /// at most [`super::STDERR_LINE_MAX`] bytes, the rest is read and dropped, and the lines after

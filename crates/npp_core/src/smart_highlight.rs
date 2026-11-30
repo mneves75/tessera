@@ -87,23 +87,33 @@ pub fn word(view: &str, selection: Range<usize>, caret: usize, whole_word: bool)
     Some(&view[selection])
 }
 
-/// `highlightViewWithWord` (`SmartHighlighter.cpp:29-97`): every match of `word` in the view,
-/// searched as Normal with `whole_word` and `match_case` (`processRange(ProcessHighLightAll)`).
-/// Notepad++ searches only the lines on screen and again on each scroll; Tessera searches the
-/// whole document once, which paints the same matches wherever the view is.
+/// Notepad++'s maximum visible lines scanned by smart highlight (`SmartHighlighter.cpp:21`).
+pub const MAX_VISIBLE_LINES: u32 = 400;
+
+/// `highlightViewWithWord` (`SmartHighlighter.cpp:21, 29-97`): matches of `word` within `range`
+/// of the view, searched as Normal with `whole_word` and `match_case`
+/// (`processRange(ProcessHighLightAll)`).
 pub fn occurrences(
     searcher: &mut Searcher,
     word: &str,
     whole_word: bool,
     match_case: bool,
+    range: Range<usize>,
 ) -> Result<Vec<Range<usize>>, Error> {
+    let len = searcher.len();
+    let start = range.start.min(len);
+    let end = range.end.min(len).max(start);
+    if start >= end {
+        return Ok(Vec::new());
+    }
     let options = Options {
         mode: Mode::Normal,
         match_case,
         whole_word,
+        in_selection: true,
         ..Options::default()
     };
-    searcher.find_all(word, &options, 0..0)
+    searcher.find_all(word, &options, start..end)
 }
 
 #[cfg(test)]

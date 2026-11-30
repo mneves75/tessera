@@ -6,9 +6,7 @@ use crate::{
 use collections::{FxHashMap, HashMap, HashSet};
 use ec4rs::{
     Properties as EditorconfigProperties,
-    property::{
-        EndOfLine, FinalNewline, IndentSize, IndentStyle, MaxLineLen, TabWidth, TrimTrailingWs,
-    },
+    property::{IndentSize, IndentStyle, TabWidth},
 };
 use globset::{Glob, GlobMatcher, GlobSet, GlobSetBuilder};
 use gpui::{App, Modifiers, SharedString};
@@ -773,57 +771,24 @@ fn merge_with_modeline(settings: &mut LanguageSettings, modeline: &ModelineSetti
         .merge_from_option(modeline.ensure_final_newline.as_ref());
 }
 
+// Tessera (audit 0.6.0, ticket 04): Notepad++ reads no `.editorconfig`, so nothing from one
+// touches the bytes a save writes (final newline, trailing whitespace, line endings) or the edge
+// column. Only the indentation Tessera's opt-in `honorEditorConfigIndent` feeds in stays, with the
+// width clamped to Tessera's 1..=256 tab-width range.
 fn merge_with_editorconfig(settings: &mut LanguageSettings, cfg: &EditorconfigProperties) {
-    let preferred_line_length = cfg.get::<MaxLineLen>().ok().and_then(|v| match v {
-        MaxLineLen::Value(u) => Some(u as u32),
-        MaxLineLen::Off => None,
-    });
+    let width = |u: usize| NonZeroU32::new(u.min(256) as u32);
     let tab_size = cfg.get::<IndentSize>().ok().and_then(|v| match v {
-        IndentSize::Value(u) => NonZeroU32::new(u as u32),
+        IndentSize::Value(u) => width(u),
         IndentSize::UseTabWidth => cfg.get::<TabWidth>().ok().and_then(|w| match w {
-            TabWidth::Value(u) => NonZeroU32::new(u as u32),
+            TabWidth::Value(u) => width(u),
         }),
     });
     let hard_tabs = cfg
         .get::<IndentStyle>()
         .map(|v| v.eq(&IndentStyle::Tabs))
         .ok();
-    let ensure_final_newline_on_save = cfg
-        .get::<FinalNewline>()
-        .map(|v| match v {
-            FinalNewline::Value(b) => b,
-        })
-        .ok();
-    let remove_trailing_whitespace_on_save = cfg
-        .get::<TrimTrailingWs>()
-        .map(|v| match v {
-            TrimTrailingWs::Value(b) => b,
-        })
-        .ok();
-    let line_ending = cfg.get::<EndOfLine>().ok().and_then(|v| match v {
-        EndOfLine::Lf => Some(LineEndingSetting::EnforceLf),
-        EndOfLine::CrLf => Some(LineEndingSetting::EnforceCrlf),
-        EndOfLine::Cr => None,
-    });
-
-    settings
-        .preferred_line_length
-        .merge_from_option(preferred_line_length.as_ref());
     settings.tab_size.merge_from_option(tab_size.as_ref());
     settings.hard_tabs.merge_from_option(hard_tabs.as_ref());
-    // Avoid re-enabling destructive whitespace trimming when Zed settings have
-    // disabled it, e.g. for Markdown hard breaks.
-    if !matches!(remove_trailing_whitespace_on_save, Some(true))
-        || settings.remove_trailing_whitespace_on_save
-    {
-        settings
-            .remove_trailing_whitespace_on_save
-            .merge_from_option(remove_trailing_whitespace_on_save.as_ref());
-    }
-    settings
-        .ensure_final_newline_on_save
-        .merge_from_option(ensure_final_newline_on_save.as_ref());
-    settings.line_ending.merge_from_option(line_ending.as_ref());
 }
 
 impl settings::Settings for AllLanguageSettings {

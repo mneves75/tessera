@@ -356,7 +356,7 @@ fn yes_no(tree: &Tree, node: usize, name: &str) -> bool {
 pub const DETECT_BLOCK_BYTES: usize = 128 * 1024 + 4;
 
 /// `PathFindFileName`: the text after the last `/` or `\` (Wine semantics, both separators, as
-/// the archived extract `archive/swift/Sources/NppCore/editview/BufferLanguage.cpp:18-32`).
+/// the archived extract `tools/gen_lexer_goldens/oracle/editview/BufferLanguage.cpp:18-32`).
 pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }

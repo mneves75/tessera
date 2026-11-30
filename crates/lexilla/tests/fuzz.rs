@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::{
@@ -103,6 +104,38 @@ fn nsis_classifies_a_word_at_the_end_of_a_long_document() {
     let mut doc = Document::new("nsis", &text).expect("lexer");
     doc.set_property("fold", "1").expect("property");
     doc.colourise(0..doc.len()).expect("lex");
+}
+
+/// LexFortran's free-format folder skips a `forall` or `where` continuation with GetContinuedPos,
+/// whose scans read through SafeGetCharAt and its out-of-document `' '` (LexFortran.cxx:52-63):
+/// with nothing after the `&` line the blank scan ran to 2^64, and with no line end the line-end
+/// scan never ended. Each scan now stops at the end of the document (portability ledger). The
+/// last two texts are controls that always finished.
+#[test]
+fn fortran_continuations_at_the_end_fold() {
+    let texts: [(&str, &[u8]); 5] = [
+        ("fortran", b"forall (i) &\n"),
+        ("fortran", b"forall (i) &!x"),
+        ("fortran", b"where (a) &\n"),
+        ("fortran", b"forall (i) &\n x = 1\n"),
+        ("f77", b"forall (i) &\n"),
+    ];
+    let unfinished: Vec<String> = texts
+        .into_iter()
+        .filter(|&(lexer, text)| {
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut doc = Document::new(lexer, text).expect("lexer");
+                doc.set_keywords(0, "forall where").expect("keywords");
+                doc.set_property("fold", "1").expect("property");
+                doc.colourise(0..doc.len()).expect("lex");
+                let _ = sender.send(());
+            });
+            receiver.recv_timeout(Duration::from_secs(5)).is_err()
+        })
+        .map(|(lexer, text)| format!("{lexer} {:?}", String::from_utf8_lossy(text)))
+        .collect();
+    assert!(unfinished.is_empty(), "not finished in 5 s: {unfinished:?}");
 }
 
 /// Folders read and write the line after the last one; the document answers those calls as

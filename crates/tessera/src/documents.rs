@@ -5155,6 +5155,30 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"\r\nab\nc\r\n");
     }
 
+    /// R1 (`docs/formal/FINDINGS-save.md`, variant a): Zed starts the reload of Tessera's own
+    /// save in a task (`project.rs`, `ReloadNeeded`), and `reload()` takes the version it guards
+    /// only when that task runs. A key typed in between is kept: the buffer is dirty by then, so
+    /// the reload is left to VIEW-EXT-1.
+    #[gpui::test]
+    async fn a_key_typed_before_the_watcher_reload_starts_is_kept(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let (_folder, path) = copy("a.txt", b"one\n");
+        let buffer = open(&project, &path, cx).await;
+        edit(&buffer, 0, "x", cx);
+        save(&project, &buffer, cx).await;
+        let _reloads = watcher_reload(&buffer, cx);
+        edit(&buffer, 0, "k", cx);
+        run_until(cx, |cx| {
+            !buffer.read_with(cx, |buffer, _| buffer.is_reloading())
+        });
+        cx.run_until_parked();
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "kxone\n", "the key survives");
+            assert!(buffer.has_unsaved_edits());
+        });
+        assert_eq!(std::fs::read(&path).expect("read"), b"xone\n");
+    }
+
     /// A write through `Fs` is no document's save (ADR 0018): at a path no document has open it is
     /// written as it is, through the bound writer; at an open document's path it is refused and
     /// the file kept, never written raw over the document's format.
@@ -5600,6 +5624,97 @@ mod tests {
         edit(&buffer, 0, "X", cx);
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&path).expect("read"), b"Xa\nb\n");
+    }
+
+    /// v2-16 Control & Case A: neither a normal file without trailing newline nor a modeline
+    /// (`-*- require-final-newline: t -*-` or `# vim: set eol:`) adds a trailing newline on save.
+    #[gpui::test]
+    async fn modeline_does_not_add_final_newline_on_save(cx: &mut TestAppContext) {
+        let cases: &[(&str, &[u8], &[u8])] = &[
+            ("control.txt", b"abc", b"Xabc"),
+            (
+                "emacs.txt",
+                b"-*- require-final-newline: t -*-\nabc",
+                b"X-*- require-final-newline: t -*-\nabc",
+            ),
+            ("vim.txt", b"# vim: set eol:\nabc", b"X# vim: set eol:\nabc"),
+        ];
+        for (name, initial, expected) in cases {
+            let (_folder, path) = copy(name, initial);
+            let (window, _workspace, buffer) = window_with(path.clone(), cx).await;
+            edit(&buffer, 0, "X", cx);
+            cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+            run_until(cx, |cx| !buffer.read_with(cx, |b, _| b.is_dirty()));
+            assert_eq!(
+                std::fs::read(&path).expect("read"),
+                *expected,
+                "{name}: saved bytes changed beyond edit"
+            );
+        }
+    }
+
+    /// v2-16 Case B: an `.editorconfig` in a visible worktree changes no saved byte (no final
+    /// newline, no trimming); only its indentation applies, as `honorEditorConfigIndent` needs,
+    /// with the width clamped to 256 (audit 0.6.0 ticket 04).
+    #[gpui::test]
+    async fn editorconfig_does_not_add_final_newline_on_save(cx: &mut TestAppContext) {
+        let (_app_state, window, project) = window(cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::write(
+            root.join(".editorconfig"),
+            b"[*]\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\
+              indent_size = 100000\n",
+        )
+        .expect("write .editorconfig");
+        let file = root.join("a.txt");
+        std::fs::write(&file, b"abc  ").expect("write a.txt");
+
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(&root, true, cx)
+            })
+            .await
+            .expect("worktree");
+        cx.run_until_parked();
+
+        let open = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_paths(
+                        vec![file.clone()],
+                        workspace::OpenOptions {
+                            visible: Some(workspace::OpenVisible::None),
+                            ..Default::default()
+                        },
+                        None,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        open.await;
+        let mut editor = None;
+        run_until(cx, |cx| {
+            editor =
+                workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
+            editor.is_some()
+        });
+        let buffer = editor
+            .expect("editor")
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+            .expect("singleton buffer");
+
+        edit(&buffer, 0, "X", cx);
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        run_until(cx, |cx| !buffer.read_with(cx, |b, _| b.is_dirty()));
+        assert_eq!(std::fs::read(&file).expect("read"), b"Xabc  ");
+        let tab_size = buffer.read_with(cx, |b, cx| b.snapshot().settings_at(0, cx).tab_size.get());
+        assert_eq!(tab_size, 256, ".editorconfig indentation applies, clamped");
     }
 
     /// ENC-EX-7: bytes Rust text cannot hold, or a decode that would not write them back, open
@@ -6134,7 +6249,7 @@ mod tests {
         );
         sibling.read_with(cx, |buffer, _| assert!(buffer.is_dirty()));
         // `WideCharToMultiByte` with flags 0 writes U+0101 and U+0100 as a and A
-        // (`archive/swift/tools/codepages/sources/WindowsBestFit/bestfit1252.txt:496-497`).
+        // (`tools/codepages/sources/WindowsBestFit/bestfit1252.txt:496-497`).
         let expected: &[u8] = b"aAcaf\xE9\n";
         assert_eq!(std::fs::read(&path).expect("read"), expected);
 

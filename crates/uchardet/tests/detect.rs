@@ -3,7 +3,7 @@
 use uchardet::detect;
 
 /// The inputs whose charset name the archived build asserted
-/// (`archive/swift/Tests/EditorKitTests/EncodingTests.swift`).
+/// (tag v0.5.0's `archive/swift/Tests/EditorKitTests/EncodingTests.swift`).
 #[test]
 fn uchardet_matches_archive_corpus() {
     // shiftJISIsDetectedAsCodePage932AndConvertedToUTF8: Japanese text produced by

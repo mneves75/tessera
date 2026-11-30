@@ -10,6 +10,9 @@ use pi_rpc::{Agent, Client, Config, Error, Event, child_env};
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(10);
+/// The stand-in that writes a 64 MiB record needs 21 s of wall time at a load of 150 on 18 cores
+/// (2.7 s of CPU); the wait ends at `Exited`, so only a failure costs the extra time.
+const RECORD_WAIT: Duration = Duration::from_secs(120);
 
 struct Rig {
     dir: tempfile::TempDir,
@@ -66,7 +69,15 @@ impl Rig {
 
 /// Collects events until `stop` matches one (included) or the wait runs out.
 fn collect_until(rx: &Receiver<Event>, stop: impl Fn(&Event) -> bool) -> Vec<Event> {
-    let deadline = Instant::now() + WAIT;
+    collect_within(rx, WAIT, stop)
+}
+
+fn collect_within(
+    rx: &Receiver<Event>,
+    wait: Duration,
+    stop: impl Fn(&Event) -> bool,
+) -> Vec<Event> {
+    let deadline = Instant::now() + wait;
     let mut events = Vec::new();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(left) {
@@ -432,7 +443,7 @@ sleep 30"#,
         pi_rpc::MAX_RECORD + 1
     ));
     let (client, rx) = rig.spawn(program, Vec::new());
-    let events = collect_until(&rx, is_exited);
+    let events = collect_within(&rx, RECORD_WAIT, is_exited);
     let shown: Vec<_> = events
         .iter()
         .map(|event| match event {

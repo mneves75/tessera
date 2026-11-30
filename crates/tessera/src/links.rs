@@ -5,21 +5,47 @@
 //! and Open URL take no link; only a plain double click opens one, and only a web, file transfer
 //! or mail link opens without a question (CFG-DEV-8).
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use editor::display_map::{DisplayRow, HighlightKey};
 use editor::hover_links::{DoubleClickHook, NoUrlFinder};
 use editor::{DisplayPoint, Editor, EditorEvent, MultiBufferOffset};
-use gpui::{App, Context, HighlightStyle, PromptLevel, UnderlineStyle, Window, px};
+use gpui::{
+    App, Context, EntityId, Global, HighlightStyle, PromptLevel, UnderlineStyle, Window, px,
+};
 use npp_core::url::{self, UrlMode};
-use text::{Bias, Point};
+use text::{Bias, BufferSnapshot, Point};
 
 /// The underline's layer: above the 256 keys the lexer styles own (`highlight.rs` clears only
 /// those), numbered after `URL_INDIC` (8).
-const URL_KEY: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0x1_0008);
+pub(crate) const URL_KEY: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0x1_0008);
 
 /// The rows marked past the last one shown when the editor has not been laid out yet.
 const UNLAID_ROWS: f64 = 100.;
+
+/// The columns assumed when the editor has not been laid out yet.
+const UNLAID_COLS: f64 = 200.;
+
+/// Lines longer than this are scanned only around the viewport's visible columns.
+const LONG_LINE_BYTES: usize = 64 * 1024;
+
+/// Extra bytes scanned on each side of the viewport on a line longer than [`LONG_LINE_BYTES`].
+const LONG_LINE_PAD: usize = 2 * 1024;
+
+#[derive(Clone)]
+struct CachedMark {
+    buffer: EntityId,
+    snapshot: BufferSnapshot,
+    ranges: Vec<(std::ops::Range<usize>, usize)>,
+    underlined: bool,
+    clickable: bool,
+    schemes: String,
+}
+
+#[derive(Default)]
+struct Marked(HashMap<EntityId, CachedMark>);
+
+impl Global for Marked {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(NoUrlFinder);
@@ -37,6 +63,16 @@ pub fn init(cx: &mut App) {
                 EditorEvent::BufferEdited | EditorEvent::ScrollPositionChanged { .. }
             ) {
                 mark(editor, window, cx);
+            }
+        })
+        .detach();
+        crate::highlight::repaint_on_layout(window, cx, |editor, window, cx| {
+            editor.update(cx, |editor, cx| mark(editor, window, cx));
+        });
+        let editor_id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<Marked>() {
+                cx.global_mut::<Marked>().0.remove(&editor_id);
             }
         })
         .detach();
@@ -58,36 +94,212 @@ fn settings(cx: &App) -> (UrlMode, String) {
     (mode, schemes)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCAN_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SCANNED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `addHotSpot` (`Notepad_plus.cpp:3696-3778`): the links of the rows shown, from the start of
 /// the first to the end of the last (`getVisibleStartAndEndPosition`,
 /// `ScintillaEditView.cpp:2798-2810`), underlined unless the mode hides the mark.
+/// Cached per buffer version and visible scan range; the rows a fold hides are not scanned, and
+/// lines over 64 KiB scan only the viewport's columns plus 2 KiB each side.
 fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
-    editor.clear_highlights(URL_KEY, cx);
     let (mode, schemes) = settings(cx);
-    if !mode.underlined() || !clickable(editor, cx) {
+    let underlined = mode.underlined();
+    let clickable = clickable(editor, cx);
+    let editor_id = cx.entity_id();
+    if !underlined || !clickable {
+        let already_off = cx
+            .try_global::<Marked>()
+            .and_then(|marked| marked.0.get(&editor_id))
+            .is_some_and(|cached| !cached.underlined || !cached.clickable);
+        if already_off {
+            return;
+        }
+        editor.clear_highlights(URL_KEY, cx);
+        if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
+            let snapshot = buffer.read(cx).text_snapshot();
+            let id = buffer.entity_id();
+            cx.default_global::<Marked>().0.insert(
+                editor_id,
+                CachedMark {
+                    buffer: id,
+                    snapshot,
+                    ranges: Vec::new(),
+                    underlined,
+                    clickable,
+                    schemes,
+                },
+            );
+        }
         return;
     }
-    let top = editor.scroll_position(cx).y.max(0.);
+
+    let scroll = editor.scroll_position(cx);
+    let top = scroll.y.max(0.);
     let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
+    let cols = editor.visible_column_count().unwrap_or(UNLAID_COLS);
+    let left_col = scroll.x.max(0.).floor() as u32;
+    let right_col = (scroll.x.max(0.) + cols).ceil() as u32;
     let display = editor.display_snapshot(cx);
-    let last_row = display.max_point().row().0;
-    let row_of = |display_row: f64| {
-        let display_row = (display_row as u32).min(last_row);
-        DisplayPoint::new(DisplayRow(display_row), 0)
-            .to_point(&display)
-            .row
-    };
-    let (first, last) = (row_of(top.floor()), row_of((top + rows).ceil()));
+    let last_drow = display.max_point().row().0;
+    let first_drow = (top.floor() as u32).min(last_drow);
+    let last_vis_drow = ((top + rows).ceil() as u32).min(last_drow);
+    let shown = crate::highlight::shown_rows(&display, first_drow, last_vis_drow - first_drow);
     let buffer = display.buffer_snapshot();
-    let start = buffer.point_to_offset(Point::new(first, 0));
-    let end = buffer.point_to_offset(buffer.clip_point(Point::new(last, u32::MAX), Bias::Left));
-    let text: String = buffer.text_for_range(start..end).collect();
-    let ranges: Vec<_> = url::find(&text, &schemes)
-        .into_iter()
-        .map(|range| {
-            buffer.anchor_after(start + range.start)..buffer.anchor_before(start + range.end)
-        })
-        .collect();
+    // The most bytes one display row's columns can show: a character is at most 4 bytes.
+    let window_bytes = (right_col.saturating_sub(left_col) as usize + 1) * 4;
+
+    // Build `(scan_range, min_match_offset)` pieces: consecutive normal lines coalesce; lines
+    // longer than 64 KiB scan only the viewport columns plus 2 KiB each side.
+    let mut scan_ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    let mut normal_span: Option<std::ops::Range<usize>> = None;
+    let flush_normal = |normal: &mut Option<std::ops::Range<usize>>,
+                        out: &mut Vec<(std::ops::Range<usize>, usize)>| {
+        if let Some(span) = normal.take() {
+            out.push((span.clone(), span.start));
+        }
+    };
+    // Rows a fold hides end a stretch of normal lines: only the rows shown are scanned.
+    for rows in &shown {
+        flush_normal(&mut normal_span, &mut scan_ranges);
+        for row in rows.clone() {
+            let line_start = buffer.point_to_offset(Point::new(row, 0)).0;
+            let line_end = buffer
+                .point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left))
+                .0;
+            let line_len = line_end - line_start;
+            if line_len <= LONG_LINE_BYTES {
+                match normal_span.as_mut() {
+                    Some(span) => span.end = line_end,
+                    None => normal_span = Some(line_start..line_end),
+                }
+                continue;
+            }
+            flush_normal(&mut normal_span, &mut scan_ranges);
+            // The pieces of this row each display row shows between its fold placeholders, each
+            // within one window of the screen edge or placeholder it starts at, or of the edge it
+            // ends at: never the folded bytes between two pieces.
+            let mut pieces: Vec<(usize, usize)> = Vec::new();
+            for drow in first_drow..=last_vis_drow {
+                let at = |col| {
+                    let point = DisplayPoint::new(DisplayRow(drow), col);
+                    display.clip_point(point, Bias::Left).to_point(&display)
+                };
+                let (p0, p1) = (at(left_col), at(right_col));
+                for segment in crate::highlight::visible_segments(&display, p0..p1) {
+                    if segment.start.row != row {
+                        continue;
+                    }
+                    let (s, e) = (
+                        buffer.point_to_offset(segment.start).0,
+                        buffer.point_to_offset(segment.end).0,
+                    );
+                    pieces.push(if segment.end == p1 {
+                        (s.max(e.saturating_sub(window_bytes)), e)
+                    } else {
+                        (s, e.min(s + window_bytes))
+                    });
+                }
+            }
+            if pieces.is_empty() {
+                pieces.push((line_start, line_start));
+            }
+            pieces.sort_unstable();
+            let mut slices: Vec<(usize, usize)> = Vec::new();
+            for (vis_start, vis_end) in pieces {
+                let slice_start = buffer
+                    .clip_offset(
+                        MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
+                        Bias::Left,
+                    )
+                    .0;
+                let slice_end = buffer
+                    .clip_offset(
+                        MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
+                        Bias::Right,
+                    )
+                    .0;
+                match slices.last_mut() {
+                    Some(last) if slice_start <= last.1 => last.1 = last.1.max(slice_end),
+                    _ => slices.push((slice_start, slice_end)),
+                }
+            }
+            for (slice_start, slice_end) in slices {
+                // One character before a mid-line `slice_start` keeps delimiter checks exact.
+                let probe_start = if slice_start > line_start {
+                    buffer
+                        .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
+                        .0
+                } else {
+                    slice_start
+                };
+                if probe_start < slice_end {
+                    scan_ranges.push((probe_start..slice_end, slice_start));
+                }
+            }
+        }
+    }
+    flush_normal(&mut normal_span, &mut scan_ranges);
+
+    let singleton = editor.buffer().read(cx).as_singleton().map(|b| {
+        let snap = b.read(cx).text_snapshot();
+        (b.entity_id(), snap)
+    });
+    if let Some((buf_id, ref snapshot)) = singleton {
+        let hit = cx
+            .try_global::<Marked>()
+            .and_then(|marked| marked.0.get(&editor_id))
+            .is_some_and(|cached| {
+                cached.buffer == buf_id
+                    && cached.snapshot.version() == snapshot.version()
+                    && cached.underlined == underlined
+                    && cached.clickable == clickable
+                    && cached.schemes == schemes
+                    && cached.ranges == scan_ranges
+            });
+        if hit {
+            return;
+        }
+    }
+
+    editor.clear_highlights(URL_KEY, cx);
+    let mut ranges = Vec::new();
+    for (scan, min_start) in &scan_ranges {
+        let text: String = buffer
+            .text_for_range(MultiBufferOffset(scan.start)..MultiBufferOffset(scan.end))
+            .collect();
+        #[cfg(test)]
+        {
+            SCAN_CALLS.with(|c| c.set(c.get() + 1));
+            SCANNED_BYTES.with(|b| b.set(b.get() + text.len()));
+        }
+        for range in url::find(&text, &schemes) {
+            let abs_start = scan.start + range.start;
+            if abs_start >= *min_start {
+                let abs_end = scan.start + range.end;
+                ranges.push(
+                    buffer.anchor_after(MultiBufferOffset(abs_start))
+                        ..buffer.anchor_before(MultiBufferOffset(abs_end)),
+                );
+            }
+        }
+    }
+    if let Some((buf_id, snapshot)) = singleton {
+        cx.default_global::<Marked>().0.insert(
+            editor_id,
+            CachedMark {
+                buffer: buf_id,
+                snapshot,
+                ranges: scan_ranges,
+                underlined,
+                clickable,
+                schemes,
+            },
+        );
+    }
     if ranges.is_empty() {
         return;
     }
@@ -143,8 +355,6 @@ fn double_click(
     // is asked about under Tessera's own title, the link shown in printable ASCII.
     if url::opens_on_click(&link) {
         cx.open_url(&link);
-    } else if let Err(what) = checked_file_target(&link) {
-        show_refusal(&link, what, window, cx);
     } else {
         let shown = shown(&link);
         let mut detail = shown.text;
@@ -163,32 +373,59 @@ fn double_click(
         if shown.shortened {
             detail.push_str("\n\nThis link was shortened.");
         }
-        let answer = window.prompt(
-            PromptLevel::Info,
-            "Open this link?",
-            Some(&detail),
-            &["Open", "Cancel"],
-            cx,
-        );
+        // The file system is asked off the UI thread, before the question and again after Open,
+        // so a volume that does not answer leaves the editor responsive. Each answer goes only to
+        // the editor and workspace that asked: one the window no longer shows gets none.
         let executor = cx.background_executor().clone();
-        cx.spawn_in(window, async move |_, cx| {
+        let check = move |link: &str| {
+            let link = link.to_owned();
+            executor.spawn(async move { checked_file_target(&link) })
+        };
+        let origin = editor.workspace().map(|workspace| workspace.downgrade());
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = |window: &Window, cx: &App| {
+                this.upgrade().is_some()
+                    && origin
+                        .as_ref()
+                        .is_none_or(|origin| still_shown(origin, window, cx))
+            };
+            if is_file_link(&link)
+                && let Err(what) = check(&link).await
+            {
+                let _ = cx.update(|window, cx| {
+                    if asked(window, cx) {
+                        show_refusal(&link, what, window, cx)
+                    }
+                });
+                return;
+            }
+            let Ok(Some(answer)) = cx.update(|window, cx| {
+                asked(window, cx).then(|| {
+                    window.prompt(
+                        PromptLevel::Info,
+                        "Open this link?",
+                        Some(&detail),
+                        &["Open", "Cancel"],
+                        cx,
+                    )
+                })
+            }) else {
+                return;
+            };
             if answer.await != Ok(0) {
                 return;
             }
             let checked = if is_file_link(&link) {
-                let candidate = link.clone();
-                executor
-                    .spawn(async move {
-                        checked_file_target(&candidate)?
-                            .and_then(|path| ::url::Url::from_file_path(path).ok())
-                            .map(String::from)
-                            .ok_or("a file whose location could not be verified")
-                    })
-                    .await
+                check(&link).await.and_then(|path| {
+                    path.and_then(|path| ::url::Url::from_file_path(path).ok())
+                        .map(String::from)
+                        .ok_or(UNVERIFIED)
+                })
             } else {
                 Ok(link.clone())
             };
             let _ = cx.update(|window, cx| match checked {
+                _ if !asked(window, cx) => {}
                 Ok(target) => cx.open_url(&target),
                 Err(what) => show_refusal(&link, what, window, cx),
             });
@@ -196,6 +433,18 @@ fn double_click(
         .detach();
     }
     true
+}
+
+/// Whether `window` still shows `workspace`: a check that outlived it reports to no one.
+pub(crate) fn still_shown(
+    workspace: &gpui::WeakEntity<workspace::Workspace>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    window
+        .root::<workspace::MultiWorkspace>()
+        .flatten()
+        .is_some_and(|multi| multi.read(cx).workspace().entity_id() == workspace.entity_id())
 }
 
 fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
@@ -208,6 +457,19 @@ fn show_refusal(link: &str, what: &str, window: &mut Window, cx: &mut App) {
         cx,
     );
     cx.background_executor().spawn(answer).detach();
+}
+
+/// [`show_refusal`] for a path, shown as its `file://` URL.
+pub(crate) fn show_refusal_path(
+    path: &std::path::Path,
+    what: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let target = ::url::Url::from_file_path(path)
+        .map(String::from)
+        .unwrap_or_else(|()| path.to_string_lossy().into_owned());
+    show_refusal(&target, what, window, cx);
 }
 
 /// The longest link or path a question shows whole; a longer one shows its first [`SHOWN_HEAD`]
@@ -313,23 +575,17 @@ const LAUNCHING: &[&str] = &[
     "jar",
 ];
 
-/// What a `file://` link leads to when Tessera refuses it, after resolving links: a folder, an
-/// application bundle, a file of a [`LAUNCHING`] type (the path or a folder above it ends with
-/// one, in any case) or an executable file. A path that cannot be resolved is not refused here;
-/// it is asked about like any other link.
-fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
-    if !is_file_link(link) {
-        return Ok(None);
-    }
-    let resolved = ::url::Url::parse(link)
-        .ok()
-        .and_then(|url| url.to_file_path().ok())
-        .and_then(|path| path.canonicalize().ok())
-        .and_then(|path| {
-            let metadata = path.metadata().ok()?;
-            Some((path, metadata))
-        });
-    let Some((real, metadata)) = resolved else {
+/// What a `file://` link (or Open in Default Viewer) leads to when Tessera refuses it, after
+/// resolving symbolic links: a folder, an application bundle, a file of a [`LAUNCHING`] type (the
+/// path or a folder above it ends with one, in any case), a Finder alias (`NSURLIsAliasFileKey`)
+/// or an executable file; a file whose alias lookup fails is refused as one that could not be
+/// verified. A path that cannot be resolved is not refused here; `double_click` asks
+/// about it and re-checks, and Open in Default Viewer refuses it.
+pub(crate) fn checked_file_path(path: &std::path::Path) -> Result<Option<PathBuf>, &'static str> {
+    let Some((real, metadata)) = path.canonicalize().ok().and_then(|real| {
+        let metadata = real.metadata().ok()?;
+        Some((real, metadata))
+    }) else {
         return Ok(None);
     };
     let typed = |types: &[&str]| {
@@ -346,11 +602,68 @@ fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
         Err("a file macOS runs or follows when it is opened")
     } else if metadata.is_dir() {
         Err("a folder")
-    } else if metadata.permissions().mode() & 0o111 != 0 || effective_executable(&real) {
-        Err("a program")
     } else {
-        Ok(Some(real))
+        match is_finder_alias(&real) {
+            Some(true) => Err("a Finder alias"),
+            None => Err(UNVERIFIED),
+            Some(false)
+                if metadata.permissions().mode() & 0o111 != 0 || effective_executable(&real) =>
+            {
+                Err("a program")
+            }
+            Some(false) => Ok(Some(real)),
+        }
     }
+}
+
+/// What a refused path is called when its file cannot be checked.
+pub(crate) const UNVERIFIED: &str = "a file whose location could not be verified";
+
+pub(crate) fn checked_file_target(link: &str) -> Result<Option<PathBuf>, &'static str> {
+    if !is_file_link(link) {
+        return Ok(None);
+    }
+    let Some(path) = ::url::Url::parse(link)
+        .ok()
+        .and_then(|url| url.to_file_path().ok())
+    else {
+        return Ok(None);
+    };
+    checked_file_path(&path)
+}
+
+/// Whether `path` (already canonicalized so symlinks are resolved) is a Finder alias file;
+/// `None` when Foundation cannot say.
+fn is_finder_alias(path: &std::path::Path) -> Option<bool> {
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSURLIsAliasFileKey;
+    use std::os::unix::ffi::OsStrExt as _;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c_path` is a valid NUL-terminated path; `NSURL` selectors match Foundation's
+    // declared signatures and outlive the call within the autorelease pool.
+    autoreleasepool(|_| unsafe {
+        let url: Retained<AnyObject> = msg_send![
+            class!(NSURL),
+            fileURLWithFileSystemRepresentation: c_path.as_ptr(),
+            isDirectory: Bool::NO,
+            relativeToURL: std::ptr::null::<AnyObject>()
+        ];
+        let mut value: *mut AnyObject = std::ptr::null_mut();
+        let mut error: *mut AnyObject = std::ptr::null_mut();
+        let ok: Bool = msg_send![
+            &*url,
+            getResourceValue: &mut value,
+            forKey: NSURLIsAliasFileKey,
+            error: &mut error
+        ];
+        if !ok.as_bool() || value.is_null() {
+            return None;
+        }
+        let is_alias: Bool = msg_send![value, boolValue];
+        Some(is_alias.as_bool())
+    })
 }
 
 /// Whether the current user has effective execute permission on `path` (including macOS ACLs).
@@ -363,17 +676,17 @@ fn effective_executable(path: &std::path::Path) -> bool {
     unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
 }
 
-fn is_file_link(link: &str) -> bool {
+pub(crate) fn is_file_link(link: &str) -> bool {
     link.split_once(':')
         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use editor::Editor;
     use gpui::{
-        BorrowAppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-        VisualTestContext,
+        AppContext as _, BorrowAppContext as _, Entity, Modifiers, MouseButton, Pixels, Point,
+        TestAppContext, VisualTestContext,
     };
 
     use super::URL_KEY;
@@ -872,6 +1185,272 @@ mod tests {
         cx.simulate_prompt_answer("OK");
     }
 
+    /// Writes at `alias` a Finder alias file to `original`, through NSURL bookmark data.
+    fn make_finder_alias(original: &std::path::Path, alias: &std::path::Path) {
+        use objc2::rc::{Retained, autoreleasepool};
+        use objc2::runtime::{AnyObject, Bool};
+        use objc2::{class, msg_send};
+        use std::os::unix::ffi::OsStrExt as _;
+        // SAFETY: `orig_c` and `alias_c` are valid NUL-terminated paths; `NSURL` selectors match
+        // Foundation's declared signatures within the autorelease pool.
+        autoreleasepool(|_| unsafe {
+            let orig_c = std::ffi::CString::new(original.as_os_str().as_bytes()).expect("cstr");
+            let alias_c = std::ffi::CString::new(alias.as_os_str().as_bytes()).expect("cstr");
+            let orig_url: Retained<AnyObject> = msg_send![
+                class!(NSURL),
+                fileURLWithFileSystemRepresentation: orig_c.as_ptr(),
+                isDirectory: Bool::NO,
+                relativeToURL: std::ptr::null::<AnyObject>()
+            ];
+            let alias_url: Retained<AnyObject> = msg_send![
+                class!(NSURL),
+                fileURLWithFileSystemRepresentation: alias_c.as_ptr(),
+                isDirectory: Bool::NO,
+                relativeToURL: std::ptr::null::<AnyObject>()
+            ];
+            // NSURLBookmarkCreationSuitableForBookmarkFile = 1 << 10.
+            let options: usize = 1 << 10;
+            let mut err: *mut AnyObject = std::ptr::null_mut();
+            let data: Option<Retained<AnyObject>> = msg_send![
+                &*orig_url,
+                bookmarkDataWithOptions: options,
+                includingResourceValuesForKeys: std::ptr::null::<AnyObject>(),
+                relativeToURL: std::ptr::null::<AnyObject>(),
+                error: &mut err
+            ];
+            let data = data.expect("bookmark data");
+            let ok: Bool = msg_send![
+                class!(NSURL),
+                writeBookmarkData: &*data,
+                toURL: &*alias_url,
+                options: 0usize,
+                error: &mut err
+            ];
+            assert!(ok.as_bool(), "writeBookmarkData");
+        });
+    }
+
+    #[test]
+    fn file_links_to_finder_aliases_are_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let alias = root.join("notes");
+        make_finder_alias(&command, &alias);
+        std::fs::set_permissions(&alias, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let url = |path: &std::path::Path| {
+            ::url::Url::from_file_path(path)
+                .expect("file URL")
+                .to_string()
+        };
+        assert!(
+            refused(&url(&alias)).is_some(),
+            "Finder alias must be refused"
+        );
+        // Positive control: a symlink to an ordinary text file is not refused.
+        let plain = root.join("plain.txt");
+        std::fs::write(&plain, "ok").expect("seed");
+        let link = root.join("sym.txt");
+        std::os::unix::fs::symlink(&plain, &link).expect("symlink");
+        assert_eq!(refused(&url(&link)), None);
+    }
+
+    #[gpui::test]
+    async fn a_finder_alias_link_is_refused_before_and_after_confirmation(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let alias = root.join("notes");
+        make_finder_alias(&command, &alias);
+        std::fs::set_permissions(&alias, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let alias_url = ::url::Url::from_file_path(&alias).expect("file URL");
+        let mut opened = line_document(alias_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal before prompt").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+        opened.cx.run_until_parked();
+
+        // Post-confirmation: swap a plain text file for a Finder alias while the prompt is open.
+        let swap = root.join("swap.txt");
+        std::fs::write(&swap, "safe").expect("seed");
+        let swap_url = ::url::Url::from_file_path(&swap).expect("file URL");
+        let mut opened = line_document(swap_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("confirmation").0,
+            "Open this link?"
+        );
+        std::fs::remove_file(&swap).expect("remove");
+        make_finder_alias(&command, &swap);
+        opened.cx.simulate_prompt_answer("Open");
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal after prompt").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+    }
+
+    /// Audit 0.6.0 review: a file link's path is checked off the UI thread before the question;
+    /// the click returns with nothing shown, and the refusal follows once the check is back.
+    #[gpui::test]
+    async fn a_file_link_is_checked_off_the_ui_thread(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        let command_url = ::url::Url::from_file_path(&command).expect("file URL");
+        let mut opened = line_document(command_url.as_str(), "2", cx).await;
+        let editor = opened.editor.clone();
+        opened.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(super::double_click(
+                    editor,
+                    editor::MultiBufferOffset(1),
+                    window,
+                    cx
+                ));
+            })
+        });
+        assert!(
+            !opened.cx.has_pending_prompt(),
+            "the link's path was checked on the UI thread"
+        );
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.pending_prompt().expect("refusal").0,
+            "Tessera does not open this link."
+        );
+        assert_eq!(opened.cx.opened_url(), None);
+        opened.cx.simulate_prompt_answer("OK");
+    }
+
+    /// Puts a new workspace in `window` in place of the one it shows, as opening a folder there
+    /// can.
+    pub(crate) fn replace_workspace(window: &mut gpui::Window, cx: &mut gpui::App) {
+        let multi = window
+            .root::<workspace::MultiWorkspace>()
+            .flatten()
+            .expect("a workspace window");
+        multi.update(cx, |multi, cx| {
+            let (project, app_state) = {
+                let workspace = multi.workspace().read(cx);
+                (workspace.project().clone(), workspace.app_state().clone())
+            };
+            let replacement =
+                cx.new(|cx| workspace::Workspace::new(None, project, app_state, window, cx));
+            multi.activate(replacement, None, window, cx);
+        });
+    }
+
+    /// Audit 0.6.0 review: a file link's checks report only to the workspace that asked. Replaced
+    /// before the first check is back, it gets no refusal; replaced while Open is asked, nothing
+    /// opens.
+    #[gpui::test]
+    async fn a_file_link_result_is_dropped_when_its_workspace_is_replaced(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let command = root.join("run.command");
+        std::fs::write(&command, "#!/bin/sh\n").expect("seed");
+        let command_url = ::url::Url::from_file_path(&command).expect("file URL");
+        let mut opened = line_document(command_url.as_str(), "2", cx).await;
+        let editor = opened.editor.clone();
+        opened.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(super::double_click(
+                    editor,
+                    editor::MultiBufferOffset(1),
+                    window,
+                    cx
+                ));
+            });
+            replace_workspace(window, cx);
+        });
+        opened.cx.run_until_parked();
+        assert!(
+            !opened.cx.has_pending_prompt(),
+            "a refusal reached the workspace that replaced the one that asked"
+        );
+
+        let plain = root.join("plain.txt");
+        std::fs::write(&plain, "safe").expect("seed");
+        let plain_url = ::url::Url::from_file_path(&plain).expect("file URL");
+        let mut opened = line_document(plain_url.as_str(), "2", cx).await;
+        double_click(&mut opened.cx, opened.on_link);
+        assert_eq!(
+            opened.cx.pending_prompt().expect("confirmation").0,
+            "Open this link?"
+        );
+        opened.cx.update(replace_workspace);
+        opened.cx.simulate_prompt_answer("Open");
+        opened.cx.run_until_parked();
+        assert_eq!(
+            opened.cx.opened_url(),
+            None,
+            "the link opened for a workspace the window no longer shows"
+        );
+        assert!(!opened.cx.has_pending_prompt());
+    }
+
+    /// EDIT-URL-1: Cmd-hover over an absolute path looks nothing up. Zed's `find_file` would ask
+    /// the project's file system about the path under the pointer; with `NoUrlFinder` set it
+    /// returns before that, so the fake file system sees no `metadata` call and nothing is
+    /// highlighted.
+    #[gpui::test]
+    async fn cmd_hover_over_abs_path_runs_no_file_lookup(cx: &mut TestAppContext) {
+        // One path with no space, longer than the editor's first row, so its middle is on it.
+        let target = format!("/elsewhere/{}/{}/hosts", "a".repeat(150), "b".repeat(150));
+        let text = format!("{target}\nplain words here\n");
+        let files = [("hover.txt", text.as_str())];
+        let fs = crate::commands::file::tests::fake_fs(cx, &files).await;
+        let parent = std::path::Path::new(&target).parent().expect("a folder");
+        fs::Fs::create_dir(fs.as_ref(), parent)
+            .await
+            .expect("folders");
+        fs.insert_file(&target, b"127.0.0.1 localhost\n".to_vec())
+            .await;
+        let (window, workspace) =
+            crate::commands::file::tests::window_on(cx, fs.clone(), &files).await;
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let bounds = editor
+            .read_with(&cx, |editor, _| editor.last_bounds().copied())
+            .expect("the editor is laid out");
+        let on_path = gpui::point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + gpui::px(4.),
+        );
+        let before = fs.metadata_call_count();
+        cx.simulate_mouse_move(on_path, None, Modifiers::command());
+        cx.run_until_parked();
+        assert_eq!(
+            fs.metadata_call_count(),
+            before,
+            "Cmd-hover asked the file system about the path"
+        );
+        let highlighted = editor.update(&mut cx, |editor, cx| {
+            editor
+                .text_highlights(editor::display_map::HighlightKey::HoveredLinkState, cx)
+                .is_some()
+        });
+        assert!(!highlighted, "Cmd-hover took the path as a link");
+    }
+
     /// CFG-DEV-8: a link of a scheme other than http, https, ftp, ftps, sftp and mailto (here
     /// `svn://`, from `uriCustomizedSchemes`) opens only after Tessera's question is answered Open.
     #[gpui::test]
@@ -890,5 +1469,141 @@ mod tests {
         cx.simulate_prompt_answer("Open");
         cx.run_until_parked();
         assert_eq!(cx.opened_url(), Some(link));
+    }
+
+    /// A line longer than 64 KiB that a fold hides is never scanned: marking reads only the rows
+    /// on screen.
+    #[gpui::test]
+    async fn a_folded_long_line_is_not_scanned(cx: &mut TestAppContext) {
+        let long = format!("http://hidden.example/ {}", "x".repeat(200_000));
+        let mut opened = line_document(
+            &format!("a\nb\n{long}\nc\nhttp://shown.example/ d"),
+            "2",
+            cx,
+        )
+        .await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCANNED_BYTES.with(|b| b.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let hidden = text::Point::new(1, 0)..text::Point::new(3, 0);
+                editor.fold_ranges(vec![hidden], false, window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.5), window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let bytes = super::SCANNED_BYTES.with(|b| b.get());
+        assert!(
+            bytes < 1_000,
+            "scanned {bytes} bytes with the long line folded"
+        );
+        assert_eq!(underlined(&editor, cx), ["http://shown.example/"]);
+    }
+
+    /// A fold in the middle of a 1 MB line leaves its two ends on one display row: only the text
+    /// shown on each side of the placeholder is scanned, with its 2 KiB pad outward (the fold side's
+    /// pad reaches into the folded text), never the folded megabyte between them.
+    #[gpui::test]
+    async fn a_fold_inside_a_long_line_scans_only_its_shown_ends(cx: &mut TestAppContext) {
+        let filler = "x".repeat(500_000);
+        let long = format!(
+            "http://start.example/ {filler} http://hidden.example/ {filler} https://end.example/"
+        );
+        let len = long.len() as u32;
+        let mut opened = line_document(&long, "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCANNED_BYTES.with(|b| b.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                // 60 bytes each side of the placeholder: the row's 121 columns all show.
+                let hidden = text::Point::new(0, 60)..text::Point::new(0, len - 60);
+                editor.fold_ranges(vec![hidden], false, window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.5), window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let bytes = super::SCANNED_BYTES.with(|b| b.get());
+        assert!(
+            bytes <= 2 * (60 + super::LONG_LINE_PAD) + 64,
+            "scanned {bytes} bytes of a 1 MB line folded to 120"
+        );
+        assert_eq!(
+            underlined(&editor, cx),
+            ["http://start.example/", "https://end.example/"]
+        );
+    }
+
+    /// Scrolling inside the same visible lines hits the mark cache without rescanning, and a line
+    /// longer than 64 KiB scans only its visible part plus 2 KiB each side.
+    #[gpui::test]
+    async fn scroll_in_same_lines_uses_cache_and_long_line_scans_window_only(
+        cx: &mut TestAppContext,
+    ) {
+        let body = format!("http://example.com/{}plain\n", "x".repeat(40));
+        let mut opened = line_document(&body.repeat(200), "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        super::SCAN_CALLS.with(|c| c.set(0));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_scroll_position(gpui::point(0., 0.25), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let calls = super::SCAN_CALLS.with(|c| c.get());
+        assert_eq!(
+            calls, 0,
+            "scrolling inside the same visible lines must recompute nothing"
+        );
+
+        let long_line = format!(
+            "http://start.example/ {} https://end.example/",
+            "x".repeat(100_000)
+        );
+        let mut opened = line_document(&long_line, "2", cx).await;
+        let (editor, cx) = (opened.editor.clone(), &mut opened.cx);
+        assert_eq!(underlined(&editor, cx), ["http://start.example/"]);
+        // Zed folds a long line into display rows of a bounded width, so the screen shows
+        // `rows` of them; the scan may cover those, the pads, and one probe character.
+        let (rows, drows) = cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                let rows = editor.visible_line_count().expect("laid out");
+                (rows, editor.display_snapshot(cx).max_point().row().0 + 1)
+            })
+        });
+        assert!(drows > 20, "the line spans many display rows");
+        // The two short rows after the long line are its last two display rows.
+        let long_rows = drows - 2;
+        let per_row = long_line.len().div_ceil(long_rows as usize);
+        let bound = (rows.ceil() as usize + 2) * per_row + 2 * super::LONG_LINE_PAD + 8;
+        assert!(
+            bound < long_line.len() / 2,
+            "the bound is far below the line"
+        );
+        for (top, expected) in [
+            (f64::from(long_rows / 2), &[][..]),
+            // The long line's last rows at the top of the screen, its end link on screen.
+            (f64::from(long_rows - 2), &["https://end.example/"][..]),
+        ] {
+            super::SCANNED_BYTES.with(|b| b.set(0));
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., top), window, cx);
+                })
+            });
+            cx.run_until_parked();
+            let bytes = super::SCANNED_BYTES.with(|b| b.get());
+            let scrolled =
+                cx.update(|_, cx| editor.update(cx, |editor, cx| editor.scroll_position(cx)));
+            assert!(
+                0 < bytes && bytes <= bound,
+                "a >64 KiB line scans only the visible part and 2 KiB each side: \
+                 scanned {bytes} of {} bytes, bound {bound}, at {top} of {drows} display rows \
+                 ({rows} shown), scrolled to {scrolled:?}",
+                long_line.len()
+            );
+            assert_eq!(underlined(&editor, cx), expected, "at display row {top}");
+        }
     }
 }

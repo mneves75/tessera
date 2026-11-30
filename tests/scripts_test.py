@@ -126,6 +126,65 @@ class ScriptReview(unittest.TestCase):
             self.assertEqual(len(asked), 1, asked)
             self.assertTrue(asked[0].endswith("tools/check-advisories.sh --no-fetch"), asked)
 
+    def test_build_refuses_a_build_folder_another_account_could_write(self):
+        # Audit run 2, v2-01: another account that can write the build root, Cargo target, its
+        # profile directory, a symlink destination, or a non-sticky ancestor could swap what gets
+        # signed. The refusal comes before any toolchain step, so the failing `rustup` stub only
+        # matters on unfixed code, where it stops the real build.
+        for case in ("root", "target", "symlink", "ancestor", "profile", "deps", "relative"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+                base = Path(directory)
+                stub(base / "bin" / "rustup", "exit 1")
+                root, target = base / "build-root", base / "target"
+                root.mkdir()
+                target.mkdir()
+                cwd = REPO
+                root_arg = str(root)
+                expected_msg = "writable by others; refusing to build"
+                if case == "root":
+                    root.chmod(0o777)
+                elif case == "target":
+                    target.chmod(0o777)
+                elif case == "symlink":
+                    real = base / "writable-real"
+                    real.mkdir()
+                    real.chmod(0o777)
+                    link = base / "root-link"
+                    link.symlink_to(real)
+                    root_arg = str(link)
+                    expected_msg = "is a symlink; refusing to build"
+                elif case == "ancestor":
+                    parent = base / "shared-parent"
+                    parent.mkdir()
+                    nested = parent / "private-root"
+                    nested.mkdir(mode=0o755)
+                    parent.chmod(0o777)
+                    root_arg = str(nested)
+                elif case == "profile":
+                    prof = target / "debug"
+                    prof.mkdir()
+                    prof.chmod(0o777)
+                elif case == "deps":
+                    deps = target / "debug" / "deps"
+                    deps.mkdir(parents=True)
+                    deps.chmod(0o777)
+                elif case == "relative":
+                    root.chmod(0o777)
+                    cwd = base
+                    root_arg = os.path.relpath(root, REPO)
+                env = dict(os.environ)
+                env["PATH"] = str(base / "bin") + os.pathsep + env["PATH"]
+                env["TESSERA_BUILD_ROOT"] = root_arg
+                env["CARGO_TARGET_DIR"] = str(target)
+                env.pop("TESSERA_SIGN_IDENTITY", None)
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "build.sh"), "--debug"],
+                    cwd=cwd, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(expected_msg, result.stderr)
+                self.assertEqual(list((root / "app").glob(".Tessera.app.building.*")), [])
+
     def test_install_failure_restores_valid_app_with_existing_previous(self):
         # Execute the actual install block, changing only its destination to a fixture.
         source = (REPO / "build.sh").read_text()
@@ -167,6 +226,79 @@ mv() {
             restored = apps / "Tessera.app" / "Contents" / "Info.plist"
             self.assertTrue(restored.exists(), "rollback did not restore a valid app bundle")
             self.assertEqual(restored.read_text(), "current", "rollback restored the wrong build")
+
+    def test_init_lanes_record_every_check_and_any_failure_fails_the_run(self):
+        # The checks run in concurrent lanes: a failure in any lane must reach the exit status,
+        # and every check must appear once in tests.json, in plan order. The stubs let every lane
+        # pass; each case then breaks one check in one lane.
+        real_python = os.path.realpath(os.sys.executable)
+        cases = {
+            "": None,
+            "clippy": "clippy",            # build lane
+            "test": "test",                # run lane, after the sanitizers
+            "sanitizers": "sanitizers",    # sanitizer lane
+            "apple": "apple-tests",        # lane with no Cargo build
+        }
+        for broken, failing in cases.items():
+            with self.subTest(broken=broken or "none"), \
+                    tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+                root = Path(directory)
+                bin_dir = root / "bin"
+                rustc = pinned_rustc(root)
+                stub(bin_dir / "rustup",
+                     f'case "$1" in which) echo "{rustc}";; run) shift 2; exec "$@";; esac')
+                stub(bin_dir / "cargo",
+                     '[ "$BROKEN" = clippy ] && [ "$1" = clippy ] && exit 1\n'
+                     'case "$*" in\n'
+                     '  *--skip*) [ "$BROKEN" = test ] && exit 1;;\n'
+                     '  *--message-format=json*) echo \'{"reason":"compiler-artifact",'
+                     '"executable":"/stub/t","profile":{"test":true}}\';;\n'
+                     'esac\nexit 0')
+                stub(bin_dir / "nm",
+                     'case "$1" in\n'
+                     '  -gU) printf " T _tl_new\\n T _npp_regex_new\\n T _uchardet_new\\n";;\n'
+                     '  -u) [ "$BROKEN" = sanitizers ] || printf "___asan_report_load4\\n___ubsan_handle_x\\n";;\n'
+                     'esac')
+                # The sanitizer script parses Cargo's JSON with python3 -c; the checks' own
+                # Python tools are stubbed out.
+                stub(bin_dir / "python3",
+                     f'case "$*" in *" -c "*) exec "{real_python}" "$@";; esac\nexit 0')
+                # swiftc "builds" a test binary that passes; clang comes from the real xcrun.
+                stub(bin_dir / "xcrun",
+                     'if [ "$1" = swiftc ]; then\n'
+                     '  [ "$BROKEN" = apple ] && exit 1\n'
+                     '  while [ $# -gt 0 ]; do\n'
+                     '    [ "$1" = -o ] && { printf "#!/bin/sh\\nexit 0\\n" > "$2"; chmod +x "$2"; }\n'
+                     '    shift\n'
+                     '  done\n'
+                     '  exit 0\n'
+                     'fi\n'
+                     'exec /usr/bin/xcrun "$@"')
+                stub(bin_dir / "git",
+                     'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
+                build = root / "build"
+                stub(build / "cargo-target" / "release" / "tessera", "exit 0")
+                env = dict(os.environ)
+                env.pop("CARGO_TARGET_DIR", None)
+                env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+                env["TESSERA_BUILD_ROOT"] = str(build)
+                env["BROKEN"] = broken
+                plan = subprocess.run(
+                    ["/bin/zsh", str(REPO / "init.sh"), "--print-plan"],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=30,
+                )
+                planned = [line.split()[0] for line in plan.stdout.splitlines()
+                           if not line.startswith(("results ", "env "))]
+                json_path = root / "tests.json"
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "init.sh"), "--json", str(json_path)],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=120,
+                )
+                checks = json.loads(json_path.read_text())["checks"]
+                self.assertEqual([c["name"] for c in checks], planned, result.stdout)
+                failed = [c["name"] for c in checks if c["status"] != "pass"]
+                self.assertEqual(failed, [failing] if failing else [], result.stdout)
+                self.assertEqual(result.returncode, 1 if failing else 0, result.stdout)
 
     def test_init_missing_json_arg_exits_2(self):
         result = subprocess.run(

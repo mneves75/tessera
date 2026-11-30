@@ -1,6 +1,6 @@
 //! The save writer of ENC-SAVE-1 (docs/spec/05-encodings.md) and VIEW-EXT-1's safety addition
 //! (docs/spec/03-editing.md), ported from the archived Swift `DocumentIO` (hardening K1, K2, K7,
-//! K7.1, K7.2, K8, K9 and K10 in archive/swift/docs/specs/hardening/spec.md).
+//! K7.1, K7.2, K8, K9 and K10 in docs/specs/hardening/spec.md).
 //!
 //! Notepad++ truncates the target and writes in place. Tessera never does: the bytes are staged in
 //! a private directory beside the file and swapped in, and every save is bound to the file that was
@@ -11,6 +11,8 @@
 #[cfg(any(test, feature = "fault"))]
 #[doc(hidden)]
 pub mod fault;
+#[cfg(test)]
+mod properties;
 #[cfg(target_os = "macos")]
 pub mod settings;
 #[cfg(all(test, target_os = "macos"))]
@@ -248,6 +250,8 @@ pub enum SaveError {
     FileChangedOnDiskKeptAside { path: PathBuf, kept_at: PathBuf },
     /// A move to the Trash took an entry that is not the bound file and could not put it back: its
     /// name was taken by then. The entry is kept at `kept_at`, in the Trash ([`trash_bound`]).
+    /// Also a backup on a volume without the swap whose prior backup, moved into the staging
+    /// directory, could not be put back after the new one failed: it is kept at `kept_at` there.
     #[error(
         "“{}” could not be put back after {reason}. It is kept at “{}”.",
         path.display(),
@@ -335,7 +339,15 @@ pub(crate) enum Step {
     /// The folder's sync is done and the staging directory is about to be fsynced; an errno stands
     /// in for its `fsync`'s.
     StagingSyncing,
-    /// The file is in place; the staging directory is removed right after.
+    /// On a volume without the swap, a backup's prior file was moved into the staging directory
+    /// and the staged file is about to be renamed to the name; an errno is ignored.
+    Publishing,
+    /// On a volume without the swap, the new backup is at the name and the prior file is about to
+    /// be renamed to the staging directory's `doc`; an errno stands in for the rename's, and the
+    /// rename is then not made.
+    Parking,
+    /// The file is in place; the staging directory is removed right after. An errno stands in for
+    /// the published file's `fstat`, and the save still succeeds.
     Written,
     /// A move to the Trash is about to rename the checked entry into the Trash; an errno stands
     /// in for the exclusive rename's, and the rename is then not made.
@@ -1139,6 +1151,13 @@ impl BackupCommit<'_> {
     /// restoration did not succeed and the prior backup was kept intact in its staging directory.
     fn restore(mut self) -> Option<(PathBuf, PathBuf)> {
         let mut stage = self.stage.take()?;
+        if let Some(kept) = stage.kept {
+            // `swap_staged` could not park the prior backup for the undo (finding S3).
+            return Some((
+                self.folder.path.join(&self.folder.name),
+                self.folder.path.join(&self.stage_name).join(kept),
+            ));
+        }
         let replaced = self.replaced_identity?;
         let mut restored = false;
         if identity_at(self.folder.fd.raw(), &self.name) == Some(self.published_identity) {
@@ -1184,7 +1203,7 @@ impl BackupCommit<'_> {
             // Never delete a parked prior backup when rollback fails or the destination changed:
             // keep the staging directory intact and report its exact recovery path to the caller.
             stage.removable = None;
-            stage.keep = true;
+            stage.kept = Some("doc");
             return Some((
                 self.folder.path.join(&self.folder.name),
                 self.folder.path.join(&self.stage_name).join("doc"),
@@ -1628,7 +1647,7 @@ struct StagedWrite<'f> {
     stage: Stage<'f>,
     staged: Fd,
     written: NodeIdentity,
-    written_revision: FileRevision,
+    written_info: libc::stat,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1743,8 +1762,9 @@ fn stage_write<'f>(
         // the end of this function; `fsync` takes no pointer.
         Ok(()) => check(unsafe { libc::fsync(staged.raw()) }).map_err(failure)?,
     }
-    // A later edit to the published entry must not advance the saved revision.
-    let written_revision = FileRevision::of(&sys::fstat(staged.raw()).map_err(failure)?);
+    // Read before publication: nothing after the rename may fail (finding S1). A later edit to
+    // the published entry must not advance the saved revision.
+    let written_info = sys::fstat(staged.raw()).map_err(failure)?;
     Ok(StagedWrite {
         name,
         original,
@@ -1754,7 +1774,7 @@ fn stage_write<'f>(
         stage,
         staged,
         written,
-        written_revision,
+        written_info,
     })
 }
 
@@ -1793,7 +1813,7 @@ fn swap_staged<'f>(
         mut stage,
         staged,
         written,
-        written_revision,
+        written_info,
     } = staged_write;
     let changed = || SaveError::FileChangedOnDisk {
         path: path.to_path_buf(),
@@ -1862,7 +1882,7 @@ fn swap_staged<'f>(
                     if undone && identity_at(stage_fd, doc) == Some(written) {
                         return Err(problem);
                     }
-                    stage.keep = true;
+                    stage.kept = Some("doc");
                     return Err(SaveError::FileChangedOnDiskKeptAside {
                         path: path.to_path_buf(),
                         kept_at: folder.path.join(&stage_name).join("doc"),
@@ -1892,7 +1912,7 @@ fn swap_staged<'f>(
                             libc::renameat(stage_fd, prior.as_ptr(), folder.fd.raw(), name.as_ptr())
                         } == 0;
                     if !put_back {
-                        stage.keep = true;
+                        stage.kept = Some("prior");
                         return Err(SaveError::FileChangedOnDiskKeptAside {
                             path: path.to_path_buf(),
                             kept_at: folder.path.join(&stage_name).join("prior"),
@@ -1900,6 +1920,7 @@ fn swap_staged<'f>(
                     }
                     return Err(changed());
                 }
+                let _ = seams.at(Step::Publishing);
                 // SAFETY: `stage_fd` and `folder.fd` remain open; `doc` and `name` are NUL-terminated.
                 if let Err(code) = check(unsafe {
                     libc::renameat(stage_fd, doc.as_ptr(), folder.fd.raw(), name.as_ptr())
@@ -1909,19 +1930,26 @@ fn swap_staged<'f>(
                         libc::renameat(stage_fd, prior.as_ptr(), folder.fd.raw(), name.as_ptr())
                     } == 0;
                     if !restored {
-                        stage.keep = true;
+                        stage.kept = Some("prior");
+                        return Err(SaveError::NotPutBack {
+                            path: path.to_path_buf(),
+                            kept_at: folder.path.join(&stage_name).join("prior"),
+                            reason: format!("its replacement failed ({})", strerror(code)),
+                        });
                     }
                     return Err(failure(code));
                 }
                 // SAFETY: `stage_fd` remains open; `prior` and `doc` are static NUL-terminated strings.
-                let parked =
-                    unsafe { libc::renameat(stage_fd, prior.as_ptr(), stage_fd, doc.as_ptr()) }
+                let parked = seams.at(Step::Parking).is_ok()
+                    && unsafe { libc::renameat(stage_fd, prior.as_ptr(), stage_fd, doc.as_ptr()) }
                         == 0;
                 if parked && identity_at(stage_fd, doc) == Some(expected) {
                     stage.removable = Some(expected);
                     swapped_old = Some(expected);
                 } else {
-                    stage.keep = true;
+                    // Where the prior backup is: renamed to `doc` but not recognized there (a
+                    // volume that renumbers a renamed file), or still `prior`.
+                    stage.kept = Some(if parked { "doc" } else { "prior" });
                 }
                 used_fallback_rename = true;
             }
@@ -1945,13 +1973,21 @@ fn swap_staged<'f>(
             code => return Err(failure(code)),
         }
     }
-    let published = sys::fstat(staged.raw()).map_err(failure)?;
+    // The bytes are published: from here on nothing fails the save, or the stage would remove
+    // the old file and `BackupCommit::restore` the backup holding its bytes (finding S1).
+    // A FAT volume renumbers a renamed file, so the published file is read again; the staged
+    // file's stat stands in when it cannot be, and a next save then refuses as a change.
+    let published = seams
+        .at(Step::Written)
+        .ok()
+        .and_then(|()| sys::fstat(staged.raw()).ok())
+        .unwrap_or(written_info);
     let binding = FileBinding::File {
         folder: folder.identity,
         file: NodeIdentity::of(&published),
         name: folder.name.clone(),
         permissions: FilePermissions::of(&published),
-        revision: written_revision,
+        revision: FileRevision::of(&written_info),
     };
     // A rename is durable only once the directories it changed are synced: the folder, and the
     // staging directory it came from, each one tried. From here the file is in place and the
@@ -1982,7 +2018,6 @@ fn swap_staged<'f>(
             binding: Box::new(binding),
         });
     }
-    seams.at(Step::Written).map_err(failure)?;
     Ok((binding, Some(stage), swapped_old, used_fallback_rename))
 }
 
@@ -2673,18 +2708,18 @@ fn identity_at(directory: c_int, name: &CStr) -> Option<NodeIdentity> {
 
 /// The save's private directory. Dropped, it removes the entry cleanup may remove (the one the save
 /// expects in it) and then itself, by name, only while the name is still this directory; unless
-/// `keep` is set, because it holds a file that is not the save's own.
+/// it keeps an entry, named by `kept`, that is not the save's own.
 struct Stage<'f> {
     fd: Fd,
     folder: &'f Fd,
     name: CString,
     removable: Option<NodeIdentity>,
-    keep: bool,
+    kept: Option<&'static str>,
 }
 
 impl Drop for Stage<'_> {
     fn drop(&mut self) {
-        if self.keep {
+        if self.kept.is_some() {
             return;
         }
         if let Some(removable) = self.removable
@@ -2763,7 +2798,7 @@ fn make_staging_directory<'f>(
         folder,
         name: c_name,
         removable: None,
-        keep: false,
+        kept: None,
     };
     clear_inherited_acl(stage.fd.raw(), &path, &sys::set_acl_fd)?;
     // `mkdirat` masks the mode with the umask; the directory must be owner-only. A folder that

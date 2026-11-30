@@ -518,7 +518,9 @@ mod tests {
     #[gpui::test]
     async fn the_wrap_symbol_is_drawn_at_each_wrapped_row(cx: &mut TestAppContext) {
         let _lock = exclusive();
-        let long = "word ".repeat(80);
+        // The window takes whatever first-window bounds an earlier test recorded in the shared
+        // store, up to the full 1920 px screen: 2000 characters wrap several times at any of them.
+        let long = "word ".repeat(400);
         let text = format!("{long}\nshort");
         let (_folder, _path, window, _) =
             crate::tests::one_document("wrap.txt", text.as_bytes(), cx).await;

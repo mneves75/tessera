@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
@@ -22,7 +22,7 @@ use language::{Buffer, BufferEvent};
 use npp_core::doc::{Applied, Eol, lf_offset};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use plugin_rpc::folder::{self, Enabled, Installed};
-use plugin_rpc::{Exit, FuncItem, Hello, HostCall, Notification, Plugin};
+use plugin_rpc::{Exit, FuncItem, Hello, HostCall, Notification, Plugin, Responder};
 use safe_save::settings::Root;
 use safe_save::{FileBinding, NodeIdentity};
 use serde_json::{Value, json};
@@ -166,9 +166,56 @@ pub struct PluginMenu {
 
 enum Run {
     Stopped,
-    Starting,
+    Starting(Arc<Mutex<Launch>>),
     Running(Arc<Plugin>),
     Failed(String),
+}
+
+enum Launch {
+    Pending,
+    Spawned(Arc<Plugin>),
+    Cancelled,
+}
+
+impl Launch {
+    /// Runs `start` outside the lock, so a stop on the UI thread never waits on a slow start (a
+    /// login-`PATH` folder on a stalled mount). The lock covers only the check and the
+    /// publication: whichever of the start and the stop takes it second sees the other, and a
+    /// start that finds its launch cancelled kills the group it made.
+    fn spawn(
+        launch: &Mutex<Self>,
+        start: impl FnOnce() -> Result<Plugin, plugin_rpc::Error>,
+    ) -> Result<Arc<Plugin>, plugin_rpc::Error> {
+        let cancelled = |state: &Self| matches!(state, Self::Cancelled);
+        if cancelled(&launch.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return Err(plugin_rpc::Error::Closed);
+        }
+        let plugin = Arc::new(start()?);
+        let mut state = launch.lock().unwrap_or_else(PoisonError::into_inner);
+        if cancelled(&state) {
+            drop(state);
+            plugin.kill("it was stopped while it started");
+            return Err(plugin_rpc::Error::Closed);
+        }
+        *state = Self::Spawned(plugin.clone());
+        Ok(plugin)
+    }
+}
+
+impl Run {
+    fn stop(&mut self) -> Option<Arc<Plugin>> {
+        match std::mem::replace(self, Self::Stopped) {
+            Self::Running(plugin) => Some(plugin),
+            Self::Starting(launch) => {
+                let mut launch = launch.lock().unwrap_or_else(PoisonError::into_inner);
+                match std::mem::replace(&mut *launch, Launch::Cancelled) {
+                    Launch::Spawned(plugin) => Some(plugin),
+                    Launch::Pending | Launch::Cancelled => None,
+                }
+            }
+            Self::Stopped | Self::Failed(_) => None,
+        }
+    }
 }
 
 struct Slot {
@@ -196,6 +243,7 @@ enum Event {
         generation: u64,
         id: Value,
         call: HostCall,
+        responder: Responder,
     },
     Exited {
         folder: String,
@@ -226,6 +274,7 @@ pub(crate) struct Plugins {
     slots: Vec<Slot>,
     events: mpsc::UnboundedSender<Event>,
     window_seen: bool,
+    quitting: bool,
     watched_buffers: HashSet<EntityId>,
     /// The paths the user let each plugin open, for this session (red team P1), each with the
     /// file it named when the user allowed it: only that file is granted (final review 6), until
@@ -365,7 +414,12 @@ impl Plugins {
             }
         }
         let removed = std::mem::replace(&mut self.slots, slots);
-        for slot in removed {
+        for mut slot in removed {
+            if matches!(slot.run, Run::Starting(_))
+                && let Some(plugin) = slot.run.stop()
+            {
+                plugin.kill("its folder was removed");
+            }
             self.forget(&slot.folder);
         }
     }
@@ -468,10 +522,35 @@ impl Plugins {
     }
 }
 
+/// The longest one host-call turn runs on the UI thread before yielding to the run loop
+/// (ADR 0020, audit 0.6.0).
+const HOST_TURN_BUDGET: Duration = Duration::from_millis(8);
+
+/// Handles incoming plugin events in UI-thread turns of at most [`HOST_TURN_BUDGET`].
+async fn serve<E>(
+    mut received: mpsc::UnboundedReceiver<E>,
+    mut handle: impl FnMut(E),
+    now: impl Fn() -> std::time::Instant,
+) {
+    while let Some(first) = received.next().await {
+        let turn = now();
+        handle(first);
+        while now().saturating_duration_since(turn) < HOST_TURN_BUDGET {
+            match received.try_recv() {
+                Ok(event) => handle(event),
+                Err(_) => break,
+            }
+        }
+        if now().saturating_duration_since(turn) >= HOST_TURN_BUDGET {
+            smol::future::yield_now().await;
+        }
+    }
+}
+
 /// Reads `root` (`<settings>/plugins`) and installs the hooks; nothing starts until a window
 /// opens. Enabled plugins run from their private copies in `store`.
 pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
-    let (events, mut received) = mpsc::unbounded();
+    let (events, received) = mpsc::unbounded();
     let door = Root::open(&root).map_err(|e| e.to_string());
     if let Err(e) = &door {
         log::warn!("plugins: {e}");
@@ -490,6 +569,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         slots: Vec::new(),
         events,
         window_seen: false,
+        quitting: false,
         watched_buffers: HashSet::new(),
         approved: HashMap::new(),
         marks: HashMap::new(),
@@ -505,9 +585,12 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     plugins.rescan();
     cx.set_global(plugins);
     cx.spawn(async move |cx| {
-        while let Some(event) = received.next().await {
-            cx.update(|cx| handle(event, cx));
-        }
+        serve(
+            received,
+            |event| cx.update(|cx| handle(event, cx)),
+            std::time::Instant::now,
+        )
+        .await;
     })
     .detach();
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -569,23 +652,11 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         .detach();
     })
     .detach();
-    // NPPN_SHUTDOWN (`NppBigSwitch.cpp:3009`), then each process is stopped.
+    // NPPN_SHUTDOWN (`NppBigSwitch.cpp:3009`), then one shutdown deadline for all groups.
     cx.on_app_quit(|cx| {
         broadcast(&Notification::Shutdown, None, cx);
-        let running: Vec<Arc<Plugin>> = cx
-            .try_global::<Plugins>()
-            .map(|plugins| {
-                plugins
-                    .slots
-                    .iter()
-                    .filter_map(|slot| match &slot.run {
-                        Run::Running(plugin) => Some(plugin.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        cx.update_global::<Plugins, _>(|plugins, _| {
+        let stopping = cx.update_global::<Plugins, _>(|plugins, _| {
+            plugins.quitting = true;
             for (run, paths) in plugins.approved.drain() {
                 audit::record(&run, c"session-approvals-ended", paths.len());
             }
@@ -593,15 +664,17 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
                 audit::record(&run, c"buffer-grants-ended", buffers.len());
             }
             plugins.granted.clear();
-            for slot in &mut plugins.slots {
-                slot.generation = next_run();
-                slot.run = Run::Stopped;
-            }
+            plugins
+                .slots
+                .iter_mut()
+                .filter_map(|slot| {
+                    slot.generation = next_run();
+                    slot.run.stop()
+                })
+                .collect::<Vec<_>>()
         });
         cx.background_spawn(async move {
-            for plugin in running {
-                plugin.shutdown(SHUTDOWN_GRACE);
-            }
+            Plugin::shutdown_all(stopping.iter().map(Arc::as_ref), SHUTDOWN_GRACE);
         })
     })
     .detach();
@@ -868,6 +941,9 @@ fn start(folder: &str, cx: &mut App) {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return;
     };
+    if plugins.quitting {
+        return;
+    }
     let Some(slot) = plugins.slots.iter().find(|slot| slot.folder == folder) else {
         return;
     };
@@ -902,10 +978,16 @@ fn start(folder: &str, cx: &mut App) {
     let events = plugins.events.clone();
     let login = plugins.login_path.clone();
     let folder = folder.to_owned();
+    let launch = Arc::new(Mutex::new(Launch::Pending));
     let generation = cx.update_global::<Plugins, _>(|plugins, _| {
         let slot = plugins.slot(&folder).expect("the slot just found");
+        if matches!(slot.run, Run::Starting(_))
+            && let Some(plugin) = slot.run.stop()
+        {
+            plugin.kill("it was restarted during its handshake");
+        }
         slot.generation = next_run();
-        slot.run = Run::Starting;
+        slot.run = Run::Starting(launch.clone());
         let generation = slot.generation;
         plugins.forget(&folder);
         generation
@@ -948,30 +1030,32 @@ fn start(folder: &str, cx: &mut App) {
                     dir: copy.dir,
                     ..config
                 };
-                let plugin = Plugin::start(
-                    &config,
-                    move |id, call| {
-                        calls
-                            .unbounded_send(Event::Call {
-                                folder: call_folder.clone(),
-                                generation,
-                                id,
-                                call,
-                            })
-                            .ok();
-                    },
-                    move |exit| {
-                        exits
-                            .unbounded_send(Event::Exited {
-                                folder: exit_folder,
-                                generation,
-                                exit,
-                            })
-                            .ok();
-                    },
-                )?;
+                let on_call = move |id, call, responder| {
+                    calls
+                        .unbounded_send(Event::Call {
+                            folder: call_folder.clone(),
+                            generation,
+                            id,
+                            call,
+                            responder,
+                        })
+                        .ok();
+                };
+                let on_exit = move |exit| {
+                    exits
+                        .unbounded_send(Event::Exited {
+                            folder: exit_folder,
+                            generation,
+                            exit,
+                        })
+                        .ok();
+                };
+                let plugin = Launch::spawn(&launch, || Plugin::start(&config, on_call, on_exit))?;
                 drop(store_held);
-                let hello = plugin.hello(timeout).await?;
+                let hello = plugin
+                    .hello(timeout)
+                    .await
+                    .inspect_err(|_| plugin.shutdown(SHUTDOWN_GRACE))?;
                 Ok::<_, plugin_rpc::Error>((plugin, hello))
             })
             .await;
@@ -983,7 +1067,7 @@ fn start(folder: &str, cx: &mut App) {
 fn started_or_failed(
     folder: &str,
     generation: u64,
-    started: Result<(Plugin, Hello), plugin_rpc::Error>,
+    started: Result<(Arc<Plugin>, Hello), plugin_rpc::Error>,
     launch_message: Option<String>,
     cx: &mut App,
 ) {
@@ -996,7 +1080,6 @@ fn started_or_failed(
     }
     match started {
         Ok((plugin, hello)) => {
-            let plugin = Arc::new(plugin);
             cx.update_global::<Plugins, _>(|plugins, _| {
                 if let Some(slot) = plugins.slot(folder) {
                     slot.run = Run::Running(plugin.clone());
@@ -1194,11 +1277,13 @@ fn handle(event: Event, cx: &mut App) {
             generation,
             id,
             call,
+            responder,
         } => {
             let Some(plugin) = cx
                 .try_global::<Plugins>()
                 .and_then(|plugins| plugins.running(&folder, generation))
             else {
+                responder.respond(id, Err("The plugin is not running".into()));
                 return;
             };
             let answered = with_window(cx, |workspace, window, cx| {
@@ -1827,6 +1912,37 @@ fn command_by_value(entries: &'static [MenuEntry], value: u32) -> Option<Command
     })
 }
 
+/// Maps LF byte offsets in `rope` to Notepad++ view byte offsets without copying the document's
+/// text. Precomputes the sorted LF offsets of breaks whose CR LF presence differs from `eol` once
+/// so every probe (including binary search in [`lf_offset`]) runs in O(log N) time.
+struct ViewOffsets<'a> {
+    rope: &'a rope::Rope,
+    eol: Eol,
+    flipped: Vec<usize>,
+}
+
+impl<'a> ViewOffsets<'a> {
+    fn new(rope: &'a rope::Rope, eol: Eol, exceptions: &[(usize, Eol)]) -> Self {
+        let flipped = exceptions
+            .iter()
+            .filter(|&&(_, ending)| (ending == Eol::Windows) != (eol == Eol::Windows))
+            .map(|&(at, _)| at)
+            .collect();
+        Self { rope, eol, flipped }
+    }
+
+    fn to_view(&self, offset: usize) -> usize {
+        let offset = offset.min(self.rope.len());
+        let flip = self.flipped.partition_point(|&at| at < offset);
+        let crlf_before = if self.eol == Eol::Windows {
+            self.rope.offset_to_point(offset).row as usize - flip
+        } else {
+            flip
+        };
+        offset + crlf_before
+    }
+}
+
 /// The calls on the active document. Offsets are bytes of the document as Notepad++ holds it,
 /// each break with its own bytes (`commands::document_view`).
 fn document_call(
@@ -1869,22 +1985,48 @@ fn document_call(
     if !may_read(folder, &buffer, cx) {
         return Err(anyhow!(NOT_YOURS));
     }
-    let (_, _, view, to_view) = crate::commands::document_view(&buffer, cx);
-    let text = buffer.read(cx).text();
-    let (start, end) = editor.update(cx, |editor, cx| {
-        let display = editor.display_snapshot(cx);
-        let newest = editor.selections.newest::<MultiBufferOffset>(&display);
-        (newest.start.0, newest.end.0)
-    });
-    let to_lf = |at: usize| {
-        lf_offset(&to_view, text.len(), at)
-            .filter(|&lf| text.is_char_boundary(lf))
-            .ok_or_else(|| anyhow!("{at} is not a character position of the document"))
+    let selection = |editor: &Entity<Editor>, cx: &mut Context<Workspace>| {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let newest = editor.selections.newest::<MultiBufferOffset>(&display);
+            (newest.start.0, newest.end.0)
+        })
     };
     match call {
-        HostCall::GetText => Ok(json!(view)),
-        HostCall::GetSelection => Ok(json!({"start": to_view(start), "end": to_view(end)})),
+        HostCall::GetText => {
+            let (_, eol, exceptions) = crate::commands::document_format(&buffer, cx);
+            let snapshot = buffer.read(cx).text_snapshot();
+            let rope = snapshot.as_rope();
+            let view_len = ViewOffsets::new(rope, eol, &exceptions).to_view(rope.len());
+            if view_len > plugin_rpc::MAX_RECORD {
+                return Err(anyhow!(
+                    "the answer is over {} bytes",
+                    plugin_rpc::MAX_RECORD
+                ));
+            }
+            let (_, _, view, _) = crate::commands::document_view(&buffer, cx);
+            Ok(json!(view))
+        }
+        HostCall::GetSelection => {
+            let (start, end) = selection(&editor, cx);
+            let (_, eol, exceptions) = crate::commands::document_format(&buffer, cx);
+            let snapshot = buffer.read(cx).text_snapshot();
+            let offsets = ViewOffsets::new(snapshot.as_rope(), eol, &exceptions);
+            Ok(json!({
+                "start": offsets.to_view(start),
+                "end": offsets.to_view(end),
+            }))
+        }
         HostCall::SetSelection { start, end } => {
+            let (_, eol, exceptions) = crate::commands::document_format(&buffer, cx);
+            let snapshot = buffer.read(cx).text_snapshot();
+            let rope = snapshot.as_rope();
+            let offsets = ViewOffsets::new(rope, eol, &exceptions);
+            let to_lf = |at: usize| {
+                lf_offset(|offset| offsets.to_view(offset), rope.len(), at)
+                    .filter(|&lf| rope.is_char_boundary(lf))
+                    .ok_or_else(|| anyhow!("{at} is not a character position of the document"))
+            };
             let (anchor, caret) = (to_lf(start)?, to_lf(end)?);
             editor.update(cx, |editor, cx| {
                 editor.change_selections(Default::default(), window, cx, |s| {
@@ -1894,6 +2036,7 @@ fn document_call(
             Ok(Value::Null)
         }
         HostCall::ReplaceSelection { text: inserted } => {
+            let (start, end) = selection(&editor, cx);
             let documents = crate::documents::global(cx).context("no document registry")?;
             let format = documents
                 .format_of(&buffer, cx)
@@ -1968,7 +2111,7 @@ pub(crate) fn menus(cx: &App) -> Vec<PluginMenu> {
             let live = match &slot.run {
                 Run::Running(_) => true,
                 Run::Failed(_) => false,
-                Run::Stopped | Run::Starting => return None,
+                Run::Stopped | Run::Starting(_) => return None,
             };
             Some(PluginMenu {
                 folder: slot.folder.clone(),
@@ -2250,10 +2393,10 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
         anyhow::Ok(slot.and_then(|slot| {
             slot.generation = next_run();
             slot.hello = None;
-            match std::mem::replace(&mut slot.run, Run::Stopped) {
-                Run::Running(plugin) => Some(plugin),
-                _ => None,
+            if let Run::Running(plugin) = &slot.run {
+                plugin.notify(&Notification::Shutdown).ok();
             }
+            slot.run.stop()
         }))
     })?;
     // Tessera's own copy in its own store, deleted now so a quick Enable's new copy is never
@@ -2268,7 +2411,6 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
         }
     }
     if let Some(plugin) = plugin {
-        plugin.notify(&Notification::Shutdown).ok();
         cx.background_spawn(async move { plugin.shutdown(SHUTDOWN_GRACE) })
             .detach();
     }
@@ -2366,12 +2508,12 @@ impl Render for Admin {
                         let state = match (&slot.installed, &slot.run) {
                             (Err(why), _) => format!("Not valid: {why}"),
                             (Ok(_), Run::Running(_)) => "Running".to_owned(),
-                            (Ok(_), Run::Starting) => "Starting".to_owned(),
+                            (Ok(_), Run::Starting(_)) => "Starting".to_owned(),
                             (Ok(_), Run::Failed(why)) => format!("Stopped: {why}"),
                             (Ok(_), Run::Stopped) if enabled => "Enabled".to_owned(),
                             (Ok(_), Run::Stopped) => "Disabled".to_owned(),
                         };
-                        let running = matches!(slot.run, Run::Running(_) | Run::Starting);
+                        let running = matches!(slot.run, Run::Running(_) | Run::Starting(_));
                         (
                             slot.folder.clone(),
                             state,

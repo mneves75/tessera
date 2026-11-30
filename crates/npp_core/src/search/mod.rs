@@ -455,7 +455,7 @@ impl Searcher {
         self.doc.text()
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.doc.parts().len()
     }
 
