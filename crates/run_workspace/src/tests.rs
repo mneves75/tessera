@@ -1619,3 +1619,19 @@ fn a_baseline_that_cannot_be_rewritten_keeps_the_bytes_its_hash_names() {
         "the baseline file holds what its hash names"
     );
 }
+
+#[test]
+fn trashed_note_keeps_its_exclusive_attachment_out_of_vault_snapshot() {
+    let fixture = Fixture::new(&[("Publica.md", "![](i/publica.png)\n![](i/comum.png)")]);
+    write(
+        fixture.vault(),
+        "Trash/Segredo.md",
+        "![](i/segredo.png)\n![](i/comum.png)",
+    );
+    for attachment in ["i/publica.png", "i/comum.png", "i/segredo.png"] {
+        write(fixture.vault(), attachment, "bytes");
+    }
+    let (files, report) = scoped(&fixture, &Scope::Vault, &ExcludeSet::default());
+    assert_eq!(files, vec!["Publica.md", "i/comum.png", "i/publica.png"]);
+    assert_eq!(report.excluded, vec![rel("i/segredo.png")]);
+}
