@@ -1099,7 +1099,8 @@ pub fn rasterize_math_png(
 /// Rejects remote URLs, absolute paths, `..` escapes outside `vault`, symlinks at any segment,
 /// unsupported formats, and files exceeding 16 MiB (using `safe_save::read_bound_at_most`).
 /// An SVG comes back drawn as a PNG, with no image it names, so GPUI never reads files for it;
-/// a GIF whose frames would decode past [`MAX_GIF_DECODED_BYTES`] is refused.
+/// a gzip-compressed SVG, and a GIF whose frames would decode past [`MAX_GIF_DECODED_BYTES`],
+/// are refused.
 pub fn load_vault_image(
     vault: &Path,
     note_dir: &Path,
@@ -1153,6 +1154,9 @@ pub fn load_vault_image(
     let format = image_format_for_path(&current)?;
     let (bytes, _) = safe_save::read_bound_at_most(&current, MAX_IMAGE_BYTES).ok()?;
     match format {
+        // usvg inflates gzip input, found by these bytes whatever the name, to the end and
+        // before any size check, so a small file could expand without bound.
+        gpui::ImageFormat::Svg if bytes.starts_with(&[0x1f, 0x8b]) => None,
         gpui::ImageFormat::Svg => Some((gpui::ImageFormat::Png, rasterize_vault_svg(&bytes)?)),
         gpui::ImageFormat::Gif if gif_decoded_bytes(&bytes)? > MAX_GIF_DECODED_BYTES => None,
         _ => Some((format, bytes)),
@@ -1746,6 +1750,42 @@ $$
         assert!(
             load_vault_image(&vault, &vault, "bomba.gif").is_none(),
             "a GIF past the decoded-size cap is refused"
+        );
+    }
+
+    /// `bytes` as a gzip member holding one stored (uncompressed) deflate block.
+    fn gzip_stored(bytes: &[u8]) -> Vec<u8> {
+        let crc = !bytes.iter().fold(!0u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+            })
+        });
+        let len = u16::try_from(bytes.len()).expect("one stored block");
+        let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff, 1];
+        gz.extend(len.to_le_bytes());
+        gz.extend((!len).to_le_bytes());
+        gz.extend(bytes);
+        gz.extend(crc.to_le_bytes());
+        gz.extend(u32::from(len).to_le_bytes());
+        gz
+    }
+
+    /// usvg inflates a gzip SVG whatever it is named, with no bound, before any size check runs;
+    /// the preview refuses one instead of handing it over.
+    #[test]
+    fn a_compressed_svg_is_not_previewed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().canonicalize().expect("canonical");
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="blue"/></svg>"#;
+        std::fs::write(vault.join("plano.svg"), svg).expect("plain");
+        std::fs::write(vault.join("comprimido.svg"), gzip_stored(svg)).expect("gzip");
+        assert!(
+            load_vault_image(&vault, &vault, "plano.svg").is_some(),
+            "a plain SVG still previews"
+        );
+        assert!(
+            load_vault_image(&vault, &vault, "comprimido.svg").is_none(),
+            "a gzip-compressed SVG is refused"
         );
     }
 

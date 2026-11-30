@@ -256,8 +256,9 @@ pub struct FindPanel {
     mode: Mode,
     match_case: bool,
     marks: Vec<Range<usize>>,
-    /// The editor `marks` are painted in, watched so an edit clears them.
-    marked: Option<(WeakEntity<Editor>, Subscription)>,
+    /// The editor `marks` are painted in, watched with the workspace so an edit, or another
+    /// item becoming the active one, clears them.
+    marked: Option<(WeakEntity<Editor>, Vec<Subscription>)>,
     file_hits: Vec<FileHit>,
     status: Option<String>,
     searching: Option<Task<()>>,
@@ -415,13 +416,27 @@ impl FindPanel {
                         cx,
                     );
                 });
-                let edited = cx.subscribe(editor, |this, _, event: &EditorEvent, cx| {
+                let mut watches = vec![cx.subscribe(editor, |this, _, event: &EditorEvent, cx| {
                     if matches!(event, EditorEvent::BufferEdited) {
                         this.clear_marks(cx);
                         cx.notify();
                     }
-                });
-                self.marked = Some((editor.downgrade(), edited));
+                })];
+                if let Some(workspace) = self.workspace.upgrade() {
+                    watches.push(cx.subscribe(&workspace, |this, _, event, cx| {
+                        if !matches!(event, workspace::Event::ActiveItemChanged) {
+                            return;
+                        }
+                        let active = this.active_editor(cx).map(|editor| editor.entity_id());
+                        let marked = this.marked.as_ref().map(|(editor, _)| editor.entity_id());
+                        if active != marked {
+                            this.clear_marks(cx);
+                            this.status = None;
+                            cx.notify();
+                        }
+                    }));
+                }
+                self.marked = Some((editor.downgrade(), watches));
                 self.status = Some(format!("{} marca(s) na nota.", hits.len()));
                 self.marks = hits;
             }
@@ -433,7 +448,7 @@ impl FindPanel {
     /// Drops the marks and their paint in the editor they were made in.
     fn clear_marks(&mut self, cx: &mut Context<Self>) {
         self.marks.clear();
-        if let Some((editor, _edited)) = self.marked.take()
+        if let Some((editor, _watches)) = self.marked.take()
             && let Some(editor) = editor.upgrade()
         {
             editor.update(cx, |editor, cx| {
@@ -831,6 +846,61 @@ mod tests {
         cx.run_until_parked();
         assert!(panel.read_with(cx, |p, _| p.marks().is_empty()));
         assert!(marked(&editor, cx).is_empty());
+    }
+
+    /// Mark All's marks and count belong to the note they were made in: once another note is
+    /// the active one, they are gone, paint included.
+    #[gpui::test]
+    async fn mark_all_clears_when_another_note_becomes_active(cx: &mut TestAppContext) {
+        // A workspace reads Zed's folders, which Tessera's `paths` keeps under a data folder.
+        static DATA: std::sync::Once = std::sync::Once::new();
+        DATA.call_once(|| {
+            let folder = tempfile::tempdir().expect("data folder").keep();
+            paths::set_custom_data_dir(&folder.to_string_lossy());
+        });
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let project = project::Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let [first, second] = ["a b a", "a"].map(|text| {
+            let editor = cx.update(|window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::multi_line(window, cx);
+                    editor.set_text(text, window, cx);
+                    editor
+                })
+            });
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            });
+            editor
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(&first, true, true, window, cx);
+        });
+        let panel =
+            cx.update(|window, cx| cx.new(|cx| FindPanel::new(workspace.downgrade(), window, cx)));
+        panel.update_in(cx, |panel, window, cx| panel.set_query("a", window, cx));
+        panel.update(cx, |panel, cx| panel.mark_all(cx));
+        assert_eq!(panel.read_with(cx, |p, _| p.marks().to_vec()), [0..1, 4..5]);
+        assert_eq!(marked(&first, cx), [0..1, 4..5]);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(&second, true, true, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            panel.read_with(cx, |p, _| p.marks().is_empty()),
+            "the marks went with the note"
+        );
+        assert!(marked(&first, cx).is_empty(), "and so did their paint");
+        assert_eq!(panel.read_with(cx, |p, _| p.status.clone()), None);
     }
 
     /// Replace All rewrites a writable note in one undo step and refuses a read-only one.

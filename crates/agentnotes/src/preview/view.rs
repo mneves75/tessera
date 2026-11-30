@@ -151,6 +151,15 @@ impl Render for ImageZoomModal {
     }
 }
 
+/// What a rendered task checkbox was drawn from: its marker's offset and state, and the buffer
+/// revision they were read in.
+#[derive(Clone)]
+pub struct TaskClick {
+    byte_offset: usize,
+    checked: bool,
+    shown: Option<Arc<text::BufferSnapshot>>,
+}
+
 /// Live Markdown preview bound to an open `Editor` tab, implementing `workspace::Item` so it
 /// opens in a split pane alongside the editor.
 pub struct NotePreviewView {
@@ -161,8 +170,8 @@ pub struct NotePreviewView {
     note_rel_path: Option<String>,
     math: MathRenderer,
     doc: PreviewDoc,
-    /// Buffer revision `doc` was parsed from; a checkbox click on an older revision is ignored.
-    doc_snapshot: Option<text::BufferSnapshot>,
+    /// Buffer revision `doc` was parsed from, captured by each checkbox drawn from it.
+    doc_snapshot: Option<Arc<text::BufferSnapshot>>,
     toc_open: bool,
     index: Option<Arc<Index>>,
     backlinks: Vec<BacklinkEntry>,
@@ -358,9 +367,19 @@ impl NotePreviewView {
         self.last_synced_block
     }
 
-    /// Flips the checkbox whose `[` sits at `byte_offset` in the revision the preview shows.
-    /// A click on an older revision only refreshes the preview; a read-only editor is left alone.
-    pub fn toggle_task(&mut self, byte_offset: usize, checked: bool, cx: &mut Context<Self>) {
+    /// What a checkbox drawn now for the task whose `[` sits at `byte_offset` captures.
+    pub fn task_click(&self, byte_offset: usize, checked: bool) -> TaskClick {
+        TaskClick {
+            byte_offset,
+            checked,
+            shown: self.doc_snapshot.clone(),
+        }
+    }
+
+    /// Flips the checkbox `click` was drawn for. A click drawn from another buffer or an older
+    /// revision only refreshes the preview; a read-only editor is left alone.
+    pub fn toggle_task(&mut self, click: &TaskClick, cx: &mut Context<Self>) {
+        let (byte_offset, checked) = (click.byte_offset, click.checked);
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
@@ -370,12 +389,11 @@ impl NotePreviewView {
         let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
             return;
         };
-        let current = buffer.read(cx).version();
-        let shown = self
-            .doc_snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.version());
-        if shown != Some(&current) {
+        let drawn_from_current = click.shown.as_ref().is_some_and(|shown| {
+            let current = buffer.read(cx);
+            shown.remote_id() == current.remote_id() && *shown.version() == current.version()
+        });
+        if !drawn_from_current {
             (self.doc, self.doc_snapshot) = parse_editor(&editor, cx);
             cx.notify();
             return;
@@ -1099,7 +1117,7 @@ impl Render for NotePreviewView {
                         let row = if let Some(task) = &item.task {
                             let current_task_ix = task_counter;
                             task_counter += 1;
-                            let (byte_offset, checked) = (task.byte_offset, task.checked);
+                            let click = self.task_click(task.byte_offset, task.checked);
                             let state = if task.checked {
                                 ToggleState::Selected
                             } else {
@@ -1112,7 +1130,7 @@ impl Render for NotePreviewView {
                                 .child(
                                     Checkbox::new(("preview-task", current_task_ix), state)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_task(byte_offset, checked, cx);
+                                            this.toggle_task(&click, cx);
                                         })),
                                 )
                                 .child(div().flex_1().min_w_0().child(inline_el))
@@ -1454,12 +1472,15 @@ fn build_text_segment(
 }
 
 /// Parses the editor's text, remembering the buffer revision when it edits a single buffer.
-fn parse_editor(editor: &Entity<Editor>, cx: &App) -> (PreviewDoc, Option<text::BufferSnapshot>) {
+fn parse_editor(
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> (PreviewDoc, Option<Arc<text::BufferSnapshot>>) {
     let editor = editor.read(cx);
     match editor.buffer().read(cx).as_singleton() {
         Some(buffer) => {
             let snapshot = buffer.read(cx).text_snapshot();
-            (parse_markdown(&snapshot.text()), Some(snapshot))
+            (parse_markdown(&snapshot.text()), Some(Arc::new(snapshot)))
         }
         None => (parse_markdown(&editor.text(cx)), None),
     }
@@ -1513,7 +1534,7 @@ Parágrafo final.
         let first = initial.find("[ ] primeira").expect("first task");
         opened.cx.update(|_, cx| {
             preview.update(cx, |view, cx| {
-                view.toggle_task(first, false, cx);
+                view.toggle_task(&view.task_click(first, false), cx);
             });
         });
         opened.cx.run_until_parked();
@@ -1560,5 +1581,45 @@ Parágrafo final.
         });
         let synced_ix = preview.read_with(&opened.cx, |view, _| view.synced_block_index());
         assert!(synced_ix.is_some());
+    }
+
+    /// A click on a checkbox drawn before an edit toggles nothing, even when the edit moves
+    /// another task in the same state under the offset that checkbox was drawn for.
+    #[gpui::test]
+    async fn a_checkbox_drawn_before_an_edit_toggles_nothing(cx: &mut TestAppContext) {
+        let initial = "- [ ] primeira tarefa\n";
+        let mut opened = open_note_with(cx, initial, &[]).await;
+        let vault = opened.note.parent().expect("vault").to_path_buf();
+        let preview = opened.cx.update(|window, cx| {
+            opened.workspace.update(cx, |workspace, cx| {
+                NotePreviewView::open_for_editor(
+                    workspace,
+                    opened.editor.clone(),
+                    Some(vault.clone()),
+                    Some(opened.note.clone()),
+                    window,
+                    cx,
+                )
+            })
+        });
+        opened.cx.run_until_parked();
+
+        let first = initial.find("[ ]").expect("the task");
+        let click = preview.read_with(&opened.cx, |view, _| view.task_click(first, false));
+        opened.editor.update(&mut opened.cx, |editor, cx| {
+            let start = editor::MultiBufferOffset(0);
+            editor.edit([(start..start, "- [ ] nova tarefa\n")], cx);
+        });
+        opened.cx.run_until_parked();
+        opened.cx.update(|_, cx| {
+            preview.update(cx, |view, cx| view.toggle_task(&click, cx));
+        });
+        opened.cx.run_until_parked();
+
+        let editor_text = opened.editor.read_with(&opened.cx, |ed, cx| ed.text(cx));
+        assert_eq!(
+            editor_text, "- [ ] nova tarefa\n- [ ] primeira tarefa\n",
+            "a stale click toggles nothing"
+        );
     }
 }

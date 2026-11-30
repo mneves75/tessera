@@ -10976,10 +10976,14 @@ dependencies = [
 name = "tessera_features"
 version = "0.5.0"
 dependencies = [
+ "db",
  "editor",
+ "fs",
  "gpui",
  "language",
  "npp_core",
+ "paths",
+ "project",
  "pulldown-cmark",
  "safe_save",
  "settings",
