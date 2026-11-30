@@ -1632,6 +1632,29 @@ $$
     }
 
     #[test]
+    fn loads_vault_image_rejects_hidden_folders_and_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        let vault = root.join("vault");
+        std::fs::create_dir_all(vault.join(".secret")).expect("mkdir .secret");
+        std::fs::create_dir_all(vault.join("media")).expect("mkdir media");
+        std::fs::create_dir_all(vault.join("sub")).expect("mkdir sub");
+
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake".to_vec();
+        std::fs::write(vault.join(".secret/privado.png"), &png_bytes).expect("write hidden dir img");
+        std::fs::write(vault.join(".oculto.png"), &png_bytes).expect("write hidden file img");
+        std::fs::write(vault.join("media/visivel.png"), &png_bytes).expect("write visible img");
+
+        assert!(load_vault_image(&vault, &vault, ".secret/privado.png").is_none());
+        assert!(load_vault_image(&vault, &vault.join("sub"), "../.secret/privado.png").is_none());
+        assert!(load_vault_image(&vault, &vault, ".oculto.png").is_none());
+
+        let visible = load_vault_image(&vault, &vault, "media/visivel.png").expect("visible image");
+        assert_eq!(visible.0, gpui::ImageFormat::Png);
+        assert_eq!(visible.1, png_bytes);
+    }
+
+    #[test]
     fn unicode_wikilink_targets_strip_extensions_without_panicking() {
         // "lá!!" is 5 bytes: its last 3 start inside "á".
         assert_eq!(strip_note_extension("lá!!"), "lá!!");

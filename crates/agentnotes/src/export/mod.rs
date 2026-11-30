@@ -179,6 +179,38 @@ mod tests {
     }
 
     #[test]
+    fn html_export_rejects_hidden_vault_images() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join(".secret")).expect("mkdir .secret");
+        std::fs::create_dir_all(vault.join("media")).expect("mkdir media");
+
+        let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        std::fs::write(vault.join(".secret/privado.png"), png_bytes).expect("write hidden dir img");
+        std::fs::write(vault.join(".oculto.png"), png_bytes).expect("write hidden file img");
+        std::fs::write(vault.join("media/visivel.png"), png_bytes).expect("write visible img");
+
+        let md = concat!(
+            "![Pasta oculta](.secret/privado.png)\n\n",
+            "![Arquivo oculto](.oculto.png)\n\n",
+            "![Visivel](media/visivel.png)\n",
+        );
+
+        let html = html::export_html(md, "Teste", Some(&vault), Some(&vault), None);
+        assert_eq!(
+            html.matches("<img ").count(),
+            1,
+            "only the visible image should embed as <img>"
+        );
+        assert!(html.contains("[Imagem indisponível: Pasta oculta]"));
+        assert!(html.contains("[Imagem indisponível: Arquivo oculto]"));
+        assert!(html.contains(&format!(
+            "src=\"data:image/png;base64,{}\"",
+            html::encode_base64(png_bytes)
+        )));
+    }
+
+    #[test]
     fn html_export_falls_back_cleanly_without_math_renderer() {
         let html = html::export_html("Texto com $x + y$.", "Nota", None, None, None);
         assert!(html.contains("$x + y$"));
