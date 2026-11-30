@@ -35,8 +35,17 @@ pub struct Moved {
 #[derive(Debug)]
 pub enum Undo {
     Created(PathBuf),
-    Renamed { from: PathBuf, to: PathBuf },
-    Trashed { path: PathBuf, trashed: Trashed },
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// `was_excluded`: whether the note was excluded when it went to the Trash, which keeps no
+    /// record of it, and whose old place's entry may move while it is away.
+    Trashed {
+        path: PathBuf,
+        trashed: Trashed,
+        was_excluded: bool,
+    },
 }
 
 /// The file name for the title `input`: trimmed, checked as a whole name, `.md` added.
@@ -222,10 +231,11 @@ fn move_bound(fs: &NotesFs, from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Moves the note at `path` into the vault's Trash folder; returns the exclusion list as saved.
-/// No snapshot takes the Trash, and the list names nothing there: an excluded note's old place
-/// stays excluded, for undo, and [`restore`] excludes every note it puts back at the top.
-pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, PathList), String> {
+/// Moves the note at `path` into the vault's Trash folder; returns where it went, whether it was
+/// excluded, and the exclusion list as saved. No snapshot takes the Trash, and the list names
+/// nothing there: an excluded note's old place stays excluded, [`undo`] lists it again if that
+/// entry moved meanwhile, and [`restore`] excludes every note it puts back at the top.
+pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, bool, PathList), String> {
     let folder = vault.join(TRASH);
     match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
         Ok(()) => {}
@@ -237,20 +247,31 @@ pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, PathLi
     let trashed =
         safe_save::trash_bound_into(path, &binding, &folder).map_err(|error| message(&error))?;
     fs.rebind(Some(path), path, FileBinding::Unknown);
-    Ok((trashed, moving.keep()))
+    let was_excluded = moving.excluded();
+    Ok((trashed, was_excluded, moving.keep()))
 }
 
 /// Undoes `undo`; returns the note to reopen, if any, and the exclusion list as saved.
 pub fn undo(fs: &NotesFs, vault: &Path, undo: Undo) -> Result<(Option<PathBuf>, PathList), String> {
     match undo {
         // The new note goes to the Trash, never away, in case something was written in it.
-        Undo::Created(path) => trash(fs, vault, &path).map(|(_, excluded)| (None, excluded)),
+        Undo::Created(path) => trash(fs, vault, &path).map(|(_, _, excluded)| (None, excluded)),
         Undo::Renamed { from, to } => {
             move_note(fs, vault, &to, &from).map(|excluded| (Some(from), excluded))
         }
-        Undo::Trashed { path, trashed } => {
+        Undo::Trashed {
+            path,
+            trashed,
+            was_excluded,
+        } => {
             let mut moving = begin_move(vault, &in_trash(&trashed)?)?;
-            cover(&mut moving, &in_vault(vault, &path)?)?;
+            // Its old place's entry may have moved while it was away (a re-import under a new
+            // title moves it), so it is listed again before the note goes back.
+            if was_excluded {
+                moving
+                    .exclude(&in_vault(vault, &path)?)
+                    .map_err(|error| not_moved(&error))?;
+            }
             restore_trashed(&trashed, &path)?;
             Ok((Some(path), finish(moving)))
         }
@@ -421,7 +442,7 @@ mod tests {
         assert_eq!(back.as_deref(), Some(note.as_path()));
         assert_eq!(std::fs::read_to_string(&note).expect("back"), "texto");
 
-        let (trashed, _) = trash(&fs, &vault, &note).expect("trash");
+        let (trashed, _, _) = trash(&fs, &vault, &note).expect("trash");
         assert!(!note.exists());
         assert!(trashed.at.starts_with(vault.join("Trash")));
         let restored = undo(
@@ -430,6 +451,7 @@ mod tests {
             Undo::Trashed {
                 path: note.clone(),
                 trashed,
+                was_excluded: false,
             },
         )
         .expect("undo trash")
@@ -472,7 +494,7 @@ mod tests {
         std::fs::create_dir(vault.join("Pasta")).expect("folder");
         let note = vault.join("Pasta/Ida.md");
         std::fs::write(&note, "ida").expect("note");
-        let (trashed, _) = trash(&fs, &vault, &note).expect("trash");
+        let (trashed, _, _) = trash(&fs, &vault, &note).expect("trash");
         std::fs::write(vault.join(TRASH).join(".oculta.md"), "x").expect("hidden");
         std::fs::write(vault.join(TRASH).join("solto.txt"), "x").expect("stray");
 
@@ -549,16 +571,18 @@ mod tests {
         assert!(note.exists(), "the note stays where its exclusion is");
         assert!(!vault.join("Pasta/Aberta.md").exists());
 
-        let (trashed, excluded) = trash(&fs, &vault, &note).expect("trash");
+        let (trashed, was_excluded, excluded) = trash(&fs, &vault, &note).expect("trash");
         let in_trash = |list: &PathList| list.paths().any(|path| path.starts_with("Trash/"));
         assert!(!in_trash(&excluded), "the Trash took an exclusion entry");
         assert!(
             excluded.contains("Pasta/Segredo.md"),
             "its old place stays excluded"
         );
+        assert!(was_excluded);
         let undone = Undo::Trashed {
             path: note.clone(),
             trashed,
+            was_excluded,
         };
         let (open, excluded) = undo(&fs, &vault, undone).expect("undo");
         assert_eq!(open.as_deref(), Some(note.as_path()));
@@ -585,7 +609,7 @@ mod tests {
         list.set("Pasta", true);
         list.save(&vault).expect("save");
 
-        let (trashed, _) = trash(&fs, &vault, &note).expect("trash");
+        let (trashed, _, _) = trash(&fs, &vault, &note).expect("trash");
         let back = restore(&fs, &vault, &trashed.at).expect("restore");
         assert_eq!(back.to, vault.join("Segredo.md"));
         assert!(
@@ -621,8 +645,12 @@ mod tests {
             .iter()
             .map(|note| {
                 let path = vault.join(note);
-                let (trashed, _) = trash(&fs, &vault, &path).expect("trash");
-                Undo::Trashed { path, trashed }
+                let (trashed, was_excluded, _) = trash(&fs, &vault, &path).expect("trash");
+                Undo::Trashed {
+                    path,
+                    trashed,
+                    was_excluded,
+                }
             })
             .collect();
         // What a re-import of the first note under a new title does while it is away.

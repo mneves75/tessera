@@ -137,8 +137,11 @@ impl NoteMove {
     /// Saves the list with `to` excluded, whether the note is or not: for a move whose note may
     /// have lost its exclusion before, as one coming back from the Trash. Call it before the note
     /// moves to `to`, and leave the note where it is when it fails.
+    /// A `to` the list already names, or one in a folder it names, gains no entry of its own,
+    /// which would outlive the folder's.
     pub fn exclude(&mut self, to: &str) -> Result<(), MetaError> {
-        if self.list.contains(to) {
+        let folders = to.match_indices('/').map(|(at, _)| &to[..at]);
+        if folders.chain([to]).any(|place| self.list.contains(place)) {
             return Ok(());
         }
         self.list.set(to, true);
@@ -162,6 +165,11 @@ impl NoteMove {
             Ok(()) => (self.list, Ok(())),
             Err(error) => (before, Err(error)),
         }
+    }
+
+    /// Whether the note was excluded when the move began.
+    pub fn excluded(&self) -> bool {
+        self.excluded
     }
 
     /// Ends the move keeping the old path listed; returns the list as saved.
