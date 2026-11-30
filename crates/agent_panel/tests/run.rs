@@ -104,7 +104,7 @@ struct Case {
     options: Vec<&'static str>,
     /// The location the call names: relative to the snapshot, or absolute.
     path: Option<&'static str>,
-    /// The call's raw input, as JSON.
+    /// The call's raw input, as JSON; `{snapshot}` stands for the snapshot's path.
     input: Option<&'static str>,
     /// The user's answer; `None` means the policy must answer without asking.
     user: Option<bool>,
@@ -139,7 +139,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "edit",
             options: all.clone(),
             path: Some("nota.md"),
-            input: Some(r#"{"file_path":"nota.md","old_string":"a","new_string":"b"}"#),
+            input: Some(r#"{"file_path":"{snapshot}/nota.md","old_string":"a","new_string":"b"}"#),
             user: None,
             expect: Some("go"),
         },
@@ -160,7 +160,7 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             kind: "edit",
             options: all.clone(),
             path: Some("nota.md"),
-            input: Some(r#"{"file_path":"nota.md","destination":"/etc/hosts"}"#),
+            input: Some(r#"{"file_path":"{snapshot}/nota.md","destination":"/etc/hosts"}"#),
             user: Some(false),
             expect: Some("no"),
         },
@@ -242,12 +242,15 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
         let login = [("PATH".into(), "/usr/bin:/bin".into())];
         let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
         let path = case.path.map(|p| spec.snapshot.join(p));
+        let input = case
+            .input
+            .map(|i| i.replace("{snapshot}", &spec.snapshot.display().to_string()));
         let script = stub_script(
             &spec.run_tmp,
             case.kind,
             &case.options.join(","),
             path.as_deref(),
-            case.input,
+            input.as_deref(),
         );
         let command = sandboxed_command(
             spec,

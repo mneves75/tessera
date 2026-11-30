@@ -540,6 +540,125 @@ exec sleep 600
     assert!(tmp.join("ran").exists(), "the command ran once");
 }
 
+/// A call whose ninth path changes while its prompt is up, to another path in the snapshot:
+/// the eight paths shown, the hidden counts and the input stay the same, and still a click
+/// on the button drawn before does not allow the changed call.
+#[gpui::test]
+async fn a_hidden_location_changed_after_it_was_shown_is_shown_before_permitir_counts(
+    cx: &mut TestAppContext,
+) {
+    setup(cx);
+    let fixture = fixture(true);
+    let tmp = fixture.run.spec.run_tmp.clone();
+    let snapshot = fixture.run.spec.snapshot.clone();
+    let paths = |ninth: &str| -> Value {
+        (0..10)
+            .map(|i| {
+                let name = if i == 8 {
+                    ninth.to_owned()
+                } else {
+                    format!("n{i}.md")
+                };
+                serde_json::json!({"path": snapshot.join(name)})
+            })
+            .collect()
+    };
+    let options = [ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE].join(",");
+    let script = format!(
+        r#"{}respond '{{"sessionId":"s1"}}'
+read_request
+printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending","rawInput":{{"command":"ls"}},"locations":{locations}}},"options":[{options}]}}}}'
+while IFS= read -r reply || exit 4; do
+    case "$reply" in *'"id":"p1"'*) break ;; esac
+done
+printf 'perm %s\n' "$reply" >> {tmp}/log
+respond '{{"stopReason":"end_turn"}}'
+exec sleep 600
+"#,
+        handshake(),
+        locations = paths("n8.md"),
+        tmp = tmp.display(),
+    );
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
+    start_running(cx, &panel).await;
+
+    say(cx, &panel, "rode o comando");
+    let (run, permission) = running(cx, &panel, |r, _| (r.run.clone(), r.permission.clone()));
+    wait(cx, "prompt", |cx| permission.read(cx).prompt(cx).is_some()).await;
+    draw(cx);
+    draw(cx);
+    let before = cx
+        .update(|_, cx| permission.read(cx).prompt(cx))
+        .expect("prompt");
+    assert_eq!((before.locations.len(), before.more_locations), (8, 2));
+
+    // The update and the click land with no frame between them, as in the test above.
+    let allow = cx
+        .debug_bounds("permitir-uma-vez")
+        .expect("Permitir uma vez is drawn")
+        .center();
+    let update: acp_v1::SessionUpdate = serde_json::from_value(serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "t1",
+        "locations": paths("trocado.md"),
+    }))
+    .expect("update");
+    cx.update(|window, cx| {
+        let thread = run.read(cx).thread().clone();
+        thread
+            .update(cx, |thread, cx| thread.handle_session_update(update, cx))
+            .expect("the update applies");
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: allow,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: allow,
+                modifiers,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    let after = cx.update(|_, cx| permission.read(cx).prompt(cx));
+    assert!(
+        after.is_some(),
+        "a click on what was drawn before does not answer for the changed ninth path"
+    );
+    let after = after.expect("prompt");
+    assert_eq!(
+        (&after.locations, after.more_locations, after.more_outside),
+        (
+            &before.locations,
+            before.more_locations,
+            before.more_outside
+        ),
+        "what is shown did not change"
+    );
+    assert!(!tmp.join("log").exists(), "the agent got no answer");
+
+    // Once the changed call has been drawn, "Permitir uma vez" answers for it.
+    draw(cx);
+    draw(cx);
+    let allow = cx
+        .debug_bounds("permitir-uma-vez")
+        .expect("Permitir uma vez is drawn");
+    cx.simulate_click(allow.center(), Modifiers::none());
+    wait_turn_end(cx, &panel).await;
+    let log = fs::read_to_string(tmp.join("log")).expect("agent log");
+    assert_eq!(outcome(&log).as_deref(), Some("go"), "{log}");
+}
+
 /// The agent answers `initialize`, then never answers `session/new`.
 fn silent_script() -> String {
     format!("{HOLD}{}exec sleep 600\n", handshake())

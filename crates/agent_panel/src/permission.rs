@@ -4,6 +4,8 @@
 //! names and the call's raw input, whole. There is no "always": every
 //! request the policy leaves to the user is asked again.
 
+use std::path::PathBuf;
+
 use acp_thread::PermissionRequestId;
 use gpui::{Entity, ScrollHandle, Subscription, point};
 use ui::prelude::*;
@@ -30,6 +32,9 @@ pub struct Prompt {
     /// input as JSON, so no argument hides beside the command; all of it, never cut. `None`
     /// when the agent sent no input, which the prompt says.
     pub input: Option<Input>,
+    /// Every path and the raw input of the call, as the agent sent them: "Permitir uma vez"
+    /// answers only while the call is all of this still, the parts not shown included.
+    call: Option<(Vec<PathBuf>, Option<serde_json::Value>)>,
 }
 
 /// A tool call's input as the prompt shows it.
@@ -192,6 +197,12 @@ impl PermissionView {
                 .and_then(|call| call.raw_input.as_ref())
                 .filter(|input| !input.is_null())
                 .map(Input::new),
+            call: call.map(|call| {
+                (
+                    call.locations.iter().map(|l| l.path.clone()).collect(),
+                    call.raw_input.clone(),
+                )
+            }),
         })
     }
 

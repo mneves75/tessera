@@ -85,6 +85,12 @@ pub fn inside(snapshot: &Path, paths: &[PathBuf]) -> bool {
 /// (`FileChangeReporter.permission`); gemini-cli 0.71.1 sends no `rawInput` at all
 /// (`packages/cli/src/acp/acpSession.ts`). Theirs always ask.
 struct Schema {
+    /// The keys that name the call's target; one must be there, as an absolute path. A
+    /// relative path, and a search without one (its globs included), resolve against the
+    /// agent's working folder, which the session starts in the snapshot (`AgentRun::start`
+    /// opens it on `PathList::new(&[snapshot])`, sent as `session/new`'s `cwd`), but the
+    /// policy cannot see the folder the tool resolves against when the call comes, so such a
+    /// call asks.
     paths: &'static [&'static str],
     globs: &'static [&'static str],
     other: &'static [&'static str],
@@ -145,11 +151,11 @@ fn plain_glob(glob: &str) -> bool {
 pub const MAX_INPUT_PATHS: usize = 256;
 
 /// Whether a tool call may run unasked as far as its targets go: its kind has a [`Schema`],
-/// its `raw_input` is an object with only that schema's keys, every path key holds a string or
-/// an array of strings (none starting with `~`; with the locations, fewer than
-/// [`MAX_INPUT_PATHS`]), every glob key a [`plain_glob`] (Grep's regex `pattern` too), and
-/// those paths and every ACP location lie inside `snapshot`. A call that names no path at all
-/// is not verified.
+/// its `raw_input` is an object with only that schema's keys, at least one path key is there,
+/// every path key holds an absolute path as a string (with the locations, fewer than
+/// [`MAX_INPUT_PATHS`]), every glob key a [`plain_glob`] (Grep's regex `pattern` too), matched
+/// from that path, and those paths and every ACP location lie inside `snapshot`. Locations
+/// only back the input up: they never stand in for a target the input leaves out.
 pub fn verified(
     snapshot: &Path,
     kind: ToolKind,
@@ -161,29 +167,18 @@ pub fn verified(
         return false;
     };
     let mut paths = locations.to_vec();
+    let mut named = false;
     for (key, value) in fields {
         let key = key.as_str();
         if schema.paths.contains(&key) {
-            let named = match value {
-                Value::String(path) => vec![path],
-                Value::Array(items) => {
-                    let mut named = Vec::with_capacity(items.len());
-                    for item in items {
-                        let Value::String(path) = item else {
-                            return false;
-                        };
-                        named.push(path);
-                    }
-                    named
-                }
-                _ => return false,
+            let Value::String(path) = value else {
+                return false;
             };
-            for path in named {
-                if path.starts_with('~') || paths.len() >= MAX_INPUT_PATHS {
-                    return false;
-                }
-                paths.push(PathBuf::from(path));
+            if !Path::new(path).is_absolute() || paths.len() >= MAX_INPUT_PATHS {
+                return false;
             }
+            paths.push(PathBuf::from(path));
+            named = true;
         } else if schema.globs.contains(&key) {
             let Value::String(glob) = value else {
                 return false;
@@ -195,7 +190,7 @@ pub fn verified(
             return false;
         }
     }
-    inside(snapshot, &paths)
+    named && inside(snapshot, &paths)
 }
 
 /// `path` with its deepest existing ancestor's symlinks resolved; `None` if it has a `..`
