@@ -49,6 +49,10 @@ pub struct RawAppleNote {
     /// note's text, so the note is skipped rather than imported blank.
     #[serde(default)]
     pub unreadable: bool,
+    /// The note is in an account's Recently Deleted folder, as the source tells it; a folder
+    /// of the user's with that name is not.
+    #[serde(default)]
+    pub trashed: bool,
 }
 
 /// Options controlling an Apple Notes import run.
@@ -1274,6 +1278,7 @@ mod tests {
             modified_ms: 1_700_000_123_000,
             locked: false,
             unreadable: false,
+            trashed: false,
         }
     }
 
@@ -1595,6 +1600,7 @@ mod tests {
             modified_ms: 1_680_000_000_000,
             locked: false,
             unreadable: false,
+            trashed: false,
         };
 
         import_notes(&vault, &[note], ImportOptions::default()).expect("import");
@@ -1671,13 +1677,15 @@ mod tests {
         let vault = Vault::open(dir.path()).expect("open vault");
         let mut locked_note = raw_note("l-1", "Segredo Bloqueado", "Pessoal", "<p>Oculto</p>");
         locked_note.locked = true;
-        let trash_en = raw_note("t-1", "Apagada EN", "Recently Deleted", "<p>Lixo</p>");
-        let trash_pt = raw_note(
+        let mut trash_en = raw_note("t-1", "Apagada EN", "Recently Deleted", "<p>Lixo</p>");
+        trash_en.trashed = true;
+        let mut trash_pt = raw_note(
             "t-2",
             "Apagada PT",
             "Apagadas Recentemente/Sub",
             "<p>Lixo PT</p>",
         );
+        trash_pt.trashed = true;
         let normal = raw_note("ok-1", "Normal", "Pessoal", "<p>Válida</p>");
 
         let report = import_notes(
@@ -1696,6 +1704,33 @@ mod tests {
         assert!(!dir.path().join("Recently Deleted").exists());
         assert!(!dir.path().join("Apagadas Recentemente").exists());
         assert!(dir.path().join("Pessoal/Normal.md").exists());
+    }
+
+    /// R11: only the account's Recently Deleted folder is the trash; a folder of the user's
+    /// with that name, at any depth, is imported like any other.
+    #[test]
+    fn a_users_folder_named_like_the_trash_is_imported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let notes = [
+            raw_note("w-1", "Lista", "Trabalho/Recently Deleted", "<p>Fica</p>"),
+            raw_note("w-2", "Rascunho", "Apagadas recentemente", "<p>Fica</p>"),
+        ];
+
+        let report = import_notes(&vault, &notes, ImportOptions::default()).expect("import");
+
+        assert_eq!(report.written, 2);
+        assert_eq!(report.skipped.recently_deleted, 0);
+        assert!(
+            dir.path()
+                .join("Trabalho/Recently Deleted/Lista.md")
+                .exists()
+        );
+        assert!(
+            dir.path()
+                .join("Apagadas recentemente/Rascunho.md")
+                .exists()
+        );
     }
 
     fn synthetic_key() -> String {

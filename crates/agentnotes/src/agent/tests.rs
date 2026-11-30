@@ -602,6 +602,7 @@ fn a_snapshot_never_takes_an_imported_secret_under_the_old_exclusions() {
                 modified_ms: 1_700_000_123_000,
                 locked: false,
                 unreadable: false,
+                trashed: false,
             };
             let vault = notes_core::Vault::open(&vault).expect("open vault");
             let result =
@@ -685,6 +686,7 @@ fn an_excluded_note_aplicar_trashed_stays_out_after_a_reimport_and_desfazer() {
         modified_ms: 1_700_000_123_000,
         locked: false,
         unreadable: false,
+        trashed: false,
     };
     let import = |note: &notes_core::RawAppleNote| {
         notes_core::import_notes(
