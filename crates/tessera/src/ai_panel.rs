@@ -896,7 +896,8 @@ impl AiPanel {
             self.answer = text;
         }
         self.status = Some(format!("{} finished.", self.backend.label()));
-        if self.agent_mode {
+        // The mode the run started in, not the toggle now: its sandbox was writable from then.
+        if run.read(cx).mode() == AcpMode::Editar {
             self.collect_acp_proposals(&session.files);
         }
         cx.notify();
