@@ -171,6 +171,22 @@ fn argv_is_enforced_by_bwrap() {
             &home.join("outside/tocado.txt"),
             "outside not writable",
         );
+        if Path::new("/usr/local").is_dir() {
+            assert!(
+                !ok(Some(argv), &["/bin/ls", "/usr/local"]),
+                "/usr/local must stay outside the Linux sandbox"
+            );
+        }
+        let host_only = Path::new("/etc/hostname");
+        if host_only.is_file() && ok(None, &["/bin/cat", "/etc/hostname"]) {
+            refused_read(argv, host_only, "non-allowlisted /etc file unreadable");
+        }
+        if Path::new("/etc/hosts").is_file() {
+            assert!(
+                ok(Some(argv), &["/bin/cat", "/etc/hosts"]),
+                "/etc/hosts remains readable"
+            );
+        }
     }
 }
 

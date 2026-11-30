@@ -1062,6 +1062,34 @@ fn linux_skips_symlinked_state() {
 }
 
 #[test]
+fn linux_argv_never_binds_whole_usr_or_etc() {
+    let f = fixture(AgentId::Codex, false);
+    let argv = linux_argv(&f.spec).expect("argv");
+    let mut ro = binds(&argv, "--ro-bind");
+    ro.extend(binds(&argv, "--ro-bind-try"));
+    for forbidden in ["/usr", "/usr/local", "/etc"] {
+        let p = OsString::from(forbidden);
+        assert!(
+            ro.iter().all(|(s, d)| *s != p && *d != p),
+            "{forbidden} must not be bound wholesale"
+        );
+    }
+    for expected in [
+        "/usr/bin",
+        "/usr/lib",
+        "/usr/share",
+        "/etc/ssl",
+        "/etc/resolv.conf",
+    ] {
+        let p = OsString::from(expected);
+        assert!(
+            ro.contains(&(p.clone(), p)),
+            "{expected} must be bound read-only"
+        );
+    }
+}
+
+#[test]
 fn glob_match_handles_stars() {
     use crate::sandbox::glob_match;
     assert!(glob_match("goals_*.sqlite*", "goals_1.sqlite"));
