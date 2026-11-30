@@ -1129,13 +1129,16 @@ pub fn load_vault_image(
         return None;
     }
 
-    // Walk every component from `vault_real` downward, refusing any symlink along the path.
+    // Walk every component from `vault_real` downward, refusing hidden entries and symlinks.
     let mut current = vault_real.clone();
     let mut last_meta = None;
     for component in vault_rel.components() {
         let Component::Normal(part) = component else {
             return None;
         };
+        if part.as_encoded_bytes().starts_with(b".") {
+            return None;
+        }
         current.push(part);
         let meta = std::fs::symlink_metadata(&current).ok()?;
         if meta.file_type().is_symlink() {

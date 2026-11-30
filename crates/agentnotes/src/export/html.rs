@@ -550,9 +550,12 @@ fn read_vault_image(
         return None;
     }
 
-    // Walk component-by-component from the canonicalized vault root, refusing any symlink.
+    // Walk component-by-component from the canonicalized vault root, refusing hidden entries and symlinks.
     let mut cursor = canon_vault.clone();
     for part in &parts {
+        if part.as_encoded_bytes().starts_with(b".") {
+            return None;
+        }
         cursor.push(part);
         let meta = std::fs::symlink_metadata(&cursor).ok()?;
         if meta.file_type().is_symlink() {
