@@ -391,7 +391,7 @@ impl Npm {
             .env("PATH", path)
             .env("HOME", state.join("home"))
             .current_dir(dir)
-            .stdin(std::process::Stdio::null())
+            .stdin(util::command::Stdio::null())
             .output()
             .await?;
         drop(proxy);
