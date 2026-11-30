@@ -63,7 +63,7 @@ fn plan(vault: &Path, scope: &Scope, exclude: &ExcludeSet) -> Result<Plan, Error
         nodes: &found.nodes,
     };
     let exclude = &exclude;
-    let orphans = orphaned_attachments(vault, &found.files, exclude)?;
+    let orphans = orphaned_attachments(vault, &found.files, &found.trashed_notes, exclude)?;
     let carried = scoped_attachments(vault, &found.files, scope, exclude)?;
     let mut plan = Plan {
         kept: Vec::new(),
@@ -207,12 +207,34 @@ impl Walked {
     }
 }
 
+/// A Markdown/text note found inside the root `Trash/` folder, read strictly through its folder
+/// descriptor to mark attachments only trashed notes reference (never included in any snapshot).
+struct TrashedNote {
+    folder: Arc<Dir>,
+    name: OsString,
+    path: PathBuf,
+}
+
+impl TrashedNote {
+    fn text(&self) -> Result<String, Error> {
+        let Some((mut file, _)) = self.folder.file(&self.name).map_err(io_error(&self.path))?
+        else {
+            return Ok(String::new());
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(io_error(&self.path))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
 /// The files under `root` a run may carry, listed and opened through descriptors from `root`'s.
 /// Hidden entries, the root's `Trash/`, links and special files are passed over and never
-/// followed; names a [`RelPath`] refuses go to `invalid`.
+/// followed; names a [`RelPath`] refuses go to `invalid`. Notes under `Trash/` are kept separately
+/// only so attachments exclusive to them stay out of snapshots.
 #[derive(Default)]
 struct Walk {
     files: Vec<Walked>,
+    trashed_notes: Vec<TrashedNote>,
     invalid: Vec<PathBuf>,
     /// Every folder and file walked, by relative path.
     nodes: HashMap<String, NodeId>,
@@ -240,7 +262,15 @@ fn walk_into(root: &Path, folder: &Arc<Dir>, prefix: &str, found: &mut Walk) -> 
             found.invalid.push(path);
             continue;
         };
-        if name.starts_with('.') || (prefix.is_empty() && is_trash(name)) {
+        if name.starts_with('.') {
+            continue;
+        }
+        if prefix.is_empty() && is_trash(name) {
+            if matches!(entry.kind, Kind::Folder)
+                && let Some(sub) = folder.folder(&entry.name).map_err(io_error(&path))?
+            {
+                walk_trash_notes(&Arc::new(sub), &path, &mut found.trashed_notes)?;
+            }
             continue;
         }
         let relative = if prefix.is_empty() {
@@ -275,11 +305,48 @@ fn walk_into(root: &Path, folder: &Arc<Dir>, prefix: &str, found: &mut Walk) -> 
     Ok(())
 }
 
-fn is_note(path: &RelPath) -> bool {
-    let name = path.file_name().to_ascii_lowercase();
+fn walk_trash_notes(
+    folder: &Arc<Dir>,
+    place: &Path,
+    notes: &mut Vec<TrashedNote>,
+) -> Result<(), Error> {
+    for entry in folder.entries().map_err(io_error(place))? {
+        let Some(name) = entry.name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = place.join(&entry.name);
+        match entry.kind {
+            Kind::Other => {}
+            Kind::Folder => {
+                if let Some(sub) = folder.folder(&entry.name).map_err(io_error(&path))? {
+                    walk_trash_notes(&Arc::new(sub), &path, notes)?;
+                }
+            }
+            Kind::File if is_note_name(name) => {
+                notes.push(TrashedNote {
+                    folder: Arc::clone(folder),
+                    name: entry.name,
+                    path,
+                });
+            }
+            Kind::File => {}
+        }
+    }
+    Ok(())
+}
+
+fn is_note_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
     [".md", ".markdown", ".txt"]
         .iter()
-        .any(|extension| name.ends_with(extension))
+        .any(|extension| lower.ends_with(extension))
+}
+
+fn is_note(path: &RelPath) -> bool {
+    is_note_name(path.file_name())
 }
 
 /// An attachment is a file under an `i/` or `files/` folder, at any depth.
@@ -456,11 +523,12 @@ fn left_out(file: &Walked, exclude: &Excluded<'_>) -> bool {
     file.links > 1 || exclude.contains(&file.path)
 }
 
-/// Attachments that only notes left out reference: a link or a mention there marks one, and
-/// only a real link from a note the snapshot takes keeps it.
+/// Attachments that only notes left out (excluded, hard-linked, or in `Trash/`) reference: a link
+/// or a mention there marks one, and only a real link from a note the snapshot takes keeps it.
 fn orphaned_attachments(
     vault: &Path,
     files: &[Walked],
+    trashed_notes: &[TrashedNote],
     exclude: &Excluded<'_>,
 ) -> Result<BTreeSet<RelPath>, Error> {
     let candidates: Vec<&Walked> = files
@@ -479,6 +547,31 @@ fn orphaned_attachments(
                 by_excluded[at] = by_excluded[at] || linked || references(&text, &attachment.path);
             } else {
                 by_included[at] = by_included[at] || linked;
+            }
+        }
+    }
+    for note in trashed_notes {
+        let text = note.text()?;
+        let targets: HashSet<NodeId> = Parser::new_ext(&text, Options::empty())
+            .filter_map(|event| match event {
+                Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                    local_path(&dest_url)
+                }
+                _ => None,
+            })
+            .filter(|dest| !dest.starts_with(['/', '\\']))
+            .filter_map(|dest| resolve(&[], &dest))
+            .filter_map(|target| {
+                exclude
+                    .nodes
+                    .get(&target)
+                    .copied()
+                    .or_else(|| file_at(vault, &target))
+            })
+            .collect();
+        for (at, attachment) in candidates.iter().enumerate() {
+            if targets.contains(&attachment.node) || references(&text, &attachment.path) {
+                by_excluded[at] = true;
             }
         }
     }
@@ -835,7 +928,8 @@ mod tests {
             entries: set.entries_in(root).expect("entries"),
             nodes: &found.nodes,
         };
-        let orphans = orphaned_attachments(root, &found.files, &exclude).expect("orphans");
+        let orphans = orphaned_attachments(root, &found.files, &found.trashed_notes, &exclude)
+            .expect("orphans");
         assert!(orphans.contains(&rel("i/Foto.png")), "{orphans:?}");
     }
 
@@ -859,7 +953,8 @@ mod tests {
             entries: set.entries_in(root).expect("entries"),
             nodes: &found.nodes,
         };
-        let orphans = orphaned_attachments(root, &found.files, &exclude).expect("orphans");
+        let orphans = orphaned_attachments(root, &found.files, &found.trashed_notes, &exclude)
+            .expect("orphans");
         assert!(orphans.contains(&rel("i/a\u{FFFD}.png")), "{orphans:?}");
         assert!(orphans.contains(&rel("i/b%+1.png")), "{orphans:?}");
     }
