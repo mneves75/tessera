@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "agent_panel"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "acp_thread",
  "agent-client-protocol",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "agentnotes"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "agent_panel",
  "anyhow",
@@ -6538,7 +6538,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 
 [[package]]
 name = "notes_core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "hex",
  "safe_save",
@@ -9399,7 +9399,7 @@ dependencies = [
 
 [[package]]
 name = "run_workspace"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "hex",
  "libc",
@@ -10991,7 +10991,7 @@ dependencies = [
 
 [[package]]
 name = "tessera_features"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "db",
  "editor",
