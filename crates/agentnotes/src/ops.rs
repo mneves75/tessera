@@ -595,6 +595,65 @@ mod tests {
         );
     }
 
+    /// The Trash keeps no exclusion entry, so undoing a trash must not count on the old place's:
+    /// a re-import under a new title moves it while the note is away. An excluded note comes
+    /// back excluded and out of the next snapshot; a note that was not stays as it was, and one
+    /// its folder covers gains no entry of its own.
+    #[gpui::test]
+    fn undoing_a_trash_brings_an_excluded_note_back_excluded(cx: &mut gpui::TestAppContext) {
+        use run_workspace::{ExcludeSet, RelPath, RunWorkspace, Scope};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let runs = tempfile::tempdir().expect("runs");
+        let vault = dir.path().canonicalize().expect("real");
+        let fs = fs(cx);
+        std::fs::create_dir(vault.join("Pasta")).expect("folder");
+        let notes = ["Segredo.md", "Livre.md", "Pasta/Funda.md"];
+        for note in notes {
+            std::fs::write(vault.join(note), note).expect("note");
+        }
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        list.set("Segredo.md", true);
+        list.set("Pasta", true);
+        list.save(&vault).expect("save");
+
+        let undos: Vec<Undo> = notes
+            .iter()
+            .map(|note| {
+                let path = vault.join(note);
+                let (trashed, _) = trash(&fs, &vault, &path).expect("trash");
+                Undo::Trashed { path, trashed }
+            })
+            .collect();
+        // What a re-import of the first note under a new title does while it is away.
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        assert!(list.rename("Segredo.md", "Novo.md"));
+        list.save(&vault).expect("save");
+        for undone in undos {
+            undo(&fs, &vault, undone).expect("undo");
+        }
+
+        let on_disk = PathList::agent_exclude_checked(&vault).expect("list");
+        assert!(
+            on_disk.contains("Segredo.md"),
+            "undo brought an excluded note back within agents' reach"
+        );
+        assert!(
+            !on_disk.contains("Livre.md"),
+            "undo excluded a note that was not"
+        );
+        assert!(
+            !on_disk.contains("Pasta/Funda.md"),
+            "a note its folder covers gained an entry of its own"
+        );
+        let rel = |path: &str| RelPath::new(path).expect("path");
+        let set = ExcludeSet::new(on_disk.paths().map(rel));
+        let (run, _) = RunWorkspace::from_vault(runs.path(), "undo", &vault, &Scope::Vault, &set)
+            .expect("snapshot");
+        assert!(!run.snapshot_dir().join("Segredo.md").exists());
+        assert!(run.snapshot_dir().join("Livre.md").exists());
+    }
+
     /// What a move carries an exclusion for (`PathList::covers`, in notes_core) and what a
     /// snapshot leaves out (in run_workspace) are one rule written twice, the crates sharing no
     /// code: on one real tree, with a nested excluded folder and an alias, they must agree.
