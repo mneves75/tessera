@@ -276,10 +276,11 @@ pub enum SaveError {
 pub struct Saved {
     /// The published file's binding, for the next save.
     pub binding: FileBinding,
-    /// The error of the first `fsync` of a folder the rename changed (the file's, then the
-    /// staging directory's) that failed: the save is in place, but a power cut could still undo
-    /// it. `None` only says each `fsync` returned 0, which is no `F_FULLFSYNC`, and an SMB client
-    /// reports success without sending anything.
+    /// The error of the first `fsync` of a folder a rename changed (the file's, then the staging
+    /// directory's, then a backup's) that failed: the save is in place, but a power cut could
+    /// still undo it. `None` says each `fsync` returned 0, or `EINVAL` from a file system that
+    /// cannot sync a directory, so there was nothing to sync there; 0 is no `F_FULLFSYNC`, and an
+    /// SMB client reports success without sending anything.
     pub unsynced: Option<String>,
 }
 
@@ -1147,6 +1148,8 @@ struct BackupCommit<'b> {
     stage: Option<Stage<'b>>,
     replaced_identity: Option<NodeIdentity>,
     used_fallback_rename: bool,
+    /// The backup's own `Saved::unsynced`, carried into the save's.
+    unsynced: Option<String>,
 }
 
 impl BackupCommit<'_> {
@@ -1300,6 +1303,7 @@ fn write_backup_from_open<'b>(
         stage,
         replaced_identity,
         used_fallback_rename,
+        unsynced: published.unsynced,
     })
 }
 
@@ -1387,7 +1391,12 @@ fn write_atomically_with_backup_with(
             None
         };
     match swap_staged(path, &folder, revision, staged, Publish::Save, doc_seams) {
-        Ok((written, _stage, _replaced, _fallback)) => Ok(written),
+        Ok((written, _stage, _replaced, _fallback)) => Ok(Saved {
+            unsynced: written
+                .unsynced
+                .or_else(|| backup_commit.and_then(|commit| commit.unsynced.clone())),
+            ..written
+        }),
         Err(error) => {
             if let Some(commit) = backup_commit
                 && let Some((backup_path, kept_at)) = commit.restore()
