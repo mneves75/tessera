@@ -471,7 +471,8 @@ impl RunWorkspace {
             _ => Err(io_error(path)(error)),
         };
         let Some(bytes) = bytes else {
-            return within::remove_file(&roots, &target).or_else(|error| ok_if_absent(error, &target));
+            return within::remove_file(&roots, &target)
+                .or_else(|error| ok_if_absent(error, &target));
         };
         if let Some(parent) = target.parent() {
             within::create_dir_all(&roots, parent).map_err(io_error(parent))?;
