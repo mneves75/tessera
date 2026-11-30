@@ -902,26 +902,39 @@ impl AiPanel {
         cx.notify();
     }
 
+    /// Queues the turn's edits and says in the status what the agent changed that is not
+    /// offered (R8).
     fn collect_acp_proposals(&mut self, files: &RunFiles) {
-        match files.workspace.changeset() {
-            Ok(changeset) => {
-                let room = MAX_PROPOSALS.saturating_sub(self.proposals.len());
-                let offer = crate::agent::proposals_from_changeset(&changeset, &files.docs, room);
-                for proposal in offer.proposals {
-                    if self.proposals.len() >= MAX_PROPOSALS {
-                        break;
-                    }
-                    self.proposals.push(PendingProposal {
-                        id: self.next_proposal_id,
-                        proposal,
-                        expanded: false,
-                    });
-                    self.next_proposal_id += 1;
-                }
-            }
+        let changeset = match files.workspace.changeset() {
+            Ok(changeset) => changeset,
             Err(error) => {
                 self.status = Some(format!("Could not read agent changeset: {error}"));
+                return;
             }
+        };
+        let room = MAX_PROPOSALS.saturating_sub(self.proposals.len());
+        let offer = crate::agent::proposals_from_changeset(&changeset, &files.docs, room);
+        for proposal in offer.proposals {
+            self.proposals.push(PendingProposal {
+                id: self.next_proposal_id,
+                proposal,
+                expanded: false,
+            });
+            self.next_proposal_id += 1;
+        }
+        let mut unoffered = offer.unoffered;
+        if offer.over > 0 {
+            unoffered.push(format!(
+                "{} more edits, past the {MAX_PROPOSALS} that may wait for review",
+                offer.over
+            ));
+        }
+        if !unoffered.is_empty() {
+            let finished = self.status.take().unwrap_or_default();
+            self.status = Some(format!(
+                "{finished} Not offered, since only edits to open documents are: {}.",
+                unoffered.join("; ")
+            ));
         }
     }
 

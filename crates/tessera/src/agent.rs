@@ -9,7 +9,7 @@ use std::path::Path;
 use editor::Editor;
 use gpui::{App, Entity, WeakEntity};
 use language::{Buffer, BufferSnapshot};
-use run_workspace::{Changeset, Document, DocumentSource, RelPath, RunWorkspace};
+use run_workspace::{ChangeKind, Changeset, Document, DocumentSource, RelPath, RunWorkspace};
 use serde_json::{Value, json};
 use workspace::Workspace;
 
@@ -325,33 +325,52 @@ pub(crate) fn proposals_from_changeset(
     snapshot_docs: &[SnapshotDoc],
     room: usize,
 ) -> Offer {
-    let _ = room;
-    let mut proposals = Vec::new();
+    let mut offer = Offer {
+        proposals: Vec::new(),
+        unoffered: Vec::new(),
+        over: 0,
+    };
     for change in &changeset.changes {
         let Some((doc_ix, doc)) = snapshot_docs
             .iter()
             .enumerate()
             .find(|(_, d)| d.rel_path == change.path)
         else {
+            let why = match change.kind {
+                ChangeKind::Added => "a new file",
+                _ => "not an open document",
+            };
+            offer.unoffered.push(format!("{} ({why})", change.path));
             continue;
         };
-        let Some(Ok(updated)) = change.new.as_deref().map(std::str::from_utf8) else {
+        let updated = match change.new.as_deref().map(std::str::from_utf8) {
+            Some(Ok(updated)) => updated,
+            Some(Err(_)) => {
+                offer
+                    .unoffered
+                    .push(format!("{} (not UTF-8 text)", doc.name));
+                continue;
+            }
+            None => {
+                offer.unoffered.push(format!("{} (deleted)", doc.name));
+                continue;
+            }
+        };
+        let Some(edit) = single_range_edit(doc_ix, &doc.original, updated) else {
             continue;
         };
-        if let Some(edit) = single_range_edit(doc_ix, &doc.original, updated) {
-            proposals.push(Proposal {
-                name: doc.name.clone(),
-                edit,
-                buffer: doc.buffer.clone(),
-                based_on: doc.based_on.clone(),
-            });
+        if offer.proposals.len() == room {
+            offer.over += 1;
+            continue;
         }
+        offer.proposals.push(Proposal {
+            name: doc.name.clone(),
+            edit,
+            buffer: doc.buffer.clone(),
+            based_on: doc.based_on.clone(),
+        });
     }
-    Offer {
-        proposals,
-        unoffered: Vec::new(),
-        over: 0,
-    }
+    offer
 }
 
 /// What one changeset offers for review (R8: no change the agent made goes unmentioned).
