@@ -8,7 +8,7 @@ use crate::policy::{
 };
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
-    agents_root, is_kept_env, linux_argv, macos_profile, wrap,
+    agent_reach, agents_root, is_kept_env, linux_argv, macos_profile, wrap,
 };
 
 // ---- policy ----
@@ -1490,4 +1490,48 @@ fn the_proxy_refuses_a_connection_over_its_limit() {
         "a connection over the limit was not refused: {answer:?}"
     );
     drop(open);
+}
+
+/// R9: an agent found on `PATH` reaches its npm package, or only itself: never the rest of
+/// the folder it was found in, which may hold the user's files and other programs.
+#[test]
+fn an_agent_found_on_path_reaches_its_package_or_itself_alone() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let root = fs::canonicalize(tmp.path()).expect("canonical");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::write(bin.join("codex-acp"), "binary").expect("agent");
+    fs::write(bin.join("notes.txt"), "the user's").expect("neighbour");
+    assert_eq!(
+        agent_reach(&bin.join("codex-acp")).expect("reach"),
+        bin.join("codex-acp")
+    );
+
+    // npm's global layout: `<prefix>/bin/<name>` links into `<prefix>/lib/node_modules/<package>`,
+    // whose own `node_modules` holds its dependencies.
+    let modules = root.join("lib/node_modules");
+    for (link, package, script) in [
+        ("codex", "@zed-industries/codex-acp", "bin/codex-acp.js"),
+        ("gemini", "gemini-cli", "dist/index.js"),
+    ] {
+        let script = modules.join(package).join(script);
+        fs::create_dir_all(script.parent().expect("parent")).expect("package");
+        fs::write(&script, "#!/usr/bin/env node").expect("script");
+        symlink(&script, bin.join(link)).expect("link");
+        assert_eq!(
+            agent_reach(&bin.join(link)).expect("reach"),
+            modules.join(package),
+            "{link}"
+        );
+    }
+
+    // `node_modules/.bin` holds only links: a file there is no package.
+    let dot_bin = modules.join(".bin");
+    fs::create_dir_all(&dot_bin).expect(".bin");
+    fs::write(dot_bin.join("tool"), "binary").expect("tool");
+    assert_eq!(
+        agent_reach(&dot_bin.join("tool")).expect("reach"),
+        dot_bin.join("tool")
+    );
+    assert!(agent_reach(&bin.join("absent")).is_err());
 }

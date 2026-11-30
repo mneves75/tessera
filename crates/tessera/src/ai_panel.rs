@@ -15,7 +15,7 @@ use std::{
 use agent_panel::{
     permission::PermissionView,
     policy::Mode as AcpMode,
-    sandbox::{AgentHome, AgentId, HomeLock, SandboxSpec},
+    sandbox::{AgentHome, AgentId, HomeLock, SandboxSpec, agent_reach},
     store::{AgentRun, RunError, RunEvent, START_DEADLINE, sandboxed_command},
 };
 use editor::{Anchor, Editor};
@@ -711,12 +711,17 @@ impl AiPanel {
                 });
                 return;
             };
-            let agent_dir = agent_bin
-                .canonicalize()
-                .unwrap_or_else(|_| agent_bin.clone())
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| data.clone());
+            let agent_dir = match agent_reach(&agent_bin) {
+                Ok(dir) => dir,
+                Err(error) => {
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.running = false;
+                        panel.status = Some(format!("{}: {error}", agent_bin.display()));
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
             let node_dir = node_bin
                 .and_then(|p| p.canonicalize().ok())
                 .and_then(|p| p.parent().map(Path::to_path_buf))

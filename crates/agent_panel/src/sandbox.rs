@@ -621,6 +621,13 @@ fn is_node_layout(prefix: &Path) -> bool {
     })
 }
 
+/// The agent's own files that a run may read and run, for the agent a `PATH` lookup found
+/// at `executable`: [`SandboxSpec::agent_dir`].
+pub fn agent_reach(executable: &Path) -> io::Result<PathBuf> {
+    let real = fs::canonicalize(executable)?;
+    Ok(real.parent().map(Path::to_path_buf).unwrap_or(real))
+}
+
 /// What a run may read and run of Node.
 enum NodeReach {
     /// All of `node_dir`: it holds one Node and nothing else ([`NODE_LAYOUTS`], as the

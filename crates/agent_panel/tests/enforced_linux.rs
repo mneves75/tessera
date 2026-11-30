@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use agent_panel::sandbox::{AgentHome, AgentId, SandboxSpec, agents_root, linux_argv};
+use agent_panel::sandbox::{AgentHome, AgentId, SandboxSpec, agent_reach, agents_root, linux_argv};
 
 fn bwrap_on_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -172,4 +172,45 @@ fn argv_is_enforced_by_bwrap() {
             "outside not writable",
         );
     }
+}
+
+/// R9: an agent executable found in a folder that holds other files reaches only itself.
+#[test]
+fn an_agent_found_beside_other_files_cannot_read_them() {
+    if bwrap_on_path().is_none() {
+        eprintln!("skipping: bwrap is not on PATH");
+        return;
+    }
+    let tmp = tempfile::Builder::new()
+        .prefix("agent_panel-enforced-")
+        .tempdir_in(std::env::temp_dir())
+        .expect("tempdir");
+    let root = fs::canonicalize(tmp.path()).expect("canonical");
+    let home = root.join("home");
+    let agent_home = AgentHome::new(&agents_root(&home, None, "agentnotes"), AgentId::Codex);
+    let _lock = agent_home.prepare().expect("prepare");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::write(bin.join("codex-acp"), "agent").expect("agent");
+    fs::write(bin.join("notes.txt"), "CANARY").expect("neighbour");
+    let spec = SandboxSpec {
+        snapshot: root.join("run/snapshot"),
+        snapshot_writable: false,
+        run_tmp: root.join("run/tmp"),
+        agent_dir: agent_reach(&bin.join("codex-acp")).expect("reach"),
+        node_dir: root.join("node"),
+        agent: AgentId::Codex,
+        config_dir: agent_home.config_dir(),
+        extra_read: Vec::new(),
+        home,
+    };
+    for dir in [&spec.snapshot, &spec.run_tmp, &spec.node_dir] {
+        fs::create_dir_all(dir).expect("mkdir");
+    }
+    let argv = linux_argv(&spec).expect("argv");
+    assert!(
+        ok(Some(&argv), &["/bin/cat", &s(&bin.join("codex-acp"))]),
+        "the agent itself is readable"
+    );
+    refused_read(&argv, &bin.join("notes.txt"), "a file beside the agent");
 }
