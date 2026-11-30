@@ -764,9 +764,10 @@ window does; later windows keep Zed's rule, the last bounds a window had. A fram
 no part of the primary display's visible area moves into it, cut to its size. The exit write
 takes the front window's normal frame and whether it is maximized or full screen, as the window
 last stood, also after it closed. A zoomed window's normal frame is its own last unzoomed frame,
-or, for a window that opened zoomed, the frame it opened at: Zed reports a zoomed window
-windowed at the screen's frame and keeps no normal frame (`gpui_macos` `window.rs`), so Tessera
-keeps each window's own (finding APPPOS-ZOOM, `docs/formal/FINDINGS-rpc.md`;
+or, for a window that opened zoomed, the frame it opened at, also in full screen entered from
+zoomed: Zed reports a zoomed window windowed at the screen's frame, takes that frame as full
+screen's restore frame (`window_will_enter_fullscreen`) and keeps no normal frame (`gpui_macos`
+`window.rs`), so Tessera keeps each window's own (finding APPPOS-ZOOM, `docs/formal/FINDINGS-rpc.md`;
 `app_position::tests::a_zoomed_window_records_its_own_normal_frame`). With `-x` and `-y` the first window opens at that point with
 AppPosition's size, windowed, its place unchecked against the screens as `MoveWindow` checks none
 (`app_position::tests::x_and_y_beat_app_position_and_quit_writes_them`). Adaptations: the numbers are macOS points from the top left of

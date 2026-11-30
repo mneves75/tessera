@@ -14,7 +14,10 @@
 //! content rect (`initWithContentRect:`): Tessera opens it [`title_bar`] shorter and writes its
 //! content with the title bar back, so a round trip keeps the numbers.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use gpui::{App, Bounds, Global, Pixels, Task, Window, WindowBounds, WindowId};
 use npp_core::app_position::AppPosition;
@@ -39,6 +42,9 @@ struct Placement {
     save_task: Option<Task<()>>,
     /// Each window's last normal (unzoomed) frame, the one its record takes while it is zoomed.
     normal: HashMap<WindowId, Bounds<Pixels>>,
+    /// The windows last recorded zoomed. Native fullscreen keeps, as its restore frame, the frame
+    /// the window had on entering it (`window_will_enter_fullscreen`), the screen's for a zoomed one.
+    zoomed: HashSet<WindowId>,
     /// The frame the first window opens at (AppPosition, kept on a screen): the normal frame of
     /// a window that opens zoomed.
     seed: Option<Bounds<Pixels>>,
@@ -62,12 +68,14 @@ impl Placement {
     /// AppPosition once `window` is recorded as `seen`.
     fn place(&mut self, window: WindowId, seen: Seen) -> AppPosition {
         let (frame, maximized) = match seen {
-            Seen::Full(frame) => (frame, true),
-            Seen::Zoomed(screen) => {
+            Seen::Full(frame) if !self.zoomed.contains(&window) => (frame, true),
+            Seen::Full(screen) | Seen::Zoomed(screen) => {
+                self.zoomed.insert(window);
                 let normal = self.normal.get(&window).copied().or(self.seed);
                 (normal.unwrap_or(screen), true)
             }
             Seen::Normal(frame) => {
+                self.zoomed.remove(&window);
                 self.normal.insert(window, frame);
                 (frame, false)
             }
@@ -383,6 +391,22 @@ mod tests {
             placement.place(one, Seen::Zoomed(screen)),
             a,
             "window 1, still zoomed, comes back to the front"
+        );
+        assert_eq!(
+            placement.place(one, Seen::Full(screen)),
+            a,
+            "window 1 goes full screen from zoomed, its restore frame the screen's"
+        );
+        assert_eq!(
+            placement.place(two, Seen::Full(frame(300., 200., 640., 480.))),
+            AppPosition {
+                x: 300,
+                y: 200,
+                width: 640,
+                height: 480,
+                maximized: true,
+            },
+            "window 2 goes full screen from its normal frame"
         );
 
         let mut opened = Placement {
