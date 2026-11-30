@@ -1525,6 +1525,37 @@ fn desfazer_stays_offered_until_its_bookkeeping_is_saved() {
 }
 
 #[test]
+fn desfazer_retried_after_a_failed_snapshot_rewrite_puts_the_snapshot_back() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let mut run = fixture.run();
+    let snapshot = run.snapshot_dir();
+    let before = tree(fixture.vault());
+    write(&snapshot, "a.md", "A2");
+    let changeset = ok(run.changeset());
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    let mode = mode_of(&snapshot);
+    on_race(|point, path| {
+        if point == Race::Rewrite
+            && let Some(folder) = path.parent()
+        {
+            set_mode(folder, 0o500);
+        }
+    });
+    let result = run.undo(&mut report.undo);
+    no_race();
+    set_mode(&snapshot, mode);
+    assert!(result.is_err(), "the snapshot could not be rewritten");
+    assert!(!report.undo.is_empty(), "Desfazer is still offered");
+
+    ok(run.undo(&mut report.undo));
+    assert!(report.undo.is_empty());
+    assert_eq!(tree(fixture.vault()), before, "the vault is put back");
+    assert_eq!(tree(&snapshot), before, "the snapshot is put back");
+    let changeset = ok(run.changeset());
+    assert!(changeset.is_empty(), "{:?}", changeset.changes);
+}
+
+#[test]
 fn a_baseline_that_cannot_be_rewritten_keeps_the_bytes_its_hash_names() {
     let fixture = Fixture::new(&[("a.md", "A")]);
     let mut run = fixture.run();
