@@ -317,7 +317,10 @@ impl PathList {
                 .map(|found| (found.dev(), found.ino()))
         };
         let listed: HashSet<_> = self.paths().filter_map(entry).collect();
-        !listed.is_empty() && places().filter_map(entry).any(|place| listed.contains(&place))
+        !listed.is_empty()
+            && places()
+                .filter_map(entry)
+                .any(|place| listed.contains(&place))
     }
 
     /// Writes the list through `safe_save`, creating `.agentnotes/` when needed, under the

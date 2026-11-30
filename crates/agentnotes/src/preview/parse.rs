@@ -1376,9 +1376,15 @@ mod tests {
     /// excluded note's image opens here is the one it leaves out.
     #[test]
     fn an_odd_escape_decodes_as_the_snapshot_decodes_it() {
-        assert_eq!(clean_image_src("i/a%FF.png").as_deref(), Some("i/a\u{FFFD}.png"));
+        assert_eq!(
+            clean_image_src("i/a%FF.png").as_deref(),
+            Some("i/a\u{FFFD}.png")
+        );
         assert_eq!(clean_image_src("i/b%+1.png").as_deref(), Some("i/b%+1.png"));
-        assert_eq!(clean_image_src("i/foto%201.png").as_deref(), Some("i/foto 1.png"));
+        assert_eq!(
+            clean_image_src("i/foto%201.png").as_deref(),
+            Some("i/foto 1.png")
+        );
     }
 
     #[test]

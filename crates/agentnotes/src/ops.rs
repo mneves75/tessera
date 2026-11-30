@@ -252,11 +252,7 @@ pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, PathLi
 }
 
 /// Undoes `undo`; returns the note to reopen, if any, and the exclusion list as saved.
-pub fn undo(
-    fs: &NotesFs,
-    vault: &Path,
-    undo: Undo,
-) -> Result<(Option<PathBuf>, PathList), String> {
+pub fn undo(fs: &NotesFs, vault: &Path, undo: Undo) -> Result<(Option<PathBuf>, PathList), String> {
     match undo {
         // The new note goes to the Trash, never away, in case something was written in it.
         Undo::Created(path) => trash(fs, vault, &path).map(|(_, excluded)| (None, excluded)),
@@ -276,9 +272,9 @@ fn restore_trashed(trashed: &Trashed, path: &Path) -> Result<(), String> {
     match safe_save::restore_trashed(trashed, path) {
         Ok(()) => Ok(()),
         Err(libc::EEXIST) => Err(taken(path)),
-        Err(libc::ESTALE) => Err(
-            "A nota no Lixo ou a pasta de onde ela saiu mudou; nada foi restaurado.".to_owned(),
-        ),
+        Err(libc::ESTALE) => {
+            Err("A nota no Lixo ou a pasta de onde ela saiu mudou; nada foi restaurado.".to_owned())
+        }
         Err(code) => Err(format!(
             "A nota não pôde ser restaurada ({}).",
             std::io::Error::from_raw_os_error(code)

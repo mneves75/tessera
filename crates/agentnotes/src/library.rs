@@ -582,7 +582,8 @@ impl Library {
             // changed since the operation saved it; it is read again, the operation's own list
             // standing in only when the file cannot be read.
             if let Some(excluded) = done.excluded {
-                notes.excluded = PathList::agent_exclude_checked(notes.vault.root()).unwrap_or(excluded);
+                notes.excluded =
+                    PathList::agent_exclude_checked(notes.vault.root()).unwrap_or(excluded);
             }
             if let Some((from, to)) = &done.renamed
                 && let (Some(from), Some(to)) = (relative(from), relative(to))
@@ -1133,7 +1134,10 @@ mod tests {
         );
         assert!(!run.snapshot_dir().join("Segredo.md").exists());
         assert!(run.snapshot_dir().join("Fica.md").exists());
-        assert!(vault.join("Segredo.md").exists(), "the refused rename left it");
+        assert!(
+            vault.join("Segredo.md").exists(),
+            "the refused rename left it"
+        );
 
         // With the lock free, the rename goes, and the exclusion follows it on disk.
         rename_selected(&library, &mut cx, "Aberta");

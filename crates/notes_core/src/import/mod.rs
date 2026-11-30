@@ -2210,7 +2210,9 @@ mod tests {
         when_the_import_waits(dir.path(), move |lock| {
             let mut exclude = PathList::agent_exclude_checked(&root).expect("exclude list");
             exclude.set("Diario.md", true);
-            exclude.save_locked(lock).expect("the user excludes the original");
+            exclude
+                .save_locked(lock)
+                .expect("the user excludes the original");
         });
 
         note.title = "Diario novo".to_owned();
@@ -2304,7 +2306,9 @@ mod tests {
         assert!(dir.path().join("Segredos/Diario.md").exists());
         let mut exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
         exclude.set("Segredos", true);
-        exclude.save(dir.path()).expect("the user excludes the folder");
+        exclude
+            .save(dir.path())
+            .expect("the user excludes the folder");
 
         note.folder = String::new();
         note.modified_ms += 1_000;
