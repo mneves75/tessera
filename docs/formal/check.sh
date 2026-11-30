@@ -5,10 +5,12 @@
 #   <cfg> <spec> <exit>                    model check
 #   conform <trace> <cfg> <spec> <exit>    everystate conform
 # Usage: docs/formal/check.sh [folder…]   (default: every folder under docs/formal with an EXPECT)
-# EVERYSTATE names the binary (default: everystate on PATH); it must be version 0.4.1. Install it
+# EVERYSTATE names the binary (default: everystate on PATH); it must be the published 0.4.1. Install it
 # once, with network access, into the git-ignored .scratch/tools of the main checkout:
 #   npm install --prefix .scratch/tools everystate@0.4.1
-# It runs a prebuilt native binary and needs no network after that. Exit 0 when every line matches.
+# It runs a prebuilt native binary and needs no network after that. The binary must also match the
+# sha256 of the macOS build in the registry's everystate-0.4.1.tgz (dist.integrity sha512-edqnuj…).
+# Exit 0 when every line matches.
 set -u
 bin=${EVERYSTATE:-everystate}
 want_version="everystate 0.4.1"
@@ -16,9 +18,12 @@ if ! command -v "$bin" >/dev/null 2>&1; then
   echo "needs $want_version: npm install --prefix .scratch/tools everystate@0.4.1, or set EVERYSTATE" >&2
   exit 2
 fi
-got_version=$("$bin" -version 2>&1)
-if [ "$got_version" != "$want_version" ]; then
-  echo "needs $want_version, found: $got_version" >&2
+# Checked before it first runs. darwin-arm64, then darwin-x64.
+want_sha="da95d9decfa5f291ffad0eeeb70e9f573fe040d8c3b4c4c98d4aba7c52fe4cf3
+1f42e6d32668f7901f18f4d5b3c9b32cb91a52704307b77f787efb53c654e9b3"
+got_sha=$(shasum -a 256 "$(command -v "$bin")" | cut -d' ' -f1)
+if ! printf '%s\n' "$want_sha" | grep -qx "$got_sha"; then
+  echo "needs the published macOS build of $want_version; $bin has sha256 $got_sha" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
