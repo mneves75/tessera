@@ -1252,7 +1252,11 @@ mod tests {
         library.update(&mut cx, |library, cx| library.toggle_excluded(cx));
         settle(&mut cx, 5, |_| false);
         assert!(!library.read_with(&cx, |library, _| library.is_excluded("Segredo.md")));
-        assert!(library.read_with(&cx, |library, _| library.excluded()).is_empty());
+        assert!(
+            library
+                .read_with(&cx, |library, _| library.excluded())
+                .is_empty()
+        );
         drop(lock);
         assert!(!PathList::agent_exclude(&vault).contains("Segredo.md"));
     }
