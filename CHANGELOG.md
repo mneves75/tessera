@@ -53,6 +53,8 @@ Known gaps against the plan's requirements (`docs/specs/agentnotes/plan.md`, R6â
 - **R9:** the OS sandbox allows running programs and network access whether or not the user
   approved a call; approval binds only the calls the adapter asks about (residuals 1 and 19).
   Agents are withheld by a fixed list, not by each machine's canary results (residual 32).
+  On Linux the sandbox can read all of `/usr` and `/etc` (residual 37), and an attachment that
+  only an excluded note in the Trash links goes into a vault snapshot (residual 36).
 - **R11:** the import report counts skipped notes by reason without naming them (residual 33),
   and the trash is recognized by its English and Portuguese names only (residual 31).
 - Signed-in agent flows and a live Apple Notes import were not run as tests.
