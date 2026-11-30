@@ -1069,10 +1069,9 @@ fn write_vault_file(
         }
     };
     #[cfg(test)]
-    let written = seams::unconfirmed(rel_path, &full_path, written);
+    let written = seams::unconfirmed(rel_path, written);
     match written {
-        Ok(_) => Ok(true),
-        Err(SaveError::NotDurable { .. }) => Ok(false),
+        Ok(saved) => Ok(saved.unsynced.is_none()),
         Err(SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. })
             if matches!(mode, Write::Update(_)) =>
         {
@@ -1091,7 +1090,7 @@ fn create_in_vault(
     root: &Path,
     rel_path: &str,
     bytes: &[u8],
-) -> Result<Result<FileBinding, SaveError>, WriteFailure> {
+) -> Result<Result<safe_save::Saved, SaveError>, WriteFailure> {
     let refused = |error: SaveError| WriteFailure::Refused(save_reason(&error));
     let (parent, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
     let mut folder = Folder::open(root).map_err(refused)?;
@@ -1121,9 +1120,6 @@ fn save_reason(error: &SaveError) -> String {
             "a pasta não aceita um arquivo temporário".to_owned()
         }
         SaveError::WriteFailed { reason, .. } => format!("falha na gravação: {reason}"),
-        SaveError::NotDurable { reason, .. } => {
-            format!("gravado, mas o sistema não confirmou que está no disco: {reason}")
-        }
         SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. } => {
             CHANGED_ON_DISK.to_owned()
         }
@@ -1190,9 +1186,8 @@ fn is_missing(path: &Path) -> bool {
 #[cfg(test)]
 mod seams {
     use std::cell::RefCell;
-    use std::path::Path;
 
-    use safe_save::{FileBinding, SaveError};
+    use safe_save::{SaveError, Saved};
 
     thread_local! {
         static BEFORE_PUBLISHING: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
@@ -1217,18 +1212,13 @@ mod seams {
 
     pub(super) fn unconfirmed(
         rel_path: &str,
-        full_path: &Path,
-        written: Result<FileBinding, SaveError>,
-    ) -> Result<FileBinding, SaveError> {
+        written: Result<Saved, SaveError>,
+    ) -> Result<Saved, SaveError> {
         let hit = UNCONFIRMED.with(|slot| slot.borrow().as_deref() == Some(rel_path));
-        match written {
-            Ok(binding) if hit => Err(SaveError::NotDurable {
-                path: full_path.to_path_buf(),
-                reason: "fsync injetado".to_owned(),
-                binding: Box::new(binding),
-            }),
-            other => other,
-        }
+        written.map(|saved| Saved {
+            unsynced: hit.then(|| "fsync injetado".to_owned()).or(saved.unsynced),
+            ..saved
+        })
     }
 }
 

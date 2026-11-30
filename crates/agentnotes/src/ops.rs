@@ -132,7 +132,7 @@ fn write_new(path: &Path, text: &[u8]) -> Result<Option<(PathBuf, FileBinding)>,
         return Ok(None);
     }
     match safe_save::write_atomically(path, text, &binding) {
-        Ok(binding) => Ok(Some((path.to_path_buf(), binding))),
+        Ok(saved) => Ok(Some((path.to_path_buf(), saved.binding))),
         Err(SaveError::FileChangedOnDisk { .. } | SaveError::NameTaken { .. }) => Ok(None),
         Err(error) => Err(message(&error)),
     }
@@ -146,7 +146,7 @@ pub fn restore_version(fs: &NotesFs, path: &Path, bytes: &[u8]) -> Result<(), St
     let revision = binding.revision();
     let written = safe_save::write_atomically_checking_revision(path, bytes, &binding, revision)
         .map_err(|error| message(&error))?;
-    fs.rebind(Some(path), path, written);
+    fs.rebind(Some(path), path, written.binding);
     Ok(())
 }
 

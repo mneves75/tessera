@@ -126,20 +126,19 @@ fn is_race(error: &Error) -> bool {
     matches!(error, Error::Save(error) if raced(error))
 }
 
-/// A write's binding, also when the system could not confirm it on disk: the file is in place
-/// either way, so it is what the vault now holds, and `path` goes to `unconfirmed`.
+/// A write's binding; one whose folder the system could not sync is in place all the same, so it
+/// is what the vault now holds, and `path` goes to `unconfirmed`.
 fn published(
-    written: Result<FileBinding, SaveError>,
+    written: Result<safe_save::Saved, SaveError>,
     path: &RelPath,
     unconfirmed: &mut Vec<RelPath>,
 ) -> Result<FileBinding, SaveError> {
-    match written {
-        Err(SaveError::NotDurable { binding, .. }) => {
+    written.map(|saved| {
+        if saved.unsynced.is_some() {
             unconfirmed.push(path.clone());
-            Ok(*binding)
         }
-        written => written,
-    }
+        saved.binding
+    })
 }
 
 /// Whether the vault has nothing at `path` now.

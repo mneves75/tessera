@@ -83,6 +83,15 @@ fn save_hooked(
     binding: &FileBinding,
     hook: &mut Hook<'_>,
 ) -> Result<FileBinding, SaveError> {
+    save_reporting(path, text, binding, hook).map(|saved| saved.binding)
+}
+
+fn save_reporting(
+    path: &Path,
+    text: &str,
+    binding: &FileBinding,
+    hook: &mut Hook<'_>,
+) -> Result<Saved, SaveError> {
     write_atomically_with(
         path,
         text.as_bytes(),
@@ -2163,12 +2172,13 @@ fn a_metadata_sync_that_fails_refuses_the_save_and_keeps_the_original() {
     assert_eq!(entries(directory.path()), ["doc.txt"]);
 }
 
-/// A failing `fsync` of the folder after the rename (an errno at `FolderSyncing`) is
-/// `NotDurable`, never a failed write: the new bytes are in place, through the swap, the exclusive
-/// rename of a new file and the plain rename of a volume without the swap. A file system that
-/// cannot sync a directory (EINVAL) has nothing more to do, and the save succeeds.
+/// A failing `fsync` of the folder after the rename (an errno at `FolderSyncing`) never fails the
+/// save, since an error means the old bytes are there: the new bytes are in place, through the
+/// swap, the exclusive rename of a new file and the plain rename of a volume without the swap, and
+/// `Saved::unsynced` names the error. A file system that cannot sync a directory (EINVAL) has
+/// nothing more to do, and the save is synced.
 #[test]
-fn a_folder_sync_that_fails_after_publication_is_not_durable_not_a_failed_write() {
+fn a_folder_sync_that_fails_after_publication_saves_and_says_it_is_unsynced() {
     for (case, swap) in [
         ("swap", None),
         ("new file", None),
@@ -2184,24 +2194,15 @@ fn a_folder_sync_that_fails_after_publication_is_not_durable_not_a_failed_write(
                 load(&document)
             };
 
-            let result = save_hooked(&document, "new\n", &binding, &mut |step| match step {
+            let saved = save_reporting(&document, "new\n", &binding, &mut |step| match step {
                 Step::Swap => swap.map_or(Ok(()), Err),
                 Step::FolderSyncing => Err(code),
                 _ => Ok(()),
-            });
+            })
+            .unwrap_or_else(|error| panic!("{case}: {error:?}"));
 
-            let published = match result {
-                Err(SaveError::NotDurable {
-                    path,
-                    reason,
-                    binding,
-                }) if expected => {
-                    assert_eq!((path, reason), (document.clone(), strerror(code)), "{case}");
-                    *binding
-                }
-                Ok(binding) if !expected => binding,
-                other => panic!("{case}: {other:?}"),
-            };
+            assert_eq!(saved.unsynced, expected.then(|| strerror(code)), "{case}");
+            let published = saved.binding;
             assert_eq!(
                 read(&document),
                 "new\n",
@@ -2222,7 +2223,7 @@ fn a_folder_sync_that_fails_after_publication_is_not_durable_not_a_failed_write(
 
 /// A folder its file system cannot sync (EINVAL at `FolderSyncing`) still leaves the staging
 /// directory's sync to do: the rename changed both, and one that cannot be synced says nothing
-/// of the other. Its failure is `NotDurable`, as the folder's would be.
+/// of the other. Its failure is `Saved::unsynced`, as the folder's would be.
 #[test]
 fn a_folder_that_cannot_be_synced_still_has_its_staging_directory_synced() {
     let directory = temp();
@@ -2244,13 +2245,13 @@ fn a_folder_that_cannot_be_synced_still_has_its_staging_directory_synced() {
     for first in [libc::EINVAL, 0] {
         let document = write(directory.path(), "doc.txt", "old\n");
         let binding = load(&document);
-        let result = save_hooked(&document, "new\n", &binding, &mut |step| match step {
+        let result = save_reporting(&document, "new\n", &binding, &mut |step| match step {
             Step::FolderSyncing if first != 0 => Err(first),
             Step::StagingSyncing => Err(libc::EIO),
             _ => Ok(()),
         });
         assert!(
-            matches!(&result, Err(SaveError::NotDurable { path, .. }) if *path == document),
+            matches!(&result, Ok(saved) if saved.unsynced == Some(strerror(libc::EIO))),
             "{first}: {result:?}"
         );
         assert_eq!(read(&document), "new\n");
@@ -3940,7 +3941,7 @@ fn save_with_backup(
     destination: &BackupDestination,
     doc_hook: &mut Hook<'_>,
     backup_hook: &mut Hook<'_>,
-) -> Result<FileBinding, WriteWithBackupError> {
+) -> Result<Saved, WriteWithBackupError> {
     write_atomically_with_backup_with(
         document,
         text.as_bytes(),

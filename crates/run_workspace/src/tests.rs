@@ -1446,7 +1446,7 @@ fn an_acl_on_the_trash_is_dropped_before_a_note_goes_in() {
     );
 }
 
-// MARK: - A write published but not confirmed on disk (`NotDurable`) is still a write.
+// MARK: - A write published but not synced on disk (`Saved::unsynced`) is still a write.
 
 use safe_save::fault::{self, Point};
 

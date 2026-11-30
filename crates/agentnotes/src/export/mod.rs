@@ -54,13 +54,13 @@ pub fn save_new_export(vault: &Path, wanted: &Path, bytes: &[u8]) -> Result<Path
         name.push(ext);
         let path = folder.path().join(&name);
         match folder.create(&name, bytes) {
-            Ok(_) => return Ok(path),
-            // In place, only its sync unconfirmed: a retry would number a copy of it.
-            Err(SaveError::NotDurable { reason, .. }) => {
-                log::warn!(
-                    "export: {} was written, but the system did not confirm it on disk: {reason}",
-                    path.display()
-                );
+            Ok(saved) => {
+                if let Some(reason) = saved.unsynced {
+                    log::warn!(
+                        "export: {} was written, but the system did not confirm it on disk: {reason}",
+                        path.display()
+                    );
+                }
                 return Ok(path);
             }
             Err(

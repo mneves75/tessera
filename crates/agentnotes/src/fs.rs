@@ -375,7 +375,7 @@ impl NotesFs {
                     &target, &bytes, &binding, revision,
                 )?;
                 place.record_version(&target, &bytes);
-                Ok(written)
+                Ok(written.binding)
             })
             .await;
             saving

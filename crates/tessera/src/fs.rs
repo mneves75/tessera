@@ -118,7 +118,7 @@ fn write_bound(
             _ => known,
         },
     };
-    within.write(bytes, &binding)
+    within.write(bytes, &binding).map(|saved| saved.binding)
 }
 
 /// The entry a binding names: its folder, file and final name.
@@ -318,7 +318,7 @@ impl Door {
                             }
                         },
                     ) {
-                        Ok(written) => written,
+                        Ok(written) => written.binding,
                         Err(safe_save::WriteWithBackupError::Backup(error)) => {
                             return WriteOutcome::BackupFailed {
                                 error: error.to_string(),
@@ -355,7 +355,7 @@ impl Door {
                     match safe_save::write_atomically_checking_revision(
                         path, bytes, &binding, revision,
                     ) {
-                        Ok(written) => written,
+                        Ok(written) => written.binding,
                         Err(error) => return WriteOutcome::Refused(Refused::Writer(error)),
                     }
                 }
@@ -434,7 +434,8 @@ impl Door {
             approved,
             copy.revision,
         )
-        .map_err(Refused::Writer)?;
+        .map_err(Refused::Writer)?
+        .binding;
         if own.is_some() {
             self.documents.copied(copy, &written);
         }
@@ -815,7 +816,9 @@ impl FilesDoor {
         {
             return Ok(None);
         }
-        folder.write(name, bytes, binding).map(Some)
+        folder
+            .write(name, bytes, binding)
+            .map(|saved| Some(saved.binding))
     }
 
     /// A door over `documents` alone, for a test that drives Replace in Files without the app.

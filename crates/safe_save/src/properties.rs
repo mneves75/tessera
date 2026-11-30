@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use std::fs;
 
 /// The steps a save of an existing file or a new one passes, in order (`Step`'s documentation).
-const STEPS: [Step; 9] = [
+const STEPS: [Step; 12] = [
     Step::Resolved,
     Step::Volume,
     Step::StagingCreated,
@@ -14,7 +14,10 @@ const STEPS: [Step; 9] = [
     Step::Syncing,
     Step::Staged,
     Step::Group,
+    Step::MetadataSyncing,
     Step::Swap,
+    Step::FolderSyncing,
+    Step::StagingSyncing,
     Step::Written,
 ];
 
@@ -82,12 +85,17 @@ proptest! {
         }
         // ENOTSUP at Volume is a volume that ignores ownership, at Swap a volume without the
         // atomic swap, at Group a group the volume will not take: each has its own way through.
-        let tolerated = fail_at == Some(Step::Written)
+        // After publication nothing fails the save; a folder sync that fails is reported in it.
+        let unsynced = matches!(fail_at, Some(Step::FolderSyncing | Step::StagingSyncing));
+        let tolerated = unsynced
+            || fail_at == Some(Step::Written)
             || errno == libc::ENOTSUP
                 && matches!(fail_at, Some(Step::Volume | Step::Swap | Step::Group));
         if !fired || tolerated {
             prop_assert!(result.is_ok(), "{:?} fired={}", result, fired);
             prop_assert_eq!(now.as_deref(), Some(&new[..]));
+            let reported = result.as_ref().is_ok_and(|saved| saved.unsynced.is_some());
+            prop_assert_eq!(reported, fired && unsynced, "{:?}", result);
         } else {
             prop_assert!(result.is_err(), "{:?}", result);
             prop_assert_eq!(now, exists.then_some(old), "{:?}", result);
