@@ -1837,9 +1837,13 @@ fn a_plugin_started_after_its_stop_is_killed() {
             Launch::spawn(&launch, || {
                 entered.send(()).ok();
                 released.recv().ok();
-                Plugin::start(&config, |_, _, _| {}, move |end| {
-                    exited.send(end).ok();
-                })
+                Plugin::start(
+                    &config,
+                    |_, _, _| {},
+                    move |end| {
+                        exited.send(end).ok();
+                    },
+                )
             })
             .map(drop)
         })
@@ -1848,10 +1852,15 @@ fn a_plugin_started_after_its_stop_is_killed() {
     assert!(Run::Starting(launch).stop().is_none());
     release.send(()).ok();
     let result = starting.join().expect("the start finished");
-    assert!(matches!(result, Err(plugin_rpc::Error::Closed)), "{result:?}");
+    assert!(
+        matches!(result, Err(plugin_rpc::Error::Closed)),
+        "{result:?}"
+    );
     assert_eq!(
         exit.recv_timeout(Duration::from_secs(10)),
-        Ok(plugin_rpc::Exit::Killed("it was stopped while it started".into()))
+        Ok(plugin_rpc::Exit::Killed(
+            "it was stopped while it started".into()
+        ))
     );
 }
 
