@@ -1236,7 +1236,10 @@ fn linux_binds_nodes_whole_folder_only_in_a_known_node_layout() {
         fs::create_dir_all(node_dir.join("bin")).expect("fixture");
         let mut f = fixture(AgentId::Codex, false);
         f.spec.node_dir = node_dir.to_path_buf();
-        binds(&linux_argv(&f.spec).expect("argv"), "--ro-bind")
+        let argv = linux_argv(&f.spec).expect("argv");
+        let mut all = binds(&argv, "--ro-bind");
+        all.extend(binds(&argv, "--ro-bind-try"));
+        all
     };
     // `~/.local/bin/node`, as the prefix agentnotes passes and the bin folder Tessera does.
     let local = f.spec.home.join(".local");

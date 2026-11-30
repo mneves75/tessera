@@ -608,10 +608,17 @@ fn is_node_layout(prefix: &Path) -> bool {
     })
 }
 
-/// What a run may read and run of Node: all of `node_dir` when it holds one Node and nothing
-/// else ([`NODE_LAYOUTS`], as the prefix or its `bin`), otherwise only the executable, since
-/// any other folder (`~/.local`, `/usr/local`) may hold the user's data or other programs.
-fn node_grant(spec: &SandboxSpec) -> String {
+/// What a run may read and run of Node.
+enum NodeReach {
+    /// All of `node_dir`: it holds one Node and nothing else ([`NODE_LAYOUTS`], as the
+    /// prefix or its `bin`).
+    Folder(PathBuf),
+    /// Only `<prefix>/bin/node`, since any other folder (`~/.local`, `/usr/local`) may hold
+    /// the user's data or other programs.
+    Executable(PathBuf),
+}
+
+fn node_reach(spec: &SandboxSpec) -> NodeReach {
     let dir = &spec.node_dir;
     let prefix = if dir.ends_with("bin") {
         dir.parent().unwrap_or(dir)
@@ -619,9 +626,16 @@ fn node_grant(spec: &SandboxSpec) -> String {
         dir
     };
     if is_node_layout(prefix) {
-        subpath(dir)
+        NodeReach::Folder(dir.clone())
     } else {
-        literal(&prefix.join("bin/node"))
+        NodeReach::Executable(prefix.join("bin/node"))
+    }
+}
+
+fn node_grant(spec: &SandboxSpec) -> String {
+    match node_reach(spec) {
+        NodeReach::Folder(dir) => subpath(&dir),
+        NodeReach::Executable(node) => literal(&node),
     }
 }
 
@@ -920,7 +934,12 @@ pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
     }
     push(&[&"--tmpfs", &spec.home]);
     push(&[&"--ro-bind", &spec.agent_dir, &spec.agent_dir]);
-    push(&[&"--ro-bind", &spec.node_dir, &spec.node_dir]);
+    // A system Node is in /usr/bin with its libraries in /usr/lib, both bound above. A
+    // missing executable is left out, and the run then fails when it starts Node.
+    match node_reach(spec) {
+        NodeReach::Folder(dir) => push(&[&"--ro-bind", &dir, &dir]),
+        NodeReach::Executable(node) => push(&[&"--ro-bind-try", &node, &node]),
+    }
     push(&[&"--ro-bind", cfg, cfg]);
     let mut top_names: Option<Vec<String>> = None;
     for &state in spec.agent.config().state_writes {
