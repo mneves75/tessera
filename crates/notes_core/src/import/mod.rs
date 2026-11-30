@@ -1074,12 +1074,12 @@ fn write_vault_file(
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => return Err(WriteFailure::Refused(err.to_string())),
             }
-            // Bound to the folder and to no file, the write only creates: a file that appears
-            // in the meantime fails it instead of being replaced.
-            match (mode, FileBinding::destination(&full_path)) {
-                (Write::Create, Ok(FileBinding::File { .. })) => return Err(WriteFailure::Taken),
-                (_, Ok(binding)) => safe_save::write_atomically(&full_path, bytes, &binding),
-                (_, Err(error)) => Err(error),
+            match mode {
+                // Create-only: a file that appears in the meantime fails it instead of being
+                // replaced, and a volume without an exclusive rename refuses it.
+                Write::Create => create_in_vault(root, rel_path, bytes)?,
+                _ => FileBinding::destination(&full_path)
+                    .and_then(|binding| safe_save::write_atomically(&full_path, bytes, &binding)),
             }
         }
     };
@@ -1100,9 +1100,31 @@ fn write_vault_file(
     }
 }
 
+/// [`Folder::create`] of `rel_path`, its folder opened from `root` one name at a time, never
+/// through a link.
+fn create_in_vault(
+    root: &Path,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<Result<FileBinding, SaveError>, WriteFailure> {
+    let refused = |error: SaveError| WriteFailure::Refused(save_reason(&error));
+    let (parent, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
+    let mut folder = Folder::open(root).map_err(refused)?;
+    for part in parent.split('/').filter(|part| !part.is_empty()) {
+        folder = folder
+            .real_sub_folder(OsStr::new(part))
+            .map_err(refused)?
+            .ok_or_else(|| WriteFailure::Refused("o caminho passa por um link".to_owned()))?;
+    }
+    Ok(folder.create(OsStr::new(name), bytes))
+}
+
 /// Why a save failed, without the path it names.
 fn save_reason(error: &SaveError) -> String {
     match error {
+        SaveError::WriteFailed { reason, .. } if reason == safe_save::NO_EXCLUSIVE_CREATE => {
+            "o volume não permite criar o arquivo sem arriscar substituir outro".to_owned()
+        }
         SaveError::NotReadable { reason, .. } => {
             format!("o arquivo não pôde ser lido: {reason}")
         }
