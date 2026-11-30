@@ -452,6 +452,8 @@ pub struct SandboxSpec {
     /// Read-write in Editar, read-only in Perguntar.
     pub snapshot_writable: bool,
     pub run_tmp: PathBuf,
+    /// The agent's own files, read and run: its install folder, or its executable alone
+    /// ([`agent_reach`]).
     pub agent_dir: PathBuf,
     pub node_dir: PathBuf,
     pub agent: AgentId,
@@ -621,11 +623,27 @@ fn is_node_layout(prefix: &Path) -> bool {
     })
 }
 
-/// The agent's own files that a run may read and run, for the agent a `PATH` lookup found
-/// at `executable`: [`SandboxSpec::agent_dir`].
+/// The agent's own files that a run may read and run, for the agent a `PATH` lookup found at
+/// `executable` ([`SandboxSpec::agent_dir`]): the npm package that holds it
+/// (`…/node_modules/<name>` or `…/node_modules/@scope/<name>`, that program and its
+/// dependencies), or else the executable alone, since the folder it was found in
+/// (`~/.local/bin`, `/usr/local/bin`) may hold the user's files and other programs. A layout
+/// that keeps dependencies outside the package (Bun, pnpm) then fails to start instead.
 pub fn agent_reach(executable: &Path) -> io::Result<PathBuf> {
     let real = fs::canonicalize(executable)?;
-    Ok(real.parent().map(Path::to_path_buf).unwrap_or(real))
+    let names: Vec<&OsStr> = real.iter().collect();
+    let package = names
+        .iter()
+        .rposition(|name| *name == "node_modules")
+        .and_then(|at| {
+            let end = match names.get(at + 1)?.to_str()?.chars().next()? {
+                '.' => return None,
+                '@' => at + 3,
+                _ => at + 2,
+            };
+            (end < names.len()).then(|| names[..end].iter().collect())
+        });
+    Ok(package.unwrap_or(real))
 }
 
 /// What a run may read and run of Node.
