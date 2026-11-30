@@ -5155,6 +5155,30 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"\r\nab\nc\r\n");
     }
 
+    /// R1 (`docs/formal/FINDINGS-save.md`, variant a): Zed starts the reload of Tessera's own
+    /// save in a task (`project.rs`, `ReloadNeeded`), and `reload()` takes the version it guards
+    /// only when that task runs. A key typed in between is kept: the buffer is dirty by then, so
+    /// the reload is left to VIEW-EXT-1.
+    #[gpui::test]
+    async fn a_key_typed_before_the_watcher_reload_starts_is_kept(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let (_folder, path) = copy("a.txt", b"one\n");
+        let buffer = open(&project, &path, cx).await;
+        edit(&buffer, 0, "x", cx);
+        save(&project, &buffer, cx).await;
+        let _reloads = watcher_reload(&buffer, cx);
+        edit(&buffer, 0, "k", cx);
+        run_until(cx, |cx| {
+            !buffer.read_with(cx, |buffer, _| buffer.is_reloading())
+        });
+        cx.run_until_parked();
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "kxone\n", "the key survives");
+            assert!(buffer.has_unsaved_edits());
+        });
+        assert_eq!(std::fs::read(&path).expect("read"), b"xone\n");
+    }
+
     /// A write through `Fs` is no document's save (ADR 0018): at a path no document has open it is
     /// written as it is, through the bound writer; at an open document's path it is refused and
     /// the file kept, never written raw over the document's format.

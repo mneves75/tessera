@@ -261,6 +261,14 @@ handled at `project/src/project.rs:4130`) is refused by Tessera's load door (M1'
 the ones Tessera last wrote; Zed's reload task then ends at the failed read
 (`load_bytes_task.await?`, `buffer.rs:1709`) with the buffer untouched (probe
 `unarmed_load_leaves_buffer_untouched`; test `zeds_watcher_reload_waits_for_the_check`).
+Zed starts that reload in a task, and `Buffer::reload` takes the version its guard compares
+(ADR 0016) only when it is called, so a key typed in between would count as reloaded over, after
+Tessera's own save or after a Yes whose reload the watcher's arrives during. Tessera's patch of
+that task (`project/src/project.rs`, `ReloadNeeded`) calls `reload` only while the buffer is still
+not dirty; a buffer dirty by then is left to the question above, as Notepad++ never reloads a
+dirty buffer unasked (`Notepad_plus.cpp:6808-6935`) (finding R1, `docs/formal/FINDINGS-save.md`;
+tests `a_key_typed_before_the_watcher_reload_starts_is_kept`,
+`a_key_typed_after_yes_survives_a_late_watcher_reload`).
 
 Setting `<GUIConfig name="Auto-detection">` (`Parameters.cpp:6169–6196`), default `yes`:
 
@@ -755,7 +763,12 @@ AppPosition becomes the bounds Zed opens a window at when it has none of its own
 window does; later windows keep Zed's rule, the last bounds a window had. A frame overlapping
 no part of the primary display's visible area moves into it, cut to its size. The exit write
 takes the front window's normal frame and whether it is maximized or full screen, as the window
-last stood, also after it closed. With `-x` and `-y` the first window opens at that point with
+last stood, also after it closed. A zoomed window's normal frame is its own last unzoomed frame,
+or, for a window that opened zoomed, the frame it opened at, also in full screen entered from
+zoomed: Zed reports a zoomed window windowed at the screen's frame, takes that frame as full
+screen's restore frame (`window_will_enter_fullscreen`) and keeps no normal frame (`gpui_macos`
+`window.rs`), so Tessera keeps each window's own (finding APPPOS-ZOOM, `docs/formal/FINDINGS-rpc.md`;
+`app_position::tests::a_zoomed_window_records_its_own_normal_frame`). With `-x` and `-y` the first window opens at that point with
 AppPosition's size, windowed, its place unchecked against the screens as `MoveWindow` checks none
 (`app_position::tests::x_and_y_beat_app_position_and_quit_writes_them`). Adaptations: the numbers are macOS points from the top left of
 the window's display, not Windows virtual-screen pixels, and the window opens on the primary
