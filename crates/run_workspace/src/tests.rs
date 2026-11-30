@@ -1581,7 +1581,11 @@ fn desfazer_retried_after_a_failed_baseline_rewrite_keeps_a_later_snapshot_write
     write(&snapshot, "a.md", "A2");
     ok(run.undo(&mut report.undo));
     assert!(report.undo.is_empty());
-    assert_eq!(read(&snapshot, "a.md"), "A2", "the agent's later write stays");
+    assert_eq!(
+        read(&snapshot, "a.md"),
+        "A2",
+        "the agent's later write stays"
+    );
     assert_eq!(run.baseline_hash(&rel("a.md")), Some(&hash(b"A")));
     assert_eq!(read(fixture.vault(), "a.md"), "A");
 }
