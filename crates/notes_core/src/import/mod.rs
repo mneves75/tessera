@@ -353,16 +353,23 @@ pub fn import_apple_notes(
 /// Imports `notes` into `vault` idempotently, preserving folders, dates, checklists, tables,
 /// links, and embedded images, and automatically excluding notes flagged by [`scan_secrets`].
 ///
-/// The whole run is planned before anything is written. The exclusion list is then saved first,
+/// The whole run is planned before anything is written, under the vault's lock from reading the
+/// exclusion list and the import map to saving the map: an exclusion or another import saved in
+/// the meantime is either read here or waits for this run. The exclusion list is then saved first,
 /// so no flagged note is ever on disk unexcluded; each note goes out before the images it shows,
 /// and the import map last. A note edited in the vault since its last import is a conflict: it
-/// keeps the edit and is counted, never overwritten.
+/// keeps the edit and is counted, never overwritten. A dry run reads without the lock.
 pub fn import_notes(
     vault: &Vault,
     notes: &[RawAppleNote],
     options: ImportOptions,
 ) -> Result<ImportReport, ImportError> {
     let root = vault.root();
+    let lock = if options.dry_run {
+        None
+    } else {
+        Some(VaultLock::acquire(root)?)
+    };
     let mut import_map = load_import_map(root)?;
     let mut agent_exclude = PathList::agent_exclude_checked(root)?;
 
@@ -545,12 +552,11 @@ pub fn import_notes(
         });
     }
 
-    if options.dry_run {
-        return Ok(report);
-    }
     // Held to the last write: a snapshot reads the exclusions either before any of this run's
     // notes is in the vault or after every one of them is excluded.
-    let lock = VaultLock::acquire(root)?;
+    let Some(lock) = lock else {
+        return Ok(report);
+    };
     #[cfg(test)]
     seams::before_publishing();
     if agent_exclude.has_changes() {
