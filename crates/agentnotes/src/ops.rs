@@ -552,7 +552,10 @@ mod tests {
         let (trashed, excluded) = trash(&fs, &vault, &note).expect("trash");
         let in_trash = |list: &PathList| list.paths().any(|path| path.starts_with("Trash/"));
         assert!(!in_trash(&excluded), "the Trash took an exclusion entry");
-        assert!(excluded.contains("Pasta/Segredo.md"), "its old place stays excluded");
+        assert!(
+            excluded.contains("Pasta/Segredo.md"),
+            "its old place stays excluded"
+        );
         let undone = Undo::Trashed {
             path: note.clone(),
             trashed,
@@ -560,7 +563,10 @@ mod tests {
         let (open, excluded) = undo(&fs, &vault, undone).expect("undo");
         assert_eq!(open.as_deref(), Some(note.as_path()));
         let on_disk = PathList::agent_exclude_checked(&vault).expect("list");
-        assert!(on_disk.contains("Pasta/Segredo.md"), "undo brought it back unexcluded");
+        assert!(
+            on_disk.contains("Pasta/Segredo.md"),
+            "undo brought it back unexcluded"
+        );
         assert!(!in_trash(&on_disk));
         assert_eq!(excluded, on_disk);
     }
@@ -600,7 +606,12 @@ mod tests {
         let runs = tempfile::tempdir().expect("runs");
         let vault = dir.path().canonicalize().expect("real");
         std::fs::create_dir_all(vault.join("Arquivo/Fundo/Sub")).expect("folders");
-        for note in ["Arquivo/Fundo/Sub/Neta.md", "Arquivo/Fora.md", "Segredo.md", "Livre.md"] {
+        for note in [
+            "Arquivo/Fundo/Sub/Neta.md",
+            "Arquivo/Fora.md",
+            "Segredo.md",
+            "Livre.md",
+        ] {
             std::fs::write(vault.join(note), note).expect("note");
         }
         std::fs::hard_link(vault.join("Segredo.md"), vault.join("Copia.md")).expect("alias");
@@ -610,8 +621,9 @@ mod tests {
         }
         let rel = |path: &str| RelPath::new(path).expect("path");
         let set = ExcludeSet::new(list.paths().map(rel));
-        let (_, report) = RunWorkspace::from_vault(runs.path(), "parity", &vault, &Scope::Vault, &set)
-            .expect("snapshot");
+        let (_, report) =
+            RunWorkspace::from_vault(runs.path(), "parity", &vault, &Scope::Vault, &set)
+                .expect("snapshot");
         for (path, excluded) in [
             ("Arquivo/Fundo/Sub/Neta.md", true),
             ("Arquivo/Fora.md", false),
@@ -619,7 +631,11 @@ mod tests {
             ("Copia.md", true),
             ("Livre.md", false),
         ] {
-            assert_eq!(report.excluded.contains(&rel(path)), excluded, "snapshot: {path}");
+            assert_eq!(
+                report.excluded.contains(&rel(path)),
+                excluded,
+                "snapshot: {path}"
+            );
             assert_eq!(
                 list.covers(&vault, path).expect("lookup"),
                 excluded,

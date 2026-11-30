@@ -445,7 +445,8 @@ impl Library {
                 open: Some(to),
                 excluded: Some(excluded),
                 notice: Some(
-                    "A nota restaurada fica fora dos agentes até você incluí-la de novo.".to_owned(),
+                    "A nota restaurada fica fora dos agentes até você incluí-la de novo."
+                        .to_owned(),
                 ),
                 ..Done::default()
             })
