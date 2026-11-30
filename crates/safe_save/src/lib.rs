@@ -238,11 +238,13 @@ pub enum SaveError {
     /// An existing file changed in place after the revision approved for this save.
     #[error("“{}” was modified on disk. It was not saved. Save again to review the current revision.", path.display())]
     FileModifiedOnDisk { path: PathBuf },
-    /// The path changed twice during the save, and undoing the swap took out a file that is not the
-    /// save's own. Nothing was written to the path; that file is kept at `kept_at`, inside the
-    /// staging directory, for the user to recover (hardening K7.1).
+    /// The path changed during the save and the swap could not be cleanly undone: the undo took out
+    /// a file that is not the save's own, or the undo itself failed. The file another program put
+    /// at the path is kept at `kept_at`, inside the staging directory, for the user to recover
+    /// (hardening K7.1). When the undo failed, the path may hold the save's new bytes (finding S4),
+    /// so the message does not claim either way.
     #[error(
-        "“{}” was replaced on disk twice while it was being saved. It was not saved, and the file found at its place is kept at “{}”.",
+        "“{0}” changed on disk while it was being saved. The file found at its place is kept at “{1}”. Check “{0}” before saving again.",
         path.display(),
         kept_at.display()
     )]
