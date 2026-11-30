@@ -1232,4 +1232,28 @@ mod tests {
             "the library dropped an exclusion saved as the move ended"
         );
     }
+
+    /// A snapshot counts the exclusions the library holds besides the saved ones; a move reads
+    /// only the saved ones. They agree because the library holds no exclusion it could not
+    /// save: while another holds the vault's lock, excluding a note is taken back.
+    #[gpui::test]
+    async fn an_exclusion_that_cannot_be_saved_is_not_held(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        for folder in [&data, &vault] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        std::fs::write(vault.join("Segredo.md"), "segredo\n").expect("note");
+        let (library, mut cx) = library_of(cx, &data, &vault).await;
+        select(&library, &mut cx, "Segredo");
+
+        let lock = VaultLock::acquire(&vault).expect("another holder's lock");
+        library.update(&mut cx, |library, cx| library.toggle_excluded(cx));
+        settle(&mut cx, 5, |_| false);
+        assert!(!library.read_with(&cx, |library, _| library.is_excluded("Segredo.md")));
+        assert!(library.read_with(&cx, |library, _| library.excluded()).is_empty());
+        drop(lock);
+        assert!(!PathList::agent_exclude(&vault).contains("Segredo.md"));
+    }
 }
