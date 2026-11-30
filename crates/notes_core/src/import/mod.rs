@@ -2285,4 +2285,35 @@ mod tests {
         );
         assert!(!dir.path().join("Nova.md").exists());
     }
+
+    /// A snapshot leaves out every note under an excluded folder. A note Notas moved out of
+    /// that folder must reach its new place excluded, as a move in the library does.
+    #[test]
+    fn a_note_moved_out_of_an_excluded_folder_stays_excluded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("moved-1", "Diario", "Segredos", "<p>Particular</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+        assert!(dir.path().join("Segredos/Diario.md").exists());
+        let mut exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        exclude.set("Segredos", true);
+        exclude.save(dir.path()).expect("the user excludes the folder");
+
+        note.folder = String::new();
+        note.modified_ms += 1_000;
+        import_notes(&vault, &[note], ImportOptions::default()).expect("second import");
+
+        assert!(dir.path().join("Diario.md").exists());
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        assert!(
+            exclude.contains("Diario.md"),
+            "the note left its excluded folder unexcluded: {:?}",
+            exclude.paths().collect::<Vec<_>>()
+        );
+    }
 }
