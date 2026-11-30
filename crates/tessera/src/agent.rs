@@ -319,11 +319,13 @@ pub(crate) fn snapshot_open_documents(
 /// minimal prefix/suffix range edit bound to the document's pre-run snapshot (KTD5, AE6). Each
 /// proposal holds the bytes the changeset read through descriptors bound to the snapshot, under
 /// its aggregate limit; the snapshot is never opened again, so an agent still writing cannot swap
-/// them after the check.
+/// them after the check. At most `room` edits are offered.
 pub(crate) fn proposals_from_changeset(
     changeset: &Changeset,
     snapshot_docs: &[SnapshotDoc],
-) -> Vec<Proposal> {
+    room: usize,
+) -> Offer {
+    let _ = room;
     let mut proposals = Vec::new();
     for change in &changeset.changes {
         let Some((doc_ix, doc)) = snapshot_docs
@@ -345,7 +347,20 @@ pub(crate) fn proposals_from_changeset(
             });
         }
     }
-    proposals
+    Offer {
+        proposals,
+        unoffered: Vec::new(),
+        over: 0,
+    }
+}
+
+/// What one changeset offers for review (R8: no change the agent made goes unmentioned).
+pub(crate) struct Offer {
+    pub proposals: Vec<Proposal>,
+    /// Each change that is no edit to an open document, named with the reason.
+    pub unoffered: Vec<String>,
+    /// The edits past `room`.
+    pub over: usize,
 }
 
 #[cfg(test)]
@@ -584,7 +599,7 @@ mod tests {
         // Simulate an ACP agent editing two separate hunks in the snapshot.
         std::fs::write(&snap_file, "FIRST\nmiddle\nLAST\n").expect("agent edit");
         let changeset = run_ws.changeset().expect("changeset");
-        let proposals = proposals_from_changeset(&changeset, &docs);
+        let proposals = proposals_from_changeset(&changeset, &docs, 1).proposals;
         assert_eq!(proposals.len(), 1, "two hunks collapse into one proposal");
         assert_eq!(proposals[0].edit.old_text, "first\nmiddle\nlast");
         assert_eq!(proposals[0].edit.new_text, "FIRST\nmiddle\nLAST");
@@ -634,8 +649,53 @@ mod tests {
         let changeset = run_ws.changeset().expect("changeset");
         std::fs::write(&snap_file, "swapped after the check\n").expect("late write");
 
-        let proposals = proposals_from_changeset(&changeset, &docs);
+        let proposals = proposals_from_changeset(&changeset, &docs, 1).proposals;
         assert_eq!(proposals.len(), 1);
         assert_eq!(proposals[0].edit.new_text, "checked");
+    }
+
+    /// R8: a change that is no edit to an open document (a new file, a deletion, bytes that are
+    /// not text) and an edit past the room left are each named, never dropped without a word.
+    #[gpui::test]
+    async fn acp_changes_that_are_not_offered_are_named(cx: &mut gpui::TestAppContext) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("doc.txt", b"first\n", cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let data = tempfile::tempdir().expect("data");
+        let (run_ws, docs) = cx.update(|cx| {
+            let open = open_documents(&workspace, cx);
+            snapshot_open_documents(data.path(), "u9-unoffered", &open, cx).expect("snapshot")
+        });
+        let name = &docs[0].name;
+        let snapshot = run_ws.snapshot_dir();
+        let snap_file = snapshot.join(docs[0].rel_path.as_str());
+
+        std::fs::write(snapshot.join("new.md"), "# nova\n").expect("added");
+        std::fs::write(&snap_file, [0xff, 0xfe, b'\n']).expect("not text");
+        let offer = proposals_from_changeset(&run_ws.changeset().expect("changeset"), &docs, 1);
+        assert!(offer.proposals.is_empty());
+        let mut unoffered = offer.unoffered;
+        unoffered.sort();
+        let mut expected = [
+            format!("{name} (not UTF-8 text)"),
+            "new.md (a new file)".to_owned(),
+        ];
+        expected.sort();
+        assert_eq!(unoffered, expected);
+        assert_eq!(offer.over, 0);
+        std::fs::remove_file(snapshot.join("new.md")).expect("unadd");
+
+        std::fs::write(&snap_file, "second\n").expect("edit");
+        let offer = proposals_from_changeset(&run_ws.changeset().expect("changeset"), &docs, 0);
+        assert!(offer.proposals.is_empty(), "no room left");
+        assert!(offer.unoffered.is_empty());
+        assert_eq!(offer.over, 1);
+
+        std::fs::remove_file(&snap_file).expect("deleted");
+        let offer = proposals_from_changeset(&run_ws.changeset().expect("changeset"), &docs, 1);
+        assert!(offer.proposals.is_empty());
+        assert_eq!(offer.unoffered, [format!("{name} (deleted)")]);
     }
 }

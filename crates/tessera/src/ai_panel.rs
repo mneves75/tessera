@@ -905,7 +905,9 @@ impl AiPanel {
     fn collect_acp_proposals(&mut self, files: &RunFiles) {
         match files.workspace.changeset() {
             Ok(changeset) => {
-                for proposal in crate::agent::proposals_from_changeset(&changeset, &files.docs) {
+                let room = MAX_PROPOSALS.saturating_sub(self.proposals.len());
+                let offer = crate::agent::proposals_from_changeset(&changeset, &files.docs, room);
+                for proposal in offer.proposals {
                     if self.proposals.len() >= MAX_PROPOSALS {
                         break;
                     }
