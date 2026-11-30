@@ -170,6 +170,27 @@ fn the_checked_exclusions_fail_closed() {
     assert!(checked(&dir).is_err(), "a link at the file is refused");
 }
 
+/// An exclusion list no one can read is refused by a snapshot; a save must not swap it for the
+/// list in memory, which would drop what the user excluded and let the snapshot run without it.
+#[test]
+fn a_damaged_exclusion_list_is_never_saved_over() {
+    let (dir, _vault) = vault_with(&[("a.md", "a"), ("b.md", "b")]);
+    let mut excluded = PathList::agent_exclude(dir.path());
+    let damaged = r#"["a.md", "segredo.md""#;
+    write(dir.path(), ".agentnotes/agent-exclude.json", damaged);
+    assert!(excluded.set("b.md", true));
+    let saved = excluded.save(dir.path());
+    assert!(
+        matches!(saved, Err(MetaError::Unreadable { .. })),
+        "{saved:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".agentnotes/agent-exclude.json")).expect("read"),
+        damaged,
+        "the damaged list stays as it was"
+    );
+}
+
 #[test]
 fn two_exclusion_writers_keep_each_others_changes() {
     let (dir, _vault) = vault_with(&[("a.md", "a"), ("b.md", "b"), ("c.md", "c")]);
