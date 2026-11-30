@@ -529,7 +529,14 @@ impl Library {
                     }
                 }
             }
-            let result = cx.background_spawn(async move { op(&fs, &vault) }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let result = op(&fs, &vault);
+                    #[cfg(test)]
+                    tests::after_operation(&vault);
+                    result
+                })
+                .await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(done) => this.take_in(done, open, window, cx),
                 Err(message) => this.notice(message, cx),
@@ -1166,6 +1173,56 @@ mod tests {
                 .contains("Segredo.md")),
             "the restored note lost its exclusion: {:?}",
             PathList::agent_exclude(&vault).paths().collect::<Vec<_>>()
+        );
+    }
+
+    type AfterOperation = Box<dyn FnOnce() + Send>;
+
+    /// What a test has happen in a vault after an operation ends, before the library takes its
+    /// result in. Keyed by vault, since tests run side by side.
+    static AFTER_OPERATION: std::sync::Mutex<std::collections::BTreeMap<PathBuf, AfterOperation>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+    pub(super) fn after_operation(vault: &Path) {
+        let then = AFTER_OPERATION
+            .lock()
+            .ok()
+            .and_then(|mut hooks| hooks.remove(vault));
+        if let Some(then) = then {
+            then();
+        }
+    }
+
+    /// The list a move saved can be older than the one on disk when the library takes the move
+    /// in: an exclusion saved meanwhile (by the library itself, the CLI or another window) must
+    /// still show, never be dropped from what the library holds.
+    #[gpui::test]
+    async fn an_exclusion_saved_as_a_move_ends_is_kept(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        for folder in [&data, &vault] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        std::fs::write(vault.join("Uma.md"), "uma\n").expect("note");
+        std::fs::write(vault.join("Outra.md"), "outra\n").expect("note");
+        let (library, mut cx) = library_of(cx, &data, &vault).await;
+        let at = vault.clone();
+        AFTER_OPERATION.lock().expect("hooks").insert(
+            vault.clone(),
+            Box::new(move || {
+                let mut list = PathList::agent_exclude_checked(&at).expect("list");
+                list.set("Outra.md", true);
+                list.save(&at).expect("save");
+            }),
+        );
+        select(&library, &mut cx, "Uma");
+        rename_selected(&library, &mut cx, "Nova");
+        assert!(settle(&mut cx, 500, |_| vault.join("Nova.md").exists()));
+        settle(&mut cx, 20, |_| false);
+        assert!(
+            library.read_with(&cx, |library, _| library.is_excluded("Outra.md")),
+            "the library dropped an exclusion saved as the move ended"
         );
     }
 }

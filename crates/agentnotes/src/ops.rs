@@ -552,4 +552,28 @@ mod tests {
         assert!(on_disk.contains("Segredo.md") && !on_disk.contains(&at));
         assert_eq!(back.excluded, on_disk);
     }
+
+    /// A snapshot leaves out every note under an excluded folder. A note leaving the folder
+    /// through the Trash and back to the vault's top must stay excluded there.
+    #[gpui::test]
+    fn a_note_leaving_an_excluded_folder_stays_excluded(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real");
+        let fs = fs(cx);
+        std::fs::create_dir(vault.join("Pasta")).expect("folder");
+        let note = vault.join("Pasta/Segredo.md");
+        std::fs::write(&note, "segredo").expect("note");
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        list.set("Pasta", true);
+        list.save(&vault).expect("save");
+
+        let (trashed, _) = trash(&fs, &vault, &note).expect("trash");
+        let back = restore(&fs, &vault, &trashed.at).expect("restore");
+        assert_eq!(back.to, vault.join("Segredo.md"));
+        assert!(
+            back.excluded.contains("Segredo.md"),
+            "the note left its excluded folder unexcluded: {:?}",
+            back.excluded.paths().collect::<Vec<_>>()
+        );
+    }
 }
