@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::meta::json_failure;
+use crate::meta::{excluded_as_another_name, json_failure};
 use crate::{
     MAX_NAME_BYTES, MetaError, NOTE_READ_LIMIT, PathList, Vault, VaultLock, check_name,
     scan_secrets,
@@ -662,23 +662,6 @@ const MAX_MOVES: usize = 100;
 /// normalization (APFS, by default) opens two spellings that differ only there as one file.
 fn path_key(rel_path: &str) -> String {
     rel_path.to_lowercase().nfc().collect()
-}
-
-/// Whether an entry of `exclude` names the file at `rel_path` under another spelling: on a
-/// volume that ignores case, "diario.md" in the list is the "Diario.md" an import wrote. Both are
-/// looked up without following links, and only a regular file at `rel_path` counts.
-fn excluded_as_another_name(root: &Path, exclude: &PathList, rel_path: &str) -> bool {
-    let identity = |rel: &str| {
-        fs::symlink_metadata(root.join(rel))
-            .ok()
-            .map(|found| (found.dev(), found.ino(), found.is_file()))
-    };
-    let Some((dev, ino, true)) = identity(rel_path) else {
-        return false;
-    };
-    exclude
-        .paths()
-        .any(|listed| identity(listed).is_some_and(|(d, i, _)| (d, i) == (dev, ino)))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

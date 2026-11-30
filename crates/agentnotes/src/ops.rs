@@ -1,6 +1,8 @@
 //! The library's file operations (plan U12): create, rename, move to the vault's Trash, and undo
 //! each one. Every operation goes through `safe_save` with the binding `NotesFs` holds for an open
 //! note, so a note another program changed or replaced is refused, never overwritten or moved.
+//! Every move of a note runs under the vault's lock with its exclusion from agents carried along
+//! (`notes_core::NoteMove`): while a snapshot or an import holds the lock, the move is refused.
 //! Blocking: run them off the main thread. Errors are the pt-BR text the library shows.
 
 use std::{
@@ -10,6 +12,7 @@ use std::{
     sync::Arc,
 };
 
+use notes_core::{NoteMove, PathList};
 use safe_save::{FileBinding, Folder, RenameTarget, SaveError, Trashed};
 
 use crate::fs::NotesFs;
@@ -19,6 +22,14 @@ pub const UNTITLED: &str = "Sem título";
 /// The vault's own Trash folder, which `notes_core` never lists.
 const TRASH: &str = "Trash";
 const EXTENSION: &str = "md";
+
+/// A note [`rename`] or [`restore`] moved: where it is now, and the exclusion list as the move
+/// left it on disk.
+#[derive(Debug)]
+pub struct Moved {
+    pub to: PathBuf,
+    pub excluded: PathList,
+}
 
 /// What undoing the last operation takes.
 #[derive(Debug)]
@@ -130,8 +141,14 @@ pub fn restore_version(fs: &NotesFs, path: &Path, bytes: &[u8]) -> Result<(), St
     Ok(())
 }
 
-/// Renames the note at `from` to the title `title` in the same folder, keeping its extension.
-pub fn rename(fs: &NotesFs, from: &Path, title: &str) -> Result<PathBuf, String> {
+/// Renames the note at `from` in `vault` to the title `title` in the same folder, keeping its
+/// extension; `None` when the name is the same.
+pub fn rename(
+    fs: &NotesFs,
+    vault: &Path,
+    from: &Path,
+    title: &str,
+) -> Result<Option<Moved>, String> {
     let mut name = file_name(title)?;
     if let Some(extension) = from.extension() {
         name = format!("{}.{}", title.trim(), extension.to_string_lossy());
@@ -139,13 +156,62 @@ pub fn rename(fs: &NotesFs, from: &Path, title: &str) -> Result<PathBuf, String>
     }
     let to = from.with_file_name(name);
     if to == from {
-        return Ok(to);
+        return Ok(None);
     }
-    move_note(fs, from, &to)?;
-    Ok(to)
+    let excluded = move_note(fs, vault, from, &to)?;
+    Ok(Some(Moved { to, excluded }))
 }
 
-fn move_note(fs: &NotesFs, from: &Path, to: &Path) -> Result<(), String> {
+/// `path` as the exclusion list names it: relative to `vault`.
+fn in_vault(vault: &Path, path: &Path) -> Result<String, String> {
+    path.strip_prefix(vault)
+        .map(|rel| rel.to_string_lossy().into_owned())
+        .map_err(|_| "A nota está fora do cofre.".to_owned())
+}
+
+/// A trashed note as the exclusion list names it. Its folder is the vault's Trash, which
+/// `safe_save` names by its resolved path, so only its name is taken from it.
+fn in_trash(trashed: &Trashed) -> Result<String, String> {
+    let name = trashed
+        .at
+        .file_name()
+        .ok_or_else(|| "A nota do Lixo não tem nome.".to_owned())?;
+    Ok(format!("{TRASH}/{}", name.to_string_lossy()))
+}
+
+/// Starts a move of the note at `from` (vault-relative) under the vault's lock.
+fn begin_move(vault: &Path, from: &str) -> Result<NoteMove, String> {
+    NoteMove::begin(vault, from).map_err(|error| not_moved(&error))
+}
+
+/// Lists `to` (vault-relative) as excluded when the moving note is, before it goes there.
+fn cover(moving: &mut NoteMove, to: &str) -> Result<(), String> {
+    moving.cover(to).map_err(|error| not_moved(&error))
+}
+
+/// Ends a move that happened. An old path that could not be dropped stays excluded, which keeps
+/// no note in.
+fn finish(moving: NoteMove) -> PathList {
+    let (list, dropped) = moving.finish();
+    if let Err(error) = dropped {
+        log::warn!("a note moved, and its old place stays excluded: {error}");
+    }
+    list
+}
+
+fn not_moved(error: &notes_core::MetaError) -> String {
+    format!("A nota não foi movida. {error}")
+}
+
+/// Moves the note at `from` to `to` in `vault`, its exclusion along; returns the list as saved.
+fn move_note(fs: &NotesFs, vault: &Path, from: &Path, to: &Path) -> Result<PathList, String> {
+    let mut moving = begin_move(vault, &in_vault(vault, from)?)?;
+    cover(&mut moving, &in_vault(vault, to)?)?;
+    move_bound(fs, from, to)?;
+    Ok(finish(moving))
+}
+
+fn move_bound(fs: &NotesFs, from: &Path, to: &Path) -> Result<(), String> {
     let binding = fs.binding_for(from).map_err(|error| message(&error))?;
     let target = RenameTarget::open(to).map_err(|error| message(&error))?;
     let moved = safe_save::rename_bound(from, &binding, &target).map_err(|error| match error {
@@ -156,8 +222,10 @@ fn move_note(fs: &NotesFs, from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Moves the note at `path` into the vault's Trash folder.
-pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<Trashed, String> {
+/// Moves the note at `path` into the vault's Trash folder; returns the exclusion list as saved.
+/// No snapshot takes the Trash, but [`restore`] puts a note back at the vault's top, so an
+/// excluded note's place in the Trash is excluded too, and its old place stays excluded for undo.
+pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, PathList), String> {
     let folder = vault.join(TRASH);
     match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
         Ok(()) => {}
@@ -165,29 +233,56 @@ pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<Trashed, String>
         Err(error) => return Err(format!("Não foi possível criar a pasta Trash ({error}).")),
     }
     let binding = fs.binding_for(path).map_err(|error| message(&error))?;
+    let mut moving = begin_move(vault, &in_vault(vault, path)?)?;
     let trashed =
         safe_save::trash_bound_into(path, &binding, &folder).map_err(|error| message(&error))?;
     fs.rebind(Some(path), path, FileBinding::Unknown);
-    Ok(trashed)
+    // Its name in the Trash is known only now; until the list covers it, it goes back.
+    if let Err(refused) = in_trash(&trashed).and_then(|at| cover(&mut moving, &at)) {
+        return Err(match safe_save::restore_trashed(&trashed, path) {
+            Ok(()) => refused,
+            Err(code) => format!(
+                "A nota foi para o Lixo, mas a exclusão dos agentes não a acompanhou nem ela \
+                 pôde voltar ({}). {refused}",
+                std::io::Error::from_raw_os_error(code)
+            ),
+        });
+    }
+    Ok((trashed, moving.keep()))
 }
 
-/// Undoes `undo`, and returns the note to reopen, if any.
-pub fn undo(fs: &NotesFs, vault: &Path, undo: Undo) -> Result<Option<PathBuf>, String> {
+/// Undoes `undo`; returns the note to reopen, if any, and the exclusion list as saved.
+pub fn undo(
+    fs: &NotesFs,
+    vault: &Path,
+    undo: Undo,
+) -> Result<(Option<PathBuf>, PathList), String> {
     match undo {
         // The new note goes to the Trash, never away, in case something was written in it.
-        Undo::Created(path) => trash(fs, vault, &path).map(|_| None),
-        Undo::Renamed { from, to } => move_note(fs, &to, &from).map(|()| Some(from)),
-        Undo::Trashed { path, trashed } => match safe_save::restore_trashed(&trashed, &path) {
-            Ok(()) => Ok(Some(path)),
-            Err(libc::EEXIST) => Err(taken(&path)),
-            Err(libc::ESTALE) => Err(
-                "A nota no Lixo ou a pasta de onde ela saiu mudou; nada foi restaurado.".to_owned(),
-            ),
-            Err(code) => Err(format!(
-                "A nota não pôde ser restaurada ({}).",
-                std::io::Error::from_raw_os_error(code)
-            )),
-        },
+        Undo::Created(path) => trash(fs, vault, &path).map(|(_, excluded)| (None, excluded)),
+        Undo::Renamed { from, to } => {
+            move_note(fs, vault, &to, &from).map(|excluded| (Some(from), excluded))
+        }
+        Undo::Trashed { path, trashed } => {
+            let mut moving = begin_move(vault, &in_trash(&trashed)?)?;
+            cover(&mut moving, &in_vault(vault, &path)?)?;
+            restore_trashed(&trashed, &path)?;
+            Ok((Some(path), finish(moving)))
+        }
+    }
+}
+
+fn restore_trashed(trashed: &Trashed, path: &Path) -> Result<(), String> {
+    match safe_save::restore_trashed(trashed, path) {
+        Ok(()) => Ok(()),
+        Err(libc::EEXIST) => Err(taken(path)),
+        Err(libc::ESTALE) => Err(
+            "A nota no Lixo ou a pasta de onde ela saiu mudou; nada foi restaurado.".to_owned(),
+        ),
+        Err(code) => Err(format!(
+            "A nota não pôde ser restaurada ({}).",
+            std::io::Error::from_raw_os_error(code)
+        )),
     }
 }
 
@@ -237,7 +332,7 @@ pub fn trashed_notes(vault: &Path) -> Result<Vec<PathBuf>, String> {
 /// Moves `trashed` (a note in the vault's Trash) back to the vault's top folder under its own
 /// name, refusing a taken name. The Trash keeps no record of the old folder, so a note restored
 /// after its undo is gone lands at the top; undo still puts it back where it was.
-pub fn restore(fs: &NotesFs, vault: &Path, trashed: &Path) -> Result<PathBuf, String> {
+pub fn restore(fs: &NotesFs, vault: &Path, trashed: &Path) -> Result<Moved, String> {
     let folder = vault.join(TRASH);
     if trashed.parent() != Some(folder.as_path()) {
         return Err("Só uma nota do Lixo pode ser restaurada.".to_owned());
@@ -246,8 +341,8 @@ pub fn restore(fs: &NotesFs, vault: &Path, trashed: &Path) -> Result<PathBuf, St
         .file_name()
         .ok_or_else(|| "A nota do Lixo não tem nome.".to_owned())?;
     let to = vault.join(name);
-    move_note(fs, trashed, &to)?;
-    Ok(to)
+    let excluded = move_note(fs, vault, trashed, &to)?;
+    Ok(Moved { to, excluded })
 }
 
 #[cfg(test)]
@@ -304,10 +399,13 @@ mod tests {
         std::fs::write(vault.join("Outra.txt"), "outra").expect("other");
 
         assert_eq!(
-            rename(&fs, &note, "Outra"),
+            rename(&fs, &vault, &note, "Outra").map(|moved| moved.map(|moved| moved.to)),
             Err("Já existe uma nota “Outra”.".to_owned())
         );
-        let renamed = rename(&fs, &note, "Nova").expect("rename");
+        let renamed = rename(&fs, &vault, &note, "Nova")
+            .expect("rename")
+            .expect("a new name")
+            .to;
         assert_eq!(renamed, vault.join("Nova.txt"));
         assert!(!note.exists());
         let back = undo(
@@ -318,11 +416,12 @@ mod tests {
                 to: renamed.clone(),
             },
         )
-        .expect("undo rename");
+        .expect("undo rename")
+        .0;
         assert_eq!(back.as_deref(), Some(note.as_path()));
         assert_eq!(std::fs::read_to_string(&note).expect("back"), "texto");
 
-        let trashed = trash(&fs, &vault, &note).expect("trash");
+        let (trashed, _) = trash(&fs, &vault, &note).expect("trash");
         assert!(!note.exists());
         assert!(trashed.at.starts_with(vault.join("Trash")));
         let restored = undo(
@@ -333,7 +432,8 @@ mod tests {
                 trashed,
             },
         )
-        .expect("undo trash");
+        .expect("undo trash")
+        .0;
         assert_eq!(restored.as_deref(), Some(note.as_path()));
         assert_eq!(std::fs::read_to_string(&note).expect("restored"), "texto");
     }
@@ -354,7 +454,7 @@ mod tests {
         std::fs::write(&outside, "de fora").expect("outside");
         std::fs::rename(&outside, &note).expect("replace");
 
-        assert!(rename(&fs, &note, "Outro nome").is_err());
+        assert!(rename(&fs, &vault, &note, "Outro nome").is_err());
         assert!(trash(&fs, &vault, &note).is_err());
         assert_eq!(std::fs::read_to_string(&note).expect("kept"), "de fora");
     }
@@ -372,7 +472,7 @@ mod tests {
         std::fs::create_dir(vault.join("Pasta")).expect("folder");
         let note = vault.join("Pasta/Ida.md");
         std::fs::write(&note, "ida").expect("note");
-        let trashed = trash(&fs, &vault, &note).expect("trash");
+        let (trashed, _) = trash(&fs, &vault, &note).expect("trash");
         std::fs::write(vault.join(TRASH).join(".oculta.md"), "x").expect("hidden");
         std::fs::write(vault.join(TRASH).join("solto.txt"), "x").expect("stray");
 
@@ -401,9 +501,55 @@ mod tests {
         );
         std::fs::remove_file(vault.join(&name)).expect("free the name");
 
-        let back = restore(&fs, &vault, &trashed.at).expect("restore");
+        let back = restore(&fs, &vault, &trashed.at).expect("restore").to;
         assert_eq!(back, vault.join(&name));
         assert_eq!(std::fs::read_to_string(&back).expect("restored"), "ida");
         assert_eq!(trashed_notes(&vault), Ok(Vec::new()));
+    }
+
+    /// An excluded note moves only under the vault's lock, its exclusion along: while another
+    /// holds the lock nothing moves, and when the list cannot take the new place the note stays.
+    #[gpui::test]
+    fn an_excluded_note_moves_only_with_its_exclusion(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real");
+        let fs = fs(cx);
+        std::fs::create_dir(vault.join("Pasta")).expect("folder");
+        let note = vault.join("Pasta/Segredo.md");
+        std::fs::write(&note, "segredo").expect("note");
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        list.set("Pasta/Segredo.md", true);
+        list.save(&vault).expect("save");
+
+        let held = notes_core::VaultLock::acquire(&vault).expect("another holder's lock");
+        assert!(rename(&fs, &vault, &note, "Aberta").is_err());
+        assert!(trash(&fs, &vault, &note).is_err());
+        drop(held);
+        assert!(note.exists(), "nothing moved while the lock was held");
+
+        let meta = vault.join(".agentnotes");
+        let mode = |bits| {
+            std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(bits)).expect("mode")
+        };
+        mode(0o500);
+        let renamed = rename(&fs, &vault, &note, "Aberta");
+        let trashed = trash(&fs, &vault, &note);
+        mode(0o700);
+        assert!(renamed.is_err(), "{renamed:?}");
+        assert!(trashed.is_err(), "{trashed:?}");
+        assert!(note.exists(), "the note stays where its exclusion is");
+        assert!(!vault.join("Pasta/Aberta.md").exists());
+
+        let (trashed, excluded) = trash(&fs, &vault, &note).expect("trash");
+        let name = trashed.at.file_name().expect("name").to_string_lossy();
+        let at = format!("{TRASH}/{name}");
+        assert!(excluded.contains(&at), "its place in the Trash is excluded");
+        assert!(excluded.contains("Pasta/Segredo.md"), "its old place too");
+        let back = restore(&fs, &vault, &vault.join(&at)).expect("restore");
+        let on_disk = PathList::agent_exclude_checked(&vault).expect("list");
+        assert!(on_disk.contains("Segredo.md") && !on_disk.contains(&at));
+        assert_eq!(back.excluded, on_disk);
     }
 }

@@ -92,6 +92,8 @@ struct Done {
     open: Option<PathBuf>,
     /// The subject's editors close: it moved or left.
     close: bool,
+    /// The exclusion list as the operation saved it, under the vault's lock.
+    excluded: Option<PathList>,
 }
 
 /// An editor showing a note: its pane, its item and its buffer.
@@ -284,11 +286,10 @@ impl Library {
         let Some(from) = self.absolute(&path) else {
             return;
         };
-        self.perform(Some(from.clone()), window, cx, move |fs, _| {
-            let to = ops::rename(fs, &from, &title)?;
-            if to == from {
+        self.perform(Some(from.clone()), window, cx, move |fs, vault| {
+            let Some(ops::Moved { to, excluded }) = ops::rename(fs, vault, &from, &title)? else {
                 return Ok(Done::default());
-            }
+            };
             Ok(Done {
                 undo: Some(ops::Undo::Renamed {
                     from: from.clone(),
@@ -297,6 +298,7 @@ impl Library {
                 renamed: Some((from, to.clone())),
                 open: Some(to),
                 close: true,
+                excluded: Some(excluded),
                 ..Done::default()
             })
         });
@@ -394,7 +396,7 @@ impl Library {
             return;
         };
         self.perform(Some(path.clone()), window, cx, move |fs, vault| {
-            let trashed = ops::trash(fs, vault, &path)?;
+            let (trashed, excluded) = ops::trash(fs, vault, &path)?;
             Ok(Done {
                 undo: Some(ops::Undo::Trashed {
                     path: path.clone(),
@@ -402,6 +404,7 @@ impl Library {
                 }),
                 changed: vec![path],
                 close: true,
+                excluded: Some(excluded),
                 ..Done::default()
             })
         });
@@ -434,10 +437,11 @@ impl Library {
         };
         self.trash = None;
         self.perform(None, window, cx, move |fs, vault| {
-            let to = ops::restore(fs, vault, &from)?;
+            let ops::Moved { to, excluded } = ops::restore(fs, vault, &from)?;
             Ok(Done {
                 changed: vec![to.clone()],
                 open: Some(to),
+                excluded: Some(excluded),
                 ..Done::default()
             })
         });
@@ -480,8 +484,12 @@ impl Library {
                     ),
                 };
                 self.perform(subject, window, cx, move |fs, vault| {
-                    let open = ops::undo(fs, vault, undo)?;
-                    Ok(Done { open, ..done })
+                    let (open, excluded) = ops::undo(fs, vault, undo)?;
+                    Ok(Done {
+                        open,
+                        excluded: Some(excluded),
+                        ..done
+                    })
                 });
             }
         }
@@ -562,24 +570,26 @@ impl Library {
                     log::warn!("{error}");
                 }
             }
+            // The operation moved the exclusions with the note, under the vault's lock.
+            if let Some(excluded) = done.excluded {
+                notes.excluded = excluded;
+            }
             if let Some((from, to)) = &done.renamed
                 && let (Some(from), Some(to)) = (relative(from), relative(to))
             {
                 if let Err(error) = notes.index.rename(&notes.vault, &from, &to) {
                     log::warn!("{error}");
                 }
-                moved.extend(
-                    [List::Pins, List::Excluded]
-                        .into_iter()
-                        .filter(|list| notes.list(*list).rename(&from, &to)),
-                );
+                if notes.pins.rename(&from, &to) {
+                    moved.push(List::Pins);
+                }
                 if self.selected.as_deref() == Some(from.as_str()) {
                     self.selected = Some(to);
                 }
             }
         }
         if let Some(root) = vault {
-            // The note already moved; its listing follows it in memory even when the save fails.
+            // The note already moved; its pin follows it in memory even when the save fails.
             for list in moved {
                 self.save_list(list, &root, cx);
             }
