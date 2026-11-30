@@ -10,7 +10,7 @@
 //! All paths in a [`SandboxSpec`] must be absolute and canonical; [`SandboxSpec::validate`]
 //! refuses anything else.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -573,30 +573,69 @@ fn literal(path: &Path) -> String {
     format!("(literal {})", lit(path))
 }
 
-/// What a run may read and run of Node: all of `node_dir` when that is Node's own prefix
-/// (nvm, a Cellar keg, Volta), but only the executable when `node_dir` is a shared root or its
-/// `bin` (`/usr/local` holds every Intel Homebrew formula; the home, the user's files).
-fn node_grant(spec: &SandboxSpec) -> String {
-    const SHARED: [&str; 8] = [
-        "/",
-        "/usr",
-        "/usr/local",
-        "/opt",
-        "/opt/homebrew",
-        "/opt/local",
-        "/Users",
-        "/home",
-    ];
+/// The folders that hold one Node and nothing else, as path tails; `*` is that Node's version
+/// and `node*` the Homebrew formula `node` or `node@<n>`.
+/// - nvm: `$NVM_DIR/versions/node/<v>`, `NVM_DIR` defaulting to `~/.nvm` (github.com/nvm-sh/nvm).
+/// - Homebrew: the keg `$(brew --prefix)/Cellar/<formula>/<v>` (docs.brew.sh/Formula-Cookbook).
+/// - Volta: `~/.volta/tools/image/node/<v>` (github.com/volta-cli/volta).
+/// - fnm: `<fnm dir>/node-versions/<v>/installation` (github.com/Schniz/fnm).
+/// - asdf: `~/.asdf/installs/nodejs/<v>` (asdf-vm.com, plugin `nodejs`).
+/// - mise: `<data dir>/mise/installs/node/<v>` (mise.jdx.dev/directories.html).
+const NODE_LAYOUTS: [&[&str]; 6] = [
+    &[".nvm", "versions", "node", "*"],
+    &["Cellar", "node*", "*"],
+    &[".volta", "tools", "image", "node", "*"],
+    &["fnm", "node-versions", "*", "installation"],
+    &[".asdf", "installs", "nodejs", "*"],
+    &["mise", "installs", "node", "*"],
+];
+
+/// Whether `prefix` ends in one of [`NODE_LAYOUTS`].
+fn is_node_layout(prefix: &Path) -> bool {
+    let names: Vec<&OsStr> = prefix.iter().collect();
+    NODE_LAYOUTS.iter().any(|layout| {
+        names.len() >= layout.len()
+            && names[names.len() - layout.len()..]
+                .iter()
+                .zip(layout.iter())
+                .all(|(name, want)| match *want {
+                    "*" => true,
+                    "node*" => name.to_str().is_some_and(|name| {
+                        name == "node" || name.strip_prefix("node@").is_some_and(|n| !n.is_empty())
+                    }),
+                    want => *name == want,
+                })
+    })
+}
+
+/// What a run may read and run of Node.
+enum NodeReach {
+    /// All of `node_dir`: it holds one Node and nothing else ([`NODE_LAYOUTS`], as the
+    /// prefix or its `bin`).
+    Folder(PathBuf),
+    /// Only `<prefix>/bin/node`, since any other folder (`~/.local`, `/usr/local`) may hold
+    /// the user's data or other programs.
+    Executable(PathBuf),
+}
+
+fn node_reach(spec: &SandboxSpec) -> NodeReach {
     let dir = &spec.node_dir;
     let prefix = if dir.ends_with("bin") {
         dir.parent().unwrap_or(dir)
     } else {
         dir
     };
-    if prefix == spec.home || SHARED.iter().any(|root| prefix == Path::new(root)) {
-        literal(&prefix.join("bin/node"))
+    if is_node_layout(prefix) {
+        NodeReach::Folder(dir.clone())
     } else {
-        subpath(dir)
+        NodeReach::Executable(prefix.join("bin/node"))
+    }
+}
+
+fn node_grant(spec: &SandboxSpec) -> String {
+    match node_reach(spec) {
+        NodeReach::Folder(dir) => subpath(&dir),
+        NodeReach::Executable(node) => literal(&node),
     }
 }
 
@@ -895,7 +934,12 @@ pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
     }
     push(&[&"--tmpfs", &spec.home]);
     push(&[&"--ro-bind", &spec.agent_dir, &spec.agent_dir]);
-    push(&[&"--ro-bind", &spec.node_dir, &spec.node_dir]);
+    // A system Node is in /usr/bin with its libraries in /usr/lib, both bound above. A
+    // missing executable is left out, and the run then fails when it starts Node.
+    match node_reach(spec) {
+        NodeReach::Folder(dir) => push(&[&"--ro-bind", &dir, &dir]),
+        NodeReach::Executable(node) => push(&[&"--ro-bind-try", &node, &node]),
+    }
     push(&[&"--ro-bind", cfg, cfg]);
     let mut top_names: Option<Vec<String>> = None;
     for &state in spec.agent.config().state_writes {

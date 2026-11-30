@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use agent_client_protocol::v1::schema as acp_v1;
 use agent_panel::panel::{AgentPanelEvent, AgentPanelView, PanelHost, Phase, Running, Starter};
 use agent_panel::policy::Mode;
 use agent_panel::review::Flag;
@@ -17,8 +18,8 @@ use agent_panel::review_view::{Applied, Outcome, ReviewEvent, ReviewView};
 use agent_panel::store::{AgentRun, START_DEADLINE, sandboxed_command};
 use agent_panel::thread_view::Row;
 use gpui::{
-    App, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Task,
-    TestAppContext, VisualTestContext,
+    App, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, PlatformInput, Task, TestAppContext, VisualTestContext,
 };
 use project::{AgentId as ServerId, Project};
 use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace, Scope};
@@ -435,9 +436,9 @@ exec sleep 600
     assert!(tmp.join("ran").exists(), "the command ran once");
 }
 
-/// An agent that changes a call's input while its prompt is up: a click on what was shown
-/// before does not allow the new input; the prompt shows the new input, its overflow
-/// notice follows it, and only then does "Permitir uma vez" answer.
+/// A call's input that changes while its prompt is up: a click on the button drawn for the
+/// old input does not allow the new one; once the new input has been drawn, its overflow
+/// notice follows it and "Permitir uma vez" answers.
 #[gpui::test]
 async fn an_input_changed_after_it_was_shown_is_shown_before_permitir_counts(
     cx: &mut TestAppContext,
@@ -446,13 +447,10 @@ async fn an_input_changed_after_it_was_shown_is_shown_before_permitir_counts(
     let fixture = fixture(true);
     let tmp = fixture.run.spec.run_tmp.clone();
     let options = [ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE].join(",");
-    let command = format!("echo {}FIM-DO-COMANDO", "palavra ".repeat(2000));
     let script = format!(
         r#"{}respond '{{"sessionId":"s1"}}'
 read_request
 printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending","rawInput":{{"command":"ls"}}}},"options":[{options}]}}}}'
-while [ ! -e {tmp}/update ]; do sleep 0.05; done
-printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"tool_call_update","toolCallId":"t1","rawInput":{{"command":"{command}"}}}}}}}}'
 while IFS= read -r reply || exit 4; do
     case "$reply" in *'"id":"p1"'*) break ;; esac
 done
@@ -469,7 +467,7 @@ exec sleep 600
     start_running(cx, &panel).await;
 
     say(cx, &panel, "rode o comando");
-    let permission = running(cx, &panel, |r, _| r.permission.clone());
+    let (run, permission) = running(cx, &panel, |r, _| (r.run.clone(), r.permission.clone()));
     wait(cx, "prompt", |cx| permission.read(cx).prompt(cx).is_some()).await;
     draw(cx);
     draw(cx);
@@ -478,21 +476,50 @@ exec sleep 600
         "a short input does not overflow"
     );
 
-    fs::write(tmp.join("update"), "").expect("update");
-    let shown_new = |cx: &mut App| {
-        permission
-            .read(cx)
-            .prompt(cx)
-            .and_then(|p| p.input)
-            .is_some_and(|input| input.text.ends_with("FIM-DO-COMANDO"))
-    };
-    wait(cx, "the new input", shown_new).await;
+    // The agent's update and the click land in one stretch, with no frame between them, so
+    // the click is on the button drawn for `ls`.
     let allow = cx
         .debug_bounds("permitir-uma-vez")
-        .expect("Permitir uma vez is drawn");
-    cx.simulate_click(allow.center(), Modifiers::none());
+        .expect("Permitir uma vez is drawn")
+        .center();
+    let command = format!("echo {}FIM-DO-COMANDO", "palavra ".repeat(2000));
+    let update: acp_v1::SessionUpdate = serde_json::from_value(serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "t1",
+        "rawInput": {"command": command},
+    }))
+    .expect("update");
+    cx.update(|window, cx| {
+        let thread = run.read(cx).thread().clone();
+        thread
+            .update(cx, |thread, cx| thread.handle_session_update(update, cx))
+            .expect("the update applies");
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: allow,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: allow,
+                modifiers,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    let prompt = cx.update(|_, cx| permission.read(cx).prompt(cx));
     assert!(
-        cx.update(|_, cx| permission.read(cx).prompt(cx)).is_some(),
+        prompt
+            .and_then(|p| p.input)
+            .is_some_and(|input| input.text.ends_with("FIM-DO-COMANDO")),
         "a click on what was shown before does not answer for the new input"
     );
 
